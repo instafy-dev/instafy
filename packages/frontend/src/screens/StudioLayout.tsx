@@ -237,7 +237,10 @@ function StudioLayoutInner() {
   const { viewportHeightPx, keyboardOpen } = useStudioViewportState({ trackKeyboard: showTouchBottomDock });
   // Keep one chronological history owner across responsive header changes.
   const mobileHistory = useStudioHistory();
-  const viewportHeightStyle = useMemo(() => buildStudioViewportStyle(viewportHeightPx), [viewportHeightPx]);
+  const viewportHeightStyle = useMemo(
+    () => buildStudioViewportStyle(viewportHeightPx, keyboardOpen),
+    [keyboardOpen, viewportHeightPx],
+  );
 
   useEffect(() => {
     if (typeof document === "undefined") {

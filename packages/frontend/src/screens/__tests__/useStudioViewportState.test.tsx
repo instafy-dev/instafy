@@ -279,6 +279,80 @@ describe("Studio viewport and software-keyboard state", () => {
     expect(state).toEqual({ viewportHeightPx: 500, keyboardOpen: true });
   });
 
+  it("gives the keyboard's room back as it starts to close, before the app's web view grows", async () => {
+    capacitor.platform = "ios";
+    await render(); await focus();
+    await keyboardWillShow(336); await resize(464, 464);
+    container.querySelector("input")!.blur(); await flush();
+    expect(state).toEqual({ viewportHeightPx: 464, keyboardOpen: true });
+    // The plugin grows the web view 10 ms after this; the Studio is already
+    // whole, inside the event, so the composer never floats over a gap.
+    await act(async () => { window.dispatchEvent(new Event("keyboardWillHide")); });
+    expect(frames.size).toBe(0);
+    expect(window.innerHeight).toBe(464);
+    expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });
+    await resize(800, 800);
+    expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });
+  });
+
+  it("does not stretch the Studio by WebKit's one-frame visual-viewport drop as the web view grows", async () => {
+    capacitor.platform = "ios";
+    await render(); await focus();
+    await keyboardWillShow(336); await resize(464, 464);
+    container.querySelector("input")!.blur(); await flush();
+    await keyboardWillHide();
+    await resize(800, 800, 336); // reported for one frame on an iPhone 17 Pro simulator
+    expect(state.viewportHeightPx).toBe(800);
+    await resize(800, 800, 0);
+    expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });
+    await focus(); await keyboardWillShow(336);
+    expect(state).toEqual({ viewportHeightPx: 464, keyboardOpen: true });
+  });
+
+  it("gives back the height the web view had before the keyboard, not a stale baseline", async () => {
+    capacitor.platform = "ios";
+    await render(); await focus();
+    await resize(700, 700); // the window gets shorter at the same width while the editor holds focus
+    await keyboardWillShow(336); await resize(364, 364);
+    container.querySelector("input")!.blur(); await flush();
+    await act(async () => { window.dispatchEvent(new Event("keyboardWillHide")); });
+    expect(state).toEqual({ viewportHeightPx: 700, keyboardOpen: false });
+    await resize(700, 700); // the plugin gives back the 336 it took, and nothing more
+    expect(state).toEqual({ viewportHeightPx: 700, keyboardOpen: false });
+  });
+
+  it("does not learn a closed baseline from WebKit's one-frame overhang while the editor keeps focus", async () => {
+    capacitor.platform = "ios";
+    await render(); await focus();
+    await keyboardWillShow(336); await resize(464, 464);
+    await keyboardWillHide(); // the keyboard goes while the editor keeps focus, e.g. another app comes forward
+    await resize(800, 800, 336);
+    await resize(800, 800, 0);
+    expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });
+    await keyboardWillShow(336);
+    expect(state).toEqual({ viewportHeightPx: 464, keyboardOpen: true });
+  });
+
+  it("takes the whole height at once when the keyboard closes before the web view shrank", async () => {
+    capacitor.platform = "ios";
+    await render(); await focus();
+    await keyboardWillShow(336);
+    expect(state.viewportHeightPx).toBe(464);
+    container.querySelector("input")!.blur();
+    await act(async () => { window.dispatchEvent(new Event("keyboardWillHide")); });
+    expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });
+  });
+
+  it("follows the web view for a closing keyboard it never saw open", async () => {
+    capacitor.platform = "ios";
+    await render(); await focus(); await resize(464, 464);
+    container.querySelector("input")!.blur(); await flush();
+    await keyboardWillHide();
+    expect(state).toEqual({ viewportHeightPx: 464, keyboardOpen: true });
+    await resize(800, 800);
+    expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });
+  });
+
   it("hands back to measured geometry when the web view never resizes", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     capacitor.platform = "ios";
@@ -294,6 +368,9 @@ describe("Studio viewport and software-keyboard state", () => {
     await render(); await focus();
     await keyboardWillShow(336); // web and Android resize with the keyboard on their own
     expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });
+    await resize(464, 464); await keyboardWillHide();
+    expect(state).toEqual({ viewportHeightPx: 464, keyboardOpen: true });
+    await resize(800, 800);
     capacitor.platform = "ios";
     await render(false); await render(); await focus();
     await keyboardWillShow(0); // a hardware keyboard's bar, which the plugin reports as 0

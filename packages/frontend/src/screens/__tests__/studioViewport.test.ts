@@ -47,6 +47,21 @@ describe("studioViewport", () => {
     expect(shouldResetStudioDocumentScroll(Number.NaN, Number.NaN)).toBe(false);
   });
 
+  it("stops keeping room for the home indicator while the software keyboard covers it", () => {
+    expect(buildStudioViewportStyle(449, true)).toEqual({
+      height: "var(--studio-vh, 100dvh)",
+      minHeight: "var(--studio-vh, 100dvh)",
+      "--studio-vh": "449px",
+      "--instafy-safe-area-inset-bottom": "0px",
+    });
+    expect(buildStudioViewportStyle(null, true)).toEqual({
+      height: "var(--studio-vh, 100dvh)",
+      minHeight: "var(--studio-vh, 100dvh)",
+      "--instafy-safe-area-inset-bottom": "0px",
+    });
+    expect(buildStudioViewportStyle(449, false)).not.toHaveProperty("--instafy-safe-area-inset-bottom");
+  });
+
   it("falls back cleanly when no viewport height is available", () => {
     expect(buildStudioViewportStyle(null)).toEqual({
       height: "var(--studio-vh, 100dvh)",

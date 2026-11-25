@@ -151,6 +151,23 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         return configuration
     }
 
+    override func capacitorDidLoad() {
+        super.capacitorDidLoad()
+        // The keyboard plugin (resize "native") gives the web view its height
+        // back 10 ms after the keyboard starts to close, before WebKit has drawn
+        // the strip the keyboard uncovers. Until it does, that strip shows the
+        // web view's own background, which Capacitor sets to systemBackground:
+        // a frame of pure black behind the closing keyboard in dark mode. Paint
+        // it with Studio's canvas instead (the page's #141414 dark, white light).
+        let studioCanvas = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 20 / 255, green: 20 / 255, blue: 20 / 255, alpha: 1)
+                : .white
+        }
+        webView?.backgroundColor = studioCanvas
+        webView?.scrollView.backgroundColor = studioCanvas
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         bridge?.registerPluginInstance(InstafyARPlugin())
