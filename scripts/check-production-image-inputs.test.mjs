@@ -210,6 +210,8 @@ test("every published Debian service refreshes inherited packages at its release
     ["libpam-modules-bin", "PAM_MIN_VERSION", "1.5.2-6+deb12u3"],
     ["libpam-runtime", "PAM_MIN_VERSION", "1.5.2-6+deb12u3"],
     ["libpam0g", "PAM_MIN_VERSION", "1.5.2-6+deb12u3"],
+    ["libzstd1", "ZSTD_MIN_VERSION", "1.5.4+dfsg2-5+deb12u1"],
+    ["zlib1g", "ZLIB_MIN_VERSION", "1:1.2.13.dfsg-1+deb12u1"],
   ];
   const trixiePackages = [
     ["gzip", "GZIP_MIN_VERSION", "1.13-1+deb13u1"],
