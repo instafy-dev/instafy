@@ -1150,17 +1150,19 @@ const makePage = (targetId, opened = null) => {
         return Boolean(markPath);
       }
       // What a scroll's wheel in the middle of the view moved, asked before
-      // it and again after it. On three pages the document has room to
+      // it and again after it. On four pages the document has room to
       // scroll, and a wheel reaches it in the view's top-right corner: on
-      // "scroll-taken" something in the middle took the wheel and scrolled
-      // nothing, on "scroll-document" the document moved, and on
+      // "scroll-taken" something in the middle took the wheel and moved
+      // nothing, on "scroll-document" the document moved, on "scroll-shifted"
+      // the middle shows something else though nothing scrolled, and on
       // "scroll-unsettled" the page drew no frame to tell by. Every other
       // page scrolls in a pane of its own.
       if (arg && arg.kind === "wheel-reach") {
-        const documentScrolls = ["scroll-taken", "scroll-document", "scroll-unsettled"].includes(mode);
+        const documentScrolls = ["scroll-taken", "scroll-document", "scroll-shifted", "scroll-unsettled"].includes(mode);
         return {
           kind: "wheel-reach",
           offsets: mode === "scroll-document" && arg.settle ? [0, 720] : [0, 0],
+          shows: [mode === "scroll-shifted" && arg.settle ? "SPAN 0 240 800 20 line 37" : "SPAN 0 240 800 20 line 1"],
           corner: documentScrolls ? { x: 799, y: 0 } : null,
           settled: arg.settle === true && mode !== "scroll-unsettled",
         };
@@ -1304,6 +1306,14 @@ context = {
         if (method === "Fetch.disable") fetchSessions.delete(session);
         if (fetchLogPath && (method === "Fetch.failRequest" || method === "Fetch.continueRequest")) {
           fs.appendFileSync(fetchLogPath, `${JSON.stringify({ method, requestId: params.requestId })}\n`);
+        }
+        // The wheel a scroll step makes without the pointer, beside the
+        // pointer's own moves and wheels.
+        if (method === "Input.dispatchMouseEvent" && mode.startsWith("scroll-") && clickLogPath) {
+          fs.appendFileSync(
+            clickLogPath,
+            `${params.type} ${params.deltaX} ${params.deltaY} at ${params.x} ${params.y}\n`,
+          );
         }
         return method === "Target.getTargetInfo"
           ? { targetInfo: { targetId: page.targetId, type: "page" } }
@@ -14866,17 +14876,21 @@ fn a_scroll_wheels_in_the_middle_of_the_view() {
 /// In the middle of the view a map that zooms, or a list at its end that keeps scrolls to itself,
 /// takes the wheel and scrolls nothing, though the page's document has room to scroll: every
 /// scroll left such a page where it was (seen in a real browser, Dec 4: a 720 px wheel over a map
-/// left the page at 0). When nothing around the middle moved, the wheel is made once more where
-/// the page says it reaches the document. A page that moved gets no second wheel, and neither
-/// does one that drew no frame to tell by.
+/// left the page at 0). When nothing the page tells of moved, the wheel is made once more where
+/// the page says it reaches the document: the browser's own wheel event there, with the pointer
+/// left in the middle, so that a menu in that corner does not open under it. A page whose
+/// document scrolled gets no second wheel. Neither does one whose middle shows something else
+/// though nothing scrolled (an editor or a carousel that shifts its content), nor one that drew
+/// no frame to tell by.
 #[test]
 fn a_scroll_that_moved_nothing_is_made_again_where_it_reaches_the_document() {
     for (mode, wheels) in [
         (
             "scroll-taken",
-            "move 400 300\nwheel 0 720\nmove 799 0\nwheel 0 720\n",
+            "move 400 300\nwheel 0 720\nmouseWheel 0 720 at 799 0\n",
         ),
         ("scroll-document", "move 400 300\nwheel 0 720\n"),
+        ("scroll-shifted", "move 400 300\nwheel 0 720\n"),
         ("scroll-unsettled", "move 400 300\nwheel 0 720\n"),
     ] {
         let fixture = EmbeddedControllerFixture::new();
