@@ -37,6 +37,7 @@ export const REQUIRED_BROWSER_LANES = Object.freeze({
       "browser-recovery.spec.ts",
       "browser-keyboard-status.spec.ts",
       "chat-file-change-pending-width.spec.ts",
+      "conversation-notification-read.spec.ts",
       "conversation-surfaces.spec.ts",
       "suggestion-browser-menus.spec.ts",
       "queue-composer.spec.ts",
