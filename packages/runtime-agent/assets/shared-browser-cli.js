@@ -7573,61 +7573,126 @@ function assertSameTarget(
   }
 }
 
-// Where in the view a wheel of (x, y) scrolls the document itself: the first
-// corner of the view where nothing takes the wheel before the document does.
-// Null when the document cannot scroll that way (down or up it needs room left
-// that way, sideways any room, and the page must not hide that overflow) or
-// every corner is taken. A frame takes the wheel, and so does a box around the
-// corner that scrolls that way by itself or keeps a scroll from passing it on.
-// The body's overflow is the page's when the root leaves its own visible.
-function documentWheelPoint({ x, y }) {
-  const root = document.scrollingElement;
-  if (!root) return null;
-  const rootStyle = getComputedStyle(document.documentElement);
-  const bodyStyle = document.body ? getComputedStyle(document.body) : null;
-  const bodyIsPage = rootStyle.overflowX === "visible" && rootStyle.overflowY === "visible" && bodyStyle !== null;
-  const page = bodyIsPage ? bodyStyle : rootStyle;
-  const open = (overflow) => overflow !== "hidden" && overflow !== "clip";
-  const roomY = (node) =>
-    y > 0 ? node.scrollTop + node.clientHeight < node.scrollHeight - 1 : y < 0 && node.scrollTop > 1;
-  const roomX = (node) => x !== 0 && node.scrollWidth > node.clientWidth + 1;
-  if (!((open(page.overflowY) && roomY(root)) || (open(page.overflowX) && roomX(root)))) return null;
-  const up = (node) => node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host) || null;
-  const takes = (overflow, room, chaining) =>
-    (overflow === "auto" || overflow === "scroll" || overflow === "overlay") &&
-    (room || chaining === "contain" || chaining === "none");
-  const takesWheel = (hit) => {
-    for (let node = hit, depth = 0; node && node.nodeType === 1 && depth < 512; node = up(node), depth += 1) {
-      if (node === document.documentElement || (bodyIsPage && node === document.body)) return false;
-      const tag = String(node.tagName).toUpperCase();
-      if (tag === "IFRAME" || tag === "FRAME" || tag === "EMBED" || tag === "OBJECT") return true;
-      const style = getComputedStyle(node);
-      if (
-        (y !== 0 && takes(style.overflowY, roomY(node), style.overscrollBehaviorY)) ||
-        (x !== 0 && takes(style.overflowX, roomX(node), style.overscrollBehaviorX))
-      ) {
-        return true;
+// Runs inside the page, before a scroll's wheel in the middle of the view and
+// again after it (`settle`, two frames on, so the offsets are the page's own).
+// `offsets` is where the document and every box around the middle that
+// scrolls by itself stand: none of them moves when something there took the
+// wheel and scrolled nothing, like a map that zooms or a list at its end that
+// keeps scrolls to itself. `corner` is where a wheel reaches the document
+// itself then: the first corner of the view that is outside what the middle
+// shows (a wheel there goes the way the first one went), with no frame
+// around it and no box that scrolls that way by itself or keeps a scroll
+// from passing on. It is null when no second wheel is to be made: the
+// document cannot scroll that way (down or up it needs room left that way,
+// sideways any room, and the page must not hide that overflow), the middle
+// shows a frame or something the page laid over itself (a dialog, a pane of
+// its own), or every corner is taken. The body's overflow is the page's when
+// the root leaves its own visible.
+function wheelReachInPage({ x, y, at, settle }) {
+  const read = () => {
+    const root = document.scrollingElement;
+    if (!root) return { kind: "wheel-reach", offsets: [], corner: null };
+    const rootStyle = getComputedStyle(document.documentElement);
+    const bodyStyle = document.body ? getComputedStyle(document.body) : null;
+    const bodyIsPage = rootStyle.overflowX === "visible" && rootStyle.overflowY === "visible" && bodyStyle !== null;
+    const page = bodyIsPage ? bodyStyle : rootStyle;
+    const isPage = (node) => node === document.documentElement || (bodyIsPage && node === document.body);
+    const open = (overflow) => overflow !== "hidden" && overflow !== "clip";
+    const scrolls = (overflow) => overflow === "auto" || overflow === "scroll" || overflow === "overlay";
+    const roomY = (node) =>
+      y > 0 ? node.scrollTop + node.clientHeight < node.scrollHeight - 1 : y < 0 && node.scrollTop > 1;
+    const roomX = (node) => x !== 0 && node.scrollWidth > node.clientWidth + 1;
+    const isFrame = (node) => ["IFRAME", "FRAME", "EMBED", "OBJECT"].includes(String(node.tagName).toUpperCase());
+    const up = (node) => node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host) || null;
+    const hitAt = (left, top) => {
+      let hit = document.elementFromPoint(left, top);
+      for (let depth = 0; hit && hit.shadowRoot && depth < 32; depth += 1) {
+        const inner = hit.shadowRoot.elementFromPoint(left, top);
+        if (!inner || inner === hit) break;
+        hit = inner;
       }
+      return hit;
+    };
+    // Whether `visit` stopped the way up from what is at a point, short of
+    // the page itself.
+    const around = (left, top, visit) => {
+      for (
+        let node = hitAt(left, top), depth = 0;
+        node && node.nodeType === 1 && depth < 512 && !isPage(node);
+        node = up(node), depth += 1
+      ) {
+        if (visit(node, getComputedStyle(node))) return true;
+      }
+      return false;
+    };
+    const offsets = [root.scrollLeft, root.scrollTop];
+    let overPage = false;
+    around(at.x, at.y, (node, style) => {
+      if (isFrame(node) || style.position === "fixed") overPage = true;
+      if ((scrolls(style.overflowX) || scrolls(style.overflowY)) && offsets.length < 64) {
+        offsets.push(node.scrollLeft, node.scrollTop);
+      }
+      return false;
+    });
+    if (overPage || !((open(page.overflowY) && roomY(root)) || (open(page.overflowX) && roomX(root)))) {
+      return { kind: "wheel-reach", offsets, corner: null };
     }
-    return false;
+    const takes = (overflow, room, chaining) => scrolls(overflow) && (room || chaining === "contain" || chaining === "none");
+    const takesWheel = (node, style) =>
+      isFrame(node) ||
+      (y !== 0 && takes(style.overflowY, roomY(node), style.overscrollBehaviorY)) ||
+      (x !== 0 && takes(style.overflowX, roomX(node), style.overscrollBehaviorX));
+    const shown = hitAt(at.x, at.y);
+    const insideShown = (node) => {
+      for (let depth = 0; node && depth < 512; node = up(node), depth += 1) {
+        if (node === shown) return true;
+      }
+      return false;
+    };
+    const right = root.clientWidth - 1;
+    const bottom = root.clientHeight - 1;
+    const corner = [
+      [0, 0],
+      [right, 0],
+      [right, bottom],
+      [0, bottom],
+    ].find(([left, top]) => {
+      const hit = hitAt(left, top);
+      return hit && !insideShown(hit) && !around(left, top, takesWheel);
+    });
+    return { kind: "wheel-reach", offsets, corner: corner ? { x: corner[0], y: corner[1] } : null };
   };
-  const right = root.clientWidth - 1;
-  const bottom = root.clientHeight - 1;
-  for (const [left, top] of [
-    [0, 0],
-    [right, 0],
-    [right, bottom],
-    [0, bottom],
-  ]) {
-    let hit = document.elementFromPoint(left, top);
-    for (let depth = 0; hit && hit.shadowRoot && depth < 32; depth += 1) {
-      const inner = hit.shadowRoot.elementFromPoint(left, top);
-      if (!inner || inner === hit) break;
-      hit = inner;
-    }
-    if (hit && !takesWheel(hit)) return { x: left, y: top };
+  if (!settle) return read();
+  // A page nobody sees draws no frame: it is not waited for, and its offsets
+  // are not taken for settled. Nor are those of a page that drew none in time.
+  if (document.visibilityState !== "visible") return { ...read(), settled: false };
+  return new Promise((resolve) => {
+    const late = setTimeout(() => resolve({ ...read(), settled: false }), 500);
+    let frames = 0;
+    const frame = () => {
+      frames += 1;
+      if (frames < 2) {
+        requestAnimationFrame(frame);
+        return;
+      }
+      clearTimeout(late);
+      resolve({ ...read(), settled: true });
+    };
+    requestAnimationFrame(frame);
+  });
+}
+
+// What the page answered wheelReachInPage, or null when it did not say.
+function wheelReach(answer) {
+  if (!answer || answer.kind !== "wheel-reach" || !Array.isArray(answer.offsets) || !answer.offsets.every(Number.isFinite)) {
+    return null;
   }
-  return null;
+  const corner = answer.corner;
+  return {
+    offsets: answer.offsets.slice(0, 64),
+    corner: corner && Number.isFinite(corner.x) && Number.isFinite(corner.y) ? { x: corner.x, y: corner.y } : null,
+    settled: answer.settled === true,
+  };
 }
 
 async function viewport(page) {
@@ -9888,26 +9953,36 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
     // starts at the view's top-left corner. Over a page that scrolls in a
     // pane of its own, with a pinned side bar or header in that corner, the
     // wheel went to the bar and scrolled nothing, and the reading still said
-    // to scroll down to read on. There the pointer is put in the middle of
-    // the view first, over what a person reads. While the document itself
-    // can scroll that way, the middle is the wrong place: a map, a frame or a
-    // list that scrolls by itself takes the wheel there, and the page stays
-    // where it was. Then the pointer is put where the page says the wheel
-    // reaches the document.
-    const documentPoint = await page
-      .evaluate(documentWheelPoint, { kind: "document-wheel-point", x, y })
-      .catch(() => null);
-    const wheelAt =
-      documentPoint && Number.isFinite(documentPoint.x) && Number.isFinite(documentPoint.y)
-        ? documentPoint
-        : viewportW && viewportH
-          ? { x: viewportW / 2, y: viewportH / 2 }
-          : null;
-    if (wheelAt) {
-      await page.mouse.move(wheelAt.x, wheelAt.y);
+    // to scroll down to read on. The pointer is put in the middle of the
+    // view first, over what a person reads.
+    const middle = viewportW && viewportH ? { x: viewportW / 2, y: viewportH / 2 } : null;
+    const reach = (settle) =>
+      page
+        .evaluate(wheelReachInPage, { kind: "wheel-reach", x, y, at: middle, settle })
+        .then(wheelReach, () => null);
+    const before = middle ? await reach(false) : null;
+    if (middle) {
+      await page.mouse.move(middle.x, middle.y);
     }
     await page.mouse.wheel(x, y);
     await page.waitForTimeout(200);
+    // In the middle a map that zooms, or a list at its end that keeps scrolls
+    // to itself, takes the wheel and scrolls nothing, on a page whose document
+    // has room to scroll: every scroll then left the page where it was. When
+    // nothing around the middle moved, the wheel is made once more where the
+    // page says it reaches the document.
+    if (before && before.corner) {
+      const after = await reach(true);
+      const still =
+        after !== null && after.settled && after.offsets.length === before.offsets.length &&
+        after.offsets.every((offset, index) => Math.abs(offset - before.offsets[index]) < 1);
+      if (still) {
+        assertStepOnTime();
+        await page.mouse.move(before.corner.x, before.corner.y);
+        await page.mouse.wheel(x, y);
+        await page.waitForTimeout(200);
+      }
+    }
     page = await resolveExpectedPage(browser);
     return withActivity(await snapshotForResult(page), stepActivity(page, "scroll", readingApproval()));
   }

@@ -1149,10 +1149,22 @@ const makePage = (targetId, opened = null) => {
         if (markPath) fs.writeFileSync(markPath, "withheld");
         return Boolean(markPath);
       }
-      // Where a wheel reaches the document itself: "scroll-document" is a
-      // page whose document scrolls, with its top-left corner taken. Every
-      // other page scrolls in a pane of its own or not at all.
-      if (arg && arg.kind === "document-wheel-point") return mode === "scroll-document" ? { x: 799, y: 0 } : null;
+      // What a scroll's wheel in the middle of the view moved, asked before
+      // it and again after it. On three pages the document has room to
+      // scroll, and a wheel reaches it in the view's top-right corner: on
+      // "scroll-taken" something in the middle took the wheel and scrolled
+      // nothing, on "scroll-document" the document moved, and on
+      // "scroll-unsettled" the page drew no frame to tell by. Every other
+      // page scrolls in a pane of its own.
+      if (arg && arg.kind === "wheel-reach") {
+        const documentScrolls = ["scroll-taken", "scroll-document", "scroll-unsettled"].includes(mode);
+        return {
+          kind: "wheel-reach",
+          offsets: mode === "scroll-document" && arg.settle ? [0, 720] : [0, 0],
+          corner: documentScrolls ? { x: 799, y: 0 } : null,
+          settled: arg.settle === true && mode !== "scroll-unsettled",
+        };
+      }
       return undefined;
     },
     url: () => currentUrl,
@@ -1244,8 +1256,8 @@ const makePage = (targetId, opened = null) => {
           nth: (ordinal) => ({ elementHandle: async () => handleAt(ordinal) }),
           elementHandles: async () => controlsFor(targetId).map((_, ordinal) => handleAt(ordinal)),
         },
-    // "scroll-in-pane" and "scroll-document" record where the pointer was put
-    // and what it wheeled.
+    // The "scroll-" pages record where the pointer was put and what it
+    // wheeled.
     mouse: {
       move: async (x, y) => {
         if (mode.startsWith("scroll-") && clickLogPath) fs.appendFileSync(clickLogPath, `move ${x} ${y}\n`);
@@ -14826,8 +14838,8 @@ fn a_covered_click_is_refused_at_once_in_words() {
 /// A scroll is a wheel at the pointer, and each command's pointer starts at the view's top-left
 /// corner. On a page that scrolls in a pane of its own, with a pinned side bar or header in that
 /// corner, the wheel went to the bar and scrolled nothing, while the reading still said to scroll
-/// down to read on (seen in a real browser, Nov 27: a 720 px wheel left such a pane at 0). There
-/// the pointer is put in the middle of the view first.
+/// down to read on (seen in a real browser, Nov 27: a 720 px wheel left such a pane at 0). The
+/// pointer is put in the middle of the view first.
 #[test]
 fn a_scroll_wheels_in_the_middle_of_the_view() {
     let fixture = EmbeddedControllerFixture::new();
@@ -14851,31 +14863,42 @@ fn a_scroll_wheels_in_the_middle_of_the_view() {
     );
 }
 
-/// While the document itself can scroll, the middle of the view is the wrong place: a map, a
-/// frame or a list that scrolls by itself takes the wheel there and the page stays where it was
-/// (seen in a real browser, Dec 4: with a map there, a 720 px wheel from the middle left the page
-/// at 0). The top-left corner is no better when a side list scrolls there. The wheel goes where
-/// the page says it reaches the document.
+/// In the middle of the view a map that zooms, or a list at its end that keeps scrolls to itself,
+/// takes the wheel and scrolls nothing, though the page's document has room to scroll: every
+/// scroll left such a page where it was (seen in a real browser, Dec 4: a 720 px wheel over a map
+/// left the page at 0). When nothing around the middle moved, the wheel is made once more where
+/// the page says it reaches the document. A page that moved gets no second wheel, and neither
+/// does one that drew no frame to tell by.
 #[test]
-fn a_scroll_wheels_where_it_reaches_the_document() {
-    let fixture = EmbeddedControllerFixture::new();
-    fixture.routine_snapshot("scroll-document");
-    let output = fixture
-        .command_for_with_timeout(
-            "scroll-document",
-            "page-target",
-            "POST",
-            "/v1/scroll",
-            Some(r#"{"x":0,"y":720}"#),
-            "100",
-        )
-        .output()
-        .expect("scroll");
-    payload_of(&output);
-    assert_eq!(
-        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
-        "move 799 0\nwheel 0 720\n"
-    );
+fn a_scroll_that_moved_nothing_is_made_again_where_it_reaches_the_document() {
+    for (mode, wheels) in [
+        (
+            "scroll-taken",
+            "move 400 300\nwheel 0 720\nmove 799 0\nwheel 0 720\n",
+        ),
+        ("scroll-document", "move 400 300\nwheel 0 720\n"),
+        ("scroll-unsettled", "move 400 300\nwheel 0 720\n"),
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        fixture.routine_snapshot(mode);
+        let output = fixture
+            .command_for_with_timeout(
+                mode,
+                "page-target",
+                "POST",
+                "/v1/scroll",
+                Some(r#"{"x":0,"y":720}"#),
+                "100",
+            )
+            .output()
+            .expect("scroll");
+        payload_of(&output);
+        assert_eq!(
+            std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+            wheels,
+            "{mode}"
+        );
+    }
 }
 
 /// A click under routine browsing, against the run `routine_snapshot` prepared: "100" fails any
