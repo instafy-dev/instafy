@@ -2711,8 +2711,11 @@ pub fn revert_paths(
     let _embedded_guard = EmbeddedGitDirGuard::hide(workspace_root, &touched_refs)
         .map_err(|error| OriginError::internal(error.to_string()))?;
 
-    let has_head =
-        git_status_success(workspace_root, &["rev-parse", "--verify", "HEAD"]).unwrap_or(false);
+    // Without a `HEAD` every path is removed, so a question git could not be
+    // asked (a config it cannot read, a git that did not start) is not a
+    // "no": the discard fails, and nothing moves.
+    let has_head = git_status_success(workspace_root, &["rev-parse", "--verify", "HEAD"])
+        .map_err(|error| OriginError::internal(error.to_string()))?;
 
     let mut reverted = Vec::new();
     let mut removed = Vec::new();
@@ -3664,6 +3667,43 @@ mod tests {
         assert!(
             !argv.contains("kept.txt") && !argv.contains("fresh.txt"),
             "{argv}"
+        );
+        Ok(())
+    }
+
+    /// A discard removes a file `HEAD` lacks, and whether there is a `HEAD`
+    /// is asked of git. A question git could not be asked was taken for a
+    /// "no": with a config git cannot read, a discard removed every file it
+    /// was to put back, as if nothing had ever been saved. It fails then,
+    /// and nothing moves.
+    #[test]
+    fn a_discard_that_cannot_ask_git_removes_nothing() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let workspace_dir = sandbox.path().join("workspace");
+        fs::create_dir_all(&workspace_dir)?;
+        init_repo(&workspace_dir, "main")?;
+        run_git(&workspace_dir, &["config", "user.name", "Instafy Test"])?;
+        run_git(
+            &workspace_dir,
+            &["config", "user.email", "playwright@instafy.dev"],
+        )?;
+        fs::write(workspace_dir.join("kept.txt"), "kept\n")?;
+        run_git(&workspace_dir, &["add", "-A"])?;
+        run_git(&workspace_dir, &["commit", "-m", "init"])?;
+        fs::create_dir_all(workspace_dir.join(".instafy"))?;
+        fs::rename(
+            workspace_dir.join(".git"),
+            workspace_dir.join(".instafy").join(".git"),
+        )?;
+        fs::write(workspace_dir.join("kept.txt"), "edited\n")?;
+        // A section that never closes: git reads none of this config, so no
+        // command of the service starts.
+        fs::write(workspace_dir.join(".instafy/.git/config"), "[core\n")?;
+
+        assert!(revert_paths(&workspace_dir, &["kept.txt".to_string()]).is_err());
+        assert_eq!(
+            fs::read_to_string(workspace_dir.join("kept.txt"))?,
+            "edited\n"
         );
         Ok(())
     }
