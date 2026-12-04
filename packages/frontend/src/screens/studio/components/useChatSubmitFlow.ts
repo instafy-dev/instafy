@@ -57,6 +57,12 @@ export type SubmitMessageFn = (
      */
     automatic?: boolean;
     /**
+     * The override is the composer's own draft, not a message from elsewhere:
+     * a restored stash, sent as an override to keep the recipients it was
+     * stashed with. The images in the tray go with it.
+     */
+    fromComposer?: boolean;
+    /**
      * Called when the message was put in a send queue behind a busy agent
      * instead of being sent. It goes out later, though the submit resolves
      * `false`.
@@ -374,6 +380,10 @@ export function useChatSubmitFlow({
     const allowWhileBusy = options?.allowWhileBusy ?? false;
     const requestedIntent = options?.intent ?? "send";
     const automatic = options?.automatic === true;
+    // A programmatic send (an Undo chip, a retry, a site's Ask Octo) carries
+    // its own text and no image: the images in the tray are for the person's
+    // next message, and go with a send from the composer alone.
+    const carriedImages = !override || options?.fromComposer === true ? imageFiles : [];
     const {
       agentSelection,
       browserLaunchMode,
@@ -393,7 +403,7 @@ export function useChatSubmitFlow({
       browserTargetingEnabled: !personalBrowserActive && !automatic,
       browserSessionOpen,
       hasHiddenBrowserSession,
-      imageAttachmentCount: imageFiles.length,
+      imageAttachmentCount: carriedImages.length,
       inputValue,
       override,
       pendingBrowserLaunchMode,
@@ -584,7 +594,7 @@ export function useChatSubmitFlow({
         : requestedIntent;
 
     if (effectiveIntent === "queue" || effectiveIntent === "steer") {
-      if (imageFiles.length > 0) {
+      if (carriedImages.length > 0) {
         showStatus(
           effectiveIntent === "steer"
             ? "Steer currently supports text only. Remove image attachments first."
@@ -762,7 +772,7 @@ export function useChatSubmitFlow({
       activeProjectId,
       allowWhileBusy: allowWhileBusy || participationBypassesBusySerialization,
       appendMessages,
-      attachedImageCount: imageFiles.length,
+      attachedImageCount: carriedImages.length,
       // Clearing is conditional on the composer still holding the text that was
       // queued — the same match performSubmit and the steer path make. Passing
       // the live composer value instead would always match itself and so wipe
@@ -836,14 +846,13 @@ export function useChatSubmitFlow({
       }
     }
 
-    const submitImageFiles = override ? [] : imageFiles;
     const invitePromptRequest = await resolvePrivateConversationInvitePrompt({
       activeConversationId,
       browserLaunchMode: shouldApplyNewBrowserLaunch ? browserLaunchMode : null,
       browserPageTarget: shouldApplyBrowserPageTarget ? browserPageTarget : null,
       controllerId,
       editorState,
-      imageFiles: submitImageFiles,
+      imageFiles: carriedImages,
       isPrivateConversation: activeConversationEntry?.visibility === "private",
       listConversationParticipants: listConversationParticipants,
       message: messageToSend,
@@ -867,7 +876,7 @@ export function useChatSubmitFlow({
       message: dispatchedMessage,
       composerMessage: messageToSend,
       editorState,
-      imageFiles: submitImageFiles,
+      imageFiles: carriedImages,
       metadata: submitMetadata,
       runtimeOverride: submitRuntimeOverride,
       expectedLaneIdle: !allowWhileBusy && !participationBypassesBusySerialization,
