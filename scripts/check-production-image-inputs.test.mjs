@@ -174,6 +174,8 @@ test("runtime image inputs reject the vulnerable Chromium and Go crypto baseline
   assert.match(webrtcSenderModule, /^\s*golang\.org\/x\/crypto v0\.58\.0 \/\/ indirect$/mu);
   // x/net 0.62.0 fixes CVE-2026-78661 in the sender's HTML parser dependency.
   assert.match(webrtcSenderModule, /^\s*golang\.org\/x\/net v0\.62\.0 \/\/ indirect$/mu);
+  // pion/dtls 3.1.14 fixes CVE-2026-135388, CVE-2026-135389, CVE-2026-135390 and CVE-2026-135392.
+  assert.match(webrtcSenderModule, /^\s*github\.com\/pion\/dtls\/v3 v3\.1\.14 \/\/ indirect$/mu);
 });
 
 test("base runtime explicitly refreshes inherited gzip, PCRE2, SQLite, apt and zstd and rejects obsolete versions", () => {
