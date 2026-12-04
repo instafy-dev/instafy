@@ -19,6 +19,13 @@ function touchPointerEvent(
   return event as unknown as PointerEvent;
 }
 
+/** A mouse's pointer event at `timeStamp`, with the `detail` of 0 every pointer event has. */
+function mousePointerEvent(type: string, timeStamp: number, options: MouseEventInit): PointerEvent {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...options });
+  Object.defineProperty(event, "timeStamp", { configurable: true, value: timeStamp });
+  return event as unknown as PointerEvent;
+}
+
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -656,6 +663,128 @@ describe("attachRemoteBrowserInput", () => {
 
     expect(gutterMove.defaultPrevented).toBe(true);
     expect(send).not.toHaveBeenCalled();
+    binding.dispose();
+  });
+
+  it("counts a mouse's presses, so a double click and a triple click reach the remote page", () => {
+    const element = document.createElement("canvas");
+    element.tabIndex = 0;
+    element.getBoundingClientRect = () =>
+      ({ left: 10, top: 20, width: 400, height: 400 }) as DOMRect;
+    setRemoteBrowserSurfaceContentSize(element, 1280, 720);
+    document.body.append(element);
+    const send = vi.fn();
+    const binding = attachRemoteBrowserInput(element, {
+      getViewport: () => ({
+        width: 1280,
+        height: 720,
+        dpr: 1,
+        deviceWidth: 1280,
+        deviceHeight: 720,
+      }),
+      send,
+    });
+    const press = (time: number, options: MouseEventInit = {}) =>
+      element.dispatchEvent(
+        mousePointerEvent("pointerdown", time, {
+          button: 0,
+          buttons: 1,
+          clientX: 210,
+          clientY: 220,
+          ...options,
+        }),
+      );
+    const release = (time: number, options: MouseEventInit = {}) =>
+      element.dispatchEvent(
+        mousePointerEvent("pointerup", time, {
+          button: 0,
+          buttons: 0,
+          clientX: 210,
+          clientY: 220,
+          ...options,
+        }),
+      );
+    const click = (time: number, options: MouseEventInit = {}) => {
+      press(time, options);
+      release(time + 60, options);
+    };
+    const sentClicks = () => {
+      const clicks = send.mock.calls.map(([message]) => `${message.kind}:${message.clickCount}`);
+      send.mockClear();
+      return clicks;
+    };
+
+    // The same button again, soon and near: a double click, then a triple
+    // click, which is as far as the count goes.
+    click(1_000);
+    click(1_300);
+    click(1_600);
+    click(1_900);
+    expect(sentClicks()).toEqual([
+      "mousePressed:1",
+      "mouseReleased:1",
+      "mousePressed:2",
+      "mouseReleased:2",
+      "mousePressed:3",
+      "mouseReleased:3",
+      "mousePressed:3",
+      "mouseReleased:3",
+    ]);
+
+    // A pause, a move away and another button each start over.
+    click(5_000);
+    click(5_501);
+    click(5_600, { clientX: 230 });
+    click(5_700, { clientX: 230, button: 2 });
+    click(5_800, { clientX: 232, button: 2 });
+    expect(sentClicks()).toEqual([
+      "mousePressed:1",
+      "mouseReleased:1",
+      "mousePressed:1",
+      "mouseReleased:1",
+      "mousePressed:1",
+      "mouseReleased:1",
+      "mousePressed:1",
+      "mouseReleased:1",
+      "mousePressed:2",
+      "mouseReleased:2",
+    ]);
+
+    // A double click whose release lands in the gutter still ends as one, at
+    // the press's own point.
+    click(9_000);
+    press(9_200);
+    release(9_300, { clientY: 60 });
+    expect(send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: "mouseReleased", x: 640, y: 360, clickCount: 2 }),
+    );
+    expect(sentClicks()).toEqual([
+      "mousePressed:1",
+      "mouseReleased:1",
+      "mousePressed:2",
+      "mouseReleased:2",
+    ]);
+
+    // A touch tap is one click, however soon the next one follows.
+    for (const pointerId of [1, 2]) {
+      for (const type of ["pointerdown", "pointerup"]) {
+        element.dispatchEvent(
+          touchPointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            clientX: 210,
+            clientY: 220,
+            pointerId,
+          }),
+        );
+      }
+    }
+    expect(sentClicks()).toEqual([
+      "mousePressed:1",
+      "mouseReleased:1",
+      "mousePressed:1",
+      "mouseReleased:1",
+    ]);
     binding.dispose();
   });
 
