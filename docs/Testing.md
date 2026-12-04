@@ -848,7 +848,8 @@ longer hold a backend release.
   that its manifest archive matches the recorded artifact digest. It then builds,
   scans and smokes the base and webdev images natively on `ubuntu-24.04-arm`,
   re-scans the two reused amd64 digests straight from the registry
-  (anonymously, same pinned Trivy and flags), and only then creates the `<sha>`
+  (anonymously, same pinned Trivy, flags and
+  [scan exceptions](#image-scan-exceptions)), and only then creates the `<sha>`
   and `webdev-<sha>` indexes. Each index must hold exactly the sealed amd64 image
   and this run's arm64 image. It seals `runtime-agent-multiarch-manifest`
   (`kind: runtime-agent-multiarch`, with the production run ID, its manifest
@@ -926,7 +927,8 @@ runtime cells of `publish-runtime-agent-multiarch.yml` (base and webdev on
 builds them). Each cell uses the publisher's
 Dockerfile, target, platform and build arguments, the same pinned Trivy binary
 and the same blocking scan: vulnerabilities and secrets, HIGH and CRITICAL,
-fixed versions only, no ignore file. Webdev cells also run the Shared Browser
+fixed versions only, and no ignore file other than the dated
+[image scan exceptions](#image-scan-exceptions). Webdev cells also run the Shared Browser
 start check that publication requires. The runtime build reads the publisher's
 layer cache anonymously and always rebuilds the final stage, so OS and npm
 packages are as current as a release would get them.
@@ -976,15 +978,73 @@ When it fails:
    only that attempt's failures. An arm64-only failure does not hold a
    production release, which is amd64 only, but the arm64 lane's own scan keeps
    the arm64 images and multi-arch tags back until it passes.
-5. Never make the scan pass by weakening it. The flags, the empty ignore file
+5. Never make the scan pass by weakening it. The flags, the exception file
    and the pinned Trivy must stay identical to the publishers';
    `scripts/check-image-scan-workflow.test.mjs` derives them from all three
-   publisher files and fails on any difference.
+   publisher files and fails on any difference. A finding that has a fixed
+   version nothing can install yet is handled only as a dated
+   [image scan exception](#image-scan-exceptions).
 
 `node --test scripts/check-image-scan-workflow.test.mjs` checks that the cells,
 build inputs, Trivy pin and scan flags match the publishers, that nothing writes
 to a registry, the permission and trigger rules, and the summary and issue
 reporting against a stub `gh`.
+
+## Image scan exceptions
+
+`docker/image-scan-exceptions.yaml` lists findings the image scan does not
+report. It is the only ignore file any scan reads. The gate and the findings
+listing of the nightly scan, the gate of each publisher and the multi-arch
+lane's re-scan of the sealed amd64 images all pass it to Trivy with
+`--ignorefile`, and each takes it from the commit it scans. The scan jobs and
+the publishers' build jobs read it from their checkout of that commit. The
+multi-arch assemble job has no other use for the source, so it checks out that
+one file at the release commit. Trivy treats an ignore file it cannot find as
+empty and says nothing, so every blocking scan step first fails if the file is
+missing or unreadable.
+
+An exception accepts a known finding for a limited time, which relaxes a
+security gate. A maintainer decides each one in a pull request that states the
+reason. The rules:
+
+- **When.** Only for a finding with no usable fix: a fixed version exists (the
+  scan already skips findings without one), but nothing can install it in the
+  image today. A finding whose fix can be installed is fixed, not excepted.
+- **What an entry holds.** Exactly four keys. `id` is one CVE or GHSA id.
+  `paths` lists the exact files Trivy reports the finding in, without
+  wildcards, so the same package anywhere else in an image still fails the
+  scan. `expired_at` is a date. `statement` gives the reason and the tracking
+  issue. The file holds the `vulnerabilities` list and nothing else. Trivy
+  ignores a key it does not know, so a misspelt `paths` would cover every file
+  and a misspelt `expired_at` would never expire.
+- **Expiry.** Trivy itself stops honouring an entry when its `expired_at` date
+  begins (00:00 UTC). From then on the nightly scan and the publishers fail on
+  the finding again, until it is fixed or a new pull request decides again.
+  Nothing in this repository has to remember the date.
+- **Removal.** Remove an entry in the pull request that makes its fix
+  installable. The path filter runs the scan cells on that pull request, so a
+  finding that is still present fails that run. When the last entry goes, keep
+  the file with `vulnerabilities: []`, because the scan steps require it.
+
+Each cell's job summary says how many exceptions the scan read and when the
+next one ends.
+
+The mechanism was proven when the first entries were added, with the pinned
+Trivy 0.72.0 on a hosted runner and fixture images that hold tar 7.5.22 at the
+two listed `usr/local/lib` paths. With an empty ignore file the scan failed on
+all 38 findings (19 advisories in two copies). With the entries it passed. An
+image with a third copy at a path the entries do not list still failed, on
+that copy's 19 findings. With `expired_at` set to a past date all 38 findings
+failed again. With one id left out, that advisory's two findings failed.
+
+`node --test scripts/check-image-scan-exceptions.test.mjs` checks the file's
+shape and rules, that every Trivy command in the workflows reads this file and
+has no other flag or `TRIVY_` variable that changes what a scan reports, that
+each scanning job takes the file from one checkout of the commit it scans, and
+that the entries for the tar copies npm and pnpm vendor last only while
+`docker/runtime/Dockerfile` still installs the tar version they cover.
+`node --test scripts/check-runtime-multiarch-workflow.test.mjs` runs the
+publishers' scan steps against a stub `trivy`, with and without the file.
 
 ## Runtime image layer cache
 

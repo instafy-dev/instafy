@@ -874,6 +874,14 @@ test("runtime publication scans each native architecture before registry login",
     assert.match(beforeLogin, /--scanners vuln,secret/u);
     assert.match(beforeLogin, /--severity HIGH,CRITICAL/u);
     assert.match(beforeLogin, /--exit-code 1/u);
+    // The gate's only ignore file is the dated exception list checked in at
+    // the commit being published. An empty file, a file from anywhere else or
+    // a second ignore file would change what the gate lets through.
+    const scan = workflowStep(source, "Scan audit image");
+    assert.deepEqual([...scan.matchAll(/^ +scan_exceptions=(.*)$/gmu)].map((match) => match[1]),
+      ['"docker/image-scan-exceptions.yaml"']);
+    assert.deepEqual([...scan.matchAll(/--ignorefile (.*) \\$/gmu)].map((match) => match[1]), ['"$scan_exceptions"']);
+    assert.doesNotMatch(source, /empty[-_]ignore|\.trivyignore|--ignore-policy/u);
     // Trivy pinning must be enforced, not just declared as matrix data:
     // download -> checksum verification -> extraction -> version equality.
     assert.match(beforeLogin, /TRIVY_VERSION: "0\.72\.0"/u);
