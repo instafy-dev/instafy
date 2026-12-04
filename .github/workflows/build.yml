@@ -1788,7 +1788,9 @@ jobs:
               && github.workflow_sha == github.sha
               && fromJSON(format('{{"group":"org/instafy-ci-main","labels":["self-hosted","Linux","ARM64","instafy-ci-bootstrap-{0}-{1}-{2}-public-rust-test-agent","instafy-ci-trust-main"]}}', github.repository_id, github.run_id, github.run_attempt)))
           || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    # Setup, the code-mode host build and a 17 to 21 minute suite take 24 to 30
+    # minutes; a 30-minute limit cancelled runs whose tests were still passing.
+    timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target

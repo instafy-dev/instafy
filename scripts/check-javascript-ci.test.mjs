@@ -4,6 +4,7 @@ import { cacheStepRuns, CACHE_REFS, withoutMainOnlyCaches } from "./lib/mainOnly
 import { withoutMergeQueue } from "./lib/mergeQueueTestBaseline.mjs";
 import { withoutSharedPrerequisiteTimeout } from "./lib/sharedBrowserPrerequisitesTestBaseline.mjs";
 import { withoutBrowserUiJobBudget } from "./lib/browserUiBudgetTestBaseline.mjs";
+import { withoutRustAgentTestBudget } from "./lib/rustAgentTestBudgetTestBaseline.mjs";
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -147,7 +148,7 @@ test('only the aggregates\' job if lines differ from the complete reviewed workf
     }
     // The old guard is reconstructed literally; all routes, needs, inline gates,
     // permissions, concurrency, timeouts and step-level always cleanup stay exact.
-    const budgetBaseline = withoutBrowserUiJobBudget(workflow.file, workflow.text);
+    const budgetBaseline = withoutRustAgentTestBudget(workflow.file, withoutBrowserUiJobBudget(workflow.file, workflow.text));
     const original = withoutSharedPrerequisiteTimeout(workflow.file, withoutMainOnlyCaches(workflow.file, budgetBaseline)).replaceAll(aggregateIf, '    if: ${{ always() }}');
     assert.equal(createHash('sha256').update(original).digest('hex'), workflow.previousHash, workflow.file);
   }
