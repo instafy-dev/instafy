@@ -5123,6 +5123,204 @@ mod tests {
         cleanup
     }
 
+    /// A later turn of the same message, queued with its run in
+    /// `conversation_id`, that waits for the turns of `earlier`
+    /// (`crate::message_turns`): its job and its run.
+    async fn queue_a_turn_that_waits_for(
+        connection: &tokio_postgres::Client,
+        project_id: Uuid,
+        conversation_id: Uuid,
+        earlier: &[Uuid],
+    ) -> anyhow::Result<(Uuid, Uuid)> {
+        let (job_id, run_id) = (Uuid::new_v4(), Uuid::new_v4());
+        connection
+            .execute(
+                "insert into runs (id, project_id, conversation_id, run_type, status)
+                 values ($1, $2, $3, 'prompt', 'queued')",
+                &[&run_id, &project_id, &conversation_id],
+            )
+            .await?;
+        connection
+            .execute(
+                "insert into agent_jobs
+                     (id, project_id, run_id, conversation_id, status, payload, after_job_ids)
+                 values ($1, $2, $3, $4, 'queued', '{}'::jsonb, nullif($5::uuid[], '{}'))",
+                &[&job_id, &project_id, &run_id, &conversation_id, &earlier],
+            )
+            .await?;
+        Ok((job_id, run_id))
+    }
+
+    /// A later turn of a message waits, queued and without a stamp of its
+    /// own, for the turns before it. When nothing resumes an interrupted turn
+    /// and the expiry gives it up, the turn that waited for it is given up
+    /// with it, for the same stop, and so is a turn that waited only for
+    /// that one. Left queued, they would start by themselves whenever a
+    /// runtime next appeared, after their sender was told to send the message
+    /// again. Queued work that waited for none of them is not the expiry's.
+    #[tokio::test]
+    async fn an_expired_turn_takes_the_turns_that_waited_for_it() -> anyhow::Result<()> {
+        use crate::tests_managed_ai_refund::seed_reserved_managed_ai_prompt;
+        use serde_json::json;
+        use tokio_postgres::types::Json as PgJson;
+
+        let Some(fixture) = seed_reserved_managed_ai_prompt("expired-earlier-turn").await? else {
+            eprintln!("skipping waiting turn expiry test: TEST_DATABASE_URL not set");
+            return Ok(());
+        };
+        let test_result: anyhow::Result<()> = async {
+            let connection = fixture.pool.get().await?;
+            connection
+                .execute(
+                    "update runtimes set status = 'stopped' where project_id = $1",
+                    &[&fixture.project_id],
+                )
+                .await?;
+            let conversation_id: Uuid = connection
+                .query_one(
+                    "select conversation_id from agent_jobs where id = $1",
+                    &[&fixture.job_id],
+                )
+                .await?
+                .get(0);
+            // "@a do x, @b then do y, @c do z": @b's turn waits for @a's, and
+            // @c's, a Claude Code agent's, only for @b's.
+            let (second_job, second_run) = queue_a_turn_that_waits_for(
+                &connection,
+                fixture.project_id,
+                conversation_id,
+                &[fixture.job_id],
+            )
+            .await?;
+            let (third_job, third_run) = queue_a_turn_that_waits_for(
+                &connection,
+                fixture.project_id,
+                conversation_id,
+                &[second_job],
+            )
+            .await?;
+            let (other_job, other_run) =
+                queue_a_turn_that_waits_for(&connection, fixture.project_id, conversation_id, &[])
+                    .await?;
+            requeue_as_a_stop_did(
+                &connection,
+                fixture.job_id,
+                fixture.run_id,
+                "user_stop",
+                super::REQUEUED_JOB_EXPIRY_SECONDS + 60,
+            )
+            .await?;
+            drop(connection);
+
+            let _watch = fixture.state.events.watch_project(fixture.project_id);
+            let mut events = fixture.state.events.subscribe();
+            super::expire_stale_requeued_jobs(
+                &fixture.state,
+                &mut super::TickConnection::new(&fixture.state.pool),
+            )
+            .await?;
+
+            let connection = fixture.pool.get().await?;
+            for (what, job_id, run_id) in [
+                ("the interrupted turn", fixture.job_id, fixture.run_id),
+                ("the turn that waited for it", second_job, second_run),
+                ("the turn that waited for that one", third_job, third_run),
+            ] {
+                let job = connection
+                    .query_one(
+                        "select status, outcome, error_message,
+                                payload ->> 'requeuedReason' as requeued_reason
+                         from agent_jobs where id = $1",
+                        &[&job_id],
+                    )
+                    .await?;
+                assert_eq!(job.get::<_, String>("status"), "failed", "{what}");
+                assert_eq!(
+                    job.get::<_, Option<String>>("outcome").as_deref(),
+                    Some("expired"),
+                    "{what}"
+                );
+                assert_eq!(
+                    job.get::<_, Option<String>>("error_message").as_deref(),
+                    Some(super::REQUEUED_JOB_EXPIRED_MESSAGE),
+                    "{what}"
+                );
+                assert_eq!(
+                    job.get::<_, Option<String>>("requeued_reason").as_deref(),
+                    Some("user_stop"),
+                    "{what}"
+                );
+                let run = connection
+                    .query_one(
+                        "select status, last_message from runs where id = $1",
+                        &[&run_id],
+                    )
+                    .await?;
+                assert_eq!(run.get::<_, String>("status"), "failed", "{what}");
+                assert_eq!(
+                    run.get::<_, Option<String>>("last_message").as_deref(),
+                    Some(super::REQUEUED_JOB_EXPIRED_MESSAGE),
+                    "{what}"
+                );
+                // The conversation is told once, for this turn's own run.
+                let messages = connection
+                    .query(
+                        "select content, metadata from conversation_messages
+                         where conversation_id = $1 and role = 'assistant' and run_id = $2",
+                        &[&conversation_id, &run_id],
+                    )
+                    .await?;
+                assert_eq!(messages.len(), 1, "{what}");
+                assert_eq!(
+                    messages[0].get::<_, String>("content"),
+                    super::REQUEUED_JOB_EXPIRED_MESSAGE,
+                    "{what}"
+                );
+                let metadata = messages[0]
+                    .get::<_, PgJson<serde_json::Value>>("metadata")
+                    .0;
+                assert_eq!(
+                    metadata["kind"],
+                    json!(super::INTERRUPTED_RUN_EXPIRED_CODE),
+                    "{what}"
+                );
+                assert_eq!(metadata["interruptionReason"], json!("user_stop"), "{what}");
+                assert_eq!(metadata["jobId"], json!(job_id), "{what}");
+            }
+            let other = connection
+                .query_one(
+                    "select j.status as job_status, r.status as run_status
+                     from agent_jobs j join runs r on r.id = j.run_id
+                     where j.id = $1 and r.id = $2",
+                    &[&other_job, &other_run],
+                )
+                .await?;
+            assert_eq!(other.get::<_, String>("job_status"), "queued");
+            assert_eq!(other.get::<_, String>("run_status"), "queued");
+            drop(connection);
+
+            let mut failed_runs = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                if event.project_id == Some(fixture.project_id) && event.kind == "run.completed" {
+                    assert_eq!(
+                        event.data["failureCode"],
+                        json!(super::INTERRUPTED_RUN_EXPIRED_CODE)
+                    );
+                    failed_runs.push(event.run_id);
+                }
+            }
+            failed_runs.sort();
+            let mut expected = vec![Some(fixture.run_id), Some(second_run), Some(third_run)];
+            expected.sort();
+            assert_eq!(failed_runs, expected);
+            Ok(())
+        }
+        .await;
+        let cleanup = fixture.cleanup().await;
+        test_result?;
+        cleanup
+    }
+
     /// Queue a follow-up from the owner of `fixture` in `conversation_id`,
     /// queued `age_seconds` ago, the way the send queue stores one.
     async fn queue_a_follow_up(
