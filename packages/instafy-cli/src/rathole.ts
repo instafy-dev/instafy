@@ -5,7 +5,11 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-const DEFAULT_VERSION = process.env.RATHOLE_VERSION ?? "latest";
+// The rathole line the tunnel broker stack and Desktop run (docker/runtime/Dockerfile,
+// packages/desktop-runtime-agent/src/rathole.ts), not whatever upstream released last: Desktop's
+// copy records that newer client builds broke self-hosted tunnel handshakes. A RATHOLE_VERSION
+// that is set but empty names no version, so it is this one too; `latest` has to be asked for.
+const DEFAULT_VERSION = process.env.RATHOLE_VERSION?.trim() || "v0.5.0";
 const DEFAULT_CACHE_DIR =
   process.env.RATHOLE_CACHE_DIR ?? path.join(os.homedir(), ".instafy", "rathole");
 
@@ -22,7 +26,7 @@ type InstallPlan =
 
 export async function ensureRatholeBinary(options: EnsureOptions = {}): Promise<string> {
   const logger = options.logger ?? (() => {});
-  const versionInput = (options.version ?? DEFAULT_VERSION).trim() || "latest";
+  const versionInput = options.version?.trim() || DEFAULT_VERSION;
   const cacheRoot = path.resolve(options.cacheDir ?? DEFAULT_CACHE_DIR);
 
   const plan = resolveInstallPlan();
@@ -135,11 +139,13 @@ function normalizeGithubTag(raw: string): string {
   return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
 }
 
+// The project's own address, as the runtime image uses it. It moved there from rapiz1/rathole,
+// and the old address answers only for as long as nothing else takes that name.
 function buildDownloadUrl(assetName: string, tag: string): string {
   const base =
     tag === "latest"
-      ? "https://github.com/rapiz1/rathole/releases/latest/download"
-      : `https://github.com/rapiz1/rathole/releases/download/${tag}`;
+      ? "https://github.com/rathole-org/rathole/releases/latest/download"
+      : `https://github.com/rathole-org/rathole/releases/download/${tag}`;
   return `${base}/${assetName}`;
 }
 
