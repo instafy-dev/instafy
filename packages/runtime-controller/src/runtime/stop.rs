@@ -3081,7 +3081,8 @@ pub(super) async fn resolve_jobs_for_unavailable_runtime(
                      -- A turn that never started and still waits for an
                      -- earlier agent's turn of its message was not
                      -- interrupted (`message_turns`): it keeps waiting,
-                     -- unpinned, and the requeue expiry never fails it.
+                     -- unpinned and without a stamp of its own. The requeue
+                     -- expiry fails it only with a turn it waits for.
                      payload = case
                          when status = 'queued'
                               and lease_attempts = 0
