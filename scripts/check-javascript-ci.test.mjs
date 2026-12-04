@@ -4,6 +4,8 @@ import { cacheStepRuns, CACHE_REFS, withoutMainOnlyCaches } from "./lib/mainOnly
 import { withoutMergeQueue } from "./lib/mergeQueueTestBaseline.mjs";
 import { withoutSharedPrerequisiteTimeout } from "./lib/sharedBrowserPrerequisitesTestBaseline.mjs";
 import { withoutBrowserUiJobBudget } from "./lib/browserUiBudgetTestBaseline.mjs";
+import { withoutRustAgentTestBudget } from "./lib/rustAgentTestBudgetTestBaseline.mjs";
+import { withoutCargoCacheCompilerKey } from "./lib/cargoCacheCompilerKeyTestBaseline.mjs";
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -75,6 +77,8 @@ const cancellationWorkflows = [
   // clippy check with its clippy component), also bound by check-rust-ci;
   // other commands and authority are exact.
   // Both hashes are taken after reversing the main-only cache change exactly.
+  // Build's also reverses the compiler fingerprint in the Rust cargo cache keys,
+  // which check-rust-ci binds.
   { file: 'build.yml', text: source, keys: ['javascript', 'rust', 'rust-tests'],
     previousHash: '84be16e245967e64bb45448e05853cbbedd527afd06e74d917a487004b7059fa' },
   // The Browser UI rendering aggregate came with the lane's split into parts;
@@ -147,8 +151,8 @@ test('only the aggregates\' job if lines differ from the complete reviewed workf
     }
     // The old guard is reconstructed literally; all routes, needs, inline gates,
     // permissions, concurrency, timeouts and step-level always cleanup stay exact.
-    const budgetBaseline = withoutBrowserUiJobBudget(workflow.file, workflow.text);
-    const original = withoutSharedPrerequisiteTimeout(workflow.file, withoutMainOnlyCaches(workflow.file, budgetBaseline)).replaceAll(aggregateIf, '    if: ${{ always() }}');
+    const budgetBaseline = withoutRustAgentTestBudget(workflow.file, withoutBrowserUiJobBudget(workflow.file, workflow.text));
+    const original = withoutSharedPrerequisiteTimeout(workflow.file, withoutMainOnlyCaches(workflow.file, withoutCargoCacheCompilerKey(workflow.file, budgetBaseline))).replaceAll(aggregateIf, '    if: ${{ always() }}');
     assert.equal(createHash('sha256').update(original).digest('hex'), workflow.previousHash, workflow.file);
   }
 });

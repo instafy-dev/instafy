@@ -629,7 +629,9 @@ coverage and aggregate regressions; these are not live workload qualification.
 five-minute aggregates. The first requires all five compile-check children;
 the second requires all six test children. Each child is independent, uses
 the same exact event commit and recursive submodules, and has a 30-minute
-limit. Missing, skipped, cancelled or failed children fail the corresponding
+limit, except `Rust test runtime agent`, which has 45 minutes: its setup,
+code-mode host build and 17 to 21 minute suite take 24 to 30 minutes.
+Missing, skipped, cancelled or failed children fail the corresponding
 aggregate. Aggregates have no repository permissions or checkout and are
 scheduled only after their children finish; they do not hold a worker while
 waiting for other workers. Only the canceled-main exception above skips them;
@@ -712,17 +714,22 @@ broker workspace and, like the check children, needs no pnpm install or hosted
 disk cleanup.
 Stable native Rust and debug-info settings are unchanged. Each child has its
 own target directory; Cargo caches are partitioned by job, operating system,
-CPU architecture and the exact workspace Cargo lockfiles, with no cross-arch
-or old-lock fallback. Self-hosted Rust compile/test children restore these caches
+CPU architecture, the exact workspace Cargo lockfiles and the installed
+compiler, with no cross-arch, old-lock or other-compiler fallback.
+Self-hosted Rust compile/test children restore these caches
 with the pinned restore-only action; they do not upload caches in a post-job step.
 This keeps an optional large cache save from exhausting the job after its Cargo
 checks pass. A cache miss still runs every command cold and must fit the same
-30-minute limit. GitHub-hosted children save only from `refs/heads/main` (pushes
+job limit. GitHub-hosted children save only from `refs/heads/main` (pushes
 and manual dispatches); pull requests and other refs use the restore-only step
 and read main's entries, because PR-scoped entries would use the shared cache
 budget yet serve only that PR. Keys include every `packages/*/Cargo.lock` with
 no fallback, so a pull request that changes a lockfile compiles cold on each push
-until it merges. The contracts lane's migration-image cache is split by ref only:
+until it merges. Keys end with a fingerprint of `rustc -vV` from the child's own
+`Set up stable Rust` step, because Cargo rebuilds in full a target directory
+another compiler built: after a new stable release each child misses until its
+next passing hosted `main` job saves a fresh entry, and pull requests compile
+cold until then. The contracts lane's migration-image cache is split by ref only:
 it saves from `refs/heads/main` on any runner, self-hosted included, and every
 other ref restores only. Cargo caches hold only `~/.cargo/registry/index`,
 `~/.cargo/registry/cache`, `~/.cargo/git/db` and the target directory; Cargo
@@ -757,13 +764,14 @@ route above; forks, public visibility and unsupported contexts keep hosted runne
 Do not enable this switch before independently enrolling the reviewed workflow
 and all thirteen exact job identities in the runner manager. Its existing
 35-minute worker lifecycle remains sufficient only if the actual cold setup
-and each full child workload fit their allotted window. Before checkout,
+and each full child workload fit their allotted window; the runtime agent test
+child's 45-minute limit is longer than that lifecycle. Before checkout,
 self-hosted children require non-root Linux ARM64, Node22, the ephemeral marker,
 no private environment directory, and native Rust/C build tools. Those checks
 do not prove that native libraries, downloads or workload timings are ready.
 Each self-hosted child then installs the fixed missing native package set
 (`clang`, `lld`, `cmake`, `libcap-dev`, `protobuf-compiler`) in a visible,
-five-minute GitHub step inside the unchanged 30-minute job. The package list
+five-minute GitHub step inside the child's job limit. The package list
 stays unchanged. The install waits at most 120 seconds for the
 DPkg lock if Ubuntu's automatic updater is finishing; it never deletes lock
 files, kills the updater or skips package verification. Lock exhaustion still
