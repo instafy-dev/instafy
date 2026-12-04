@@ -198,6 +198,8 @@ const special = {
   // The same button under a page's own date picker, which the look names.
   "click-covered-by-picker": { description: control("Show details") },
   "click-cover-goes": { description: control("Show details") },
+  // The same button, drawn anew by the page before the first click reaches it.
+  "click-redrawn": { description: control("Show details") },
   // A click Playwright fails with its call log: a plain failure, and one it
   // gave up waiting on.
   "click-playwright-log": { description: control("Show details") },
@@ -973,6 +975,14 @@ const makePage = (targetId, opened = null) => {
       if (mode === "click-error-canary") {
         throw new Error(`element <button data-key="${CANARY}"> is not attached to the DOM`);
       }
+      // "click-redrawn": the page drew the button anew after the step found
+      // it, so the first click has nothing to land on and the button it was
+      // for is out of the page. The one found again takes the next click.
+      if (mode === "click-redrawn" && !redrawn) {
+        redrawn = true;
+        controlLeftPage = true;
+        throw new Error("elementHandle.click: Element is not attached to the DOM");
+      }
       if (mode === "click-playwright-log") {
         throw new Error("elementHandle.click: Element is not attached to the DOM\nCall log:\n\u001b[2m  - attempting click action\u001b[22m\n\u001b[2m    - <div class=\"notice\"> intercepts pointer events\u001b[22m");
       }
@@ -1033,6 +1043,16 @@ const makePage = (targetId, opened = null) => {
       }
     },
   };
+  // Whether "click-redrawn" drew its button anew yet, and whether the button
+  // the failed click was for is still to be reported out of the page: the
+  // step asks once, about that one, before it looks for the button again.
+  let redrawn = false;
+  let controlLeftPage = false;
+  const controlStillInPage = () => {
+    const left = controlLeftPage;
+    controlLeftPage = false;
+    return !left;
+  };
   // Where a click on a control lands, look by look within one step: a toast
   // over "click-cover-goes" fades after the step's second look.
   let landingLooks = 0;
@@ -1077,7 +1097,7 @@ const makePage = (targetId, opened = null) => {
           // The control's card: "around-changed-after-allow" shows another
           // product beside the same control once the person said yes.
           // "carousel-offer-next" shows the next offer's look-alike button in place.
-          ? { connected: true, around: (mode === "around-changed-after-allow" && approvalWasConsumed()) ||
+          ? { connected: controlStillInPage(), around: (mode === "around-changed-after-allow" && approvalWasConsumed()) ||
               mode === "carousel-offer-next"
             ? "Red mug Add to cart" : "Blue mug Add to cart" }
           : controlsFor(targetId)[ordinal],
@@ -14853,6 +14873,31 @@ fn routine_click(fixture: &EmbeddedControllerFixture, mode: &str, body: &str) ->
         .command_for_with_timeout(mode, "page-target", "POST", "/v1/click", Some(body), "100")
         .output()
         .expect("routine click")
+}
+
+/// A page that draws a control anew before a click reaches it leaves that click nothing to land
+/// on, and the step makes it again on the control found again. That is one click: the action
+/// feed listed it twice, and drew its pointer and ripple twice (found in a review, Dec 4).
+#[test]
+fn a_click_made_again_on_a_redrawn_control_is_listed_once() {
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot = fixture.routine_snapshot("click-redrawn");
+    let body = json!({ "index": 0, "snapshotId": snapshot["snapshotId"] }).to_string();
+    payload_of(&routine_click(&fixture, "click-redrawn", &body));
+    // The click that had nothing to land on, then the one that landed.
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        "0\n0\n"
+    );
+    assert_eq!(
+        fixture
+            .action_log()
+            .matches(r#""type":"click","label":"Click \"Show details\"""#)
+            .count(),
+        1,
+        "{}",
+        fixture.action_log()
+    );
 }
 
 /// Playwright's own errors carry a call log of every retry, in terminal colours and naming the
