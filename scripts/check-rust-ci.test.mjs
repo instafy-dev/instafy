@@ -3,10 +3,12 @@ import { withoutAddedBuildContractTests } from "./lib/buildContractTestsBaseline
 import { assertMainOnlySave, assertNoPullRequestCacheSave, withoutMainOnlyCaches } from "./lib/mainOnlyCacheTestBaseline.mjs";
 import { withoutMergeQueue } from "./lib/mergeQueueTestBaseline.mjs";
 import { withoutRustAgentTestBudget } from "./lib/rustAgentTestBudgetTestBaseline.mjs";
+import { withoutCargoCacheCompilerKey } from "./lib/cargoCacheCompilerKeyTestBaseline.mjs";
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -36,6 +38,22 @@ const deadCodeComment = `  # Dead code and unused imports fail every Rust crate'
   # lint its Codex crates, while clippy lints only runtime-agent itself; and
   # its test lane links with lld only while RUSTFLAGS is unset.
 `;
+// The cargo cache key follows the compiler: the comment that says why, the
+// lines every child's setup step adds to fingerprint the rustc it installed,
+// and the end of both cache keys, which reads that step's output.
+const cacheKeyComment = `  # Every Rust child's cargo cache key ends with a fingerprint of the compiler
+  # its "Set up stable Rust" step installed. rustup installs the newest stable,
+  # and Cargo rebuilds in full a target directory another rustc built. Keyed by
+  # the lockfiles alone, the stale entry still matched exactly, so main never
+  # saved a fresh one.
+  #
+`;
+const rustcFingerprint = `          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+`;
+const rustcKeySuffix = '-${{ steps.rustc.outputs.fingerprint }}';
 const checks = [
   ['controller', 'runtime controller', 'runtime-controller'],
   ['agent', 'runtime agent', 'runtime-agent'],
@@ -76,6 +94,11 @@ function step(key, name, workflow = source) {
   assert.ok(start >= 0, `missing ${key}/${name}`);
   const end = text.indexOf('\n      - name: ', start + marker.length);
   return text.slice(start, end < 0 ? text.length : end);
+}
+// The lines of a step's `run: |` block, indentation kept.
+function runBlock(text) {
+  const block = text.split('        run: |\n')[1]?.match(/^(?:          .*\n)+/u)?.[0];
+  assert.ok(block); return block;
 }
 function program(key, name) {
   const match = step(key, name).match(/          node <<'NODE'\n([\s\S]*?)          NODE/u);
@@ -223,9 +246,10 @@ test("every Rust lane denies dead code and unused imports, runtime-agent's throu
   // Clippy runs in runtime-agent's check lane alone, which adds the component
   // the minimal profile leaves out. Cargo runs clippy-driver only for
   // runtime-agent's own targets, so the -D flags reach no path dependency.
+  // The component stays the setup step's last line, after the compiler fingerprint.
   for (const item of children) {
     const agentCheck = item.name === 'Rust check runtime agent';
-    assert.equal(step(item.key, 'Set up stable Rust').endsWith('          rustup default stable\n          rustup component add clippy\n'), agentCheck, item.key);
+    assert.equal(step(item.key, 'Set up stable Rust').endsWith(`${rustcFingerprint}          rustup component add clippy\n`), agentCheck, item.key);
     assert.equal(job(item.key).split('clippy').length - 1, agentCheck ? 3 : 0, item.key);
   }
   assert.equal(source.split('cargo clippy').length, 2);
@@ -484,11 +508,94 @@ test('runtime-agent tests get a checksum-verified code-mode host and run proxy_r
   }
 });
 
-test('cargo caches cannot cross OS, CPU architecture, crate lane or lockfile inventory', () => {
+test("every Rust child's setup step fingerprints the compiler it installed before either cache step reads it", () => {
+  assert.equal(source.split(`\n${cacheKeyComment}${deadCodeComment}  rust:\n`).length, 2);
+  for (const item of children) {
+    const text = job(item.key), setup = step(item.key, 'Set up stable Rust');
+    // No condition, shell, environment or other key: the step always runs, in
+    // the default shell, so the output exists whenever a cache step reads it.
+    const header = '      - name: Set up stable Rust\n        id: rustc\n        run: |\n';
+    assert.ok(setup.startsWith(header), item.key);
+    const run = runBlock(setup);
+    assert.equal(run, '          rustup toolchain install stable --profile minimal\n          rustup default stable\n'
+      + rustcFingerprint + (item.key === 'rust-check-agent' ? '          rustup component add clippy\n' : ''), item.key);
+    // Only a comment for the next step may follow the commands.
+    assert.match(setup.slice(header.length + run.length), /^(?:\n {6}#.*)*$/u, item.key);
+    // The job's only step id and only step output, read by its two cache keys and nothing else.
+    assert.deepEqual(text.match(/^ *(?:- )?id:.*$/gmu), ['        id: rustc'], item.key);
+    assert.equal(text.split('GITHUB_OUTPUT').length, 2, item.key);
+    assert.deepEqual(text.match(/steps\.[\w.-]+/gu), ['steps.rustc.outputs.fingerprint', 'steps.rustc.outputs.fingerprint'], item.key);
+    // The step that writes the output comes before both steps that read it.
+    const order = ['Set up stable Rust', 'Restore cargo cache without saving', 'Restore cargo cache'].map(name => {
+      assert.equal(text.split(`      - name: ${name}\n`).length, 2, `${item.key}/${name}`);
+      return text.indexOf(`      - name: ${name}\n`);
+    });
+    assert.ok(order[0] < order[1] && order[1] < order[2], item.key);
+  }
+});
+
+test('the actual setup step writes one fingerprint that follows the compiler, and fails rather than leave a key without one', () => {
+  // Ten children share one script; the runtime agent check's adds clippy last.
+  const scripts = new Set(children.map(item => runBlock(step(item.key, 'Set up stable Rust')).replace(/^ {10}/gmu, '')));
+  assert.equal(scripts.size, 2);
+  // rustup and rustc record their calls; rustc prints what the case gives it.
+  // sha256sum prints the case's digest as GNU coreutils does, and nothing
+  // unless its input is exactly the compiler's verbose version.
+  const fixture = `rustup() { printf 'rustup %s\\n' "$*" >&2; }
+rustc() { printf 'rustc %s\\n' "$*" >&2; printf '%s\\n' "$RUSTC_FIXTURE_OUTPUT"; return "$RUSTC_FIXTURE_STATUS"; }
+sha256sum() {
+  if [[ "$(cat)" != "$RUSTC_FIXTURE_OUTPUT" ]]; then return 2; fi
+  if [[ "$SHA256SUM_FIXTURE" == failing ]]; then return 1; fi
+  printf '%s  -\\n' "$SHA256SUM_FIXTURE"
+}
+`;
+  const version = release => `rustc ${release} (0123456789 2026-12-01)\nbinary: rustc\ncommit-hash: 0123456789abcdef0123456789abcdef01234567\n`
+    + `commit-date: 2026-12-01\nhost: x86_64-unknown-linux-gnu\nrelease: ${release}\nLLVM version: 21.1.0`;
+  // What `rustc -vV | sha256sum` prints first: the digest of the text and its final newline.
+  const digest = text => createHash('sha256').update(`${text}\n`).digest('hex');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rust-ci-setup-'));
+  let runs = 0;
+  // GitHub runs a step that names no shell as `bash -e {0}`: errexit without
+  // pipefail, so the lines may not rely on a pipeline to report the compiler.
+  const run = (script, { output = version('1.100.1'), status = 0, sha256sum = digest(output) } = {}) => {
+    const written = path.join(directory, `output-${runs += 1}`);
+    const result = spawnSync('/bin/bash', ['--noprofile', '--norc', '-e', '-c', fixture + script], { timeout: 5000,
+      env: { PATH: '/usr/bin:/bin', GITHUB_OUTPUT: written, RUSTC_FIXTURE_OUTPUT: output, RUSTC_FIXTURE_STATUS: String(status), SHA256SUM_FIXTURE: sha256sum } });
+    return { status: result.status, stdout: result.stdout.toString(), calls: result.stderr.toString(),
+      written: fs.existsSync(written) ? fs.readFileSync(written, 'utf8') : '' };
+  };
+  try {
+    for (const script of scripts) {
+      const installed = 'rustup toolchain install stable --profile minimal\nrustup default stable\nrustc -vV\n';
+      const clippy = script.includes('clippy') ? 'rustup component add clippy\n' : '';
+      const written = ['1.100.0', '1.100.1'].map(release => {
+        const output = version(release), result = run(script, { output });
+        assert.deepEqual(result, { status: 0, stdout: '', calls: installed + clippy, written: `fingerprint=${digest(output).slice(0, 16)}\n` });
+        return result.written;
+      });
+      // A new stable release is another key: one miss, then a save from main.
+      assert.notEqual(written[0], written[1]);
+      // A compiler that fails stops the step there, even after it printed a version.
+      for (const [output, status] of [['', 1], [version('1.100.1'), 101]]) {
+        assert.deepEqual(run(script, { output, status }), { status, stdout: '', calls: installed, written: '' });
+      }
+      // So does a hash that fails or is anything but sixteen hex characters:
+      // without pipefail the pipeline alone would report success.
+      for (const sha256sum of ['failing', '', digest(version('1.100.1')).slice(0, 15), 'sha256sum: error']) {
+        assert.deepEqual(run(script, { sha256sum }), { status: 1, stdout: '', calls: installed, written: '' }, sha256sum);
+      }
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('cargo caches cannot cross OS, CPU architecture, crate lane, lockfile inventory or compiler', () => {
   for (const item of children) {
     for (const name of ['Restore cargo cache', 'Restore cargo cache without saving']) {
       const cache = step(item.key, name);
-      assert.ok(cache.includes(`key: rust-ci-v3-\${{ runner.os }}-\${{ runner.arch }}-${item.label}-\${{ hashFiles('packages/*/Cargo.lock') }}`));
+      // The key is the step's last line and ends with the compiler its job installed.
+      assert.ok(cache.endsWith(`          key: rust-ci-v3-\${{ runner.os }}-\${{ runner.arch }}-${item.label}-\${{ hashFiles('packages/*/Cargo.lock') }}${rustcKeySuffix}\n`));
       // Downloaded crates, the sparse index and git databases only: Cargo
       // re-extracts sources under CARGO_HOME, whose mtimes it does not compare.
       assert.ok(cache.includes('          path: |\n            ~/.cargo/registry/index\n            ~/.cargo/registry/cache\n'
@@ -526,7 +633,9 @@ test('the restore-only mitigation preserves every other byte of the reviewed Bui
   // finite inverse is exact) and before the runtime agent's test job got 45
   // minutes (childMinutes binds every limit), then undo the separately tested
   // cancelled-main aggregate guards as well.
-  const reviewed = withoutMainOnlyCaches('build.yml', withoutRustAgentTestBudget('build.yml', source));
+  // The compiler fingerprint in the cargo cache keys comes out first, through
+  // its own exact inverse; the setup step and cache key tests above bind it.
+  const reviewed = withoutMainOnlyCaches('build.yml', withoutRustAgentTestBudget('build.yml', withoutCargoCacheCompilerKey('build.yml', source)));
   let normalized = reviewed.replaceAll(aggregateIf, '    if: ${{ always() }}')
     .replaceAll(' -o DPkg::Lock::Timeout=120','').replace(agentLinkerDefault, '');
   for (const item of children) {
