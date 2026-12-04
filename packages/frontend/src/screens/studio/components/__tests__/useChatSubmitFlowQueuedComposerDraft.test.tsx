@@ -406,6 +406,76 @@ describe("useChatSubmitFlow and the images in the tray", () => {
     expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0].imageFiles).toEqual([]);
   });
 
+  it("sends a programmatic message to Octo while the machine starts, whatever waits in the tray", async () => {
+    // The machine is asked to start and the send goes on, as it does with an
+    // empty tray. Counted as the send's, the tray's image left it neither
+    // sent nor queued, and nothing was said.
+    const options = createOptions({ imageFiles: [IMAGE], isAssistantTyping: false, runtimeReady: false });
+    const resultRef = await mount(options);
+
+    await act(async () => {
+      await expect(
+        resultRef.current?.submitMessage({ message: UNDO_REQUEST, editorState: null }),
+      ).resolves.toBe(true);
+    });
+
+    expect(options.requestRuntimeRecovery).toHaveBeenCalledTimes(1);
+    expect(options.showStatus).not.toHaveBeenCalled();
+    expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0].imageFiles).toEqual([]);
+  });
+
+  it("puts a programmatic send in the local queue while the last message's images are still going out", async () => {
+    // Was refused with "Wait for your last message to finish sending."
+    const options = createOptions({ imageFiles: [IMAGE], isAssistantTyping: false, sendingAttachment: true });
+    const resultRef = await mount(options);
+
+    await act(async () => {
+      await expect(
+        resultRef.current?.submitMessage({ message: UNDO_REQUEST, editorState: null }),
+      ).resolves.toBe(false);
+    });
+
+    expect(options.showStatus).not.toHaveBeenCalled();
+    expect(options.enqueueServerSendQueueItem).not.toHaveBeenCalled();
+    expect(options.enqueueChatSendQueueItem).toHaveBeenCalledWith(
+      expect.objectContaining({ message: UNDO_REQUEST }),
+    );
+  });
+
+  it("sends a programmatic message at once while Octo is busy with a run it does not touch", async () => {
+    // Was refused with "Wait for the current reply before sending images."
+    const options = createOptions({ imageFiles: [IMAGE], targetsOverlapActiveRuns: vi.fn(() => false) });
+    const resultRef = await mount(options);
+
+    await act(async () => {
+      await expect(
+        resultRef.current?.submitMessage({ message: UNDO_REQUEST, editorState: null }),
+      ).resolves.toBe(true);
+    });
+
+    expect(options.showStatus).not.toHaveBeenCalled();
+    expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0].imageFiles).toEqual([]);
+  });
+
+  it("falls back to the local queue for a programmatic send the server queue does not take", async () => {
+    const options = createOptions({
+      imageFiles: [IMAGE],
+      enqueueServerSendQueueItem: vi.fn(async () => false),
+    });
+    const resultRef = await mount(options);
+
+    await act(async () => {
+      await expect(
+        resultRef.current?.submitMessage({ message: UNDO_REQUEST, editorState: null }),
+      ).resolves.toBe(false);
+    });
+
+    expect(options.showStatus).not.toHaveBeenCalled();
+    expect(options.enqueueChatSendQueueItem).toHaveBeenCalledWith(
+      expect.objectContaining({ message: UNDO_REQUEST }),
+    );
+  });
+
   it("sends a restored stash with the image the person attached to it", async () => {
     const options = createOptions({ imageFiles: [IMAGE], isAssistantTyping: false });
     const resultRef = await mount(options);
@@ -460,7 +530,14 @@ describe("useChatSubmitFlow and the images in the tray", () => {
   );
 
   it("says why a restored stash with an image waits when the machine is not ready", async () => {
-    const options = createOptions({ imageFiles: [IMAGE], isAssistantTyping: false, runtimeReady: false });
+    const { composer, clearComposerAfterQueue, clearComposerIfUnchanged } = createComposer(TYPED_DRAFT);
+    const options = createOptions({
+      imageFiles: [IMAGE],
+      isAssistantTyping: false,
+      runtimeReady: false,
+      clearComposerAfterQueue,
+      clearComposerIfUnchanged,
+    });
     const resultRef = await mount(options);
 
     await act(async () => {
@@ -473,7 +550,47 @@ describe("useChatSubmitFlow and the images in the tray", () => {
       4000,
     );
     expect(options.performSubmit).not.toHaveBeenCalled();
+    expect(composer.draft).toBe(TYPED_DRAFT);
   });
+
+  it.each([
+    ["the tray's image for a restored stash", FROM_COMPOSER, [IMAGE]],
+    ["no image for a programmatic send", undefined, []],
+  ] as const)(
+    "asks about a person who is not in a private chat with %s",
+    async (_label, sendOptions, carried) => {
+      // The message waits for the invite prompt, which sends it afterwards
+      // with the images it was given here.
+      const mention = queuedMentionComposer();
+      const options = createOptions({
+        activeConversationEntry: {
+          controllerId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+          visibility: "private",
+        },
+        imageFiles: [IMAGE],
+        isAssistantTyping: false,
+        listConversationParticipants: vi.fn(async () => [
+          { userId: "user-1", role: "owner", addedBy: null, createdAt: "2026-12-04T00:00:00Z" },
+        ]),
+      });
+      const resultRef = await mount(options);
+
+      await act(async () => {
+        await expect(
+          resultRef.current?.submitMessage(
+            { message: mention.message, editorState: mention.editorState, targetAgentHandles: ["octo"] },
+            sendOptions,
+          ),
+        ).resolves.toBe(false);
+      });
+
+      expect(options.openInvitePrompt).toHaveBeenCalledTimes(1);
+      const prompt = vi.mocked(options.openInvitePrompt).mock.calls[0][0];
+      expect(prompt.missingUsers.map((user) => user.userId)).toEqual([QUEUED_MENTION_USER_ID]);
+      expect(prompt.imageFiles).toEqual(carried);
+      expect(options.performSubmit).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("useChatSubmitFlow sends made for the person", () => {
