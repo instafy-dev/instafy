@@ -5,11 +5,10 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
 import { afterAll, describe, expect, it } from "vitest";
 import { PREVIEW_EXIT_PORT_NOT_ALLOWED, PreviewCommandError, noAnswerMessage, parsePreviewPort, probeLocalSite, reservedPreviewPorts } from "../src/local-site.js";
 import { previewOpen } from "../src/preview.js";
-import { ipv6LoopbackAvailable, listenOnIpv6LoopbackOnly, unusedLoopbackPort } from "./loopback-servers.mjs";
+import { ipv6LoopbackAvailable, listenAvoiding, listenOnAnyPort, listenOnIpv6LoopbackOnly, unusedLoopbackPort } from "./loopback-servers.mjs";
 
 const closers: Array<() => void> = [];
 afterAll(() => {
@@ -17,10 +16,10 @@ afterAll(() => {
 });
 
 async function listen(server: http.Server | net.Server, host: string): Promise<number> {
-  server.listen(0, host);
-  await once(server, "listening");
+  // Never on a port `preview open` refuses (exit 3), which the operating system can pick.
+  const port = await listenAvoiding(server, reservedPreviewPorts(), { host });
   closers.push(() => server.close());
-  return (server.address() as net.AddressInfo).port;
+  return port;
 }
 
 const hasIpv6 = await ipv6LoopbackAvailable();
@@ -78,6 +77,56 @@ describe("reserved preview ports", () => {
   it("refuses ports outside 1024-65535 and non-numbers", () => {
     for (const raw of ["80", "70000", "abc", "", "3000.5"]) expect(exitCodeOf(() => parsePreviewPort(raw, {})), raw).toBe(PREVIEW_EXIT_PORT_NOT_ALLOWED);
     expect(parsePreviewPort("4173", {})).toBe(4173);
+  });
+});
+
+// The operating system can pick a port the CLI keeps for Instafy (43127 and 54332 are inside Linux's ephemeral range,
+// 32768-60999), and a test's site there was refused with exit 3. These tests decide the picks, so they need no luck.
+describe("test servers stay off the ports a preview refuses", () => {
+  /** Picks each of `ports` in turn, then whatever the operating system gives; the server really listens every time. */
+  function picksFirst(ports: number[]) {
+    const picked: number[] = [];
+    const bind = async (server: net.Server, host: string) => {
+      const given = await listenOnAnyPort(server, host);
+      const port = picked.length < ports.length ? ports[picked.length]! : given;
+      picked.push(port);
+      return port;
+    };
+    return { bind, picked };
+  }
+
+  it("picks again when the first port is reserved, and the site it starts can be previewed", async () => {
+    const server = http.createServer((_req, res) => res.end("site"));
+    closers.push(() => server.close());
+    const { bind, picked } = picksFirst([43127]);
+    const port = await listenAvoiding(server, reservedPreviewPorts({}), { bind });
+    expect(picked[0]).toBe(43127);
+    expect(picked).toHaveLength(2);
+    expect(port).toBe(picked[1]);
+    expect((server.address() as net.AddressInfo).port).toBe(port);
+    expect(parsePreviewPort(port, {})).toBe(port);
+    expect(await probeLocalSite(port, "/")).toMatchObject({ listening: true, status: 200, host: "127.0.0.1" });
+  });
+
+  it("keeps picking past every reserved port, on the host it is given", async () => {
+    const reserved = [...reservedPreviewPorts({})];
+    const server = net.createServer();
+    closers.push(() => server.close());
+    const { bind, picked } = picksFirst(reserved);
+    const port = await listenAvoiding(server, reserved, { host: "127.0.0.1", bind });
+    expect(picked.slice(0, reserved.length)).toEqual(reserved);
+    expect(reserved).not.toContain(port);
+    expect(server.address()).toMatchObject({ address: "127.0.0.1", port });
+  });
+
+  it("gives up with the server closed when every pick is reserved, and needs the ports to avoid", async () => {
+    const server = net.createServer();
+    const { bind, picked } = picksFirst(Array(50).fill(54332));
+    await expect(listenAvoiding(server, reservedPreviewPorts({}), { bind })).rejects.toThrow(/Every port the operating system picked was one to avoid, after 20 tries \(54332, /);
+    expect(picked).toHaveLength(20);
+    expect(server.listening).toBe(false);
+    await expect(listenAvoiding(server, undefined as unknown as number[])).rejects.toThrow(TypeError);
+    expect(server.listening).toBe(false);
   });
 });
 
