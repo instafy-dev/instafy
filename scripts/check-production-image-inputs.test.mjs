@@ -174,6 +174,8 @@ test("runtime image inputs reject the vulnerable Chromium and Go crypto baseline
   assert.match(webrtcSenderModule, /^\s*golang\.org\/x\/crypto v0\.58\.0 \/\/ indirect$/mu);
   // x/net 0.62.0 fixes CVE-2026-78661 in the sender's HTML parser dependency.
   assert.match(webrtcSenderModule, /^\s*golang\.org\/x\/net v0\.62\.0 \/\/ indirect$/mu);
+  // pion/dtls 3.1.14 fixes CVE-2026-135388, CVE-2026-135389, CVE-2026-135390 and CVE-2026-135392.
+  assert.match(webrtcSenderModule, /^\s*github\.com\/pion\/dtls\/v3 v3\.1\.14 \/\/ indirect$/mu);
 });
 
 test("base runtime explicitly refreshes inherited gzip, PCRE2, SQLite, apt and zstd and rejects obsolete versions", () => {
@@ -208,6 +210,8 @@ test("every published Debian service refreshes inherited packages at its release
     ["libpam-modules-bin", "PAM_MIN_VERSION", "1.5.2-6+deb12u3"],
     ["libpam-runtime", "PAM_MIN_VERSION", "1.5.2-6+deb12u3"],
     ["libpam0g", "PAM_MIN_VERSION", "1.5.2-6+deb12u3"],
+    ["libzstd1", "ZSTD_MIN_VERSION", "1.5.4+dfsg2-5+deb12u1"],
+    ["zlib1g", "ZLIB_MIN_VERSION", "1:1.2.13.dfsg-1+deb12u1"],
   ];
   const trixiePackages = [
     ["gzip", "GZIP_MIN_VERSION", "1.13-1+deb13u1"],
@@ -302,6 +306,9 @@ const providerServiceFloors = [
   ["musl", "MUSL_MIN_VERSION", "1.2.5-r24"],
   ["musl-utils", "MUSL_MIN_VERSION", "1.2.5-r24"],
   ["zlib", "ZLIB_MIN_VERSION", "1.3.2-r1"],
+  ["busybox", "BUSYBOX_MIN_VERSION", "1.37.0-r31"],
+  ["busybox-binsh", "BUSYBOX_MIN_VERSION", "1.37.0-r31"],
+  ["ssl_client", "BUSYBOX_MIN_VERSION", "1.37.0-r31"],
   ["libcrypto3", "OPENSSL_MIN_VERSION", "3.5.9-r1"],
   ["libssl3", "OPENSSL_MIN_VERSION", "3.5.9-r1"],
   ["docker-cli", "DOCKER_CLI_MIN_VERSION", "29.5.2-r0"],

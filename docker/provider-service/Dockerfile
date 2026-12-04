@@ -19,10 +19,12 @@ FROM alpine:3.23@sha256:fd791d74b68913cbb027c6546007b3f0d3bc45125f797758156952bc
 # its index when it rebuilds it, so an exact pin stops resolving and fails every
 # publish. The digest-pinned alpine:3.23 base keeps apk on that stable branch, and
 # the publishers' HIGH/CRITICAL scan still gates whatever it installs.
-# musl 1.2.5-r24 fixes CVE-2026-107891 and zlib 1.3.2-r1 fixes CVE-2026-85091.
+# musl 1.2.5-r24 fixes CVE-2026-107891, zlib 1.3.2-r1 fixes CVE-2026-85091 and
+# busybox 1.37.0-r31 (busybox, busybox-binsh, ssl_client) fixes CVE-2026-140044.
 # OpenSSL and the Docker CLI toolchain start at the last builds the scan passed.
 ARG MUSL_MIN_VERSION=1.2.5-r24
 ARG ZLIB_MIN_VERSION=1.3.2-r1
+ARG BUSYBOX_MIN_VERSION=1.37.0-r31
 ARG OPENSSL_MIN_VERSION=3.5.9-r1
 ARG DOCKER_CLI_MIN_VERSION=29.5.2-r0
 ARG DOCKER_BUILDX_MIN_VERSION=0.30.1-r6
@@ -31,6 +33,9 @@ RUN apk add --no-cache \
     "musl>=${MUSL_MIN_VERSION}" \
     "musl-utils>=${MUSL_MIN_VERSION}" \
     "zlib>=${ZLIB_MIN_VERSION}" \
+    "busybox>=${BUSYBOX_MIN_VERSION}" \
+    "busybox-binsh>=${BUSYBOX_MIN_VERSION}" \
+    "ssl_client>=${BUSYBOX_MIN_VERSION}" \
     "libcrypto3>=${OPENSSL_MIN_VERSION}" \
     "libssl3>=${OPENSSL_MIN_VERSION}" \
     "docker-cli>=${DOCKER_CLI_MIN_VERSION}" \
