@@ -1149,6 +1149,10 @@ const makePage = (targetId, opened = null) => {
         if (markPath) fs.writeFileSync(markPath, "withheld");
         return Boolean(markPath);
       }
+      // Where a wheel reaches the document itself: "scroll-document" is a
+      // page whose document scrolls, with its top-left corner taken. Every
+      // other page scrolls in a pane of its own or not at all.
+      if (arg && arg.kind === "document-wheel-point") return mode === "scroll-document" ? { x: 799, y: 0 } : null;
       return undefined;
     },
     url: () => currentUrl,
@@ -1240,13 +1244,14 @@ const makePage = (targetId, opened = null) => {
           nth: (ordinal) => ({ elementHandle: async () => handleAt(ordinal) }),
           elementHandles: async () => controlsFor(targetId).map((_, ordinal) => handleAt(ordinal)),
         },
-    // "scroll-in-pane" records where the pointer was put and what it wheeled.
+    // "scroll-in-pane" and "scroll-document" record where the pointer was put
+    // and what it wheeled.
     mouse: {
       move: async (x, y) => {
-        if (mode === "scroll-in-pane" && clickLogPath) fs.appendFileSync(clickLogPath, `move ${x} ${y}\n`);
+        if (mode.startsWith("scroll-") && clickLogPath) fs.appendFileSync(clickLogPath, `move ${x} ${y}\n`);
       },
       wheel: async (x, y) => {
-        if (mode === "scroll-in-pane" && clickLogPath) fs.appendFileSync(clickLogPath, `wheel ${x} ${y}\n`);
+        if (mode.startsWith("scroll-") && clickLogPath) fs.appendFileSync(clickLogPath, `wheel ${x} ${y}\n`);
       },
     },
     keyboard: { press: async () => {} },
@@ -14821,8 +14826,8 @@ fn a_covered_click_is_refused_at_once_in_words() {
 /// A scroll is a wheel at the pointer, and each command's pointer starts at the view's top-left
 /// corner. On a page that scrolls in a pane of its own, with a pinned side bar or header in that
 /// corner, the wheel went to the bar and scrolled nothing, while the reading still said to scroll
-/// down to read on (seen in a real browser, Nov 27: a 720 px wheel left such a pane at 0). The
-/// pointer is put in the middle of the view first.
+/// down to read on (seen in a real browser, Nov 27: a 720 px wheel left such a pane at 0). There
+/// the pointer is put in the middle of the view first.
 #[test]
 fn a_scroll_wheels_in_the_middle_of_the_view() {
     let fixture = EmbeddedControllerFixture::new();
@@ -14843,6 +14848,33 @@ fn a_scroll_wheels_in_the_middle_of_the_view() {
     assert_eq!(
         std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
         "move 400 300\nwheel 0 720\n"
+    );
+}
+
+/// While the document itself can scroll, the middle of the view is the wrong place: a map, a
+/// frame or a list that scrolls by itself takes the wheel there and the page stays where it was
+/// (seen in a real browser, Dec 4: with a map there, a 720 px wheel from the middle left the page
+/// at 0). The top-left corner is no better when a side list scrolls there. The wheel goes where
+/// the page says it reaches the document.
+#[test]
+fn a_scroll_wheels_where_it_reaches_the_document() {
+    let fixture = EmbeddedControllerFixture::new();
+    fixture.routine_snapshot("scroll-document");
+    let output = fixture
+        .command_for_with_timeout(
+            "scroll-document",
+            "page-target",
+            "POST",
+            "/v1/scroll",
+            Some(r#"{"x":0,"y":720}"#),
+            "100",
+        )
+        .output()
+        .expect("scroll");
+    payload_of(&output);
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        "move 799 0\nwheel 0 720\n"
     );
 }
 

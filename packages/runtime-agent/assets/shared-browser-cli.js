@@ -7573,6 +7573,63 @@ function assertSameTarget(
   }
 }
 
+// Where in the view a wheel of (x, y) scrolls the document itself: the first
+// corner of the view where nothing takes the wheel before the document does.
+// Null when the document cannot scroll that way (down or up it needs room left
+// that way, sideways any room, and the page must not hide that overflow) or
+// every corner is taken. A frame takes the wheel, and so does a box around the
+// corner that scrolls that way by itself or keeps a scroll from passing it on.
+// The body's overflow is the page's when the root leaves its own visible.
+function documentWheelPoint({ x, y }) {
+  const root = document.scrollingElement;
+  if (!root) return null;
+  const rootStyle = getComputedStyle(document.documentElement);
+  const bodyStyle = document.body ? getComputedStyle(document.body) : null;
+  const bodyIsPage = rootStyle.overflowX === "visible" && rootStyle.overflowY === "visible" && bodyStyle !== null;
+  const page = bodyIsPage ? bodyStyle : rootStyle;
+  const open = (overflow) => overflow !== "hidden" && overflow !== "clip";
+  const roomY = (node) =>
+    y > 0 ? node.scrollTop + node.clientHeight < node.scrollHeight - 1 : y < 0 && node.scrollTop > 1;
+  const roomX = (node) => x !== 0 && node.scrollWidth > node.clientWidth + 1;
+  if (!((open(page.overflowY) && roomY(root)) || (open(page.overflowX) && roomX(root)))) return null;
+  const up = (node) => node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host) || null;
+  const takes = (overflow, room, chaining) =>
+    (overflow === "auto" || overflow === "scroll" || overflow === "overlay") &&
+    (room || chaining === "contain" || chaining === "none");
+  const takesWheel = (hit) => {
+    for (let node = hit, depth = 0; node && node.nodeType === 1 && depth < 512; node = up(node), depth += 1) {
+      if (node === document.documentElement || (bodyIsPage && node === document.body)) return false;
+      const tag = String(node.tagName).toUpperCase();
+      if (tag === "IFRAME" || tag === "FRAME" || tag === "EMBED" || tag === "OBJECT") return true;
+      const style = getComputedStyle(node);
+      if (
+        (y !== 0 && takes(style.overflowY, roomY(node), style.overscrollBehaviorY)) ||
+        (x !== 0 && takes(style.overflowX, roomX(node), style.overscrollBehaviorX))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const right = root.clientWidth - 1;
+  const bottom = root.clientHeight - 1;
+  for (const [left, top] of [
+    [0, 0],
+    [right, 0],
+    [right, bottom],
+    [0, bottom],
+  ]) {
+    let hit = document.elementFromPoint(left, top);
+    for (let depth = 0; hit && hit.shadowRoot && depth < 32; depth += 1) {
+      const inner = hit.shadowRoot.elementFromPoint(left, top);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    if (hit && !takesWheel(hit)) return { x: left, y: top };
+  }
+  return null;
+}
+
 async function viewport(page) {
   const size =
     page.viewportSize() ||
@@ -9831,10 +9888,23 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
     // starts at the view's top-left corner. Over a page that scrolls in a
     // pane of its own, with a pinned side bar or header in that corner, the
     // wheel went to the bar and scrolled nothing, and the reading still said
-    // to scroll down to read on. The pointer is put in the middle of the
-    // view first, over what a person reads.
-    if (viewportW && viewportH) {
-      await page.mouse.move(viewportW / 2, viewportH / 2);
+    // to scroll down to read on. There the pointer is put in the middle of
+    // the view first, over what a person reads. While the document itself
+    // can scroll that way, the middle is the wrong place: a map, a frame or a
+    // list that scrolls by itself takes the wheel there, and the page stays
+    // where it was. Then the pointer is put where the page says the wheel
+    // reaches the document.
+    const documentPoint = await page
+      .evaluate(documentWheelPoint, { kind: "document-wheel-point", x, y })
+      .catch(() => null);
+    const wheelAt =
+      documentPoint && Number.isFinite(documentPoint.x) && Number.isFinite(documentPoint.y)
+        ? documentPoint
+        : viewportW && viewportH
+          ? { x: viewportW / 2, y: viewportH / 2 }
+          : null;
+    if (wheelAt) {
+      await page.mouse.move(wheelAt.x, wheelAt.y);
     }
     await page.mouse.wheel(x, y);
     await page.waitForTimeout(200);
