@@ -57,7 +57,7 @@ bearer token in process arguments.
 Self-hosted tunnels use `rathole`. Use `RATHOLE_BIN` / `RATHOLE_STATE_DIR` to point
 at a specific binary and state dir, or let the helper download/cache it under `~/.instafy/rathole` (override via
 `RATHOLE_CACHE_DIR` and `RATHOLE_VERSION`).
-On macOS arm64, the helper falls back to `cargo install rathole` when no prebuilt binary is available.
+On macOS arm64 the helper downloads the Intel build, because upstream publishes no arm64 one.
 Private local startup registers the controller-assigned runtime directly and then requests its
 tunnel without a hosted allocator lease. Provider-managed runtimes continue to use explicit
 lease-bound tunnel credentials.
