@@ -2,6 +2,7 @@ import { withoutManualCiRouting } from "./lib/manualCiRoutingTestBaseline.mjs";
 import { withoutAddedBuildContractTests } from "./lib/buildContractTestsBaseline.mjs";
 import { assertMainOnlySave, assertNoPullRequestCacheSave, withoutMainOnlyCaches } from "./lib/mainOnlyCacheTestBaseline.mjs";
 import { withoutMergeQueue } from "./lib/mergeQueueTestBaseline.mjs";
+import { withoutRustAgentTestBudget } from "./lib/rustAgentTestBudgetTestBaseline.mjs";
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -56,6 +57,15 @@ const aggregates = [
   { key: 'rust-tests', label: 'public-rust-test-aggregate', name: 'Rust tests', children: suites },
 ];
 const children = [...checks, ...suites], jobs = [...aggregates, ...children];
+// Each Rust child's job limit. The runtime agent's suite outgrew thirty minutes.
+const childMinutes = {
+  'rust-check-controller': 30, 'rust-check-agent': 30, 'rust-check-git': 30, 'rust-check-provider': 30, 'rust-check-tunnel': 30,
+  'rust-test-contracts': 30, 'rust-test-agent': 45, 'rust-test-proxy': 30, 'rust-test-origin': 30, 'rust-test-git': 30, 'rust-test-broker': 30,
+};
+// Exactly one job-level limit, the child's own; step limits are indented further.
+function assertChildMinutes(item, text = job(item.key)) {
+  assert.deepEqual(text.match(/^    timeout-minutes: .*$/gmu), [`    timeout-minutes: ${childMinutes[item.key]}`], item.key);
+}
 function job(key, text = source) {
   const start = text.indexOf(`\n  ${key}:\n`);
   assert.ok(start >= 0, `missing Rust job ${key}`);
@@ -164,10 +174,11 @@ test('public visibility, forks, unrelated repositories and unsupported events ca
 });
 
 test('eleven bounded children independently check out exact source and retain native stable Rust', () => {
+  assert.deepEqual(Object.keys(childMinutes).sort(), children.map(item => item.key).sort());
   for (const item of children) {
     const text = job(item.key);
     assert.match(text, new RegExp(`^    name: ${item.name}$`, 'mu'));
-    assert.match(text, /^    timeout-minutes: 30$/mu);
+    assertChildMinutes(item, text);
     assert.doesNotMatch(text, /^    (?:if|needs|strategy|environment|defaults):|continue-on-error|secrets\./mu);
     assert.match(text, /actions\/checkout@d23441a48e516b6c34aea4fa41551a30e30af803/u);
     assert.match(text, /submodules: recursive/u);
@@ -220,13 +231,13 @@ test("every Rust lane denies dead code and unused imports, runtime-agent's throu
   assert.equal(source.split('cargo clippy').length, 2);
 });
 
-test('only self-hosted Rust children install the fixed missing native packages within the original thirty-minute job', () => {
+test("only self-hosted Rust children install the fixed missing native packages within each child's own job limit", () => {
   assert.equal((source.match(/      - name: Install scoped Rust native prerequisites/g) ?? []).length,11);
   const commands=[];
   for(const item of children){
     const text=job(item.key),install=step(item.key,'Install scoped Rust native prerequisites');
     assert.match(install,/^        if: runner\.environment == 'self-hosted'$/mu);
-    assert.match(install,/^        timeout-minutes: 5$/mu);assert.match(text,/^    timeout-minutes: 30$/mu);
+    assert.match(install,/^        timeout-minutes: 5$/mu);assertChildMinutes(item,text);
     assert.match(install,/^        shell: bash$/mu);assert.match(install,/set -euo pipefail/u);
     assert.match(install,/sudo -n apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update/u);
     assert.match(install,/sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install --yes --no-install-recommends clang lld cmake libcap-dev protobuf-compiler/u);
@@ -512,9 +523,10 @@ test('Rust children save cargo caches only from hosted main; self-hosted runs an
 test('the restore-only mitigation preserves every other byte of the reviewed Build workflow', () => {
   assert.equal((source.match(/ -o DPkg::Lock::Timeout=120/g) ?? []).length,11);
   // Start from the bytes before main-only saves and trimmed cargo paths (their
-  // finite inverse is exact), then undo the separately tested cancelled-main
-  // aggregate guards as well.
-  const reviewed = withoutMainOnlyCaches('build.yml', source);
+  // finite inverse is exact) and before the runtime agent's test job got 45
+  // minutes (childMinutes binds every limit), then undo the separately tested
+  // cancelled-main aggregate guards as well.
+  const reviewed = withoutMainOnlyCaches('build.yml', withoutRustAgentTestBudget('build.yml', source));
   let normalized = reviewed.replaceAll(aggregateIf, '    if: ${{ always() }}')
     .replaceAll(' -o DPkg::Lock::Timeout=120','').replace(agentLinkerDefault, '');
   for (const item of children) {
