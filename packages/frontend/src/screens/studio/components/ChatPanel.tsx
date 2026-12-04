@@ -2491,7 +2491,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             metadata,
           }
         : options;
-    const submitted = await submitMessageRef.current(nextOverride, nextOptions);
+    const submitted = await submitMessageRef.current(
+      nextOverride,
+      // A restored stash is the composer's own draft, sent as an override to
+      // keep the recipients it was stashed with: the tray's images go with it.
+      restoredStash && restoredEnvelope ? { ...nextOptions, fromComposer: true } : nextOptions,
+    );
     if (submitted && !automatic && pendingReplyContextRef.current === pendingReplyContext) {
       pendingReplyContextRef.current = null;
     }
