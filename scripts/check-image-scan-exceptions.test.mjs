@@ -130,8 +130,8 @@ test("the rules reject a vague id, a pattern or directory path, a bad date and a
 });
 
 // The copies of tar that npm and pnpm carry inside themselves, in the global
-// node_modules of the base runtime image.
-const globalModules = ["usr/local/lib/node_modules"];
+// node_modules of the base runtime image and of the webdev runtime image.
+const globalModules = ["usr/local/lib/node_modules", "usr/lib/node_modules"];
 const npmTar = globalModules.map((prefix) => `${prefix}/npm/node_modules/tar/package.json`);
 const pnpmTar = globalModules.map((prefix) => `${prefix}/pnpm/dist/node_modules/tar/package.json`);
 // Advisories Trivy reports as fixed in a tar 7 release; every other tar entry

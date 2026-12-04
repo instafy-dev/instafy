@@ -1035,7 +1035,9 @@ two listed `usr/local/lib` paths. With an empty ignore file the scan failed on
 all 38 findings (19 advisories in two copies). With the entries it passed. An
 image with a third copy at a path the entries do not list still failed, on
 that copy's 19 findings. With `expired_at` set to a past date all 38 findings
-failed again. With one id left out, that advisory's two findings failed.
+failed again. With one id left out, that advisory's two findings failed. The
+fixtures did not hold the `usr/lib` copies of the webdev image; those two paths
+come from the scan's own report of that image.
 
 `node --test scripts/check-image-scan-exceptions.test.mjs` checks the file's
 shape and rules, that every Trivy command in the workflows reads this file and
