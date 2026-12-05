@@ -5,10 +5,11 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-// The rathole line the tunnel broker stack and Desktop run (docker/runtime/Dockerfile,
-// packages/desktop-runtime-agent/src/rathole.ts), not whatever upstream released last: Desktop's
-// copy records that newer client builds broke self-hosted tunnel handshakes. A RATHOLE_VERSION
-// that is set but empty names no version, so it is this one too; `latest` has to be asked for.
+// The rathole line the tunnel brokers (packages/tunnel-broker/Dockerfile), the runtime image
+// (docker/runtime/Dockerfile) and Desktop (packages/desktop-runtime-agent/src/rathole.ts) run,
+// not whatever upstream released last: Desktop's copy records that newer client builds broke
+// self-hosted tunnel handshakes. A RATHOLE_VERSION that is set but empty names no version, so
+// it is this one too; `latest` has to be asked for.
 const DEFAULT_VERSION = process.env.RATHOLE_VERSION?.trim() || "v0.5.0";
 const DEFAULT_CACHE_DIR =
   process.env.RATHOLE_CACHE_DIR ?? path.join(os.homedir(), ".instafy", "rathole");
