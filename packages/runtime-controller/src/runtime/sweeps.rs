@@ -1948,9 +1948,9 @@ async fn repair_stopped_browser_turns(
 /// leaves such a turn without a stamp of its own, so nothing else would end
 /// it: it would start by itself whenever a runtime next appeared, after its
 /// sender was told to send the message again. It takes the stamp of the turn
-/// it waited for, so it ends for the same stop, and what holds for a person's
-/// stop holds for it too. A Claude Code turn is left queued: it waits for its
-/// person's computer by the lane's own rules.
+/// it waited for, so it ends for the same reason, and what holds after a
+/// person's stop holds for it too. A Claude Code turn is left queued: it waits
+/// for its person's computer by the lane's own rules.
 pub(crate) async fn expire_stale_requeued_jobs(
     state: &AppState,
     tick: &mut TickConnection<'_>,
@@ -5228,11 +5228,14 @@ mod tests {
     /// A later turn of a message waits, queued and without a stamp of its
     /// own, for the turns before it. When nothing resumes an interrupted turn
     /// and the expiry gives it up, the turns that waited for it are given up
-    /// with it, for the same stop. Left queued, they would start by
+    /// with it, for the same reason. Left queued, they would start by
     /// themselves whenever a runtime next appeared, after their sender was
-    /// told to send the message again. A Claude Code turn that waited for it
-    /// stays queued for its person's computer, and queued work that waited
-    /// for none of them is not the expiry's.
+    /// told to send the message again. Each takes the stamp of the turn it
+    /// waited for, not that of another turn the same sweep gives up. A Claude
+    /// Code turn that waited for it stays queued for its person's computer,
+    /// and queued work that waited for none of them is not the expiry's. Nor
+    /// is a turn that waited for it and has ended already, or had started
+    /// once.
     #[tokio::test]
     async fn an_expired_turn_takes_the_turns_that_waited_for_it() -> anyhow::Result<()> {
         use crate::tests_managed_ai_refund::{
@@ -5294,13 +5297,111 @@ mod tests {
                     &[&lane_job],
                 )
                 .await?;
-            // Another message's turn, which waits for none of them.
+            // Another message's turn, which waits for none of them, and that
+            // message's later turn, which waits for it: a wait list of its
+            // own, without the interrupted turn in it.
             let (other_job, other_run) = queue_a_turn_that_waits_for(
                 &connection,
                 fixture.project_id,
                 conversation_id,
                 None,
                 &[],
+            )
+            .await?;
+            let (other_later_job, other_later_run) = queue_a_turn_that_waits_for(
+                &connection,
+                fixture.project_id,
+                conversation_id,
+                None,
+                &[other_job],
+            )
+            .await?;
+            // A later turn of the message that its person stopped while it
+            // waited. It has ended, and is not the expiry's to end again.
+            let (stopped_job, stopped_run) = queue_a_turn_that_waits_for(
+                &connection,
+                fixture.project_id,
+                conversation_id,
+                None,
+                &[fixture.job_id],
+            )
+            .await?;
+            connection
+                .execute(
+                    "update agent_jobs
+                     set status = 'canceled', outcome = 'canceled', completed_at = now()
+                     where id = $1",
+                    &[&stopped_job],
+                )
+                .await?;
+            connection
+                .execute(
+                    "update runs set status = 'canceled' where id = $1",
+                    &[&stopped_run],
+                )
+                .await?;
+            // A later turn that had started once and is queued again: not a
+            // turn that never started. Whatever queued it again decides when
+            // it ends.
+            let (started_job, started_run) = queue_a_turn_that_waits_for(
+                &connection,
+                fixture.project_id,
+                conversation_id,
+                None,
+                &[fixture.job_id],
+            )
+            .await?;
+            connection
+                .execute(
+                    "update agent_jobs set lease_attempts = 1 where id = $1",
+                    &[&started_job],
+                )
+                .await?;
+            // A later turn that another sweep failed while it waited, as the
+            // stranded-job sweep fails one that can never start. It has ended
+            // too.
+            let failed_before = "This turn can never start here.";
+            let (failed_job, failed_run) = queue_a_turn_that_waits_for(
+                &connection,
+                fixture.project_id,
+                conversation_id,
+                None,
+                &[fixture.job_id],
+            )
+            .await?;
+            connection
+                .execute(
+                    "update agent_jobs
+                     set status = 'failed', outcome = 'failed', error_message = $2,
+                         completed_at = now()
+                     where id = $1",
+                    &[&failed_job, &failed_before],
+                )
+                .await?;
+            connection
+                .execute(
+                    "update runs set status = 'failed' where id = $1",
+                    &[&failed_run],
+                )
+                .await?;
+            // Another turn the same sweep gives up: an idle stop interrupted it
+            // later, and no turn waits for it. A turn that waited takes the
+            // stamp of the turn it waited for, not the latest of all the sweep
+            // gave up.
+            let (idle_job, idle_run) = queue_a_turn_that_waits_for(
+                &connection,
+                fixture.project_id,
+                conversation_id,
+                None,
+                &[],
+            )
+            .await?;
+            requeue_as_a_stop_did(
+                &connection,
+                idle_job,
+                idle_run,
+                "idle",
+                super::REQUEUED_JOB_EXPIRY_SECONDS + 30,
             )
             .await?;
             requeue_as_a_stop_did(
@@ -5322,20 +5423,43 @@ mod tests {
             .await?;
 
             let connection = fixture.pool.get().await?;
-            for (what, job_id, run_id) in [
-                ("the interrupted turn", fixture.job_id, fixture.run_id),
-                ("the turn that waited for it", second_job, second_run),
-                ("the turn that waited for both", third_job, third_run),
+            for (what, job_id, run_id, reason) in [
+                (
+                    "the interrupted turn",
+                    fixture.job_id,
+                    fixture.run_id,
+                    "user_stop",
+                ),
+                (
+                    "the turn that waited for it",
+                    second_job,
+                    second_run,
+                    "user_stop",
+                ),
+                (
+                    "the turn that waited for both",
+                    third_job,
+                    third_run,
+                    "user_stop",
+                ),
+                (
+                    "the turn the idle stop interrupted",
+                    idle_job,
+                    idle_run,
+                    "idle",
+                ),
             ] {
                 let job = connection
                     .query_one(
                         "select status, outcome, error_message,
+                                completed_at is not null as completed,
                                 payload ->> 'requeuedReason' as requeued_reason
                          from agent_jobs where id = $1",
                         &[&job_id],
                     )
                     .await?;
                 assert_eq!(job.get::<_, String>("status"), "failed", "{what}");
+                assert!(job.get::<_, bool>("completed"), "{what}");
                 assert_eq!(
                     job.get::<_, Option<String>>("outcome").as_deref(),
                     Some("expired"),
@@ -5348,7 +5472,7 @@ mod tests {
                 );
                 assert_eq!(
                     job.get::<_, Option<String>>("requeued_reason").as_deref(),
-                    Some("user_stop"),
+                    Some(reason),
                     "{what}"
                 );
                 let run = connection
@@ -5385,12 +5509,18 @@ mod tests {
                     json!(super::INTERRUPTED_RUN_EXPIRED_CODE),
                     "{what}"
                 );
-                assert_eq!(metadata["interruptionReason"], json!("user_stop"), "{what}");
+                assert_eq!(metadata["interruptionReason"], json!(reason), "{what}");
                 assert_eq!(metadata["jobId"], json!(job_id), "{what}");
             }
             for (what, job_id, run_id) in [
                 ("the Claude Code turn", lane_job, lane_run),
                 ("another message's turn", other_job, other_run),
+                (
+                    "another message's later turn",
+                    other_later_job,
+                    other_later_run,
+                ),
+                ("the turn that had started once", started_job, started_run),
             ] {
                 let left = connection
                     .query_one(
@@ -5402,6 +5532,56 @@ mod tests {
                     .await?;
                 assert_eq!(left.get::<_, String>("job_status"), "queued", "{what}");
                 assert_eq!(left.get::<_, String>("run_status"), "queued", "{what}");
+            }
+            // The turns that had ended while they waited are as they were
+            // left: no second ending, no stamp, and nothing said in the
+            // conversation for them.
+            for (what, job_id, run_id, status, outcome, error_message) in [
+                (
+                    "the turn its person stopped",
+                    stopped_job,
+                    stopped_run,
+                    "canceled",
+                    "canceled",
+                    None,
+                ),
+                (
+                    "the turn another sweep failed",
+                    failed_job,
+                    failed_run,
+                    "failed",
+                    "failed",
+                    Some(failed_before),
+                ),
+            ] {
+                let ended = connection
+                    .query_one(
+                        "select j.status as job_status, j.outcome, j.error_message,
+                                j.payload ? 'requeuedAt' as stamped,
+                                r.status as run_status,
+                                (select count(*) from conversation_messages m
+                                 where m.conversation_id = j.conversation_id
+                                   and m.role = 'assistant'
+                                   and m.run_id = r.id) as messages
+                         from agent_jobs j join runs r on r.id = j.run_id
+                         where j.id = $1 and r.id = $2",
+                        &[&job_id, &run_id],
+                    )
+                    .await?;
+                assert_eq!(ended.get::<_, String>("job_status"), status, "{what}");
+                assert_eq!(
+                    ended.get::<_, Option<String>>("outcome").as_deref(),
+                    Some(outcome),
+                    "{what}"
+                );
+                assert_eq!(
+                    ended.get::<_, Option<String>>("error_message").as_deref(),
+                    error_message,
+                    "{what}"
+                );
+                assert!(!ended.get::<_, bool>("stamped"), "{what}");
+                assert_eq!(ended.get::<_, String>("run_status"), status, "{what}");
+                assert_eq!(ended.get::<_, i64>("messages"), 0, "{what}");
             }
             drop(connection);
 
@@ -5431,7 +5611,12 @@ mod tests {
                 }
             }
             failed_runs.sort();
-            let mut expected = vec![Some(fixture.run_id), Some(second_run), Some(third_run)];
+            let mut expected = vec![
+                Some(fixture.run_id),
+                Some(second_run),
+                Some(third_run),
+                Some(idle_run),
+            ];
             expected.sort();
             assert_eq!(failed_runs, expected);
             Ok(())
