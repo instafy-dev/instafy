@@ -1,0 +1,223 @@
+# Temporary and never merged: packages the unsigned Windows Desktop app at two
+# commits, one with cross-spawn 7.0.6 and one with 7.1.2, and diffs what
+# electron-builder produced. It lives only on a draft pull request, which is
+# closed and its branch deleted once the result has been read.
+name: Windows packaging comparison (temporary)
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package (${{ matrix.name }}, cross-spawn ${{ matrix.cross_spawn }})
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: before
+            cross_spawn: 7.0.6
+            ref: 50c97faa665bda2ab3a60eb56cb433df9a7a69a3
+          - name: after
+            cross_spawn: 7.1.2
+            ref: ab3582ad63114aef56a7e1a7ccca1c37724f653b
+    steps:
+      - name: Disable CRLF smudging
+        run: git config --global core.autocrlf false
+
+      - name: Check out ${{ matrix.ref }}
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # The Rust runtime-agent is the same at both commits and is built without
+      # cross-spawn, so both runs stage the same two placeholder files through the
+      # staging script's prebuilt path instead of compiling it twice.
+      - name: Stage a placeholder runtime-agent
+        run: |
+          mkdir -p "$RUNNER_TEMP/prebuilt"
+          printf 'placeholder runtime-agent\n' > "$RUNNER_TEMP/prebuilt/runtime-agent.exe"
+          printf 'placeholder codex-code-mode-host\n' > "$RUNNER_TEMP/prebuilt/codex-code-mode-host.exe"
+
+      # The app's own dist script (build, stage the runtime, then
+      # electron-builder --publish never) with --win nsis --x64 appended.
+      - name: Package unsigned with electron-builder --win nsis --x64 --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          DEBUG: electron-builder
+          INSTAFY_RUNTIME_AGENT_PREBUILT: ${{ runner.temp }}\prebuilt\runtime-agent.exe
+        run: pnpm --filter @instafy/desktop-app run dist --win nsis --x64 2>&1 | tee "$RUNNER_TEMP/dist.log"
+
+      - name: Record what electron-builder did and list the packaged app
+        if: always()
+        env:
+          NAME: ${{ matrix.name }}
+          REF: ${{ matrix.ref }}
+        run: |
+          cat > "$RUNNER_TEMP/list-package.mjs" <<'SCRIPT'
+          // node list-package.mjs <name> <ref> <dist log> <output dir>, run from the repository root.
+          // facts-<name>.txt: the cross-spawn electron-builder loaded, what it logged about the
+          // workspace root and about installing, and the installer. listing-<name>.txt: every
+          // app.asar entry and every other file of win-unpacked, with size and sha256, sorted.
+          import { execFileSync } from "node:child_process";
+          import crypto from "node:crypto";
+          import fs from "node:fs";
+          import { createRequire } from "node:module";
+          import path from "node:path";
+
+          const [name, ref, distLog, outDir] = process.argv.slice(2);
+          const release = path.resolve("packages/desktop-app/release");
+          const unpackedDir = path.join(release, "win-unpacked");
+          const asarPath = path.join(unpackedDir, "resources", "app.asar");
+          const sha256 = (buffer) => crypto.createHash("sha256").update(buffer).digest("hex");
+          fs.mkdirSync(outDir, { recursive: true });
+
+          const facts = [`ref: ${ref}`, `node: ${process.version}`];
+          try {
+            const fromApp = createRequire(path.resolve("packages/desktop-app/package.json"));
+            const fromBuilder = createRequire(fromApp.resolve("electron-builder"));
+            const fromUtil = createRequire(fromBuilder.resolve("builder-util"));
+            const manifest = path.join(path.dirname(fromUtil.resolve("cross-spawn")), "package.json");
+            facts.push(`cross-spawn loaded by electron-builder: ${JSON.parse(fs.readFileSync(manifest, "utf8")).version}`);
+          } catch (error) {
+            facts.push(`cross-spawn loaded by electron-builder: unresolved, ${String(error.message).split("\n")[0]}`);
+          }
+          try {
+            facts.push(`where pnpm: ${execFileSync("where", ["pnpm"], { encoding: "utf8" }).trim().split(/\r?\n/).join(" | ")}`);
+          } catch {
+            facts.push("where pnpm: unavailable");
+          }
+
+          const log = fs.existsSync(distLog)
+            ? fs.readFileSync(distLog, "utf8").replace(/\x1b\[[0-9;]*m/g, "").replace(/\r/g, "").split("\n")
+            : [];
+          const show = (line) => `  ${line.trim().replace(/ pid=\d+/, "")}`;
+          const probe = log.findIndex((line) => line.includes("spawning") && line.includes("--workspace-root"));
+          const exited = probe < 0 ? -1 : log.findIndex((line, index) => index > probe && line.includes("exited") && line.includes("command=pnpm"));
+          facts.push("(a) pnpm --workspace-root exec pwd, as electron-builder spawned it:");
+          if (probe < 0) facts.push("  (not logged)");
+          else facts.push(show(log[probe]), ...(exited < 0 ? ["  (no exit logged)"] : log.slice(exited, exited + 2).map(show)));
+          const roots = log.filter((line) => /detected workspace root|identified workspace root/.test(line));
+          facts.push("(a) workspace root electron-builder logged:", ...(roots.length ? roots.map(show) : ["  (none logged)"]));
+          const dependencies = log.filter((line) =>
+            /installing (production |native )?dependencies|executing @electron\/rebuild|skipped dependencies rebuild|executing node-gyp rebuild/.test(line),
+          );
+          const installed = dependencies.some((line) => /installing (production )?dependencies/.test(line));
+          facts.push(`(b) ran an install: ${installed ? "yes" : "no"}`, ...dependencies.map(show));
+          const installers = fs.existsSync(release)
+            ? fs.readdirSync(release).filter((file) => file.toLowerCase().endsWith(".exe")).sort()
+            : [];
+          facts.push("(c) installer:");
+          facts.push(...(installers.length ? installers.map((file) => `  ${file}  ${fs.statSync(path.join(release, file)).size} bytes`) : ["  (none)"]));
+
+          const entries = [];
+          if (fs.existsSync(asarPath)) {
+            const fd = fs.openSync(asarPath, "r");
+            const read = (length, position) => {
+              const buffer = Buffer.alloc(length);
+              fs.readSync(fd, buffer, 0, length, position);
+              return buffer;
+            };
+            const headerSize = read(8, 0).readUInt32LE(4);
+            const headerPickle = read(headerSize, 8);
+            const header = JSON.parse(headerPickle.toString("utf8", 8, 8 + headerPickle.readInt32LE(4)));
+            const walk = (node, prefix) => {
+              for (const [entryName, entry] of Object.entries(node.files)) {
+                const entryPath = `${prefix}/${entryName}`;
+                if (entry.files) walk(entry, entryPath);
+                else if (entry.link) entries.push(`${entryPath}\tlink ${entry.link}`);
+                else if (entry.unpacked) entries.push(`${entryPath}\t${entry.size}\tunpacked`);
+                else entries.push(`${entryPath}\t${entry.size}\t${sha256(read(entry.size, 8 + headerSize + Number(entry.offset)))}`);
+              }
+            };
+            walk(header, "resources/app.asar");
+            fs.closeSync(fd);
+          } else {
+            entries.push("resources/app.asar\tmissing");
+          }
+          const walkDirectory = (directory) => {
+            for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+              const full = path.join(directory, entry.name);
+              const relative = path.relative(unpackedDir, full).split(path.sep).join("/");
+              if (entry.isDirectory()) walkDirectory(full);
+              else if (full === asarPath) continue;
+              else if (entry.isFile()) entries.push(`${relative}\t${fs.statSync(full).size}\t${sha256(fs.readFileSync(full))}`);
+              else entries.push(`${relative}\tnot a regular file`);
+            }
+          };
+          if (fs.existsSync(unpackedDir)) walkDirectory(unpackedDir);
+          else entries.push("win-unpacked\tmissing");
+          entries.sort();
+
+          fs.writeFileSync(path.join(outDir, `listing-${name}.txt`), `${entries.join("\n")}\n`);
+          fs.writeFileSync(path.join(outDir, `facts-${name}.txt`), `${facts.join("\n")}\n`);
+          if (fs.existsSync(distLog)) fs.copyFileSync(distLog, path.join(outDir, `dist-${name}.log`));
+          console.log(`${facts.join("\n")}\nlisting: ${entries.length} entries`);
+          SCRIPT
+          node "$RUNNER_TEMP/list-package.mjs" "$NAME" "$REF" "$RUNNER_TEMP/dist.log" "$RUNNER_TEMP/comparison"
+
+      - name: Upload the listing
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: packaging-${{ matrix.name }}
+          path: ${{ runner.temp }}/comparison/
+          retention-days: 7
+
+  diff:
+    name: Diff the two packaged apps
+    needs: package
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download both listings
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          pattern: packaging-*
+          path: comparison
+
+      - name: Diff the listings
+        working-directory: comparison
+        run: |
+          for side in before after; do
+            echo "=== facts, $side"
+            cat "packaging-$side/facts-$side.txt" 2>/dev/null || echo "(missing)"
+          done
+          echo "=== diff of the facts (the ref and cross-spawn lines differ by design)"
+          diff -u packaging-before/facts-before.txt packaging-after/facts-after.txt || true
+          before=packaging-before/listing-before.txt
+          after=packaging-after/listing-after.txt
+          if [ ! -s "$before" ] || [ ! -s "$after" ] || grep -qE $'\tmissing$' "$before" "$after"; then
+            echo "RESULT: INCOMPLETE, a package or listing is missing" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "=== diff of the packaged-app listings ($(wc -l < "$before") and $(wc -l < "$after") entries)"
+          if diff -u "$before" "$after"; then
+            echo "RESULT: IDENTICAL ($(wc -l < "$before") entries)" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "RESULT: DIFFERENT" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
