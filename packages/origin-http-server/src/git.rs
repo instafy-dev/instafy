@@ -2711,9 +2711,14 @@ pub fn revert_paths(
     let _embedded_guard = EmbeddedGitDirGuard::hide(workspace_root, &touched_refs)
         .map_err(|error| OriginError::internal(error.to_string()))?;
 
-    // Without a `HEAD` every path is removed, so a question git could not be
-    // asked (a config it cannot read, a git that did not start) is not a
-    // "no": the discard fails, and nothing moves.
+    // Without a `HEAD` every path is removed, so an error here fails the
+    // discard and nothing moves. An error covers a question git could not be
+    // asked: the checks of `.instafy/.git` and its config that run first
+    // fail, or git does not start. It does not cover a git that started and
+    // failed: `git_status_success` answers `Ok(false)` for every exit but
+    // success (128 for a damaged `.instafy/.git/HEAD` or a missing git dir,
+    // none for a git killed by a signal), which reads as no `HEAD` here, and
+    // every path is removed.
     let has_head = git_status_success(workspace_root, &["rev-parse", "--verify", "HEAD"])
         .map_err(|error| OriginError::internal(error.to_string()))?;
 
