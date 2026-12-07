@@ -1169,6 +1169,28 @@ const makePage = (targetId, opened = null) => {
         if (markPath) fs.writeFileSync(markPath, "withheld");
         return Boolean(markPath);
       }
+      // What a scroll's wheel in the middle of the view moved, asked before
+      // it and again after it. On six pages the document has room to
+      // scroll, and a wheel reaches it in the view's top-right corner: on
+      // "scroll-taken" something in the middle took the wheel and moved
+      // nothing, on "scroll-document" the document moved, on "scroll-shifted"
+      // the middle shows something else though nothing scrolled, and on
+      // "scroll-unsettled" the page drew no frame to tell by. On
+      // "scroll-moved-on" and "scroll-reloaded" nothing moved either, but
+      // the page moved on at the wheel (the mouse below). Every other page
+      // scrolls in a pane of its own.
+      if (arg && arg.kind === "wheel-reach") {
+        const documentScrolls = [
+          "scroll-taken", "scroll-document", "scroll-shifted", "scroll-unsettled", "scroll-moved-on", "scroll-reloaded",
+        ].includes(mode);
+        return {
+          kind: "wheel-reach",
+          offsets: mode === "scroll-document" && arg.settle ? [0, 720] : [0, 0],
+          shows: [mode === "scroll-shifted" && arg.settle ? "SPAN 0 240 800 20 line 37" : "SPAN 0 240 800 20 line 1"],
+          corner: documentScrolls ? { x: 799, y: 0 } : null,
+          settled: arg.settle === true && mode !== "scroll-unsettled",
+        };
+      }
       return undefined;
     },
     url: () => currentUrl,
@@ -1260,13 +1282,18 @@ const makePage = (targetId, opened = null) => {
           nth: (ordinal) => ({ elementHandle: async () => handleAt(ordinal) }),
           elementHandles: async () => controlsFor(targetId).map((_, ordinal) => handleAt(ordinal)),
         },
-    // "scroll-in-pane" records where the pointer was put and what it wheeled.
+    // The "scroll-" pages record where the pointer was put and what it
+    // wheeled. At the wheel "scroll-moved-on" moves on to another site that
+    // looks the same, and "scroll-reloaded" to another document at the same
+    // address.
     mouse: {
       move: async (x, y) => {
-        if (mode === "scroll-in-pane" && clickLogPath) fs.appendFileSync(clickLogPath, `move ${x} ${y}\n`);
+        if (mode.startsWith("scroll-") && clickLogPath) fs.appendFileSync(clickLogPath, `move ${x} ${y}\n`);
       },
       wheel: async (x, y) => {
-        if (mode === "scroll-in-pane" && clickLogPath) fs.appendFileSync(clickLogPath, `wheel ${x} ${y}\n`);
+        if (mode.startsWith("scroll-") && clickLogPath) fs.appendFileSync(clickLogPath, `wheel ${x} ${y}\n`);
+        if (mode === "scroll-moved-on") currentUrl = "https://other.example/";
+        if (mode === "scroll-reloaded" && documentPath) fs.writeFileSync(documentPath, "DOCUMENT2");
       },
     },
     keyboard: { press: async () => {} },
@@ -1307,6 +1334,14 @@ context = {
         if (method === "Fetch.disable") fetchSessions.delete(session);
         if (fetchLogPath && (method === "Fetch.failRequest" || method === "Fetch.continueRequest")) {
           fs.appendFileSync(fetchLogPath, `${JSON.stringify({ method, requestId: params.requestId })}\n`);
+        }
+        // The wheel a scroll step makes without the pointer, beside the
+        // pointer's own moves and wheels.
+        if (method === "Input.dispatchMouseEvent" && mode.startsWith("scroll-") && clickLogPath) {
+          fs.appendFileSync(
+            clickLogPath,
+            `${params.type} ${params.deltaX} ${params.deltaY} at ${params.x} ${params.y}\n`,
+          );
         }
         return method === "Target.getTargetInfo"
           ? { targetInfo: { targetId: page.targetId, type: "page" } }
@@ -14864,6 +14899,78 @@ fn a_scroll_wheels_in_the_middle_of_the_view() {
         std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
         "move 400 300\nwheel 0 720\n"
     );
+}
+
+/// In the middle of the view a map that zooms, or a list at its end that keeps scrolls to itself,
+/// takes the wheel and scrolls nothing, though the page's document has room to scroll: every
+/// scroll left such a page where it was (seen in a real browser, Dec 4: a 720 px wheel over a map
+/// left the page at 0). When nothing the page tells of moved, the wheel is made once more where
+/// the page says it reaches the document: the browser's own wheel event there, with the pointer
+/// left in the middle, so that a menu in that corner does not open under it. A page whose
+/// document scrolled gets no second wheel. Neither does one whose middle shows something else
+/// though nothing scrolled (an editor or a carousel that shifts its content), nor one that drew
+/// no frame to tell by.
+#[test]
+fn a_scroll_that_moved_nothing_is_made_again_where_it_reaches_the_document() {
+    for (mode, wheels) in [
+        (
+            "scroll-taken",
+            "move 400 300\nwheel 0 720\nmouseWheel 0 720 at 799 0\n",
+        ),
+        ("scroll-document", "move 400 300\nwheel 0 720\n"),
+        ("scroll-shifted", "move 400 300\nwheel 0 720\n"),
+        ("scroll-unsettled", "move 400 300\nwheel 0 720\n"),
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        fixture.routine_snapshot(mode);
+        let output = fixture
+            .command_for_with_timeout(
+                mode,
+                "page-target",
+                "POST",
+                "/v1/scroll",
+                Some(r#"{"x":0,"y":720}"#),
+                "100",
+            )
+            .output()
+            .expect("scroll");
+        payload_of(&output);
+        assert_eq!(
+            std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+            wheels,
+            "{mode}"
+        );
+    }
+}
+
+/// The second wheel goes only to the document the first one was made in, on the site the step was
+/// approved for. A page that moves on at the wheel to another site that looks the same got it (found
+/// in a review, Dec 7: in a run that asks for each site, a site never approved scrolled 720 px), and
+/// so did a page that moved on to another document of its own. Both look as if nothing moved, as
+/// "scroll-taken" does, and neither gets a second wheel.
+#[test]
+fn a_page_that_moved_on_at_the_wheel_gets_no_second_wheel() {
+    for mode in ["scroll-moved-on", "scroll-reloaded"] {
+        let fixture = EmbeddedControllerFixture::new();
+        fixture.routine_snapshot(mode);
+        let output = fixture
+            .command_for_with_timeout(
+                mode,
+                "page-target",
+                "POST",
+                "/v1/scroll",
+                Some(r#"{"x":0,"y":720}"#),
+                "100",
+            )
+            .output()
+            .expect("scroll");
+        payload_of(&output);
+        assert_eq!(
+            std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+            "move 400 300\nwheel 0 720\n",
+            "{mode}"
+        );
+    }
 }
 
 /// A click under routine browsing, against the run `routine_snapshot` prepared: "100" fails any

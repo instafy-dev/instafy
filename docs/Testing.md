@@ -1967,6 +1967,25 @@ Personal
 Browser's page bridge, host and redaction have unit tests for the same frames,
 pictures, cut line, states, names, codes and count.
 
+After those, `scripts/shared-browser-scroll-e2e.mjs` scrolls loopback pages in
+a run that asks for each site, where the person allowed one. Over a map or a
+list at its end in the middle of a page whose document has room, the page
+scrolls by one more wheel, the browser's own, at the first free corner of the
+view: past a side list, a frame or the number field the focus is in, never on
+a part that fills the view, not down at the document's end, and upward when
+scrolled up; a menu in that corner gets the wheel and no pointer, and stays
+shut. Where the first wheel moved something there is no second: a list, one
+that hides its overflow and is scrolled by its script, an editor moved by a
+transform, lists in, as and slotted into a shadow root, and parts that draw
+their rows anew (a terminal, editors, a calendar, rows that start in bold).
+Over a dialog, a frame in the middle, a body that hides its overflow, a plain
+page, a smoothly scrolling one and a pinch-zoomed one there is one wheel, and
+so on a page whose frames or timers never come, within the step's time. A page
+that moves on at the wheel, to a site the person never allowed or to another
+page of its own, gets no second wheel. Each case stands for one check in the
+scroll step and fails without it. The result is `scroll-result.json`, beside
+the step's other results.
+
 The accompanying UI tests use production React controls with a synthetic native
 host to prove Take over waits for confirmed quiescence, keeps manual state across
 Expand/Collapse, and sends an explicit Done continuation. Rust/native/hook tests
