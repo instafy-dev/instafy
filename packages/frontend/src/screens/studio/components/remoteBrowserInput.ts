@@ -48,6 +48,10 @@ export type RemoteBrowserVirtualInputMessage = Extract<
 
 const REMOTE_BROWSER_VIRTUAL_INPUT_EVENT = "instafy:remote-browser-virtual-input";
 const TOUCH_SCROLL_THRESHOLD_PX = 8;
+// How soon and how near a mouse press must follow the last one to count as
+// the same double or triple click, as an operating system counts them.
+const MULTI_CLICK_INTERVAL_MS = 500;
+const MULTI_CLICK_DISTANCE_PX = 5;
 
 export function remoteBrowserKeyDownText(key: string, modifiers = 0, composed = false): string {
   // CDP modifiers: Alt=1, Control=2, Meta=4, Shift=8. Shift changes the
@@ -145,6 +149,14 @@ export function attachRemoteBrowserInput(
   let pendingPointerMove: PointerEvent | null = null;
   let pressedPointerId: number | null = null;
   let pressedButton: RemoteBrowserMouseButton = "none";
+  let pressedClickCount = 1;
+  let lastPress: {
+    button: RemoteBrowserMouseButton;
+    time: number;
+    clientX: number;
+    clientY: number;
+    clickCount: number;
+  } | null = null;
   let lastRemotePoint: { x: number; y: number } | null = null;
   let touchGesture: RemoteBrowserTouchGesture | null = null;
   let pendingBeforeInputText: string | null = null;
@@ -209,6 +221,33 @@ export function attachRemoteBrowserInput(
       : null;
   };
 
+  // A pointer event carries no click count: its `detail` is always 0. So the
+  // lane counts a mouse's presses itself, and the remote page gets the double
+  // click that selects a word and the triple click that selects a paragraph.
+  // A touch tap stays one click.
+  const countPress = (event: PointerEvent, button: RemoteBrowserMouseButton): number => {
+    if (event.pointerType === "touch") {
+      return 1;
+    }
+    const previous = lastPress;
+    const clickCount =
+      previous !== null &&
+      previous.button === button &&
+      event.timeStamp - previous.time <= MULTI_CLICK_INTERVAL_MS &&
+      Math.abs(event.clientX - previous.clientX) <= MULTI_CLICK_DISTANCE_PX &&
+      Math.abs(event.clientY - previous.clientY) <= MULTI_CLICK_DISTANCE_PX
+        ? Math.min(previous.clickCount + 1, 3)
+        : 1;
+    lastPress = {
+      button,
+      time: event.timeStamp,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      clickCount,
+    };
+    return clickCount;
+  };
+
   const sendPointer = (
     event: PointerEvent,
     kind: "mousePressed" | "mouseReleased" | "mouseMoved",
@@ -223,14 +262,19 @@ export function attachRemoteBrowserInput(
       return false;
     }
     lastRemotePoint = point;
+    const button = buttonOverride ?? cdpScreencastMouseButton(event.button);
+    if (kind === "mousePressed") {
+      pressedClickCount = countPress(event, button);
+    }
     send({
       type: "mouse",
       kind,
       ...point,
-      button: buttonOverride ?? cdpScreencastMouseButton(event.button),
+      button,
       buttons: Math.min(Math.max(buttonsOverride ?? event.buttons, 0), 31),
       modifiers: cdpScreencastModifiers(event),
-      clickCount: Math.min(Math.max(event.detail || 1, 1), 3),
+      // A release ends the press it follows, so it carries that press's count.
+      clickCount: kind === "mouseMoved" ? 1 : pressedClickCount,
     });
     return true;
   };
@@ -246,7 +290,7 @@ export function attachRemoteBrowserInput(
       button: pressedButton,
       buttons: 0,
       modifiers: cdpScreencastModifiers(event),
-      clickCount: Math.min(Math.max(event.detail || 1, 1), 3),
+      clickCount: pressedClickCount,
     });
     return true;
   };
@@ -321,6 +365,7 @@ export function attachRemoteBrowserInput(
     }
     pressedPointerId = null;
     pressedButton = "none";
+    pressedClickCount = 1;
     lastRemotePoint = null;
     if (element.hasPointerCapture?.(event.pointerId)) {
       element.releasePointerCapture?.(event.pointerId);
@@ -341,6 +386,7 @@ export function attachRemoteBrowserInput(
       }
       pressedPointerId = null;
       pressedButton = "none";
+      pressedClickCount = 1;
       lastRemotePoint = null;
     }
   };
