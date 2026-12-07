@@ -17,7 +17,7 @@ import { copyFixtureEntrypoint, fixtureChildEnvironment, fixtureCompilerEnvironm
   preflightFixtureDisplay, reportCargoCompilerErrors, runOwnedProcess } from "./browser-profile-e2e.mjs";
 import { parseShellEnv } from "./lib/localSupabaseEnv.mjs";
 import { assertTargetAllowed, decodeJwtClaims } from "./mint-test-user.mjs";
-import { startStudioProvider } from "./lib/sharedStudioProvider.mjs";
+import { runtimeDiagnosticCollector, startStudioProvider } from "./lib/sharedStudioProvider.mjs";
 
 const script = fileURLToPath(import.meta.url);
 const root = path.resolve(path.dirname(script), "..");
@@ -181,9 +181,27 @@ async function jsonRequest(url, { token, body, method = "GET", timeout = 20_000 
   return response.status === 204 ? null : response.json();
 }
 
+// Closed vocabulary for Vite's own startup output (vite@7: cli.ts "error when
+// starting dev server", http.ts "Port N is already in use", config.ts "failed to
+// load config from", the uncoloured "VITE vX  ready in N ms" banner of this
+// non-TTY, CI-less service) and Node's fatal-exit footer. The banner indicator
+// keeps both spaces: "already in use" also contains "ready in ".
+export const VITE_DIAGNOSTIC_PATTERNS = [
+  ["listening", "  ready in "],
+  ["start-failed", "error when starting dev server"],
+  ["port-in-use", " is already in use"],
+  ["config-load-failed", "failed to load config from"],
+  ["watcher-limit", "System limit for number of file watchers reached"],
+  ["descriptor-limit", "EMFILE"],
+  ["disk-full", "no space left on device"],
+  ["heap-exhausted", "JavaScript heap out of memory"],
+  ["uncaught-exception", "\nNode.js v"],
+];
+
 const daemonGuardian = String.raw`
 const { spawn } = require('node:child_process');
 let stopping = false;
+const send = message => { if (process.connected) process.send(message, () => {}); };
 const stop = () => {
   if (stopping) return;
   stopping = true;
@@ -196,36 +214,56 @@ process.on('SIGTERM', stop);
 process.on('SIGINT', stop);
 process.on('disconnect', stop);
 process.on('message', message => { if (message?.stop === true) stop(); });
-const [command, ...args] = process.argv.slice(1);
-const child = spawn(command, args, { stdio: 'ignore' });
-const report = code => {
-  if (process.connected) process.send({ serviceExited: true,
-    serviceExitCode: Number.isInteger(code) && code >= 0 && code <= 255 ? code : null }, () => {});
+const [patternList, command, ...args] = process.argv.slice(1);
+const patterns = JSON.parse(patternList);
+const child = spawn(command, args, { stdio: patterns.length ? ['ignore', 'pipe', 'pipe'] : 'ignore' });
+if (patterns.length) {
+  // Output is drained and matched here; only fixed category names leave. A
+  // spawn that found no free descriptor has no streams; its 'error' reports it.
+  const collect = (${runtimeDiagnosticCollector.toString()})(category => send({ diagnostic: category }), patterns);
+  child.stdout?.on('data', collect);
+  child.stderr?.on('data', collect);
+}
+let reported = false, exitCode = null;
+const report = () => {
+  if (reported) return;
+  reported = true;
+  send({ serviceExited: true,
+    serviceExitCode: Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255 ? exitCode : null });
 };
-child.once('error', () => report(null));
-child.once('exit', report);
+child.once('error', report);
+// 'close' follows 'exit' after the classified output drains. Bound the wait in
+// case a descendant still holds the pipes.
+child.once('exit', code => { exitCode = code; setTimeout(report, 500); });
+child.once('close', report);
 setInterval(() => {}, 1000);
 `;
 
-export function startDaemon(command, args, { env, cwd, signal }) {
-  // Logs can include signed origin grants. They are discarded, never retained
-  // or echoed. Only a fixed liveness boolean crosses the private IPC channel.
+export function startDaemon(command, args, { env, cwd, signal, diagnosticPatterns = [] }) {
+  // Logs can include signed origin grants. They are never retained or echoed:
+  // only a fixed liveness boolean and, for an explicit closed pattern list,
+  // fixed category names cross the private IPC channel.
   // The guardian owns group cleanup even if the service exits before close(),
   // and on parent disconnection; the parent never signals a recycled group ID.
   signal?.throwIfAborted();
-  const child = spawn(process.execPath, ["-e", daemonGuardian, command, ...args],
+  const allowedCategories = new Set(diagnosticPatterns.length
+    ? [...diagnosticPatterns.map(([category]) => category), "diagnostic-limit-reached"] : []);
+  const child = spawn(process.execPath, ["-e", daemonGuardian, JSON.stringify(diagnosticPatterns), command, ...args],
     { env, cwd, detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"] });
   let exited = false;
   let serviceExited = false;
   let serviceExitCode = null;
   let spawnError = false;
   let closing;
+  const categories = new Set();
   child.once("error", () => { spawnError = true; exited = true; });
   child.on("message", message => {
     if (message?.serviceExited === true) {
       serviceExited = true;
       if (Number.isInteger(message.serviceExitCode) && message.serviceExitCode >= 0 && message.serviceExitCode <= 255)
         serviceExitCode = message.serviceExitCode;
+    } else if (typeof message?.diagnostic === "string" && allowedCategories.has(message.diagnostic)) {
+      categories.add(message.diagnostic);
     }
   });
   const exit = new Promise(resolve => child.once("exit", (_code, exitSignal) => {
@@ -254,7 +292,10 @@ export function startDaemon(command, args, { env, cwd, signal }) {
   if (signal?.aborted) cancel();
   return {
     assertAlive() { assert.ok(!spawnError && !exited && !serviceExited, "owned fixture service exited before readiness"); },
-    diagnostics() { return { spawnError, guardianExited: exited, serviceExited, serviceExitCode }; },
+    diagnostics() {
+      return { spawnError, guardianExited: exited, serviceExited, serviceExitCode,
+        ...(allowedCategories.size ? { categories: [...categories].sort() } : {}) };
+    },
     close,
   };
 }
@@ -327,9 +368,6 @@ async function lifecycle() {
     stage = "display-preflight";
     assert.equal(await preflightFixtureDisplay(env, { signal }), "ready", "Shared Studio X-display preflight failed");
     const controllerURL = `http://127.0.0.1:${await freePort()}`;
-    const baseURL = `http://127.0.0.1:${await freePort()}`;
-    provider = await startStudioProvider({ root: temporary, bin, agentBinary, entrypoint, env,
-      controllerURL, signal });
     stage = "mint-service-user";
     serviceUser = JSON.parse(await run(process.execPath,
       ["scripts/mint-test-user.mjs", "--no-seed-org", "--json"], { timeoutMs: 90_000 }));
@@ -361,6 +399,11 @@ async function lifecycle() {
     stage = "controller-start";
     await bootController();
     stage = "register-fixture-provider";
+    // The provider listens on a port of the system's choosing. It starts only
+    // now that the controller holds the port probed for it, which that listen
+    // could otherwise be handed first.
+    provider = await startStudioProvider({ root: temporary, bin, agentBinary, entrypoint, env,
+      controllerURL, signal });
     // The migrated provider registry is authoritative, so RUNTIME_PROVIDERS
     // cannot override its seeded row. Register via the real administrative API;
     // the generated token never enters SQL command arguments or the renderer.
@@ -491,6 +534,10 @@ async function lifecycle() {
       } catch { response.writeHead(500).end('{"error":"fixture-operation-failed"}'); }
     });
     const fixtureControlURL = await listen(control);
+    // Vite binds this port itself with strictPort. Choose it only after every
+    // other fixture listener holds its port: an earlier probe-and-release port
+    // can be handed to the provider, controller or control server meanwhile.
+    const baseURL = `http://127.0.0.1:${await freePort()}`;
     const fixture = path.join(temporary, "studio-fixture.json");
     await writeFile(fixture, JSON.stringify({ baseURL, controllerURL, projectId, userId: user.userId,
       storageKey: user.storageKey, localStorageValue: user.localStorageValue, fixturePageURL: `${fixtureOrigin}/`,
@@ -498,7 +545,8 @@ async function lifecycle() {
     const publicConfig = JSON.stringify({ supabaseURL: stack.API_URL, anonKey: stack.ANON_KEY, controllerURL });
     stage = "studio-server";
     vite = startDaemon(process.execPath, [viteCliPath(), "--config", "vite.shared-studio-ci.config.ts", "--port", new URL(baseURL).port],
-      { cwd: frontend, env: { ...env, INSTAFY_STUDIO_E2E_PUBLIC_CONFIG: publicConfig }, signal });
+      { cwd: frontend, env: { ...env, INSTAFY_STUDIO_E2E_PUBLIC_CONFIG: publicConfig }, signal,
+        diagnosticPatterns: VITE_DIAGNOSTIC_PATTERNS });
     await poll(async () => { vite.assertAlive(); try { return (await fetch(baseURL, { signal: AbortSignal.timeout(1_000) })).ok; } catch { return false; } }, signal, 30_000);
     stage = "signed-in-browser-journey";
     await run(process.execPath, [require.resolve("@playwright/test/cli"), "test", "--config", "playwright.shared-studio-ci.config.ts"],
