@@ -26,6 +26,14 @@
 vulnerabilities:
   # tar 7.5.22, the copies npm and pnpm carry inside themselves: under
   # usr/local/lib in the base runtime image, under usr/lib in the webdev one.
+  - id: CVE-2026-140229
+    paths:
+      - usr/local/lib/node_modules/npm/node_modules/tar/package.json
+      - usr/local/lib/node_modules/pnpm/dist/node_modules/tar/package.json
+      - usr/lib/node_modules/npm/node_modules/tar/package.json
+      - usr/lib/node_modules/pnpm/dist/node_modules/tar/package.json
+    expired_at: 2027-01-04
+    statement: "Vendored by npm and pnpm. Fixed only in tar 8, which neither package manager ships and which cannot be overlaid. Tracking issue #1271."
   - id: CVE-2026-140230
     paths:
       - usr/local/lib/node_modules/npm/node_modules/tar/package.json
