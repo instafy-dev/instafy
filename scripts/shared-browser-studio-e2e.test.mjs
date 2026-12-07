@@ -605,6 +605,19 @@ test("the fixture provider listens only after the controller holds the port prob
   assert.ok(provider < source.indexOf("endpoint: provider.url"));
 });
 
+test("the job log names Vite's categories and nothing else of its output", async () => {
+  const source = await readFile(new URL("./shared-browser-studio-e2e.mjs", import.meta.url), "utf8");
+  const line = "console.log(`[shared-studio] vite diagnostics: ${JSON.stringify(serviceDiagnostics.vite?.categories ?? null)}`);";
+  assert.equal(source.split(line).length, 2);
+  const printed = source.indexOf(line);
+  // First in the finally block, from the parent's filtered diagnostics, so a
+  // run that fails prints it too, before anything there can throw or stop Vite.
+  const read = source.indexOf("  } finally {\n    const serviceDiagnostics = { controller: controller?.diagnostics() ?? null, vite: vite?.diagnostics() ?? null };\n");
+  assert.ok(read > 0 && read < printed);
+  assert.ok(printed < source.indexOf("const providerDiagnostics = provider?.diagnostics() ?? null;"));
+  assert.ok(printed < source.indexOf("await clean(async () => { if (vite) await vite.close(); });"));
+});
+
 test("already-aborted daemon startup cannot spawn a service", () => {
   const cancellation = new AbortController(); cancellation.abort();
   assert.throws(() => startDaemon(process.execPath, ["-e", "process.exit(99)"], {
