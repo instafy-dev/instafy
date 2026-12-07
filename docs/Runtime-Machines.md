@@ -304,7 +304,10 @@ quarantine commits (see "Starting a machine on intent" above).
   Controllers before this reason was introduced published
   `idle_runtime_limit_reclaim`; the frontend accepts both.
 
-Jobs requeued by any stop are stamped (`payload.requeuedAt`) and expire after
+Jobs requeued by any stop are stamped (`payload.requeuedAt`), and so are
+turns requeued for a rate limit. A later turn of a message that never started
+and still waits for an earlier one is not: it keeps waiting without a stamp
+of its own. Stamped jobs expire after
 15 minutes **only if the project has no live runtime** — an interrupted run
 must not replay days later, but a queued job behind a busy machine is fine.
 The stamp is cleared when a job is leased. In a space that is waiting on the
@@ -356,7 +359,11 @@ weigh what the turn itself produced.
 When the expiry gives a turn up, its run fails with `run.completed`
 (`outcome` `expired`, `failureCode` `interrupted_run_expired`) and its
 conversation gets a controller error message (`kind`
-`interrupted_run_expired`, `interruptionReason` the stop's reason). The
+`interrupted_run_expired`, `interruptionReason` the stop's reason). The later
+turns of the same message that never started and still waited for it are
+given up with it, each with a `run.completed` and a message of its own; a
+Claude Code agent's waiting turn stays queued
+([Local-engine turns](Local-Engine-Turns.md), 11.22). The
 failure of a turn that a person stopped sends nothing that could start the
 machine they stopped. A person's stop is a Stop or Remove (`user_stop`,
 `user_remove`) or a takeover of the organization's hosted slot from the

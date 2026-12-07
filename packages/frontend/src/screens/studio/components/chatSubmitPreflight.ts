@@ -466,7 +466,7 @@ export async function runChatSubmitPreflight(
         params.recoverRuntime();
         return { status: "continue", editorState };
       }
-      if (!params.override && params.attachedImageCount > 0) {
+      if (params.attachedImageCount > 0) {
         if (params.runtimeControllerEnabled) {
           params.recoverRuntime();
         }

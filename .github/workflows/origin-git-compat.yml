@@ -86,10 +86,14 @@ jobs:
       # still do for autoCommitAfterApply. Follow-up: make it pass on git 2.34
       # and drop the skip; hosted images ship git 2.43 or newer, so production
       # does not run that path on 2.34.
+      # A second test is skipped by exact name because this job runs as root
+      # inside the container: a_nested_git_dir_is_put_back_when_another_cannot_be_hidden
+      # needs a folder its user cannot write to, and no folder stops root. It
+      # runs no git, and "Rust test origin server" runs it as a normal user.
       - name: Test the origin server against git 2.34.1
         shell: bash
         run: |
           set -euo pipefail
           test "$(git --version)" = "git version 2.34.1"
           ulimit -n "$(ulimit -Hn)"
-          cargo test --locked --manifest-path packages/origin-http-server/Cargo.toml -- --skip git::tests::commit_apply_locally_commits_only_applied_and_deleted_paths --exact
+          cargo test --locked --manifest-path packages/origin-http-server/Cargo.toml -- --skip git::tests::commit_apply_locally_commits_only_applied_and_deleted_paths --skip git::tests::a_nested_git_dir_is_put_back_when_another_cannot_be_hidden --exact

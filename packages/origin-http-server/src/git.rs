@@ -1009,25 +1009,35 @@ impl EmbeddedGitDirGuard {
         let mut candidates = candidates.into_iter().collect::<Vec<_>>();
         candidates.sort_by(|a, b| b.split('/').count().cmp(&a.split('/').count()));
 
-        let mut renames = Vec::new();
+        // The guard is there before the first one is hidden: when a later one
+        // cannot be moved, it is dropped with the error and puts the earlier
+        // ones back. Left in the staging folder, the next apply would clear
+        // them away as leftovers.
+        let mut guard = Self {
+            workspace,
+            renames: Vec::new(),
+        };
         for candidate in candidates {
             let mut hidden = format!("{staging_base}/{}", Uuid::new_v4());
             for _ in 0..8 {
-                if workspace.entry_kind(&hidden).is_err() {
+                if guard.workspace.entry_kind(&hidden).is_err() {
                     break;
                 }
                 hidden = format!("{staging_base}/{}", Uuid::new_v4());
             }
-            workspace.rename(&candidate, &hidden).with_context(|| {
-                format!(
-                    "failed to hide embedded git dir {:?} -> {:?}",
-                    candidate, hidden
-                )
-            })?;
-            renames.push((candidate, hidden));
+            guard
+                .workspace
+                .rename(&candidate, &hidden)
+                .with_context(|| {
+                    format!(
+                        "failed to hide embedded git dir {:?} -> {:?}",
+                        candidate, hidden
+                    )
+                })?;
+            guard.renames.push((candidate, hidden));
         }
 
-        Ok(Self { workspace, renames })
+        Ok(guard)
     }
 }
 
@@ -2711,8 +2721,16 @@ pub fn revert_paths(
     let _embedded_guard = EmbeddedGitDirGuard::hide(workspace_root, &touched_refs)
         .map_err(|error| OriginError::internal(error.to_string()))?;
 
-    let has_head =
-        git_status_success(workspace_root, &["rev-parse", "--verify", "HEAD"]).unwrap_or(false);
+    // Without a `HEAD` every path is removed, so an error here fails the
+    // discard and nothing moves. An error covers a question git could not be
+    // asked: the checks of `.instafy/.git` and its config that run first
+    // fail, or git does not start. It does not cover a git that started and
+    // failed: `git_status_success` answers `Ok(false)` for every exit but
+    // success (128 for a damaged `.instafy/.git/HEAD` or a missing git dir,
+    // none for a git killed by a signal), which reads as no `HEAD` here, and
+    // every path is removed.
+    let has_head = git_status_success(workspace_root, &["rev-parse", "--verify", "HEAD"])
+        .map_err(|error| OriginError::internal(error.to_string()))?;
 
     let mut reverted = Vec::new();
     let mut removed = Vec::new();
@@ -3049,6 +3067,43 @@ mod tests {
             fs::read_to_string(outside.path().join("project/.git/HEAD")).unwrap(),
             "outside\n"
         );
+    }
+
+    /// Hiding the `.git` folders of nested repositories stops at the first one
+    /// that cannot be moved. The ones hidden before it were left in the
+    /// staging folder then, with nothing to put them back, and the next apply
+    /// clears that folder: a nested repository lost its `.git`. They go back
+    /// when hiding fails.
+    #[cfg(unix)]
+    #[test]
+    fn a_nested_git_dir_is_put_back_when_another_cannot_be_hidden() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let workspace = tempdir().expect("workspace");
+        let outer = workspace.path().join("outer");
+        fs::create_dir_all(outer.join(".git")).expect("outer gitdir");
+        fs::create_dir_all(outer.join("inner/.git")).expect("inner gitdir");
+        fs::write(outer.join("inner/.git/HEAD"), "inner\n").expect("inner git metadata");
+        // Nothing leaves a folder that cannot be written to. The deeper one
+        // is hidden first, so `outer/inner/.git` is in the staging folder
+        // when `outer/.git` cannot follow it.
+        fs::set_permissions(&outer, fs::Permissions::from_mode(0o555)).expect("read-only outer");
+
+        let hidden = EmbeddedGitDirGuard::hide(workspace.path(), &["outer/inner/file.txt"]);
+        fs::set_permissions(&outer, fs::Permissions::from_mode(0o755)).expect("writable outer");
+
+        assert!(
+            hidden.is_err(),
+            "a .git left a read-only folder: this test needs a user that one stops, not root"
+        );
+        assert_eq!(
+            fs::read_to_string(outer.join("inner/.git/HEAD")).expect("inner gitdir is back"),
+            "inner\n"
+        );
+        let staging = workspace
+            .path()
+            .join(".instafy/origin-staging/embedded-git");
+        assert_eq!(fs::read_dir(staging).expect("staging folder").count(), 0);
     }
 
     #[cfg(unix)]
@@ -3664,6 +3719,43 @@ mod tests {
         assert!(
             !argv.contains("kept.txt") && !argv.contains("fresh.txt"),
             "{argv}"
+        );
+        Ok(())
+    }
+
+    /// A discard removes a file `HEAD` lacks, and whether there is a `HEAD`
+    /// is asked of git. A question git could not be asked was taken for a
+    /// "no": with a config git cannot read, a discard removed every file it
+    /// was to put back, as if nothing had ever been saved. It fails then,
+    /// and nothing moves.
+    #[test]
+    fn a_discard_that_cannot_ask_git_removes_nothing() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let workspace_dir = sandbox.path().join("workspace");
+        fs::create_dir_all(&workspace_dir)?;
+        init_repo(&workspace_dir, "main")?;
+        run_git(&workspace_dir, &["config", "user.name", "Instafy Test"])?;
+        run_git(
+            &workspace_dir,
+            &["config", "user.email", "playwright@instafy.dev"],
+        )?;
+        fs::write(workspace_dir.join("kept.txt"), "kept\n")?;
+        run_git(&workspace_dir, &["add", "-A"])?;
+        run_git(&workspace_dir, &["commit", "-m", "init"])?;
+        fs::create_dir_all(workspace_dir.join(".instafy"))?;
+        fs::rename(
+            workspace_dir.join(".git"),
+            workspace_dir.join(".instafy").join(".git"),
+        )?;
+        fs::write(workspace_dir.join("kept.txt"), "edited\n")?;
+        // A section that never closes: git reads none of this config, so no
+        // command of the service starts.
+        fs::write(workspace_dir.join(".instafy/.git/config"), "[core\n")?;
+
+        assert!(revert_paths(&workspace_dir, &["kept.txt".to_string()]).is_err());
+        assert_eq!(
+            fs::read_to_string(workspace_dir.join("kept.txt"))?,
+            "edited\n"
         );
         Ok(())
     }
