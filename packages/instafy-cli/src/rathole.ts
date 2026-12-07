@@ -21,9 +21,10 @@ interface EnsureOptions {
   fetchImpl?: typeof fetch;
 }
 
-type InstallPlan =
-  | { method: "download"; assetName: string; binaryName: string }
-  | { method: "cargo"; binaryName: string };
+interface InstallPlan {
+  assetName: string;
+  binaryName: string;
+}
 
 export async function ensureRatholeBinary(options: EnsureOptions = {}): Promise<string> {
   const logger = options.logger ?? (() => {});
@@ -31,15 +32,6 @@ export async function ensureRatholeBinary(options: EnsureOptions = {}): Promise<
   const cacheRoot = path.resolve(options.cacheDir ?? DEFAULT_CACHE_DIR);
 
   const plan = resolveInstallPlan();
-  if (plan.method === "cargo") {
-    return ensureRatholeViaCargo({
-      version: versionInput,
-      cacheRoot,
-      binaryName: plan.binaryName,
-      logger,
-    });
-  }
-
   const tag = normalizeGithubTag(versionInput);
   const targetDir = path.join(cacheRoot, tag, plan.assetName.replace(/\.zip$/i, ""));
   const binaryPath = path.join(targetDir, plan.binaryName);
@@ -81,16 +73,9 @@ function resolveInstallPlan(): InstallPlan {
   const platform = process.platform;
 
   if (platform === "darwin") {
-    if (arch === "arm64") {
+    // Upstream publishes no arm64 build for the Mac: Apple silicon runs the Intel one.
+    if (arch === "arm64" || arch === "x64") {
       return {
-        method: "download",
-        assetName: "rathole-x86_64-apple-darwin.zip",
-        binaryName: "rathole",
-      };
-    }
-    if (arch === "x64") {
-      return {
-        method: "download",
         assetName: "rathole-x86_64-apple-darwin.zip",
         binaryName: "rathole",
       };
@@ -103,14 +88,12 @@ function resolveInstallPlan(): InstallPlan {
   if (platform === "linux") {
     if (arch === "arm64") {
       return {
-        method: "download",
         assetName: "rathole-aarch64-unknown-linux-musl.zip",
         binaryName: "rathole",
       };
     }
     if (arch === "x64") {
       return {
-        method: "download",
         assetName: "rathole-x86_64-unknown-linux-gnu.zip",
         binaryName: "rathole",
       };
@@ -123,7 +106,6 @@ function resolveInstallPlan(): InstallPlan {
       throw new Error(`Unsupported platform ${platform}/${arch}. Set RATHOLE_BIN to a valid executable.`);
     }
     return {
-      method: "download",
       assetName: "rathole-x86_64-pc-windows-msvc.zip",
       binaryName: "rathole.exe",
     };
@@ -193,74 +175,6 @@ async function extractZip(archivePath: string, targetDir: string): Promise<void>
 
 function escapePowershellString(value: string): string {
   return value.replace(/'/g, "''");
-}
-
-async function ensureRatholeViaCargo(params: {
-  version: string;
-  cacheRoot: string;
-  binaryName: string;
-  logger: (message: string) => void;
-}): Promise<string> {
-  const tag = normalizeGithubTag(params.version);
-  const installRoot = path.join(params.cacheRoot, tag, "cargo");
-  const binPath = path.join(installRoot, "bin", params.binaryName);
-
-  try {
-    await fs.promises.access(binPath, fs.constants.X_OK);
-    return binPath;
-  } catch {
-    // continue
-  }
-
-  await fs.promises.mkdir(installRoot, { recursive: true });
-  const crateVersion = tag === "latest" ? null : tag.replace(/^v/, "").trim() || null;
-
-  params.logger(
-    crateVersion
-      ? `Installing rathole ${crateVersion} via cargo (arm64 macOS fallback)...`
-      : "Installing rathole via cargo (arm64 macOS fallback)...",
-  );
-
-  const argsLocked = ["install", "rathole", "--locked", "--root", installRoot];
-  const argsUnlocked = ["install", "rathole", "--root", installRoot];
-  if (crateVersion) {
-    argsLocked.push("--version", crateVersion);
-    argsUnlocked.push("--version", crateVersion);
-  }
-
-  const runCargoInstall = async (args: string[]) =>
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn("cargo", args, { stdio: "inherit" });
-      child.on("error", (error) => {
-        reject(
-          new Error(
-            `failed to run cargo install for rathole (${String(error)}). Install Rust/cargo or set RATHOLE_BIN.`,
-          ),
-        );
-      });
-      child.on("close", (code) => {
-        if (code === 0) {
-          resolve();
-        } else {
-          reject(new Error(`cargo install exited with code ${code ?? -1}`));
-        }
-      });
-    });
-
-  try {
-    await runCargoInstall(argsLocked);
-  } catch (error) {
-    params.logger(
-      `cargo install --locked failed (${error instanceof Error ? error.message : String(error)}); retrying without --locked...`,
-    );
-    await runCargoInstall(argsUnlocked);
-  }
-
-  if (!(await fileExists(binPath))) {
-    throw new Error(`rathole binary missing after cargo install (${binPath})`);
-  }
-
-  return binPath;
 }
 
 async function fileExists(candidate: string): Promise<boolean> {
