@@ -9297,17 +9297,24 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
     // at before the pointer moves, which may redraw the list.
     const suggestionField = await suggestionFieldOf(target);
     // The click is written to the action feed by the control it is made on,
-    // once it is known to land (clickControlItself).
+    // once it is known to land (clickControlItself), and only once: a click
+    // made again on a control the page drew anew (below) is still one click,
+    // and was listed twice, with two pointers and two ripples.
+    let clickShown = false;
     const clicking = {
       keepFocus: suggestionField !== null,
-      shown: ({ description }) => emitAction({
-        type: "click",
-        label: `Click ${quotedControlLabel(description)}`,
-        url: page.url(),
-        x: description.box.x + description.box.width / 2,
-        y: description.box.y + description.box.height / 2,
-        ...size,
-      }),
+      shown: ({ description }) => {
+        if (clickShown) return;
+        clickShown = true;
+        emitAction({
+          type: "click",
+          label: `Click ${quotedControlLabel(description)}`,
+          url: page.url(),
+          x: description.box.x + description.box.width / 2,
+          y: description.box.y + description.box.height / 2,
+          ...size,
+        });
+      },
     };
     // The dialogs and lists a person sees before the click, for what its
     // result says opened (clickedLine).
