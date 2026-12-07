@@ -714,8 +714,9 @@ broker workspace and, like the check children, needs no pnpm install or hosted
 disk cleanup.
 Stable native Rust and debug-info settings are unchanged. Each child has its
 own target directory; Cargo caches are partitioned by job, operating system,
-CPU architecture and the exact workspace Cargo lockfiles, with no cross-arch
-or old-lock fallback. Self-hosted Rust compile/test children restore these caches
+CPU architecture, the exact workspace Cargo lockfiles and the installed
+compiler, with no cross-arch, old-lock or other-compiler fallback.
+Self-hosted Rust compile/test children restore these caches
 with the pinned restore-only action; they do not upload caches in a post-job step.
 This keeps an optional large cache save from exhausting the job after its Cargo
 checks pass. A cache miss still runs every command cold and must fit the same
@@ -724,7 +725,11 @@ and manual dispatches); pull requests and other refs use the restore-only step
 and read main's entries, because PR-scoped entries would use the shared cache
 budget yet serve only that PR. Keys include every `packages/*/Cargo.lock` with
 no fallback, so a pull request that changes a lockfile compiles cold on each push
-until it merges. The contracts lane's migration-image cache is split by ref only:
+until it merges. Keys end with a fingerprint of `rustc -vV` from the child's own
+`Set up stable Rust` step, because Cargo rebuilds in full a target directory
+another compiler built: after a new stable release each child misses until its
+next passing hosted `main` job saves a fresh entry, and pull requests compile
+cold until then. The contracts lane's migration-image cache is split by ref only:
 it saves from `refs/heads/main` on any runner, self-hosted included, and every
 other ref restores only. Cargo caches hold only `~/.cargo/registry/index`,
 `~/.cargo/registry/cache`, `~/.cargo/git/db` and the target directory; Cargo
