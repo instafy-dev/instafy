@@ -900,6 +900,27 @@ impl Lane {
         Ok(leased[0].clone())
     }
 
+    /// `runtime`, asking for up to five jobs each time, gets one of `jobs` a
+    /// lease until it has them all, in whichever order it takes them. Jobs
+    /// one send made tie on everything the lease orders by, so where the
+    /// database keeps their rows decides which comes first.
+    async fn lease_each(&self, runtime: Uuid, jobs: &[Uuid]) -> anyhow::Result<()> {
+        let mut leased = Vec::new();
+        for _ in jobs {
+            let got = self.lease_jobs(runtime, 5).await?;
+            anyhow::ensure!(got.len() == 1, "{runtime} leased {got:?}, one job a lease");
+            leased.push(got[0]["id"].clone());
+        }
+        let mut wanted: Vec<JsonValue> = jobs.iter().map(|job| json!(job)).collect();
+        leased.sort_by_key(|id| id.to_string());
+        wanted.sort_by_key(|id| id.to_string());
+        anyhow::ensure!(
+            leased == wanted,
+            "{runtime} leased {leased:?} for {wanted:?}"
+        );
+        Ok(())
+    }
+
     /// `runtime` leases nothing.
     async fn leases_nothing(&self, runtime: Uuid, what: &str) -> anyhow::Result<()> {
         let leased = self.lease_jobs(runtime, 5).await?;
@@ -2414,16 +2435,8 @@ async fn a_messages_claude_code_agents_run_at_once() -> anyhow::Result<()> {
             )
             .await?;
             let (claude_job, worker_job) = message().await?;
-            let mut leased = Vec::new();
-            for _ in 0..2 {
-                let jobs = lane.lease_jobs(lane.second_desktop, 5).await?;
-                anyhow::ensure!(jobs.len() == 1, "one lane turn a lease: {jobs:?}");
-                leased.push(jobs[0]["id"].clone());
-            }
-            leased.sort_by_key(|id| id.to_string());
-            let mut wanted = vec![json!(claude_job), json!(worker_job)];
-            wanted.sort_by_key(|id| id.to_string());
-            assert_eq!(leased, wanted);
+            lane.lease_each(lane.second_desktop, &[claude_job, worker_job])
+                .await?;
             Ok(())
         },
     )
@@ -2586,10 +2599,10 @@ async fn a_later_turn_waits_for_every_earlier_turn_of_its_message() -> anyhow::R
             assert_eq!(worker_waits_for, None);
             assert_eq!(helper_waits_for, Some(vec![claude_job, worker_job]));
 
-            // Both Claude Code turns run at once on the second desktop.
-            for job in [claude_job, worker_job] {
-                lane.lease_one(lane.second_desktop, job).await?;
-            }
+            // Both Claude Code turns run at once on the second desktop, which
+            // takes them in either order.
+            lane.lease_each(lane.second_desktop, &[claude_job, worker_job])
+                .await?;
             // The person stops @worker's turn.
             sql(
                 lane.pool(),
