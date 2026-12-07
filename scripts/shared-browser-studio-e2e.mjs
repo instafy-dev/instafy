@@ -556,6 +556,9 @@ async function lifecycle() {
     passed = true;
   } finally {
     const serviceDiagnostics = { controller: controller?.diagnostics() ?? null, vite: vite?.diagnostics() ?? null };
+    // The job log names Vite's categories, the guardian's closed vocabulary
+    // only, so reading why Vite stopped needs no artifact.
+    console.log(`[shared-studio] vite diagnostics: ${JSON.stringify(serviceDiagnostics.vite?.categories ?? null)}`);
     // Capture fixed counters and closed-vocabulary observations before stopping
     // the owned runtime. Never retain database rows, endpoints or raw logs.
     const providerDiagnostics = provider?.diagnostics() ?? null;

@@ -2092,7 +2092,10 @@ On failure the runner records only fixed provider-validation/launch stages,
 numeric response/exit codes, runtime/origin counts, and a closed vocabulary of
 runtime startup observations. The owned guardian drains process output with a
 bounded classifier; raw log text, grant bodies, URLs, and session material are
-never emitted or retained. These observations narrow the failing boundary but
+never emitted or retained. The run also prints the categories found in Vite's
+output, as `[shared-studio] vite diagnostics: ["listening"]` (`null` when Vite
+never started), so the job log shows why Vite stopped without the receipt's
+artifact. These observations narrow the failing boundary but
 do not themselves establish a root cause or count as a passing journey.
 Response observers accept the application's `127.0.0.1` → `localhost`
 controller normalization only at the exact fixture port, including grant and
