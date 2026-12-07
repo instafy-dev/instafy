@@ -177,6 +177,11 @@ its credentials, decide production rollout policy or bypass the exact-commit man
   application state.
 - Keep integrations optional and capability-driven rather than embedding a single deployment
   pipeline into core conversation or workspace APIs.
+- `packages/frontend/src/mobile/ota/` (tests included) and `packages/ota-contracts/` are the mobile
+  updater, together with the lines in `packages/frontend/src/main.tsx` and `src/router.tsx` that
+  reference it. A web-only OTA bundle must carry the same updater source as the native build it is
+  sent to, so change them only when the change is meant to ship with a new native build, and never
+  as part of a refactor. See [OTA packaging boundary](docs/Capacitor.md#ota-packaging-boundary).
 
 ## Before submitting
 

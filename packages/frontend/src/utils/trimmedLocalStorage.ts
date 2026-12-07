@@ -1,3 +1,8 @@
+// src/mobile/ota/state.ts keeps its own copies of these two helpers on purpose. That folder is the mobile
+// updater, and a web-only OTA bundle must carry the same updater source as the native build it is sent to
+// (docs/Capacitor.md, "OTA packaging boundary"). Importing from here would change that folder and hold back
+// mobile web updates until the next native build.
+
 /** The trimmed value stored under `key`, or null when it is empty, missing or storage cannot be read. */
 export function readStorageValue(key: string): string | null {
   if (typeof window === "undefined") {
