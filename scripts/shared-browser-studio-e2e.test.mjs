@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { cargoBinaryArtifact, closeStudioConnections, createStudioGenerationBridge, fixtureHTML, fixtureOrigin, startDaemon,
   resolvePlaywrightChromiumExecutable, studioProcessEnvironment, validateStudioStack,
-  viteCliPath } from "./shared-browser-studio-e2e.mjs";
+  viteCliPath, VITE_DIAGNOSTIC_PATTERNS } from "./shared-browser-studio-e2e.mjs";
 import { fixtureChildEnvironment, fixtureCompilerEnvironment, fixtureCargoEnvironment } from "./browser-profile-e2e.mjs";
 
 const jwt = claims => `fixture.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.fixture`;
@@ -89,6 +89,14 @@ test("compiler opt-in cannot leak proxy routing into Studio services or its empt
     PATH: input.PATH, HOME: "/fixture/home", CODEX_HOME: "/fixture/home/.codex",
     INSTAFY_ENV_DIR: "/fixture/home/empty-env", CODEX_DISABLED: "1",
   });
+});
+
+test("Studio services get neither CI nor FORCE_COLOR, so Vite's banner stays plain text", () => {
+  // Either one makes Vite colour its banner, and the "listening" category
+  // matches the banner's plain "  ready in ".
+  const services = studioProcessEnvironment({ PATH: "/fixture/bin", CI: "true", FORCE_COLOR: "1" }, "/fixture/home");
+  assert.equal(services.CI, undefined);
+  assert.equal(services.FORCE_COLOR, undefined);
 });
 
 test("Cargo artifact selection requires exactly one production binary with the requested name", () => {
@@ -437,6 +445,164 @@ test("parent disconnection tears down the guardian's owned service group", async
   const ids = await waitForFile(filename);
   assert.equal(await exit, 0);
   for (const pid of ids) await assertStopped(pid);
+});
+
+async function waitForServiceExit(daemon) {
+  for (let retry = 0; retry < 250 && !daemon.diagnostics().serviceExited; retry++)
+    await new Promise(resolve => setTimeout(resolve, 20));
+}
+
+test("a strict-port Vite start failure is classified without exporting its output", async (t) => {
+  const directory = await ownedRoot(t);
+  // Vite 7 prints exactly these lines (cli.ts, http.ts) before process.exit(1).
+  const service = String.raw`process.stderr.write("error when starting dev server:\nError: Port 43211 is already in use\n    at /private/fixture/path?token=never-export\n"); process.exit(1);`;
+  const daemon = startDaemon(process.execPath, ["-e", service], {
+    env: studioProcessEnvironment(process.env, directory), cwd: directory, signal: new AbortController().signal,
+    diagnosticPatterns: VITE_DIAGNOSTIC_PATTERNS,
+  });
+  t.after(() => daemon.close());
+  await waitForServiceExit(daemon);
+  assert.throws(() => daemon.assertAlive(), /owned fixture service exited/);
+  assert.deepEqual(daemon.diagnostics(), { spawnError: false, guardianExited: false, serviceExited: true,
+    serviceExitCode: 1, categories: ["port-in-use", "start-failed"] });
+  assert.doesNotMatch(JSON.stringify(daemon.diagnostics()), /43211|private|token|never-export/);
+  await daemon.close();
+});
+
+test("a listening Vite service reports only its fixed readiness category", async (t) => {
+  const directory = await ownedRoot(t);
+  const service = String.raw`process.stdout.write("\n  VITE v7.3.7  ready in 321 ms\n\n  Local: http://127.0.0.1:43212/\n"); setInterval(() => {}, 1000);`;
+  const daemon = startDaemon(process.execPath, ["-e", service], {
+    env: studioProcessEnvironment(process.env, directory), cwd: directory, signal: new AbortController().signal,
+    diagnosticPatterns: VITE_DIAGNOSTIC_PATTERNS,
+  });
+  t.after(() => daemon.close());
+  for (let retry = 0; retry < 250 && !daemon.diagnostics().categories.length; retry++)
+    await new Promise(resolve => setTimeout(resolve, 20));
+  daemon.assertAlive();
+  assert.deepEqual(daemon.diagnostics().categories, ["listening"]);
+  await daemon.close();
+});
+
+test("output that drains after the service exits is classified before the exit is reported", async (t) => {
+  const directory = await ownedRoot(t);
+  // The service exits once a child it started is running; that child still holds
+  // its stderr and writes Vite's failure line 100 ms later.
+  const late = String.raw`process.stdout.write("ready"); setTimeout(() => process.stderr.write("error when starting dev server:\n"), 100);`;
+  const service = `const child = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(late)}], `
+    + `{ stdio: ["ignore", "pipe", "inherit"] }); child.stdout.once("data", () => process.exit(1));`;
+  const daemon = startDaemon(process.execPath, ["-e", service], {
+    env: studioProcessEnvironment(process.env, directory), cwd: directory, signal: new AbortController().signal,
+    diagnosticPatterns: VITE_DIAGNOSTIC_PATTERNS,
+  });
+  t.after(() => daemon.close());
+  await waitForServiceExit(daemon);
+  assert.deepEqual(daemon.diagnostics().categories, ["start-failed"]);
+  assert.equal(daemon.diagnostics().serviceExitCode, 1);
+  await daemon.close();
+});
+
+test("a descendant that keeps the service's output open does not hide the service's exit", async (t) => {
+  const directory = await ownedRoot(t);
+  // The child holds the service's stderr for 30 s, far past the guardian's bound.
+  const service = `require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], `
+    + `{ stdio: ["ignore", "ignore", "inherit"] }); process.exit(1);`;
+  const daemon = startDaemon(process.execPath, ["-e", service], {
+    env: studioProcessEnvironment(process.env, directory), cwd: directory, signal: new AbortController().signal,
+    diagnosticPatterns: VITE_DIAGNOSTIC_PATTERNS,
+  });
+  t.after(() => daemon.close());
+  await waitForServiceExit(daemon);
+  assert.deepEqual(daemon.diagnostics(), { spawnError: false, guardianExited: false, serviceExited: true,
+    serviceExitCode: 1, categories: [] });
+  await daemon.close();
+});
+
+test("a service that cannot start for want of descriptors is reported as exited", async (t) => {
+  const directory = await ownedRoot(t);
+  // As Node's spawn does when no descriptor is free (EMFILE, ENFILE): a child
+  // with no output streams, then 'error' and 'close', and no 'exit'.
+  const preload = path.join(directory, "spawn-emfile.cjs");
+  await writeFile(preload, String.raw`const childProcess = require("node:child_process");
+const { EventEmitter } = require("node:events");
+childProcess.spawn = () => {
+  const child = new EventEmitter();
+  process.nextTick(() => {
+    child.emit("error", Object.assign(new Error("spawn EMFILE"), { code: "EMFILE" }));
+    child.emit("close", -24, null);
+  });
+  return child;
+};
+`);
+  const daemon = startDaemon(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    env: { ...studioProcessEnvironment(process.env, directory), NODE_OPTIONS: `--require ${JSON.stringify(preload)}` },
+    cwd: directory, signal: new AbortController().signal, diagnosticPatterns: VITE_DIAGNOSTIC_PATTERNS,
+  });
+  t.after(() => daemon.close());
+  await waitForServiceExit(daemon);
+  assert.deepEqual(daemon.diagnostics(), { spawnError: false, guardianExited: false, serviceExited: true,
+    serviceExitCode: null, categories: [] });
+  await daemon.close();
+});
+
+test("a service started without patterns has no output pipe to fill", async (t) => {
+  const directory = await ownedRoot(t);
+  // 1 MiB on each stream is far more than a pipe holds: a service whose output
+  // nobody reads would block before it exits.
+  const service = String.raw`const block = Buffer.alloc(1 << 20, 46);
+process.stdout.write(block); process.stderr.write(block, () => process.exit(0));`;
+  const daemon = startDaemon(process.execPath, ["-e", service], {
+    env: studioProcessEnvironment(process.env, directory), cwd: directory, signal: new AbortController().signal,
+  });
+  t.after(() => daemon.close());
+  await waitForServiceExit(daemon);
+  assert.deepEqual(daemon.diagnostics(), { spawnError: false, guardianExited: false, serviceExited: true,
+    serviceExitCode: 0 });
+  await daemon.close();
+});
+
+test("output past the collector's limit is reported by its fixed marker", async (t) => {
+  const directory = await ownedRoot(t);
+  // 9 MiB, past the 8 MiB the collector reads.
+  const service = String.raw`const block = Buffer.alloc(1 << 20, 46); let left = 9;
+const next = () => { if (left-- > 0) process.stdout.write(block, next); else process.exit(0); };
+next();`;
+  const daemon = startDaemon(process.execPath, ["-e", service], {
+    env: studioProcessEnvironment(process.env, directory), cwd: directory, signal: new AbortController().signal,
+    diagnosticPatterns: VITE_DIAGNOSTIC_PATTERNS,
+  });
+  t.after(() => daemon.close());
+  await waitForServiceExit(daemon);
+  assert.deepEqual(daemon.diagnostics(), { spawnError: false, guardianExited: false, serviceExited: true,
+    serviceExitCode: 0, categories: ["diagnostic-limit-reached"] });
+  await daemon.close();
+});
+
+test("the Studio server port is chosen after every other fixture listener holds its port", async () => {
+  const source = await readFile(new URL("./shared-browser-studio-e2e.mjs", import.meta.url), "utf8");
+  const probe = "const baseURL = `http://127.0.0.1:${await freePort()}`;";
+  const chosen = source.indexOf(probe);
+  assert.ok(chosen > 0);
+  assert.equal(source.indexOf("const baseURL", chosen + 1), -1);
+  for (const listener of ["provider = await startStudioProvider(", 'stage = "controller-restart";\n    await bootController();',
+    "const siteURL = await listen(site);", "const fixtureControlURL = await listen(control);"])
+    assert.ok(source.indexOf(listener) > 0 && source.indexOf(listener) < chosen, listener);
+  const started = source.indexOf("vite = startDaemon(");
+  assert.ok(chosen < started);
+  // Nothing may take a port between the probe and Vite's own bind.
+  assert.doesNotMatch(source.slice(chosen + probe.length, started),
+    /listen\(|createServer\(|startDaemon\(|startStudioProvider\(|bootController\(|freePort\(/);
+  assert.match(source, /diagnosticPatterns: VITE_DIAGNOSTIC_PATTERNS/);
+});
+
+test("the fixture provider listens only after the controller holds the port probed for it", async () => {
+  const source = await readFile(new URL("./shared-browser-studio-e2e.mjs", import.meta.url), "utf8");
+  const probed = source.indexOf("const controllerURL = `http://127.0.0.1:${await freePort()}`;");
+  const bound = source.indexOf('stage = "controller-start";\n    await bootController();');
+  const provider = source.indexOf("provider = await startStudioProvider(");
+  assert.ok(probed > 0 && probed < bound && bound < provider);
+  assert.equal(source.split("startStudioProvider(").length, 2);
+  assert.ok(provider < source.indexOf("endpoint: provider.url"));
 });
 
 test("already-aborted daemon startup cannot spawn a service", () => {

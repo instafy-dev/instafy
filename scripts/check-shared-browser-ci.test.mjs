@@ -371,7 +371,7 @@ test("only the two Shared startup steps select the browser-test profile; all pre
 test("the Cargo default changes only four compiler environments and its exact helper, not fixture behavior", () => {
   const reviewed = {
     "scripts/browser-profile-e2e.mjs": "134b841a2fbc0a59b64bd05a3ef6b9a4421c0eff7c8dce431d3923743974fd51",
-    "scripts/shared-browser-studio-e2e.mjs": "be9b5ed601a895f6ae275f2ab5697d042cf5d7e97508cb38819f0709bb1f172e",
+    "scripts/shared-browser-studio-e2e.mjs": "aef6961b0c2fd0e4fdc40b6a056d53a257e3d3c3a1315a82ae92c755369c04c8",
   };
   for (const [relative, hash] of Object.entries(reviewed)) {
     const source = fs.readFileSync(path.join(root, relative), "utf8");
@@ -391,7 +391,7 @@ test("the Cargo default changes only four compiler environments and its exact he
 test("the reviewed fixtures need no Edge Functions and retain their exact assertions and global stack configuration", () => {
   const reviewed = {
     "scripts/browser-profile-e2e.mjs": "4670ec7470180cc3c4e35834ecc202275fd57582c51740608ca3e06430b575c6",
-    "scripts/shared-browser-studio-e2e.mjs": "ceb744e4423e6c26b83659b59085626ebfcc5755834eb6daa7b1c5339deb072a",
+    "scripts/shared-browser-studio-e2e.mjs": "7d02e6a4a37c7ed8986a47ff3a1fcfa1404c89a84c8da1abefcdd3b143fd027d",
     "supabase/supabase/config.toml": "662c532ac3c7ad8674b2a716ca4d55d2e67f7593b143a7b38c9073737b4647f4",
   };
   for (const [relative, hash] of Object.entries(reviewed)) {
