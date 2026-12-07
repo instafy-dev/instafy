@@ -66,6 +66,14 @@ describe("ChatPanel chat attachments", () => {
     expect(chatPanel).not.toContain("buildWorkspaceFileStaleMergeRequest");
   });
 
+  it("sends a restored stash as the composer's own draft, so the tray's images go with it", () => {
+    const start = chatPanel.indexOf("const invokeSubmitMessage = useCallback<SubmitMessageFn>");
+    const body = chatPanel.slice(start, chatPanel.indexOf("return submitted;", start));
+    expect(body).toMatch(
+      /submitMessageRef\.current\(\s*nextOverride,[\s\S]*?restoredStash && restoredEnvelope \? \{ \.\.\.nextOptions, fromComposer: true \} : nextOptions,\s*\);/,
+    );
+  });
+
   it("gives a failed send's restored draft its reply context back", () => {
     const start = chatPanel.indexOf("const invokeSubmitMessage = useCallback<SubmitMessageFn>");
     const body = chatPanel.slice(start, chatPanel.indexOf("return submitted;", start));
