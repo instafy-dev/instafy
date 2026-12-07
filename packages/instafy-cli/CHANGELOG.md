@@ -1,5 +1,12 @@
 # @instafy/cli
 
+## 0.5.18
+
+### Patch Changes
+
+- 5a0dae2: The CLI no longer carries a second way to install the tunnel client, through `cargo install rathole`, that no platform ever used. What it does is unchanged: it uses `RATHOLE_BIN`, then a `rathole` on `PATH`, then its own download.
+- ac1d3af: When no tunnel client is installed, the CLI downloads rathole 0.5.0, the version Instafy's tunnel brokers and Desktop run, instead of whatever the upstream project released last, and it downloads it from the project's current address (`rathole-org/rathole`). A CLI that already cached a client under `~/.instafy/rathole/latest` needs 0.5.0 beside it: it downloads it once, into its own folder, unless Instafy Desktop has already put it there. That one download needs github.com. Where github.com cannot be reached, set `RATHOLE_VERSION=latest` to keep using the cached client, or `RATHOLE_BIN` to name a binary of your own. `RATHOLE_VERSION` still names any other version too.
+
 ## 0.5.17
 
 ### Patch Changes
