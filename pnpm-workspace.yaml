@@ -103,10 +103,13 @@ overrides:
   # only thing that pulls minimatch 11, so it is loaded and never called too.
   # Drop the entry once glob requires minimatch >= 11.0.8 itself.
   'minimatch@>=11.0.0 <11.0.8': '^11.0.8'
-  # No cross-spawn entry yet, deliberately. Its Windows command injection
-  # advisories (GHSA-ghv9-86vm-4v8m, critical, and GHSA-m6qr-m48x-3xhh, high)
-  # name 7.1.0 as fixed, but 7.1.0 and 7.1.1 run a batch file found in PATH
-  # with %~dp0 set to the current directory (moxystudio/node-cross-spawn#203),
-  # and electron-builder runs pnpm through cross-spawn when it packages. Take
-  # >= 7.1.2 in a change of its own, proven by a Windows Desktop build. Build
-  # tooling only: eslint, electron-builder and Capacitor.
+  # cross-spawn command and argument injection on Windows, when cmd.exe runs a
+  # batch file or a command that is not a plain program name
+  # (GHSA-ghv9-86vm-4v8m, critical; GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f,
+  # high) — eslint, electron-builder, @electron/rebuild and Capacitor's
+  # @ionic/utils-subprocess; build tooling only, and on macOS and Linux it runs
+  # the same code as before. 7.1.2, not the first patched versions the
+  # advisories name (7.1.0 for the first two, 7.1.1 for GHSA-w3gc-668g-rf8f):
+  # 7.1.0 and 7.1.1 run a batch file found in PATH with %~dp0 set to the
+  # current directory (moxystudio/node-cross-spawn#203).
+  'cross-spawn@>=7.0.0 <7.1.2': '^7.1.2'
