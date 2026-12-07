@@ -5,8 +5,9 @@
 # The lane starts `claude` with a cleared environment, so tests start this script through a
 # wrapper they write, which sets these variables and execs it:
 #   FAKE_CLAUDE_RECORD_DIR  each call records its argv, stdin, environment and cwd in a new
-#                           call-N folder here: argv (NUL-separated), stdin, env (`env` output)
-#                           and cwd (`pwd -P`), then an empty `done`. Unset: nothing is recorded.
+#                           call-N folder here, its own once it created an empty `claim` there:
+#                           argv (NUL-separated), stdin, env (`env` output) and cwd (`pwd -P`),
+#                           then an empty `done`. Unset: nothing is recorded.
 #   FAKE_CLAUDE_FIXTURES    the fixture folder (default: fake-claude-fixtures beside this script)
 #   FAKE_CLAUDE_VERSION     the `--version` answer: version/<name>.txt (default: supported)
 #   FAKE_CLAUDE_HELP        the `--help` answer: help/<name>.txt (default: full)
@@ -70,7 +71,15 @@ record_call() {
   [ -n "$record_dir" ] || return 0
   [ -d "$record_dir" ] || fail "no record folder $record_dir"
   n=0
-  while ! /bin/mkdir "$record_dir/call-$n" 2>/dev/null; do
+  # Calls that run at once, such as the logins' `auth status`, each need a folder of their own,
+  # and mkdir's exit status is no lock: uutils' mkdir before 0.11.0, Ubuntu 26.04's, exits 0 when
+  # another call created the folder between its own check and its mkdir(2). The `claim` decides:
+  # noclobber opens it with O_EXCL, so one call alone creates it. A call moves on only past a
+  # folder another call has claimed: a claim that fails for any other reason fails the call.
+  while :; do
+    /bin/mkdir "$record_dir/call-$n" 2>/dev/null
+    (set -C; : >"$record_dir/call-$n/claim") 2>/dev/null && break
+    [ -e "$record_dir/call-$n/claim" ] || fail "cannot claim $record_dir/call-$n"
     n=$((n + 1))
     [ "$n" -lt 1000 ] || fail "too many recorded calls"
   done
