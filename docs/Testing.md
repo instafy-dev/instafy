@@ -1982,9 +1982,15 @@ Over a dialog, a frame in the middle, a body that hides its overflow, a plain
 page, a smoothly scrolling one and a pinch-zoomed one there is one wheel, and
 so on a page whose frames or timers never come, within the step's time. A page
 that moves on at the wheel, to a site the person never allowed or to another
-page of its own, gets no second wheel. Each case stands for one check in the
-scroll step and fails without it. The result is `scroll-result.json`, beside
-the step's other results.
+page of its own, gets no second wheel. Most cases stand for one check in the
+scroll step and fail without it. Some checks have no case here, among them the
+site half of the check before the second wheel: a move to another site is a
+new document too, so these cases pass without it. The Rust test
+`a_page_that_moved_on_at_the_wheel_gets_no_second_wheel` pins that half, and
+pins that the step reads the address only after the document. Another is the
+address check before the first wheel, which the Rust test
+`a_page_that_moved_on_at_the_pointer_gets_no_wheel` pins. The result is
+`scroll-result.json`, beside the step's other results.
 
 The accompanying UI tests use production React controls with a synthetic native
 host to prove Take over waits for confirmed quiescence, keeps manual state across

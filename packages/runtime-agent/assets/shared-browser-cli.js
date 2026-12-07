@@ -10023,7 +10023,12 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
         page.evaluate(wheelReachInPage, { kind: "wheel-reach", x, y, at: middle, settle }).then(wheelReach, () => null),
       );
     // The document the wheel is made in (documentOf), read with that answer.
+    // A move to another site that the page began as the pointer came can
+    // commit while these are read: in Playwright's Chromium 149 the reads
+    // ended only once it had, and the wheel went to that site. So the
+    // address is checked again after them.
     const [before, documentBefore] = middle ? await Promise.all([reach(false), documentOf(page)]) : [null, null];
+    assertSameOrigin(page.url(), sourceOrigin);
     await page.mouse.wheel(x, y);
     await page.waitForTimeout(200);
     // In the middle a map that zooms, or a list at its end that keeps scrolls
@@ -10032,11 +10037,20 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
     // nothing the page told of moved, the wheel is made once more where the
     // page says it reaches the document. That one is the browser's own wheel
     // event at that corner: the pointer stays in the middle, so nothing the
-    // corner shows under a pointer (a menu) opens. It goes only to the
+    // corner shows under a pointer (a menu) opens. It is meant only for the
     // document the first wheel was made in, on the site this step was
     // approved for: a page that moved on at the wheel, to another site or to
     // another page of its own that looks the same, gets no second wheel. A
-    // page that is gone by then is resolveExpectedPage's to tell.
+    // move can also begin while the document is read for this. In
+    // Playwright's Chromium 149, on loopback, the read then named the
+    // document the page was leaving, and ended only after the move had
+    // committed. So the address is read after the document, and shows the
+    // site such a move went to. Two moves can still get the wheel: one to
+    // another page of the same site that begins during the read, and one to
+    // another site that commits after the address is read and before the
+    // browser takes the wheel. That gap was 1 to 2 ms on loopback, but a page
+    // restored from the back/forward cache could fit in it. A page that is
+    // gone by then is resolveExpectedPage's to tell.
     if (before && before.corner) {
       const after = await reach(true);
       const still =
@@ -10049,9 +10063,9 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
       if (still) {
         assertStepOnTime();
         const stayed =
-          approvalProtocol.normalizedOrigin(page.url()) === sourceOrigin &&
           documentBefore !== null &&
-          (await documentOf(page)) === documentBefore;
+          (await documentOf(page)) === documentBefore &&
+          approvalProtocol.normalizedOrigin(page.url()) === sourceOrigin;
         const session = stayed ? await page.context().newCDPSession(page).catch(() => null) : null;
         if (session) {
           const corner = before.corner;
