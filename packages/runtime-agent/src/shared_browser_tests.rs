@@ -34,6 +34,11 @@ const currentDocument = () => {
     return "DOCUMENT1";
   }
 };
+// A move to another site that a scroll step set off, as its pointer came
+// ("scroll-moves-on-at-pointer") or at its wheel ("scroll-moves-on-in-check"),
+// and that commits as the step next reads the page's document (the mouse and
+// the CDP session below).
+let moveOnAtRead = null;
 const formButtonTypes = { "form-button": "button", "form-reset": "reset", "form-submit-button": "submit" };
 const formInputTypes = { "form-submit-input": "submit", "form-image-input": "image" };
 const isFormButton = Object.hasOwn(formButtonTypes, mode);
@@ -913,6 +918,12 @@ const makePage = (targetId, opened = null) => {
   // loads through (guardStepDocuments).
   const pageListeners = {};
   const mainFrame = { url: () => currentUrl };
+  // The move a scroll step sets off on "scroll-moves-on-at-pointer" and
+  // "scroll-moves-on-in-check" (moveOnAtRead above).
+  const moveOn = () => {
+    currentUrl = "https://other.example/";
+    if (documentPath) fs.writeFileSync(documentPath, "DOCUMENT2");
+  };
   const handle = {
     isVisible: async () => true,
     scrollIntoViewIfNeeded: async () => {},
@@ -1170,18 +1181,20 @@ const makePage = (targetId, opened = null) => {
         return Boolean(markPath);
       }
       // What a scroll's wheel in the middle of the view moved, asked before
-      // it and again after it. On six pages the document has room to
+      // it and again after it. On seven pages the document has room to
       // scroll, and a wheel reaches it in the view's top-right corner: on
       // "scroll-taken" something in the middle took the wheel and moved
       // nothing, on "scroll-document" the document moved, on "scroll-shifted"
       // the middle shows something else though nothing scrolled, and on
       // "scroll-unsettled" the page drew no frame to tell by. On
-      // "scroll-moved-on" and "scroll-reloaded" nothing moved either, but
-      // the page moved on at the wheel (the mouse below). Every other page
-      // scrolls in a pane of its own.
+      // "scroll-moved-on" and "scroll-reloaded" nothing moved either, but the
+      // page moved on at the wheel, and on "scroll-moves-on-in-check" it
+      // moves on as the step next reads the document (the mouse below).
+      // Every other page scrolls in a pane of its own.
       if (arg && arg.kind === "wheel-reach") {
         const documentScrolls = [
           "scroll-taken", "scroll-document", "scroll-shifted", "scroll-unsettled", "scroll-moved-on", "scroll-reloaded",
+          "scroll-moves-on-in-check",
         ].includes(mode);
         return {
           kind: "wheel-reach",
@@ -1285,15 +1298,19 @@ const makePage = (targetId, opened = null) => {
     // The "scroll-" pages record where the pointer was put and what it
     // wheeled. At the wheel "scroll-moved-on" moves on to another site that
     // looks the same, and "scroll-reloaded" to another document at the same
-    // address.
+    // address. "scroll-moves-on-in-check" sets off a move to another site
+    // there, and "scroll-moves-on-at-pointer" as the pointer comes: either
+    // move commits as the step next reads the page's document.
     mouse: {
       move: async (x, y) => {
         if (mode.startsWith("scroll-") && clickLogPath) fs.appendFileSync(clickLogPath, `move ${x} ${y}\n`);
+        if (mode === "scroll-moves-on-at-pointer") moveOnAtRead = moveOn;
       },
       wheel: async (x, y) => {
         if (mode.startsWith("scroll-") && clickLogPath) fs.appendFileSync(clickLogPath, `wheel ${x} ${y}\n`);
         if (mode === "scroll-moved-on") currentUrl = "https://other.example/";
         if (mode === "scroll-reloaded" && documentPath) fs.writeFileSync(documentPath, "DOCUMENT2");
+        if (mode === "scroll-moves-on-in-check") moveOnAtRead = moveOn;
       },
     },
     keyboard: { press: async () => {} },
@@ -1343,11 +1360,16 @@ context = {
             `${params.type} ${params.deltaX} ${params.deltaY} at ${params.x} ${params.y}\n`,
           );
         }
-        return method === "Target.getTargetInfo"
-          ? { targetInfo: { targetId: page.targetId, type: "page" } }
-          : method === "Page.getFrameTree"
-            ? { frameTree: { frame: { id: "main", loaderId: currentDocument() } } }
-            : {};
+        if (method === "Page.getFrameTree") {
+          // A move that begins as the document is read commits before the
+          // read is done, and the read names the document the page left, as
+          // Chromium's did in a review's runs.
+          const loaderId = currentDocument();
+          if (moveOnAtRead) moveOnAtRead();
+          moveOnAtRead = null;
+          return { frameTree: { frame: { id: "main", loaderId } } };
+        }
+        return method === "Target.getTargetInfo" ? { targetInfo: { targetId: page.targetId, type: "page" } } : {};
       },
       on: (event, handler) => {
         if (event === "Fetch.requestPaused") session.handlers.push(handler);
@@ -14947,10 +14969,17 @@ fn a_scroll_that_moved_nothing_is_made_again_where_it_reaches_the_document() {
 /// approved for. A page that moves on at the wheel to another site that looks the same got it (found
 /// in a review, Dec 7: in a run that asks for each site, a site never approved scrolled 720 px), and
 /// so did a page that moved on to another document of its own. Both look as if nothing moved, as
-/// "scroll-taken" does, and neither gets a second wheel.
+/// "scroll-taken" does, and neither gets a second wheel. Nor does a page whose move to another site
+/// commits while the step reads its document before that wheel: the read names the document the
+/// page left, so the step reads the page's address after it (found in a review, Dec 8: a page that
+/// set off such a move got the second wheel on a site never approved).
 #[test]
 fn a_page_that_moved_on_at_the_wheel_gets_no_second_wheel() {
-    for mode in ["scroll-moved-on", "scroll-reloaded"] {
+    for mode in [
+        "scroll-moved-on",
+        "scroll-reloaded",
+        "scroll-moves-on-in-check",
+    ] {
         let fixture = EmbeddedControllerFixture::new();
         fixture.routine_snapshot(mode);
         let output = fixture
@@ -14971,6 +15000,42 @@ fn a_page_that_moved_on_at_the_wheel_gets_no_second_wheel() {
             "{mode}"
         );
     }
+}
+
+/// A page that sets off a move to another site as the scroll step's pointer comes gets no wheel.
+/// The move commits while the step reads the page's document before the first wheel, and that
+/// wheel then went to the other site (found in a review, Dec 8: in a real browser, such a page's
+/// first wheel scrolled a site never approved). The step reads the page's address after that read
+/// and fails as a step does on a page that moved to another site; the run goes on.
+#[test]
+fn a_page_that_moved_on_at_the_pointer_gets_no_wheel() {
+    let fixture = EmbeddedControllerFixture::new();
+    fixture.routine_snapshot("scroll-moves-on-at-pointer");
+    let output = fixture
+        .command_for_with_timeout(
+            "scroll-moves-on-at-pointer",
+            "page-target",
+            "POST",
+            "/v1/scroll",
+            Some(r#"{"x":0,"y":720}"#),
+            "100",
+        )
+        .output()
+        .expect("scroll");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "The page moved to another site, so nothing was done. Take a fresh snapshot."
+        ),
+        "unexpected error: {stderr}"
+    );
+    let error = controller_failure(output.status, &output.stderr, &output.stdout);
+    assert_eq!(terminal_consent_failure_code_from_error(&error), None);
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        "move 400 300\n"
+    );
 }
 
 /// A click under routine browsing, against the run `routine_snapshot` prepared: "100" fails any

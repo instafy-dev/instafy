@@ -12,8 +12,15 @@ import { fixtureEnvironment, policyScriptNames } from "./shared-browser-cobrowsi
 // Real-browser proof of where a scroll's wheels go. The production controller
 // script, composed as runtime-agent composes it, scrolls loopback pages in one
 // Chromium, in a run that asks for each site (the person allowed site.test
-// alone). Each case names the check in wheelReachInPage or the scroll step it
-// stands for: with that check gone, the case fails.
+// alone). Most cases name the check in wheelReachInPage or the scroll step
+// they stand for: with that check gone, the case fails. Not every check has a
+// case. The site half of the check before the second wheel has none: a move
+// to another site is a new document too, and only a move that begins while
+// the document is read gets past the document half, a timing race that no
+// case here sets up. The Rust test
+// a_page_that_moved_on_at_the_wheel_gets_no_second_wheel pins that half. The
+// address check before the first wheel has none either; the Rust test
+// a_page_that_moved_on_at_the_pointer_gets_no_wheel pins it.
 // A. Over a part in the middle that takes the wheel and moves nothing (a map,
 //    a list at its end that keeps scrolls to itself), on a page whose
 //    document has room, the page scrolls too: by one more wheel at the first
