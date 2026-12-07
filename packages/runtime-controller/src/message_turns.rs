@@ -22,6 +22,12 @@
 //!   waits for is queued or leased ([`waits_for_an_earlier_turn`]). So do the
 //!   busy checks for a teammate's turn, and a runtime's stop, which never
 //!   counts such a turn as interrupted.
+//! - One ending takes the later turns with it. When no runtime resumes an
+//!   interrupted turn and the requeue expiry gives it up
+//!   (`runtime::sweeps::expire_stale_requeued_jobs`), the turns that never
+//!   started and still waited for it are given up too, except a Claude Code
+//!   agent's. Nothing but a runtime that happened to start later would run
+//!   them, after their sender was told to send the message again.
 
 use axum::http::StatusCode;
 use axum::Json;
