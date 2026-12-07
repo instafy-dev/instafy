@@ -11,7 +11,7 @@ import { sniffImage } from "../src/preview-thumbnail.js";
 import { launchChromium, loadPlaywright, locateBrowserEngine } from "../src/site-check.js";
 import { commandLineIsRatholeClient } from "../src/tunnel.js";
 import { reservedPreviewPorts } from "../src/local-site.js";
-import { ipv6LoopbackAvailable, listenOnIpv6LoopbackOnly, unusedLoopbackPort } from "./loopback-servers.mjs";
+import { ipv6LoopbackAvailable, listenAvoiding, listenOnIpv6LoopbackOnly, unusedLoopbackPort } from "./loopback-servers.mjs";
 
 const hasIpv6 = await ipv6LoopbackAvailable();
 
@@ -85,12 +85,10 @@ function makeStubRathole() {
 }
 
 async function listen(server: http.Server): Promise<number> {
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  if (!address || typeof address !== "object") throw new Error("failed to bind test server");
+  // Never on a port `preview open` refuses (exit 3), which the operating system can pick.
+  const port = await listenAvoiding(server, reservedPreviewPorts());
   cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  return address.port;
+  return port;
 }
 
 async function startSite(status = 200, seen: string[] = []): Promise<number> {
@@ -490,13 +488,11 @@ describe("instafy preview", () => {
     const rathole = makeStubRathole();
     // a dev server still compiling its first request: it accepts and answers nothing within the probe's 5 s
     const hung = http.createServer(() => {});
-    hung.listen(0, "127.0.0.1");
-    await once(hung, "listening");
+    const port = await listenAvoiding(hung, reservedPreviewPorts());
     cleanups.push(() => {
       hung.closeAllConnections();
       return new Promise<void>((resolve) => hung.close(() => resolve()));
     });
-    const port = (hung.address() as { port: number }).port;
 
     const result = await execCli(openArgs({ projectId, controllerUrl: controller.url, port, rathole: rathole.file }), makeHome());
 

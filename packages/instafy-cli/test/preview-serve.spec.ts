@@ -7,7 +7,7 @@ import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { reservedPreviewPorts } from "../src/local-site.js";
-import { unusedLoopbackPort } from "./loopback-servers.mjs";
+import { listenAvoiding, unusedLoopbackPort } from "./loopback-servers.mjs";
 import {
   detectListeningProcess,
   parseServeCommand,
@@ -234,10 +234,10 @@ describe("preview start command", () => {
 
 describe("instafy preview open records how to start the site", () => {
   async function listen(server: http.Server): Promise<number> {
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
+    // Never on a port `preview open` refuses (exit 3), which the operating system can pick.
+    const port = await listenAvoiding(server, reservedPreviewPorts());
     cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
-    return (server.address() as { port: number }).port;
+    return port;
   }
 
   function stubRathole(): string {
@@ -321,11 +321,11 @@ describe("instafy preview open records how to start the site", () => {
 });
 
 describe("instafy preview open --start", () => {
-  async function listenOn(server: http.Server, port = 0): Promise<number> {
-    server.listen(port, "127.0.0.1");
-    await once(server, "listening");
+  async function listenOn(server: http.Server): Promise<number> {
+    // Never on a port `preview open` refuses (exit 3), which the operating system can pick.
+    const port = await listenAvoiding(server, reservedPreviewPorts());
     cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
-    return (server.address() as { port: number }).port;
+    return port;
   }
 
   // Free on both loopback addresses, as the CLI checks, and not one Instafy keeps for itself.
@@ -534,10 +534,10 @@ describe("instafy preview open --start", () => {
 
 describe("instafy preview open --start picks the site's port, and close stops the site", () => {
   async function listenOn(server: http.Server): Promise<number> {
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
+    // Never on a port `preview open` refuses (exit 3), which the operating system can pick.
+    const port = await listenAvoiding(server, reservedPreviewPorts());
     cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
-    return (server.address() as { port: number }).port;
+    return port;
   }
 
   function stubRathole(): string {
