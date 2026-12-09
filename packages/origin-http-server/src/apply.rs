@@ -551,6 +551,14 @@ fn validate_manifest_path(path: &str, delete: bool) -> Result<String, OriginErro
     Ok(normalized)
 }
 
+/// Whether an apply's manifest takes `path` as a file to write, as it is:
+/// not reserved, portable, and unchanged by normalizing. A caller that
+/// leaves out what this refuses keeps one bad name from refusing a whole
+/// apply.
+pub fn manifest_takes(path: &str) -> bool {
+    validate_manifest_path(path, false).is_ok_and(|normalized| normalized == path)
+}
+
 fn validate_portable_component(component: &str) -> Result<(), OriginError> {
     if component.ends_with([' ', '.'])
         || component.contains(':')

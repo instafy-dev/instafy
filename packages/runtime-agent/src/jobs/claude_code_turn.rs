@@ -71,6 +71,22 @@ fn lane_error(failure: LaneFailure, extra: Vec<JsonValue>) -> anyhow::Error {
 const CHANGES_NOT_SAVED: &str =
     "Claude Code's changes stayed on this computer and weren't saved to the space.";
 
+/// The note of a saved turn whose other changes, the ones no save sends, could not go into the
+/// space's folder, which stayed locked: they wait in the turn's folder for the runtime's next start
+/// (11.23).
+const REST_WAITS: &str = "Claude Code's changes that no save sends, such as ignored files, wait in this turn's folder: the space's folder stayed busy. They go into it when Instafy starts again on this computer.";
+
+/// Waits for this process's origin's own writes of the space's folder, when it runs here, before a
+/// turn folder's other changes go in (`turn_folder::bring_back`).
+async fn queue_behind_origin(
+    hold: Option<origin_http_server::server::TurnFolders>,
+) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    match hold {
+        Some(hold) => Some(hold.queue().await),
+        None => None,
+    }
+}
+
 /// A failure with no code of 5.5's table: its own words, in Details.
 fn uncoded(message: impl Into<String>) -> LaneFailure {
     LaneFailure {
@@ -892,8 +908,9 @@ impl JobProcessor {
             &kept_off_paths,
             started,
         ));
-        turn_folder::bring_back(turn_folder.path(), space_folder, &rest).await;
-        turn_folder.done();
+        turn_folder
+            .bring_in_rest(started, space_folder, &rest, hold.queue())
+            .await;
         put_paths
     }
 
@@ -1028,17 +1045,29 @@ impl JobProcessor {
                     turn.started,
                 ));
                 rest.retain(|change| !sent.contains(change.path.as_str()));
-                let brought =
-                    turn_folder::bring_back(turn.turn_folder.path(), turn.space_folder, &rest)
-                        .await;
-                if let Some(sentence) = not_brought_back_sentence(&brought.changed_meanwhile) {
-                    saving.status_steps.push(status_step(
-                        turn.redactor.text(&sentence),
-                        "claude_code_not_brought_back",
-                        json!({ "count": brought.changed_meanwhile.len() }),
-                    ));
+                let queue = queue_behind_origin(self.turn_folders());
+                match turn
+                    .turn_folder
+                    .bring_in_rest(turn.started, turn.space_folder, &rest, queue)
+                    .await
+                {
+                    Some(brought) => {
+                        if let Some(sentence) =
+                            not_brought_back_sentence(&brought.changed_meanwhile)
+                        {
+                            saving.status_steps.push(status_step(
+                                turn.redactor.text(&sentence),
+                                "claude_code_not_brought_back",
+                                json!({ "count": brought.changed_meanwhile.len() }),
+                            ));
+                        }
+                    }
+                    None => saving.status_steps.push(status_step(
+                        REST_WAITS.to_string(),
+                        "claude_code_rest_waiting",
+                        json!({ "count": rest.len() }),
+                    )),
                 }
-                turn.turn_folder.done();
                 files.retain(|file| outcome.saved.contains(&file.workspace_path));
                 saving.files = files;
             }

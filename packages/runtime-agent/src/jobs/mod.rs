@@ -6932,6 +6932,7 @@ impl JobProcessor {
         tokio::spawn(async move {
             for leftover in leftovers {
                 let put_hold = hold.clone();
+                let queue_hold = hold.clone();
                 let keeper = processor.clone();
                 turn_folder::recover(
                     leftover,
@@ -6948,6 +6949,7 @@ impl JobProcessor {
                     move |folder, paths| async move {
                         keeper.keep_turn_folder_versions(&folder, &paths).await;
                     },
+                    async move { queue_hold.queue().await },
                 )
                 .await;
             }

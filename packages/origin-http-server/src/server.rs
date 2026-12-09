@@ -247,6 +247,18 @@ impl TurnFolders {
     ) -> Result<routes::TurnChangesPut, crate::error::OriginError> {
         routes::put_turn_changes_unsaved(&self.state, files, expected).await
     }
+
+    /// Waits for this process's own applies, publishes and refreshes of the
+    /// working folder, as [`Self::put_unsaved`] and [`Self::keep`] do. Hold
+    /// what it gives while taking the folder's apply lock and writing, so a
+    /// turn folder's other changes queue behind them instead of racing them
+    /// for that lock.
+    pub async fn queue(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        routes::project_apply_lock(&self.state, self.state.config.project_id)
+            .await
+            .lock_owned()
+            .await
+    }
 }
 
 impl OriginHttpServer {

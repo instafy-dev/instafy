@@ -4162,7 +4162,7 @@ fn has_git_checkout(state: &AppState) -> bool {
         .is_ok_and(|kind| kind == WorkspaceEntryKind::Directory)
 }
 
-async fn project_apply_lock(state: &AppState, project_id: Uuid) -> Arc<Mutex<()>> {
+pub(crate) async fn project_apply_lock(state: &AppState, project_id: Uuid) -> Arc<Mutex<()>> {
     let mut locks = state.apply_locks.lock().await;
     locks
         .entry(project_id)
