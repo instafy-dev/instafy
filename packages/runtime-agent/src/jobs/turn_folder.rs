@@ -642,9 +642,11 @@ impl TurnFolder {
 
     /// Brings `rest`, what is left of the turn's changes once the files a save sends went where
     /// they go, into the space's folder ([`bring_back`]), and says the folder is done once it went
-    /// in. The record says first that `rest` is all that is left, so a space's folder that stays
-    /// locked, or a process that stops while it waits, leaves the next start only that to bring in
-    /// ([`recover`]). `None` when nothing went in: the folder then stays.
+    /// in. The new folders the space's folder already holds leave it first
+    /// ([`without_folders_the_space_holds`]). The record then says that `rest` is all that is left,
+    /// so a space's folder that stays locked, or a process that stops while it waits, leaves the
+    /// next start only that to bring in ([`recover`]). `None` when nothing went in: the folder then
+    /// stays.
     pub(crate) async fn bring_in_rest<G: Send + 'static>(
         &self,
         started: &Started,
@@ -652,13 +654,14 @@ impl TurnFolder {
         rest: &[RestChange],
         queue: impl std::future::Future<Output = G>,
     ) -> Option<BroughtBack> {
+        let rest = without_folders_the_space_holds(space_folder, rest);
         if !rest.is_empty() {
             let record = Record {
                 version: 1,
                 git_dir: self.0.repo.relative_git_dir(),
                 first_tree: started.first_tree.clone(),
                 walk: started.walk.as_ref().clone(),
-                rest_left: Some(rest.to_vec()),
+                rest_left: Some(rest.clone()),
             };
             if let Err(error) = write_record(&self.0.path, &record).await {
                 tracing::warn!(
@@ -667,7 +670,7 @@ impl TurnFolder {
                 );
             }
         }
-        let brought = bring_back(&self.0.path, space_folder, rest, queue).await;
+        let brought = bring_back(&self.0.path, space_folder, &rest, queue).await;
         if brought.is_some() {
             self.done();
         }
@@ -684,6 +687,10 @@ pub(super) struct TurnChanges {
     pub(crate) found: BTreeMap<String, BaseEntry>,
     /// Everything else, by path: what differs between its first walk and its last.
     pub(crate) rest: Vec<RestChange>,
+    /// The files it changed that a save would send but for their names, which the origin's
+    /// `/apply` refuses ([`name_refused`]), by git's own names, in path order: they go with the
+    /// rest, and the save names them.
+    pub(crate) refused: Vec<String>,
 }
 
 /// A change of a turn's beyond the files a save sends: a file, a link or a folder that is new,
@@ -705,7 +712,7 @@ async fn changes_in(repo: &TurnRepo, started: &Started) -> Option<TurnChanges> {
             .map_err(|error| anyhow!("the walk failed: {error}"))?;
         let nested = nested_repos([started.walk.as_ref(), &last_walk]);
         let last_tree = snapshot_tree(repo, &nested).await?;
-        let files = changed_files(repo, &started.first_tree, &last_tree).await?;
+        let (files, refused) = changed_files(repo, &started.first_tree, &last_tree).await?;
         let paths: Vec<String> = files
             .iter()
             .map(|file| file.workspace_path.clone())
@@ -719,7 +726,12 @@ async fn changes_in(repo: &TurnRepo, started: &Started) -> Option<TurnChanges> {
         tracked.retain(|path| a_save_sends(path));
         let tracked: HashSet<&str> = tracked.iter().map(String::as_str).collect();
         let rest = rest_of(&started.walk, &last_walk, &tracked);
-        Ok::<_, anyhow::Error>(TurnChanges { files, found, rest })
+        Ok::<_, anyhow::Error>(TurnChanges {
+            files,
+            found,
+            rest,
+            refused,
+        })
     };
     match read.await {
         Ok(changes) => Some(changes),
@@ -782,6 +794,26 @@ pub(crate) fn rest_of_files(folder: &Path, paths: &[String], started: &Started) 
                 found,
             })
         })
+        .collect()
+}
+
+/// `rest` without each folder the turn made that `space_folder` already holds as a folder, not as
+/// a link: the save or a put made it there, or the space did. While the space's folder holds it,
+/// such an entry does nothing ([`bring_back_locked`]), so a rest that goes in at once goes in the
+/// same without it. A rest that waits ([`TurnFolder::bring_in_rest`], [`recover`]) would otherwise
+/// clone the whole folder in at a later start, after the space removed it, with files the save or
+/// the put already brought. What is under the folder stays, and goes in one entry at a time. A
+/// rest this leaves empty is done at once, without a wait.
+fn without_folders_the_space_holds(space_folder: &Path, rest: &[RestChange]) -> Vec<RestChange> {
+    rest.iter()
+        .filter(|change| {
+            let made = change.found.is_none()
+                && change.left.is_some_and(|left| left.kind == EntryKind::Dir);
+            !(made
+                && std::fs::symlink_metadata(space_folder.join(&change.path))
+                    .is_ok_and(|metadata| metadata.is_dir()))
+        })
+        .cloned()
         .collect()
 }
 
@@ -872,8 +904,13 @@ pub(crate) struct BaseEntry {
 /// What changed between the trees `from` and `to` of `repo`, as the files a save sends: created,
 /// changed or deleted, by folder-relative path, in path order, with the paths a save never sends
 /// left out (as `status_delta_files_for_checkpoint` leaves them out), and nested repositories
-/// (gitlinks), whose files go back with the rest of the turn's changes.
-async fn changed_files(repo: &TurnRepo, from: &str, to: &str) -> Result<Vec<CodexFileDescriptor>> {
+/// (gitlinks), whose files go back with the rest of the turn's changes. With them, the changed
+/// paths left out only for their names ([`name_refused`]).
+async fn changed_files(
+    repo: &TurnRepo,
+    from: &str,
+    to: &str,
+) -> Result<(Vec<CodexFileDescriptor>, Vec<String>)> {
     let listed = output_of(
         repo.git(
             &["diff-tree", "-r", "-z", "--no-renames", "--raw", from, to],
@@ -885,12 +922,14 @@ async fn changed_files(repo: &TurnRepo, from: &str, to: &str) -> Result<Vec<Code
     Ok(files_of_raw_diff(&listed))
 }
 
-/// The files of `git diff-tree -z --raw` output.
-fn files_of_raw_diff(listed: &[u8]) -> Vec<CodexFileDescriptor> {
+/// The files of `git diff-tree -z --raw` output, and the paths of it left out only for their names
+/// ([`name_refused`]), as git names them, in path order.
+fn files_of_raw_diff(listed: &[u8]) -> (Vec<CodexFileDescriptor>, Vec<String>) {
     let mut fields = listed
         .split(|byte| *byte == 0)
         .filter(|field| !field.is_empty());
     let mut files = Vec::new();
+    let mut refused = Vec::new();
     while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
         let Ok(meta) = std::str::from_utf8(meta) else {
             continue;
@@ -914,6 +953,9 @@ fn files_of_raw_diff(listed: &[u8]) -> Vec<CodexFileDescriptor> {
         // Judged by git's own name, before anything trims it or turns a `\` into a `/`: a name that
         // would change on the way is another file's.
         if !a_save_sends(path) {
+            if name_refused(path) {
+                refused.push(path.to_string());
+            }
             continue;
         }
         let Some(sanitized) = super::sanitize_relative_workspace_path(path) else {
@@ -923,18 +965,29 @@ fn files_of_raw_diff(listed: &[u8]) -> Vec<CodexFileDescriptor> {
         files.push(changed_file(path, kind));
     }
     files.sort_by(|left, right| left.workspace_path.cmp(&right.workspace_path));
-    files
+    refused.sort();
+    (files, refused)
 }
 
-/// Whether a save may send `path`, a folder-relative path: never a reserved or an unpublishable
-/// one, as `status_delta_files_for_checkpoint` leaves them out, nor one the origin's `/apply` would
-/// refuse by name (a `:`, a trailing dot or space, a Windows device name), which would refuse the
-/// whole save. Those go into the space's folder with the rest, as they are.
+/// Whether a save may send `path`, a folder-relative path: never one it leaves out unnamed
+/// ([`left_out_unnamed`]), nor one whose name the origin's `/apply` refuses ([`name_refused`]).
 fn a_save_sends(path: &str) -> bool {
-    !path.is_empty()
-        && !origin_http_server::paths::is_reserved_path(path)
-        && !origin_http_server::publish_policy::is_unpublishable(path)
-        && origin_http_server::apply::manifest_takes(path)
+    !left_out_unnamed(path) && origin_http_server::apply::manifest_takes(path)
+}
+
+/// Whether a save leaves `path` out without naming it: a reserved or an unpublishable path, as
+/// `status_delta_files_for_checkpoint` leaves them out, so build output and secrets stay unnamed.
+fn left_out_unnamed(path: &str) -> bool {
+    path.is_empty()
+        || origin_http_server::paths::is_reserved_path(path)
+        || origin_http_server::publish_policy::is_unpublishable(path)
+}
+
+/// Whether a save would send `path` but for its name, which the origin's `/apply` refuses (a `:`,
+/// a trailing dot or space, a Windows device name) and with it the whole save. Such a file goes
+/// into the space's folder with the rest, as it is, and the save names it.
+fn name_refused(path: &str) -> bool {
+    !left_out_unnamed(path) && !origin_http_server::apply::manifest_takes(path)
 }
 
 /// A file a turn changed, as its save and its reply list it.
@@ -1444,7 +1497,8 @@ pub(crate) fn kept_copy_name(space_folder: &Path, path: &str) -> String {
 /// Claude key go with the rest, never through `put` or `keep`, as a live turn's do (3.8). When the
 /// record says only the rest is left ([`TurnFolder::bring_in_rest`]), only that goes in. The
 /// folder is removed once it all went in, and with no record it is removed as it is; otherwise it
-/// stays, its record saying what is left.
+/// stays, its record saying what is left. Before the record lists the rest, the new folders the
+/// space's folder already holds leave it ([`without_folders_the_space_holds`]).
 pub(crate) async fn recover<P, PF, K, KF, G>(
     leftover: Leftover,
     space_folder: &Path,
@@ -1521,8 +1575,9 @@ pub(crate) async fn recover<P, PF, K, KF, G>(
                     Some(_) => {}
                 }
             }
-            if !changes.rest.is_empty() {
-                record.rest_left = Some(changes.rest.clone());
+            let rest = without_folders_the_space_holds(space_folder, &changes.rest);
+            if !rest.is_empty() {
+                record.rest_left = Some(rest.clone());
                 if let Err(error) = write_record(&folder, &record).await {
                     tracing::warn!(
                         ?error,
@@ -1530,7 +1585,7 @@ pub(crate) async fn recover<P, PF, K, KF, G>(
                     );
                 }
             }
-            changes.rest
+            rest
         }
     };
     if bring_back(&folder, space_folder, &rest, queue)
@@ -1998,6 +2053,53 @@ mod tests {
         );
     }
 
+    /// A folder the turn made leaves the rest while the space's folder holds it as a folder, where
+    /// it would do nothing. What is under it stays. So do a folder the space's folder does not
+    /// hold, one it holds as a link, and a folder the turn removed.
+    #[test]
+    fn a_folder_the_space_folder_holds_leaves_the_rest() {
+        let space = tempfile::tempdir().expect("space");
+        for folder in ["scripts", "old", "elsewhere"] {
+            std::fs::create_dir_all(space.path().join(folder)).expect("a folder");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("elsewhere", space.path().join("bin")).expect("a link");
+        let entry = |kind| WalkEntry {
+            kind,
+            len: 0,
+            mtime_secs: 0,
+            mtime_nanos: 0,
+        };
+        let (dir, file) = (entry(EntryKind::Dir), entry(EntryKind::File));
+        let change = |path: &str, left, found| RestChange {
+            path: path.to_string(),
+            left,
+            found,
+        };
+        let rest = [
+            change("bin", Some(dir), None),
+            change("node_modules", Some(dir), None),
+            change("old", None, Some(dir)),
+            change("scripts", Some(dir), None),
+            change("scripts/.venv", Some(dir), None),
+            change("scripts/build.log", Some(file), None),
+        ];
+        let kept: Vec<String> = without_folders_the_space_holds(space.path(), &rest)
+            .into_iter()
+            .map(|change| change.path)
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                "bin",
+                "node_modules",
+                "old",
+                "scripts/.venv",
+                "scripts/build.log"
+            ]
+        );
+    }
+
     /// `paths` in `target` take the modification times they have in `source`, as a clone keeps
     /// them.
     fn same_times(source: &Path, target: &Path, paths: &[&str]) {
@@ -2059,6 +2161,21 @@ mod tests {
         std::fs::read_to_string(path).ok()
     }
 
+    /// The paths of what is left of a turn's rest, as the record beside `folder` lists them.
+    fn rest_left_in(folder: &Path) -> Vec<String> {
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(record_of(folder)).expect("a record"))
+                .expect("json");
+        record["rest_left"]
+            .as_array()
+            .map(|rest| {
+                rest.iter()
+                    .filter_map(|change| change["path"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Waits for `folder` and its record to be removed in the background.
     fn gone(folder: &Path) -> bool {
         for _ in 0..100 {
@@ -2071,8 +2188,8 @@ mod tests {
     }
 
     /// A live turn's rest waits in its folder while the space's folder stays locked: the folder is
-    /// not done, and its record names what is left. Once the space's folder is free, the rest goes
-    /// in and the folder is done.
+    /// not done, and its record names what is left, from before the wait begins. Once the space's
+    /// folder is free, the rest goes in and the folder is done.
     #[tokio::test]
     async fn a_turns_rest_waits_in_its_folder_while_the_space_folder_is_locked() {
         let turn = tempfile::tempdir().expect("turn");
@@ -2083,15 +2200,15 @@ mod tests {
         std::fs::write(turn.path().join(".env"), "A=1\n").expect("turn");
         let changes = folder.changes(&started).await.expect("changes");
         let lock = lock_out(space.path());
+        // The wait begins behind the origin's writes, once the record lists the rest.
         let waited = folder
-            .bring_in_rest(&started, space.path(), &changes.rest, async {})
+            .bring_in_rest(&started, space.path(), &changes.rest, async {
+                assert_eq!(rest_left_in(turn.path()), [".env"]);
+            })
             .await;
         assert!(waited.is_none(), "{waited:?}");
         assert!(!folder.0.done.load(Ordering::SeqCst), "the folder stays");
-        let record: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(record_of(turn.path())).expect("a record"))
-                .expect("json");
-        assert_eq!(record["rest_left"][0]["path"], ".env");
+        assert_eq!(rest_left_in(turn.path()), [".env"]);
 
         std::fs::remove_dir(&lock).expect("unlocked");
         let brought = folder
@@ -2104,39 +2221,87 @@ mod tests {
         assert!(!record_of(turn.path()).exists());
     }
 
-    /// The wait behind the origin's own writes counts toward the same minute as the lock's: an
-    /// origin that keeps the space's folder busy leaves the rest waiting in the turn's folder, and
-    /// never holds the turn longer than that.
+    /// A new `.env` in `turn`, as the rest lists it.
+    fn a_new_env(turn: &Path) -> [RestChange; 1] {
+        std::fs::write(turn.join(".env"), "A=1\n").expect("turn");
+        [RestChange {
+            path: ".env".to_string(),
+            left: Some(WalkEntry::of(
+                &std::fs::symlink_metadata(turn.join(".env")).expect("left"),
+            )),
+            found: None,
+        }]
+    }
+
+    /// The wait behind the origin's own writes comes before the lock, and counts toward the same
+    /// minute as the lock's: an origin that keeps the space's folder busy leaves the rest waiting
+    /// in the turn's folder, and never holds the turn longer than that.
     #[tokio::test(start_paused = true)]
     async fn a_busy_origin_holds_the_rest_no_longer_than_the_lock_wait() {
         let turn = tempfile::tempdir().expect("turn");
         let space = tempfile::tempdir().expect("space");
-        std::fs::write(turn.path().join(".env"), "A=1\n").expect("turn");
-        let rest = [RestChange {
-            path: ".env".to_string(),
-            left: Some(WalkEntry::of(
-                &std::fs::symlink_metadata(turn.path().join(".env")).expect("left"),
-            )),
-            found: None,
-        }];
+        let rest = a_new_env(turn.path());
+        let probe = space.path().to_path_buf();
+        let busy = async move {
+            assert!(
+                origin_http_server::acquire_workspace_apply_lock_within(
+                    &probe,
+                    std::time::Duration::ZERO
+                )
+                .expect("lockable")
+                .is_some(),
+                "the lock was taken before the origin's writes were waited for"
+            );
+            std::future::pending::<()>().await
+        };
+        let start = tokio::time::Instant::now();
         let waited = tokio::time::timeout(
             SPACE_LOCK_WAIT * 2,
-            bring_back(
-                turn.path(),
-                space.path(),
-                &rest,
-                std::future::pending::<()>(),
-            ),
+            bring_back(turn.path(), space.path(), &rest, busy),
         )
         .await
         .expect("the wait ends with the lock's");
         assert!(waited.is_none(), "{waited:?}");
+        assert!(start.elapsed() <= SPACE_LOCK_WAIT, "{:?}", start.elapsed());
         assert!(!space.path().join(".env").exists());
     }
 
+    /// The lock gets only what is left of the minute once the origin's writes are done: a lock
+    /// held past it ends the wait then, not a minute later.
+    #[tokio::test(start_paused = true)]
+    async fn the_lock_waits_only_for_what_is_left_of_the_minute() {
+        let turn = tempfile::tempdir().expect("turn");
+        let space = tempfile::tempdir().expect("space");
+        let rest = a_new_env(turn.path());
+        let held = origin_http_server::acquire_workspace_apply_lock_within(
+            space.path(),
+            std::time::Duration::ZERO,
+        )
+        .expect("lockable")
+        .expect("free");
+        // The paused clock stands still while the lock is waited for, so this is the wait's own.
+        let real = std::time::Instant::now();
+        let waited = bring_back(
+            turn.path(),
+            space.path(),
+            &rest,
+            tokio::time::sleep(SPACE_LOCK_WAIT - std::time::Duration::from_millis(200)),
+        )
+        .await;
+        assert!(waited.is_none(), "{waited:?}");
+        assert!(
+            real.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            real.elapsed()
+        );
+        assert!(!space.path().join(".env").exists());
+        drop(held);
+    }
+
     /// A stopped turn's rest that the space's folder cannot take is never lost: the folder stays,
-    /// its record names what is left once the files a save sends went in, and the next start
-    /// brings in only that, without putting those files again.
+    /// its record names what is left once the files a save sends went in, from before the wait
+    /// for the lock begins, and the next start brings in only that, without putting those files
+    /// again.
     #[tokio::test]
     async fn a_rest_the_space_folder_could_not_take_waits_for_the_next_start() {
         let turn = tempfile::tempdir().expect("turn");
@@ -2156,10 +2321,19 @@ mod tests {
             record: record_of(turn.path()),
         };
         let given = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let rest_left = [
+            ".env",
+            "node_modules",
+            "node_modules/left-pad",
+            "node_modules/left-pad/index.js",
+        ];
 
         let lock = lock_out(space.path());
         let put = put_into(space.path().to_path_buf(), given.clone());
-        recover(leftover(), space.path(), put, |_, _| async {}, async {}).await;
+        recover(leftover(), space.path(), put, |_, _| async {}, async {
+            assert_eq!(rest_left_in(turn.path()), rest_left);
+        })
+        .await;
         assert_eq!(*given.lock(), ["README.md"]);
         assert_eq!(
             read(space.path().join("README.md")).as_deref(),
@@ -2167,19 +2341,7 @@ mod tests {
         );
         assert!(!space.path().join(".env").exists());
         assert!(turn.path().join(".env").exists(), "the folder stays");
-        let record: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(record_of(turn.path())).expect("a record"))
-                .expect("json");
-        let left: Vec<&str> = record["rest_left"]
-            .as_array()
-            .expect("what is left")
-            .iter()
-            .filter_map(|change| change["path"].as_str())
-            .collect();
-        assert!(
-            left.contains(&".env") && left.contains(&"node_modules"),
-            "{left:?}"
-        );
+        assert_eq!(rest_left_in(turn.path()), rest_left);
 
         std::fs::remove_dir(&lock).expect("unlocked");
         let put = put_into(space.path().to_path_buf(), given.clone());
@@ -2191,6 +2353,152 @@ mod tests {
             Some("x\n")
         );
         assert!(gone(turn.path()));
+    }
+
+    /// A rest that waits never brings back a file the save sent: the new folder the save made in
+    /// the space's folder leaves the rest before the record lists it, so once the space's folder
+    /// removed that folder, the next start brings in only the rest's own entries under it, which
+    /// make the folder again.
+    #[tokio::test]
+    async fn a_rest_that_waits_brings_back_no_file_the_save_sent() {
+        let turn = tempfile::tempdir().expect("turn");
+        let space = tempfile::tempdir().expect("space");
+        repository(
+            turn.path(),
+            &[("README.md", "one\n"), (".gitignore", ".venv/\n*.log\n")],
+        );
+        let folder = turn_folder_at(turn.path());
+        let started = folder.begin().await.expect("began");
+        std::fs::create_dir_all(turn.path().join("scripts/.venv")).expect("turn");
+        std::fs::write(turn.path().join("scripts/build.sh"), "make\n").expect("turn");
+        std::fs::write(turn.path().join("scripts/build.log"), "built\n").expect("turn");
+        std::fs::write(
+            turn.path().join("scripts/.venv/pyvenv.cfg"),
+            "home = /usr\n",
+        )
+        .expect("turn");
+        let changes = folder.changes(&started).await.expect("changes");
+        assert_eq!(
+            paths(&changes.files),
+            [("scripts/build.sh".to_string(), "created".to_string())]
+        );
+        // The save sends scripts/build.sh, which makes scripts/ in the space's folder, and the
+        // rest waits while the space's folder stays locked.
+        std::fs::create_dir_all(space.path().join("scripts")).expect("saved");
+        std::fs::write(space.path().join("scripts/build.sh"), "make\n").expect("saved");
+        let lock = lock_out(space.path());
+        let waited = folder
+            .bring_in_rest(&started, space.path(), &changes.rest, async {})
+            .await;
+        assert!(waited.is_none(), "{waited:?}");
+        assert_eq!(
+            rest_left_in(turn.path()),
+            [
+                "scripts/.venv",
+                "scripts/.venv/pyvenv.cfg",
+                "scripts/build.log"
+            ]
+        );
+        // Before the next start, the space's folder removes scripts/, the saved file with it.
+        std::fs::remove_dir_all(space.path().join("scripts")).expect("removed");
+        std::fs::remove_dir(&lock).expect("unlocked");
+        drop(folder);
+
+        let given = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        recover(
+            Leftover {
+                folder: turn.path().to_path_buf(),
+                record: record_of(turn.path()),
+            },
+            space.path(),
+            put_into(space.path().to_path_buf(), given.clone()),
+            |_, _| async {},
+            async {},
+        )
+        .await;
+        assert!(given.lock().is_empty(), "{:?}", given.lock());
+        assert!(
+            !space.path().join("scripts/build.sh").exists(),
+            "the saved file stays removed"
+        );
+        assert_eq!(
+            read(space.path().join("scripts/build.log")).as_deref(),
+            Some("built\n")
+        );
+        assert_eq!(
+            read(space.path().join("scripts/.venv/pyvenv.cfg")).as_deref(),
+            Some("home = /usr\n")
+        );
+        assert!(gone(turn.path()));
+    }
+
+    /// A turn that saves nothing brings in a link it made in a new folder. A link is a file of the
+    /// turn's tree, but no put brings one, so the new folder goes in whole with the rest, the link
+    /// in it, while the new folder the put made leaves the rest before the record lists it. A live
+    /// turn's put and the put of a turn a stopped process left go the same.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_in_a_new_folder_goes_in_with_the_rest_of_a_turn_that_saves_nothing() {
+        for recovered in [false, true] {
+            let turn = tempfile::tempdir().expect("turn");
+            let space = tempfile::tempdir().expect("space");
+            repository(turn.path(), &[("README.md", "one\n")]);
+            std::fs::write(space.path().join("README.md"), "one\n").expect("space");
+            let folder = turn_folder_at(turn.path());
+            let started = folder.begin().await.expect("began");
+            std::fs::create_dir_all(turn.path().join("scripts")).expect("turn");
+            std::fs::write(turn.path().join("scripts/run.sh"), "make\n").expect("turn");
+            std::fs::create_dir_all(turn.path().join("bin")).expect("turn");
+            std::os::unix::fs::symlink("../scripts/run.sh", turn.path().join("bin/run"))
+                .expect("a link");
+            let given = Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let put = put_into(space.path().to_path_buf(), given.clone());
+            // What the record lists once the put went in, before the wait for the lock.
+            let listed = async { assert_eq!(rest_left_in(turn.path()), ["bin"]) };
+            if recovered {
+                drop(folder);
+                recover(
+                    Leftover {
+                        folder: turn.path().to_path_buf(),
+                        record: record_of(turn.path()),
+                    },
+                    space.path(),
+                    put,
+                    |_, _| async {},
+                    listed,
+                )
+                .await;
+                assert!(gone(turn.path()));
+            } else {
+                // As `put_turn_folder_changes` puts them: the files a save sends, then the rest.
+                let changes = folder.changes(&started).await.expect("changes");
+                assert_eq!(
+                    paths(&changes.files),
+                    [
+                        ("bin/run".to_string(), "created".to_string()),
+                        ("scripts/run.sh".to_string(), "created".to_string()),
+                    ]
+                );
+                let (files, expected) =
+                    unsaved_changes(turn.path(), &changes.files, &changes.found);
+                assert_eq!(put(files, expected).await, Some(Vec::new()));
+                let brought = folder
+                    .bring_in_rest(&started, space.path(), &changes.rest, listed)
+                    .await
+                    .expect("brought in");
+                assert_eq!(brought.put, ["bin"]);
+            }
+            assert_eq!(*given.lock(), ["scripts/run.sh"], "no put brings a link");
+            assert_eq!(
+                std::fs::read_link(space.path().join("bin/run")).ok(),
+                Some(PathBuf::from("../scripts/run.sh")),
+                "recovered: {recovered}"
+            );
+            assert_eq!(
+                read(space.path().join("bin/run")).as_deref(),
+                Some("make\n")
+            );
+        }
     }
 
     /// Recovery keeps Claude Code's own files and files that hold a Claude key off the put and any
@@ -2273,16 +2581,18 @@ mod tests {
 
     /// A name the origin's `/apply` refuses (a `:`, a trailing dot or space, a Windows device
     /// name, a `\`) is no file a save sends: it goes with the rest, so one such file neither
-    /// refuses the whole save nor is saved under another name.
+    /// refuses the whole save nor is saved under another name. Each such change, a removal
+    /// among them, is listed for the save to name; an unpublishable file with such a name is not.
     #[tokio::test]
     async fn a_name_apply_refuses_goes_with_the_rest() {
         let folder = tempfile::tempdir().expect("folder");
         let root = folder.path();
-        repository(root, &[("README.md", "one\n")]);
+        repository(root, &[("README.md", "one\n"), ("notes:old.md", "old\n")]);
         let turn = turn_folder_at(root);
         let started = turn.begin().await.expect("began");
         std::fs::write(root.join("README.md"), "one\ntwo\n").expect("edit");
         std::fs::write(root.join("ok.md"), "ok\n").expect("new");
+        std::fs::remove_file(root.join("notes:old.md")).expect("removed");
         let refused = [
             "run-2026-11-26T09:10:11.json",
             "aux.ts",
@@ -2294,7 +2604,23 @@ mod tests {
         for name in refused {
             std::fs::write(root.join(name), "x\n").expect("new");
         }
+        // A secret and installed packages stay unnamed, whatever their names.
+        std::fs::write(root.join(".env:local"), "A=1\n").expect("new");
+        std::fs::create_dir_all(root.join("node_modules/x")).expect("new");
+        std::fs::write(root.join("node_modules/x/a:b.js"), "x\n").expect("new");
         let changes = turn.changes(&started).await.expect("changes");
+        let mut named: Vec<&str> = refused.to_vec();
+        named.push("notes:old.md");
+        named.sort();
+        assert_eq!(changes.refused, named);
+        assert!(
+            changes
+                .rest
+                .iter()
+                .any(|change| change.path == "notes:old.md" && change.left.is_none()),
+            "{:?}",
+            changes.rest
+        );
         assert_eq!(
             paths(&changes.files),
             vec![

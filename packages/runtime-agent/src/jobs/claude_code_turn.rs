@@ -740,24 +740,63 @@ fn merged_sentence(paths: &[String]) -> String {
     )
 }
 
-/// The note of a turn's other changes (its ignored files, Claude Code's own files) that stayed out
-/// of the space's folder, since the space's folder changed them too while the turn worked.
-fn not_brought_back_sentence(paths: &[String]) -> Option<String> {
+/// `paths` as a note names them: the first ten, then how many more.
+fn named(paths: &[&str]) -> String {
     const NAMED: usize = 10;
-    if paths.is_empty() {
-        return None;
-    }
     let mut named = paths
         .iter()
         .take(NAMED)
-        .cloned()
+        .copied()
         .collect::<Vec<_>>()
         .join(", ");
     if paths.len() > NAMED {
         named.push_str(&format!(" and {} more", paths.len() - NAMED));
     }
+    named
+}
+
+/// The note of a turn's other changes (its ignored files, Claude Code's own files) that stayed out
+/// of the space's folder, since the space's folder changed them too while the turn worked.
+fn not_brought_back_sentence(paths: &[String]) -> Option<String> {
+    if paths.is_empty() {
+        return None;
+    }
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
     Some(format!(
-        "Claude Code's changes to {named} stayed out of the space's folder, which changed them too while it worked."
+        "Claude Code's changes to {} stayed out of the space's folder, which changed them too while it worked.",
+        named(&paths)
+    ))
+}
+
+/// The status step that names the files of a turn of its own folder a space can't save by their
+/// names (`turn_folder::TurnChanges::refused`), a deletion as any other change: they go with the
+/// rest (11.23). One under another chat's page goes back nowhere, and is not named. Redacted as
+/// the lane filter's step is (3.8).
+fn names_refused_step(
+    paths: &[String],
+    held_pages: &space_pages::HeldPages,
+    redactor: &Redactor,
+) -> Option<JobMessage> {
+    let paths: Vec<&str> = paths
+        .iter()
+        .map(String::as_str)
+        .filter(|path| !held_pages.holds(path))
+        .collect();
+    let sentence = match paths.as_slice() {
+        [] => return None,
+        [path] => format!("Not saved: {path} (a space can't save a file with that name)."),
+        several => format!(
+            "Not saved: {} (a space can't save files with those names).",
+            named(several)
+        ),
+    };
+    Some(status_step(
+        redactor.text(&sentence),
+        "claude_code_not_saved",
+        json!({
+            "reason": "name_refused",
+            "paths": paths.iter().map(|path| redact_tokens(path)).collect::<Vec<_>>(),
+        }),
     ))
 }
 
@@ -898,11 +937,7 @@ impl JobProcessor {
                 }
             }
         }
-        let mut rest: Vec<_> = changes
-            .rest
-            .into_iter()
-            .filter(|change| !held.contains(&change.path))
-            .collect();
+        let mut rest = rest_outside_held(changes.rest, &held, held_pages);
         rest.extend(turn_folder::rest_of_files(
             turn_folder.path(),
             &kept_off_paths,
@@ -963,6 +998,12 @@ impl JobProcessor {
                 }),
             ));
         }
+        // Files no save sends for their names go in with the rest too, and are named.
+        saving.status_steps.extend(names_refused_step(
+            &changes.refused,
+            turn.held_pages,
+            turn.redactor,
+        ));
         let kept_off_paths: Vec<String> = kept_off.iter().map(|(path, _)| path.clone()).collect();
         if !files.is_empty()
             && let Some(sender) = turn.progress_sender.as_ref()
@@ -1034,11 +1075,7 @@ impl JobProcessor {
                     .iter()
                     .map(|file| file.workspace_path.as_str())
                     .collect();
-                let mut rest: Vec<turn_folder::RestChange> = changes
-                    .rest
-                    .into_iter()
-                    .filter(|change| !held.contains(&change.path))
-                    .collect();
+                let mut rest = rest_outside_held(changes.rest, &held, turn.held_pages);
                 rest.extend(turn_folder::rest_of_files(
                     turn.turn_folder.path(),
                     &kept_off_paths,
@@ -1141,4 +1178,220 @@ fn leave_out_held(
         .map(|file| file.workspace_path.clone())
         .collect();
     before.difference(&after).cloned().collect()
+}
+
+/// The rest of a turn's changes without what goes back nowhere: the paths [`leave_out_held`] left
+/// out (`held`), and each change to a file of another chat's page, whatever the file's name (3.8,
+/// step 2). Instafy's own `.bind` and `.git` folders are not a page's files
+/// (`space_pages::HeldPages::holds`).
+fn rest_outside_held(
+    rest: Vec<turn_folder::RestChange>,
+    held: &HashSet<String>,
+    held_pages: &space_pages::HeldPages,
+) -> Vec<turn_folder::RestChange> {
+    rest.into_iter()
+        .filter(|change| !held.contains(&change.path) && !held_pages.holds(&change.path))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git_in(folder: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(folder)
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    }
+
+    fn read(root: &Path, path: &str) -> Option<String> {
+        std::fs::read_to_string(root.join(path)).ok()
+    }
+
+    /// A save names each file it leaves out for its name: ten at most, then how many more, with
+    /// a Claude key in a name replaced, in the note and in its paths alike.
+    #[test]
+    fn the_files_a_space_cannot_save_by_their_names_are_named() {
+        let redactor = Redactor::new(Path::new("/nonexistent/space"), None);
+        let no_pages = space_pages::HeldPages::default();
+        assert!(names_refused_step(&[], &no_pages, &redactor).is_none());
+
+        let one = names_refused_step(
+            &["reports/run-2026-12-10T09:30:00.json".to_string()],
+            &no_pages,
+            &redactor,
+        )
+        .expect("a note");
+        assert_eq!(
+            one.content,
+            "Not saved: reports/run-2026-12-10T09:30:00.json (a space can't save a file with that name)."
+        );
+        assert_eq!(
+            one.metadata,
+            Some(json!({
+                "kind": "claude_code_not_saved",
+                "presentation": { "placement": "reply_note" },
+                "reason": "name_refused",
+                "paths": ["reports/run-2026-12-10T09:30:00.json"],
+            }))
+        );
+
+        let two = names_refused_step(
+            &[
+                "cache/sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUV:1.json".to_string(),
+                "notes:old.md".to_string(),
+            ],
+            &no_pages,
+            &redactor,
+        )
+        .expect("a note");
+        assert_eq!(
+            two.content,
+            "Not saved: cache/[redacted]:1.json, notes:old.md (a space can't save files with those names)."
+        );
+        assert_eq!(
+            two.metadata.expect("metadata")["paths"],
+            json!(["cache/[redacted]:1.json", "notes:old.md"])
+        );
+
+        let many: Vec<String> = (1..=12)
+            .map(|hour| format!("reports/run-{hour}:00.json"))
+            .collect();
+        let note = names_refused_step(&many, &no_pages, &redactor).expect("a note");
+        assert!(
+            note.content
+                .starts_with("Not saved: reports/run-1:00.json, reports/run-2:00.json, "),
+            "{}",
+            note.content
+        );
+        assert!(
+            note.content.ends_with(
+                ", reports/run-10:00.json and 2 more (a space can't save files with those names)."
+            ),
+            "{}",
+            note.content
+        );
+        assert_eq!(
+            note.metadata.expect("metadata")["paths"]
+                .as_array()
+                .map(Vec::len),
+            Some(12)
+        );
+    }
+
+    /// A change to a file of another chat's page goes back nowhere, whatever the file's name: a
+    /// file there whose name `/apply` refuses, which goes with the rest, changed by a command that
+    /// pointed at no page, stays as it was in the space's folder, and no note names it. The same
+    /// change under a page this chat made goes in, and the note names it.
+    #[tokio::test]
+    async fn a_change_to_a_file_of_another_chats_page_goes_back_nowhere_whatever_its_name() {
+        let turn = tempfile::tempdir().expect("turn");
+        let space = tempfile::tempdir().expect("space");
+        let this_chat = Uuid::new_v4();
+        let theirs = "sites/trip/data/2026-12-10T09:00.json";
+        let ours = "sites/mine/data/2026-12-10T09:00.json";
+        let record = json!({ "version": 1, "pages": [
+            {
+                "folder": "sites/trip",
+                "title": "Trip",
+                "server": ["instafy", "bind", "serve"],
+                "conversationId": Uuid::new_v4().to_string(),
+            },
+            {
+                "folder": "sites/mine",
+                "title": "Mine",
+                "server": ["instafy", "bind", "serve"],
+                "conversationId": this_chat.to_string(),
+            },
+        ] })
+        .to_string();
+        let files = [
+            (theirs, "{\"day\": 1}\n"),
+            (ours, "{\"day\": 1}\n"),
+            (".instafy/pages/.gitignore", "*\n"),
+            (".instafy/pages/pages.json", record.as_str()),
+        ];
+        for root in [turn.path(), space.path()] {
+            for (path, content) in files {
+                let target = root.join(path);
+                std::fs::create_dir_all(target.parent().expect("parent")).expect("dir");
+                std::fs::write(&target, content).expect("write");
+            }
+        }
+        // The space's folder holds what the turn found, with the times a clone keeps.
+        for path in [theirs, ours] {
+            let time = std::fs::metadata(turn.path().join(path))
+                .and_then(|metadata| metadata.modified())
+                .expect("a time");
+            std::fs::File::options()
+                .write(true)
+                .open(space.path().join(path))
+                .and_then(|file| file.set_modified(time))
+                .expect("set");
+        }
+        git_in(turn.path(), &["init", "-q", "-b", "main"]);
+        git_in(turn.path(), &["add", "-A"]);
+        git_in(turn.path(), &["commit", "-q", "-m", "first"]);
+
+        let status = collect_git_status_porcelain(turn.path())
+            .await
+            .expect("a status");
+        let mut held_pages = space_pages::HeldPages::of_turn(
+            turn.path(),
+            Some(&this_chat),
+            &space_pages::installed_page_commands(),
+            Some(&status),
+        );
+        let folder = turn_folder::TurnFolder::at(turn.path());
+        let started = folder.begin().await.expect("began");
+        // A command at the folder's top rewrote both files; no step of the turn reached a page.
+        for path in [theirs, ours] {
+            std::fs::write(turn.path().join(path), "{\"day\": 2}\n").expect("turn");
+        }
+        held_pages
+            .put_back(
+                turn.path(),
+                Some(&status),
+                space_pages::TurnSteps::of_events(turn.path(), &[]),
+            )
+            .await;
+        assert_eq!(
+            read(turn.path(), theirs).as_deref(),
+            Some("{\"day\": 2}\n"),
+            "no step reached the page, so its change stays in the turn's folder"
+        );
+
+        let mut changes = folder.changes(&started).await.expect("changes");
+        assert_eq!(changes.refused, [ours, theirs]);
+        let held = leave_out_held(&held_pages, &mut changes);
+        assert!(
+            changes.rest.iter().any(|change| change.path == theirs),
+            "a name /apply refuses goes with the rest"
+        );
+        let rest = rest_outside_held(changes.rest, &held, &held_pages);
+        let brought = folder
+            .bring_in_rest(&started, space.path(), &rest, async {})
+            .await
+            .expect("brought in");
+        assert_eq!(brought.put, [ours]);
+        assert_eq!(
+            read(space.path(), theirs).as_deref(),
+            Some("{\"day\": 1}\n")
+        );
+        assert_eq!(read(space.path(), ours).as_deref(), Some("{\"day\": 2}\n"));
+        let note = names_refused_step(
+            &changes.refused,
+            &held_pages,
+            &Redactor::new(turn.path(), None),
+        )
+        .expect("a note");
+        assert_eq!(
+            note.content,
+            format!("Not saved: {ours} (a space can't save a file with that name).")
+        );
+    }
 }
