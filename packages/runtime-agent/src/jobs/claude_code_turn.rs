@@ -4,13 +4,17 @@
 //! once, in a folder of its own cloned from it (`turn_folder`), and the turn saves what it
 //! changed, unless it only plans (`plan_only`). In order:
 //!
-//! 1. Without a folder of its own, the job's process-environment lock, as for every turn; then
-//!    whether its lease still holds.
+//! 1. The space's folder as the runtime's Claude Code turns share it (`space_folder_turns`): a
+//!    turn that may have a folder of its own shares it with the others until it ends, and one
+//!    without has it to itself, with the job's process-environment lock, as for every turn. A Stop
+//!    or the runtime's shutdown ends the wait. Then whether its lease still holds.
 //! 2. The workspace token, verified: the end-of-turn save needs it, and a lane job has no
 //!    controller token to fall back on.
 //! 3. The folder: made if missing, brought up to date, its scaffold, the controller's pages. A
 //!    pre-turn refresh that refuses saves ends the turn before anything starts. A turn of its own
-//!    folder is cloned from the space's folder then, and runs there from here on.
+//!    folder is cloned from the space's folder then, unless a Stop came meanwhile, and runs there
+//!    from here on. One whose clone fails lets the others go, runs in the space's folder alone
+//!    once they ended, as a turn without one does, and says why in a note.
 //! 4. The pre-flight of 3.9 (`claude_code::preflight`), which a Stop ends.
 //! 5. The starting point: the folder's `git status` (without one the turn ends here), the record a
 //!    Stop reports from, and the pages of other chats the turn holds.
@@ -89,6 +93,34 @@ fn rest_waits_step(waits: usize) -> Option<JobMessage> {
     })
 }
 
+/// The note of a turn that ran in the space's folder because it could have no folder of its own
+/// (11.23), naming the entry that refused the clone when there is one, so the person can fix it.
+fn no_folder_of_its_own(
+    unreadable: Option<&turn_folder::Unreadable>,
+    redactor: &Redactor,
+) -> JobMessage {
+    let (content, details) = match unreadable {
+        Some(turn_folder::Unreadable(entry)) => {
+            let entry = redact_tokens(entry);
+            (
+                format!(
+                    "Instafy can't read {entry}, so this turn had no folder of its own: Claude Code worked in the space's folder, one turn at a time."
+                ),
+                json!({ "path": entry }),
+            )
+        }
+        None => (
+            "Instafy couldn't make this turn a folder of its own, so Claude Code worked in the space's folder, one turn at a time.".to_string(),
+            json!({}),
+        ),
+    };
+    status_step(
+        redactor.text(&content),
+        "claude_code_no_turn_folder",
+        details,
+    )
+}
+
 /// Waits for this process's origin's own writes of the space's folder, when it runs here, before a
 /// turn folder's other changes go in (`turn_folder::bring_back`).
 async fn queue_behind_origin(
@@ -150,7 +182,44 @@ fn apply_files_artifact(files: &[CodexFileDescriptor]) -> JsonValue {
     })
 }
 
+/// `wait`, a wait for the space's folder, unless the turn is stopped or the runtime shuts down
+/// first (11.23). A Stop ends the turn as a Stop during the pre-flight does, and a shutdown as it
+/// ends a running turn, which reports nothing.
+async fn until_stopped<T>(
+    wait: impl std::future::Future<Output = T>,
+    stop: &JobCancelSignal,
+    shutdown: &crate::agent::ShutdownSignal,
+) -> Result<T> {
+    tokio::select! {
+        biased;
+        () = stop.cancelled() => bail!("job lease lost while the turn waited for the space's folder"),
+        () = shutdown.cancelled() => Err(anyhow::Error::new(stopped_turn::ShutdownReportsNothing)),
+        taken = wait => Ok(taken),
+    }
+}
+
 impl JobProcessor {
+    /// The space's folder to a turn that runs in it, alone (11.23): once every turn that may have a
+    /// folder of its own has ended, so nothing of theirs comes in while it runs, and with one turn's
+    /// process environment at a time (3.4). A Stop or the runtime's shutdown ends the wait.
+    async fn alone_in_the_space_folder(
+        &self,
+        stop: &JobCancelSignal,
+        shutdown: &crate::agent::ShutdownSignal,
+    ) -> Result<(
+        tokio::sync::OwnedRwLockWriteGuard<()>,
+        tokio::sync::MutexGuard<'static, ()>,
+    )> {
+        let space_folder = until_stopped(
+            self.space_folder_turns.clone().write_owned(),
+            stop,
+            shutdown,
+        )
+        .await?;
+        let environment = until_stopped(JOB_PROCESS_ENV_LOCK.lock(), stop, shutdown).await?;
+        Ok((space_folder, environment))
+    }
+
     /// Runs a local-engine turn: see the module's description for its steps.
     pub(super) async fn run_claude_code_turn(
         &self,
@@ -170,9 +239,12 @@ impl JobProcessor {
         let mode = lane_job.mode();
         let login = lane_job.login();
 
-        // 1. A turn that works in a folder of its own (11.23) runs beside this runtime's other
-        // Claude Code turns: its `claude` gets an environment of its own (3.4). Without one, one
-        // turn's process environment at a time, as for every turn.
+        // 1. A turn that may work in a folder of its own (11.23) runs beside this runtime's other
+        // Claude Code turns: its `claude` gets an environment of its own (3.4), and it shares the
+        // space's folder with them from here on, so its refresh, scaffold and pages never go in
+        // while a turn runs there. Without one, it has the space's folder to itself, and one
+        // turn's process environment at a time, as for every turn. A Stop or the runtime's
+        // shutdown ends either wait.
         let project_id = self.project_id_for_job(job)?;
         let turn_folders = (project_id == self.config.project_id)
             .then(|| self.turn_folder_place().cloned().zip(self.turn_folders()))
@@ -181,10 +253,21 @@ impl JobProcessor {
                 turn_folder::TurnRepo::of(&self.config.project_workspace_dir(&project_id))
                     .map(|repo| (place, hold, repo))
             });
-        let _job_process_env_guard = if turn_folders.is_some() {
-            None
+        let stop = cancel_signal.clone().unwrap_or_default();
+        let shutdown = self.shutdown_signal();
+        let (mut beside_the_others, mut _alone_in_the_space_folder) = if turn_folders.is_some() {
+            let beside = until_stopped(
+                self.space_folder_turns.clone().read_owned(),
+                &stop,
+                &shutdown,
+            )
+            .await?;
+            (Some(beside), None)
         } else {
-            Some(JOB_PROCESS_ENV_LOCK.lock().await)
+            (
+                None,
+                Some(self.alone_in_the_space_folder(&stop, &shutdown).await?),
+            )
         };
         ensure_lease_held(
             cancel_signal.as_ref(),
@@ -249,24 +332,41 @@ impl JobProcessor {
         }
         learn::ensure_project_memory_scaffold_in(&space_folder, self.scaffold_scope());
         space_pages::take_the_controllers_pages(&space_folder, &job.payload);
-        // A turn of its own folder runs in a clone of the space's folder as it is now (11.23).
+        // A turn of its own folder runs in a clone of the space's folder as it is now (11.23),
+        // beside the others until it ends. One whose clone fails runs in the space's folder
+        // instead, alone there as a turn without one is, and says why. A clone refused for want
+        // of permission keeps this runtime to one turn at a time until a clone is made again
+        // (`note_turn_folder_clone`). A Stop that came meanwhile ends the turn before it clones.
+        let mut without_a_folder = None;
         let turn_folder = match turn_folders.as_ref() {
-            Some((place, _, repo)) => Some(
-                turn_folder::TurnFolder::clone_of(place, repo, &turn_folder_name(job))
-                    .await
-                    .map_err(|error| {
-                        lane_error(
-                            uncoded(
-                                Redactor::new(&space_folder, lane.grant().snapshot().home()).text(
-                                    &format!(
-                                        "Instafy couldn't make a folder of its own for this turn, so Claude Code didn't start: {error:#}"
-                                    ),
-                                ),
-                            ),
-                            Vec::new(),
-                        )
-                    })?,
-            ),
+            Some((place, _, repo)) => {
+                ensure_lease_held(cancel_signal.as_ref(), "before the turn's folder was made")?;
+                match turn_folder::TurnFolder::clone_of(place, repo, &turn_folder_name(job)).await {
+                    Ok(turn_folder) => {
+                        self.note_turn_folder_clone(lane, false);
+                        Some(turn_folder)
+                    }
+                    Err(error) => {
+                        drop(beside_the_others.take());
+                        if turn_folder::refused_for_want_of_permission(&error) {
+                            self.note_turn_folder_clone(lane, true);
+                        }
+                        let redactor = Redactor::new(&space_folder, lane.grant().snapshot().home());
+                        warn!(
+                            job_id = %job.id,
+                            error = %redactor.text(&format!("{error:#}")),
+                            "a Claude Code turn has no folder of its own; it runs in the space's folder, alone"
+                        );
+                        without_a_folder = Some(no_folder_of_its_own(
+                            error.downcast_ref::<turn_folder::Unreadable>(),
+                            &redactor,
+                        ));
+                        _alone_in_the_space_folder =
+                            Some(self.alone_in_the_space_folder(&stop, &shutdown).await?);
+                        None
+                    }
+                }
+            }
             None => None,
         };
         let folder: PathBuf = turn_folder
@@ -279,7 +379,6 @@ impl JobProcessor {
         // rest of the turn: no completion, and the job's locks are released. What it says goes
         // through the turn's redactor, as every string the lane sends does (3.6): git's own words
         // can name the folder or the home folder.
-        let stop = cancel_signal.clone().unwrap_or_default();
         tokio::select! {
             biased;
             () = stop.cancelled() => bail!("job lease lost while the folder was checked"),
@@ -391,7 +490,6 @@ impl JobProcessor {
         let mut events: Vec<JsonValue> = Vec::new();
         let runtime_id = registration.runtime_id;
         let job_id = job.id;
-        let shutdown = self.shutdown_signal();
         let limits = self.claude_code_turn_limits();
         tracing::info!(
             job_id = %job.id,
@@ -401,6 +499,11 @@ impl JobProcessor {
             resumed = resume.is_some(),
             "starting the person's Claude Code for a local-engine turn"
         );
+        // From here Claude Code may write in the turn's folder, which then stays until the turn's
+        // changes are in the space's folder. A turn that ended before this removed it (11.23).
+        if let Some((turn_folder, _)) = isolated.as_ref() {
+            turn_folder.running();
+        }
         let outcome = {
             let mut on_event = |event: &JsonValue| {
                 events.push(event.clone());
@@ -490,7 +593,8 @@ impl JobProcessor {
         // 8. The save, of a turn that applies its changes: a `plan_only` turn saves nothing, and
         // its reply is delivered all the same (11.12).
         let progress_sender = progress.as_ref().map(|progress| progress.sender.clone());
-        let mut status_steps: Vec<JobMessage> = rest_waits.into_iter().collect();
+        let mut status_steps: Vec<JobMessage> =
+            without_a_folder.into_iter().chain(rest_waits).collect();
         let mut not_saved = pre_turn_refresh
             .as_ref()
             .map(workspace_commit::PreTurnRefreshOutcome::not_saved_sentences)

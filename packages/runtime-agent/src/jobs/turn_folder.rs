@@ -38,6 +38,10 @@
 //!   the next start, which does only that ([`TurnFolder::bring_in_rest`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+#[cfg(unix)]
+use std::ffi::{CStr, CString};
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -55,9 +59,9 @@ pub(crate) const PLACE: &str = ".instafy-turns";
 /// The end of a turn folder's record's name, beside the folder.
 const RECORD_SUFFIX: &str = ".start.json";
 
-/// The most turn folders one name takes at once: `<name>`, `<name>-2`, … A runtime runs at most
-/// `MAX_TURNS_AT_ONCE` turns at once, but a folder whose changes wait keeps its name until the
-/// runtime's next start, so an agent can run out of names: its next turn then does not start.
+/// The names a turn folder tries before one with a suffix of its own: `<name>`, `<name>-2`, …
+/// `<name>-9`. A name stays taken while its folder is there, so a folder that stays for the next
+/// start, or that could not be removed, holds its name until then ([`take_a_name`]).
 const MAX_NAMES: usize = 9;
 
 /// How long a git command of a turn folder may take.
@@ -208,17 +212,341 @@ fn clone_tree(_source: &Path, _target: &Path) -> Result<()> {
     bail!("a turn folder is a copy-on-write clone, which only macOS makes here")
 }
 
-/// Removes `path` and everything under it, links as links, ignoring what is already gone.
+/// Removes `path` and everything under it, links as links, ignoring what is already gone. What a
+/// turn made hard to remove, a folder it closed or made read-only, or a file it locked in the
+/// Finder, is made removable ([`make_removable`]) and removed again.
 fn remove(path: &Path) {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => {
-            let _ = std::fs::remove_dir_all(path);
-        }
-        Ok(_) => {
-            let _ = std::fs::remove_file(path);
-        }
-        Err(_) => {}
+    let removed = |path: &Path| match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(_) => Ok(()),
+    };
+    if removed(path).is_err() {
+        make_removable(path);
+        let _ = removed(path);
     }
+}
+
+/// Lets what a turn made hard to remove under `folder` be removed, and touches nothing outside it.
+/// Each of its folders gets its owner's read, write and search permission. On macOS each of its
+/// folders, and each of its files that no other name shares, also loses the Finder's lock (`uchg`)
+/// and the append-only flag, and keeps every other flag.
+///
+/// It walks by file descriptor, as std's `remove_dir_all` does: each folder is opened from its
+/// parent's descriptor without following a link, and is the folder its parent listed (the same
+/// device and inode). It never leaves the folder's volume, and it leaves alone a file another name
+/// shares (a hard link, perhaps to a file outside), anything that is neither a file nor a folder,
+/// and a file it cannot open.
+#[cfg(unix)]
+fn make_removable(folder: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let (Some(parent), Some(name)) = (folder.parent(), folder.file_name()) else {
+        return;
+    };
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let (Ok(parent), Ok(name)) = (
+        CString::new(parent.as_os_str().as_bytes()),
+        CString::new(name.as_bytes()),
+    ) else {
+        return;
+    };
+    // SAFETY: `parent` is a valid C string for the call.
+    let parent = unsafe {
+        libc::open(
+            parent.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if parent < 0 {
+        return;
+    }
+    // SAFETY: `parent` is an open descriptor that nothing else owns.
+    let parent = unsafe { OwnedFd::from_raw_fd(parent) };
+    if let Some(entry) = entry_at(&parent, &name) {
+        open_up(&parent, &name, &entry, entry.st_dev);
+    }
+}
+
+#[cfg(not(unix))]
+fn make_removable(_path: &Path) {}
+
+/// Makes `name`, in the folder `parent` opens, removable as [`make_removable`] says, when `entry`,
+/// what `parent` listed under that name, is on `device`: a folder and everything in it, or on macOS
+/// a file of its own.
+#[cfg(unix)]
+fn open_up(parent: &OwnedFd, name: &CStr, entry: &libc::stat, device: libc::dev_t) {
+    if entry.st_dev != device {
+        return;
+    }
+    match entry.st_mode & libc::S_IFMT {
+        libc::S_IFDIR => open_up_folder(parent, name, entry, device),
+        #[cfg(target_os = "macos")]
+        libc::S_IFREG => unlock_file(parent, name, entry),
+        _ => {}
+    }
+}
+
+/// Makes the folder `name` in `parent` removable, then everything in it ([`open_up`]).
+#[cfg(unix)]
+fn open_up_folder(parent: &OwnedFd, name: &CStr, entry: &libc::stat, device: libc::dev_t) {
+    const FOLDER: libc::c_int =
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let owners_too = |mode: libc::mode_t| (mode & 0o7777) | 0o700;
+    let folder = match open_at(parent, name, FOLDER) {
+        Ok(folder) => folder,
+        // A folder its owner may not list, which no descriptor opens, gets exactly its owner's
+        // read, write and search permission by its name in `parent`, never through a link, and
+        // is opened again and checked. Whatever that name holds by then, such as a hard link
+        // swapped in for the folder, gets no set-id, group or other bit from it.
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            // SAFETY: `name` is a valid C string for the call.
+            unsafe {
+                libc::fchmodat(
+                    parent.as_raw_fd(),
+                    name.as_ptr(),
+                    0o700,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+            let Ok(folder) = open_at(parent, name, FOLDER) else {
+                return;
+            };
+            folder
+        }
+        Err(_) => return,
+    };
+    let Some(opened) = stat_of(&folder) else {
+        return;
+    };
+    if !same_entry(&opened, entry) {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    unlock(&folder, &opened);
+    if opened.st_mode & 0o700 != 0o700 {
+        // SAFETY: `folder` is an open descriptor.
+        unsafe { libc::fchmod(folder.as_raw_fd(), owners_too(opened.st_mode)) };
+    }
+    for name in names_in(&folder) {
+        if let Some(entry) = entry_at(&folder, &name) {
+            open_up(&folder, &name, &entry, device);
+        }
+    }
+}
+
+/// Opens `name` in the folder `folder` opens, with `flags`.
+#[cfg(unix)]
+fn open_at(folder: &OwnedFd, name: &CStr, flags: libc::c_int) -> std::io::Result<OwnedFd> {
+    // SAFETY: `name` is a valid C string for the call.
+    let opened = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags) };
+    if opened < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `opened` is an open descriptor that nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(opened) })
+}
+
+/// What `name` in the folder `folder` opens is, a link read as a link.
+#[cfg(unix)]
+fn entry_at(folder: &OwnedFd, name: &CStr) -> Option<libc::stat> {
+    let mut entry = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `name` is a valid C string for the call, and `entry` is room for what it writes.
+    let read = unsafe {
+        libc::fstatat(
+            folder.as_raw_fd(),
+            name.as_ptr(),
+            entry.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    // SAFETY: `fstatat` returned 0, so it filled `entry`.
+    (read == 0).then(|| unsafe { entry.assume_init() })
+}
+
+/// What `opened` opens is.
+#[cfg(unix)]
+fn stat_of(opened: &OwnedFd) -> Option<libc::stat> {
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `stat` is room for what `fstat` writes.
+    let read = unsafe { libc::fstat(opened.as_raw_fd(), stat.as_mut_ptr()) };
+    // SAFETY: `fstat` returned 0, so it filled `stat`.
+    (read == 0).then(|| unsafe { stat.assume_init() })
+}
+
+/// Whether what a descriptor opened is what its folder listed: the same device and inode.
+#[cfg(unix)]
+fn same_entry(opened: &libc::stat, listed: &libc::stat) -> bool {
+    opened.st_dev == listed.st_dev && opened.st_ino == listed.st_ino
+}
+
+/// The names in the folder `folder` opens, `.` and `..` left out, listed through a descriptor of
+/// their own (`fdopendir` on a copy of `folder`'s), which is closed after.
+#[cfg(unix)]
+fn names_in(folder: &OwnedFd) -> Vec<CString> {
+    let Ok(listing) = folder.try_clone() else {
+        return Vec::new();
+    };
+    let listing = listing.into_raw_fd();
+    // SAFETY: `listing` is an open descriptor this function owns; the stream owns it from here,
+    // unless it fails.
+    let stream = unsafe { libc::fdopendir(listing) };
+    if stream.is_null() {
+        // SAFETY: `fdopendir` failed, so `listing` is still this function's to close.
+        drop(unsafe { OwnedFd::from_raw_fd(listing) });
+        return Vec::new();
+    }
+    let mut names = Vec::new();
+    loop {
+        // SAFETY: `stream` is an open directory stream that only this function reads.
+        let listed = unsafe { libc::readdir(stream) };
+        if listed.is_null() {
+            break;
+        }
+        // SAFETY: `listed` is the entry `readdir` returned, whose name is a C string that stays
+        // valid until the next call on `stream`.
+        let name = unsafe { CStr::from_ptr((*listed).d_name.as_ptr()) };
+        if !matches!(name.to_bytes(), b"." | b"..") {
+            names.push(name.to_owned());
+        }
+    }
+    // SAFETY: `stream` is open, and closing it closes `listing`.
+    unsafe { libc::closedir(stream) };
+    names
+}
+
+/// The Finder's lock (`uchg`) and the append-only flag, which no removal gets past.
+#[cfg(target_os = "macos")]
+const LOCKS: u32 = libc::UF_IMMUTABLE | libc::UF_APPEND;
+
+/// Clears the locks ([`LOCKS`]) of what `opened` opens, as `stat` read it there, and keeps every
+/// other flag: `UF_COMPRESSED` among them, without which a compressed file reads as empty.
+#[cfg(target_os = "macos")]
+fn unlock(opened: &OwnedFd, stat: &libc::stat) {
+    if stat.st_flags & LOCKS != 0 {
+        // SAFETY: `opened` is an open descriptor.
+        unsafe { libc::fchflags(opened.as_raw_fd(), stat.st_flags & !LOCKS) };
+    }
+}
+
+/// Unlocks the file `name` in `folder` ([`unlock`]) when it is a file of its own. A file another
+/// name shares keeps its flags, which are that file's, perhaps one outside the turn folder.
+#[cfg(target_os = "macos")]
+fn unlock_file(folder: &OwnedFd, name: &CStr, entry: &libc::stat) {
+    if entry.st_nlink != 1 || entry.st_flags & LOCKS == 0 {
+        return;
+    }
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    let Ok(file) = open_at(folder, name, flags) else {
+        return;
+    };
+    if let Some(opened) = stat_of(&file)
+        && same_entry(&opened, entry)
+        && opened.st_mode & libc::S_IFMT == libc::S_IFREG
+        && opened.st_nlink == 1
+    {
+        unlock(&file, &opened);
+    }
+}
+
+/// Removes `folder` and frees its name, which stays taken while anything of the folder is left:
+/// the next turn of that name would otherwise find it in its way.
+fn remove_and_free(folder: &Path) {
+    remove(folder);
+    if std::fs::symlink_metadata(folder).is_ok() {
+        tracing::warn!(
+            folder = %folder.display(),
+            "a turn folder could not be removed; its name stays taken until the runtime starts again"
+        );
+        return;
+    }
+    IN_USE.lock().remove(folder);
+}
+
+/// An entry of the space's folder that this process cannot read, relative to it: one such entry
+/// fails a whole clone, so a turn that cannot have a folder of its own names it.
+#[derive(Debug)]
+pub(crate) struct Unreadable(pub(crate) String);
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{} can't be read", self.0)
+    }
+}
+
+/// Whether `error`, a turn folder's clone's, says the clone was refused for want of permission: an
+/// entry of the space's folder that this process cannot read.
+pub(crate) fn refused_for_want_of_permission(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+        .any(denied)
+}
+
+/// Whether `error` is a refusal for want of permission.
+fn denied(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::PermissionDenied
+}
+
+/// The first entry under `folder` that this process may not read, relative to it: a folder it may
+/// not search or list, or a file it may not open. Only a refusal for want of permission counts, so
+/// an entry removed while the walk runs is never named. Links are not followed, and `folder` itself
+/// does not count.
+fn unreadable_in(folder: &Path) -> Option<String> {
+    let mut pending = vec![(folder.to_path_buf(), String::new())];
+    while let Some((dir, prefix)) = pending.pop() {
+        // A folder that lists but cannot be searched opens none of its entries: it is the one
+        // to name, not its first file.
+        if !prefix.is_empty() && !may_search(&dir) {
+            return Some(prefix);
+        }
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if denied(&error) && !prefix.is_empty() => return Some(prefix),
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let relative = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => pending.push((entry.path(), relative)),
+                Ok(kind) if kind.is_file() => {
+                    if let Err(error) = std::fs::File::open(entry.path())
+                        && denied(&error)
+                    {
+                        return Some(relative);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// Whether this process may search `folder`, so open what is in it: `false` only when it may not
+/// (`access` with `X_OK`), never for another error, such as a folder removed meanwhile.
+#[cfg(unix)]
+fn may_search(folder: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(folder) = CString::new(folder.as_os_str().as_bytes()) else {
+        return true;
+    };
+    // SAFETY: `folder` is a valid C string for the call.
+    let searched = unsafe { libc::access(folder.as_ptr(), libc::X_OK) };
+    searched == 0 || !denied(&std::io::Error::last_os_error())
+}
+
+#[cfg(not(unix))]
+fn may_search(_folder: &Path) -> bool {
+    true
 }
 
 /// Removes `folder` and its record in a thread of its own, then frees its name: a large folder
@@ -227,11 +555,12 @@ fn remove(path: &Path) {
 fn remove_in_the_background(folder: PathBuf) {
     let work = move || {
         let _ = std::fs::remove_file(record_of(&folder));
-        remove(&folder);
-        IN_USE.lock().remove(&folder);
+        remove_and_free(&folder);
     };
+    // A deep tree takes a deep stack: std's removal recurses once per level of folders.
     if let Err(error) = std::thread::Builder::new()
         .name("turn-folder-removal".to_string())
+        .stack_size(16 << 20)
         .spawn(work)
     {
         tracing::warn!(%error, "no thread to remove a turn folder");
@@ -542,14 +871,16 @@ pub(crate) struct Started {
 struct Inner {
     path: PathBuf,
     repo: TurnRepo,
-    begun: AtomicBool,
+    /// Claude Code started in the folder ([`TurnFolder::running`]), so it may hold the turn's
+    /// changes.
+    ran: AtomicBool,
     done: AtomicBool,
 }
 
 impl Drop for Inner {
     fn drop(&mut self) {
         let path = std::mem::take(&mut self.path);
-        if self.begun.load(Ordering::SeqCst) && !self.done.load(Ordering::SeqCst) {
+        if self.ran.load(Ordering::SeqCst) && !self.done.load(Ordering::SeqCst) {
             // Its changes never reached the space's folder: it stays, with its record, for the
             // runtime's next start to bring them there (`recover`).
             tracing::warn!(
@@ -563,7 +894,8 @@ impl Drop for Inner {
 }
 
 /// A turn's folder of its own. The last of its clones to go removes it in the background, once
-/// its changes reached the space's folder ([`Self::done`]) or before it began; otherwise it stays.
+/// its changes reached the space's folder ([`Self::done`]) or when Claude Code never started in it
+/// ([`Self::running`]); otherwise it stays.
 #[derive(Clone)]
 pub(crate) struct TurnFolder(Arc<Inner>);
 
@@ -579,7 +911,8 @@ impl std::fmt::Debug for TurnFolder {
 impl TurnFolder {
     /// A clone of `place`'s space folder, as it is now, named for `name` (the turn's agent):
     /// `name`, or `name-2` and so on while another turn of this process holds a name. Its
-    /// repositories are told to keep their stat caches valid for it ([`TurnRepo::git`]).
+    /// repositories are told to keep their stat caches valid for it ([`TurnRepo::git`]). A clone
+    /// refused for want of permission names the entry it could not read ([`Unreadable`]).
     pub(crate) async fn clone_of(
         place: &TurnFolderPlace,
         repo: &TurnRepo,
@@ -588,14 +921,17 @@ impl TurnFolder {
         let place = place.clone();
         let name = folder_name(name);
         let path = tokio::task::spawn_blocking(move || {
-            let path = take_a_name(&place.root, &name)?;
+            let path = take_a_name(&place.root, &name);
             // A folder an earlier process left under this name goes first.
             let _ = std::fs::remove_file(record_of(&path));
             remove(&path);
             if let Err(error) = clone_tree(&place.space_folder, &path) {
-                remove(&path);
-                IN_USE.lock().remove(&path);
-                return Err(error);
+                remove_and_free(&path);
+                let refused = refused_for_want_of_permission(&error);
+                return Err(match refused.then(|| unreadable_in(&place.space_folder)) {
+                    Some(Some(entry)) => error.context(Unreadable(entry)),
+                    _ => error,
+                });
             }
             Ok(path)
         })
@@ -604,7 +940,7 @@ impl TurnFolder {
         let folder = Self(Arc::new(Inner {
             repo: repo.in_folder(&path),
             path,
-            begun: AtomicBool::new(false),
+            ran: AtomicBool::new(false),
             done: AtomicBool::new(false),
         }));
         folder.keep_stat_caches().await;
@@ -643,14 +979,14 @@ impl TurnFolder {
         &self.0.path
     }
 
-    /// A turn folder over `folder` itself, for a test: no clone, and nothing removed but its
-    /// record.
+    /// A turn folder over `folder` itself, for a test, without a clone: `folder` goes with it as a
+    /// turn folder does ([`TurnFolder`]).
     #[cfg(test)]
     pub(crate) fn at(folder: &Path) -> Self {
         Self(Arc::new(Inner {
             path: folder.to_path_buf(),
             repo: TurnRepo::of(folder).expect("a repository"),
-            begun: AtomicBool::new(false),
+            ran: AtomicBool::new(false),
             done: AtomicBool::new(false),
         }))
     }
@@ -675,11 +1011,17 @@ impl TurnFolder {
         write_record(&self.0.path, &record)
             .await
             .context("the turn folder's record could not be written")?;
-        self.0.begun.store(true, Ordering::SeqCst);
         Ok(Started {
             first_tree,
             walk: Arc::new(record.walk),
         })
+    }
+
+    /// Says Claude Code starts in the folder: from now on it stays, with its record, until the
+    /// turn's changes reach the space's folder ([`Self::done`]). A turn that ends before this had
+    /// nothing of its own in the folder, so the folder goes with its name.
+    pub(crate) fn running(&self) {
+        self.0.ran.store(true, Ordering::SeqCst);
     }
 
     /// What the turn changed since it began ([`TurnChanges`]); `None` when the folder cannot be
@@ -995,8 +1337,10 @@ fn folder_name(name: &str) -> String {
     }
 }
 
-/// The first of `name`, `name-2`, … under `root` that no turn of this process holds, now taken.
-fn take_a_name(root: &Path, name: &str) -> Result<PathBuf> {
+/// The first of `name`, `name-2`, … `name-9` under `root` that no turn of this process holds, now
+/// taken; past those, `name` with a suffix of its own, so names held by folders that stay never
+/// stop a turn.
+fn take_a_name(root: &Path, name: &str) -> PathBuf {
     let mut in_use = IN_USE.lock();
     for index in 1..=MAX_NAMES {
         let candidate = if index == 1 {
@@ -1005,10 +1349,12 @@ fn take_a_name(root: &Path, name: &str) -> Result<PathBuf> {
             root.join(format!("{name}-{index}"))
         };
         if in_use.insert(candidate.clone()) {
-            return Ok(candidate);
+            return candidate;
         }
     }
-    bail!("every turn folder name of {name} is taken")
+    let candidate = root.join(format!("{name}-{}", Uuid::new_v4().simple()));
+    in_use.insert(candidate.clone());
+    candidate
 }
 
 /// The tree of the folder's files as they are now, by `repo`: what `git add -A` stages into an
@@ -2201,12 +2547,13 @@ mod tests {
         git_in(folder, &["commit", "-q", "-m", "first"]);
     }
 
-    /// A turn folder over `folder` itself, as a test's own: no clone, and nothing removed.
+    /// A turn folder over `folder` itself, as a test's own, where Claude Code ran: no clone, and
+    /// nothing removed until it is done.
     fn turn_folder_at(folder: &Path) -> TurnFolder {
         TurnFolder(Arc::new(Inner {
             path: folder.to_path_buf(),
             repo: TurnRepo::of(folder).expect("a repository"),
-            begun: AtomicBool::new(true),
+            ran: AtomicBool::new(true),
             done: AtomicBool::new(false),
         }))
     }
@@ -2238,12 +2585,12 @@ mod tests {
     #[test]
     fn a_second_turn_of_an_agent_takes_the_next_name() {
         let root = tempfile::tempdir().expect("root");
-        let first = take_a_name(root.path(), "agent").expect("first");
-        let second = take_a_name(root.path(), "agent").expect("second");
+        let first = take_a_name(root.path(), "agent");
+        let second = take_a_name(root.path(), "agent");
         assert_eq!(first, root.path().join("agent"));
         assert_eq!(second, root.path().join("agent-2"));
         IN_USE.lock().remove(&first);
-        assert_eq!(take_a_name(root.path(), "agent").expect("again"), first);
+        assert_eq!(take_a_name(root.path(), "agent"), first);
         IN_USE.lock().remove(&first);
         IN_USE.lock().remove(&second);
     }
@@ -4718,6 +5065,314 @@ mod tests {
         );
     }
 
+    /// A turn that ends before Claude Code starts in its folder, at a Stop or a refused probe, had
+    /// nothing of its own there: the folder and its record go, and its name is free for the next
+    /// turn, however many such turns there are.
+    #[tokio::test]
+    async fn a_turn_folder_where_claude_code_never_started_goes_with_its_name() {
+        let root = tempfile::tempdir().expect("root");
+        for _ in 0..=MAX_NAMES {
+            let path = take_a_name(root.path(), "agent");
+            assert_eq!(path, root.path().join("agent"), "the name is free again");
+            std::fs::create_dir_all(&path).expect("folder");
+            repository(&path, &[("README.md", "one\n")]);
+            let folder = TurnFolder::at(&path);
+            folder.begin().await.expect("began");
+            assert!(record_of(&path).exists());
+            drop(folder);
+            for _ in 0..250 {
+                if !IN_USE.lock().contains(&path) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(!IN_USE.lock().contains(&path), "its name is free");
+            assert!(!path.exists() && !record_of(&path).exists());
+        }
+    }
+
+    /// Once Claude Code started in a turn folder, one whose changes never reached the space's
+    /// folder leaves the folder, its record and its name for the next start (`recover`).
+    #[tokio::test]
+    async fn a_turn_folder_where_claude_code_started_stays_with_its_record_and_name() {
+        let root = tempfile::tempdir().expect("root");
+        let path = take_a_name(root.path(), "agent");
+        std::fs::create_dir_all(&path).expect("folder");
+        repository(&path, &[("README.md", "one\n")]);
+        let folder = TurnFolder::at(&path);
+        folder.begin().await.expect("began");
+        folder.running();
+        drop(folder);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(path.exists() && record_of(&path).exists());
+        assert!(IN_USE.lock().remove(&path), "its name stays taken");
+    }
+
+    /// Past `-9`, a turn folder's name takes a suffix of its own, so names that folders which stay
+    /// hold never stop a turn.
+    #[test]
+    fn names_past_the_ninth_take_a_suffix_of_their_own() {
+        let root = tempfile::tempdir().expect("root");
+        let names: Vec<PathBuf> = (0..MAX_NAMES + 2)
+            .map(|_| take_a_name(root.path(), "agent"))
+            .collect();
+        assert_eq!(names[0], root.path().join("agent"));
+        assert_eq!(
+            names[MAX_NAMES - 1],
+            root.path().join(format!("agent-{MAX_NAMES}"))
+        );
+        for name in &names[MAX_NAMES..] {
+            let name = name
+                .file_name()
+                .and_then(|name| name.to_str())
+                .expect("a name");
+            let suffix = name.strip_prefix("agent-").expect("the agent's name first");
+            assert!(
+                suffix.len() == 32 && suffix.chars().all(|c| c.is_ascii_hexdigit()),
+                "{name}"
+            );
+        }
+        assert_ne!(names[MAX_NAMES], names[MAX_NAMES + 1]);
+        let mut in_use = IN_USE.lock();
+        for name in &names {
+            assert!(in_use.remove(name));
+        }
+    }
+
+    /// A turn folder that cannot be removed keeps its name, so no later turn of that name finds it
+    /// in the way of its clone. The next start takes it up as a leftover.
+    #[cfg(unix)]
+    #[test]
+    fn a_turn_folder_that_cannot_be_removed_keeps_its_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("root");
+        let place = root.path().join("place");
+        std::fs::create_dir_all(&place).expect("place");
+        let path = take_a_name(&place, "agent");
+        std::fs::create_dir_all(path.join("sub")).expect("folder");
+        std::fs::write(path.join("sub/file.txt"), "x").expect("file");
+        // The place itself refuses the removal, and nothing makes it writable.
+        std::fs::set_permissions(&place, std::fs::Permissions::from_mode(0o555)).expect("place");
+        let root_user = std::fs::write(place.join("probe"), "").is_ok();
+        remove_and_free(&path);
+        let stayed = path.exists();
+        let taken = IN_USE.lock().remove(&path);
+        std::fs::set_permissions(&place, std::fs::Permissions::from_mode(0o755)).expect("place");
+        if root_user {
+            return;
+        }
+        assert!(stayed, "the folder could not be removed");
+        assert!(taken, "its name stayed taken");
+    }
+
+    /// A turn folder that the turn made hard to remove, a read-only folder with a file in it and a
+    /// folder no one may open, and on macOS a file locked in the Finder, is removed all the same,
+    /// and its name is free.
+    #[cfg(unix)]
+    #[test]
+    fn a_turn_folder_the_turn_made_read_only_is_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("root");
+        let path = take_a_name(root.path(), "agent");
+        std::fs::create_dir_all(path.join("vendor/pkg")).expect("folders");
+        std::fs::write(path.join("vendor/pkg/mod.go"), "package pkg\n").expect("file");
+        std::fs::create_dir_all(path.join("closed/inner")).expect("folders");
+        for (folder, mode) in [("vendor/pkg", 0o555), ("vendor", 0o555), ("closed", 0o000)] {
+            std::fs::set_permissions(path.join(folder), std::fs::Permissions::from_mode(mode))
+                .expect("mode");
+        }
+        #[cfg(target_os = "macos")]
+        {
+            std::fs::write(path.join("locked.txt"), "x").expect("file");
+            let locked = Command::new("chflags")
+                .arg("uchg")
+                .arg(path.join("locked.txt"))
+                .status()
+                .expect("chflags");
+            assert!(locked.success());
+        }
+        remove_and_free(&path);
+        assert!(!path.exists());
+        assert!(!IN_USE.lock().contains(&path));
+    }
+
+    /// `chflags` with `flags` on `path`, as the Finder or a turn sets them.
+    #[cfg(target_os = "macos")]
+    fn chflags(flags: &str, path: &Path) {
+        let set = Command::new("chflags")
+            .arg(flags)
+            .arg(path)
+            .status()
+            .expect("chflags");
+        assert!(set.success(), "chflags {flags}");
+    }
+
+    /// The flags of `path` itself.
+    #[cfg(target_os = "macos")]
+    fn flags_of(path: &Path) -> u32 {
+        use std::os::macos::fs::MetadataExt;
+        std::fs::symlink_metadata(path).expect("flags").st_flags()
+    }
+
+    /// A file of the turn folder that is a hard link to a file outside it shares that file's
+    /// flags: a lock set on the file outside after the link was made stays, so the folder cannot
+    /// be removed, and it keeps its name until the next start.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_lock_shared_with_a_file_outside_the_turn_folder_stays_and_the_folder_keeps_its_name() {
+        let root = tempfile::tempdir().expect("root");
+        let place = root.path().join("place");
+        std::fs::create_dir_all(&place).expect("place");
+        let outside = root.path().join("Brochure.pdf");
+        std::fs::write(&outside, "the person's own file").expect("file");
+        let path = take_a_name(&place, "agent");
+        std::fs::create_dir_all(path.join("assets")).expect("folder");
+        std::fs::hard_link(&outside, path.join("assets/brochure.pdf")).expect("link");
+        // The lock comes after the link: a locked file takes no new link.
+        chflags("uchg", &outside);
+        remove_and_free(&path);
+        let locked = flags_of(&outside) & libc::UF_IMMUTABLE != 0;
+        let stayed = path.exists();
+        let taken = IN_USE.lock().remove(&path);
+        chflags("nouchg", &outside);
+        assert!(locked, "the file outside is still locked");
+        assert!(stayed, "the folder could not be removed");
+        assert!(taken, "its name stayed taken");
+    }
+
+    /// Of a file of the turn folder's own, only the Finder's lock and the append-only flag are
+    /// cleared: its other flags, such as `hidden`, stay.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_the_locks_of_a_file_of_its_own_are_cleared() {
+        let root = tempfile::tempdir().expect("root");
+        let folder = root.path().join("agent");
+        std::fs::create_dir_all(folder.join("notes")).expect("folders");
+        let file = folder.join("notes/todo.md");
+        std::fs::write(&file, "- one\n").expect("file");
+        chflags("uchg,uappnd,hidden", &file);
+        make_removable(&folder);
+        let flags = flags_of(&file);
+        assert_eq!(flags, libc::UF_HIDDEN, "{flags:#x}");
+    }
+
+    /// A link in the turn folder to a folder outside it is never followed: that folder keeps its
+    /// mode, as do the files in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_folder_outside_the_turn_folder_leaves_it_as_it_is() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("root");
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(&outside).expect("folder");
+        std::fs::write(outside.join("keep.txt"), "x").expect("file");
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o555)).expect("mode");
+        let folder = root.path().join("agent");
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::os::unix::fs::symlink(&outside, folder.join("vendor")).expect("link");
+        make_removable(&folder);
+        let mode = std::fs::metadata(&outside)
+            .expect("outside")
+            .permissions()
+            .mode()
+            & 0o7777;
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        assert_eq!(mode, 0o555, "{mode:o}");
+    }
+
+    /// One entry of the space's folder that this process cannot read fails a whole clone, so a
+    /// turn that gets no folder of its own names it: a file it cannot open, or a folder it cannot
+    /// list. Links are not followed.
+    #[cfg(unix)]
+    #[test]
+    fn the_entry_a_clone_cannot_read_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let space = tempfile::tempdir().expect("space");
+        std::fs::create_dir_all(space.path().join("tests/fixtures")).expect("folders");
+        let secret = space.path().join("tests/fixtures/secret.txt");
+        std::fs::write(&secret, "x").expect("file");
+        std::os::unix::fs::symlink("/nowhere", space.path().join("dangling")).expect("link");
+        assert_eq!(unreadable_in(space.path()), None);
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).expect("mode");
+        if std::fs::File::open(&secret).is_ok() {
+            // The root user opens it all the same.
+            return;
+        }
+        assert_eq!(
+            unreadable_in(space.path()).as_deref(),
+            Some("tests/fixtures/secret.txt")
+        );
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o644)).expect("mode");
+        let closed = space.path().join("tests/closed");
+        std::fs::create_dir(&closed).expect("folder");
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).expect("mode");
+        let named = unreadable_in(space.path());
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        assert_eq!(named.as_deref(), Some("tests/closed"));
+    }
+
+    /// A folder that lists but cannot be searched, as `chmod -R 644` leaves every folder, is named
+    /// itself: the file in it is readable, and the folder is what keeps it closed.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_lists_but_cannot_be_searched_is_named_itself() {
+        use std::os::unix::fs::PermissionsExt;
+        let space = tempfile::tempdir().expect("space");
+        let docs = space.path().join("docs");
+        std::fs::create_dir_all(&docs).expect("folder");
+        std::fs::write(docs.join("readme.txt"), "x").expect("file");
+        std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0o644)).expect("mode");
+        let named = unreadable_in(space.path());
+        // The root user searches it all the same.
+        let root_user = std::fs::File::open(docs.join("readme.txt")).is_ok();
+        std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        if root_user {
+            return;
+        }
+        assert_eq!(named.as_deref(), Some("docs"));
+    }
+
+    /// On macOS a clone refused for an entry this process cannot read says which, leaves nothing
+    /// behind and frees its name; once the entry can be read, the clone is made.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_clone_refused_for_an_unreadable_entry_names_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let workspace = tempfile::tempdir().expect("workspace");
+        let space = workspace.path().join("space");
+        std::fs::create_dir_all(&space).expect("space");
+        repository(&space, &[("README.md", "one\n")]);
+        let Some(place) = TurnFolderPlace::of(workspace.path(), &space, Uuid::new_v4()) else {
+            // Not an APFS volume here: nothing to clone on.
+            return;
+        };
+        let repo = TurnRepo::of(&space).expect("a repository");
+        let closed = space.join("fixtures/closed");
+        std::fs::create_dir_all(&closed).expect("folder");
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).expect("mode");
+        let refused = TurnFolder::clone_of(&place, &repo, "agent").await;
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let error = refused.expect_err("the clone is refused");
+        assert_eq!(
+            error
+                .downcast_ref::<Unreadable>()
+                .map(|entry| entry.0.as_str()),
+            Some("fixtures/closed"),
+            "{error:#}"
+        );
+        assert!(
+            format!("{error:#}").starts_with("fixtures/closed can't be read: clonefile failed"),
+            "{error:#}"
+        );
+        let target = place.root.join("agent");
+        assert!(!target.exists());
+        assert!(!IN_USE.lock().contains(&target));
+        let folder = TurnFolder::clone_of(&place, &repo, "agent")
+            .await
+            .expect("clone");
+        assert_eq!(folder.path(), target.as_path());
+    }
+
     /// On macOS a turn folder is a clone of the whole space folder, ignored files and the
     /// repository included, named for its agent, its repository told to keep its stat cache, and
     /// gone once done and dropped; the place refuses a root inside the space's folder. A folder a
@@ -4758,6 +5413,7 @@ mod tests {
 
         // A turn that began and was left, as a process that stopped mid-turn leaves it.
         let started = folder.begin().await.expect("began");
+        folder.running();
         std::fs::write(path.join("README.md"), "one, by the turn\n").expect("turn");
         std::fs::write(path.join(".env"), "LOCAL=2\n").expect("turn");
         drop(started);
