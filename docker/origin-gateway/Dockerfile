@@ -33,6 +33,8 @@ ARG APT_MIN_VERSION=3.0.4
 ARG ZLIB_MIN_VERSION=1:1.3.dfsg+really1.3.1-1+deb13u1
 # libzstd1 1.5.7+dfsg-1+deb13u1 fixes CVE-2026-124851.
 ARG ZSTD_MIN_VERSION=1.5.7+dfsg-1+deb13u1
+# libc6 2.41-12+deb13u6 fixes CVE-2026-136270.
+ARG GLIBC_MIN_VERSION=2.41-12+deb13u6
 RUN apt-get update && apt-get install -y --no-install-recommends \
       apt \
       bsdutils \
@@ -40,6 +42,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       git \
       gzip \
       libapt-pkg7.0 \
+      libc-bin \
+      libc6 \
       libpcre2-8-0 \
       libsqlite3-0 \
       libzstd1 \
@@ -51,7 +55,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && test -n "${GZIP_MIN_VERSION}" && test -n "${PCRE2_MIN_VERSION}" \
     && test -n "${SQLITE3_MIN_VERSION}" && test -n "${PERL_BASE_MIN_VERSION}" \
     && test -n "${APT_MIN_VERSION}" && test -n "${ZLIB_MIN_VERSION}" \
-    && test -n "${ZSTD_MIN_VERSION}" \
+    && test -n "${ZSTD_MIN_VERSION}" && test -n "${GLIBC_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' gzip)" ge "${GZIP_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpcre2-8-0)" ge "${PCRE2_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libsqlite3-0)" ge "${SQLITE3_MIN_VERSION}" \
@@ -60,6 +64,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libapt-pkg7.0)" ge "${APT_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge "${ZLIB_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge "${ZSTD_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc-bin)" ge "${GLIBC_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge "${GLIBC_MIN_VERSION}" \
     && rm -rf /var/lib/apt/lists/*
 ARG BUILD_ARTIFACT_DIR=release
 COPY --from=builder /src/packages/origin-http-server/target/${BUILD_ARTIFACT_DIR}/origin-http-server /usr/local/bin/origin-http-server
