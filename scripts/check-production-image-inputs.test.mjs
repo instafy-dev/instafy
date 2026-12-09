@@ -212,6 +212,18 @@ test("every published Debian service refreshes inherited packages at its release
     ["libpam0g", "PAM_MIN_VERSION", "1.5.2-6+deb12u3"],
     ["libzstd1", "ZSTD_MIN_VERSION", "1.5.4+dfsg2-5+deb12u1"],
     ["zlib1g", "ZLIB_MIN_VERSION", "1:1.2.13.dfsg-1+deb12u1"],
+    // util-linux 2.38.1-5+deb12u4 fixes CVE-2026-53613; bsdutils carries epoch 1.
+    ["bsdutils", "BSDUTILS_MIN_VERSION", "1:2.38.1-5+deb12u4"],
+    ["libblkid1", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    ["libmount1", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    ["libsmartcols1", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    ["libuuid1", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    ["mount", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    ["util-linux", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    ["util-linux-extra", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    // glibc 2.36-9+deb12u15 fixes CVE-2026-136270.
+    ["libc-bin", "GLIBC_MIN_VERSION", "2.36-9+deb12u15"],
+    ["libc6", "GLIBC_MIN_VERSION", "2.36-9+deb12u15"],
   ];
   const trixiePackages = [
     ["gzip", "GZIP_MIN_VERSION", "1.13-1+deb13u1"],
