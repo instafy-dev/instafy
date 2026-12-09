@@ -178,7 +178,7 @@ test("runtime image inputs reject the vulnerable Chromium and Go crypto baseline
   assert.match(webrtcSenderModule, /^\s*github\.com\/pion\/dtls\/v3 v3\.1\.14 \/\/ indirect$/mu);
 });
 
-test("base runtime explicitly refreshes inherited gzip, PCRE2, SQLite, apt and zstd and rejects obsolete versions", () => {
+test("base runtime explicitly refreshes inherited gzip, PCRE2, SQLite, apt, zstd and glibc and rejects obsolete versions", () => {
   const source = read("docker/runtime/Dockerfile");
   const defaults = argumentDefaults(source);
   const runtime = dockerfileStage(source, "runtime");
@@ -189,6 +189,9 @@ test("base runtime explicitly refreshes inherited gzip, PCRE2, SQLite, apt and z
     ["apt", "APT_MIN_VERSION", "3.0.4"],
     ["libapt-pkg7.0", "APT_MIN_VERSION", "3.0.4"],
     ["libzstd1", "ZSTD_MIN_VERSION", "1.5.7+dfsg-1+deb13u1"],
+    // glibc 2.41-12+deb13u6 fixes CVE-2026-136270.
+    ["libc-bin", "GLIBC_MIN_VERSION", "2.41-12+deb13u6"],
+    ["libc6", "GLIBC_MIN_VERSION", "2.41-12+deb13u6"],
   ];
   for (const [name, argument, minimum] of packages) {
     assert.equal(defaults.get(argument), minimum);
@@ -212,6 +215,18 @@ test("every published Debian service refreshes inherited packages at its release
     ["libpam0g", "PAM_MIN_VERSION", "1.5.2-6+deb12u3"],
     ["libzstd1", "ZSTD_MIN_VERSION", "1.5.4+dfsg2-5+deb12u1"],
     ["zlib1g", "ZLIB_MIN_VERSION", "1:1.2.13.dfsg-1+deb12u1"],
+    // util-linux 2.38.1-5+deb12u4 fixes CVE-2026-53613; bsdutils carries epoch 1.
+    ["bsdutils", "BSDUTILS_MIN_VERSION", "1:2.38.1-5+deb12u4"],
+    ["libblkid1", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    ["libmount1", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    ["libsmartcols1", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    ["libuuid1", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    ["mount", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    ["util-linux", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    ["util-linux-extra", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    // glibc 2.36-9+deb12u15 fixes CVE-2026-136270.
+    ["libc-bin", "GLIBC_MIN_VERSION", "2.36-9+deb12u15"],
+    ["libc6", "GLIBC_MIN_VERSION", "2.36-9+deb12u15"],
   ];
   const trixiePackages = [
     ["gzip", "GZIP_MIN_VERSION", "1.13-1+deb13u1"],
@@ -222,6 +237,9 @@ test("every published Debian service refreshes inherited packages at its release
     ["libapt-pkg7.0", "APT_MIN_VERSION", "3.0.4"],
     ["zlib1g", "ZLIB_MIN_VERSION", "1:1.3.dfsg+really1.3.1-1+deb13u1"],
     ["libzstd1", "ZSTD_MIN_VERSION", "1.5.7+dfsg-1+deb13u1"],
+    // glibc 2.41-12+deb13u6 fixes CVE-2026-136270.
+    ["libc-bin", "GLIBC_MIN_VERSION", "2.41-12+deb13u6"],
+    ["libc6", "GLIBC_MIN_VERSION", "2.41-12+deb13u6"],
   ];
   const expected = new Map([
     ["packages/runtime-controller/Dockerfile", ["bookworm", bookwormPackages]],
@@ -530,6 +548,25 @@ test("runtime downloads verify architecture-bound checksums before extraction", 
       new RegExp(`dpkg-query -W -f='\\$\\{Version\\}' ${pkg.replaceAll(".", "\\.")}\\)" ge "\\$\\{WEBDEV_APT_MIN_VERSION\\}"`, "u"),
       `webdev must verify ${pkg} reaches the fixed apt build`,
     );
+  }
+  // The Playwright base's glibc must be upgraded to the build that fixes CVE-2026-136270,
+  // and its dbus to the build that fixes CVE-2026-143951.
+  for (const [argument, minimum, packages] of [
+    ["WEBDEV_GLIBC_MIN_VERSION", "2.39-0ubuntu8.13", ["libc6", "libc-bin"]],
+    ["WEBDEV_DBUS_MIN_VERSION", "1.14.10-4ubuntu4.2", [
+      "dbus", "dbus-bin", "dbus-daemon", "dbus-session-bus-common", "dbus-system-bus-common",
+      "dbus-user-session", "libdbus-1-3",
+    ]],
+  ]) {
+    assert.equal(argumentDefaults(source).get(argument), minimum);
+    assert.ok(webdevStage.includes(`ARG ${argument}\n`), `webdev must declare ${argument}`);
+    for (const pkg of packages) {
+      assertOrdered(webdevStage, `webdev ${pkg}`,
+        "apt-get update", "apt-get install -y --no-install-recommends",
+        `      ${pkg} \\\n`,
+        `dpkg --compare-versions "$(dpkg-query -W -f='\${Version}' ${pkg})" ge "\${${argument}}"`,
+        "rm -rf /var/lib/apt/lists/*");
+    }
   }
   // Each flavor fails the build if any vendored copy is left unpatched.
   assert.equal(
