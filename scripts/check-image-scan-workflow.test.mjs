@@ -10,8 +10,10 @@ import {
   ISSUE_BODY_LIMIT,
   ISSUE_ROW_LIMIT,
   ISSUE_TITLE,
+  SCAN_EXCEPTIONS_FILE,
   cellMarkdown,
   cellResult,
+  exceptionsNote,
   issueBody,
   issueComment,
   readResults,
@@ -364,16 +366,23 @@ test("the same pinned Trivy runs the same blocking scan as each publisher", () =
     }
     assert.doesNotMatch(text, /^        (?:if|continue-on-error):/mu, "the gate always runs after a build and always blocks");
   }
-  assert.doesNotMatch(scanSource, /continue-on-error|\.trivyignore|--exit-code 0|--severity (?!HIGH,CRITICAL\b)/u);
+  assert.doesNotMatch(scanSource, /continue-on-error|\.trivyignore|empty[-_]ignore|--exit-code 0|--severity (?!HIGH,CRITICAL\b)/u);
 
   // The findings listing repeats the gate's filters without deciding anything.
   for (const [section, gateName] of [[scan.runtime, "Scan audit image"], [scan.services, "Scan amd64 image"]]) {
     const gateRun = runBlock(step(section, gateName));
     assert.match(gateRun, /^empty_config="\$RUNNER_TEMP\/trivy\.empty\.yaml"$/mu);
-    assert.match(gateRun, /^empty_ignore="\$RUNNER_TEMP\/trivy\.empty-ignore"$/mu);
+    // The gate's one ignore file is the checkout's dated exception list, and
+    // the gate stops before Trivy when that file is missing or unreadable.
+    assert.deepEqual([...gateRun.matchAll(/^scan_exceptions=(.*)$/gmu)].map((match) => match[1]), [`"${SCAN_EXCEPTIONS_FILE}"`]);
+    assert.ok(gateRun.includes('if [[ ! -f "$scan_exceptions" || ! -r "$scan_exceptions" ]]; then\n'
+      + '  echo "::error::The image scan exception file ${scan_exceptions} is missing or unreadable."\n  exit 1\nfi\ntrivy image \\\n'),
+    "the gate refuses to scan without the exception file");
+    assert.deepEqual(trivyFlags(gateRun).filter((flag) => /^--(?:config|ignorefile)\b/u.test(flag)),
+      ['--config "$empty_config"', '--ignorefile "$scan_exceptions"']);
     const gateFlags = trivyFlags(gateRun).filter((flag) => flag !== "--exit-code 1")
       .map((flag) => flag.replace('"$empty_config"', '"$RUNNER_TEMP/trivy.empty.yaml"')
-        .replace('"$empty_ignore"', '"$RUNNER_TEMP/trivy.empty-ignore"'));
+        .replace('"$scan_exceptions"', SCAN_EXCEPTIONS_FILE));
     const listing = step(section, "List the findings that failed the scan");
     assert.match(listing, /^        if: failure\(\) && steps\.scan\.outcome == 'failure'$/mu);
     const listed = trivyFlags(runBlock(listing));
@@ -621,6 +630,37 @@ test("the cell command writes a summary always and a failure record only for a f
   const unreadable = runCell({ env: { BUILD_OUTCOME: "success", SCAN_OUTCOME: "failure" } });
   assert.equal(unreadable.status, 0);
   assert.match(unreadable.summary, /without a findings list/u);
+});
+
+test("a cell summary says how many dated exceptions the scan read and when the next one ends", () => {
+  const entry = (id, date) => `  - id: ${id}\n    paths:\n      - opt/app/package.json\n    expired_at: ${date}\n    statement: "Reason. Tracking issue #1."\n`;
+  const text = `# Rules.\n\nvulnerabilities:\n${entry("CVE-2026-0001", "2027-02-01")}${entry("CVE-2026-0002", "2027-01-04")}`;
+  const file = "`docker/image-scan-exceptions.yaml`";
+  assert.equal(SCAN_EXCEPTIONS_FILE, "docker/image-scan-exceptions.yaml");
+  assert.equal(exceptionsNote(text, "2026-12-04"),
+    `\nDated scan exceptions in force: 2, read from ${file}. The scan does not report the findings listed there. `
+    + "Next expiry: 2027-01-04; from that day Trivy reports the finding again.\n");
+  // Trivy drops an entry when its date begins, so on that day it is already expired.
+  assert.equal(exceptionsNote(text, "2027-01-03").match(/in force: (\d+)/u)[1], "2");
+  assert.equal(exceptionsNote(text, "2027-01-04"),
+    `\nDated scan exceptions in force: 1, read from ${file}. The scan does not report the findings listed there. `
+    + "Next expiry: 2027-02-01; from that day Trivy reports the finding again.\n\n"
+    + `Expired scan exceptions: 1. Trivy no longer honours them; remove them from ${file}.\n`);
+  assert.equal(exceptionsNote(text, "2027-02-01"), `\nExpired scan exceptions: 2. Trivy no longer honours them; remove them from ${file}.\n`);
+  assert.equal(exceptionsNote("# Rules.\n\nvulnerabilities: []\n", "2026-12-04"), "", "no entries, nothing to say");
+  assert.match(exceptionsNote(null, "2026-12-04"), /^\nThe scan exception file `docker\/image-scan-exceptions\.yaml` could not be read/u);
+
+  // The command reads this checkout's file, and only for a scan that ran.
+  const listed = /^ {4}expired_at: /mu.test(read(SCAN_EXCEPTIONS_FILE));
+  for (const outcome of ["success", "failure"]) {
+    const scanned = runCell({ env: { BUILD_OUTCOME: "success", SCAN_OUTCOME: outcome } });
+    assert.equal(scanned.status, 0, scanned.stderr);
+    assert.equal(/scan exceptions/u.test(scanned.summary), listed, outcome);
+    assert.equal(scanned.summary.includes(file), listed, outcome);
+  }
+  const unbuilt = runCell({ env: { BUILD_OUTCOME: "failure", SCAN_OUTCOME: "skipped" } });
+  assert.equal(unbuilt.status, 0, unbuilt.stderr);
+  assert.doesNotMatch(unbuilt.summary, /scan exception/u);
 });
 
 const jobsFixture = { total_count: 4, jobs: [

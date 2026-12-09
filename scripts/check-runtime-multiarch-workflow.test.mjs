@@ -90,7 +90,8 @@ process.exit(Number(process.env.STUB_TRIVY_STATUS ?? 0));
   sleep: "",
 };
 
-function runStep(source, name, { env = {}, fixture = {}, files = {} } = {}) {
+// cwd stands in for the job's checkout; by default it is this repository.
+function runStep(source, name, { env = {}, fixture = {}, files = {}, cwd = root } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "runtime-lane-step-"));
   try {
     const bin = path.join(dir, "bin");
@@ -110,7 +111,7 @@ function runStep(source, name, { env = {}, fixture = {}, files = {} } = {}) {
     fs.writeFileSync(fixturePath, JSON.stringify(JSON.parse(JSON.stringify(fixture), (_, value) => resolve(value))));
     for (const file of ["calls", "output", "summary"]) fs.writeFileSync(path.join(dir, file), "");
     const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script(source, name)], {
-      cwd: root, encoding: "utf8", timeout: 20_000,
+      cwd, encoding: "utf8", timeout: 20_000,
       env: {
         PATH: `${bin}:${path.dirname(process.execPath)}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/sbin`,
         HOME: dir, GH_TOKEN: "inert-fixture", GITHUB_REPOSITORY: repo, RUNNER_TEMP: temp,
@@ -454,6 +455,58 @@ test("the reused amd64 images are re-scanned anonymously with the production gat
   fails(run({ BASE_AMD64_IMAGE: "" }), /not an exact production digest/u);
 });
 
+// The dated exceptions every scan reads, relative to the job's checkout.
+const scanExceptions = "docker/image-scan-exceptions.yaml";
+
+test("each blocking scan reads its checkout's dated exceptions and refuses to run without them", () => {
+  const audit = "instafy-runtime-audit:base-7-1-amd64";
+  const argument = (call, flag) => call.args[call.args.indexOf(flag) + 1];
+  for (const { source, name, env, images } of [
+    { source: production, name: "Scan audit image", env: { AUDIT_IMAGE: audit }, images: [audit] },
+    { source: multiarch, name: "Scan audit image", env: { AUDIT_IMAGE: audit }, images: [audit] },
+    { source: multiarch, name: "Re-scan the sealed amd64 images from the registry",
+      env: { BASE_AMD64_IMAGE: refs.baseAmd64, WEBDEV_AMD64_IMAGE: refs.webdevAmd64 }, images: [refs.baseAmd64, refs.webdevAmd64] },
+  ]) {
+    // With this repository as the checkout, every image is scanned with its
+    // exception file and the empty config; no other ignore file is written.
+    const scanned = runStep(source, name, { env });
+    ok(scanned);
+    assert.deepEqual(scanned.calls.map(({ args }) => args.at(-1)), images, name);
+    for (const call of scanned.calls) {
+      assert.deepEqual(call.args.filter((value) => /^--(?:ignorefile|config)$/u.test(value)), ["--config", "--ignorefile"], name);
+      assert.equal(argument(call, "--ignorefile"), scanExceptions, name);
+      assert.equal(argument(call, "--config"), path.join(scanned.temp, "trivy.empty.yaml"), name);
+    }
+    assert.deepEqual(scanned.written, { "trivy.empty.yaml": "{}\n" }, name);
+
+    // Trivy treats an ignore file it cannot find as empty and says nothing, so
+    // the step itself stops before any scan.
+    const checkout = fs.mkdtempSync(path.join(os.tmpdir(), "runtime-lane-checkout-"));
+    const file = path.join(checkout, scanExceptions);
+    try {
+      const refuses = (label) => {
+        const refused = runStep(source, name, { env, cwd: checkout });
+        fails(refused, /^::error::The image scan exception file docker\/image-scan-exceptions\.yaml is missing or unreadable\.$/mu, `${name}: ${label}`);
+        assert.deepEqual(refused.calls, [], `${name}: ${label}: nothing is scanned`);
+      };
+      refuses("a checkout without the file");
+      fs.mkdirSync(file, { recursive: true });
+      refuses("a directory in its place");
+      fs.rmdirSync(file);
+      fs.writeFileSync(file, "vulnerabilities: []\n", { mode: 0o000 });
+      // Root reads any file, so this case needs an ordinary user, as CI has.
+      if (process.getuid() !== 0) refuses("a file it cannot read");
+      // The same checkout scans once the file is readable.
+      fs.chmodSync(file, 0o600);
+      const readable = runStep(source, name, { env, cwd: checkout });
+      ok(readable);
+      assert.equal(readable.calls.length, images.length, name);
+    } finally {
+      fs.rmSync(checkout, { recursive: true, force: true });
+    }
+  }
+});
+
 // Job and step structure, read from the workflow text.
 function jobOf(source, name) {
   const start = source.indexOf(`\n  ${name}:\n`);
@@ -485,6 +538,27 @@ test("no build, scan or re-scan step in either runtime publisher can be skipped"
     [multiarch, "assemble-multiarch", "Re-scan the sealed amd64 images from the registry"],
   ]) {
     assert.equal(stepBlocks(jobOf(source, job)).filter((step) => stepName(step) === name).length, 1, `${job}: ${name}`);
+  }
+});
+
+test("the assemble job takes only the scan exceptions, from the release commit, before its re-scan", () => {
+  // The job has no other use for the source: one file of the exact commit the
+  // sealed amd64 images were built from, and no credential left behind.
+  const steps = stepBlocks(jobOf(multiarch, "assemble-multiarch"));
+  const names = steps.map(stepName);
+  const checkouts = steps.filter((step) => /^ {8}uses: actions\/checkout@/mu.test(step));
+  assert.deepEqual(checkouts.map(stepName), ["Checkout the scan exceptions of the exact protected-main commit"]);
+  assert.match(checkouts[0], new RegExp(["^        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6", "        with:",
+    "          fetch-depth: 1", "          persist-credentials: false", "          ref: \\$\\{\\{ needs\\.authorize\\.outputs\\.commit_sha \\}\\}",
+    `          sparse-checkout: ${scanExceptions.replaceAll(".", "\\.")}`, "          sparse-checkout-cone-mode: false", "", ""].join("\n"), "mu"));
+  const position = names.indexOf(stepName(checkouts[0]));
+  assert.ok(position > 0 && position < names.indexOf("Re-scan the sealed amd64 images from the registry"));
+  assert.ok(position < names.indexOf("Login to GHCR"));
+  // The same action pin and commit as the arm64 cells' own checkout.
+  const cell = stepBlocks(jobOf(multiarch, "build-scan-push-arm64")).find((step) => stepName(step) === "Checkout exact protected-main commit");
+  for (const line of ["        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6\n",
+    "          ref: ${{ needs.authorize.outputs.commit_sha }}\n"]) {
+    assert.ok(cell.includes(line) && checkouts[0].includes(line), line.trim());
   }
 });
 

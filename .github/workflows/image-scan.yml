@@ -227,15 +227,21 @@ jobs:
         run: |
           set -euo pipefail
           empty_config="$RUNNER_TEMP/trivy.empty.yaml"
-          empty_ignore="$RUNNER_TEMP/trivy.empty-ignore"
           printf '{}\n' > "$empty_config"
-          : > "$empty_ignore"
+          # The only ignore file is the dated exception list of the commit being
+          # scanned. Trivy silently treats a file it cannot find as empty, so a
+          # missing or unreadable one fails here instead.
+          scan_exceptions="docker/image-scan-exceptions.yaml"
+          if [[ ! -f "$scan_exceptions" || ! -r "$scan_exceptions" ]]; then
+            echo "::error::The image scan exception file ${scan_exceptions} is missing or unreadable."
+            exit 1
+          fi
           trivy image \
             --config "$empty_config" \
             --scanners vuln,secret \
             --severity HIGH,CRITICAL \
             --ignore-unfixed \
-            --ignorefile "$empty_ignore" \
+            --ignorefile "$scan_exceptions" \
             --exit-code 1 \
             --skip-version-check \
             --no-progress \
@@ -254,7 +260,7 @@ jobs:
             --scanners vuln,secret \
             --severity HIGH,CRITICAL \
             --ignore-unfixed \
-            --ignorefile "$RUNNER_TEMP/trivy.empty-ignore" \
+            --ignorefile docker/image-scan-exceptions.yaml \
             --skip-db-update \
             --skip-java-db-update \
             --skip-version-check \
@@ -423,15 +429,21 @@ jobs:
         run: |
           set -euo pipefail
           empty_config="$RUNNER_TEMP/trivy.empty.yaml"
-          empty_ignore="$RUNNER_TEMP/trivy.empty-ignore"
           printf '{}\n' > "$empty_config"
-          : > "$empty_ignore"
+          # The only ignore file is the dated exception list of the commit being
+          # scanned. Trivy silently treats a file it cannot find as empty, so a
+          # missing or unreadable one fails here instead.
+          scan_exceptions="docker/image-scan-exceptions.yaml"
+          if [[ ! -f "$scan_exceptions" || ! -r "$scan_exceptions" ]]; then
+            echo "::error::The image scan exception file ${scan_exceptions} is missing or unreadable."
+            exit 1
+          fi
           trivy image \
             --config "$empty_config" \
             --scanners vuln,secret \
             --severity HIGH,CRITICAL \
             --ignore-unfixed \
-            --ignorefile "$empty_ignore" \
+            --ignorefile "$scan_exceptions" \
             --exit-code 1 \
             --skip-version-check \
             --no-progress \
@@ -447,7 +459,7 @@ jobs:
             --scanners vuln,secret \
             --severity HIGH,CRITICAL \
             --ignore-unfixed \
-            --ignorefile "$RUNNER_TEMP/trivy.empty-ignore" \
+            --ignorefile docker/image-scan-exceptions.yaml \
             --skip-db-update \
             --skip-java-db-update \
             --skip-version-check \
