@@ -6937,6 +6937,7 @@ impl JobProcessor {
                 turn_folder::recover(
                     leftover,
                     &space_folder,
+                    turn_folder::ApplyLimits::of(&hold),
                     move |files, expected| async move {
                         match put_hold.put_unsaved(files, expected).await {
                             Ok(put) => Some(put.changed),

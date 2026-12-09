@@ -248,6 +248,11 @@ impl TurnFolders {
         routes::put_turn_changes_unsaved(&self.state, files, expected).await
     }
 
+    /// The largest archive this origin's `/apply` takes.
+    pub fn max_archive_bytes(&self) -> u64 {
+        self.state.config.max_archive_bytes
+    }
+
     /// Waits for this process's own applies, publishes and refreshes of the
     /// working folder, as [`Self::put_unsaved`] and [`Self::keep`] do. Hold
     /// what it gives while taking the folder's apply lock and writing, so a

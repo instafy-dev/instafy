@@ -734,7 +734,7 @@ pub(super) struct TurnChanges {
     pub(crate) rest: Vec<RestChange>,
     /// The files it changed that a save would send but for their names, which the origin's
     /// `/apply` refuses ([`name_refused`]), by git's own names, in path order: they go with the
-    /// rest, and the save names them.
+    /// rest ([`RestChange::keep_beside`]), and the save names them.
     pub(crate) refused: Vec<String>,
 }
 
@@ -747,6 +747,12 @@ pub(crate) struct RestChange {
     left: Option<WalkEntry>,
     /// What the turn found there, as the space's folder held it; `None` for nothing.
     found: Option<WalkEntry>,
+    /// Whether it is a file a save would send but `/apply` cannot take, for its name or past what
+    /// one `/apply` takes, so it never goes onto a recovery ref either: where the space's folder
+    /// changed it too, the turn's version is kept beside it ([`keep_beside`]). A record written
+    /// before this field was added has none.
+    #[serde(default)]
+    keep_beside: bool,
 }
 
 async fn changes_in(repo: &TurnRepo, started: &Started) -> Option<TurnChanges> {
@@ -770,7 +776,23 @@ async fn changes_in(repo: &TurnRepo, started: &Started) -> Option<TurnChanges> {
         tracked.extend(tree_listing(repo, &last_tree).await?.into_keys());
         tracked.retain(|path| a_save_sends(path));
         let tracked: HashSet<&str> = tracked.iter().map(String::as_str).collect();
-        let rest = rest_of(&started.walk, &last_walk, &tracked);
+        let mut rest = rest_of(&started.walk, &last_walk, &tracked);
+        // A file a save would send but for its name keeps the turn's version beside the space's
+        // where the space changed it too, unless it is one of Claude Code's own files or holds a
+        // Claude key, whose versions nothing keeps (3.8).
+        if !refused.is_empty() {
+            let kept_off =
+                crate::claude_code::saves::kept_off_all(&repo.work_tree, refused.clone()).await;
+            let beside: HashSet<&str> = refused
+                .iter()
+                .zip(&kept_off)
+                .filter(|(_, kept_off)| kept_off.is_none())
+                .map(|(path, _)| path.as_str())
+                .collect();
+            for change in &mut rest {
+                change.keep_beside = beside.contains(change.path.as_str());
+            }
+        }
         Ok::<_, anyhow::Error>(TurnChanges {
             files,
             found,
@@ -803,6 +825,7 @@ fn rest_of(first: &Walk, last: &Walk, tree_paths: &HashSet<&str>) -> Vec<RestCha
             path: path.clone(),
             left: Some(*left),
             found,
+            keep_beside: false,
         });
     }
     for (path, found) in first {
@@ -811,6 +834,7 @@ fn rest_of(first: &Walk, last: &Walk, tree_paths: &HashSet<&str>) -> Vec<RestCha
                 path: path.clone(),
                 left: None,
                 found: Some(*found),
+                keep_beside: false,
             });
         }
     }
@@ -837,9 +861,24 @@ pub(crate) fn rest_of_files(folder: &Path, paths: &[String], started: &Started) 
                 path: path.clone(),
                 left,
                 found,
+                keep_beside: false,
             })
         })
         .collect()
+}
+
+/// [`rest_of_files`] for the files [`past_room`] took out of a save or a put: where the space's
+/// folder changed one too, the turn's version is kept beside it ([`RestChange::keep_beside`]).
+pub(crate) fn rest_past_room(
+    folder: &Path,
+    paths: &[String],
+    started: &Started,
+) -> Vec<RestChange> {
+    let mut rest = rest_of_files(folder, paths, started);
+    for change in &mut rest {
+        change.keep_beside = true;
+    }
+    rest
 }
 
 /// `rest` without each folder the turn made that `space_folder` already holds as a folder, not as
@@ -1338,8 +1377,12 @@ pub(crate) struct BroughtBack {
     /// The paths the space's folder changed since the turn began, which it left as they are, and
     /// the paths under a link or a file there, or under a folder of the turn's that stayed out.
     pub(crate) changed_meanwhile: Vec<String>,
+    /// The files that stayed out where no recovery ref keeps them ([`RestChange::keep_beside`]),
+    /// whose turn's versions it kept beside them instead, each with its copy's path, sorted.
+    pub(crate) kept_beside: Vec<(String, String)>,
     /// The paths it meant to bring in but could not copy (a full disk, a folder it may not write
-    /// in), sorted: they wait in the turn's folder.
+    /// in), and those whose turn's versions it could not keep beside them, sorted: they wait in
+    /// the turn's folder.
     pub(crate) failed: Vec<String>,
 }
 
@@ -1347,8 +1390,9 @@ pub(crate) struct BroughtBack {
 /// `space_folder`, under the space's apply lock: each where the space's folder still holds what
 /// the turn found there, as a turn that ran there would have left it, and never through a link or
 /// a file of the space's folder ([`under_folders`]). A new folder goes in whole; a file or a link
-/// is copied in; what the turn removed is removed, a folder once it is empty. What it cannot copy
-/// is [`BroughtBack::failed`]. It waits up to [`SPACE_LOCK_WAIT`] in all: behind `queue` first
+/// is copied in; what the turn removed is removed, a folder once it is empty. A file no recovery
+/// ref can keep that stays out keeps the turn's version beside it ([`stays_out`]). What it cannot
+/// copy is [`BroughtBack::failed`]. It waits up to [`SPACE_LOCK_WAIT`] in all: behind `queue` first
 /// (this process's origin's own writes, `TurnFolders::queue`), then for the lock. `None` when the
 /// folder stayed busy or locked, so nothing went in.
 pub(crate) async fn bring_back<G: Send + 'static>(
@@ -1412,7 +1456,7 @@ fn bring_back_locked(turn_folder: &Path, space_folder: &Path, rest: &[RestChange
             continue;
         }
         if under(&change.path, &stayed_out) || !under_folders(space_folder, &change.path) {
-            brought.changed_meanwhile.push(change.path.clone());
+            stays_out(turn_folder, space_folder, change, &mut brought);
             continue;
         }
         let left = change.left.expect("filtered");
@@ -1449,7 +1493,7 @@ fn bring_back_locked(turn_folder: &Path, space_folder: &Path, rest: &[RestChange
         // take one in its place.
         let folder_there = current.is_some_and(|current| current.kind == EntryKind::Dir);
         if !unchanged || left.kind == EntryKind::Other || folder_there {
-            brought.changed_meanwhile.push(change.path.clone());
+            stays_out(turn_folder, space_folder, change, &mut brought);
             continue;
         }
         if let Some(parent) = target.parent() {
@@ -1496,8 +1540,165 @@ fn bring_back_locked(turn_folder: &Path, space_folder: &Path, rest: &[RestChange
     }
     brought.put.sort();
     brought.changed_meanwhile.sort();
+    brought.kept_beside.sort();
     brought.failed.sort();
     brought
+}
+
+/// Notes `change`, a change of the turn's that stays out of the space's folder, which changed what
+/// the turn found there, or holds a link, a file or another kind of entry above it or in its place
+/// ([`BroughtBack::changed_meanwhile`]). A file the turn left that no recovery ref can keep
+/// ([`RestChange::keep_beside`]) keeps its version beside the space's instead ([`keep_beside`]):
+/// that counts as brought where the space's folder holds those bytes already, and as failed, so
+/// the turn's folder waits for the next start, where the version cannot be kept.
+fn stays_out(
+    turn_folder: &Path,
+    space_folder: &Path,
+    change: &RestChange,
+    brought: &mut BroughtBack,
+) {
+    let path = change.path.clone();
+    let a_file = change.left.is_some_and(|left| left.kind == EntryKind::File);
+    if !(change.keep_beside && a_file) {
+        brought.changed_meanwhile.push(path);
+        return;
+    }
+    match keep_beside(turn_folder, space_folder, &path) {
+        Beside::Same => brought.put.push(path),
+        Beside::Kept(copy) => brought.kept_beside.push((path, copy)),
+        Beside::Nothing => brought.changed_meanwhile.push(path),
+        Beside::Unkept => brought.failed.push(path),
+    }
+}
+
+/// What became of the turn's version of a file [`keep_beside`] was given.
+enum Beside {
+    /// The space's folder holds the same bytes already.
+    Same,
+    /// It is beside the file, at this path of the space's folder.
+    Kept(String),
+    /// The turn left no regular file there, so there is no version to keep.
+    Nothing,
+    /// It could not be read, named or copied, or its copy would go under a link or a file of the
+    /// space's folder.
+    Unkept,
+}
+
+/// Keeps the turn's version of `path`, a file that stays out of the space's folder where no
+/// recovery ref can keep it ([`RestChange::keep_beside`]), as a clone beside the space's own, named
+/// as every kept copy is ([`kept_copy_name`]). As the other copies beside a file
+/// (`keep_turn_folder_versions`): the source is a regular file, and a link there is never
+/// followed; nothing is copied where the space's folder holds those bytes, both read without
+/// following a link; the copy's name takes 255 bytes at most; and the copy's own path has no link
+/// or file of the space's folder above it ([`under_folders`]), a missing folder there made first.
+/// It goes in through a name of its own, and under its name only where nothing holds that name
+/// ([`copy_beside`]).
+fn keep_beside(turn_folder: &Path, space_folder: &Path, path: &str) -> Beside {
+    let source = turn_folder.join(path);
+    match std::fs::symlink_metadata(&source) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Beside::Nothing,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Beside::Nothing,
+        Err(_) => return Beside::Unkept,
+    }
+    if under_folders(space_folder, path)
+        && same_bytes(&source, &space_folder.join(path)).unwrap_or(false)
+    {
+        return Beside::Same;
+    }
+    // Beside the file even in a space whose origin keeps history: only the versions of files a
+    // save or a put sent go onto its `conflict` recovery ref (`keep_turn_folder_versions`), and
+    // no `/apply` takes this one, by its name or past what one takes.
+    let copy = kept_copy_name(space_folder, path);
+    let target = space_folder.join(&copy);
+    let named = target.file_name().is_some_and(|name| name.len() <= 255);
+    if !named || !under_folders(space_folder, &copy) {
+        return Beside::Unkept;
+    }
+    let made = match target.parent() {
+        Some(parent) => std::fs::create_dir_all(parent).map_err(anyhow::Error::from),
+        None => Ok(()),
+    }
+    .and_then(|()| copy_beside(&source, &target));
+    match made {
+        Ok(()) => Beside::Kept(copy),
+        Err(error) => {
+            tracing::warn!(
+                ?error,
+                "a turn's version could not be kept beside the space's"
+            );
+            Beside::Unkept
+        }
+    }
+}
+
+/// Whether `source` and `target` are regular files with the same bytes, each opened without
+/// following a link, as `file_bytes` reads one, and compared a part at a time.
+fn same_bytes(source: &Path, target: &Path) -> std::io::Result<bool> {
+    use std::io::Read as _;
+    let open = |path: &Path| -> std::io::Result<Option<std::fs::File>> {
+        if !std::fs::symlink_metadata(path)?.is_file() {
+            return Ok(None);
+        }
+        let file = crate::claude_code::saves::open_without_following(path)?;
+        Ok(file.metadata()?.is_file().then_some(file))
+    };
+    let (Some(mut ours), Some(mut theirs)) = (open(source)?, open(target)?) else {
+        return Ok(false);
+    };
+    if ours.metadata()?.len() != theirs.metadata()?.len() {
+        return Ok(false);
+    }
+    const PART: u64 = 256 * 1024;
+    let (mut our_part, mut their_part) = (Vec::new(), Vec::new());
+    loop {
+        our_part.clear();
+        their_part.clear();
+        (&mut ours).take(PART).read_to_end(&mut our_part)?;
+        (&mut theirs).take(PART).read_to_end(&mut their_part)?;
+        if our_part != their_part {
+            return Ok(false);
+        }
+        if our_part.is_empty() {
+            return Ok(true);
+        }
+    }
+}
+
+/// `source`, a regular file, copied to `target`, which nothing may hold, not even a link: first
+/// to a name of its own beside `target` ([`copy_new`]), then linked in as `target`, which fails
+/// wherever anything holds that name. So no link is followed there, and the space's folder never
+/// holds half of it. The name of its own goes either way.
+fn copy_beside(source: &Path, target: &Path) -> Result<()> {
+    let staged = target.with_file_name(format!(".instafy-turn-{}", Uuid::new_v4()));
+    let made = copy_new(source, &staged).and_then(|()| {
+        // A clone of a link is the link: only a regular file goes in.
+        if !std::fs::symlink_metadata(&staged)?.is_file() {
+            bail!("{} is not a regular file", source.display());
+        }
+        Ok(std::fs::hard_link(&staged, target)?)
+    });
+    remove(&staged);
+    made
+}
+
+/// `source`, a regular file, copied to `target`, which must not exist: a clone where one can be
+/// made, which follows no link at `source` ([`clone_tree`]), else its bytes, read through a handle
+/// that follows no link, into a file made new.
+fn copy_new(source: &Path, target: &Path) -> Result<()> {
+    if clone_tree(source, target).is_ok() {
+        return Ok(());
+    }
+    let mut from = crate::claude_code::saves::open_without_following(source)?;
+    if !from.metadata()?.is_file() {
+        bail!("{} is not a regular file", source.display());
+    }
+    let mut to = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    std::io::copy(&mut from, &mut to)?;
+    Ok(())
 }
 
 /// `source` cloned to `target`, which must not exist: a whole folder, a file or a link.
@@ -1590,15 +1791,18 @@ pub(crate) fn kept_copy_name(space_folder: &Path, path: &str) -> String {
 /// what the turn found there), the turn's versions of the files the space changed meanwhile kept
 /// through `keep`, which gives back the paths it could not keep, and the rest as [`bring_back`]
 /// brings it, after `queue`. Claude Code's own files and files that hold a Claude key go with the
-/// rest, never through `put` or `keep`, as a live turn's do (3.8). When the record says only the
-/// rest is left ([`TurnFolder::bring_in_rest`]), nothing is put again: the versions it says
-/// nothing kept yet are kept first, then only that rest goes in. The folder is removed once all of
-/// it went in and every version was kept, and with no record it is removed as it is; otherwise it
-/// stays, its record saying what is left. Before the record lists the rest, the new folders the
-/// space's folder already holds leave it ([`without_folders_the_space_holds`]).
+/// rest, never through `put` or `keep`, as a live turn's do (3.8), and so do files past what one
+/// `/apply` of `limits` takes ([`past_room`]), whose versions go beside the files the space's
+/// folder changed too ([`rest_past_room`]). When the record says only the rest is left
+/// ([`TurnFolder::bring_in_rest`]), nothing is put again: the versions it says nothing kept yet
+/// are kept first, then only that rest goes in. The folder is removed once all of it went in and
+/// every version was kept, and with no record it is removed as it is; otherwise it stays, its
+/// record saying what is left. Before the record lists the rest, the new folders the space's
+/// folder already holds leave it ([`without_folders_the_space_holds`]).
 pub(crate) async fn recover<P, PF, K, KF, G>(
     leftover: Leftover,
     space_folder: &Path,
+    limits: ApplyLimits,
     put: P,
     keep: K,
     queue: impl std::future::Future<Output = G>,
@@ -1658,9 +1862,13 @@ pub(crate) async fn recover<P, PF, K, KF, G>(
                     }
                     None => true,
                 });
+            let past = past_room(&folder, &mut changes.files, limits);
             changes
                 .rest
                 .extend(rest_of_files(&folder, &kept_off_paths, &started));
+            changes
+                .rest
+                .extend(rest_past_room(&folder, &past, &started));
             let (files, expected) = unsaved_changes(&folder, &changes.files, &changes.found);
             let mut unkept = Vec::new();
             if !files.is_empty() {
@@ -1695,6 +1903,13 @@ pub(crate) async fn recover<P, PF, K, KF, G>(
         );
         return;
     };
+    if !brought.kept_beside.is_empty() {
+        tracing::info!(
+            folder = %folder.display(),
+            kept = brought.kept_beside.len(),
+            "a turn folder a stopped process left kept its versions of files the space changed too beside them"
+        );
+    }
     if !brought.failed.is_empty() || !unkept.is_empty() {
         write_left(
             &folder,
@@ -1716,6 +1931,83 @@ pub(crate) async fn recover<P, PF, K, KF, G>(
         "a turn folder a stopped process left was brought into the space's folder"
     );
     remove_in_the_background(folder);
+}
+
+/// What one `/apply` takes (11.23): `entries` files and removals, `path_bytes` bytes of their
+/// paths, an archive of `archive_bytes`, and the folders above them, one more among them, held
+/// open to roll back, `folders` at most.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ApplyLimits {
+    entries: usize,
+    path_bytes: usize,
+    archive_bytes: u64,
+    folders: usize,
+}
+
+impl ApplyLimits {
+    /// The limits of the origin in this process, which a save and a put go through.
+    pub(crate) fn of(origin: &origin_http_server::server::TurnFolders) -> Self {
+        use origin_http_server::apply;
+        Self {
+            entries: apply::MAX_APPLY_ENTRY_COUNT,
+            path_bytes: apply::MAX_APPLY_TOTAL_PATH_BYTES,
+            archive_bytes: origin.max_archive_bytes(),
+            folders: apply::apply_rollback_dir_capability_limit(),
+        }
+    }
+}
+
+/// Takes out of `files`, in path order, each that one `/apply` of `limits` could not take beside
+/// those before it, and gives back their paths: they go in with the rest, unsaved (11.23). Each
+/// counts as `/apply` counts it: an entry, the bytes of its normalized path, and the folders above
+/// it, which `/apply` counts for a removal too, as they exist while the space's folder holds the
+/// file. A file the turn left in `folder` also costs the most its archive can take, by its size,
+/// read before any of its bytes: its two headers, the central one with zip64's offset, its name in
+/// each, and its bytes as deflate grows them, by an eighth and 128 bytes at most, whether zlib-rs
+/// or miniz_oxide writes them. That is never less than its size, so the files' total stays within
+/// the four times `archive_bytes` an archive may expand to. A file zip could only take with zip64
+/// never fits.
+pub(super) fn past_room(
+    folder: &Path,
+    files: &mut Vec<CodexFileDescriptor>,
+    limits: ApplyLimits,
+) -> Vec<String> {
+    use origin_http_server::apply::{normalize_relative_path, planned_install_parent_keys};
+    // The archive's end record, and zip64's two before it, should it need them.
+    let mut archive: u64 = 22 + 56 + 20;
+    let (mut entries, mut path_bytes) = (0, 0);
+    let mut folders = HashSet::new();
+    let mut taken = Vec::new();
+    files.retain(|file| {
+        let path = file.workspace_path.as_str();
+        let name = normalize_relative_path(path).map_or(path.len(), |name| name.len());
+        let bytes = std::fs::symlink_metadata(folder.join(path))
+            .ok()
+            .filter(std::fs::Metadata::is_file)
+            .map_or(0, |metadata| {
+                let size = metadata.len();
+                size.saturating_add(size / 8)
+                    .saturating_add(30 + 46 + 12 + 128 + 2 * path.len() as u64)
+            });
+        let above = planned_install_parent_keys(&[path]).ok();
+        let fits = entries < limits.entries
+            && path_bytes + name <= limits.path_bytes
+            && bytes < u64::from(u32::MAX)
+            && archive + bytes <= limits.archive_bytes
+            && above.as_ref().is_some_and(|above| {
+                folders.len() + above.difference(&folders).count() < limits.folders
+            });
+        if fits {
+            entries += 1;
+            path_bytes += name;
+            archive += bytes;
+            folders.extend(above.into_iter().flatten());
+        } else {
+            taken.push(path.to_string());
+        }
+        fits
+    });
+    taken
 }
 
 /// The turn's `files` as they are in `folder`, each with what the space's folder must still hold
@@ -2189,6 +2481,7 @@ mod tests {
             path: path.to_string(),
             left,
             found,
+            keep_beside: false,
         };
         let rest = [
             change("bin", Some(dir), None),
@@ -2270,6 +2563,75 @@ mod tests {
                 }
             }
             std::future::ready(Some(changed))
+        }
+    }
+
+    /// Limits no test's changes come near.
+    const ROOMY: ApplyLimits = ApplyLimits {
+        entries: usize::MAX,
+        path_bytes: usize::MAX,
+        archive_bytes: u64::MAX,
+        folders: usize::MAX,
+    };
+
+    /// The size of the archive of `files` as the origin writes a put's, and of what it expands to.
+    fn archive_of(files: &[(String, Option<Vec<u8>>)]) -> (u64, u64) {
+        use std::io::Write as _;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::FileOptions::<()>::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        let mut expanded = 0;
+        for (path, bytes) in files {
+            if let Some(bytes) = bytes {
+                zip.start_file(path.as_str(), options).expect("an entry");
+                zip.write_all(bytes).expect("written");
+                expanded += bytes.len() as u64;
+            }
+        }
+        let archive = zip.finish().expect("an archive").into_inner().len() as u64;
+        (archive, expanded)
+    }
+
+    /// `len` bytes deflate cannot shrink.
+    fn noise(len: usize) -> Vec<u8> {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            })
+            .collect()
+    }
+
+    /// One `/apply` of `limits`, as the origin checks it: it refuses all it is given when one name
+    /// is a name `/apply` refuses, or the files and removals pass a limit, their archive written
+    /// as the origin writes a put's. Otherwise it puts them as [`put_into`] does.
+    #[allow(clippy::type_complexity)]
+    fn apply_within(
+        limits: ApplyLimits,
+        space: PathBuf,
+        given: Arc<parking_lot::Mutex<Vec<String>>>,
+    ) -> impl FnOnce(
+        Vec<(String, Option<Vec<u8>>)>,
+        BTreeMap<String, Option<String>>,
+    ) -> std::future::Ready<Option<Vec<String>>> {
+        move |files, expected| {
+            use origin_http_server::apply::{manifest_takes, planned_install_parent_keys};
+            let paths: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
+            let (archive, expanded) = archive_of(&files);
+            let takes = paths.iter().all(|path| manifest_takes(path))
+                && paths.len() <= limits.entries
+                && paths.iter().map(|path| path.len()).sum::<usize>() <= limits.path_bytes
+                && archive <= limits.archive_bytes
+                && expanded <= limits.archive_bytes.saturating_mul(4)
+                && planned_install_parent_keys(&paths)
+                    .is_ok_and(|folders| folders.len() < limits.folders);
+            if !takes {
+                return std::future::ready(None);
+            }
+            put_into(space, given)(files, expected)
         }
     }
 
@@ -2413,6 +2775,7 @@ mod tests {
                 &std::fs::symlink_metadata(turn.join(".env")).expect("left"),
             )),
             found: None,
+            keep_beside: false,
         }]
     }
 
@@ -2513,7 +2876,7 @@ mod tests {
 
         let lock = lock_out(space.path());
         let put = put_into(space.path().to_path_buf(), given.clone());
-        recover(leftover(), space.path(), put, keep_all, async {
+        recover(leftover(), space.path(), ROOMY, put, keep_all, async {
             assert_eq!(rest_left_in(turn.path()), rest_left);
         })
         .await;
@@ -2528,7 +2891,7 @@ mod tests {
 
         std::fs::remove_dir(&lock).expect("unlocked");
         let put = put_into(space.path().to_path_buf(), given.clone());
-        recover(leftover(), space.path(), put, keep_all, async {}).await;
+        recover(leftover(), space.path(), ROOMY, put, keep_all, async {}).await;
         assert_eq!(*given.lock(), ["README.md"], "the saved files went in once");
         assert_eq!(read(space.path().join(".env")).as_deref(), Some("A=1\n"));
         assert_eq!(
@@ -2595,6 +2958,7 @@ mod tests {
                 record: record_of(turn.path()),
             },
             space.path(),
+            ROOMY,
             put_into(space.path().to_path_buf(), given.clone()),
             keep_all,
             async {},
@@ -2647,6 +3011,7 @@ mod tests {
                         record: record_of(turn.path()),
                     },
                     space.path(),
+                    ROOMY,
                     put,
                     keep_all,
                     listed,
@@ -2740,6 +3105,7 @@ mod tests {
                 record: record_of(turn.path()),
             },
             space.path(),
+            ROOMY,
             put_into(space.path().to_path_buf(), given.clone()),
             move |_, paths| {
                 keeper.lock().extend(paths);
@@ -2895,6 +3261,7 @@ mod tests {
                     record: record_of(turn.path()),
                 },
                 space.path(),
+                ROOMY,
                 put_into(space.path().to_path_buf(), given.clone()),
                 keep_all,
                 async {},
@@ -2943,6 +3310,7 @@ mod tests {
                 record: record_of(turn.path()),
             },
             space.path(),
+            ROOMY,
             put_into(space.path().to_path_buf(), given.clone()),
             keep_all,
             async {},
@@ -2996,6 +3364,7 @@ mod tests {
                     record: record_of(turn.path()),
                 },
                 space.path(),
+                ROOMY,
                 put_into(space.path().to_path_buf(), given.clone()),
                 move |_, paths| {
                     asked.lock().push(paths);
@@ -3078,6 +3447,374 @@ mod tests {
             assert!(rest.contains(&name), "{name:?} in {rest:?}");
         }
         turn.done();
+    }
+
+    /// What one `/apply` cannot take goes in with the rest, unsaved, whichever of its limits it
+    /// passes. The save, the put of a turn that ends and the put of a start each send only what
+    /// fits, in path order, to a fake `/apply` of tiny limits that would refuse them all
+    /// otherwise, as it refuses a name `/apply` refuses. What does not fit, removals among it,
+    /// goes into the space's folder as the turn left it, and so does that name. The folder is
+    /// then done, so the next start finds nothing to do. A removal counts the folder above it, as
+    /// `/apply` does while the space's folder holds it. A file zip could only take with zip64
+    /// never fits, and nor does one whose real archive is a byte past the limit, the most deflate
+    /// grows bytes it cannot shrink.
+    #[tokio::test]
+    async fn what_one_apply_cannot_take_goes_in_with_the_rest_unsaved() {
+        let long = noise(2000);
+        let left: [(&str, &[u8]); 4] = [
+            ("a/x.md", b"x\n"),
+            ("b/long-name.bin", &long),
+            ("c.md", b"c\n"),
+            ("run:1.json", b"r\n"),
+        ];
+        let found = [("d/gone.md", "gone\n"), ("old.md", "old\n")];
+        let cases: [(ApplyLimits, &[&str]); 4] = [
+            // Two entries: the third file and the removals do not fit.
+            (
+                ApplyLimits {
+                    entries: 2,
+                    ..ROOMY
+                },
+                &["a/x.md", "b/long-name.bin"],
+            ),
+            // 16 bytes of paths: those that would pass them do not fit, shorter ones after them do.
+            (
+                ApplyLimits {
+                    path_bytes: 16,
+                    ..ROOMY
+                },
+                &["a/x.md", "c.md", "old.md"],
+            ),
+            // Room for the archive of a/x.md alone; removals put nothing in it.
+            (
+                ApplyLimits {
+                    archive_bytes: 500,
+                    ..ROOMY
+                },
+                &["a/x.md", "d/gone.md", "old.md"],
+            ),
+            // No folder to hold open but the space's own: only what is at the top goes, and the
+            // removal under d/, which the space's folder holds, does not.
+            (
+                ApplyLimits {
+                    folders: 1,
+                    ..ROOMY
+                },
+                &["c.md", "old.md"],
+            ),
+        ];
+        for (limits, fits) in cases {
+            for way in ["the save", "the put", "a start"] {
+                let turn = tempfile::tempdir().expect("turn");
+                let space = tempfile::tempdir().expect("space");
+                repository(turn.path(), &found);
+                for (path, content) in found {
+                    let target = space.path().join(path);
+                    std::fs::create_dir_all(target.parent().expect("parent")).expect("a folder");
+                    std::fs::write(target, content).expect("space");
+                }
+                same_times(turn.path(), space.path(), &found.map(|(path, _)| path));
+                let folder = turn_folder_at(turn.path());
+                let started = folder.begin().await.expect("began");
+                for (path, bytes) in left {
+                    let target = turn.path().join(path);
+                    std::fs::create_dir_all(target.parent().expect("parent")).expect("a folder");
+                    std::fs::write(target, bytes).expect("written");
+                }
+                for (path, _) in found {
+                    std::fs::remove_file(turn.path().join(path)).expect("removed");
+                }
+                let given = Arc::new(parking_lot::Mutex::new(Vec::new()));
+                let apply = apply_within(limits, space.path().to_path_buf(), given.clone());
+                if way == "a start" {
+                    drop(folder);
+                    let leftover = Leftover {
+                        folder: turn.path().to_path_buf(),
+                        record: record_of(turn.path()),
+                    };
+                    recover(leftover, space.path(), limits, apply, keep_all, async {}).await;
+                } else {
+                    let changes = folder.changes(&started).await.expect("changes");
+                    let mut files = changes.files;
+                    // What the save's note names.
+                    let taken = past_room(turn.path(), &mut files, limits);
+                    let all = ["a/x.md", "b/long-name.bin", "c.md", "d/gone.md", "old.md"];
+                    let others: Vec<&str> = all.into_iter().filter(|p| !fits.contains(p)).collect();
+                    assert_eq!(taken, others, "{way}: {limits:?}");
+                    let (sent, expected) = if way == "the save" {
+                        let plan = plan_merge(&folder, space.path(), &files, &changes.found, "a")
+                            .await
+                            .expect("a plan");
+                        let writes = plan
+                            .writes
+                            .into_iter()
+                            .map(|(path, bytes)| (path, Some(bytes)));
+                        let deletes = plan.deletes.into_iter().map(|path| (path, None));
+                        (writes.chain(deletes).collect(), plan.expected)
+                    } else {
+                        unsaved_changes(turn.path(), &files, &changes.found)
+                    };
+                    assert!(apply(sent, expected).await.is_some(), "{way}: {limits:?}");
+                    let mut rest = changes.rest;
+                    rest.extend(rest_past_room(turn.path(), &taken, &started));
+                    let (_, waits) = folder
+                        .bring_in_rest(&started, space.path(), &rest, &[], async {})
+                        .await;
+                    assert_eq!(waits, 0, "{way}: {limits:?}");
+                    drop(folder);
+                }
+                assert_eq!(*given.lock(), fits, "{way}: {limits:?}");
+                for (path, bytes) in left {
+                    let there = std::fs::read(space.path().join(path)).ok();
+                    assert_eq!(there.as_deref(), Some(bytes), "{way}: {path}, {limits:?}");
+                }
+                for (path, _) in found {
+                    assert!(
+                        !space.path().join(path).exists(),
+                        "{way}: {path}, {limits:?}"
+                    );
+                }
+                assert!(gone(turn.path()), "{way}: {limits:?}");
+            }
+        }
+        let huge = tempfile::tempdir().expect("huge");
+        std::fs::File::create(huge.path().join("huge.bin"))
+            .and_then(|file| file.set_len(1 << 32))
+            .expect("a sparse file");
+        let mut files = vec![changed_file(
+            "huge.bin".to_string(),
+            FileChangeKind::Created,
+        )];
+        assert_eq!(past_room(huge.path(), &mut files, ROOMY), ["huge.bin"]);
+        assert!(files.is_empty());
+
+        let noisy = tempfile::tempdir().expect("noisy");
+        let bytes = noise(1 << 20);
+        std::fs::write(noisy.path().join("noise.bin"), &bytes).expect("written");
+        let (archive, _) = archive_of(&[("noise.bin".to_string(), Some(bytes))]);
+        let mut files = vec![changed_file(
+            "noise.bin".to_string(),
+            FileChangeKind::Created,
+        )];
+        let limits = ApplyLimits {
+            archive_bytes: archive - 1,
+            ..ROOMY
+        };
+        assert_eq!(past_room(noisy.path(), &mut files, limits), ["noise.bin"]);
+    }
+
+    /// A file a save would send but no `/apply` can take, past what one takes or by its name, which
+    /// no recovery ref keeps either, keeps the turn's version beside the space's own where the
+    /// space's folder changed it while the turn worked: a clone named as every kept copy is, while
+    /// the space keeps its edit. Where the space's folder holds the turn's bytes already, nothing is
+    /// copied and the file counts as brought. The turn's folder is then done, whether the turn
+    /// ended in this process or a start found it.
+    #[tokio::test]
+    async fn a_file_no_apply_takes_that_the_space_changed_keeps_the_turns_version_beside_it() {
+        let limits = ApplyLimits {
+            archive_bytes: 500,
+            ..ROOMY
+        };
+        let found = [
+            ("big.md", "found\n"),
+            ("run:1.md", "found\n"),
+            ("same.md", "found\n"),
+            ("small.md", "found\n"),
+        ];
+        let turns = "the turn's\n".repeat(100);
+        for way in ["a turn that ends", "a start"] {
+            let turn = tempfile::tempdir().expect("turn");
+            let space = tempfile::tempdir().expect("space");
+            repository(turn.path(), &found);
+            for (path, content) in found {
+                std::fs::write(space.path().join(path), content).expect("space");
+            }
+            same_times(turn.path(), space.path(), &found.map(|(path, _)| path));
+            let folder = turn_folder_at(turn.path());
+            let started = folder.begin().await.expect("began");
+            for path in ["big.md", "run:1.md", "same.md"] {
+                std::fs::write(turn.path().join(path), &turns).expect("turn");
+            }
+            std::fs::write(turn.path().join("small.md"), "small\n").expect("turn");
+            // Meanwhile the space's folder: its own edits, and the turn's very bytes in same.md.
+            for path in ["big.md", "run:1.md"] {
+                std::fs::write(space.path().join(path), "the space's\n").expect("space");
+            }
+            std::fs::write(space.path().join("same.md"), &turns).expect("space");
+            let given = Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let put = put_into(space.path().to_path_buf(), given.clone());
+            if way == "a start" {
+                drop(folder);
+                let leftover = Leftover {
+                    folder: turn.path().to_path_buf(),
+                    record: record_of(turn.path()),
+                };
+                recover(leftover, space.path(), limits, put, keep_all, async {}).await;
+            } else {
+                // As the put of a turn that ends brings them in; the save's rest is the same.
+                let changes = folder.changes(&started).await.expect("changes");
+                assert_eq!(changes.refused, ["run:1.md"]);
+                let mut files = changes.files;
+                let taken = past_room(turn.path(), &mut files, limits);
+                assert_eq!(taken, ["big.md", "same.md"]);
+                let (sent, expected) = unsaved_changes(turn.path(), &files, &changes.found);
+                assert_eq!(put(sent, expected).await, Some(Vec::new()));
+                let mut rest = changes.rest;
+                rest.extend(rest_past_room(turn.path(), &taken, &started));
+                let (brought, waits) = folder
+                    .bring_in_rest(&started, space.path(), &rest, &[], async {})
+                    .await;
+                let brought = brought.expect("the space's folder was free");
+                assert_eq!(
+                    brought.kept_beside,
+                    [
+                        (
+                            "big.md".to_string(),
+                            "big (Claude Code's version).md".to_string()
+                        ),
+                        (
+                            "run:1.md".to_string(),
+                            "run:1 (Claude Code's version).md".to_string()
+                        ),
+                    ]
+                );
+                assert_eq!(brought.put, ["same.md"]);
+                assert!(brought.changed_meanwhile.is_empty(), "{brought:?}");
+                assert!(brought.failed.is_empty(), "{brought:?}");
+                assert_eq!(waits, 0);
+                drop(folder);
+            }
+            assert_eq!(*given.lock(), ["small.md"], "{way}");
+            let at = |path: &str| read(space.path().join(path));
+            assert_eq!(at("small.md").as_deref(), Some("small\n"), "{way}");
+            for path in ["big", "run:1"] {
+                assert_eq!(
+                    at(&format!("{path}.md")).as_deref(),
+                    Some("the space's\n"),
+                    "{way}"
+                );
+                assert_eq!(
+                    at(&format!("{path} (Claude Code's version).md")).as_deref(),
+                    Some(turns.as_str()),
+                    "{way}"
+                );
+            }
+            assert_eq!(at("same.md").as_deref(), Some(turns.as_str()), "{way}");
+            assert!(
+                !space
+                    .path()
+                    .join("same (Claude Code's version).md")
+                    .exists(),
+                "{way}"
+            );
+            assert!(gone(turn.path()), "{way}");
+        }
+    }
+
+    /// The turn's version of a file no `/apply` takes never goes beside it under a link of the
+    /// space's folder: a file of a folder the space made a link meanwhile gets no copy, there or
+    /// through the link, and waits in the turn's folder, its record listing it as one to keep.
+    /// A start that still finds the link keeps it waiting; one that finds a folder there again
+    /// keeps the turn's version beside the space's, and the folder is done.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_turns_version_no_apply_takes_never_goes_beside_a_file_under_a_link() {
+        let limits = ApplyLimits {
+            archive_bytes: 500,
+            ..ROOMY
+        };
+        let turn = tempfile::tempdir().expect("turn");
+        let space = tempfile::tempdir().expect("space");
+        let outside = tempfile::tempdir().expect("outside");
+        repository(turn.path(), &[("lib/deep.md", "found\n")]);
+        std::fs::create_dir_all(space.path().join("lib")).expect("lib");
+        std::fs::write(space.path().join("lib/deep.md"), "found\n").expect("space");
+        same_times(turn.path(), space.path(), &["lib/deep.md"]);
+        let folder = turn_folder_at(turn.path());
+        let started = folder.begin().await.expect("began");
+        let turns = "the turn's\n".repeat(100);
+        std::fs::write(turn.path().join("lib/deep.md"), &turns).expect("turn");
+        // Meanwhile the space's `lib` moved outside, a link left in its place.
+        let moved = outside.path().join("lib");
+        std::fs::rename(space.path().join("lib"), &moved).expect("moved");
+        std::os::unix::fs::symlink(&moved, space.path().join("lib")).expect("a link");
+
+        let changes = folder.changes(&started).await.expect("changes");
+        let mut files = changes.files;
+        let taken = past_room(turn.path(), &mut files, limits);
+        assert_eq!(taken, ["lib/deep.md"]);
+        let mut rest = changes.rest;
+        rest.extend(rest_past_room(turn.path(), &taken, &started));
+        let (brought, waits) = folder
+            .bring_in_rest(&started, space.path(), &rest, &[], async {})
+            .await;
+        let brought = brought.expect("the space's folder was free");
+        assert_eq!(brought.failed, ["lib/deep.md"]);
+        assert!(brought.kept_beside.is_empty(), "{brought:?}");
+        assert!(brought.changed_meanwhile.is_empty(), "{brought:?}");
+        assert!(brought.put.is_empty(), "{brought:?}");
+        assert_eq!(waits, 1);
+        assert!(!folder.0.done.load(Ordering::SeqCst), "the folder stays");
+        let listed = || -> Vec<RestChange> {
+            let record: Record =
+                serde_json::from_slice(&std::fs::read(record_of(turn.path())).expect("a record"))
+                    .expect("json");
+            record.rest_left.expect("the rest left")
+        };
+        assert_eq!(listed(), rest);
+        let outside_names = || -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(&moved)
+                .expect("outside")
+                .map(|entry| {
+                    entry
+                        .expect("an entry")
+                        .file_name()
+                        .into_string()
+                        .expect("utf8")
+                })
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(outside_names(), ["deep.md"]);
+        assert_eq!(read(moved.join("deep.md")).as_deref(), Some("found\n"));
+        drop(folder);
+
+        let start = || {
+            recover(
+                Leftover {
+                    folder: turn.path().to_path_buf(),
+                    record: record_of(turn.path()),
+                },
+                space.path(),
+                limits,
+                put_into(space.path().to_path_buf(), Default::default()),
+                keep_all,
+                async {},
+            )
+        };
+        start().await;
+        assert_eq!(
+            listed(),
+            rest,
+            "a start that finds the link keeps it waiting"
+        );
+        assert_eq!(outside_names(), ["deep.md"]);
+        // The space's folder holds a folder there again, with an edit of its own.
+        std::fs::remove_file(space.path().join("lib")).expect("unlinked");
+        std::fs::create_dir_all(space.path().join("lib")).expect("lib");
+        std::fs::write(space.path().join("lib/deep.md"), "the space's\n").expect("space");
+        start().await;
+        assert_eq!(
+            read(space.path().join("lib/deep.md")).as_deref(),
+            Some("the space's\n")
+        );
+        assert_eq!(
+            read(space.path().join("lib/deep (Claude Code's version).md")).as_deref(),
+            Some(turns.as_str())
+        );
+        assert_eq!(outside_names(), ["deep.md"]);
+        assert!(gone(turn.path()));
     }
 
     /// Where no clone can be made, a folder is copied with everything under it, links as links.
@@ -3194,6 +3931,7 @@ mod tests {
         recover(
             leftovers.into_iter().next().expect("one"),
             &space,
+            ROOMY,
             |files, _expected| async move {
                 for (path, bytes) in files {
                     if let Some(bytes) = bytes {

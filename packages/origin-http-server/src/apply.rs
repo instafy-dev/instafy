@@ -26,9 +26,11 @@ use crate::safe_fs::{
     read_nofollow_options, remove_child_entry, sync_dir, ScopedTempDir,
 };
 
-const MAX_APPLY_ENTRY_COUNT: usize = 50_000;
+/// The most files and deletions one apply takes together.
+pub const MAX_APPLY_ENTRY_COUNT: usize = 50_000;
 const MAX_APPLY_PATH_BYTES: usize = 4096;
-const MAX_APPLY_TOTAL_PATH_BYTES: usize = 12 * 1024 * 1024;
+/// The most bytes one apply's normalized paths take together.
+pub const MAX_APPLY_TOTAL_PATH_BYTES: usize = 12 * 1024 * 1024;
 // Exact rollback through concurrent ancestor renames requires one retained
 // capability per unique destination parent. Keep that set bounded even when a
 // service has a very high descriptor limit; lower-limit processes derive a
@@ -62,7 +64,10 @@ fn apply_rollback_dir_capability_limit_for_nofile(soft_limit: Option<usize>) -> 
         .clamp(1, MAX_APPLY_ROLLBACK_DIR_CAPABILITIES)
 }
 
-fn apply_rollback_dir_capability_limit() -> usize {
+/// How many folders, one more among them, an apply in this process may hold
+/// open to roll back: the [`planned_install_parent_keys`] of what it writes
+/// and the existing folders above what it deletes.
+pub fn apply_rollback_dir_capability_limit() -> usize {
     apply_rollback_dir_capability_limit_for_nofile(process_nofile_soft_limit())
 }
 
@@ -954,7 +959,8 @@ fn rollback_dir_capability_limit_error(limit: usize) -> OriginError {
     ))
 }
 
-fn planned_install_parent_keys(install_paths: &[&str]) -> Result<HashSet<String>, OriginError> {
+/// The folders above `install_paths` (`a`, `a/b`), whether they exist or not.
+pub fn planned_install_parent_keys(install_paths: &[&str]) -> Result<HashSet<String>, OriginError> {
     let mut planned_parent_keys = HashSet::new();
     for relative in install_paths {
         let names = apply_path_names(relative)?;
