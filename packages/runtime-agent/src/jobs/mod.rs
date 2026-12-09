@@ -6947,7 +6947,7 @@ impl JobProcessor {
                         }
                     },
                     move |folder, paths| async move {
-                        keeper.keep_turn_folder_versions(&folder, &paths).await;
+                        keeper.keep_turn_folder_versions(&folder, &paths).await.1
                     },
                     async move { queue_hold.queue().await },
                 )
