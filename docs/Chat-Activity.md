@@ -301,10 +301,11 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   begins: words written for a browser card it refused, or a list of files that were never
   written. And the first answer of a turn that must run a command or a lookup is not drafted
   until the run has done one the runtime accepts, so no retry changes it in front of the person.
-  The retry's own words are drafted as they come, also in the rare turn where the runtime then
-  keeps the first answer (the first run did run a real program, in a shape the check does not
-  accept, and the retry ran none), so there the saved reply can differ from the last words
-  shown. A turn whose browser step
+  The retry's own words are drafted as they come, also in two rare turns that do not end on
+  them. In one, the runtime keeps the first answer (the first run did run a real program, in a
+  shape the check does not accept, and the retry ran none), so the saved reply can differ from
+  the last words shown. In the other, the retry did no lookup the runtime accepts either, so the
+  turn fails and its error takes their place. A turn whose browser step
   ended its run on the approval lane (a step the person said no to or left, or a page waiting for
   their input) shows no draft until its reply lands: the runtime settles that reply, with its
   own sentence for a prompt left to run out ("Your OK didn't come in time, so I didn't do that
