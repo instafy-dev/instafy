@@ -915,7 +915,20 @@ impl JobProcessor {
         let Some(hold) = self.turn_folders() else {
             return (KeptAt::Nowhere, paths.to_vec());
         };
-        match hold.keep(folder.to_path_buf(), paths.to_vec()).await {
+        // A folder the turn made where the file was holds no version of it, and named here it would
+        // bring every file in it, one the lane filter kept off among them: a save sends its files by
+        // themselves.
+        let versions: Vec<String> = paths
+            .iter()
+            .filter(|path| {
+                !std::fs::symlink_metadata(folder.join(path)).is_ok_and(|found| found.is_dir())
+            })
+            .cloned()
+            .collect();
+        if versions.is_empty() {
+            return (KeptAt::Nowhere, Vec::new());
+        }
+        match hold.keep(folder.to_path_buf(), versions).await {
             Ok(Some(kept)) => return (KeptAt::Ref(kept.reference), Vec::new()),
             // Nothing to keep: HEAD holds them all already, or a person dismissed them before.
             Ok(None) => return (KeptAt::Nowhere, Vec::new()),
@@ -1913,6 +1926,34 @@ mod tests {
     async fn versions_an_empty_history_keeps_go_beside_the_files_and_only_what_landed_nowhere_is_unkept()
      {
         versions_go_beside_the_files(true).await;
+    }
+
+    /// A folder the turn made where a file was holds no version of that file, and a recovery ref
+    /// named by it would hold every file in it, one a save keeps off for a Claude key among them.
+    #[tokio::test]
+    async fn a_folder_the_turn_made_of_a_file_puts_none_of_its_files_onto_a_ref() {
+        let root = tempfile::tempdir().expect("root");
+        let processor = super::super::tests::test_job_processor(root.path());
+        let (space, turn, _folder, _started, _) =
+            a_turn_folder_beside(&processor, root.path(), &["config"], 0).await;
+        std::fs::create_dir_all(space.join(".instafy")).expect("a folder");
+        let saved = turn.to_str().expect("utf8");
+        git_in(&space, &["clone", "-q", "--bare", saved, ".instafy/.git"]);
+        std::fs::write(space.join("config"), "the space's\n").expect("space");
+        std::fs::remove_file(turn.join("config")).expect("turn");
+        std::fs::create_dir(turn.join("config")).expect("turn");
+        std::fs::write(
+            turn.join("config/anthropic.json"),
+            "{\"key\":\"sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUV\"}\n",
+        )
+        .expect("turn");
+        let mut server = origin_of(&processor, &space, 1024 * 1024).await;
+        let (kept, unkept) = processor
+            .keep_turn_folder_versions(&turn, &["config".to_string()])
+            .await;
+        server.stop().await.expect("stopped");
+        assert!(matches!(kept, KeptAt::Nowhere));
+        assert!(unkept.is_empty(), "{unkept:?}");
     }
 
     /// A turn's version that is the space's last saved one, as of a file the turn took back to it,
