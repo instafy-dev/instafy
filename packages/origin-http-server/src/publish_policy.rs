@@ -98,6 +98,12 @@ pub fn is_unpublishable(path: &str) -> bool {
     unpublishable_reason(path).is_some()
 }
 
+/// The folders no path under which is ever published, at any depth, by their names as written: the
+/// shared deny list.
+pub fn unpublished_folders() -> &'static [&'static str] {
+    git_service::policy::REPO_POLICY_DENY_PATTERNS
+}
+
 /// Whether a publish may delete `path` from canonical history. Secrets and
 /// legacy attachments may be removed; excluded paths are refused by the hook
 /// in both directions, so their deletion is never sent.

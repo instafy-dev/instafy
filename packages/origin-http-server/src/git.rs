@@ -22,6 +22,7 @@ use crate::error::OriginError;
 use crate::paths::is_reserved_path;
 use crate::untrusted_git::list_untrusted_worktree_status;
 use crate::workspace_fs::{WorkspaceDir, WorkspaceEntryKind};
+use crate::workspace_git::copy_index;
 
 // Git writes (e.g. remote config updates) are prone to transient lockfiles when multiple
 // HTTP requests hit the same workspace concurrently. Serialize git operations per workspace
@@ -982,31 +983,9 @@ impl EmbeddedGitDirGuard {
         workspace
             .create_dir_all(staging_base)
             .context("failed to create embedded git staging dir")?;
-        let mut candidates: HashSet<String> = HashSet::new();
-
-        for path in paths {
-            let mut cursor = Path::new(path);
-            loop {
-                if cursor.as_os_str().is_empty() {
-                    break;
-                }
-
-                let candidate = format!("{}/.git", cursor.to_string_lossy().replace('\\', "/"));
-                if matches!(
-                    workspace.entry_kind(&candidate),
-                    Ok(WorkspaceEntryKind::Directory)
-                ) {
-                    candidates.insert(candidate);
-                }
-
-                match cursor.parent() {
-                    Some(parent) => cursor = parent,
-                    None => break,
-                }
-            }
-        }
-
-        let mut candidates = candidates.into_iter().collect::<Vec<_>>();
+        let mut candidates = embedded_git_dirs(&workspace, paths)
+            .into_iter()
+            .collect::<Vec<_>>();
         candidates.sort_by(|a, b| b.split('/').count().cmp(&a.split('/').count()));
 
         // The guard is there before the first one is hidden: when a later one
@@ -1039,6 +1018,34 @@ impl EmbeddedGitDirGuard {
 
         Ok(guard)
     }
+}
+
+/// The `.git` folders of the repositories nested in `workspace` that hold one
+/// of `paths`, or are one of them.
+pub(crate) fn embedded_git_dirs(workspace: &WorkspaceDir, paths: &[&str]) -> HashSet<String> {
+    let mut found = HashSet::new();
+    for path in paths {
+        let mut cursor = Path::new(path);
+        loop {
+            if cursor.as_os_str().is_empty() {
+                break;
+            }
+
+            let candidate = format!("{}/.git", cursor.to_string_lossy().replace('\\', "/"));
+            if matches!(
+                workspace.entry_kind(&candidate),
+                Ok(WorkspaceEntryKind::Directory)
+            ) {
+                found.insert(candidate);
+            }
+
+            match cursor.parent() {
+                Some(parent) => cursor = parent,
+                None => break,
+            }
+        }
+    }
+    found
 }
 
 impl Drop for EmbeddedGitDirGuard {
@@ -1628,7 +1635,7 @@ impl GitIndexSnapshot {
         let index_existed = index_metadata.is_some();
         let index_permissions = index_metadata.map(|metadata| metadata.permissions());
         if index_existed {
-            std::fs::copy(&index_path, backup.path()).map_err(|error| {
+            copy_index(&index_path, backup.path()).map_err(|error| {
                 OriginError::internal(format!("failed to snapshot git index: {error}"))
             })?;
             backup.as_file().sync_all().map_err(|error| {
@@ -1691,9 +1698,7 @@ impl GitIndexSnapshot {
                 .parent()
                 .context("git index path has no parent")?;
             let mut replacement = NamedTempFile::new_in(parent)?;
-            let mut backup = File::open(self.backup.path())?;
-            std::io::copy(&mut backup, &mut replacement)?;
-            replacement.flush()?;
+            copy_index(self.backup.path(), replacement.path())?;
             if let Some(permissions) = self.index_permissions.as_ref() {
                 replacement.as_file().set_permissions(permissions.clone())?;
             }
@@ -3943,6 +3948,7 @@ mod tests {
         let index_path = workspace_dir.join(".instafy").join(".git").join("index");
         let index_before = fs::read(&index_path)?;
         let permissions_before = fs::metadata(&index_path)?.permissions();
+        let written_before = fs::metadata(&index_path)?.modified()?;
 
         FAIL_COMMIT_APPLY_AFTER_PATH_RESET.with(|flag| flag.set(true));
         let error = commit_apply_locally(
@@ -3955,8 +3961,11 @@ mod tests {
         assert!(error.to_string().contains("injected local apply failure"));
 
         // Read the index before running another Git command so the assertion
-        // covers the exact bytes restored by the failure path.
+        // covers the exact bytes restored by the failure path. Their time goes
+        // with them: by it, git reads again a file edited in the second the
+        // index was written.
         assert_eq!(fs::read(&index_path)?, index_before);
+        assert_eq!(fs::metadata(&index_path)?.modified()?, written_before);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
