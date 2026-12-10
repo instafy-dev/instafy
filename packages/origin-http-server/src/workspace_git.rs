@@ -1453,6 +1453,22 @@ pub fn blob_oid(content: &[u8]) -> String {
         .collect()
 }
 
+/// Copies a repository's index, or a shared index of it, with its modification time. Git compares
+/// that time with the one the index has for each file, and reads a file again only where the index is
+/// no newer, to the second. So a copy dated now hides an edit of the same size made in the second the
+/// index was written.
+pub fn copy_index(index: &Path, copy: &Path) -> std::io::Result<()> {
+    // Read first: an index written meanwhile then only makes git read more files again.
+    let written = std::fs::metadata(index)?.modified()?;
+    std::fs::copy(index, copy)?;
+    // Opened to read: the copy of an index that nobody may write is one too.
+    let copy = std::fs::File::open(copy)?;
+    if copy.metadata()?.modified()? != written {
+        copy.set_modified(written)?;
+    }
+    Ok(())
+}
+
 /// The index entry, as `git update-index --cacheinfo` takes it, that has git read `folder`, a
 /// repository nested in the work tree, as any other folder. Git takes such a folder for one entry
 /// of its own, or refuses it while it has no commit, unless its index holds something in it. This

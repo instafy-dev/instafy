@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context, Result};
 
+use crate::workspace_git::copy_index;
+
 const GIT_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_GIT_INDEX_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_GIT_REF_BYTES: u64 = 4 * 1024;
@@ -73,7 +75,7 @@ pub fn list_untrusted_worktree_status(
         .context("failed to create isolated object directory")?;
     std::fs::create_dir_all(shadow.path().join("refs").join("heads"))
         .context("failed to create isolated refs directory")?;
-    copy_optional_regular_file(
+    copy_optional_index(
         &git_dir.join("index"),
         &shadow.path().join("index"),
         MAX_GIT_INDEX_BYTES,
@@ -204,7 +206,8 @@ fn apply_isolated_git_environment(
     command.env("GIT_TERMINAL_PROMPT", "0");
 }
 
-fn copy_optional_regular_file(source: &Path, target: &Path, max_bytes: u64) -> Result<()> {
+/// Copies an index file ([`copy_index`]), if there is one.
+fn copy_optional_index(source: &Path, target: &Path, max_bytes: u64) -> Result<()> {
     let metadata = match std::fs::symlink_metadata(source) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -218,9 +221,8 @@ fn copy_optional_regular_file(source: &Path, target: &Path, max_bytes: u64) -> R
         metadata.len() <= max_bytes,
         "git metadata entry is too large: {source:?}"
     );
-    std::fs::copy(source, target)
-        .with_context(|| format!("failed to copy isolated git metadata {source:?}"))?;
-    Ok(())
+    copy_index(source, target)
+        .with_context(|| format!("failed to copy isolated git metadata {source:?}"))
 }
 
 fn copy_split_indexes(git_dir: &Path, shadow_git_dir: &Path) -> Result<()> {
@@ -236,7 +238,7 @@ fn copy_split_indexes(git_dir: &Path, shadow_git_dir: &Path) -> Result<()> {
         if suffix.len() != 40 || !suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             continue;
         }
-        copy_optional_regular_file(
+        copy_optional_index(
             &entry.path(),
             &shadow_git_dir.join(name),
             MAX_GIT_INDEX_BYTES,
@@ -392,6 +394,42 @@ mod tests {
             "git {args:?} failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        Ok(())
+    }
+
+    /// The copies of a repository's index and of its shared index keep their times, also of an
+    /// index that nobody may write.
+    #[test]
+    fn a_copied_index_keeps_its_time() -> Result<()> {
+        let (git_dir, shadow) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let written = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let names = [
+            "index".to_string(),
+            format!("sharedindex.{}", "a".repeat(40)),
+        ];
+        for name in &names {
+            let index = git_dir.path().join(name);
+            std::fs::write(&index, "an index")?;
+            File::options()
+                .write(true)
+                .open(&index)?
+                .set_modified(written)?;
+            let mut closed = std::fs::metadata(&index)?.permissions();
+            closed.set_readonly(true);
+            std::fs::set_permissions(&index, closed)?;
+        }
+        copy_optional_index(
+            &git_dir.path().join("index"),
+            &shadow.path().join("index"),
+            MAX_GIT_INDEX_BYTES,
+        )?;
+        copy_split_indexes(git_dir.path(), shadow.path())?;
+        for name in &names {
+            assert_eq!(
+                std::fs::metadata(shadow.path().join(name))?.modified()?,
+                written
+            );
+        }
         Ok(())
     }
 

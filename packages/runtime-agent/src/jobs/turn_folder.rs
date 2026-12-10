@@ -54,6 +54,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{CodexFileDescriptor, FileChangeDescriptor, FileChangeKind};
+use origin_http_server::workspace_git::copy_index;
 
 /// The folder under `WORKSPACE_DIR` that holds each space's turn folders.
 pub(crate) const PLACE: &str = ".instafy-turns";
@@ -1613,8 +1614,9 @@ async fn snapshot_tree(repo: &TurnRepo, nested: &Nested) -> Result<String> {
     // The repository's own index, when it has one, so only files that changed are read again.
     let own_index = repo.git_dir.join("index");
     if own_index.is_file() {
-        copy_index(&own_index, &index)
-            .await
+        let (from, to) = (own_index, index.clone());
+        tokio::task::spawn_blocking(move || copy_index(&from, &to))
+            .await?
             .context("the repository's index could not be copied")?;
     } else {
         output_of(
@@ -1676,17 +1678,6 @@ async fn snapshot_tree(repo: &TurnRepo, nested: &Nested) -> Result<String> {
         bail!("git write-tree gave no tree id");
     }
     Ok(tree)
-}
-
-/// Copies a repository's index with its modification time. Git compares that time with the one the
-/// index has for each file, and reads a file again only when the index is no newer, to the second.
-/// So a copy dated now, as Linux makes one, hides an edit of the same size made in that second.
-async fn copy_index(index: &Path, copy: &Path) -> std::io::Result<()> {
-    // Read first: an index written meanwhile then only makes git read more files again.
-    let written = tokio::fs::metadata(index).await?.modified()?;
-    tokio::fs::copy(index, copy).await?;
-    // Opened to read: the copy of an index that nobody may write is one too.
-    std::fs::File::open(copy)?.set_modified(written)
 }
 
 /// The pathspecs that leave `folder` and all that is in it out of a `git add`. Git refuses a path in
