@@ -19,10 +19,12 @@
 //!   ([`TurnFolder::begin`], [`TurnFolder::changes`]):
 //!   - the files a save sends: what differs between two trees of the clone's repository, as the
 //!     turn began and as it ended, so ignored files stay out, as a status delta leaves them out,
-//!     and a commit Claude Code made in its copy counts too;
+//!     and a commit Claude Code made in its copy counts too. A file both trees hold the same of
+//!     counts where its bytes changed all the same, such as its line endings alone;
 //!   - everything else: what differs between two walks of the folder, its ignored files, Claude
 //!     Code's own files, unpublishable files and nested repositories included, by kind, size and
-//!     modification time, which a clone keeps.
+//!     modification time, which a clone keeps. All that the turn changed is of this part when git
+//!     cannot read how the folder ended.
 //! - **Its save** merges the first part into the space's folder ([`plan_merge`],
 //!   `workspace_commit::save_turn_folder`): a path the space's folder still holds as the turn
 //!   found it takes the turn's version, a text file both changed merges three ways, and anything
@@ -676,7 +678,11 @@ impl TurnRepo {
 
     /// `git` in this repository, with its hooks and file monitor off, only the allowlisted
     /// environment, and stat checks that a clone keeps: a clone's files have new inodes and change
-    /// times, but their sizes and modification times are the space folder's.
+    /// times, but their sizes and modification times are the space folder's. The person's own
+    /// attributes, and settings for line endings, Git LFS and a partial checkout, are off: the
+    /// origin's git reads none of them and stores a file's bytes as they are, and with them a file
+    /// nobody changed could read as changed, or git would stop where a program of theirs is not to be
+    /// found, or at a new file outside the folders checked out.
     fn git(&self, args: &[&str], index: Option<&Path>) -> tokio::process::Command {
         let mut command = tokio::process::Command::new("git");
         command
@@ -691,6 +697,20 @@ impl TurnRepo {
                 "core.trustctime=false",
                 "-c",
                 "core.quotePath=false",
+                "-c",
+                "core.attributesFile=/dev/null",
+                "-c",
+                "core.autocrlf=false",
+                "-c",
+                "core.eol=native",
+                "-c",
+                "core.safecrlf=false",
+                "-c",
+                "core.sparseCheckout=false",
+                "-c",
+                "filter.lfs.process=",
+                "-c",
+                "filter.lfs.required=false",
             ])
             .arg("--git-dir")
             .arg(&self.git_dir)
@@ -959,6 +979,8 @@ pub(crate) struct Started {
 struct Inner {
     path: PathBuf,
     repo: TurnRepo,
+    /// The space's folder, which it is a clone of.
+    space_folder: PathBuf,
     /// Claude Code started in the folder ([`TurnFolder::running`]), so it may hold the turn's
     /// changes.
     ran: AtomicBool,
@@ -1027,6 +1049,7 @@ impl TurnFolder {
         .map_err(|error| anyhow!("the turn folder task failed: {error}"))??;
         let folder = Self(Arc::new(Inner {
             repo: repo.in_folder(&path),
+            space_folder: repo.work_tree.clone(),
             path,
             ran: AtomicBool::new(false),
             done: AtomicBool::new(false),
@@ -1074,6 +1097,7 @@ impl TurnFolder {
         Self(Arc::new(Inner {
             path: folder.to_path_buf(),
             repo: TurnRepo::of(folder).expect("a repository"),
+            space_folder: folder.to_path_buf(),
             ran: AtomicBool::new(false),
             done: AtomicBool::new(false),
         }))
@@ -1115,7 +1139,7 @@ impl TurnFolder {
     /// What the turn changed since it began ([`TurnChanges`]); `None` when the folder cannot be
     /// read.
     pub(super) async fn changes(&self, started: &Started) -> Option<TurnChanges> {
-        changes_in(&self.0.repo, started).await
+        changes_in(&self.0.repo, started, &self.0.space_folder).await
     }
 
     /// Says the turn's changes reached the space's folder: its record goes, and the folder is
@@ -1175,7 +1199,8 @@ impl TurnFolder {
 /// What a turn changed in its folder.
 #[derive(Debug, Default)]
 pub(super) struct TurnChanges {
-    /// The files a save sends: what differs between its first tree and its last, in path order.
+    /// The files a save sends, in path order: what differs between its first tree and its last, and
+    /// what the walks tell of files both hold the same of.
     pub(crate) files: Vec<CodexFileDescriptor>,
     /// What the turn found at each of them, as the space's folder held it ([`BaseEntry`]).
     pub(crate) found: BTreeMap<String, BaseEntry>,
@@ -1185,6 +1210,8 @@ pub(super) struct TurnChanges {
     /// `/apply` refuses ([`name_refused`]), by git's own names, in path order: they go with the
     /// rest ([`RestChange::keep_beside`]), and the save names them.
     pub(crate) refused: Vec<String>,
+    /// Whether git could not read how the folder ended. All the turn changed is in `rest` then.
+    pub(crate) unread: bool,
 }
 
 /// A change of a turn's beyond the files a save sends: a file, a link or a folder that is new,
@@ -1196,21 +1223,33 @@ pub(crate) struct RestChange {
     left: Option<WalkEntry>,
     /// What the turn found there, as the space's folder held it; `None` for nothing.
     found: Option<WalkEntry>,
-    /// Whether it is a file a save would send but `/apply` cannot take, for its name or past what
-    /// one `/apply` takes, so it never goes onto a recovery ref either: where the space's folder
-    /// changed it too, the turn's version is kept beside it ([`keep_beside`]). A record written
-    /// before this field was added has none.
+    /// Whether it is a file a save would send, but for its name, for what one `/apply` takes or
+    /// because git could not read how the folder ended, so it never goes onto a recovery ref either:
+    /// where the space's folder changed it too, the turn's version is kept beside it
+    /// ([`keep_beside`]). A record written before this field was added has none.
     #[serde(default)]
     keep_beside: bool,
 }
 
-async fn changes_in(repo: &TurnRepo, started: &Started) -> Option<TurnChanges> {
+async fn changes_in(
+    repo: &TurnRepo,
+    started: &Started,
+    space_folder: &Path,
+) -> Option<TurnChanges> {
     use crate::claude_code::saves::name_key;
+    let folder = repo.work_tree.clone();
+    let walked = tokio::task::spawn_blocking(move || walk_opened(&folder))
+        .await
+        .map_err(|error| anyhow!("the walk failed: {error}"))
+        .flatten();
+    let last_walk = match walked {
+        Ok(walk) => walk,
+        Err(error) => {
+            tracing::warn!(?error, "a turn folder's changes could not be read");
+            return None;
+        }
+    };
     let read = async {
-        let folder = repo.work_tree.clone();
-        let last_walk = tokio::task::spawn_blocking(move || walk_opened(&folder))
-            .await
-            .map_err(|error| anyhow!("the walk failed: {error}"))??;
         let nested = nested_repos([started.walk.as_ref(), &last_walk]);
         let last_tree = snapshot_tree(repo, &nested).await?;
         let (mut files, mut refused) = changed_files(repo, &started.first_tree, &last_tree).await?;
@@ -1253,12 +1292,7 @@ async fn changes_in(repo: &TurnRepo, started: &Started) -> Option<TurnChanges> {
                 && under_folders(&repo.work_tree, &file.workspace_path)
         });
         refused.retain(|path| !of_the_rest(path) && under_folders(&repo.work_tree, path));
-        let paths: Vec<String> = files
-            .iter()
-            .map(|file| file.workspace_path.clone())
-            .collect();
         let first = tree_listing(repo, &started.first_tree).await?;
-        let found = entries_in(repo, &first, &paths).await?;
         // Whatever either tree holds that a save could send is the trees' to tell; what the walks
         // add is the rest, unpublishable files among it.
         let mut tracked: HashSet<String> = first.keys().cloned().collect();
@@ -1266,35 +1300,94 @@ async fn changes_in(repo: &TurnRepo, started: &Started) -> Option<TurnChanges> {
         tracked.retain(|path| a_save_sends(path) && !of_the_rest(path));
         let tracked: HashSet<&str> = tracked.iter().map(String::as_str).collect();
         let mut rest = rest_of(&started.walk, &last_walk, &tracked);
-        // A file a save would send but for its name keeps the turn's version beside the space's
-        // where the space changed it too, unless it is one of Claude Code's own files or holds a
-        // Claude key, whose versions nothing keeps (3.8).
-        if !refused.is_empty() {
-            let kept_off =
-                crate::claude_code::saves::kept_off_all(&repo.work_tree, refused.clone()).await;
-            let beside: HashSet<&str> = refused
-                .iter()
-                .zip(&kept_off)
-                .filter(|(_, kept_off)| kept_off.is_none())
-                .map(|(path, _)| path.as_str())
-                .collect();
-            for change in &mut rest {
-                change.keep_beside = beside.contains(change.path.as_str());
+        let mut paths: Vec<String> = files
+            .iter()
+            .map(|file| file.workspace_path.clone())
+            .collect();
+        // Both trees hold the same of a file whose change git's conversions take back, as one of
+        // line endings alone, and of one the index says not to look at (`git update-index
+        // --assume-unchanged`). The walks tell of those.
+        let listed: HashSet<&str> = paths.iter().map(String::as_str).collect();
+        let untold: Vec<String> = started
+            .walk
+            .iter()
+            .filter(|(path, found)| {
+                found.kind == EntryKind::File
+                    && tracked.contains(path.as_str())
+                    && !listed.contains(path.as_str())
+                    && !last_walk.get(*path).is_some_and(|left| left.same_as(found))
+                    && under_folders(&repo.work_tree, path)
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        paths.extend(untold.iter().cloned());
+        let found = entries_in(repo, &first, &paths, space_folder, &started.walk).await?;
+        for path in untold {
+            let left = version_at(&repo.work_tree, &path);
+            // A new time alone is no change.
+            if version_oid(&left).flatten().as_ref() == found.get(&path).map(|entry| &entry.oid) {
+                continue;
             }
+            let kind = match left {
+                Version::Nothing => FileChangeKind::Deleted,
+                _ => FileChangeKind::Changed,
+            };
+            files.push(changed_file(path, kind));
         }
+        files.sort_by(|left, right| left.workspace_path.cmp(&right.workspace_path));
+        keep_these_beside(&mut rest, &repo.work_tree, refused.clone()).await;
         Ok::<_, anyhow::Error>(TurnChanges {
             files,
             found,
             rest,
             refused,
+            unread: false,
         })
     };
     match read.await {
         Ok(changes) => Some(changes),
         Err(error) => {
-            tracing::warn!(?error, "a turn folder's changes could not be read");
-            None
+            // Git stops at one file it cannot read, such as one in another encoding than its
+            // `.gitattributes` names, and would at each later start. No save takes anything then, and
+            // all that the walks tell goes into the space's folder.
+            tracing::warn!(
+                ?error,
+                "git could not read a turn folder's changes; all of them go with the rest"
+            );
+            let mut rest = rest_of(&started.walk, &last_walk, &HashSet::new());
+            let files = rest
+                .iter()
+                .filter(|change| !left_out_unnamed(&change.path))
+                .filter(|change| change.left.is_some_and(|left| left.kind == EntryKind::File))
+                .map(|change| change.path.clone())
+                .collect();
+            keep_these_beside(&mut rest, &repo.work_tree, files).await;
+            Some(TurnChanges {
+                rest,
+                unread: true,
+                ..TurnChanges::default()
+            })
         }
+    }
+}
+
+/// Says of `rest` which of the turn's versions go beside the space's where the space's folder changed
+/// the file too ([`RestChange::keep_beside`]): those of `files`, which a save would send but for
+/// their names or git, unless one is Claude Code's own file or holds a Claude key, whose versions
+/// nothing keeps (3.8).
+async fn keep_these_beside(rest: &mut [RestChange], turn_folder: &Path, files: Vec<String>) {
+    if files.is_empty() {
+        return;
+    }
+    let kept_off = crate::claude_code::saves::kept_off_all(turn_folder, files.clone()).await;
+    let beside: HashSet<&str> = files
+        .iter()
+        .zip(&kept_off)
+        .filter(|(_, kept_off)| kept_off.is_none())
+        .map(|(path, _)| path.as_str())
+        .collect();
+    for change in rest {
+        change.keep_beside = beside.contains(change.path.as_str());
     }
 }
 
@@ -1517,8 +1610,8 @@ fn left_out_of_add(folder: &str) -> [String; 2] {
 /// What a tree held at a path, as a turn folder's save reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BaseEntry {
-    /// The blob id of the file's bytes as the folder held them ([`working_bytes`]), which is
-    /// what the origin compares an `expected` id with.
+    /// The blob id of the file's bytes as the folder held them ([`entries_in`]), which is what the
+    /// origin compares an `expected` id with.
     pub(crate) oid: String,
     /// The blob's id in the repository, from which [`working_bytes`] reads it again.
     tree_oid: String,
@@ -1665,35 +1758,55 @@ async fn tree_listing(repo: &TurnRepo, tree: &str) -> Result<BTreeMap<String, (S
     Ok(listing)
 }
 
-/// What `listing`, a tree's ([`tree_listing`]), held at each of `paths`: an entry for a file or a
-/// link, none for a path it did not hold as one.
+/// What the turn found at each of `paths`: an entry for a file or a link, none for a path that was
+/// neither. A file that `space_folder` still holds by its size and time in `walk`, the first one, is
+/// the very one the turn found. Of any other, `listing` has what git stored, the first tree's
+/// ([`tree_listing`]), and reading that back through git's conversions does not always give the bytes
+/// it was: a file with CRLF line endings that git is to store with LF comes back with LF.
 async fn entries_in(
     repo: &TurnRepo,
     listing: &BTreeMap<String, (String, String)>,
     paths: &[String],
+    space_folder: &Path,
+    walk: &Walk,
 ) -> Result<BTreeMap<String, BaseEntry>> {
     let mut entries = BTreeMap::new();
     for path in paths {
-        let Some((mode, tree_oid)) = listing.get(path) else {
-            continue;
+        let stored = listing.get(path);
+        let link = stored.is_some_and(|(mode, _)| mode == "120000");
+        let in_the_space = (!link)
+            .then(|| oid_if_untouched(space_folder, path, walk))
+            .flatten();
+        let oid = match (&in_the_space, stored) {
+            (Some(oid), _) => oid.clone(),
+            (None, Some((_, tree_oid))) if link => tree_oid.clone(),
+            (None, Some((_, tree_oid))) => {
+                let bytes = working_bytes(repo, tree_oid, path).await?;
+                origin_http_server::workspace_git::blob_oid(&bytes)
+            }
+            (None, None) => continue,
         };
-        let link = mode == "120000";
-        let oid = if link {
-            tree_oid.clone()
-        } else {
-            let bytes = working_bytes(repo, tree_oid, path).await?;
-            origin_http_server::workspace_git::blob_oid(&bytes)
-        };
+        let tree_oid = stored.map_or_else(|| oid.clone(), |(_, tree_oid)| tree_oid.clone());
         entries.insert(
             path.clone(),
             BaseEntry {
                 oid,
-                tree_oid: tree_oid.clone(),
+                tree_oid,
                 link,
             },
         );
     }
     Ok(entries)
+}
+
+/// The blob id of the file at `path` in `space_folder`, if it is still the one that `walk` found
+/// there when the turn began, by its size and modification time.
+fn oid_if_untouched(space_folder: &Path, path: &str, walk: &Walk) -> Option<String> {
+    let found = walk.get(path)?;
+    let oid = version_oid(&version_at(space_folder, path))??;
+    // Looked at after the read: a write in between gave the file a new time.
+    let now = WalkEntry::of(&std::fs::symlink_metadata(space_folder.join(path)).ok()?);
+    now.same_as(found).then_some(oid)
 }
 
 /// The bytes of the blob `oid` as the folder held them at `path`: through the repository's
@@ -2404,7 +2517,7 @@ pub(crate) async fn recover<P, PF, K, KF, G>(
                 first_tree: record.first_tree.clone(),
                 walk: Arc::new(record.walk.clone()),
             };
-            let Some(mut changes) = changes_in(&repo, &started).await else {
+            let Some(mut changes) = changes_in(&repo, &started, space_folder).await else {
                 tracing::warn!(
                     folder = %folder.display(),
                     "a turn folder a stopped process left could not be read; it stays"
@@ -2673,9 +2786,15 @@ mod tests {
     /// A turn folder over `folder` itself, as a test's own, where Claude Code ran: no clone, and
     /// nothing removed until it is done.
     fn turn_folder_at(folder: &Path) -> TurnFolder {
+        turn_folder_of(folder, folder)
+    }
+
+    /// [`turn_folder_at`] of a turn in the space of `space_folder`.
+    fn turn_folder_of(space_folder: &Path, folder: &Path) -> TurnFolder {
         TurnFolder(Arc::new(Inner {
             path: folder.to_path_buf(),
             repo: TurnRepo::of(folder).expect("a repository"),
+            space_folder: space_folder.to_path_buf(),
             ran: AtomicBool::new(true),
             done: AtomicBool::new(false),
         }))
@@ -5119,6 +5238,193 @@ mod tests {
         }
     }
 
+    /// A change of the turn's that git does not tell is sent all the same, with the bytes the turn
+    /// left: one of line endings alone in a file `.gitattributes` calls text, one that a filter takes
+    /// out, and one of a file the index says not to look at, its removal too. A new time alone is no
+    /// change. What the turn found is what the space's folder still holds, whatever git stores of it,
+    /// so a save takes each of them, and so does a put. A save takes the files the turn stopped
+    /// ignoring too, changed or not.
+    #[tokio::test]
+    async fn a_change_that_git_does_not_tell_is_sent_all_the_same() {
+        let turn = tempfile::tempdir().expect("turn");
+        let space = tempfile::tempdir().expect("space");
+        let found = [
+            (".gitattributes", "*.md text\n*.nb filter=strip\n"),
+            (".gitignore", "*.local\n"),
+            ("edited.md", "one\r\ntwo\r\n"),
+            ("ends.md", "one\r\ntwo\r\n"),
+            ("flagged-gone.txt", "found\n"),
+            ("flagged.txt", "found\n"),
+            ("notes.local", "found\n"),
+            ("other.local", "found\n"),
+            ("run.nb", "code\noutput 1\n"),
+            ("touched.md", "one\r\ntwo\r\n"),
+        ];
+        git_in(turn.path(), &["init", "-q", "-b", "main"]);
+        for (setting, value) in [("clean", "sed -e /output/d"), ("smudge", "cat")] {
+            let setting = format!("filter.strip.{setting}");
+            git_in(turn.path(), &["config", &setting, value]);
+        }
+        repository(turn.path(), &found);
+        for flagged in ["flagged-gone.txt", "flagged.txt"] {
+            let flag = ["update-index", "--assume-unchanged", flagged];
+            git_in(turn.path(), &flag);
+        }
+        for (path, content) in found {
+            std::fs::write(space.path().join(path), content).expect("space");
+        }
+        same_times(turn.path(), space.path(), &found.map(|(path, _)| path));
+        let folder = turn_folder_of(space.path(), turn.path());
+        let started = folder.begin().await.expect("began");
+
+        let left = [
+            (".gitignore", "\n"),
+            ("edited.md", "one\r\ntwo\r\nthree\r\n"),
+            ("ends.md", "one\ntwo\n"),
+            ("flagged.txt", "the turn's\n"),
+            ("notes.local", "the turn's\n"),
+            ("other.local", "found\n"),
+            ("run.nb", "code\noutput 2\n"),
+        ];
+        let touched = ("touched.md", "one\r\ntwo\r\n");
+        for (path, content) in left.iter().chain(&[touched]) {
+            std::fs::write(turn.path().join(path), content).expect("turn");
+        }
+        std::fs::remove_file(turn.path().join("flagged-gone.txt")).expect("turn");
+        let changes = folder.changes(&started).await.expect("changes");
+        let plan = plan_merge(
+            &folder,
+            space.path(),
+            &changes.files,
+            &changes.found,
+            "alpha",
+        )
+        .await
+        .expect("plan");
+        let writes: Vec<(&str, &str)> = plan
+            .writes
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), std::str::from_utf8(bytes).expect("text")))
+            .collect();
+        assert_eq!(writes, left);
+        assert_eq!(plan.deletes, ["flagged-gone.txt"]);
+        assert!(plan.kept.is_empty(), "{:?}", plan.kept);
+        assert_eq!(changes.files.len(), left.len() + 1, "{:?}", changes.files);
+
+        let (files, expected) = unsaved_changes(turn.path(), &changes.files, &changes.found);
+        let put = put_into(space.path().to_path_buf(), Arc::default());
+        assert_eq!(put(files, expected).await, Some(Vec::new()));
+        folder.done();
+    }
+
+    /// A file git cannot read at the turn's end, here one in another encoding than its
+    /// `.gitattributes` names, keeps no change of the turn's in its folder: no save takes them, and
+    /// all of them go into the space's folder with the rest. Where the space changed a file too that a
+    /// save would send, the turn's version goes beside it. A start that finds such a folder does the
+    /// same.
+    #[tokio::test]
+    async fn what_git_cannot_read_sends_all_the_turns_changes_with_the_rest() {
+        for recovered in [false, true] {
+            let turn = tempfile::tempdir().expect("turn");
+            let space = tempfile::tempdir().expect("space");
+            let found = [
+                (".gitattributes", "*.u16 working-tree-encoding=UTF-16\n"),
+                ("both.md", "found\n"),
+                ("dist/app.js", "found\n"),
+                ("gone.md", "found\n"),
+                ("one.md", "found\n"),
+            ];
+            repository(turn.path(), &found);
+            std::fs::create_dir(space.path().join("dist")).expect("space");
+            for (path, content) in found {
+                std::fs::write(space.path().join(path), content).expect("space");
+            }
+            same_times(turn.path(), space.path(), &found.map(|(path, _)| path));
+            let folder = turn_folder_of(space.path(), turn.path());
+            let started = folder.begin().await.expect("began");
+            for path in ["both.md", "dist/app.js", "new.u16", "one.md"] {
+                std::fs::write(turn.path().join(path), "the turn's\n").expect("turn");
+            }
+            std::fs::remove_file(turn.path().join("gone.md")).expect("turn");
+            for path in ["both.md", "dist/app.js"] {
+                std::fs::write(space.path().join(path), "the space's\n").expect("space");
+            }
+
+            if recovered {
+                drop(folder);
+                let given = Arc::new(parking_lot::Mutex::new(Vec::new()));
+                recover(
+                    Leftover {
+                        folder: turn.path().to_path_buf(),
+                        record: record_of(turn.path()),
+                    },
+                    space.path(),
+                    ROOMY,
+                    put_into(space.path().to_path_buf(), given.clone()),
+                    keep_all,
+                    async {},
+                )
+                .await;
+                assert!(given.lock().is_empty(), "{:?}", given.lock());
+            } else {
+                let changes = folder.changes(&started).await.expect("changes");
+                assert!(changes.unread && changes.files.is_empty(), "{changes:?}");
+                let (brought, waits) = folder
+                    .bring_in_rest(&started, space.path(), &changes.rest, &[], async {})
+                    .await;
+                assert_eq!(waits, 0, "{brought:?}");
+                drop(folder);
+            }
+            assert!(gone(turn.path()), "recovered: {recovered}");
+            let versions = [
+                ("both (Claude Code's version).md", Some("the turn's\n")),
+                ("both.md", Some("the space's\n")),
+                ("dist/app (Claude Code's version).js", None),
+                ("dist/app.js", Some("the space's\n")),
+                ("gone.md", None),
+                ("new.u16", Some("the turn's\n")),
+                ("one.md", Some("the turn's\n")),
+            ];
+            for (path, version) in versions {
+                let held = read(space.path().join(path));
+                assert_eq!(held.as_deref(), version, "{path}, recovered: {recovered}");
+            }
+        }
+    }
+
+    /// A file the turn made that its owner cannot read stops git too, and waits in the turn's folder
+    /// alone: what else the turn changed is in the space's folder by then.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_its_owner_cannot_read_waits_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let turn = tempfile::tempdir().expect("turn");
+        let space = tempfile::tempdir().expect("space");
+        repository(turn.path(), &[("notes.md", "found\n")]);
+        std::fs::write(space.path().join("notes.md"), "found\n").expect("space");
+        same_times(turn.path(), space.path(), &["notes.md"]);
+        let folder = turn_folder_of(space.path(), turn.path());
+        let started = folder.begin().await.expect("began");
+        let closed = turn.path().join("closed.md");
+        for path in [&closed, &turn.path().join("notes.md")] {
+            std::fs::write(path, "the turn's\n").expect("turn");
+        }
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).expect("mode");
+        // The root user reads it all the same.
+        if std::fs::read(&closed).is_err() {
+            let changes = folder.changes(&started).await.expect("changes");
+            assert!(changes.unread && changes.files.is_empty(), "{changes:?}");
+            let (brought, waits) = folder
+                .bring_in_rest(&started, space.path(), &changes.rest, &[], async {})
+                .await;
+            assert_eq!(waits, 1, "{brought:?}");
+            assert_eq!(rest_left_in(turn.path()), ["closed.md"]);
+            let notes = read(space.path().join("notes.md"));
+            assert_eq!(notes.as_deref(), Some("the turn's\n"));
+        }
+        folder.done();
+    }
+
     /// A turn begins in a space that ignores `.instafy/`, or a folder with a repository in it, as the
     /// worktrees that Claude Code makes in `.claude/worktrees` are, though git refuses a path in an
     /// ignored folder. What it changed elsewhere is sent, also next to a worktree whose name reads as
@@ -5187,6 +5493,85 @@ mod tests {
         )
         .await;
         assert_eq!(*given.lock(), sent);
+    }
+
+    /// The person's own git settings change nothing in a turn's save, as they change nothing in the
+    /// origin's: line endings to convert, or to refuse, Git LFS, which never runs, a filter of their
+    /// own with no program to run, and a checkout of some folders only. The repository's own config
+    /// has them here, which git reads as it reads theirs.
+    #[tokio::test]
+    async fn the_persons_git_settings_change_nothing_in_a_save() {
+        let turn = tempfile::tempdir().expect("turn");
+        let space = tempfile::tempdir().expect("space");
+        let files = [
+            (
+                ".gitattributes",
+                "*.psd filter=lfs diff=lfs merge=lfs -text\ntext*.md text\n",
+            ),
+            ("crlf.md", "one\r\ntwo\r\n"),
+            ("lf.md", "one\ntwo\n"),
+            ("text.md", "one\ntwo\n"),
+        ];
+        repository(turn.path(), &files);
+        for (path, content) in files {
+            std::fs::write(space.path().join(path), content).expect("space");
+        }
+        let person = tempfile::tempdir().expect("the person's");
+        let attributes = person.path().join("attributes");
+        std::fs::write(&attributes, "*.md filter=own\n").expect("the person's");
+        let lfs_ran = person.path().join("lfs-ran");
+        let lfs = format!("touch '{}'", lfs_ran.display());
+        let checked_out = turn.path().join(".git/info/sparse-checkout");
+        std::fs::write(checked_out, "/*\n!/*/\n").expect("the repository's");
+        for (setting, value) in [
+            ("core.attributesFile", attributes.to_str().expect("a path")),
+            ("core.autocrlf", "true"),
+            ("core.eol", "crlf"),
+            ("core.safecrlf", "true"),
+            ("core.sparseCheckout", "true"),
+            ("core.sparseCheckoutCone", "true"),
+            ("filter.own.clean", "no-such-program"),
+            ("filter.own.required", "true"),
+            ("filter.lfs.clean", "no-such-program clean"),
+            ("filter.lfs.smudge", "no-such-program smudge"),
+            ("filter.lfs.process", lfs.as_str()),
+            ("filter.lfs.required", "true"),
+        ] {
+            git_in(turn.path(), &["config", setting, value]);
+        }
+        let folder = turn_folder_at(turn.path());
+        let started = folder.begin().await.expect("began");
+        let left = [
+            ("apart/new.md", "new\n"),
+            ("crlf.md", "one\r\ntwo\r\nthree\r\n"),
+            ("lf.md", "one\ntwo\nthree\n"),
+            ("new.psd", "a picture\n"),
+            ("text-new.md", "one\r\ntwo\r\n"),
+            ("text.md", "one\ntwo\nthree\n"),
+        ];
+        std::fs::create_dir(turn.path().join("apart")).expect("turn");
+        for (path, content) in left {
+            std::fs::write(turn.path().join(path), content).expect("turn");
+        }
+        let changes = folder.changes(&started).await.expect("changes");
+        let plan = plan_merge(
+            &folder,
+            space.path(),
+            &changes.files,
+            &changes.found,
+            "alpha",
+        )
+        .await
+        .expect("plan");
+        let writes: Vec<(&str, &str)> = plan
+            .writes
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), std::str::from_utf8(bytes).expect("text")))
+            .collect();
+        assert_eq!(writes, left);
+        assert!(plan.kept.is_empty(), "{:?}", plan.kept);
+        assert!(!lfs_ran.exists(), "Git LFS ran");
+        folder.done();
     }
 
     /// A space whose repository tracks a submodule that holds a repository of its own, as a recursive
@@ -5860,6 +6245,7 @@ mod tests {
             std::fs::read_to_string(path.join(".env")).ok().as_deref(),
             Some("LOCAL=1\n")
         );
+        assert_eq!(folder.0.space_folder, space);
         assert_eq!(git_in(&path, &["status", "--porcelain"]), "");
         assert_eq!(
             git_in(&path, &["config", "core.checkStat"]).trim(),

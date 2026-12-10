@@ -711,6 +711,25 @@ impl Space {
             .collect()
     }
 
+    /// The folder each of the turns' calls ran in, in order.
+    fn print_folders(&self) -> Vec<String> {
+        (0..)
+            .map(|n| self.root.join(format!("record/call-{n}")))
+            .take_while(|call| call.join("done").exists())
+            .filter(|call| {
+                std::fs::read(call.join("argv"))
+                    .unwrap()
+                    .starts_with(b"--print\0")
+            })
+            .map(|call| {
+                std::fs::read_to_string(call.join("cwd"))
+                    .unwrap()
+                    .trim()
+                    .to_string()
+            })
+            .collect()
+    }
+
     /// The `CLAUDE_CONFIG_DIR` each of the turns' calls ran with, in order: its login's folder,
     /// or none for Claude Code's usual folder.
     fn print_config_dirs(&self) -> Vec<Option<String>> {
@@ -1624,45 +1643,55 @@ fn a_preflight_failure_names_the_folder_only_relative_to_itself() {
 
 /// A run that went well whose folder's `git status` cannot be read at its end saves nothing: its
 /// reply is delivered, with a note under it that its changes stayed on this computer (3.8,
-/// step 1).
+/// step 1). So does one of a folder of its own, whose changes go into the space's folder then
+/// (11.23).
 #[test]
 fn a_turn_whose_changes_cannot_be_read_saves_nothing_and_says_so() {
     static LATCH: AtomicBool = AtomicBool::new(false);
     on_a_worker_stack(async {
-        let space = Space::new(&LATCH).await;
-        space.scenario("status-unreadable");
-        let job = space.job();
-        space.handle(job.clone(), 0).await;
+        for of_its_own in [false, cfg!(target_os = "macos")] {
+            let space = Space::new(&LATCH).await;
+            space.scenario("status-unreadable");
+            #[cfg(target_os = "macos")]
+            let _origin = match of_its_own {
+                true => Some(space.turn_folders_on().await),
+                false => None,
+            };
+            let job = space.job();
+            space.handle(job.clone(), 0).await;
 
-        let completion = space.completion(job.id);
-        assert_eq!(completion["outcome"], "succeeded", "{completion:#}");
-        assert_eq!(completion["summary"], "Renamed the project in README.md.");
-        let files = artifact(&completion, "apply/files").expect("the turn's files");
-        assert_eq!(files["files"], json!([]), "{files:#}");
-        assert!(artifact(&completion, "origin/apply").is_none());
-        assert!(space.origin_requests.lock().is_empty());
-        assert!(space.requests_to("/lease/acquire").is_empty());
-        let steps = space.requests_to("/agent/message");
-        let note = steps
-            .iter()
-            .find(|step| step["metadata"]["kind"] == "claude_code_changes_not_saved")
-            .expect("a note that the changes stayed on this computer");
-        assert_eq!(note["metadata"]["reason"], "status_unreadable");
-        assert_eq!(
-            note["metadata"]["presentation"],
-            json!({ "placement": "reply_note" })
-        );
-        assert!(
-            note["content"]
-                .as_str()
-                .unwrap()
-                .starts_with("Claude Code's changes stayed on this computer"),
-            "{note:#}"
-        );
-        assert_eq!(
-            space.read("README.md").as_deref(),
-            Some("# Demo, renamed\n")
-        );
+            let completion = space.completion(job.id);
+            assert_eq!(completion["outcome"], "succeeded", "{completion:#}");
+            assert_eq!(completion["summary"], "Renamed the project in README.md.");
+            let ran_there = space.print_folders() == [space.folder.display().to_string()];
+            assert_eq!(ran_there, !of_its_own);
+            let files = artifact(&completion, "apply/files").expect("the turn's files");
+            assert_eq!(files["files"], json!([]), "{files:#}");
+            assert!(artifact(&completion, "origin/apply").is_none());
+            assert!(space.origin_requests.lock().is_empty());
+            assert!(space.requests_to("/lease/acquire").is_empty());
+            let steps = space.requests_to("/agent/message");
+            let note = steps
+                .iter()
+                .find(|step| step["metadata"]["kind"] == "claude_code_changes_not_saved")
+                .expect("a note that the changes stayed on this computer");
+            assert_eq!(note["metadata"]["reason"], "status_unreadable");
+            assert_eq!(
+                note["metadata"]["presentation"],
+                json!({ "placement": "reply_note" })
+            );
+            assert!(
+                note["content"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Claude Code's changes stayed on this computer"),
+                "{note:#}"
+            );
+            assert_eq!(
+                space.read("README.md").as_deref(),
+                Some("# Demo, renamed\n")
+            );
+        }
     });
 }
 
@@ -1776,22 +1805,7 @@ fn a_turn_whose_folder_cannot_be_cloned_runs_in_the_spaces_folder_alone_and_says
             space.read("README.md").as_deref(),
             Some("# Demo, renamed\n")
         );
-        let print_cwds: Vec<String> = (0..)
-            .map(|n| space.root.join(format!("record/call-{n}")))
-            .take_while(|call| call.join("done").exists())
-            .filter(|call| {
-                std::fs::read(call.join("argv"))
-                    .unwrap()
-                    .starts_with(b"--print\0")
-            })
-            .map(|call| {
-                std::fs::read_to_string(call.join("cwd"))
-                    .unwrap()
-                    .trim()
-                    .to_string()
-            })
-            .collect();
-        assert_eq!(print_cwds, [space.folder.display().to_string()]);
+        assert_eq!(space.print_folders(), [space.folder.display().to_string()]);
         let steps = space.requests_to("/agent/message");
         let note = steps
             .iter()
@@ -1815,6 +1829,45 @@ fn a_turn_whose_folder_cannot_be_cloned_runs_in_the_spaces_folder_alone_and_says
             std::fs::read_dir(place).unwrap().count(),
             0,
             "no turn folder"
+        );
+    });
+}
+
+/// A turn whose start git cannot read, here for a file that is not in the encoding its
+/// `.gitattributes` names, runs in the space's folder too: no state of a space keeps Claude Code
+/// from starting only because it would have had a folder of its own (11.23).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_turn_whose_start_git_cannot_read_runs_in_the_spaces_folder() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    on_a_worker_stack(async {
+        let space = Space::new(&LATCH).await;
+        space.scenario("success");
+        let _origin = space.turn_folders_on().await;
+        for (path, content) in [
+            (".gitattributes", "*.utf16 working-tree-encoding=UTF-16\n"),
+            ("broken.utf16", "no byte order mark\n"),
+        ] {
+            std::fs::write(space.folder.join(path), content).unwrap();
+        }
+        let job = space.job();
+        space.handle(job.clone(), 0).await;
+
+        let completion = space.completion(job.id);
+        assert_eq!(completion["outcome"], "succeeded", "{completion:#}");
+        assert_eq!(space.print_folders(), [space.folder.display().to_string()]);
+        assert_eq!(
+            space.read("README.md").as_deref(),
+            Some("# Demo, renamed\n")
+        );
+        let steps = space.requests_to("/agent/message");
+        let note = steps
+            .iter()
+            .find(|step| step["metadata"]["kind"] == "claude_code_no_turn_folder")
+            .expect("a note that the turn had no folder of its own");
+        assert_eq!(
+            note["content"],
+            "Instafy couldn't make this turn a folder of its own, so Claude Code worked in the space's folder, one turn at a time."
         );
     });
 }

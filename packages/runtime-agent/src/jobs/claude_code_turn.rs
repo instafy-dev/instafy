@@ -368,18 +368,27 @@ impl JobProcessor {
             .ready_the_space_folder(registration, job, project_id, commit_to_workspace, mode)
             .await?;
         // A turn of its own folder runs in a clone of the space's folder as it is now (11.23),
-        // beside the others until it ends. One whose clone fails runs in the space's folder
-        // instead, alone there as a turn without one is, and says why. A clone refused for want
-        // of permission keeps this runtime to one turn at a time until a clone is made again
-        // (`note_turn_folder_clone`). A Stop that came meanwhile ends the turn before it clones.
+        // beside the others until it ends. It reads how the folder begins and writes it beside it,
+        // so what the turn changed reaches the space's folder whatever happens to this process
+        // (`turn_folder::TurnFolder::begin`). One whose clone fails, or whose start git cannot
+        // read, runs in the space's folder instead, alone there as a turn without one is, and says
+        // why. A clone refused for want of permission keeps this runtime to one turn at a time
+        // until a clone is made again (`note_turn_folder_clone`). A Stop that came meanwhile ends
+        // the turn before it clones.
         let mut without_a_folder = None;
-        let turn_folder = match turn_folders.as_ref() {
+        let isolated = match turn_folders.as_ref() {
             Some((place, _, repo)) => {
                 ensure_lease_held(cancel_signal.as_ref(), "before the turn's folder was made")?;
-                match turn_folder::TurnFolder::clone_of(place, repo, &turn_folder_name(job)).await {
-                    Ok(turn_folder) => {
+                let begun = async {
+                    let name = turn_folder_name(job);
+                    let turn_folder = turn_folder::TurnFolder::clone_of(place, repo, &name).await?;
+                    let started = turn_folder.begin().await?;
+                    Ok::<_, anyhow::Error>((turn_folder, started))
+                };
+                match begun.await {
+                    Ok(begun) => {
                         self.note_turn_folder_clone(lane, false);
-                        Some(turn_folder)
+                        Some(begun)
                     }
                     Err(error) => {
                         drop(beside_the_others.take());
@@ -431,9 +440,9 @@ impl JobProcessor {
             workspace_token,
             mut not_saved,
         } = ready;
-        let folder: PathBuf = turn_folder
+        let folder: PathBuf = isolated
             .as_ref()
-            .map(|turn_folder| turn_folder.path().to_path_buf())
+            .map(|(turn_folder, _)| turn_folder.path().to_path_buf())
             .unwrap_or_else(|| space_folder.clone());
 
         // 4. The pre-flight: no project configuration, unsafe import or link (3.9). It refuses a
@@ -464,34 +473,14 @@ impl JobProcessor {
                 Vec::new(),
             ));
         };
-        // A turn of its own folder reads how it began, and writes it beside the folder, so what
-        // the turn changed reaches the space's folder whatever happens to this process
-        // (`turn_folder::TurnFolder::begin`).
-        let started = match turn_folder.as_ref() {
-            Some(turn_folder) => match turn_folder.begin().await {
-                Ok(started) => Some(started),
-                Err(error) => {
-                    warn!(job_id = %job.id, ?error, "a turn folder's start could not be read");
-                    return Err(lane_error(
-                        LaneFailure::new(
-                            FailureCode::PreflightFailed,
-                            "Instafy couldn't read the state of this space's folder, so Claude Code didn't start.",
-                        ),
-                        Vec::new(),
-                    ));
-                }
-            },
-            None => None,
-        };
-        match turn_folder.as_ref() {
-            Some(turn_folder) => turn_start.record_local_engine_turn_in(
+        match isolated.as_ref() {
+            Some((turn_folder, _)) => turn_start.record_local_engine_turn_in(
                 turn_folder.clone(),
                 &git_status_before,
                 &space_folder,
             ),
             None => turn_start.record_local_engine_turn(&folder, &git_status_before),
         }
-        let isolated = turn_folder.zip(started);
         let mut held_pages = space_pages::HeldPages::of_turn(
             &folder,
             job.conversation_id.as_ref(),
@@ -687,11 +676,7 @@ impl JobProcessor {
                 Some(after) => {
                     files = status_delta_files_for_checkpoint(&git_status_before, &after, &[]);
                 }
-                None => status_steps.push(status_step(
-                    "Claude Code's changes stayed on this computer and weren't saved to the space: Instafy couldn't read what changed in this space's folder.".to_string(),
-                    "claude_code_changes_not_saved",
-                    json!({ "reason": "status_unreadable" }),
-                )),
+                None => status_steps.push(changes_unreadable_step()),
             }
             held_pages.leave_out_held(&mut files);
             let reasons = kept_off_all(
@@ -947,6 +932,16 @@ fn turn_agent_handle(job: &LeaseJob) -> String {
         .and_then(JsonValue::as_str)
         .unwrap_or("agent")
         .to_string()
+}
+
+/// The note of a turn whose changes git could not read at its end, so no save sent them (3.8, step
+/// 1). They are in the space's folder, also those of a turn of its own folder (11.23).
+fn changes_unreadable_step() -> JobMessage {
+    status_step(
+        "Claude Code's changes stayed on this computer and weren't saved to the space: Instafy couldn't read what changed in this space's folder.".to_string(),
+        "claude_code_changes_not_saved",
+        json!({ "reason": "status_unreadable" }),
+    )
 }
 
 /// The note of a save that merged the turn's changes with the space's (11.23).
@@ -1305,6 +1300,11 @@ impl JobProcessor {
             ));
             return Ok(saving);
         };
+        // Git could not read how the folder ended: all of it goes in with the rest, unsaved, as a
+        // turn that ran in the space's folder leaves it there.
+        if changes.unread {
+            saving.status_steps.push(changes_unreadable_step());
+        }
         let held = leave_out_held(turn.held_pages, &mut changes);
         // Claude Code's own files, and files that hold a Claude key, never reach the save: they
         // go into the space's folder with the rest, and stay on this computer (3.8).
