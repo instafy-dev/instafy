@@ -284,6 +284,14 @@ pub struct JobProcessor {
     turn_folder_place: std::sync::OnceLock<Option<turn_folder::TurnFolderPlace>>,
     /// Whether what an earlier process's turn folders left was taken up (`turn_folder::recover`).
     turn_folders_recovered: std::sync::atomic::AtomicBool,
+    /// The space's folder as Claude Code turns share it (11.23): turns that may have folders of
+    /// their own read it from their first step until they end, as does what an earlier process's
+    /// turn folders bring in; a turn that runs in it writes it, alone.
+    space_folder_turns: Arc<tokio::sync::RwLock<()>>,
+    /// Whether this runtime's last clone of a turn folder was refused for want of permission
+    /// (11.23): while it was, the runtime runs one Claude Code turn at a time
+    /// ([`Self::turns_at_once`]).
+    last_clone_refused: Mutex<bool>,
     isolated_workers: isolated_worker::IsolatedWorkerSettings,
     isolated_apply: AsyncMutex<()>,
     /// The executable that serves a granted turn's `provider-mcp`: this runtime-agent's own
@@ -6773,6 +6781,8 @@ impl JobProcessor {
             turn_folders: Mutex::new(None),
             turn_folder_place: std::sync::OnceLock::new(),
             turn_folders_recovered: std::sync::atomic::AtomicBool::new(false),
+            space_folder_turns: Arc::default(),
+            last_clone_refused: Mutex::new(false),
             isolated_workers: isolated_worker::IsolatedWorkerSettings::from_env(),
             isolated_apply: AsyncMutex::new(()),
             provider_mcp_program: None,
@@ -6894,6 +6904,13 @@ impl JobProcessor {
         self.turn_folders.lock().clone()
     }
 
+    /// The space's folder as Claude Code turns share it (`space_folder_turns`), for a test that
+    /// holds it as another turn does.
+    #[cfg(test)]
+    pub(crate) fn space_folder_turns(&self) -> Arc<tokio::sync::RwLock<()>> {
+        self.space_folder_turns.clone()
+    }
+
     /// Where this runtime's space's turn folders go, when a turn folder can be a clone of the
     /// space's folder here; worked out once, which removes what an earlier process left there.
     fn turn_folder_place(&self) -> Option<&turn_folder::TurnFolderPlace> {
@@ -6929,7 +6946,10 @@ impl JobProcessor {
         }
         let processor = self.clone();
         let space_folder = self.config.project_workspace_dir(&self.config.project_id);
+        let space_folder_turns = self.space_folder_turns.clone();
         tokio::spawn(async move {
+            // Beside the turns of folders of their own, never while a turn runs in the folder.
+            let _beside = space_folder_turns.read_owned().await;
             for leftover in leftovers {
                 let put_hold = hold.clone();
                 let queue_hold = hold.clone();
@@ -6959,13 +6979,32 @@ impl JobProcessor {
 
     /// How many Claude Code turns this runtime runs at once (docs/Local-Engine-Turns.md 11.23,
     /// D54): runtime-contracts' `MAX_TURNS_AT_ONCE` while it can give each a folder of its own,
-    /// with its own origin running in this process, and 1 otherwise.
+    /// with its own origin running in this process and its last clone not refused for want of
+    /// permission, and 1 otherwise.
     pub(crate) fn turns_at_once(&self) -> u64 {
-        if self.turn_folders().is_some() && self.turn_folder_place().is_some() {
+        let clone_refused = *self.last_clone_refused.lock();
+        self.turns_at_once_unless(clone_refused)
+    }
+
+    /// [`Self::turns_at_once`], given whether the last clone was refused for want of permission.
+    fn turns_at_once_unless(&self, clone_refused: bool) -> u64 {
+        if !clone_refused && self.turn_folders().is_some() && self.turn_folder_place().is_some() {
             runtime_contracts::claude_code_lane::MAX_TURNS_AT_ONCE
         } else {
             1
         }
+    }
+
+    /// Notes whether a turn's clone of the space's folder was refused for want of permission, and
+    /// says on `lane` how many turns this runtime runs at once from now on (11.23). While the last
+    /// clone was refused, every turn runs in the space's folder, one at a time, so the runtime
+    /// attests 1: the controller then holds further turns, rather than lease turns that could only
+    /// wait on this computer, until a clone is made again.
+    fn note_turn_folder_clone(&self, lane: &crate::claude_code::Lane, refused: bool) {
+        let mut last_clone_refused = self.last_clone_refused.lock();
+        *last_clone_refused = refused;
+        // Said while the note is held, so the last clone's number is the one said last.
+        lane.set_turns_at_once(self.turns_at_once_unless(refused));
     }
 
     /// The rolling saves of a write job, when it takes them (see
