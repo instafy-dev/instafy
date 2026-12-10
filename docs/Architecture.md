@@ -150,7 +150,9 @@ Providers that omit the phase still deliver their durable plain-text reply norma
 turns, worker/internal conversations, commentary, raw JSON fields and runtime sentinels are not
 shown, nor is a browser turn whose findings go back to the building turn, which posts no words
 of its own. Ambient evaluation/declined turns withhold drafts until that run has durable visible
-assistant speech, preserving the participation and billing decision.
+assistant speech, preserving the participation and billing decision. The first run of a turn that
+must run a command or a lookup drafts nothing until it has run one the runtime accepts: without
+it, the runtime asks for the answer again, and the next one may say something else.
 
 Studio shows a draft inside its turn's row, in the place the turn's reply takes, under the turn's
 activity line and above its cards, so a turn stays one row while its reply is written and the

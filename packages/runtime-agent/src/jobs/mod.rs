@@ -9467,11 +9467,16 @@ impl JobProcessor {
             .and_then(|progress| progress.reply_draft.clone())
             .filter(|_| drafts_reply)
             .map(|sender| {
-                reply_draft::ReplyDraftStream::start(
+                let mut draft = reply_draft::ReplyDraftStream::start(
                     sender,
                     codex_run_options.allow_plain_text_final_fallback,
                     draft_ends_at_finding_lines,
-                )
+                );
+                draft.wait_for_evidence(routing_evidence::AwaitedEvidence::new(
+                    evidence_requirements,
+                    pre_observed_evidence,
+                ));
+                draft
             });
 
         let mut streaming_context = progress_sender.as_ref().map(StepStream::of);
@@ -16340,7 +16345,9 @@ fn is_retryable_codex_upstream_summary(summary: &str) -> bool {
 /// results.", with no card and no browser behind it), or they list files that were never
 /// written. Any other answer asked for again may be a true account, such as "I can't change …
 /// here because it was made in another chat" before a retry for the files it didn't write: taken
-/// away as the retry began, it vanished, "Thinking…" came back, and it returned rewritten.
+/// away as the retry began, it vanished, "Thinking…" came back, and it returned rewritten. One
+/// asked for again for evidence it lacked was never shown
+/// ([`reply_draft::ReplyDraftStream::wait_for_evidence`]).
 fn retry_withdraws_the_first_answer(
     fallback: Option<CodexFallbackSummaryKind>,
     reported_file_changes_missing: bool,
@@ -33953,8 +33960,8 @@ mod tests {
     /// The words of an answer the runtime found untrue leave the reply being written as its
     /// retry begins: those written for a card it refused, and a list of files that were never
     /// written. Any other answer asked for again may be a true account, and stays until the
-    /// retry's words replace it: one that changed no file, one that skipped a lookup, one that
-    /// ended without its final message.
+    /// retry's words replace it: one that changed no file, one that ended without its final
+    /// message.
     #[test]
     fn only_an_answer_found_untrue_leaves_the_draft_as_its_retry_begins() {
         use CodexFallbackSummaryKind::*;
