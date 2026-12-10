@@ -71,6 +71,34 @@ fn lane_error(failure: LaneFailure, extra: Vec<JsonValue>) -> anyhow::Error {
 const CHANGES_NOT_SAVED: &str =
     "Claude Code's changes stayed on this computer and weren't saved to the space.";
 
+/// The note of a turn whose other changes, the ones no save sends, could not all go into the
+/// space's folder, which stayed locked or could not take a copy: they wait in the turn's folder
+/// for the runtime's next start (11.23).
+const REST_WAITS: &str = "Claude Code's changes that no save sends, such as ignored files, wait in this turn's folder: the space's folder stayed busy or couldn't take them. They go into it when Instafy starts again on this computer.";
+
+/// The note of a turn whose folder keeps `waits` of its other changes for the runtime's next
+/// start ([`REST_WAITS`]); none when nothing waits.
+fn rest_waits_step(waits: usize) -> Option<JobMessage> {
+    (waits > 0).then(|| {
+        status_step(
+            REST_WAITS.to_string(),
+            "claude_code_rest_waiting",
+            json!({ "count": waits }),
+        )
+    })
+}
+
+/// Waits for this process's origin's own writes of the space's folder, when it runs here, before a
+/// turn folder's other changes go in (`turn_folder::bring_back`).
+async fn queue_behind_origin(
+    hold: Option<origin_http_server::server::TurnFolders>,
+) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    match hold {
+        Some(hold) => Some(hold.queue().await),
+        None => None,
+    }
+}
+
 /// A failure with no code of 5.5's table: its own words, in Details.
 fn uncoded(message: impl Into<String>) -> LaneFailure {
     LaneFailure {
@@ -421,10 +449,12 @@ impl JobProcessor {
         // A turn of its own folder that will not save puts what it changed into the space's
         // folder, unsaved, where a turn that ran there would have left it (11.23).
         let saves = commit_to_workspace && mode.saves();
+        let mut rest_waits = None;
         if let Some((turn_folder, started)) = isolated.as_ref()
             && !(saves && matches!(outcome.end, TurnEnd::Succeeded))
         {
-            self.put_turn_folder_changes(turn_folder, started, &space_folder, &held_pages, job)
+            rest_waits = self
+                .put_turn_folder_changes(turn_folder, started, &space_folder, &held_pages, job)
                 .await;
         }
         if matches!(outcome.end, TurnEnd::Shutdown) {
@@ -459,7 +489,7 @@ impl JobProcessor {
         // 8. The save, of a turn that applies its changes: a `plan_only` turn saves nothing, and
         // its reply is delivered all the same (11.12).
         let progress_sender = progress.as_ref().map(|progress| progress.sender.clone());
-        let mut status_steps: Vec<JobMessage> = Vec::new();
+        let mut status_steps: Vec<JobMessage> = rest_waits.into_iter().collect();
         let mut not_saved = pre_turn_refresh
             .as_ref()
             .map(workspace_commit::PreTurnRefreshOutcome::not_saved_sentences)
@@ -679,6 +709,46 @@ struct TurnFolderTurn<'a> {
     redactor: &'a Redactor,
 }
 
+impl TurnFolderTurn<'_> {
+    /// What goes into the space's folder beside this turn's save, unsaved, as it is (11.23):
+    /// `rest`, the files of `kept_off`, and the files of `files` past what one `/apply` of
+    /// `limits` takes, which leave `files` and are named in a note of `saving`'s, all without any
+    /// file the save still sends. Where the space's folder changed one of those past it too, the
+    /// turn's version goes beside it (`turn_folder::rest_past_room`).
+    fn rest_beside_the_save(
+        &self,
+        saving: &mut TurnFolderSaving,
+        files: &mut Vec<CodexFileDescriptor>,
+        kept_off: &[(String, KeptOff)],
+        mut rest: Vec<turn_folder::RestChange>,
+        limits: Option<turn_folder::ApplyLimits>,
+    ) -> Vec<turn_folder::RestChange> {
+        let folder = self.turn_folder.path();
+        let past_room = limits.map_or_else(Vec::new, |limits| {
+            turn_folder::past_room(folder, files, limits)
+        });
+        saving.status_steps.extend(not_saved_step(
+            &past_room,
+            NotSaved::PastRoom,
+            self.held_pages,
+            self.redactor,
+        ));
+        let kept_off: Vec<String> = kept_off.iter().map(|(path, _)| path.clone()).collect();
+        rest.extend(turn_folder::rest_of_files(folder, &kept_off, self.started));
+        rest.extend(turn_folder::rest_past_room(
+            folder,
+            &past_room,
+            self.started,
+        ));
+        let sent: HashSet<&str> = files
+            .iter()
+            .map(|file| file.workspace_path.as_str())
+            .collect();
+        rest.retain(|change| !sent.contains(change.path.as_str()));
+        rest
+    }
+}
+
 /// What the save of a turn of its own folder gives its reply.
 #[derive(Default)]
 struct TurnFolderSaving {
@@ -724,24 +794,81 @@ fn merged_sentence(paths: &[String]) -> String {
     )
 }
 
-/// The note of a turn's other changes (its ignored files, Claude Code's own files) that stayed out
-/// of the space's folder, since the space's folder changed them too while the turn worked.
-fn not_brought_back_sentence(paths: &[String]) -> Option<String> {
+/// `paths` as a note names them: the first ten, then how many more.
+fn named(paths: &[&str]) -> String {
     const NAMED: usize = 10;
-    if paths.is_empty() {
-        return None;
-    }
     let mut named = paths
         .iter()
         .take(NAMED)
-        .cloned()
+        .copied()
         .collect::<Vec<_>>()
         .join(", ");
     if paths.len() > NAMED {
         named.push_str(&format!(" and {} more", paths.len() - NAMED));
     }
+    named
+}
+
+/// The note of a turn's other changes (its ignored files, Claude Code's own files) that stayed out
+/// of the space's folder, since the space's folder changed them too while the turn worked, or holds
+/// a link above them or another kind of entry where they go.
+fn not_brought_back_sentence(paths: &[String]) -> Option<String> {
+    if paths.is_empty() {
+        return None;
+    }
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
     Some(format!(
-        "Claude Code's changes to {named} stayed out of the space's folder, which changed them too while it worked."
+        "Claude Code's changes to {} stayed out of the space's folder, which changed them too while it worked or holds a link or another kind of entry there.",
+        named(&paths)
+    ))
+}
+
+/// Why files of a turn of its own folder go with the rest, unsaved (11.23).
+#[derive(Clone, Copy)]
+enum NotSaved {
+    /// Their names, which `/apply` refuses (`turn_folder::TurnChanges::refused`).
+    NameRefused,
+    /// They are past what one `/apply` takes (`turn_folder::past_room`).
+    PastRoom,
+}
+
+/// The status step that names files of a turn of its own folder that go with the rest, unsaved,
+/// and why, a deletion as any other change. One under another chat's page goes back nowhere, and
+/// is not named. Redacted as the lane filter's step is (3.8).
+fn not_saved_step(
+    paths: &[String],
+    why: NotSaved,
+    held_pages: &space_pages::HeldPages,
+    redactor: &Redactor,
+) -> Option<JobMessage> {
+    let (one, several, reason) = match why {
+        NotSaved::NameRefused => (
+            "a space can't save a file with that name",
+            "a space can't save files with those names",
+            "name_refused",
+        ),
+        NotSaved::PastRoom => {
+            let why = "past what one save can take";
+            (why, why, "over_limits")
+        }
+    };
+    let paths: Vec<&str> = paths
+        .iter()
+        .map(String::as_str)
+        .filter(|path| !held_pages.holds(path))
+        .collect();
+    let sentence = match paths.as_slice() {
+        [] => return None,
+        [path] => format!("Not saved: {path} ({one})."),
+        many => format!("Not saved: {} ({several}).", named(many)),
+    };
+    Some(status_step(
+        redactor.text(&sentence),
+        "claude_code_not_saved",
+        json!({
+            "reason": reason,
+            "paths": paths.iter().map(|path| redact_tokens(path)).collect::<Vec<_>>(),
+        }),
     ))
 }
 
@@ -751,25 +878,47 @@ pub(super) enum KeptAt {
     Ref(String),
     /// Copies beside the files, in the space's folder, for a space whose origin keeps no history.
     Copies(Vec<String>),
+    /// Nothing kept them, or nothing had to: the last saved version holds them already.
     Nowhere,
+}
+
+/// The bytes of the regular file at `path`, opened without following a link or waiting on a
+/// pipe, and `None` for anything else: the lane filter read a link's own text, never what it
+/// points to (3.8).
+fn file_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Ok(None);
+    }
+    let mut file = crate::claude_code::saves::open_without_following(path)?;
+    if !file.metadata()?.is_file() {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut bytes)?;
+    Ok(Some(bytes))
 }
 
 impl JobProcessor {
     /// The turn's versions of `paths`, which the space's folder changed too, kept from its folder
     /// (11.23): on a `conflict` recovery ref of the space's repository, else, when the origin
-    /// keeps no history, as copies beside the files, unsaved
-    /// (`turn_folder::kept_copy_name`).
+    /// cannot make one, as where it keeps no history, as copies beside the files, unsaved
+    /// (`turn_folder::kept_copy_name`). Versions that HEAD holds already need neither. With where
+    /// they went, the paths whose versions went nowhere, sorted: every path with no origin here, a
+    /// version that could not be read, and a copy the put left out or refused. A file the turn
+    /// removed or made something else, a link say, has no version to keep, nor one the space's
+    /// folder holds as the turn left it.
     pub(super) async fn keep_turn_folder_versions(
         &self,
         folder: &Path,
         paths: &[String],
-    ) -> KeptAt {
+    ) -> (KeptAt, Vec<String>) {
         let Some(hold) = self.turn_folders() else {
-            return KeptAt::Nowhere;
+            return (KeptAt::Nowhere, paths.to_vec());
         };
         match hold.keep(folder.to_path_buf(), paths.to_vec()).await {
-            Ok(Some(kept)) => return KeptAt::Ref(kept.reference),
-            Ok(None) => return KeptAt::Nowhere,
+            Ok(Some(kept)) => return (KeptAt::Ref(kept.reference), Vec::new()),
+            // Nothing to keep: HEAD holds them all already, or a person dismissed them before.
+            Ok(None) => return (KeptAt::Nowhere, Vec::new()),
             Err(error) => warn!(
                 %error,
                 "a turn folder's versions could not go onto a recovery ref; they go beside the files"
@@ -777,29 +926,67 @@ impl JobProcessor {
         }
         let space_folder = self.config.project_workspace_dir(&self.config.project_id);
         let mut copies = Vec::new();
-        let mut expected = std::collections::BTreeMap::new();
-        let mut names = Vec::new();
+        let mut unkept = Vec::new();
+        let mut locked = false;
         for path in paths {
-            let Ok(bytes) = std::fs::read(folder.join(path)) else {
+            if !turn_folder::under_folders(folder, path) {
                 continue;
+            }
+            let bytes = match file_bytes(&folder.join(path)) {
+                Ok(Some(bytes)) => bytes,
+                // The turn removed the file, or made it or a folder above it something else: no
+                // version of it to keep.
+                Ok(None) => continue,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    continue;
+                }
+                Err(_) => {
+                    unkept.push(path.clone());
+                    continue;
+                }
             };
+            // The space's folder holds that version already, as after a save whose end a stopped
+            // process could not record.
+            if file_bytes(&space_folder.join(path)).ok().flatten().as_ref() == Some(&bytes) {
+                continue;
+            }
+            // Once the space's folder stayed locked, the other copies do not wait for it in turn.
+            if locked {
+                unkept.push(path.clone());
+                continue;
+            }
+            // A put of its own, so a copy the put refuses leaves the others kept.
             let name = turn_folder::kept_copy_name(&space_folder, path);
-            expected.insert(name.clone(), None);
-            copies.push((name.clone(), Some(bytes)));
-            names.push(name);
-        }
-        match hold.put_unsaved(copies, expected).await {
-            Ok(put) if !put.put.is_empty() => KeptAt::Copies(put.put),
-            Ok(_) => KeptAt::Nowhere,
-            Err(error) => {
-                warn!(%error, "a turn folder's versions could not be kept beside the files");
-                KeptAt::Nowhere
+            let expected = std::collections::BTreeMap::from([(name.clone(), None)]);
+            match hold.put_unsaved(vec![(name, Some(bytes))], expected).await {
+                Ok(put) if !put.put.is_empty() => copies.extend(put.put),
+                Ok(_) => unkept.push(path.clone()),
+                Err(error) => {
+                    warn!(%error, "a turn folder's version could not be kept beside its file");
+                    locked = matches!(error, origin_http_server::error::OriginError::Conflict(_));
+                    unkept.push(path.clone());
+                }
             }
         }
+        unkept.sort();
+        let kept_at = if copies.is_empty() {
+            KeptAt::Nowhere
+        } else {
+            KeptAt::Copies(copies)
+        };
+        (kept_at, unkept)
     }
 
     /// The "Not saved: …" sentence of the turn's versions of `paths` and where they are kept.
     fn kept_sentences(paths: &[String], kept_at: &KeptAt) -> Vec<String> {
+        if paths.is_empty() {
+            return Vec::new();
+        }
         match kept_at {
             KeptAt::Copies(copies) => vec![format!(
                 "Not saved: {} (Claude Code's version is beside it, as {})",
@@ -825,8 +1012,8 @@ impl JobProcessor {
     /// its save failed. The files a save sends go through the origin, each only while the space's
     /// folder still holds what the turn found there, and the turn's versions of those the space
     /// changed too are kept; the rest goes in as it is ([`turn_folder::bring_back`]). Once that is
-    /// done the folder is too; otherwise it stays for the runtime's next start. Returns the paths
-    /// put in.
+    /// done the folder is too; otherwise it stays for the runtime's next start, and the note of
+    /// what waits there is returned.
     async fn put_turn_folder_changes(
         &self,
         turn_folder: &turn_folder::TurnFolder,
@@ -834,14 +1021,14 @@ impl JobProcessor {
         space_folder: &Path,
         held_pages: &space_pages::HeldPages,
         job: &LeaseJob,
-    ) -> Vec<String> {
+    ) -> Option<JobMessage> {
         let Some(hold) = self.turn_folders() else {
             warn!(job_id = %job.id, "a turn folder's changes have no origin to go to");
-            return Vec::new();
+            return None;
         };
         let Some(mut changes) = turn_folder.changes(started).await else {
             warn!(job_id = %job.id, "a turn folder's changes could not be read");
-            return Vec::new();
+            return None;
         };
         let held = leave_out_held(held_pages, &mut changes);
         // Claude Code's own files, and files that hold a Claude key, go in with the rest, as
@@ -864,37 +1051,45 @@ impl JobProcessor {
             }
             None => true,
         });
+        // So do files past what one `/apply` takes (11.23).
+        let past_room = turn_folder::past_room(
+            turn_folder.path(),
+            &mut changes.files,
+            turn_folder::ApplyLimits::of(&hold),
+        );
         let (files, expected) =
             turn_folder::unsaved_changes(turn_folder.path(), &changes.files, &changes.found);
-        let mut put_paths = Vec::new();
+        let mut unkept = Vec::new();
         if !files.is_empty() {
             match hold.put_unsaved(files, expected).await {
-                Ok(put) => {
-                    if !put.changed.is_empty() {
-                        self.keep_turn_folder_versions(turn_folder.path(), &put.changed)
-                            .await;
-                    }
-                    put_paths = put.put;
+                Ok(put) if !put.changed.is_empty() => {
+                    unkept = self
+                        .keep_turn_folder_versions(turn_folder.path(), &put.changed)
+                        .await
+                        .1;
                 }
+                Ok(_) => {}
                 Err(error) => {
                     warn!(job_id = %job.id, %error, "a turn folder's changes could not be put into the space's folder");
-                    return Vec::new();
+                    return None;
                 }
             }
         }
-        let mut rest: Vec<_> = changes
-            .rest
-            .into_iter()
-            .filter(|change| !held.contains(&change.path))
-            .collect();
+        let mut rest = rest_outside_held(changes.rest, &held, held_pages);
         rest.extend(turn_folder::rest_of_files(
             turn_folder.path(),
             &kept_off_paths,
             started,
         ));
-        turn_folder::bring_back(turn_folder.path(), space_folder, &rest).await;
-        turn_folder.done();
-        put_paths
+        rest.extend(turn_folder::rest_past_room(
+            turn_folder.path(),
+            &past_room,
+            started,
+        ));
+        let (_, waits) = turn_folder
+            .bring_in_rest(started, space_folder, &rest, &unkept, hold.queue())
+            .await;
+        rest_waits_step(waits)
     }
 
     /// The save of a turn of its own folder (11.23): what it changed merges into the space's
@@ -946,7 +1141,19 @@ impl JobProcessor {
                 }),
             ));
         }
-        let kept_off_paths: Vec<String> = kept_off.iter().map(|(path, _)| path.clone()).collect();
+        // Files no save sends for their names go in with the rest too, and are named, as do files
+        // past what one `/apply` takes.
+        saving.status_steps.extend(not_saved_step(
+            &changes.refused,
+            NotSaved::NameRefused,
+            turn.held_pages,
+            turn.redactor,
+        ));
+        let limits = self
+            .turn_folders()
+            .map(|hold| turn_folder::ApplyLimits::of(&hold));
+        let rest = rest_outside_held(changes.rest, &held, turn.held_pages);
+        let rest = turn.rest_beside_the_save(&mut saving, &mut files, &kept_off, rest, limits);
         if !files.is_empty()
             && let Some(sender) = turn.progress_sender.as_ref()
         {
@@ -990,13 +1197,25 @@ impl JobProcessor {
                         let _ = sender.send(workspace_commit_progress_message(result));
                     }
                 }
+                // The versions nothing kept wait in the turn's folder, which stays for them.
+                let mut unkept = Vec::new();
                 if !outcome.kept.is_empty() {
-                    let kept_at = self
+                    let (kept_at, left) = self
                         .keep_turn_folder_versions(turn.turn_folder.path(), &outcome.kept)
                         .await;
+                    let kept: Vec<String> = outcome
+                        .kept
+                        .iter()
+                        .filter(|path| !left.contains(path))
+                        .cloned()
+                        .collect();
                     saving
                         .not_saved
-                        .extend(Self::kept_sentences(&outcome.kept, &kept_at));
+                        .extend(Self::kept_sentences(&kept, &kept_at));
+                    saving
+                        .not_saved
+                        .extend(Self::kept_sentences(&left, &KeptAt::Nowhere));
+                    unkept = left;
                 }
                 if !outcome.merged.is_empty() {
                     saving.status_steps.push(status_step(
@@ -1011,34 +1230,30 @@ impl JobProcessor {
                         }),
                     ));
                 }
-                // The rest of the turn's changes, the kept-off files among them, goes into the
-                // space's folder as it is; the files the save sent are there already.
-                let sent: HashSet<&str> = files
-                    .iter()
-                    .map(|file| file.workspace_path.as_str())
-                    .collect();
-                let mut rest: Vec<turn_folder::RestChange> = changes
-                    .rest
-                    .into_iter()
-                    .filter(|change| !held.contains(&change.path))
-                    .collect();
-                rest.extend(turn_folder::rest_of_files(
-                    turn.turn_folder.path(),
-                    &kept_off_paths,
-                    turn.started,
-                ));
-                rest.retain(|change| !sent.contains(change.path.as_str()));
-                let brought =
-                    turn_folder::bring_back(turn.turn_folder.path(), turn.space_folder, &rest)
-                        .await;
-                if let Some(sentence) = not_brought_back_sentence(&brought.changed_meanwhile) {
-                    saving.status_steps.push(status_step(
-                        turn.redactor.text(&sentence),
-                        "claude_code_not_brought_back",
-                        json!({ "count": brought.changed_meanwhile.len() }),
-                    ));
+                // The rest of the turn's changes goes into the space's folder as it is; the files
+                // the save sent are there already.
+                let queue = queue_behind_origin(self.turn_folders());
+                let (brought, waits) = turn
+                    .turn_folder
+                    .bring_in_rest(turn.started, turn.space_folder, &rest, &unkept, queue)
+                    .await;
+                if let Some(brought) = brought.as_ref() {
+                    // The turn's versions of files no save took that the space changed too, beside
+                    // them, are named as the other copies are.
+                    let (paths, copies): (Vec<String>, Vec<String>) =
+                        brought.kept_beside.iter().cloned().unzip();
+                    saving
+                        .not_saved
+                        .extend(Self::kept_sentences(&paths, &KeptAt::Copies(copies)));
+                    if let Some(sentence) = not_brought_back_sentence(&brought.changed_meanwhile) {
+                        saving.status_steps.push(status_step(
+                            turn.redactor.text(&sentence),
+                            "claude_code_not_brought_back",
+                            json!({ "count": brought.changed_meanwhile.len() }),
+                        ));
+                    }
                 }
-                turn.turn_folder.done();
+                saving.status_steps.extend(rest_waits_step(waits));
                 files.retain(|file| outcome.saved.contains(&file.workspace_path));
                 saving.files = files;
             }
@@ -1065,14 +1280,15 @@ impl JobProcessor {
                     %error,
                     "a turn folder's changes couldn't be saved to the space; they go into its folder unsaved"
                 );
-                self.put_turn_folder_changes(
-                    turn.turn_folder,
-                    turn.started,
-                    turn.space_folder,
-                    turn.held_pages,
-                    turn.job,
-                )
-                .await;
+                let rest_waits = self
+                    .put_turn_folder_changes(
+                        turn.turn_folder,
+                        turn.started,
+                        turn.space_folder,
+                        turn.held_pages,
+                        turn.job,
+                    )
+                    .await;
                 saving.artifacts.push(json!({
                     "kind": "origin/apply-error",
                     "metadata": { "error": error },
@@ -1088,6 +1304,7 @@ impl JobProcessor {
                             .collect::<Vec<_>>(),
                     }),
                 ));
+                saving.status_steps.extend(rest_waits);
             }
         }
         Ok(saving)
@@ -1112,4 +1329,625 @@ fn leave_out_held(
         .map(|file| file.workspace_path.clone())
         .collect();
     before.difference(&after).cloned().collect()
+}
+
+/// The rest of a turn's changes without what goes back nowhere: the paths [`leave_out_held`] left
+/// out (`held`), and each change to a file of another chat's page, whatever the file's name (3.8,
+/// step 2). Instafy's own `.bind` and `.git` folders are not a page's files
+/// (`space_pages::HeldPages::holds`).
+fn rest_outside_held(
+    rest: Vec<turn_folder::RestChange>,
+    held: &HashSet<String>,
+    held_pages: &space_pages::HeldPages,
+) -> Vec<turn_folder::RestChange> {
+    rest.into_iter()
+        .filter(|change| !held.contains(&change.path) && !held_pages.holds(&change.path))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git_in(folder: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(folder)
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    }
+
+    fn read(root: &Path, path: &str) -> Option<String> {
+        std::fs::read_to_string(root.join(path)).ok()
+    }
+
+    /// A save names each file it leaves out for its name or past what one save takes: ten at
+    /// most, then how many more, with a Claude key in a name replaced, in the note and in its
+    /// paths alike.
+    #[test]
+    fn the_files_a_space_cannot_save_by_their_names_are_named() {
+        let redactor = Redactor::new(Path::new("/nonexistent/space"), None);
+        let no_pages = space_pages::HeldPages::default();
+        let refused = NotSaved::NameRefused;
+        assert!(not_saved_step(&[], refused, &no_pages, &redactor).is_none());
+
+        let one = not_saved_step(
+            &["reports/run-2026-12-10T09:30:00.json".to_string()],
+            refused,
+            &no_pages,
+            &redactor,
+        )
+        .expect("a note");
+        assert_eq!(
+            one.content,
+            "Not saved: reports/run-2026-12-10T09:30:00.json (a space can't save a file with that name)."
+        );
+        assert_eq!(
+            one.metadata,
+            Some(json!({
+                "kind": "claude_code_not_saved",
+                "presentation": { "placement": "reply_note" },
+                "reason": "name_refused",
+                "paths": ["reports/run-2026-12-10T09:30:00.json"],
+            }))
+        );
+
+        let two = not_saved_step(
+            &[
+                "cache/sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUV:1.json".to_string(),
+                "notes:old.md".to_string(),
+            ],
+            refused,
+            &no_pages,
+            &redactor,
+        )
+        .expect("a note");
+        assert_eq!(
+            two.content,
+            "Not saved: cache/[redacted]:1.json, notes:old.md (a space can't save files with those names)."
+        );
+        assert_eq!(
+            two.metadata.expect("metadata")["paths"],
+            json!(["cache/[redacted]:1.json", "notes:old.md"])
+        );
+
+        let many: Vec<String> = (1..=12)
+            .map(|hour| format!("reports/run-{hour}:00.json"))
+            .collect();
+        let note = not_saved_step(&many, refused, &no_pages, &redactor).expect("a note");
+        assert!(
+            note.content
+                .starts_with("Not saved: reports/run-1:00.json, reports/run-2:00.json, "),
+            "{}",
+            note.content
+        );
+        assert!(
+            note.content.ends_with(
+                ", reports/run-10:00.json and 2 more (a space can't save files with those names)."
+            ),
+            "{}",
+            note.content
+        );
+        assert_eq!(
+            note.metadata.expect("metadata")["paths"]
+                .as_array()
+                .map(Vec::len),
+            Some(12)
+        );
+
+        let past =
+            not_saved_step(&many[..1], NotSaved::PastRoom, &no_pages, &redactor).expect("a note");
+        assert_eq!(
+            past.content,
+            "Not saved: reports/run-1:00.json (past what one save can take)."
+        );
+        assert_eq!(past.metadata.expect("metadata")["reason"], "over_limits");
+        let past = not_saved_step(&many, NotSaved::PastRoom, &no_pages, &redactor).expect("a note");
+        assert!(
+            past.content
+                .ends_with(", reports/run-10:00.json and 2 more (past what one save can take)."),
+            "{}",
+            past.content
+        );
+    }
+
+    /// An origin of `processor`'s over `space`, its turn folders `processor`'s, whose `/apply`
+    /// takes archives of `max_archive_bytes` at most.
+    async fn origin_of(
+        processor: &JobProcessor,
+        space: &Path,
+        max_archive_bytes: u64,
+    ) -> origin_http_server::server::OriginHttpServer {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().expect("an address").port();
+        drop(listener);
+        let controller = reqwest::Url::parse("http://127.0.0.1:9/").expect("a url");
+        let mut server = origin_http_server::server::OriginHttpServer::new(
+            origin_http_server::config::ServerConfig {
+                project_id: processor.config.project_id,
+                origin_id: Uuid::new_v4(),
+                workspace_root: space.to_path_buf(),
+                git_remote_url: None,
+                git_remote_base_url: None,
+                git_branch: "main".into(),
+                git_remote_name: "origin".into(),
+                git_author_name: "Instafy Origin".into(),
+                git_author_email: "origin@instafy.dev".into(),
+                bind_host: "127.0.0.1".into(),
+                bind_port: port,
+                controller_base_url: controller.clone(),
+                controller_internal_token: None,
+                controller_token_source: None,
+                jwks_url: controller.join("/.well-known/jwks.json").expect("a url"),
+                skip_auth: true,
+                enable_presence_heartbeat: false,
+                presence_interval: std::time::Duration::from_secs(60),
+                max_archive_bytes,
+                staging_base: None,
+                multi_tenant: false,
+                hosted_checkout: false,
+            },
+        )
+        .expect("an origin");
+        server.start().await.expect("started");
+        processor.set_turn_folders(server.turn_folders());
+        server
+    }
+
+    /// A turn of its own folder over a repository of `found`, with the space's folder of
+    /// `processor` holding the same files at the same times, as a clone keeps them; and text of
+    /// `len` bytes that deflate shrinks to little more than half.
+    async fn a_turn_folder_beside(
+        processor: &JobProcessor,
+        root: &Path,
+        found: &[&str],
+        len: usize,
+    ) -> (
+        PathBuf,
+        PathBuf,
+        turn_folder::TurnFolder,
+        turn_folder::Started,
+        String,
+    ) {
+        let space = processor
+            .config
+            .project_workspace_dir(&processor.config.project_id);
+        let turn = root.join("turn");
+        for folder in [&space, &turn] {
+            std::fs::create_dir_all(folder).expect("a folder");
+            for path in found {
+                std::fs::write(folder.join(path), "found\n").expect("found");
+            }
+        }
+        for path in found {
+            let time = std::fs::metadata(turn.join(path))
+                .and_then(|metadata| metadata.modified())
+                .expect("a time");
+            std::fs::File::options()
+                .write(true)
+                .open(space.join(path))
+                .and_then(|file| file.set_modified(time))
+                .expect("set");
+        }
+        git_in(&turn, &["init", "-q", "-b", "main"]);
+        git_in(&turn, &["add", "-A"]);
+        git_in(&turn, &["commit", "-q", "-m", "first"]);
+        let folder = turn_folder::TurnFolder::at(&turn);
+        let started = folder.begin().await.expect("began");
+        let mut text = String::new();
+        while text.len() < len {
+            text.push_str(&Uuid::new_v4().to_string());
+        }
+        (space, turn, folder, started, text)
+    }
+
+    /// Waits for the turn folder at `turn` to be removed in the background, as one is once its
+    /// changes reached the space's folder.
+    fn removed(turn: &Path) -> bool {
+        for _ in 0..100 {
+            if !turn.exists() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// The save sends only what one `/apply` takes: a file past it leaves the save, a note names
+    /// it, and it goes into the space's folder with the rest, unsaved, the turn's version beside
+    /// the space's own where the space's folder changed it meanwhile. A file kept off the save
+    /// (3.8) goes with the rest too, but never beside a file the space changed.
+    #[tokio::test]
+    async fn the_save_leaves_out_what_one_apply_cannot_take_and_brings_it_in_with_the_rest() {
+        let root = tempfile::tempdir().expect("root");
+        let processor = super::super::tests::test_job_processor(root.path());
+        let found = ["big.md", "edited.md", "keys.md", "small.md"];
+        let (space, turn, folder, started, text) =
+            a_turn_folder_beside(&processor, root.path(), &found, 4000).await;
+        for path in ["big.md", "edited.md", "keys.md"] {
+            std::fs::write(turn.join(path), &text).expect("turn");
+        }
+        std::fs::write(turn.join("small.md"), "small\n").expect("turn");
+        // Meanwhile the space's folder edits two of them.
+        for path in ["edited.md", "keys.md"] {
+            std::fs::write(space.join(path), "the space's\n").expect("space");
+        }
+        let mut server = origin_of(&processor, &space, 1024).await;
+        let changes = folder.changes(&started).await.expect("changes");
+        let mut files = changes.files;
+        let kept_off = vec![("keys.md".to_string(), KeptOff::HoldsAToken)];
+        files.retain(|file| file.workspace_path != "keys.md");
+        let registration = super::super::tests::test_registration_with_proxy();
+        let job = super::super::tests::test_lease_job(None, json!({}));
+        let held_pages = space_pages::HeldPages::default();
+        let redactor = Redactor::new(&turn, None);
+        let saving_turn = TurnFolderTurn {
+            registration: &registration,
+            job: &job,
+            project_id: processor.config.project_id,
+            turn_folder: &folder,
+            space_folder: &space,
+            started: &started,
+            workspace_token: "token",
+            progress_sender: None,
+            cancel_signal: None,
+            held_pages: &held_pages,
+            redactor: &redactor,
+        };
+        let mut saving = TurnFolderSaving::default();
+        let limits = processor
+            .turn_folders()
+            .map(|hold| turn_folder::ApplyLimits::of(&hold));
+        let rest = saving_turn.rest_beside_the_save(
+            &mut saving,
+            &mut files,
+            &kept_off,
+            changes.rest,
+            limits,
+        );
+        server.stop().await.expect("stopped");
+        let sent: Vec<&str> = files
+            .iter()
+            .map(|file| file.workspace_path.as_str())
+            .collect();
+        assert_eq!(sent, ["small.md"]);
+        let [note] = saving.status_steps.as_slice() else {
+            panic!("one note: {:?}", saving.status_steps);
+        };
+        assert_eq!(
+            note.content,
+            "Not saved: big.md, edited.md (past what one save can take)."
+        );
+        assert_eq!(
+            note.metadata.as_ref().expect("metadata")["reason"],
+            "over_limits"
+        );
+        let mut paths: Vec<&str> = rest.iter().map(|change| change.path.as_str()).collect();
+        paths.sort();
+        assert_eq!(paths, ["big.md", "edited.md", "keys.md"]);
+
+        // As the save brings its rest in, once it sent small.md.
+        let (brought, waits) = folder
+            .bring_in_rest(&started, &space, &rest, &[], async {})
+            .await;
+        let brought = brought.expect("the space's folder was free");
+        assert_eq!(brought.put, ["big.md"]);
+        assert_eq!(
+            brought.kept_beside,
+            [(
+                "edited.md".to_string(),
+                "edited (Claude Code's version).md".to_string()
+            )]
+        );
+        assert_eq!(brought.changed_meanwhile, ["keys.md"]);
+        assert_eq!(waits, 0);
+        assert_eq!(read(&space, "big.md").as_deref(), Some(text.as_str()));
+        assert_eq!(read(&space, "edited.md").as_deref(), Some("the space's\n"));
+        assert_eq!(
+            read(&space, "edited (Claude Code's version).md").as_deref(),
+            Some(text.as_str())
+        );
+        assert_eq!(read(&space, "keys.md").as_deref(), Some("the space's\n"));
+        assert!(!space.join("keys (Claude Code's version).md").exists());
+        drop(folder);
+        assert!(removed(&turn));
+    }
+
+    /// The put of a turn that saves nothing sends only what one `/apply` takes, to an origin
+    /// that would refuse all of it otherwise: a file past it goes into the space's folder with
+    /// the rest, unsaved, and one the space's folder changed meanwhile keeps the space's edit,
+    /// with the turn's version beside it. The turn's folder is then done.
+    #[tokio::test]
+    async fn the_put_of_a_turn_brings_in_what_one_apply_cannot_take_with_the_rest() {
+        let root = tempfile::tempdir().expect("root");
+        let processor = super::super::tests::test_job_processor(root.path());
+        let found = ["big.md", "edited.md", "small.md"];
+        let (space, turn, folder, started, text) =
+            a_turn_folder_beside(&processor, root.path(), &found, 4000).await;
+        for path in ["big.md", "edited.md"] {
+            std::fs::write(turn.join(path), &text).expect("turn");
+        }
+        std::fs::write(turn.join("small.md"), "small\n").expect("turn");
+        std::fs::write(space.join("edited.md"), "the space's\n").expect("space");
+        let mut server = origin_of(&processor, &space, 1024).await;
+        let job = super::super::tests::test_lease_job(None, json!({}));
+        let waits = processor
+            .put_turn_folder_changes(
+                &folder,
+                &started,
+                &space,
+                &space_pages::HeldPages::default(),
+                &job,
+            )
+            .await;
+        server.stop().await.expect("stopped");
+        assert!(waits.is_none(), "{waits:?}");
+        assert_eq!(read(&space, "small.md").as_deref(), Some("small\n"));
+        assert_eq!(read(&space, "big.md").as_deref(), Some(text.as_str()));
+        assert_eq!(read(&space, "edited.md").as_deref(), Some("the space's\n"));
+        assert_eq!(
+            read(&space, "edited (Claude Code's version).md").as_deref(),
+            Some(text.as_str())
+        );
+        drop(folder);
+        assert!(removed(&turn));
+    }
+
+    /// A change to a file of another chat's page goes back nowhere, whatever the file's name: a
+    /// file there whose name `/apply` refuses, which goes with the rest, changed by a command that
+    /// pointed at no page, stays as it was in the space's folder, and no note names it. The same
+    /// change under a page this chat made goes in, and the note names it.
+    #[tokio::test]
+    async fn a_change_to_a_file_of_another_chats_page_goes_back_nowhere_whatever_its_name() {
+        let turn = tempfile::tempdir().expect("turn");
+        let space = tempfile::tempdir().expect("space");
+        let this_chat = Uuid::new_v4();
+        let theirs = "sites/trip/data/2026-12-10T09:00.json";
+        let ours = "sites/mine/data/2026-12-10T09:00.json";
+        let record = json!({ "version": 1, "pages": [
+            {
+                "folder": "sites/trip",
+                "title": "Trip",
+                "server": ["instafy", "bind", "serve"],
+                "conversationId": Uuid::new_v4().to_string(),
+            },
+            {
+                "folder": "sites/mine",
+                "title": "Mine",
+                "server": ["instafy", "bind", "serve"],
+                "conversationId": this_chat.to_string(),
+            },
+        ] })
+        .to_string();
+        let files = [
+            (theirs, "{\"day\": 1}\n"),
+            (ours, "{\"day\": 1}\n"),
+            (".instafy/pages/.gitignore", "*\n"),
+            (".instafy/pages/pages.json", record.as_str()),
+        ];
+        for root in [turn.path(), space.path()] {
+            for (path, content) in files {
+                let target = root.join(path);
+                std::fs::create_dir_all(target.parent().expect("parent")).expect("dir");
+                std::fs::write(&target, content).expect("write");
+            }
+        }
+        // The space's folder holds what the turn found, with the times a clone keeps.
+        for path in [theirs, ours] {
+            let time = std::fs::metadata(turn.path().join(path))
+                .and_then(|metadata| metadata.modified())
+                .expect("a time");
+            std::fs::File::options()
+                .write(true)
+                .open(space.path().join(path))
+                .and_then(|file| file.set_modified(time))
+                .expect("set");
+        }
+        git_in(turn.path(), &["init", "-q", "-b", "main"]);
+        git_in(turn.path(), &["add", "-A"]);
+        git_in(turn.path(), &["commit", "-q", "-m", "first"]);
+
+        let status = collect_git_status_porcelain(turn.path())
+            .await
+            .expect("a status");
+        let mut held_pages = space_pages::HeldPages::of_turn(
+            turn.path(),
+            Some(&this_chat),
+            &space_pages::installed_page_commands(),
+            Some(&status),
+        );
+        let folder = turn_folder::TurnFolder::at(turn.path());
+        let started = folder.begin().await.expect("began");
+        // A command at the folder's top rewrote both files; no step of the turn reached a page.
+        for path in [theirs, ours] {
+            std::fs::write(turn.path().join(path), "{\"day\": 2}\n").expect("turn");
+        }
+        held_pages
+            .put_back(
+                turn.path(),
+                Some(&status),
+                space_pages::TurnSteps::of_events(turn.path(), &[]),
+            )
+            .await;
+        assert_eq!(
+            read(turn.path(), theirs).as_deref(),
+            Some("{\"day\": 2}\n"),
+            "no step reached the page, so its change stays in the turn's folder"
+        );
+
+        let mut changes = folder.changes(&started).await.expect("changes");
+        assert_eq!(changes.refused, [ours, theirs]);
+        let held = leave_out_held(&held_pages, &mut changes);
+        assert!(
+            changes.rest.iter().any(|change| change.path == theirs),
+            "a name /apply refuses goes with the rest"
+        );
+        let rest = rest_outside_held(changes.rest, &held, &held_pages);
+        let brought = folder
+            .bring_in_rest(&started, space.path(), &rest, &[], async {})
+            .await
+            .0
+            .expect("brought in");
+        assert_eq!(brought.put, [ours]);
+        assert_eq!(
+            read(space.path(), theirs).as_deref(),
+            Some("{\"day\": 1}\n")
+        );
+        assert_eq!(read(space.path(), ours).as_deref(), Some("{\"day\": 2}\n"));
+        let note = not_saved_step(
+            &changes.refused,
+            NotSaved::NameRefused,
+            &held_pages,
+            &Redactor::new(turn.path(), None),
+        )
+        .expect("a note");
+        assert_eq!(
+            note.content,
+            format!("Not saved: {ours} (a space can't save a file with that name).")
+        );
+    }
+
+    /// An origin that keeps no history makes no recovery ref, whether it has no repository or an
+    /// empty one, so the turn's versions go beside the files as copies, unsaved, a copy of
+    /// `.env.example` with the words first, and a long name's cut to the 255 bytes a name takes.
+    /// What is not kept is exactly what landed nowhere: a copy the put leaves out, here a secret's,
+    /// one it refuses, here for its name, which keeps no other from going in, and a version that
+    /// cannot be read. A file the turn removed or made a folder or a link, one under a link, and
+    /// one the space's folder holds as the turn left it have no version to keep, and no link is
+    /// followed.
+    async fn versions_go_beside_the_files(empty_history: bool) {
+        let root = tempfile::tempdir().expect("root");
+        let processor = super::super::tests::test_job_processor(root.path());
+        let space = processor
+            .config
+            .project_workspace_dir(&processor.config.project_id);
+        let turn = root.path().join("turn");
+        for folder in [&space, &turn] {
+            std::fs::create_dir_all(folder).expect("a folder");
+            std::fs::write(folder.join("same.md"), "the same\n").expect("same");
+        }
+        if empty_history {
+            std::fs::create_dir_all(space.join(".instafy")).expect("a folder");
+            git_in(&space.join(".instafy"), &["init", "-q", "--bare", ".git"]);
+        }
+        let long = format!("{}.md", "n".repeat(240));
+        for name in ["notes.md", "odd:name.md", long.as_str()] {
+            std::fs::write(space.join(name), "the space's\n").expect("space");
+            std::fs::write(turn.join(name), "the turn's\n").expect("turn");
+        }
+        std::fs::write(space.join(".env.example"), "A=\n").expect("space");
+        std::fs::write(turn.join(".env.example"), "A=\nB=\n").expect("turn");
+        std::fs::write(turn.join(".env"), "A=2\n").expect("turn");
+        std::fs::create_dir_all(turn.join("docs")).expect("turn");
+        let outside = root.path().join("outside.md");
+        std::fs::write(&outside, "elsewhere\n").expect("outside");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, turn.join("linked.md")).expect("a link");
+            std::os::unix::fs::symlink(root.path(), turn.join("under")).expect("a link");
+        }
+        std::fs::write(turn.join("locked.md"), "x\n").expect("turn");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                turn.join("locked.md"),
+                std::fs::Permissions::from_mode(0o000),
+            )
+            .expect("mode");
+        }
+        // Where permissions do not bind (root), the version is read and kept like any other.
+        let locked = std::fs::read(turn.join("locked.md")).is_err();
+        let mut server = origin_of(&processor, &space, 1024 * 1024).await;
+        let paths = [
+            "odd:name.md",
+            "notes.md",
+            long.as_str(),
+            ".env",
+            ".env.example",
+            "same.md",
+            "linked.md",
+            "under/outside.md",
+            "removed.md",
+            "docs",
+            "locked.md",
+        ]
+        .map(str::to_string);
+        let (kept_at, unkept) = processor.keep_turn_folder_versions(&turn, &paths).await;
+        server.stop().await.expect("stopped");
+        let copy = "notes (Claude Code's version).md";
+        let long_copy = format!("{} (Claude Code's version).md", "n".repeat(228));
+        assert_eq!(long_copy.len(), 255);
+        let example = "Claude Code's version of .env.example";
+        let KeptAt::Copies(mut put) = kept_at else {
+            panic!("the versions went beside the files");
+        };
+        put.sort();
+        let locked_copy = "locked (Claude Code's version).md";
+        if locked {
+            assert_eq!(put, [example, long_copy.as_str(), copy]);
+            assert_eq!(unkept, [".env", "locked.md", "odd:name.md"]);
+        } else {
+            assert_eq!(put, [example, locked_copy, long_copy.as_str(), copy]);
+            assert_eq!(unkept, [".env", "odd:name.md"]);
+        }
+        for copy in [copy, long_copy.as_str()] {
+            assert_eq!(read(&space, copy).as_deref(), Some("the turn's\n"));
+        }
+        assert_eq!(read(&space, example).as_deref(), Some("A=\nB=\n"));
+        assert_eq!(read(&space, "notes.md").as_deref(), Some("the space's\n"));
+        assert!(!space.join("same (Claude Code's version).md").exists());
+        assert!(!space.join("linked (Claude Code's version).md").exists());
+        assert!(!space.join("under").exists());
+    }
+
+    #[tokio::test]
+    async fn versions_no_repository_keeps_go_beside_the_files_and_only_what_landed_nowhere_is_unkept()
+     {
+        versions_go_beside_the_files(false).await;
+    }
+
+    #[tokio::test]
+    async fn versions_an_empty_history_keeps_go_beside_the_files_and_only_what_landed_nowhere_is_unkept()
+     {
+        versions_go_beside_the_files(true).await;
+    }
+
+    /// A turn's version that is the space's last saved one, as of a file the turn took back to it,
+    /// is kept already: it gets no copy beside the file, and the turn's folder does not wait for
+    /// it. Any other version goes onto a recovery ref of that history.
+    #[tokio::test]
+    async fn a_version_the_space_saved_last_gets_no_copy() {
+        let root = tempfile::tempdir().expect("root");
+        let processor = super::super::tests::test_job_processor(root.path());
+        let (space, turn, _folder, _started, _) =
+            a_turn_folder_beside(&processor, root.path(), &["notes.md"], 0).await;
+        std::fs::create_dir_all(space.join(".instafy")).expect("a folder");
+        let saved = turn.to_str().expect("utf8");
+        git_in(&space, &["clone", "-q", "--bare", saved, ".instafy/.git"]);
+        std::fs::write(space.join("notes.md"), "the space's\n").expect("space");
+        let mut server = origin_of(&processor, &space, 1024 * 1024).await;
+        let paths = ["notes.md".to_string()];
+        let as_saved = processor.keep_turn_folder_versions(&turn, &paths).await;
+        std::fs::write(turn.join("notes.md"), "the turn's\n").expect("turn");
+        let edited = processor.keep_turn_folder_versions(&turn, &paths).await;
+        server.stop().await.expect("stopped");
+        assert!(matches!(as_saved.0, KeptAt::Nowhere));
+        assert!(as_saved.1.is_empty(), "{:?}", as_saved.1);
+        assert!(matches!(edited.0, KeptAt::Ref(_)));
+        assert!(edited.1.is_empty(), "{:?}", edited.1);
+        assert!(!space.join("notes (Claude Code's version).md").exists());
+    }
+
+    /// A turn's other changes that wait in its folder get a note, the same one whether the
+    /// space's folder stayed busy or could not take a copy; none when nothing waits.
+    #[test]
+    fn a_rest_that_waits_is_noted_with_how_much_waits() {
+        assert!(rest_waits_step(0).is_none());
+        let note = rest_waits_step(2).expect("a note");
+        assert_eq!(note.content, REST_WAITS);
+        assert_eq!(note.metadata.expect("metadata")["count"], json!(2));
+    }
 }

@@ -229,7 +229,8 @@ pub struct TurnFolders {
 
 impl TurnFolders {
     /// The copies of `paths` in `turn_folder`, an absolute path, kept on a
-    /// `conflict` recovery ref; `None` when there was nothing to keep.
+    /// `conflict` recovery ref; `None` when there was nothing to keep, as when
+    /// HEAD holds them all, and an error when the repository has no commit yet.
     pub async fn keep(
         &self,
         turn_folder: std::path::PathBuf,
@@ -246,6 +247,23 @@ impl TurnFolders {
         expected: std::collections::BTreeMap<String, Option<String>>,
     ) -> Result<routes::TurnChangesPut, crate::error::OriginError> {
         routes::put_turn_changes_unsaved(&self.state, files, expected).await
+    }
+
+    /// The largest archive this origin's `/apply` takes.
+    pub fn max_archive_bytes(&self) -> u64 {
+        self.state.config.max_archive_bytes
+    }
+
+    /// Waits for this process's own applies, publishes and refreshes of the
+    /// working folder, as [`Self::put_unsaved`] and [`Self::keep`] do. Hold
+    /// what it gives while taking the folder's apply lock and writing, so a
+    /// turn folder's other changes queue behind them instead of racing them
+    /// for that lock.
+    pub async fn queue(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        routes::project_apply_lock(&self.state, self.state.config.project_id)
+            .await
+            .lock_owned()
+            .await
     }
 }
 
