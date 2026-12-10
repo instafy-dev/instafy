@@ -126,6 +126,10 @@ const MAX_COMMAND_OUTPUT_BUFFER_CHARS: usize = 8192;
 /// of those events, such as which pages a turn's reader didn't read
 /// (`jobs::browser_request::sites_its_reader_did_not_read`), knows the start is gone.
 pub(crate) const COMMAND_OUTPUT_KEPT_TAIL: &str = "[command output truncated; keeping tail]\n";
+/// What a run's event callback reads as the run starts again from nothing, after an attempt that
+/// failed (`max_run_replays`): nothing that attempt did counts for what follows. The runtime's
+/// own, not Codex's, and not among the run's events, which are the last attempt's alone.
+pub(crate) const RUN_STARTS_OVER_EVENT: &str = "runtime.run_starts_over";
 const BROWSER_MODE_DEVELOPER_INSTRUCTIONS: &str = r#"Browser/UI execution run:
 - Use project memory, pinned skills, and loaded learned blocks as the source of task behavior. This prompt only defines run-level invariants.
 - Use the dedicated browser tools configured for this turn when browser execution was requested. Every site and action approval the browser asks for still applies, and ask before a purchase, transfer, record-changing submit, message, permission or credential change, private-data download or destructive step unless the user's current message named it.
@@ -1738,6 +1742,11 @@ impl CodexClient {
         let mut attempt: usize = 0;
         loop {
             options.start_attempt();
+            if attempt > 0
+                && let Some(callback) = on_event.as_deref_mut()
+            {
+                callback(&json!({ "type": RUN_STARTS_OVER_EVENT }))?;
+            }
             let mut attempt_options = if attempt == 0 {
                 options.clone()
             } else {

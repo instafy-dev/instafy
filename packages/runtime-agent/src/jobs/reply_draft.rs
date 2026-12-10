@@ -16,6 +16,9 @@
 //!   draft with a `draft.reset` event (`claude_code::events`).
 //! - A summary that could still become the `NO_RESPONSE` decline sentinel is
 //!   held back until it can no longer be one.
+//! - The first run of a turn that must run a command or a lookup drafts nothing until it has
+//!   run one the runtime accepts: without it, the runtime asks for the answer again, and the
+//!   next one may say something else ([`ReplyDraftStream::wait_for_evidence`]).
 //! - An answer asked for again (the runtime runs the turn once more, Codex sends
 //!   its request again, or the attempt failed) stays in the draft until the new
 //!   answer's first words take its place: it is replaced where it is, not taken
@@ -27,7 +30,9 @@
 use serde_json::Value as JsonValue;
 use tokio::sync::watch;
 
+use super::routing_evidence::AwaitedEvidence;
 use crate::claude_code::events::DRAFT_RESET_EVENT;
+use crate::codex::RUN_STARTS_OVER_EVENT;
 
 /// The longest draft sent. A longer reply stops growing at this size until
 /// the completed message replaces it.
@@ -64,6 +69,10 @@ pub(super) struct ReplyDraftStream {
     /// attempt's answer, or the one a request sent again had begun. It stays until this text's
     /// first words take its place, in a segment of their own ([`Self::publish`]).
     replaces_shown: bool,
+    /// What the run must bring before its answer shows ([`Self::wait_for_evidence`]).
+    evidence: Option<AwaitedEvidence>,
+    /// What of it is still missing.
+    awaited: Option<AwaitedEvidence>,
 }
 
 impl ReplyDraftStream {
@@ -87,7 +96,19 @@ impl ReplyDraftStream {
             ends_at_finding_lines,
             previous: String::new(),
             replaces_shown: true,
+            evidence: None,
+            awaited: None,
         }
+    }
+
+    /// Shows none of this run's answer until the run has brought `evidence`. Without it the
+    /// runtime asks for the answer again (`routing_recovery`), and the next one may say something
+    /// else: a coin flip's "Heads" stood in the chat for a minute and a half and then read
+    /// "Tails" (a live test, Dec 10). An answer that stands without it, such as one that offers a
+    /// browser card, shows whole when the turn ends.
+    pub(super) fn wait_for_evidence(&mut self, evidence: Option<AwaitedEvidence>) {
+        self.evidence = evidence;
+        self.awaited = evidence;
     }
 
     /// Takes away now what the draft shows of an earlier attempt, before this run's first words:
@@ -100,10 +121,20 @@ impl ReplyDraftStream {
     }
 
     pub(super) fn observe(&mut self, event: &JsonValue) {
-        match event.get("type").and_then(JsonValue::as_str) {
+        let kind = event.get("type").and_then(JsonValue::as_str);
+        if kind == Some(RUN_STARTS_OVER_EVENT) {
+            // What the failed attempt brought is gone with it.
+            self.awaited = self.evidence;
+        } else if let Some(awaited) = &mut self.awaited {
+            if !awaited.complete_with(event) {
+                return;
+            }
+            self.awaited = None;
+        }
+        match kind {
             // The request goes again: Codex sends it again by itself, or the attempt failed and
-            // the runtime may run it once more. What the draft shows stays until the next words.
-            Some("stream.retry" | "turn.failed") => {
+            // the runtime runs it once more. What the draft shows stays until the next words.
+            Some("stream.retry" | "turn.failed" | RUN_STARTS_OVER_EVENT) => {
                 self.start_over(false);
                 self.item_id = None;
                 return;
@@ -522,6 +553,7 @@ enum StringChar {
 
 #[cfg(test)]
 mod tests {
+    use super::super::routing_evidence::RoutingEvidenceRequirements;
     use super::*;
     use serde_json::json;
 
@@ -754,7 +786,7 @@ mod tests {
 
         // A request sent again, or a failed attempt: the text shown stays until the next words,
         // which replace it rather than extend it.
-        for event in ["stream.retry", "turn.failed"] {
+        for event in ["stream.retry", "turn.failed", RUN_STARTS_OVER_EVENT] {
             let before = receiver.borrow_and_update().clone();
             retry.observe(&json!({ "type": event }));
             assert!(!receiver.has_changed().unwrap(), "{event}");
@@ -772,6 +804,67 @@ mod tests {
         // Commentary the draft showed goes at once.
         retry.observe(&json!({ "type": DRAFT_RESET_EVENT }));
         assert_eq!(receiver.borrow().text, "");
+    }
+
+    /// An answer whose turn must first run a command shows once the run has, and not before: the
+    /// runtime would ask for it again, and "Heads" would turn into "Tails". What the run writes
+    /// after that shows as it grows.
+    #[test]
+    fn an_answer_shows_once_its_run_has_the_evidence_it_must_have() {
+        let ran = |id: &str, script: &str| {
+            json!({"type":"item.completed","item":{
+                "id": id, "type": "command_execution", "command": script,
+                "command_argv": ["/bin/zsh", "-lc", script], "status": "completed", "exit_code": 0,
+            }})
+        };
+        let (sender, mut receiver) = watch::channel(ReplyDraft::default());
+        let mut stream = ReplyDraftStream::start(sender, false, false);
+        stream.wait_for_evidence(AwaitedEvidence::new(
+            RoutingEvidenceRequirements {
+                command_observation: true,
+                ..Default::default()
+            },
+            Default::default(),
+        ));
+        stream.observe(&ran(
+            "flip",
+            "if (( RANDOM % 2 )); then echo Heads; else echo Tails; fi",
+        ));
+        stream.observe(&update("a", "{\"summary\":\"Heads"));
+        stream.observe(&update("a", "{\"summary\":\"Heads.\",\"files\":[]}"));
+        stream.observe(&ran("read", "cat notes.txt"));
+        assert!(!receiver.has_changed().unwrap(), "{:?}", receiver.borrow());
+
+        stream.observe(&update("b", "{\"summary\":\"Tails"));
+        assert_eq!(
+            *receiver.borrow_and_update(),
+            ReplyDraft {
+                segment: 1,
+                text: "Tails".to_string(),
+            }
+        );
+        stream.observe(&update("b", "{\"summary\":\"Tails, from the notes."));
+        assert_eq!(receiver.borrow().text, "Tails, from the notes.");
+
+        // Codex sends a dropped request again, and the run goes on with what it had.
+        stream.observe(&json!({ "type": "stream.retry" }));
+        stream.observe(&update("c", "{\"summary\":\"Tails, I read."));
+        let shown = receiver.borrow_and_update().clone();
+        assert_eq!(shown.text, "Tails, I read.");
+
+        // The attempt fails, and the run starts over: its words wait for a command of its own.
+        stream.observe(&json!({ "type": RUN_STARTS_OVER_EVENT }));
+        stream.observe(&update("d", "{\"summary\":\"Heads"));
+        assert!(!receiver.has_changed().unwrap(), "{:?}", receiver.borrow());
+        stream.observe(&ran("read again", "cat notes.txt"));
+        stream.observe(&update("e", "{\"summary\":\"Tails again"));
+        assert_eq!(
+            *receiver.borrow(),
+            ReplyDraft {
+                segment: shown.segment + 1,
+                text: "Tails again".to_string(),
+            }
+        );
     }
 
     /// An answer the runtime found untrue goes as its retry begins, not when the retry's words

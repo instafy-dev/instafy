@@ -299,7 +299,8 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   the answer again (a retry), the answer shown stays until the retry's first words replace it
   there; it is not taken away first. Only an answer the runtime found untrue goes as its retry
   begins: words written for a browser card it refused, or a list of files that were never
-  written. A turn whose browser step
+  written. And a first answer written before a command or a lookup its turn must run is not
+  drafted at all, so no retry changes it in front of the person. A turn whose browser step
   ended its run on the approval lane (a step the person said no to or left, or a page waiting for
   their input) shows no draft until its reply lands: the runtime settles that reply, with its
   own sentence for a prompt left to run out ("Your OK didn't come in time, so I didn't do that

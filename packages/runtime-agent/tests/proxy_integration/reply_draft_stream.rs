@@ -1,7 +1,8 @@
 //! A chat turn's reply reaches its draft while the model still writes it:
 //! the embedded Codex runtime reads a provider that streams the answer in
 //! pieces over seconds, and the job's draft holds each piece's summary text
-//! well before the next piece is sent. All traffic passes through the real
+//! well before the next piece is sent. So does the answer of a turn that must
+//! run a command, once the command has run. All traffic passes through the real
 //! Instafy proxy to an inert localhost SSE provider; no external model is called.
 
 use super::*;
@@ -19,10 +20,20 @@ const SECOND: &str =
 const SUMMARY: &str = "The deployment is ready. Nothing else changed.";
 const PAUSE: Duration = Duration::from_millis(1_500);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Structured,
+    Plain,
+    /// Must run a command, and the runtime ran it before the model's first request.
+    CommandRanBefore,
+    /// Must run a command, which the model asks for before it answers.
+    CommandRunsFirst,
+}
+
 #[test]
 fn a_streamed_answer_reaches_the_reply_draft_piece_by_piece() -> Result<()> {
     run_fixture(
-        false,
+        Turn::Structured,
         "reply_draft_stream::a_streamed_answer_reaches_the_reply_draft_piece_by_piece",
     )
 }
@@ -30,12 +41,28 @@ fn a_streamed_answer_reaches_the_reply_draft_piece_by_piece() -> Result<()> {
 #[test]
 fn a_plain_final_answer_reaches_the_reply_draft_piece_by_piece() -> Result<()> {
     run_fixture(
-        true,
+        Turn::Plain,
         "reply_draft_stream::a_plain_final_answer_reaches_the_reply_draft_piece_by_piece",
     )
 }
 
-fn run_fixture(plain: bool, test_name: &str) -> Result<()> {
+#[test]
+fn an_answer_streams_when_its_turns_command_ran_before_the_model() -> Result<()> {
+    run_fixture(
+        Turn::CommandRanBefore,
+        "reply_draft_stream::an_answer_streams_when_its_turns_command_ran_before_the_model",
+    )
+}
+
+#[test]
+fn an_answer_streams_once_its_turn_has_run_the_command_it_must() -> Result<()> {
+    run_fixture(
+        Turn::CommandRunsFirst,
+        "reply_draft_stream::an_answer_streams_once_its_turn_has_run_the_command_it_must",
+    )
+}
+
+fn run_fixture(turn: Turn, test_name: &str) -> Result<()> {
     if std::env::var(CHILD).as_deref() != Ok("1") {
         return run_isolated_fixture(CHILD, test_name, "reply-draft-stream");
     }
@@ -50,21 +77,44 @@ fn run_fixture(plain: bool, test_name: &str) -> Result<()> {
                 .worker_threads(2)
                 .thread_stack_size(STACK)
                 .build()?
-                .block_on(run_turn(plain))
+                .block_on(run_turn(turn))
         })?
         .join()
         .map_err(|_| anyhow::anyhow!("reply-draft-stream fixture panicked"))?
 }
 
-#[derive(Default)]
 struct Provider {
-    plain: bool,
+    turn: Turn,
+    /// Whether the model asked for its command already.
+    asked: AtomicBool,
     /// When each answer piece went out.
     sent: StdMutex<Vec<Instant>>,
 }
 
 fn sse(event: Value) -> Event {
     Event::default().data(event.to_string())
+}
+
+/// The model's first answer in a turn that runs its command itself: the command.
+fn command_call() -> axum::response::Response {
+    let id = format!("resp_{}", Uuid::new_v4());
+    let call = json!({
+        "id": "tool_status", "type": "function_call", "name": "exec_command",
+        "call_id": "call_status", "status": "completed",
+        "arguments": json!({ "cmd": "cat status.txt", "max_output_tokens": 64 }).to_string(),
+    });
+    let events = [
+        json!({ "type": "response.created", "response": { "id": id, "status": "in_progress", "output": [] } }),
+        json!({ "type": "response.output_item.done", "output_index": 0, "item": call }),
+        json!({ "type": "response.completed", "response": {
+            "id": id, "object": "response", "status": "completed", "model": "gpt-5.5", "output": [call],
+            "usage": { "input_tokens": 40, "output_tokens": 12, "total_tokens": 52 },
+        } }),
+    ];
+    Sse::new(stream::iter(
+        events.map(|event| Ok::<Event, Infallible>(sse(event))),
+    ))
+    .into_response()
 }
 
 async fn provider_request(
@@ -76,12 +126,16 @@ async fn provider_request(
         headers.get("authorization").and_then(|v| v.to_str().ok()),
         Some(format!("Bearer {PROVIDER_KEY}").as_str())
     );
-    let first_text = if state.plain {
+    if state.turn == Turn::CommandRunsFirst && !state.asked.swap(true, Ordering::SeqCst) {
+        return command_call();
+    }
+    let plain = state.turn == Turn::Plain;
+    let first_text = if plain {
         "The deployment is ready."
     } else {
         FIRST
     };
-    let second_text = if state.plain {
+    let second_text = if plain {
         " Nothing else changed."
     } else {
         SECOND
@@ -145,12 +199,14 @@ async fn provider_request(
     Sse::new(events).into_response()
 }
 
-async fn run_turn(plain: bool) -> Result<()> {
+async fn run_turn(turn: Turn) -> Result<()> {
     let _env = env_guard().await;
     let workspace_root = TempDir::new()?;
     let runtime_home = TempDir::new()?;
     let project_id = Uuid::new_v4();
-    fs::create_dir_all(workspace_root.path().join(project_id.to_string()))?;
+    let workspace = workspace_root.path().join(project_id.to_string());
+    fs::create_dir_all(&workspace)?;
+    fs::write(workspace.join("status.txt"), "ready\n")?;
     let auth_path = runtime_home.path().join("auth.json");
     fs::write(
         &auth_path,
@@ -183,8 +239,9 @@ async fn run_turn(plain: bool) -> Result<()> {
     ));
 
     let state = Arc::new(Provider {
-        plain,
-        ..Provider::default()
+        turn,
+        asked: AtomicBool::new(false),
+        sent: StdMutex::new(Vec::new()),
     });
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let upstream = listener.local_addr()?;
@@ -267,11 +324,11 @@ async fn run_turn(plain: bool) -> Result<()> {
             "prompt_text": "Is the deployment ready? Don't change any files.",
             "metadata": {
                 "execution_mode": "apply",
-                "replyContext": if plain { json!({"kind":"message_selection","action":"summarize"}) } else { Value::Null },
-                "agentRoutingPreflight": {},
+                "replyContext": if turn == Turn::Plain { json!({"kind":"message_selection","action":"summarize"}) } else { Value::Null },
+                "agentRoutingPreflight": if turn == Turn::CommandRanBefore { json!({"observationCommands":["pwd"]}) } else { json!({}) },
                 "runtimeExpectations": {
                     "workspaceFileChanges": false,
-                    "commandExecution": false,
+                    "commandExecution": matches!(turn, Turn::CommandRanBefore | Turn::CommandRunsFirst),
                     "genericMcpToolExecution": false,
                 },
             },
@@ -322,7 +379,11 @@ async fn run_turn(plain: bool) -> Result<()> {
     assert_eq!(execution.summary, SUMMARY);
 
     let sent = state.sent.lock().unwrap().clone();
-    assert_eq!(sent.len(), 2, "the provider sent the answer in two pieces");
+    assert_eq!(
+        sent.len(),
+        2,
+        "the provider sent one answer, in two pieces: nothing made the runtime ask again"
+    );
     let observed = observed.lock().unwrap().clone();
     let first_piece = observed
         .iter()
