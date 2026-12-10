@@ -4888,7 +4888,7 @@ async fn a_shared_chat_takes_only_its_owner_to_the_computer_it_remembers() -> an
             assert_eq!(
                 machine == Some(space.desktop_runtime_id),
                 goes_to_the_computer,
-                "the message to {agent} went to {machine:?}"
+                "only the owner's message goes to the computer"
             );
         }
         Ok(())
