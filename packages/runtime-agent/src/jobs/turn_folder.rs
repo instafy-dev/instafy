@@ -214,12 +214,18 @@ fn clone_tree(_source: &Path, _target: &Path) -> Result<()> {
 
 /// Removes `path` and everything under it, links as links, ignoring what is already gone. What a
 /// turn made hard to remove, a folder it closed or made read-only, or a file it locked in the
-/// Finder, is made removable ([`make_removable`]) and removed again.
+/// Finder, is made removable ([`make_removable`]) and removed again. A folder in which a volume is
+/// mounted stays as it is: std's removal would empty that volume too.
 fn remove(path: &Path) {
+    let is_folder = std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir());
+    if is_folder && holds_a_mount(path) {
+        return;
+    }
     let removed = |path: &Path| match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => std::fs::remove_dir_all(path),
         Ok(_) => std::fs::remove_file(path),
-        Err(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
     };
     if removed(path).is_err() {
         make_removable(path);
@@ -227,10 +233,40 @@ fn remove(path: &Path) {
     }
 }
 
-/// Lets what a turn made hard to remove under `folder` be removed, and touches nothing outside it.
-/// Each of its folders gets its owner's read, write and search permission. On macOS each of its
-/// folders, and each of its files that no other name shares, also loses the Finder's lock (`uchg`)
-/// and the append-only flag, and keeps every other flag.
+/// Whether a volume is mounted at `folder` or in it, such as a disk image a turn attached there.
+#[cfg(target_os = "macos")]
+fn holds_a_mount(folder: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    /// More volumes than a Mac has mounted at once.
+    const MOST: usize = 256;
+    // The system names each mount point by its real path.
+    let Ok(folder) = std::fs::canonicalize(folder) else {
+        return false;
+    };
+    let mut mounts: Vec<libc::statfs> = Vec::with_capacity(MOST);
+    let room = (MOST * std::mem::size_of::<libc::statfs>()) as libc::c_int;
+    // SAFETY: `mounts` has `room` bytes, and `getfsstat` says how many entries of it it filled.
+    unsafe {
+        let filled = libc::getfsstat(mounts.as_mut_ptr(), room, libc::MNT_NOWAIT);
+        mounts.set_len(usize::try_from(filled).unwrap_or(0).min(MOST));
+    }
+    mounts.iter().any(|mount| {
+        // SAFETY: the name is a C string inside the entry.
+        let name = unsafe { CStr::from_ptr(mount.f_mntonname.as_ptr()) };
+        Path::new(std::ffi::OsStr::from_bytes(name.to_bytes())).starts_with(&folder)
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn holds_a_mount(_folder: &Path) -> bool {
+    false
+}
+
+/// Lets what a turn made hard to remove under `folder` be removed, and touches nothing outside it,
+/// but for one instant that [`let_its_owner_in`] names. Each of its folders gets its owner's read,
+/// write and search permission. On macOS each of its folders, and each of its files that no other
+/// name shares, also loses the Finder's lock (`uchg`) and the append-only flag, and keeps every
+/// other flag.
 ///
 /// It walks by file descriptor, as std's `remove_dir_all` does: each folder is opened from its
 /// parent's descriptor without following a link, and is the folder its parent listed (the same
@@ -296,28 +332,14 @@ fn open_up_folder(parent: &OwnedFd, name: &CStr, entry: &libc::stat, device: lib
     const FOLDER: libc::c_int =
         libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     let owners_too = |mode: libc::mode_t| (mode & 0o7777) | 0o700;
-    let folder = match open_at(parent, name, FOLDER) {
-        Ok(folder) => folder,
-        // A folder its owner may not list, which no descriptor opens, gets exactly its owner's
-        // read, write and search permission by its name in `parent`, never through a link, and
-        // is opened again and checked. Whatever that name holds by then, such as a hard link
-        // swapped in for the folder, gets no set-id, group or other bit from it.
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            // SAFETY: `name` is a valid C string for the call.
-            unsafe {
-                libc::fchmodat(
-                    parent.as_raw_fd(),
-                    name.as_ptr(),
-                    0o700,
-                    libc::AT_SYMLINK_NOFOLLOW,
-                )
-            };
-            let Ok(folder) = open_at(parent, name, FOLDER) else {
-                return;
-            };
-            folder
+    let folder = open_at(parent, name, FOLDER).or_else(|error| {
+        if denied(&error) {
+            let_its_owner_in(parent, name, entry);
         }
-        Err(_) => return,
+        open_at(parent, name, FOLDER)
+    });
+    let Ok(folder) = folder else {
+        return;
     };
     let Some(opened) = stat_of(&folder) else {
         return;
@@ -336,6 +358,27 @@ fn open_up_folder(parent: &OwnedFd, name: &CStr, entry: &libc::stat, device: lib
             open_up(&folder, &name, &entry, device);
         }
     }
+}
+
+/// Gives the folder `name` in `parent`, `entry` as `parent` listed it, exactly its owner's read,
+/// write and search permission. Its owner may not list it, so no descriptor opens it: the change
+/// goes by its name, never through a link, once that name is read again and still holds it. A
+/// process the turn left running could still swap a hard link in between that read and the change:
+/// the file it names would get that permission, and no set-id, group or other bit.
+#[cfg(unix)]
+fn let_its_owner_in(parent: &OwnedFd, name: &CStr, entry: &libc::stat) {
+    if !entry_at(parent, name).is_some_and(|now| same_entry(&now, entry)) {
+        return;
+    }
+    // SAFETY: `name` is a valid C string for the call.
+    unsafe {
+        libc::fchmodat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            0o700,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
 }
 
 /// Opens `name` in the folder `folder` opens, with `flags`.
@@ -456,7 +499,9 @@ fn unlock_file(folder: &OwnedFd, name: &CStr, entry: &libc::stat) {
 /// the next turn of that name would otherwise find it in its way.
 fn remove_and_free(folder: &Path) {
     remove(folder);
-    if std::fs::symlink_metadata(folder).is_ok() {
+    if !std::fs::symlink_metadata(folder)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
         tracing::warn!(
             folder = %folder.display(),
             "a turn folder could not be removed; its name stays taken until the runtime starts again"
@@ -735,11 +780,33 @@ pub(crate) type Walk = BTreeMap<String, WalkEntry>;
 
 /// Walks `folder` ([`Walk`]), links not followed.
 fn walk(folder: &Path) -> Walk {
+    walk_telling(folder).0
+}
+
+/// [`walk`] of a turn's folder once its turn ended. A folder that the turn left closed to its owner
+/// (`chmod 600 src`) is opened first ([`make_removable`]): git and the walk find nothing in such a
+/// folder, so what the turn changed there would go with the turn's folder.
+fn walk_opened(folder: &Path) -> Walk {
+    let (walked, refused) = walk_telling(folder);
+    if !refused {
+        return walked;
+    }
+    make_removable(folder);
+    walk(folder)
+}
+
+/// [`walk`], and whether a folder in it could not be listed or searched for want of permission.
+fn walk_telling(folder: &Path) -> (Walk, bool) {
     let mut entries = Walk::new();
+    let mut refused = false;
     let mut pending: Vec<(PathBuf, String)> = vec![(folder.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = pending.pop() {
-        let Ok(read) = std::fs::read_dir(&dir) else {
-            continue;
+        let read = match std::fs::read_dir(&dir) {
+            Ok(read) => read,
+            Err(error) => {
+                refused |= denied(&error);
+                continue;
+            }
         };
         for entry in read.flatten() {
             let Ok(name) = entry.file_name().into_string() else {
@@ -748,8 +815,12 @@ fn walk(folder: &Path) -> Walk {
             if prefix.is_empty() && (name == ".instafy" || name == ".git") {
                 continue;
             }
-            let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
-                continue;
+            let metadata = match std::fs::symlink_metadata(entry.path()) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    refused |= denied(&error);
+                    continue;
+                }
             };
             let relative = if prefix.is_empty() {
                 name
@@ -763,7 +834,7 @@ fn walk(folder: &Path) -> Walk {
             entries.insert(relative, walked);
         }
     }
-    entries
+    (entries, refused)
 }
 
 /// The folders of `walks` that hold a repository of their own (a `.git` folder or file), in path
@@ -1119,7 +1190,7 @@ async fn changes_in(repo: &TurnRepo, started: &Started) -> Option<TurnChanges> {
     use crate::claude_code::saves::name_key;
     let read = async {
         let folder = repo.work_tree.clone();
-        let last_walk = tokio::task::spawn_blocking(move || walk(&folder))
+        let last_walk = tokio::task::spawn_blocking(move || walk_opened(&folder))
             .await
             .map_err(|error| anyhow!("the walk failed: {error}"))?;
         let nested = nested_repos([started.walk.as_ref(), &last_walk]);
@@ -1945,8 +2016,9 @@ fn bring_back_locked(turn_folder: &Path, space_folder: &Path, rest: &[RestChange
             continue;
         }
         // Gone from the turn's folder too, and not only from the walk. The turn did not remove what
-        // is still there under a name in another letter case. One in a folder that could not be read
-        // stays as well, and is named: the turn may have changed it there.
+        // is still there under a name in another letter case. One in a folder that could not be read,
+        // nor opened ([`walk_opened`]), stays as well, and is named: the turn may have changed it
+        // there.
         match std::fs::symlink_metadata(turn_folder.join(&change.path)) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Ok(_) => continue,
@@ -4633,6 +4705,65 @@ mod tests {
         }
     }
 
+    /// A folder the turn left closed to its owner is opened before its changes are read: an edit of
+    /// a file the repository tracks there is sent, what git ignores there comes in with the rest,
+    /// and what the turn left as it was stays. A folder the turn made, closed the same way, goes in
+    /// whole.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_the_turn_changed_in_a_folder_it_closed_comes_back() {
+        use std::os::unix::fs::PermissionsExt;
+        for closed in [0o600, 0o300, 0o000] {
+            let turn = tempfile::tempdir().expect("turn");
+            let space = tempfile::tempdir().expect("space");
+            repository(
+                turn.path(),
+                &[(".gitignore", "certs/\nlogs/\n"), ("src/a.ts", "found\n")],
+            );
+            for root in [turn.path(), space.path()] {
+                std::fs::create_dir(root.join("certs")).expect("dir");
+                std::fs::write(root.join("certs/server.key"), "found\n").expect("file");
+            }
+            same_times(turn.path(), space.path(), &["certs/server.key"]);
+            let folder = turn_folder_at(turn.path());
+            let started = folder.begin().await.expect("began");
+            let write =
+                |path: &str| std::fs::write(turn.path().join(path), "the turn's\n").expect("turn");
+            write("src/a.ts");
+            write("certs/new.key");
+            std::fs::create_dir_all(turn.path().join("logs/today")).expect("turn");
+            write("logs/today/run.log");
+            for path in ["src", "certs", "logs/today", "logs"] {
+                let mode = std::fs::Permissions::from_mode(closed);
+                std::fs::set_permissions(turn.path().join(path), mode).expect("mode");
+            }
+            let changes = folder.changes(&started).await.expect("changes");
+            assert_eq!(
+                paths(&changes.files),
+                [("src/a.ts".to_string(), "changed".to_string())],
+                "{closed:o}"
+            );
+            let (brought, waits) = folder
+                .bring_in_rest(&started, space.path(), &changes.rest, &[], async {})
+                .await;
+            let brought = brought.expect("the space's folder was free");
+            assert_eq!(waits, 0, "{closed:o}: {brought:?}");
+            assert!(
+                brought.changed_meanwhile.is_empty(),
+                "{closed:o}: {brought:?}"
+            );
+            assert_eq!(
+                ["certs/server.key", "certs/new.key", "logs/today/run.log"]
+                    .map(|path| read(space.path().join(path))),
+                ["found\n", "the turn's\n", "the turn's\n"]
+                    .map(|content| Some(content.to_string())),
+                "{closed:o}"
+            );
+            drop(folder);
+            assert!(gone(turn.path()));
+        }
+    }
+
     /// Two files whose names differ by letter case alone, on a volume that tells them apart: the one
     /// the turn told git to ignore goes with the rest, though git still has the other.
     #[tokio::test]
@@ -4774,10 +4905,16 @@ mod tests {
             )
             .expect("mode")
         };
+        // What a walk that could not read the folder lists: the file as gone.
+        let rest = [RestChange {
+            path: held.to_string(),
+            left: None,
+            found: started.walk.get(held).copied(),
+            keep_beside: false,
+        }];
         mode(0o600);
-        let changes = folder.changes(&started).await.expect("changes");
         let (brought, _) = folder
-            .bring_in_rest(&started, space.path(), &changes.rest, &[], async {})
+            .bring_in_rest(&started, space.path(), &rest, &[], async {})
             .await;
         mode(0o755);
         let brought = brought.expect("the space's folder was free");
@@ -5140,29 +5277,46 @@ mod tests {
     }
 
     /// A turn folder that cannot be removed keeps its name, so no later turn of that name finds it
-    /// in the way of its clone. The next start takes it up as a leftover.
+    /// in the way of its clone, and so does one that cannot even be looked at, whose place the turn
+    /// closed. The next start takes it up as a leftover.
     #[cfg(unix)]
     #[test]
     fn a_turn_folder_that_cannot_be_removed_keeps_its_name() {
         use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().expect("root");
-        let place = root.path().join("place");
-        std::fs::create_dir_all(&place).expect("place");
-        let path = take_a_name(&place, "agent");
-        std::fs::create_dir_all(path.join("sub")).expect("folder");
-        std::fs::write(path.join("sub/file.txt"), "x").expect("file");
-        // The place itself refuses the removal, and nothing makes it writable.
-        std::fs::set_permissions(&place, std::fs::Permissions::from_mode(0o555)).expect("place");
-        let root_user = std::fs::write(place.join("probe"), "").is_ok();
-        remove_and_free(&path);
-        let stayed = path.exists();
-        let taken = IN_USE.lock().remove(&path);
-        std::fs::set_permissions(&place, std::fs::Permissions::from_mode(0o755)).expect("place");
-        if root_user {
-            return;
+        for closed in [0o555, 0o000] {
+            let root = tempfile::tempdir().expect("root");
+            let place = root.path().join("place");
+            std::fs::create_dir_all(&place).expect("place");
+            let path = take_a_name(&place, "agent");
+            std::fs::create_dir_all(path.join("sub")).expect("folder");
+            std::fs::write(path.join("sub/file.txt"), "x").expect("file");
+            // The place itself refuses the removal, and nothing makes it writable.
+            let mode = |mode: u32| {
+                std::fs::set_permissions(&place, std::fs::Permissions::from_mode(mode))
+                    .expect("place")
+            };
+            mode(closed);
+            let root_user = std::fs::write(place.join("probe"), "").is_ok();
+            remove_and_free(&path);
+            let taken = IN_USE.lock().remove(&path);
+            mode(0o755);
+            if root_user {
+                return;
+            }
+            assert!(path.exists(), "{closed:o}: the folder could not be removed");
+            assert!(taken, "{closed:o}: its name stayed taken");
         }
-        assert!(stayed, "the folder could not be removed");
-        assert!(taken, "its name stayed taken");
+    }
+
+    /// A volume mounted in a folder is seen, so the folder is not removed, which would empty it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_volume_mounted_in_a_folder_is_seen() {
+        let folder = tempfile::tempdir().expect("folder");
+        assert!(!holds_a_mount(folder.path()));
+        // Every Mac mounts its data volume there.
+        assert!(holds_a_mount(Path::new("/System/Volumes")));
+        assert!(holds_a_mount(Path::new("/System/Volumes/Data")));
     }
 
     /// A turn folder that the turn made hard to remove, a read-only folder with a file in it and a
@@ -5254,6 +5408,67 @@ mod tests {
         make_removable(&folder);
         let flags = flags_of(&file);
         assert_eq!(flags, libc::UF_HIDDEN, "{flags:#x}");
+    }
+
+    /// A name that a folder had when it was listed, and that holds a link to a folder outside by
+    /// the time it is opened, leaves the folder outside as it is, whether that one can be opened or
+    /// not.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_swapped_in_for_a_listed_folder_is_not_followed() {
+        use std::os::unix::fs::PermissionsExt;
+        for closed in [0o555, 0o000] {
+            let root = tempfile::tempdir().expect("root");
+            let outside = root.path().join("outside");
+            let folder = root.path().join("agent");
+            std::fs::create_dir_all(folder.join("vendor")).expect("folder");
+            std::fs::create_dir(&outside).expect("folder");
+            std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(closed))
+                .expect("mode");
+            let parent = OwnedFd::from(std::fs::File::open(&folder).expect("the folder"));
+            let listed = entry_at(&parent, c"vendor").expect("listed");
+            std::fs::remove_dir(folder.join("vendor")).expect("removed");
+            std::os::unix::fs::symlink(&outside, folder.join("vendor")).expect("link");
+            open_up_folder(&parent, c"vendor", &listed, listed.st_dev);
+            let mode = std::fs::metadata(&outside)
+                .expect("outside")
+                .permissions()
+                .mode()
+                & 0o7777;
+            std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755))
+                .expect("mode");
+            assert_eq!(mode, closed, "{mode:o}");
+        }
+    }
+
+    /// A folder that no descriptor opens gets its owner's permission by its name only while that
+    /// name still holds it: a file outside, whose hard link took the name since it was listed, keeps
+    /// its mode.
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_link_swapped_in_for_a_closed_folder_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("root");
+        let outside = root.path().join("outside.txt");
+        let folder = root.path().join("agent");
+        let closed = folder.join("closed");
+        std::fs::write(&outside, "x").expect("file");
+        std::fs::create_dir_all(&closed).expect("folder");
+        for (path, mode) in [(&outside, 0o444), (&closed, 0o000)] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
+        }
+        let mode = |path: &Path| {
+            let metadata = std::fs::symlink_metadata(path).expect("there");
+            metadata.permissions().mode() & 0o7777
+        };
+        let parent = OwnedFd::from(std::fs::File::open(&folder).expect("the folder"));
+        let listed = entry_at(&parent, c"closed").expect("listed");
+        let_its_owner_in(&parent, c"closed", &listed);
+        assert_eq!(mode(&closed), 0o700, "the folder itself");
+        std::fs::remove_dir(&closed).expect("removed");
+        std::fs::hard_link(&outside, &closed).expect("hard link");
+        let_its_owner_in(&parent, c"closed", &listed);
+        assert_eq!(mode(&outside), 0o444, "a file outside");
     }
 
     /// A link in the turn folder to a folder outside it is never followed: that folder keeps its

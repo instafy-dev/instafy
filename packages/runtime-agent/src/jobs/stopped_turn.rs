@@ -96,7 +96,14 @@ pub(super) async fn a_stop_refused_the_save(cancel: Option<&JobCancelSignal>) ->
 /// How a turn's folder began, for what the turn changed should it lose its
 /// lease. Set once the turn has taken the folder's `git status`.
 #[derive(Default)]
-pub(super) struct TurnStart(Mutex<Option<RecordedStart>>);
+pub(super) struct TurnStart {
+    began: Mutex<Option<RecordedStart>>,
+    /// The space's folder to a Claude Code turn that runs in it alone
+    /// (docs/Local-Engine-Turns.md 11.23). It goes with this, once the report
+    /// has read the folder: a turn that waits for it writes its pages there as
+    /// soon as it is free, and the report would name them as this turn's.
+    space_folder: Mutex<Option<tokio::sync::OwnedRwLockWriteGuard<()>>>,
+}
 
 struct RecordedStart {
     workspace_dir: PathBuf,
@@ -125,6 +132,11 @@ impl std::fmt::Display for ShutdownReportsNothing {
 impl std::error::Error for ShutdownReportsNothing {}
 
 impl TurnStart {
+    /// Keeps the space's folder for the turn until this goes.
+    pub(super) fn keep_the_space_folder(&self, alone: tokio::sync::OwnedRwLockWriteGuard<()>) {
+        *self.space_folder.lock() = Some(alone);
+    }
+
     pub(super) fn record(&self, workspace_dir: &Path, status: &HashMap<String, GitStatusEntry>) {
         self.record_turn(workspace_dir, status, false);
     }
@@ -148,7 +160,7 @@ impl TurnStart {
         status: &HashMap<String, GitStatusEntry>,
         space_folder: &Path,
     ) {
-        *self.0.lock() = Some(RecordedStart {
+        *self.began.lock() = Some(RecordedStart {
             workspace_dir: turn_folder.path().to_path_buf(),
             status: status.clone(),
             local_engine: true,
@@ -162,7 +174,7 @@ impl TurnStart {
         status: &HashMap<String, GitStatusEntry>,
         local_engine: bool,
     ) {
-        *self.0.lock() = Some(RecordedStart {
+        *self.began.lock() = Some(RecordedStart {
             workspace_dir: workspace_dir.to_path_buf(),
             status: status.clone(),
             local_engine,
@@ -183,7 +195,7 @@ impl TurnStart {
         if error.downcast_ref::<ShutdownReportsNothing>().is_some() {
             return Err(error);
         }
-        let Some(start) = self.0.lock().take() else {
+        let Some(start) = self.began.lock().take() else {
             return Err(error);
         };
         let RecordedStart {

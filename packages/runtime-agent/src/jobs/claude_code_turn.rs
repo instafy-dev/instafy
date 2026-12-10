@@ -198,26 +198,106 @@ async fn until_stopped<T>(
     }
 }
 
+/// The space's folder as a turn found it ready ([`JobProcessor::ready_the_space_folder`]).
+struct ReadySpaceFolder {
+    path: PathBuf,
+    workspace_token: String,
+    pre_turn_refresh: Option<workspace_commit::PreTurnRefreshOutcome>,
+}
+
 impl JobProcessor {
     /// The space's folder to a turn that runs in it, alone (11.23): once every turn that may have a
     /// folder of its own has ended, so nothing of theirs comes in while it runs, and with one turn's
-    /// process environment at a time (3.4). A Stop or the runtime's shutdown ends the wait.
+    /// process environment at a time (3.4). `turn_start` keeps the folder for it until a Stop's
+    /// report has read what it changed there. A Stop or the runtime's shutdown ends the wait.
     async fn alone_in_the_space_folder(
         &self,
+        turn_start: &stopped_turn::TurnStart,
         stop: &JobCancelSignal,
         shutdown: &crate::agent::ShutdownSignal,
-    ) -> Result<(
-        tokio::sync::OwnedRwLockWriteGuard<()>,
-        tokio::sync::MutexGuard<'static, ()>,
-    )> {
+    ) -> Result<tokio::sync::MutexGuard<'static, ()>> {
         let space_folder = until_stopped(
             self.space_folder_turns.clone().write_owned(),
             stop,
             shutdown,
         )
         .await?;
-        let environment = until_stopped(JOB_PROCESS_ENV_LOCK.lock(), stop, shutdown).await?;
-        Ok((space_folder, environment))
+        turn_start.keep_the_space_folder(space_folder);
+        until_stopped(JOB_PROCESS_ENV_LOCK.lock(), stop, shutdown).await
+    }
+
+    /// Steps 2 and 3 of a turn ([`Self::run_claude_code_turn`]), once it has its hold on the
+    /// space's folder: the workspace token, and the folder, up to date, with its scaffold and the
+    /// controller's pages. A turn that then waits for another hold takes them again.
+    async fn ready_the_space_folder(
+        &self,
+        registration: &Registration,
+        job: &LeaseJob,
+        project_id: Uuid,
+        commit_to_workspace: bool,
+        mode: crate::claude_code::ExecutionMode,
+    ) -> Result<ReadySpaceFolder> {
+        // The workspace token: required, since nothing else can save the turn.
+        let workspace_token = match self.verified_workspace_token(registration, job).await {
+            Ok(Some(token)) => token,
+            Ok(None) => {
+                return Err(lane_error(
+                    uncoded(
+                        "Instafy couldn't confirm this turn may save to the space, so Claude Code didn't start.",
+                    ),
+                    Vec::new(),
+                ));
+            }
+            Err(error) => {
+                return Err(lane_error(
+                    uncoded(format!(
+                        "Instafy couldn't confirm this turn may save to the space, so Claude Code didn't start.\n{error:#}"
+                    )),
+                    Vec::new(),
+                ));
+            }
+        };
+        let path = self.prepare_workspace_dir(&project_id)?;
+        let pre_turn_refresh = if commit_to_workspace {
+            Some(
+                Box::pin(self.refresh_workspace_before_turn(
+                    registration,
+                    job,
+                    project_id,
+                    Some(workspace_token.as_str()),
+                ))
+                .await,
+            )
+        } else {
+            None
+        };
+        // A turn whose save would be refused ends before anything starts. Every lane turn that
+        // applies its changes may write files, so the lane asks as a turn that must write them
+        // does; a `plan_only` turn saves nothing, so a refused save does not end it.
+        let writes_files = RuntimeJobExpectations {
+            workspace_file_changes: mode.saves(),
+            ..RuntimeJobExpectations::default()
+        };
+        if let Some(failure) = turn_that_cannot_save(
+            job,
+            commit_to_workspace,
+            false,
+            writes_files,
+            pre_turn_refresh.as_ref(),
+        ) {
+            warn!(
+                job_id = %job.id,
+                "this space refuses this Claude Code turn's saves; it ends before Claude Code starts"
+            );
+            return Err(failure.into());
+        }
+        learn::ensure_project_memory_scaffold_in(&path, self.scaffold_scope());
+        space_pages::take_the_controllers_pages(&path, &job.payload);
+        Ok(ReadySpaceFolder {
+            path,
+            workspace_token,
+            pre_turn_refresh,
+        })
     }
 
     /// Runs a local-engine turn: see the module's description for its steps.
@@ -255,7 +335,7 @@ impl JobProcessor {
             });
         let stop = cancel_signal.clone().unwrap_or_default();
         let shutdown = self.shutdown_signal();
-        let (mut beside_the_others, mut _alone_in_the_space_folder) = if turn_folders.is_some() {
+        let (mut beside_the_others, mut _job_process_env_guard) = if turn_folders.is_some() {
             let beside = until_stopped(
                 self.space_folder_turns.clone().read_owned(),
                 &stop,
@@ -266,7 +346,10 @@ impl JobProcessor {
         } else {
             (
                 None,
-                Some(self.alone_in_the_space_folder(&stop, &shutdown).await?),
+                Some(
+                    self.alone_in_the_space_folder(turn_start, &stop, &shutdown)
+                        .await?,
+                ),
             )
         };
         ensure_lease_held(
@@ -274,64 +357,10 @@ impl JobProcessor {
             "before the folder was brought up to date",
         )?;
 
-        // 2. The workspace token: required, since nothing else can save the turn.
-        let workspace_token = match self.verified_workspace_token(registration, job).await {
-            Ok(Some(token)) => token,
-            Ok(None) => {
-                return Err(lane_error(
-                    uncoded(
-                        "Instafy couldn't confirm this turn may save to the space, so Claude Code didn't start.",
-                    ),
-                    Vec::new(),
-                ));
-            }
-            Err(error) => {
-                return Err(lane_error(
-                    uncoded(format!(
-                        "Instafy couldn't confirm this turn may save to the space, so Claude Code didn't start.\n{error:#}"
-                    )),
-                    Vec::new(),
-                ));
-            }
-        };
-
-        // 3. The folder, up to date, with its scaffold and the controller's pages.
-        let space_folder = self.prepare_workspace_dir(&project_id)?;
-        let pre_turn_refresh = if commit_to_workspace {
-            Some(
-                Box::pin(self.refresh_workspace_before_turn(
-                    registration,
-                    job,
-                    project_id,
-                    Some(workspace_token.as_str()),
-                ))
-                .await,
-            )
-        } else {
-            None
-        };
-        // A turn whose save would be refused ends before anything starts. Every lane turn that
-        // applies its changes may write files, so the lane asks as a turn that must write them
-        // does; a `plan_only` turn saves nothing, so a refused save does not end it.
-        let writes_files = RuntimeJobExpectations {
-            workspace_file_changes: mode.saves(),
-            ..RuntimeJobExpectations::default()
-        };
-        if let Some(failure) = turn_that_cannot_save(
-            job,
-            commit_to_workspace,
-            false,
-            writes_files,
-            pre_turn_refresh.as_ref(),
-        ) {
-            warn!(
-                job_id = %job.id,
-                "this space refuses this Claude Code turn's saves; it ends before Claude Code starts"
-            );
-            return Err(failure.into());
-        }
-        learn::ensure_project_memory_scaffold_in(&space_folder, self.scaffold_scope());
-        space_pages::take_the_controllers_pages(&space_folder, &job.payload);
+        // 2 and 3. The workspace token, and the folder, up to date.
+        let mut ready = self
+            .ready_the_space_folder(registration, job, project_id, commit_to_workspace, mode)
+            .await?;
         // A turn of its own folder runs in a clone of the space's folder as it is now (11.23),
         // beside the others until it ends. One whose clone fails runs in the space's folder
         // instead, alone there as a turn without one is, and says why. A clone refused for want
@@ -351,7 +380,7 @@ impl JobProcessor {
                         if turn_folder::refused_for_want_of_permission(&error) {
                             self.note_turn_folder_clone(lane, true);
                         }
-                        let redactor = Redactor::new(&space_folder, lane.grant().snapshot().home());
+                        let redactor = Redactor::new(&ready.path, lane.grant().snapshot().home());
                         warn!(
                             job_id = %job.id,
                             error = %redactor.text(&format!("{error:#}")),
@@ -361,14 +390,37 @@ impl JobProcessor {
                             error.downcast_ref::<turn_folder::Unreadable>(),
                             &redactor,
                         ));
-                        _alone_in_the_space_folder =
-                            Some(self.alone_in_the_space_folder(&stop, &shutdown).await?);
+                        // The wait can last as long as the turns it waits for, so the token may be
+                        // too old by then, and the folder has their changes: both are made ready
+                        // again, as for a turn that waited before it began.
+                        _job_process_env_guard = Some(
+                            self.alone_in_the_space_folder(turn_start, &stop, &shutdown)
+                                .await?,
+                        );
+                        ensure_lease_held(
+                            cancel_signal.as_ref(),
+                            "before the folder was brought up to date",
+                        )?;
+                        ready = self
+                            .ready_the_space_folder(
+                                registration,
+                                job,
+                                project_id,
+                                commit_to_workspace,
+                                mode,
+                            )
+                            .await?;
                         None
                     }
                 }
             }
             None => None,
         };
+        let ReadySpaceFolder {
+            path: space_folder,
+            workspace_token,
+            pre_turn_refresh,
+        } = ready;
         let folder: PathBuf = turn_folder
             .as_ref()
             .map(|turn_folder| turn_folder.path().to_path_buf())

@@ -1319,7 +1319,8 @@ fn held_page_edit_streamed(space: &Space) -> bool {
 
 /// A Stop: SIGTERM, then the kill path. The turn sends no completion, and its stopped-turn report
 /// names what it changed by folder-relative paths, without Claude Code's own files. Another chat's
-/// page it changed is put back first.
+/// page it changed is put back first. The turn runs in the space's folder, alone there as long as it
+/// runs.
 #[test]
 fn a_stopped_turn_sends_its_report_without_claude_codes_files_and_no_completion() {
     static LATCH: AtomicBool = AtomicBool::new(false);
@@ -1339,6 +1340,8 @@ fn a_stopped_turn_sends_its_report_without_claude_codes_files_and_no_completion(
         })
         .await;
         assert_ne!(space.read(HELD_PAGE).as_deref(), Some(HELD_PAGE_TEXT));
+        let turns = space.executor.processor().space_folder_turns();
+        assert!(turns.try_read().is_err(), "no other turn shares the folder");
         let child = space.pid("child").unwrap();
         // The person presses Stop: the next heartbeat hears of it.
         space.stand_in.stopped.store(true, Ordering::SeqCst);
@@ -1372,7 +1375,49 @@ fn a_stopped_turn_sends_its_report_without_claude_codes_files_and_no_completion(
         assert!(space.read("CLAUDE.local.md").is_some());
         assert_eq!(space.read(HELD_PAGE).as_deref(), Some(HELD_PAGE_TEXT));
         eventually("the helper the turn started is gone", || !alive(child)).await;
+        assert!(turns.try_read().is_ok(), "the folder is free again");
         assert!(!LATCH.load(Ordering::SeqCst));
+    });
+}
+
+/// A turn of a folder of its own shares the space's folder with the others until it ends, so no turn
+/// has that folder alone meanwhile. A Stop's report names what it changed, which is in the space's
+/// folder by then, unsaved, and another chat's page is as it was (11.23).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_turn_of_a_folder_of_its_own_shares_the_spaces_folder_until_it_ends() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    on_a_worker_stack(async {
+        let space = Arc::new(Space::new(&LATCH).await);
+        space.scenario("stop-after-edits");
+        let _origin = space.turn_folders_on().await;
+        let running = tokio::spawn({
+            let space = space.clone();
+            async move { space.handle(space.job(), 60).await }
+        });
+        eventually("the turn edited its files and started a helper", || {
+            space.pid("child").is_some() && held_page_edit_streamed(&space)
+        })
+        .await;
+        assert_eq!(space.read("README.md").as_deref(), Some("# Demo\n"));
+        let turns = space.executor.processor().space_folder_turns();
+        assert!(turns.try_read().is_ok(), "such turns share the folder");
+        assert!(turns.try_write().is_err(), "and no turn has it alone");
+        // The person presses Stop: the next heartbeat hears of it.
+        space.stand_in.stopped.store(true, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(60), running)
+            .await
+            .expect("the turn stopped")
+            .unwrap();
+        assert!(turns.try_write().is_ok(), "the folder is free again");
+        let reports = space.requests_to("/agent/stopped");
+        assert_eq!(reports.len(), 1, "{reports:#?}");
+        assert_eq!(reports[0]["metadata"]["paths"], json!(["README.md"]));
+        assert_eq!(
+            space.read("README.md").as_deref(),
+            Some("# Demo, half renamed\n")
+        );
+        assert_eq!(space.read(HELD_PAGE).as_deref(), Some(HELD_PAGE_TEXT));
     });
 }
 
@@ -1770,6 +1815,57 @@ fn a_turn_whose_folder_cannot_be_cloned_runs_in_the_spaces_folder_alone_and_says
     });
 }
 
+/// A turn whose clone fails waits for the space's folder as long as the turns there run, so its
+/// token is checked and the folder brought up to date again once it has it: what it made ready
+/// before the wait can be too old by then.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_turn_that_waited_for_the_spaces_folder_is_made_ready_again() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    on_a_worker_stack(async {
+        use std::os::unix::fs::PermissionsExt;
+        let space =
+            Arc::new(Space::with_origin(&LATCH, Some(desktop_origin_with_a_remote())).await);
+        space
+            .executor
+            .set_local_origin_sync(Some(crate::origin::LocalOriginSync {
+                origin_id: Uuid::new_v4(),
+                endpoint: space.stand_in.origin.lock().clone(),
+                read_only_refresh: None,
+                working_state: None,
+            }));
+        space.scenario("success");
+        let _origin = space.turn_folders_on().await;
+        let closed = space.folder.join("closed");
+        std::fs::create_dir_all(&closed).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Another turn, of a folder of its own, still running.
+        let turns = space.executor.processor().space_folder_turns();
+        let another_turn = turns.clone().read_owned().await;
+        // No heartbeat runs: only the check right before the spawn hears of the Stop, so the turn
+        // ends there once it goes on.
+        space.stand_in.stopped.store(true, Ordering::SeqCst);
+        let running = tokio::spawn({
+            let space = space.clone();
+            async move { space.handle(space.job(), 0).await }
+        });
+        eventually("the turn waits for the space's folder", || {
+            turns.try_read().is_err()
+        })
+        .await;
+        let refreshes = || space.requests_to("/lease/acquire").len();
+        assert_eq!(refreshes(), 1, "the refresh before its clone");
+        drop(another_turn);
+        tokio::time::timeout(Duration::from_secs(60), running)
+            .await
+            .expect("the turn went on")
+            .unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(refreshes(), 2, "and one once it had the folder");
+        assert!(space.print_calls().is_empty(), "claude never started");
+    });
+}
+
 /// A Stop that reaches a turn of a folder of its own at the check right before the spawn, after
 /// its folder began, leaves nothing behind: the folder, its record and its name go, however many
 /// such turns there are (11.23).
@@ -1788,12 +1884,19 @@ fn turns_stopped_before_the_spawn_leave_no_turn_folder() {
             .join("workspace")
             .join(crate::jobs::turn_folder::PLACE)
             .join(space.config.project_id.to_string());
+        let changed = || {
+            std::fs::metadata(&place)
+                .and_then(|place| place.modified())
+                .ok()
+        };
         for _ in 0..10 {
+            let before = changed();
             space.handle(space.job(), 0).await;
             eventually("the turn's folder and record are gone", || {
                 std::fs::read_dir(&place).is_ok_and(|entries| entries.count() == 0)
             })
             .await;
+            assert_ne!(changed(), before, "a folder was made there");
         }
         assert!(
             !space.calls().is_empty(),
