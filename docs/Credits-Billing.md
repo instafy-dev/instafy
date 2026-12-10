@@ -129,7 +129,23 @@ to a desktop or another private self-hosted runtime, through the chosen runtime 
 own runtime setting, is refused with "Instafy AI runs on Instafy-hosted runtimes. Connect your
 own AI to use this runtime." (error code `managed_ai_hosted_runtime_required`, with the runtimes
 in `details.runtimeIds`) before the proxy check, the daily prompt count and the reserve, so it
-spends nothing. The exception is a chosen runtime that is not dispatch-ready: not ready or
+spends nothing.
+
+A private runtime nobody chose is left, not refused. A desktop is selected for its owner the
+moment it connects, Studio names whichever machine it finds ready, and a chat keeps asking for
+the machine it was last on. A managed dispatch that comes to a private runtime in one of these
+ways goes as if no computer were connected: to the hosted runtime selected for the space, or, with
+none selected, with its jobs queued unpinned for the space's hosted runtime, started first when it
+is off. The person's message then names no machine. A message to several agents leaves as a whole
+when one of them runs on Instafy AI; with no hosted runtime selected, its turns on the person's own
+AI may run on either machine. The selection stays, so a message that needs no Instafy AI still runs
+on the person's computer. The person's own pick in Machines, a runtime a request names that its
+chat has not been on and an agent's own runtime setting are choices, and are refused. So is a
+dispatch that follows its runtime for another reason: a browser turn, a spread plan, a send an
+agent's job makes and a service-role dispatch. For automations see
+[Automations](Automations.md#where-a-run-happens).
+
+The exception to the refusal is a chosen runtime that is not dispatch-ready: not ready or
 running, without a heartbeat in the last 90 seconds, or without the agent and origin
 capabilities, as a stopped desktop is. Dispatch unpins its queued jobs from such a runtime,
 private or not, and a hosted runtime of the space answers the turn, reserved and charged like

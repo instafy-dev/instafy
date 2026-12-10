@@ -1,7 +1,8 @@
 //! Platform AI jobs (an AI job whose target has no credential) run only on
 //! Instafy-hosted runtimes. A managed dispatch to a desktop or self-hosted
-//! runtime is refused before any reserve, an ambient managed participant
-//! there is skipped, and such a runtime never leases a platform job. The
+//! runtime somebody chose is refused before any reserve (one to a runtime
+//! nobody chose: `unchosen_private_runtime_tests`), an ambient managed
+//! participant there is skipped, and such a runtime never leases a platform job. The
 //! service-role dispatches of a skill-authored plan, pinned or spread over
 //! only private runtimes, are refused the same way and the plan fails
 //! visibly. The idle sweep fails such a job that is already queued.
@@ -10,6 +11,8 @@ use super::*;
 
 #[path = "multi_agent_plan/checkpoint_order_tests.rs"]
 mod checkpoint_order_tests;
+#[path = "unchosen_private_runtime_tests.rs"]
+mod unchosen_private_runtime_tests;
 
 const SELF_HOSTED_REFUSAL: &str =
     "Instafy AI runs on Instafy-hosted runtimes. Connect your own AI to use this runtime.";
@@ -459,6 +462,19 @@ async fn ambient_managed_participant_on_self_hosted_runtime_skipped() -> anyhow:
             "self-hosted-ambient-participant",
         );
         let state = build_test_state(pool.clone(), config);
+        // Selected when it connected, which nobody chose: a turn somebody
+        // asks for leaves it for a hosted machine. Nobody asked for this one,
+        // so no machine is started for it.
+        state
+            .runtime_preferences
+            .set_private(
+                project_id,
+                owner_user_id,
+                Some(desktop_runtime_id),
+                Some(crate::state::RUNTIME_PREFERENCE_AUTO.to_string()),
+                None,
+            )
+            .await;
         let mut events = state.events.subscribe();
 
         let response = dispatch::process_dispatch_prompt(
