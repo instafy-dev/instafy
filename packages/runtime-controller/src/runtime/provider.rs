@@ -686,6 +686,25 @@ pub(super) fn authorize_provider_config_for_project(
     Ok(())
 }
 
+/// Whether a runtime could be started on `provider_id` for a project of
+/// `project_org_id`: the provider is open to that organization and has the
+/// endpoint a start calls. A start without either is refused
+/// (`ensure_runtime_launch`).
+pub(crate) fn provider_can_start_a_runtime(
+    state: &AppState,
+    provider_id: &str,
+    project_org_id: Option<Uuid>,
+) -> bool {
+    state
+        .provider_registry
+        .provider_config(provider_id)
+        .is_some_and(|provider| {
+            let endpoint = provider.endpoint.as_deref().unwrap_or_default();
+            !endpoint.trim().is_empty()
+                && authorize_provider_config_for_project(&provider, project_org_id).is_ok()
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

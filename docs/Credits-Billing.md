@@ -129,7 +129,27 @@ to a desktop or another private self-hosted runtime, through the chosen runtime 
 own runtime setting, is refused with "Instafy AI runs on Instafy-hosted runtimes. Connect your
 own AI to use this runtime." (error code `managed_ai_hosted_runtime_required`, with the runtimes
 in `details.runtimeIds`) before the proxy check, the daily prompt count and the reserve, so it
-spends nothing. The exception is a chosen runtime that is not dispatch-ready: not ready or
+spends nothing.
+
+A private runtime nobody chose is left, not refused. A desktop is selected for its owner the
+moment it connects, Studio names whichever machine it finds ready, and a chat keeps asking for
+the machine it was last on. The managed jobs of a dispatch that comes to a private runtime in one
+of these ways go as if no computer were connected: to the hosted runtime selected for the space,
+or, with none selected, unpinned to the space's hosted runtime, started first when it is off. A
+hosted runtime works from the space's saved version. Such a turn does not see files changed in the
+computer's folder and not saved to the space yet, nor any file of a Desktop that syncs with no git
+remote. The person's message then names no machine. Its agents on the person's own AI stay on their
+computer while it is up, and so does a message that needs no Instafy AI, for which the computer
+stays selected.
+
+The computer is not left when no hosted runtime of the space is up and none can be started for its
+team, because the provider has no endpoint or is closed to that team: the dispatch is refused. The
+person's own pick in Machines, a runtime a request names that its chat has not been on and an
+agent's own runtime setting are choices, and are refused. So is a dispatch that follows its runtime
+for another reason: a browser turn, a spread plan, a send an agent's job makes and a service-role
+dispatch. For automations see [Automations](Automations.md#where-a-run-happens).
+
+The exception to the refusal is a chosen runtime that is not dispatch-ready: not ready or
 running, without a heartbeat in the last 90 seconds, or without the agent and origin
 capabilities, as a stopped desktop is. Dispatch unpins its queued jobs from such a runtime,
 private or not, and a hosted runtime of the space answers the turn, reserved and charged like

@@ -83,6 +83,32 @@ controller recomputes `nextRunAt` only when the effective schedule or the status
 the prompt or runtime settings does not move a pending run. A request without any field is
 rejected.
 
+## Where a run happens
+
+`runtimeMode` says which machine takes a run:
+
+- `auto` ("Any machine") takes the space's most recently updated machine that is up, its owner's
+  own computer included, and starts a hosted one when none is up.
+- `hosted` uses the space's hosted machine and starts it when it is off.
+- `existing` ("Default") names no machine. The run goes to the machine somebody's last reply in
+  its thread used, while that one is up, else to the one selected in Machines, the owner's own
+  selection before the space's. With none selected, whichever of the space's machines is up may
+  take it, and the hosted one is started when it is off.
+
+Instafy AI never runs on a person's own computer (see [Credits and billing](Credits-Billing.md)).
+When an `auto` run on Instafy AI comes to its owner's computer, it goes to the space's newest
+hosted machine that is up instead, or to one started for it. That machine works from the space's
+saved version, so the run does not see files changed on the computer and not saved to the space
+yet. If the machine cannot start, the automation's last error says why and nothing is queued. A
+run that Instafy AI would refuse anyway, such as one over its owner's daily limit, is refused
+before any machine is started. The run moves as a whole, its agents on the owner's own AI too.
+
+An automation whose settings name a self-hosted provider, or whose agent is set to run on a
+self-hosted machine, asked for that machine: its run on Instafy AI is refused, with the reason as
+the automation's last error. An `existing` run on Instafy AI is treated as a chat message is: it
+leaves a computer that was selected only because it connected, and is refused on one its owner
+picked in Machines.
+
 ## Reviewing scheduled work in Studio
 
 Automations is a primary space navigation item. Each row separates its schedule state, next run,

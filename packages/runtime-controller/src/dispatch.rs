@@ -1055,6 +1055,13 @@ pub(crate) const MANAGED_AI_SELF_HOSTED_RUNTIME_MESSAGE: &str =
 pub(crate) const MANAGED_AI_HOSTED_RUNTIME_REQUIRED_CODE: &str =
     "managed_ai_hosted_runtime_required";
 
+/// `runtime_source` of a runtime an automation named for its run.
+pub(crate) const AUTOMATION_RUNTIME_SOURCE: &str = "automation";
+
+/// In that refusal's details, when the same run on a hosted runtime would not
+/// be refused: an automation that was free to take any machine takes one.
+const HOSTED_RUNTIME_WOULD_TAKE_KEY: &str = "hostedRuntimeWouldTake";
+
 /// The refusal of a dispatch whose platform runs `private_runs` (run and
 /// runtime, see [`platform_runs_on_private_self_hosted_runtimes`]) would have
 /// only private runtimes to run on.
@@ -1077,10 +1084,32 @@ fn managed_ai_hosted_runtime_refusal(
     )
 }
 
+/// The refusal of an automation's run over the private runtime it named and
+/// over nothing else: a hosted one would take it.
+fn hosted_runtime_would_take_refusal(named_runtime_id: Uuid) -> (StatusCode, Json<ApiError>) {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(ApiError::with_details(
+            MANAGED_AI_SELF_HOSTED_RUNTIME_MESSAGE,
+            MANAGED_AI_HOSTED_RUNTIME_REQUIRED_CODE,
+            json!({
+                "runtimeIds": [named_runtime_id],
+                HOSTED_RUNTIME_WOULD_TAKE_KEY: true,
+            }),
+        )),
+    )
+}
+
 /// Whether `error` is the refusal of a platform AI dispatch to a private
 /// self-hosted runtime.
 pub(crate) fn is_managed_ai_hosted_runtime_refusal(error: &(StatusCode, Json<ApiError>)) -> bool {
     error.1 .0.code.as_deref() == Some(MANAGED_AI_HOSTED_RUNTIME_REQUIRED_CODE)
+}
+
+/// Whether `error` is a [`hosted_runtime_would_take_refusal`].
+pub(crate) fn a_hosted_runtime_would_take(error: &(StatusCode, Json<ApiError>)) -> bool {
+    let details = error.1 .0.details.as_ref();
+    details.is_some_and(|details| details.get(HOSTED_RUNTIME_WOULD_TAKE_KEY).is_some())
 }
 
 /// Why a managed participant of an ambient evaluation was not dispatched.
@@ -1109,7 +1138,7 @@ impl ManagedAiSkipReason {
 /// a skill-authored plan. Such a worker is not pinned, but
 /// `lease_next_agent_job` lets only that runtime, or a runtime leased for the
 /// plan's group, take it.
-fn spread_plan_parent_runtime_id(metadata: &JsonValue) -> Option<Uuid> {
+pub(crate) fn spread_plan_parent_runtime_id(metadata: &JsonValue) -> Option<Uuid> {
     if metadata_uses_personal_browser(metadata)
         || metadata_uses_shared_browser(metadata)
         || !metadata_allows_runtime_spread(metadata)
@@ -1200,6 +1229,167 @@ async fn platform_runs_on_private_self_hosted_runtimes(
         }
     }
     Ok(private_runs)
+}
+
+/// Whether one of this dispatch's turns runs on Instafy AI and would be refused
+/// on the runtime the dispatch has come to, a private self-hosted one on
+/// `provider`, when a hosted one could take it.
+///
+/// No for a dispatch that follows its runtime for a reason of its own: a
+/// browser's turn, a spread plan's, a send an agent's job makes from that
+/// runtime, and a service-role dispatch.
+fn instafy_ai_could_run_elsewhere(
+    state: &AppState,
+    context: &RequestContext,
+    request: &DispatchPromptNormalized,
+    agent_runs: &[(Uuid, AgentTarget)],
+    provider: &str,
+) -> bool {
+    // With managed AI off the credential-less lane is not Instafy AI, and its
+    // own gate refuses the turn wherever it would run.
+    let instafy_ai_runs_on_it = state.config.managed_ai_enabled
+        && dispatch_requires_ai_access(&request.intent)
+        && agent_runs.iter().any(|(_, target)| {
+            target.credential_id.is_none() && !target.claude_code && target.runtime_id.is_none()
+        });
+    // With no hosted provider to go to, an unpinned job would wait forever.
+    let hosted_provider = request
+        .runtime_type
+        .clone()
+        .unwrap_or_else(|| state.provider_registry.default_provider_id());
+    instafy_ai_runs_on_it
+        && runtime::provider_is_private_self_hosted_or_quarantined(state, provider)
+        && !runtime::provider_is_private_self_hosted_or_quarantined(state, &hosted_provider)
+        && !context.is_service_role
+        && request.delegating_job_id.is_none()
+        && !metadata_uses_personal_browser(&request.metadata)
+        && !metadata_uses_shared_browser(&request.metadata)
+        && !metadata_allows_runtime_spread(&request.metadata)
+}
+
+/// Whether nobody chose `runtime_id`, the private runtime this dispatch has
+/// come to.
+///
+/// A desktop is selected for its owner the moment it connects, Studio names
+/// whichever machine it finds ready, and a chat keeps asking for the machine
+/// it was last on. Refusing a turn on Instafy AI over a runtime it came to in
+/// one of those ways leaves Instafy AI stuck for as long as the person's
+/// computer is connected.
+///
+/// The person's pick in Machines (`stored`) is a choice, and so is a runtime
+/// the request names (`named_runtime_id`) that its chat has not been on: the
+/// turn is refused there, with a message that says why.
+async fn nobody_chose_this_runtime(
+    transaction: &Transaction<'_>,
+    request: &DispatchPromptNormalized,
+    conversation_id: &Uuid,
+    stored: Option<&crate::state::RuntimePreferenceEntry>,
+    named_runtime_id: Option<Uuid>,
+    runtime_id: Uuid,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    if let Some(stored) = stored.filter(|stored| stored.runtime_id == Some(runtime_id)) {
+        return Ok(!stored.chosen_by_a_person());
+    }
+    if named_runtime_id != Some(runtime_id) || !request.prefer_runtime {
+        return Ok(true);
+    }
+    // Studio asks for the machine its chat was last on in the same words as a
+    // caller that means one, so the chat's own messages tell the two apart.
+    let runtime_id = runtime_id.to_string();
+    let row = transaction
+        .query_typed_one(
+            "select exists (
+                 select 1 from conversation_messages
+                 where conversation_id = $1
+                   and metadata #>> '{runtimePreference,runtimeId}' = $2
+             )",
+            typed![conversation_id, &runtime_id],
+        )
+        .await
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to read the machines a conversation was on: {error}"
+            ))
+        })?;
+    Ok(row.get(0))
+}
+
+/// The hosted runtime selected for everyone in the space, if one is, and its
+/// provider. For a person whose own computer is selected, that computer stands
+/// before it.
+async fn hosted_runtime_selected_for_the_space(
+    state: &AppState,
+    transaction: &Transaction<'_>,
+    project_id: &Uuid,
+) -> Result<Option<(crate::state::RuntimePreferenceEntry, String)>, (StatusCode, Json<ApiError>)> {
+    let Some(selected) = state.runtime_preferences.get(project_id).await else {
+        return Ok(None);
+    };
+    let Some(runtime_id) = selected.runtime_id else {
+        return Ok(None);
+    };
+    let runtime =
+        workspace::fetch_runtime_candidate_with_client(transaction, project_id, &runtime_id)
+            .await?;
+    Ok(runtime
+        .filter(|runtime| {
+            !runtime::runtime_is_private_self_hosted(
+                state,
+                &runtime.provider,
+                &runtime.capabilities,
+            )
+        })
+        .map(|runtime| (selected, runtime.provider)))
+}
+
+/// Whether a hosted runtime could take a turn that leaves a private one: the
+/// one selected for the space can be started, or with none selected the space's
+/// own, or any of the space's is up. Otherwise its job would wait forever, and
+/// its prompt would be charged all the same.
+async fn a_hosted_runtime_could_take(
+    state: &AppState,
+    transaction: &Transaction<'_>,
+    project: &ProjectRecord,
+    request: &DispatchPromptNormalized,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    let selected = hosted_runtime_selected_for_the_space(state, transaction, &project.id).await?;
+    let provider = request
+        .runtime_type
+        .clone()
+        .or(selected.map(|(_, provider)| provider))
+        .unwrap_or_else(|| state.provider_registry.default_provider_id());
+    if runtime::provider_can_start_a_runtime(state, &provider, project.org_id) {
+        return Ok(true);
+    }
+    ready_hosted_runtime_id(state, transaction, &project.id)
+        .await
+        .map(|runtime_id| runtime_id.is_some())
+        .map_err(|error| internal_error(format!("failed to look for a hosted runtime: {error}")))
+}
+
+/// The newest of the space's hosted runtimes that can run a queued job now.
+pub(crate) async fn ready_hosted_runtime_id(
+    state: &AppState,
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    project_id: &Uuid,
+) -> Result<Option<Uuid>, tokio_postgres::Error> {
+    let rows = client
+        .query(
+            "select id, provider, status, last_seen_at, capabilities
+             from runtimes
+             where project_id = $1
+               and status in ('ready', 'running')
+             order by updated_at desc",
+            &[project_id],
+        )
+        .await?;
+    Ok(rows.into_iter().find_map(|row| {
+        let provider: String = row.get("provider");
+        let capabilities: JsonValue = row.get("capabilities");
+        (!runtime::runtime_is_private_self_hosted(state, &provider, &capabilities)
+            && runtime_is_dispatch_ready(row.get("status"), row.get("last_seen_at"), &capabilities))
+        .then(|| row.get("id"))
+    }))
 }
 
 /// Close the already-inserted run of a managed ambient participant that is
@@ -1427,6 +1617,8 @@ pub(crate) async fn process_dispatch_prompt_timed(
     }
     let strict_browser_runtime_id =
         strict_personal_browser_runtime_id.or(strict_shared_browser_runtime_id);
+    // The conversation's own last machine fills this in below.
+    let named_runtime_id = request.runtime_id;
 
     let mut connection = state
         .pool
@@ -1470,7 +1662,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
         );
     }
 
-    let (selected_runtime_preference, runtime_preference_target_user) =
+    let (selected_runtime_preference, mut runtime_preference_target_user) =
         if let Some(user_id) = context.user_id {
             if let Some(preference) = state
                 .runtime_preferences
@@ -1484,7 +1676,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
         } else {
             (state.runtime_preferences.get(&project.id).await, None)
         };
-    let project_runtime_preference = if let Some(preference) = selected_runtime_preference {
+    let mut project_runtime_preference = if let Some(preference) = selected_runtime_preference {
         let accessible = if let Some(runtime_id) = preference.runtime_id {
             workspace::fetch_runtime_candidate_with_client(&*connection, &project.id, &runtime_id)
                 .await?
@@ -2396,7 +2588,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
         }
     }
 
-    let selected_runtime_provider = ensure_runtime_target_owner(
+    let mut selected_runtime_provider = ensure_runtime_target_owner(
         &state,
         &transaction,
         &project.id,
@@ -2408,10 +2600,115 @@ pub(crate) async fn process_dispatch_prompt_timed(
     .await?;
 
     let prompt_id = Uuid::new_v4();
-    let agent_runs: Vec<(Uuid, AgentTarget)> = agent_targets
+    let mut agent_runs: Vec<(Uuid, AgentTarget)> = agent_targets
         .into_iter()
         .map(|target| (Uuid::new_v4(), target))
         .collect();
+
+    // Instafy AI never runs on a private runtime. One nobody chose is left, and
+    // the dispatch goes as if no computer were connected: to the hosted runtime
+    // selected for the space, or else with its jobs queued unpinned for the
+    // space's hosted machine, started first when it is off.
+    //
+    // An ambient evaluation keeps its runtime and skips the participant
+    // (below): no machine is started to ask an agent whether it has anything
+    // to say.
+    let mut left_by_its_automation: Option<Uuid> = None;
+    if let (Some(given_runtime_id), Some(provider), false) = (
+        runtime_id,
+        selected_runtime_provider.as_deref(),
+        skill_mode_ambient_evaluation,
+    ) {
+        // Whether an automation's settings ask for the runtime it named is for
+        // the automation to say (crate::automations).
+        let named_by_its_automation = named_runtime_id.is_some()
+            && request.runtime_source.as_deref() == Some(AUTOMATION_RUNTIME_SOURCE);
+        let leaves = instafy_ai_could_run_elsewhere(state, context, &request, &agent_runs, provider)
+            && (named_by_its_automation
+                || nobody_chose_this_runtime(
+                    &transaction,
+                    &request,
+                    &conversation.id,
+                    project_runtime_preference.as_ref(),
+                    named_runtime_id,
+                    given_runtime_id,
+                )
+                .await?)
+            // Not when an agent's own private runtime is refused all the same.
+            && platform_runs_on_private_self_hosted_runtimes(
+                state,
+                &transaction,
+                &project.id,
+                &request.metadata,
+                &agent_runs,
+                None,
+                None,
+            )
+            .await?
+            .is_empty()
+            && (named_by_its_automation
+                || a_hosted_runtime_could_take(state, &transaction, &project, &request).await?);
+        if leaves && named_by_its_automation {
+            // Refused below, once Instafy AI would take the run: no machine is
+            // started for one over the person's daily limit. The automation
+            // then names the hosted runtime too, so that one that cannot start
+            // is told on the automation and nothing is queued behind it.
+            left_by_its_automation = Some(given_runtime_id);
+        } else if leaves {
+            info!(
+                project_id = %project.id,
+                runtime_id = %given_runtime_id,
+                "dispatch prompt leaves a private runtime nobody chose, for Instafy AI"
+            );
+            let selected = hosted_runtime_selected_for_the_space(state, &transaction, &project.id)
+                .await?
+                .map(|(selected, _)| selected);
+            runtime_id = selected.as_ref().and_then(|entry| entry.runtime_id);
+            runtime_source = selected.as_ref().and_then(|entry| entry.source.clone());
+            runtime_updated_at = selected.as_ref().map(|entry| entry.updated_at);
+            runtime_display_name = selected
+                .as_ref()
+                .and_then(|entry| entry.display_name.clone());
+            selected_runtime_provider = ensure_runtime_target_owner(
+                &state,
+                &transaction,
+                &project.id,
+                runtime_id,
+                context.user_id,
+                context.is_service_role,
+                false,
+            )
+            .await?;
+            project_runtime_preference = selected;
+            runtime_preference_target_user = None;
+            // The person's message does not name the one it left, from which
+            // the app reads the machine its chat is on, and neither do its jobs.
+            request.runtime_id = None;
+            request.runtime_source = None;
+            request.runtime_updated_at = None;
+            request.runtime_display_name = None;
+            request.prefer_runtime = false;
+            ensure_object(&mut request.metadata).remove("runtimePreference");
+            // Its agents on the person's own AI stay on the computer while it
+            // is up, as those that are set to run there do.
+            let left = workspace::fetch_runtime_candidate_with_client(
+                &transaction,
+                &project.id,
+                &given_runtime_id,
+            )
+            .await?;
+            if left.is_some_and(|left| {
+                runtime_is_dispatch_ready(&left.status, left.last_seen_at, &left.capabilities)
+            }) {
+                for (_, target) in &mut agent_runs {
+                    if target.credential_id.is_some() && !target.claude_code {
+                        target.runtime_id.get_or_insert(given_runtime_id);
+                    }
+                }
+            }
+        }
+    }
+
     let agent_handles_for_scope: Vec<String> = agent_runs
         .iter()
         .map(|(_, target)| target.handle.clone())
@@ -2767,9 +3064,11 @@ pub(crate) async fn process_dispatch_prompt_timed(
     // their callers record the failure. A user's dispatch with managed AI off
     // gets the gate's own "unavailable" refusal below instead, since the
     // credential-less lane is then not Instafy AI. Ambient participants are
-    // skipped rather than refused (below), by the same rule.
+    // skipped rather than refused (below), by the same rule. A run whose
+    // automation may name a hosted runtime instead is refused after the reserve.
     if platform_lane_ai_dispatch
         && !skill_mode_ambient_evaluation
+        && left_by_its_automation.is_none()
         && (context.is_service_role || state.config.managed_ai_enabled)
     {
         let private_runs = platform_runs_on_private_self_hosted_runtimes(
@@ -2952,6 +3251,11 @@ pub(crate) async fn process_dispatch_prompt_timed(
             &mut credit_burn_metadata,
         )
         .await?;
+        if let Some(runtime_id) = left_by_its_automation {
+            // Instafy AI would take the run. This try keeps nothing: the reserve
+            // goes with its transaction.
+            return Err(hosted_runtime_would_take_refusal(runtime_id));
+        }
         if credits::credit_ledger_row_written(&credit_burn_metadata) {
             managed_ai_credit_org_id = Some(org_id);
         }
@@ -5724,7 +6028,9 @@ pub(crate) fn build_runtime_alert_conversation_metadata(
     })
 }
 
-fn shared_browser_runtime_is_dispatchable(
+/// Whether a runtime's row says that it can run a queued job now, by the rule
+/// of [`runtime_not_dispatch_ready_detail`].
+fn runtime_is_dispatch_ready(
     status: &str,
     last_seen_at: Option<DateTime<Utc>>,
     capabilities: &JsonValue,
@@ -5738,6 +6044,14 @@ fn shared_browser_runtime_is_dispatchable(
     matches!(status, "ready" | "running")
         && seen_recently
         && runtime::runtime_supports_agent_and_origin(capabilities)
+}
+
+fn shared_browser_runtime_is_dispatchable(
+    status: &str,
+    last_seen_at: Option<DateTime<Utc>>,
+    capabilities: &JsonValue,
+) -> bool {
+    runtime_is_dispatch_ready(status, last_seen_at, capabilities)
         && runtime::runtime_supports_shared_browser_agent_consent(capabilities)
 }
 
