@@ -43,8 +43,13 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::git::embedded_git_dirs;
 use crate::push::{push, PushClass};
-use crate::workspace_git::{nul_list, temp_index_dir, GitIdentity, RunOpts, WorkspaceGit};
+use crate::workspace_fs::WorkspaceDir;
+use crate::workspace_git::{
+    nested_folder_entry, nested_folder_marker, nul_list, temp_index_dir, GitIdentity, RunOpts,
+    WorkspaceGit,
+};
 
 pub const LOCAL_RECOVERY_ROOT: &str = "refs/instafy/local-recovery";
 pub const LOCAL_RECOVERY_PUSHED_ROOT: &str = "refs/instafy/local-recovery-pushed";
@@ -192,7 +197,28 @@ pub(crate) fn park_worktree_paths(
         ..RunOpts::default()
     };
     git.ok_opts(&["read-tree", head], &opts)?;
-    let list = nul_list(paths);
+    let mut listed = paths.to_vec();
+    if let Some(root) = git.files_root() {
+        // Git adds nothing in a nested repository that HEAD holds no file of,
+        // unless the index holds something there.
+        let workspace = WorkspaceDir::open(root)
+            .with_context(|| format!("failed to open work tree {root:?}"))?;
+        let wanted: Vec<&str> = paths.iter().map(String::as_str).collect();
+        for git_dir in embedded_git_dirs(&workspace, &wanted) {
+            let Some(folder) = git_dir.strip_suffix("/.git") else {
+                continue;
+            };
+            let entry = nested_folder_entry(folder);
+            // A submodule takes none, and no file of one is kept.
+            if git
+                .ok_opts(&["update-index", "--add", "--cacheinfo", &entry], &opts)
+                .is_ok()
+            {
+                listed.push(nested_folder_marker(folder));
+            }
+        }
+    }
+    let list = nul_list(&listed);
     git.ok_opts(
         &[
             "add",

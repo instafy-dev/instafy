@@ -1574,6 +1574,85 @@ fn ignored_selected_paths_are_reported_and_the_rest_published() {
     assert!(sc.remote_file("debug.log").is_none());
 }
 
+/// Files that a selection names in a nested repository are published as any
+/// other: git lists only its folder while nothing of it is saved, and one
+/// inside it makes no difference. What the selection does not name stays
+/// out, an ignored file is reported, and each `.git` stays where it is.
+#[test]
+fn selected_files_of_a_nested_repository_never_saved_are_published() {
+    let sc = Scenario::new(Options::default());
+    for folder in ["web", "web/deps/inner"] {
+        let nested = sc.ws.join(folder);
+        fs::create_dir_all(&nested).unwrap();
+        git_in(&nested, &["init", "-q", "-b", "main"]);
+    }
+    sc.write("web/.gitignore", b"*.log\n");
+    for path in [
+        "web/page.tsx",
+        "web/other.ts",
+        "web/debug.log",
+        "web/deps/inner/lib.ts",
+    ] {
+        sc.write(path, b"one\n");
+    }
+    // A selection that names none of them leaves the repository alone.
+    sc.write("notes.md", b"one\n");
+    let report = sc.publish_paths(&["notes.md"]);
+    assert_eq!(report.git_sync_status, SyncStatus::Published, "{report:?}");
+    let published = git_in(&sc.remote, &["ls-tree", "-r", "--name-only", "main"]);
+    assert!(published.contains("notes.md") && !published.contains("web"));
+    assert_eq!(sc.status(), "?? web/");
+
+    let report = sc.publish_paths(&[
+        "web/page.tsx",
+        "web/debug.log",
+        "web/deps/inner/lib.ts",
+        "web/gone.ts",
+    ]);
+    assert_eq!(report.git_sync_status, SyncStatus::Partial, "{report:?}");
+    assert!(report
+        .rejected_paths
+        .iter()
+        .any(|entry| entry.path == "web/debug.log" && entry.reason == RejectReason::Ignored));
+    let published = git_in(&sc.remote, &["ls-tree", "-r", "--name-only", "main", "web"]);
+    assert_eq!(published, "web/deps/inner/lib.ts\nweb/page.tsx");
+    for folder in ["web", "web/deps/inner"] {
+        assert!(sc.ws.join(folder).join(".git/HEAD").is_file(), "{folder}");
+    }
+    assert_eq!(sc.status(), "?? web/.gitignore\n?? web/other.ts");
+}
+
+/// The kept copy of a file in a nested repository holds it, though nothing of
+/// that repository is saved, and holds nothing else of it. That of a submodule
+/// holds its commit, as ever.
+#[test]
+fn a_kept_copy_of_a_nested_repositorys_file_holds_it() {
+    let sc = Scenario::new(Options::default());
+    for folder in ["web", "lib"] {
+        let nested = sc.ws.join(folder);
+        fs::create_dir_all(&nested).unwrap();
+        git_in(&nested, &["init", "-q", "-b", "main"]);
+        git_in(&nested, &["config", "user.name", "Fixture"]);
+        git_in(&nested, &["config", "user.email", "fixture@instafy.dev"]);
+    }
+    let lib = sc.ws.join("lib");
+    git_in(&lib, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    ig(&sc.ws, &["add", "lib"]);
+    ig(&sc.ws, &["commit", "-q", "-m", "a submodule"]);
+    git_in(&lib, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    sc.write("web/page.tsx", b"one\n");
+    sc.write("web/other.ts", b"one\n");
+    let paths = ["web/page.tsx", "lib"].map(str::to_string);
+    let kept = crate::git::keep_worktree_copies(&sc.config, &sc.ws, &paths)
+        .unwrap()
+        .expect("a kept copy");
+    let listed = ig(
+        &sc.ws,
+        &["diff-tree", "-r", "--name-only", "HEAD", &kept.rev],
+    );
+    assert_eq!(listed, "lib\nweb/page.tsx");
+}
+
 /// The publish commit never takes along what the agent staged for other
 /// paths; that stays staged.
 #[test]

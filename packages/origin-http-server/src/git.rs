@@ -982,31 +982,9 @@ impl EmbeddedGitDirGuard {
         workspace
             .create_dir_all(staging_base)
             .context("failed to create embedded git staging dir")?;
-        let mut candidates: HashSet<String> = HashSet::new();
-
-        for path in paths {
-            let mut cursor = Path::new(path);
-            loop {
-                if cursor.as_os_str().is_empty() {
-                    break;
-                }
-
-                let candidate = format!("{}/.git", cursor.to_string_lossy().replace('\\', "/"));
-                if matches!(
-                    workspace.entry_kind(&candidate),
-                    Ok(WorkspaceEntryKind::Directory)
-                ) {
-                    candidates.insert(candidate);
-                }
-
-                match cursor.parent() {
-                    Some(parent) => cursor = parent,
-                    None => break,
-                }
-            }
-        }
-
-        let mut candidates = candidates.into_iter().collect::<Vec<_>>();
+        let mut candidates = embedded_git_dirs(&workspace, paths)
+            .into_iter()
+            .collect::<Vec<_>>();
         candidates.sort_by(|a, b| b.split('/').count().cmp(&a.split('/').count()));
 
         // The guard is there before the first one is hidden: when a later one
@@ -1039,6 +1017,34 @@ impl EmbeddedGitDirGuard {
 
         Ok(guard)
     }
+}
+
+/// The `.git` folders of the repositories nested in `workspace` that hold one
+/// of `paths`, or are one of them.
+pub(crate) fn embedded_git_dirs(workspace: &WorkspaceDir, paths: &[&str]) -> HashSet<String> {
+    let mut found = HashSet::new();
+    for path in paths {
+        let mut cursor = Path::new(path);
+        loop {
+            if cursor.as_os_str().is_empty() {
+                break;
+            }
+
+            let candidate = format!("{}/.git", cursor.to_string_lossy().replace('\\', "/"));
+            if matches!(
+                workspace.entry_kind(&candidate),
+                Ok(WorkspaceEntryKind::Directory)
+            ) {
+                found.insert(candidate);
+            }
+
+            match cursor.parent() {
+                Some(parent) => cursor = parent,
+                None => break,
+            }
+        }
+    }
+    found
 }
 
 impl Drop for EmbeddedGitDirGuard {

@@ -993,17 +993,23 @@ impl<'a> Publisher<'a> {
         };
 
         // Explicitly selected ignored paths are reported, never staged.
-        if let Some(wanted) = &wanted {
-            for path in self.ignored(wanted)? {
-                let kept = head_paths(std::slice::from_ref(&path))?.contains(&path);
-                self.report.reject(&path, RejectReason::Ignored, kept);
-            }
+        let ignored = match &wanted {
+            Some(wanted) => self.ignored(wanted)?,
+            None => Vec::new(),
+        };
+        for path in &ignored {
+            let kept = head_paths(std::slice::from_ref(path))?.contains(path);
+            self.report.reject(path, RejectReason::Ignored, kept);
         }
 
-        let status = match status {
+        let mut status = match status {
             Some(status) => status,
             None => self.status()?,
         };
+        if let Some(wanted) = &wanted {
+            let named = self.named_in_nested_repositories(&status, wanted, &ignored);
+            status.extend(named);
+        }
         let workspace = if tick {
             Some(WorkspaceDir::open(self.git.root())?)
         } else {
@@ -1161,6 +1167,30 @@ impl<'a> Publisher<'a> {
         entries.sort();
         entries.dedup();
         Ok(entries)
+    }
+
+    /// The `wanted` paths, in the form of [`Self::status`], of the nested
+    /// repositories that `status` lists: while nothing of such a repository
+    /// is saved, git lists its folder alone and none of its files. Those in
+    /// `ignored` stay out.
+    fn named_in_nested_repositories(
+        &self,
+        status: &[(String, bool)],
+        wanted: &[String],
+        ignored: &[String],
+    ) -> Vec<(String, bool)> {
+        let metadata = |path: &str| std::fs::symlink_metadata(self.git.root().join(path));
+        let nested: Vec<String> = status
+            .iter()
+            .filter(|(path, _)| metadata(path).is_ok_and(|found| found.is_dir()))
+            .map(|(path, _)| format!("{path}/"))
+            .collect();
+        wanted
+            .iter()
+            .filter(|path| nested.iter().any(|folder| path.starts_with(folder)))
+            .filter(|path| !ignored.contains(path))
+            .map(|path| (path.clone(), metadata(path).is_err()))
+            .collect()
     }
 
     /// Paths among `paths` that `.gitignore` matches (tracked files never

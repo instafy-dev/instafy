@@ -3572,6 +3572,12 @@ mod tests {
         let mut server = origin_http_server::server::OriginHttpServer::new(config)?;
         server.start().await?;
         let result = async {
+            // A repository of its own in the space's folder, of which nothing is saved yet.
+            let web = workspace.join("web");
+            std::fs::create_dir(&web)?;
+            git(&web, &["init", "-q", "-b", "main"]);
+            std::fs::write(web.join("page.tsx"), readme)?;
+            std::fs::write(web.join("clash.ts"), "first\n")?;
             // The turn's folder: a copy of the space's, its repository included.
             let turn = root.join("turn");
             let copied = std::process::Command::new("cp")
@@ -3585,12 +3591,16 @@ mod tests {
             std::fs::write(turn.join("README.md"), readme.replace("two\n", "TWO\n"))?;
             std::fs::write(turn.join("clash.md"), "the turn's\n")?;
             std::fs::write(turn.join("new.md"), "new\n")?;
+            std::fs::write(turn.join("web/page.tsx"), readme.replace("two\n", "TWO\n"))?;
+            std::fs::write(turn.join("web/clash.ts"), "the turn's\n")?;
             // Meanwhile in the space's folder.
             std::fs::write(
                 workspace.join("README.md"),
                 readme.replace("six\n", "SIX\n"),
             )?;
             std::fs::write(workspace.join("clash.md"), "the space's\n")?;
+            std::fs::write(web.join("clash.ts"), "the space's\n")?;
+            std::fs::write(web.join("page.tsx"), readme.replace("six\n", "SIX\n"))?;
             let changes = turn_folder.changes(&started).await.context("changes")?;
             let files = changes.files;
             let found = changes.found;
@@ -3599,7 +3609,15 @@ mod tests {
                 .map(|file| file.workspace_path.clone())
                 .collect();
             ensure!(
-                paths == ["README.md", "clash.md", "new.md", "plain.md"],
+                paths
+                    == [
+                        "README.md",
+                        "clash.md",
+                        "new.md",
+                        "plain.md",
+                        "web/clash.ts",
+                        "web/page.tsx"
+                    ],
                 "{paths:?}"
             );
             let saved = super::save_turn_folder(
@@ -3627,11 +3645,11 @@ mod tests {
             )
             .await?;
             ensure!(
-                saved.saved == ["README.md", "new.md", "plain.md"],
+                saved.saved == ["README.md", "new.md", "plain.md", "web/page.tsx"],
                 "{saved:?}"
             );
-            ensure!(saved.merged == ["README.md"], "{saved:?}");
-            ensure!(saved.kept == ["clash.md"], "{saved:?}");
+            ensure!(saved.merged == ["README.md", "web/page.tsx"], "{saved:?}");
+            ensure!(saved.kept == ["clash.md", "web/clash.ts"], "{saved:?}");
             let result = saved.result.as_ref().context("an apply")?;
             ensure!(
                 result.git_sync_error.is_none(),
@@ -3647,6 +3665,11 @@ mod tests {
             ensure!(std::fs::read_to_string(workspace.join("clash.md"))? == "the space's\n");
             ensure!(git(&remote, &["show", "main:plain.md"]) == "plain, by the turn");
             ensure!(git(&remote, &["show", "main:new.md"]) == "new");
+            ensure!(
+                git(&remote, &["show", "main:web/page.tsx"])
+                    == git(&remote, &["show", "main:README.md"])
+            );
+            ensure!(web.join(".git/HEAD").is_file(), "its own repository stays");
             // The turn's version of the clash, kept from its folder.
             turn_folder.done();
             let kept = server
@@ -3655,17 +3678,19 @@ mod tests {
                 .keep(turn.clone(), saved.kept.clone())
                 .await?
                 .context("something kept")?;
-            ensure!(
-                git(
-                    &workspace,
-                    &[
-                        "--git-dir=.instafy/.git",
-                        "show",
-                        &format!("{}:clash.md", kept.reference)
-                    ]
-                ) == "the turn's",
-                "{kept:?}"
-            );
+            for path in ["clash.md", "web/clash.ts"] {
+                ensure!(
+                    git(
+                        &workspace,
+                        &[
+                            "--git-dir=.instafy/.git",
+                            "show",
+                            &format!("{}:{path}", kept.reference)
+                        ]
+                    ) == "the turn's",
+                    "{path}: {kept:?}"
+                );
+            }
             Ok::<_, anyhow::Error>(())
         }
         .await;
