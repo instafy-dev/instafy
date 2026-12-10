@@ -100,6 +100,20 @@ impl Fixture {
         Ok(row_to_record(&row))
     }
 
+    /// The record once its launch ended: no longer locked, with an attempt recorded.
+    async fn launched(&self, id: Uuid) -> anyhow::Result<AutomationRecord> {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let record = self.record(id).await?;
+                if record.locked_until.is_none() && record.last_run_at.is_some() {
+                    break Ok::<_, anyhow::Error>(record);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await?
+    }
+
     async fn job(&self) -> anyhow::Result<(Uuid, String)> {
         let runtime = Uuid::new_v4();
         let lease = Uuid::new_v4();
@@ -408,16 +422,7 @@ async fn automation_cadence_manual_run_finalizes_the_dispatched_schedule_snapsho
             .request(&f.token, "POST", &format!("{path}/run"), JsonValue::Null)
             .await?;
         assert_eq!(status, StatusCode::OK, "{body}");
-        let finalized = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                let record = f.record(initial.id).await?;
-                if record.locked_until.is_none() && record.last_run_at.is_some() {
-                    break Ok::<_, anyhow::Error>(record);
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await??;
+        let finalized = f.launched(initial.id).await?;
         assert!(finalized.last_error.is_some(), "the fixture has no AI credentials, so this proves the launch-failure finalization path");
         if once {
             assert_eq!(finalized.status, "paused");
@@ -433,6 +438,103 @@ async fn automation_cadence_manual_run_finalizes_the_dispatched_schedule_snapsho
             );
         }
     }
+    f.cleanup().await
+}
+
+/// On a live test (Dec 10), Run now on a paused hourly automation switched its schedule back on,
+/// with nothing said: the person had paused it, pressed Run now once, and it would have run again
+/// an hour later. One run by hand leaves a paused schedule paused, and resuming it still counts
+/// its next run from then on.
+#[tokio::test]
+async fn automation_cadence_manual_run_leaves_a_paused_schedule_paused() -> anyhow::Result<()> {
+    let mut f = Fixture::new().await?;
+    f.state.config.managed_ai_enabled = false;
+    f.app = router().with_state(f.state.clone());
+    let initial = f.create("prompt").await?;
+    let path = format!("/automations/{}", initial.id);
+    let (status, body) = f
+        .request(&f.token, "PATCH", &path, json!({"status":"paused"}))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = f
+        .request(&f.token, "POST", &format!("{path}/run"), JsonValue::Null)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(f.record(initial.id).await?.status, "paused");
+    let launched = f.launched(initial.id).await?;
+    assert_eq!(launched.status, "paused");
+    // Even when its next time comes, the scheduler leaves it alone.
+    f.state
+        .pool
+        .get()
+        .await?
+        .execute(
+            "update automations set next_run_at=now()-interval '1 minute' where id=$1",
+            &[&initial.id],
+        )
+        .await?;
+    assert!(claim_due_automations(&f.state)
+        .await?
+        .iter()
+        .all(|record| record.id != initial.id));
+
+    let (status, body) = f
+        .request(&f.token, "PATCH", &path, json!({"status":"active"}))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let resumed = f.record(initial.id).await?;
+    assert_eq!(resumed.status, "active");
+    assert!(resumed.next_run_at.unwrap() > Utc::now() + ChronoDuration::hours(23));
+    f.cleanup().await
+}
+
+/// The machine of a run can take a minute to start. An automation deleted meanwhile starts nothing,
+/// while one that is still there gets its turn.
+#[tokio::test]
+async fn automation_cadence_a_run_of_a_deleted_automation_starts_nothing() -> anyhow::Result<()> {
+    let f = Fixture::new().await?;
+    // The owner's own key, which dispatch only looks up, so that a run here really is queued.
+    f.state
+        .pool
+        .get()
+        .await?
+        .execute(
+            "insert into user_credentials(id,user_id,kind,label,nonce_b64,ciphertext_b64,metadata,is_default)
+             values($1,$2,'openai_api_key','Cadence fixture','fixture','fixture','{}',true)",
+            &[&Uuid::new_v4(), &f.user],
+        )
+        .await?;
+    let kept = f.create("prompt").await?;
+    let deleted = f.create("prompt").await?;
+    let (status, body) = f
+        .request(
+            &f.token,
+            "DELETE",
+            &format!("/automations/{}", deleted.id),
+            JsonValue::Null,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Both were claimed before that, as by a launch that was still starting its machine.
+    for claimed in [&kept, &deleted] {
+        execute_automation_once(&f.state, claimed).await?;
+    }
+    assert_eq!(f.record(kept.id).await?.last_error, None);
+    let started: Vec<Option<Uuid>> = f
+        .state
+        .pool
+        .get()
+        .await?
+        .query(
+            "select conversation_id from agent_jobs where project_id=$1",
+            &[&f.project],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(started, vec![kept.conversation_id]);
     f.cleanup().await
 }
 

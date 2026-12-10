@@ -1019,6 +1019,19 @@ async fn execute_automation_once(
         }
     };
 
+    // Starting a machine can take a minute, and its owner may have deleted the
+    // automation meanwhile. Nothing starts for it then.
+    if state
+        .pool
+        .get()
+        .await?
+        .query_opt("select 1 from automations where id = $1", &[&record.id])
+        .await?
+        .is_none()
+    {
+        return Ok(());
+    }
+
     let mut request_metadata = metadata;
     if !matches!(request_metadata, JsonValue::Object(_)) {
         request_metadata = json!({});
@@ -1532,8 +1545,7 @@ fn fallback_code_for_status(status: StatusCode) -> Option<&'static str> {
 fn no_live_self_hosted_runtime_error(provider_is_self_hosted: bool) -> Option<&'static str> {
     provider_is_self_hosted.then_some(
         "no self-hosted runtime was online for this space; this schedule is pinned to a \
-         self-hosted machine, so start Instafy on that machine and the next scheduled run \
-         will pick it up",
+         self-hosted machine, so start Instafy on that machine before the next run",
     )
 }
 
@@ -2751,7 +2763,7 @@ async fn run_automation_now(
             "update automations
              set next_run_at = $2,
                  locked_until = $3,
-                 status = 'active',
+                 status = case when schedule_kind = 'once' then 'active' else status end,
                  updated_at = now()
              where id = $1
              returning *",
@@ -2760,7 +2772,9 @@ async fn run_automation_now(
         .await
         .map_err(|error| internal_error(format!("failed to schedule automation: {error}")))?;
     // Finalization compares against the claim snapshot. A manual run changes
-    // next_run_at and may resume a paused schedule, so dispatch that new snapshot.
+    // next_run_at, so dispatch that new snapshot. A paused repeating schedule
+    // stays paused: one run asked for by hand is no wish to repeat it. A
+    // one-time schedule is active until its run was launched, which ends it.
     let record = row_to_record(&scheduled);
 
     transaction.commit().await.map_err(|error| {
@@ -3005,8 +3019,7 @@ mod tests {
             no_live_self_hosted_runtime_error(true),
             Some(
                 "no self-hosted runtime was online for this space; this schedule is pinned to a \
-                 self-hosted machine, so start Instafy on that machine and the next scheduled run \
-                 will pick it up"
+                 self-hosted machine, so start Instafy on that machine before the next run"
             )
         );
         // The frontend keys its "How to start it" action off this substring;
