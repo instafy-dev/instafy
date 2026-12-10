@@ -893,7 +893,6 @@ async fn execute_automation_once(
                     record.project_id,
                     record.user_id,
                     record.runtime_provider.as_deref(),
-                    false,
                 )
                 .await
                 {
@@ -959,16 +958,7 @@ async fn execute_automation_once(
         }
     };
 
-    // Starting a machine can take a minute, and its owner may have deleted the
-    // automation meanwhile. Nothing starts for it then.
-    if state
-        .pool
-        .get()
-        .await?
-        .query_opt("select 1 from automations where id = $1", &[&record.id])
-        .await?
-        .is_none()
-    {
+    if !outlived_a_machine_start(state, record).await? {
         return Ok(());
     }
 
@@ -1061,8 +1051,8 @@ async fn execute_automation_once(
 
     // "Any machine" took the owner's own computer, and the run's AI is Instafy
     // AI, which never runs there. Nobody chose that computer, so the run goes
-    // to a hosted machine. Only dispatch knows which AI a run gets, and it
-    // says so before it writes or spends anything.
+    // to a hosted machine. Only dispatch knows which AI a run gets and whether
+    // Instafy AI would take it now, and it keeps nothing of the try that says so.
     let took_any_machine = runtime_mode == "auto" && requested_provider.is_none();
     if took_any_machine
         && response
@@ -1071,6 +1061,9 @@ async fn execute_automation_once(
     {
         match hosted_runtime_for_run(state, record).await {
             Ok(hosted_runtime_id) => {
+                if !outlived_a_machine_start(state, record).await? {
+                    return Ok(());
+                }
                 request.runtime_id = Some(hosted_runtime_id);
                 response = crate::dispatch::process_dispatch_prompt(state, &context, request).await;
             }
@@ -1341,6 +1334,20 @@ async fn finalize_automation_attempt(
     Ok(())
 }
 
+/// Whether the automation is still there. Starting a machine can take a
+/// minute, and its owner may have deleted the automation meanwhile. Nothing
+/// starts for it then.
+async fn outlived_a_machine_start(
+    state: &AppState,
+    record: &AutomationRecord,
+) -> anyhow::Result<bool> {
+    let connection = state.pool.get().await?;
+    let found = connection
+        .query_opt("select 1 from automations where id = $1", &[&record.id])
+        .await?;
+    Ok(found.is_some())
+}
+
 /// Start the machine a run waits for on `provider`, the default provider when
 /// `None`, or find it already up.
 async fn launch_automation_runtime(
@@ -1369,28 +1376,33 @@ async fn launch_automation_runtime(
 }
 
 /// The hosted machine of a run that cannot use its owner's own computer: the
-/// space's newest one that is up, else one started for it.
+/// space's newest one that is up, else one started for it. One whose heartbeat
+/// stopped is not up, whatever its status says: a start replaces it, and fails
+/// here when it cannot.
 async fn hosted_runtime_for_run(
     state: &AppState,
     record: &AutomationRecord,
 ) -> Result<Uuid, AutomationLaunchFailure> {
-    match select_viable_runtime_id(state, record.project_id, record.user_id, None, true)
-        .await
-        .map_err(|error| machines_unknown_failure(&error))?
-    {
+    let up = async {
+        let connection = state.pool.get().await?;
+        anyhow::Ok(
+            crate::dispatch::ready_hosted_runtime_id(state, &*connection, &record.project_id)
+                .await?,
+        )
+    }
+    .await
+    .map_err(|error| machines_unknown_failure(&error))?;
+    match up {
         Some(runtime_id) => Ok(runtime_id),
         None => launch_automation_runtime(state, record, None).await,
     }
 }
 
-/// The newest machine that is up and that a run of `owner_user_id` may use,
-/// leaving out their own computers when `hosted_only`.
 async fn select_viable_runtime_id(
     state: &AppState,
     project_id: Uuid,
     owner_user_id: Uuid,
     provider: Option<&str>,
-    hosted_only: bool,
 ) -> anyhow::Result<Option<Uuid>> {
     let connection = state.pool.get().await?;
     let rows = if let Some(provider) = provider.map(str::trim).filter(|value| !value.is_empty()) {
@@ -1422,13 +1434,12 @@ async fn select_viable_runtime_id(
         let capabilities: JsonValue = row.get("capabilities");
         let provider_is_self_hosted =
             crate::runtime::runtime_is_private_self_hosted(state, &provider, &capabilities);
-        (!(hosted_only && provider_is_self_hosted)
-            && automation_runtime_is_selectable(
-                &provider,
-                &capabilities,
-                owner_user_id,
-                provider_is_self_hosted,
-            ))
+        automation_runtime_is_selectable(
+            &provider,
+            &capabilities,
+            owner_user_id,
+            provider_is_self_hosted,
+        )
         .then(|| row.get::<_, Uuid>("id"))
     }))
 }

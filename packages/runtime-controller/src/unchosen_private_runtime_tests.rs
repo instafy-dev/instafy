@@ -1,8 +1,10 @@
 //! Instafy AI never runs on a person's own computer, and that computer is
 //! selected for them the moment it connects. A turn that comes to it without
 //! anyone choosing it goes to a hosted machine, from a chat and from an
-//! automation. One whose computer somebody chose is still refused, and a turn
-//! on the person's own AI stays on their computer either way.
+//! automation. One whose computer somebody chose is still refused, and so is
+//! one that no hosted machine could take. A turn on the person's own AI stays
+//! on their computer either way, also in a message to both. An automation's run
+//! goes to one machine as a whole.
 
 use super::*;
 
@@ -80,6 +82,60 @@ impl Space {
         self.managed.hosted_runtime_id
     }
 
+    /// Select the hosted machine for everyone in the space.
+    async fn select_hosted(&self) {
+        self.state
+            .runtime_preferences
+            .set(
+                self.managed.project_id,
+                Some(self.hosted()),
+                Some("user".to_string()),
+                None,
+            )
+            .await;
+    }
+
+    /// The machine selected for the owner alone.
+    async fn selected_computer(&self) -> Option<Uuid> {
+        self.state
+            .runtime_preferences
+            .get_private(&self.managed.project_id, &self.managed.owner_user_id)
+            .await
+            .and_then(|entry| entry.runtime_id)
+    }
+
+    /// Make a request of the owner's app to `path` of their space.
+    async fn request(
+        &self,
+        routes: axum::Router<AppState>,
+        method: &str,
+        path: &str,
+        body: serde_json::Value,
+    ) -> anyhow::Result<serde_json::Value> {
+        let token = crate::auth::issue_controller_token(&self.config, &self.managed.owner_user_id)
+            .map_err(|error| controller_error("the owner's token", error))?
+            .token;
+        let response = routes
+            .with_state(self.state.clone())
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(format!("/projects/{}/{path}", self.managed.project_id))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))?,
+            )
+            .await?;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await?;
+        anyhow::ensure!(
+            status == StatusCode::OK,
+            "{method} {path} returned {status}: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
     /// Make the computer its owner's selected machine, as `source` does, or
     /// leave them with none.
     async fn select_computer(&self, source: Option<&str>) {
@@ -135,14 +191,16 @@ impl Space {
         dispatch::process_dispatch_prompt(&self.state, &owner, turn).await
     }
 
-    /// Send `turn` and return its jobs' machine: `None` when they are held to
-    /// none. The person's message may name that one, as Studio did, and never
-    /// another: the app reads from it the machine a chat is on.
-    async fn machine_of(
+    /// Send `turn` and return the machine of each agent's job, in the order of
+    /// their handles: `None` for one that is held to none. Only a job on the
+    /// computer names it, as its agent's reply then does, and the person's
+    /// message names a machine only when every job is on it. The app reads the
+    /// machine a chat is on from both.
+    async fn machines_of(
         &self,
         turn: dispatch::DispatchPromptNormalized,
         case: &str,
-    ) -> anyhow::Result<Option<Uuid>> {
+    ) -> anyhow::Result<Vec<Option<Uuid>>> {
         let sent = self
             .send(turn)
             .await
@@ -153,23 +211,47 @@ impl Space {
             .get()
             .await?
             .query(
-                "select distinct job.target_runtime_id,
-                        message.metadata #>> '{runtimePreference,runtimeId}'
+                "select job.target_runtime_id,
+                        job.payload #>> '{metadata,runtimePreference,runtimeId}' as named_by_job,
+                        message.metadata #>> '{runtimePreference,runtimeId}' as named_by_message
                  from agent_jobs job
                  join runs run on run.id = job.run_id
                  join conversation_messages message on message.prompt_id = run.prompt_id
-                 where run.prompt_id = $1 and message.role = 'user'",
+                 where run.prompt_id = $1 and message.role = 'user'
+                 order by job.payload #>> '{metadata,agent,handle}'",
                 &[&sent.prompt_id],
             )
             .await?;
-        anyhow::ensure!(rows.len() == 1, "{case}: {} machines", rows.len());
-        let machine: Option<Uuid> = rows[0].get(0);
-        let named: Option<String> = rows[0].get(1);
-        assert!(
-            named.is_none() || named == machine.map(|id| id.to_string()),
-            "{case}: the message names {named:?}, and its jobs {machine:?}"
-        );
-        Ok(machine)
+        anyhow::ensure!(!rows.is_empty(), "{case}: no job was queued");
+        Ok(rows
+            .iter()
+            .map(|row| {
+                let machine: Option<Uuid> = row.get("target_runtime_id");
+                let id = machine.map(|id| id.to_string());
+                let named_by_job: Option<String> = row.get("named_by_job");
+                assert!(
+                    named_by_job != Some(self.computer().to_string()) || named_by_job == id,
+                    "{case}: the job names the computer, and is on {id:?}"
+                );
+                let named_by_message: Option<String> = row.get("named_by_message");
+                assert!(
+                    named_by_message.is_none() || named_by_message == id,
+                    "{case}: the message names {named_by_message:?}, and a job is on {id:?}"
+                );
+                machine
+            })
+            .collect())
+    }
+
+    /// [`Self::machines_of`] a turn of one agent.
+    async fn machine_of(
+        &self,
+        turn: dispatch::DispatchPromptNormalized,
+        case: &str,
+    ) -> anyhow::Result<Option<Uuid>> {
+        let machines = self.machines_of(turn, case).await?;
+        anyhow::ensure!(machines.len() == 1, "{case}: {} jobs", machines.len());
+        Ok(machines[0])
     }
 
     async fn pin_octo_to_the_computer(&self) -> anyhow::Result<()> {
@@ -199,14 +281,13 @@ impl Space {
         Ok(())
     }
 
-    /// Run an automation of the owner's for `agents` that is due now, as the
-    /// scheduler does. Returns the error it is left with, or its job's machine.
-    async fn run_automation(
+    /// Add an automation of the owner's for `agents`, which is due.
+    async fn add_automation(
         &self,
         runtime_mode: &str,
         runtime_provider: Option<&str>,
         agents: &[&str],
-    ) -> anyhow::Result<Result<Option<Uuid>, String>> {
+    ) -> anyhow::Result<Uuid> {
         let automation_id = Uuid::new_v4();
         let conversation_id = Uuid::new_v4();
         sql(
@@ -242,32 +323,81 @@ impl Space {
             ],
         )
         .await?;
+        Ok(automation_id)
+    }
+
+    /// Add an automation, as [`Self::add_automation`] does, and run it, as
+    /// [`Self::run_due`] does.
+    async fn run_automation(
+        &self,
+        runtime_mode: &str,
+        runtime_provider: Option<&str>,
+        agents: &[&str],
+    ) -> anyhow::Result<Result<Vec<Option<Uuid>>, String>> {
+        let automation_id = self
+            .add_automation(runtime_mode, runtime_provider, agents)
+            .await?;
+        self.run_due(automation_id).await
+    }
+
+    /// Run `automation_id` now, as the scheduler does when it is due. Returns the
+    /// error it is left with, or the machine of each agent's job, in the order
+    /// of their handles.
+    async fn run_due(
+        &self,
+        automation_id: Uuid,
+    ) -> anyhow::Result<Result<Vec<Option<Uuid>>, String>> {
+        sql(
+            &self.managed.pool,
+            "update automations set next_run_at = now() where id = $1",
+            &[&automation_id],
+        )
+        .await?;
         automations::automation_scheduler_tick(&self.state).await?;
-        let row = self
+        let rows = self
             .managed
             .pool
             .get()
             .await?
-            .query_one(
-                "select automation.last_error, job.id, job.target_runtime_id
+            .query(
+                "select automation.last_error, automation.next_run_at > now() as scheduled,
+                        job.id, job.target_runtime_id
                  from automations automation
                  left join agent_jobs job on job.conversation_id = automation.conversation_id
-                 where automation.id = $1",
+                 where automation.id = $1
+                 order by job.payload #>> '{metadata,agent,handle}'",
                 &[&automation_id],
             )
             .await?;
-        if let Some(error) = row.get::<_, Option<String>>("last_error") {
+        anyhow::ensure!(
+            rows[0].get::<_, Option<bool>>("scheduled") == Some(true),
+            "the automation is still due"
+        );
+        if let Some(error) = rows[0].get::<_, Option<String>>("last_error") {
             return Ok(Err(error));
         }
         anyhow::ensure!(
-            row.get::<_, Option<Uuid>>("id").is_some(),
+            rows[0].get::<_, Option<Uuid>>("id").is_some(),
             "the automation has neither an error nor a job"
         );
-        Ok(Ok(row.get("target_runtime_id")))
+        Ok(Ok(rows
+            .iter()
+            .map(|row| row.get("target_runtime_id"))
+            .collect()))
     }
 
     async fn rows_in(&self, table: &str) -> anyhow::Result<i64> {
         self.managed.count(table, "project_id = $1").await
+    }
+
+    /// How many prompts on Instafy AI the space was charged for.
+    async fn charged_prompts(&self) -> anyhow::Result<i64> {
+        self.managed
+            .count(
+                "org_credit_ledger",
+                "project_id = $1 and reason = 'managed_ai_prompt'",
+            )
+            .await
     }
 }
 
@@ -299,13 +429,7 @@ async fn a_connected_computer_does_not_keep_instafy_ai_from_answering() -> anyho
             vec![sent.job_id.expect("a queued job")]
         );
         assert_eq!(
-            space
-                .managed
-                .count(
-                    "org_credit_ledger",
-                    "project_id = $1 and reason = 'managed_ai_prompt'"
-                )
-                .await?,
+            space.charged_prompts().await?,
             1,
             "it is reserved as any turn on Instafy AI"
         );
@@ -366,12 +490,7 @@ async fn instafy_ai_leaves_a_computer_nobody_chose() -> anyhow::Result<()> {
             let turn = space.turn(conversation, &["octo"], named);
             assert_eq!(space.machine_of(turn, case).await?, None, "{case}");
             assert_eq!(
-                space
-                    .state
-                    .runtime_preferences
-                    .get_private(&space.managed.project_id, &space.managed.owner_user_id)
-                    .await
-                    .and_then(|entry| entry.runtime_id),
+                space.selected_computer().await,
                 selected.map(|_| space.computer()),
                 "{case}: what is selected stays selected"
             );
@@ -384,11 +503,17 @@ async fn instafy_ai_leaves_a_computer_nobody_chose() -> anyhow::Result<()> {
             );
         }
 
-        // One turn on Instafy AI takes the whole message with it: no turn of
-        // it is held to the computer.
+        // A message sent again may name the computer in its metadata.
         space.select_computer(Some("auto")).await;
+        let mut again = space.turn(Uuid::new_v4(), &["octo"], Some(true));
+        again.metadata["runtimePreference"] = json!({ "runtimeId": space.computer() });
+        assert_eq!(space.machine_of(again, "a message sent again").await?, None);
+        // Only the turn on Instafy AI leaves.
         let both = space.turn(Uuid::new_v4(), &["octo", OWN_AI], Some(true));
-        assert_eq!(space.machine_of(both, "a message to both").await?, None);
+        assert_eq!(
+            space.machines_of(both, "a message to both").await?,
+            [None, Some(space.computer())]
+        );
         // A terminal command runs no AI.
         let mut command = space.turn(Uuid::new_v4(), &["octo"], Some(true));
         command.intent = "terminal_command".to_string();
@@ -402,8 +527,8 @@ async fn instafy_ai_leaves_a_computer_nobody_chose() -> anyhow::Result<()> {
             "no machine is made up for them, under the computer's name or any other"
         );
 
-        // The hosted machine selected for the space takes the whole message,
-        // though another is up too. Its owner's computer stood before it.
+        // The hosted machine selected for the space takes the turn, though
+        // another is up too. Its owner's computer stood before it.
         insert_ready_runtime(
             &space.managed.pool,
             &space.managed.project_id,
@@ -412,31 +537,152 @@ async fn instafy_ai_leaves_a_computer_nobody_chose() -> anyhow::Result<()> {
             json!({ "agent": true, "origin": true }),
         )
         .await?;
-        space
-            .state
-            .runtime_preferences
-            .set(
-                space.managed.project_id,
-                Some(space.hosted()),
-                Some("user".to_string()),
-                None,
-            )
-            .await;
-        for (case, agents, named) in [
-            ("the selected hosted machine", &["octo"][..], None),
-            (
-                "the selected hosted machine, for both",
-                &["octo", OWN_AI],
-                Some(true),
-            ),
-        ] {
-            let turn = space.turn(Uuid::new_v4(), agents, named);
+        space.select_hosted().await;
+        let turn = space.turn(Uuid::new_v4(), &["octo"], None);
+        assert_eq!(
+            space.machine_of(turn, "the selected machine").await?,
+            Some(space.hosted())
+        );
+        let both = space.turn(Uuid::new_v4(), &["octo", OWN_AI], Some(true));
+        assert_eq!(
+            space.machines_of(both, "both, with one selected").await?,
+            [Some(space.hosted()), Some(space.computer())]
+        );
+        // A computer that went away keeps nobody.
+        sql(
+            &space.managed.pool,
+            "update runtimes set last_seen_at = now() - interval '10 minutes' where id = $1",
+            &[&space.computer()],
+        )
+        .await?;
+        let both = space.turn(Uuid::new_v4(), &["octo", OWN_AI], Some(true));
+        assert_eq!(
+            space
+                .machines_of(both, "both, with the computer gone")
+                .await?,
+            [Some(space.hosted()), Some(space.hosted())]
+        );
+        Ok(())
+    }
+    .await;
+    let cleanup = space.managed.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+/// With only its owner's computer up, a chat's turn on Instafy AI has a hosted
+/// machine started for it: the space's first, or the selected one, which is
+/// off. The owner's own AI answers the same message on their computer.
+#[tokio::test]
+async fn a_chat_starts_a_hosted_machine_when_only_the_computer_is_up() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping chat machine start test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    for (case, hosted, selected) in [
+        (
+            "no hosted machine yet",
+            "delete from runtimes where id = $1",
+            false,
+        ),
+        (
+            "the selected one is off",
+            "update runtimes set status = 'stopped' where id = $1",
+            true,
+        ),
+    ] {
+        let mut space = Space::seed(pool.clone(), "chat-machine-start").await?;
+        let test_result: anyhow::Result<()> = async {
+            sql(&space.managed.pool, hosted, &[&space.hosted()]).await?;
+            let provider = spawn_recording_hosted_provider().await?;
+            space.reconfigure(|config| {
+                config.runtime_providers[0].endpoint = Some(provider.endpoint.clone());
+            });
+            space.select_computer(Some("auto")).await;
+            if selected {
+                space.select_hosted().await;
+            }
+            let both = space.turn(Uuid::new_v4(), &["octo", OWN_AI], Some(true));
             assert_eq!(
-                space.machine_of(turn, case).await?,
-                Some(space.hosted()),
+                space.machines_of(both, case).await?,
+                [None, Some(space.computer())],
+                "any hosted machine may take the turn on Instafy AI"
+            );
+            let calls = provider.calls.lock().await.clone();
+            let kinds: Vec<&str> = calls.iter().map(|(kind, _)| *kind).collect();
+            assert_eq!(kinds, ["launch"], "{calls:?}");
+            assert_eq!(space.charged_prompts().await?, 1);
+            assert_eq!(space.rows_in("runtimes").await?, 2);
+            assert_eq!(space.selected_computer().await, Some(space.computer()));
+            Ok(())
+        }
+        .await;
+        let cleanup = space.managed.cleanup().await;
+        test_result.map_err(|error| error.context(case))?;
+        cleanup?;
+    }
+    Ok(())
+}
+
+/// What really selects a computer: Desktop when it connects, by naming its
+/// runtime or by leaving the controller to find it, and its owner's pick in
+/// Machines. Only the pick is a choice.
+#[tokio::test]
+async fn a_computer_is_chosen_in_machines_and_not_by_connecting() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping computer selection test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let space = Space::seed(pool, "computer-selection").await?;
+    let test_result: anyhow::Result<()> = async {
+        // Where a Desktop's runtime listens.
+        sql(
+            &space.managed.pool,
+            "update runtimes set endpoint_url = 'http://127.0.0.1:8900' where id = $1",
+            &[&space.computer()],
+        )
+        .await?;
+        for (case, runtime_id) in [
+            ("Desktop names its runtime", Some(space.computer())),
+            ("the controller finds it", None),
+        ] {
+            space.select_computer(None).await;
+            space
+                .request(
+                    crate::workspace::router(),
+                    "PUT",
+                    "workspaces/local",
+                    json!({
+                        "path": "/work/space",
+                        "deviceId": "owners-mac",
+                        "runtimeId": runtime_id,
+                    }),
+                )
+                .await?;
+            assert_eq!(
+                space.selected_computer().await,
+                Some(space.computer()),
                 "{case}"
             );
+            let turn = space.turn(Uuid::new_v4(), &["octo"], Some(true));
+            assert_eq!(space.machine_of(turn, case).await?, None, "{case}");
         }
+
+        space
+            .request(
+                runtime::router(),
+                "POST",
+                "runtime/preference",
+                json!({ "runtimeId": space.computer() }),
+            )
+            .await?;
+        assert_hosted_runtime_refusal(
+            space
+                .send(space.turn(Uuid::new_v4(), &["octo"], Some(true)))
+                .await,
+            space.computer(),
+            "picked in Machines",
+        );
         Ok(())
     }
     .await;
@@ -503,22 +749,44 @@ async fn instafy_ai_is_refused_on_a_computer_somebody_chose() -> anyhow::Result<
         )
         .await?;
 
-        space.reconfigure(|config| {
-            config.runtime_providers[0].id = "self-hosted".to_string();
-            config.runtime_providers[0].kind = "self-hosted".to_string();
-        });
-        space.select_computer(Some("auto")).await;
-        assert_hosted_runtime_refusal(
-            space
-                .send(space.turn(Uuid::new_v4(), &["octo"], Some(true)))
-                .await,
-            space.computer(),
-            "no hosted provider would take it instead",
-        );
+        // Nor is a computer nobody chose left when no hosted machine could take
+        // the turn: none is up, and none can be started.
+        sql(
+            &space.managed.pool,
+            "update runtimes set last_seen_at = now() - interval '10 minutes' where id = $1",
+            &[&space.hosted()],
+        )
+        .await?;
+        let providers: [(&str, fn(&mut RuntimeProviderConfig)); 3] = [
+            ("the provider has no endpoint", |provider| {
+                provider.endpoint = None;
+            }),
+            ("the provider is closed to this team", |provider| {
+                provider.endpoint = Some("http://provider.invalid".to_string());
+                provider.allowed_org_ids = vec![Uuid::new_v4()];
+            }),
+            ("the only provider is self-hosted", |provider| {
+                provider.allowed_org_ids = vec![];
+                provider.id = "self-hosted".to_string();
+                provider.kind = "self-hosted".to_string();
+            }),
+        ];
+        for (case, configure) in providers {
+            space.reconfigure(|config| configure(&mut config.runtime_providers[0]));
+            space.select_computer(Some("auto")).await;
+            assert_hosted_runtime_refusal(
+                space
+                    .send(space.turn(Uuid::new_v4(), &["octo"], Some(true)))
+                    .await,
+                space.computer(),
+                case,
+            );
+        }
 
         for table in ["prompts", "runs", "agent_jobs", "conversation_messages"] {
             assert_eq!(space.rows_in(table).await?, 0, "{table}");
         }
+        assert_eq!(space.charged_prompts().await?, 0);
         Ok(())
     }
     .await;
@@ -540,8 +808,9 @@ async fn an_automation_for_any_machine_runs_instafy_ai_on_a_hosted_one() -> anyh
         space.update_last(space.computer()).await?;
         assert_eq!(
             space.run_automation("auto", None, &["octo"]).await?,
-            Ok(Some(space.hosted()))
+            Ok(vec![Some(space.hosted())])
         );
+        assert_eq!(space.charged_prompts().await?, 1);
         for table in ["prompts", "runs", "agent_jobs"] {
             assert_eq!(
                 space.rows_in(table).await?,
@@ -553,15 +822,46 @@ async fn an_automation_for_any_machine_runs_instafy_ai_on_a_hosted_one() -> anyh
         space.update_last(space.computer()).await?;
         assert_eq!(
             space.run_automation("auto", None, &[OWN_AI]).await?,
-            Ok(Some(space.computer())),
+            Ok(vec![Some(space.computer())]),
             "the owner's own AI stays on their computer"
+        );
+        space.update_last(space.computer()).await?;
+        assert_eq!(
+            space
+                .run_automation("auto", None, &["octo", OWN_AI])
+                .await?,
+            Ok(vec![Some(space.hosted()), Some(space.hosted())]),
+            "a run with an agent on Instafy AI moves as a whole"
+        );
+
+        // A quiet review of the space, whose thread takes one run at a time.
+        let review = space
+            .request(
+                automations::router(),
+                "POST",
+                "automations",
+                json!({
+                    "name": "Review",
+                    "mode": "space_review",
+                    "scheduleKind": "hourly",
+                    "intervalHours": 24,
+                    "runtimeMode": "auto",
+                }),
+            )
+            .await?;
+        let review = review["id"].as_str().expect("the review's id").parse()?;
+        space.update_last(space.computer()).await?;
+        assert_eq!(
+            space.run_due(review).await?,
+            Ok(vec![Some(space.hosted())]),
+            "a quiet review"
         );
 
         // "Existing" names no machine, and the run comes to the selected one.
         space.select_computer(Some("auto")).await;
         assert_eq!(
             space.run_automation("existing", None, &["octo"]).await?,
-            Ok(None),
+            Ok(vec![None]),
             "any hosted machine may take it"
         );
         Ok(())
@@ -632,8 +932,8 @@ async fn an_automation_for_a_chosen_computer_says_why_instafy_ai_did_not_run() -
 }
 
 /// With only the owner's computer up, a hosted machine is started for a run
-/// on Instafy AI. When that fails, the automation says so and nothing is
-/// queued behind it.
+/// on Instafy AI, also when one went quiet without saying so. When that fails,
+/// the automation says so and nothing is queued behind it.
 #[tokio::test]
 async fn an_automation_starts_a_hosted_machine_when_only_the_computer_is_up() -> anyhow::Result<()>
 {
@@ -641,7 +941,70 @@ async fn an_automation_starts_a_hosted_machine_when_only_the_computer_is_up() ->
         eprintln!("skipping automation machine start test: TEST_DATABASE_URL not set");
         return Ok(());
     };
-    let mut space = Space::seed(pool, "automation-machine-start").await?;
+    for (case, hosted) in [
+        (
+            "no hosted machine yet",
+            "delete from runtimes where id = $1",
+        ),
+        (
+            "one that went quiet",
+            "update runtimes set last_seen_at = now() - interval '10 minutes' where id = $1",
+        ),
+    ] {
+        let mut space = Space::seed(pool.clone(), "automation-machine-start").await?;
+        let test_result: anyhow::Result<()> = async {
+            sql(&space.managed.pool, hosted, &[&space.hosted()]).await?;
+            let provider = spawn_recording_hosted_provider().await?;
+
+            space.reconfigure(|config| {
+                config.runtime_providers[0].endpoint = Some(provider.endpoint.clone());
+                config.runtime_providers[0].allowed_org_ids = vec![Uuid::new_v4()];
+            });
+            space.update_last(space.computer()).await?;
+            assert_eq!(
+                space.run_automation("auto", None, &["octo"]).await?,
+                Err("provider is not available for this organization".to_string())
+            );
+            assert_eq!(space.rows_in("prompts").await?, 0);
+            assert_eq!(space.charged_prompts().await?, 0);
+            assert!(provider.calls.lock().await.is_empty());
+
+            space.reconfigure(|config| config.runtime_providers[0].allowed_org_ids = vec![]);
+            space.update_last(space.computer()).await?;
+            assert_eq!(
+                space.run_automation("auto", None, &["octo"]).await?,
+                Ok(vec![None]),
+                "its job waits for the machine that is starting"
+            );
+            assert!(
+                provider
+                    .calls
+                    .lock()
+                    .await
+                    .iter()
+                    .any(|(call, _)| *call == "launch"),
+                "a hosted machine is started"
+            );
+            assert_eq!(space.rows_in("runtimes").await?, 2);
+            Ok(())
+        }
+        .await;
+        let cleanup = space.managed.cleanup().await;
+        test_result.map_err(|error| error.context(case))?;
+        cleanup?;
+    }
+    Ok(())
+}
+
+/// An automation deleted while the hosted machine of its run starts gets no
+/// run, and its owner is not charged for one.
+#[tokio::test]
+async fn an_automation_deleted_while_its_hosted_machine_starts_gets_no_run() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping deleted automation test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let mut space = Space::seed(pool, "deleted-automation").await?;
     let test_result: anyhow::Result<()> = async {
         sql(
             &space.managed.pool,
@@ -650,34 +1013,92 @@ async fn an_automation_starts_a_hosted_machine_when_only_the_computer_is_up() ->
         )
         .await?;
         let provider = spawn_recording_hosted_provider().await?;
-
         space.reconfigure(|config| {
             config.runtime_providers[0].endpoint = Some(provider.endpoint.clone());
-            config.runtime_providers[0].allowed_org_ids = vec![Uuid::new_v4()];
         });
-        assert_eq!(
-            space.run_automation("auto", None, &["octo"]).await?,
-            Err("provider is not available for this organization".to_string())
-        );
-        assert_eq!(space.rows_in("prompts").await?, 0);
-        assert!(provider.calls.lock().await.is_empty());
+        space.update_last(space.computer()).await?;
+        let automation_id = space.add_automation("auto", None, &["octo"]).await?;
 
-        space.reconfigure(|config| config.runtime_providers[0].allowed_org_ids = vec![]);
-        assert_eq!(
-            space.run_automation("auto", None, &["octo"]).await?,
-            Ok(None),
-            "its job waits for the machine that is starting"
+        // The provider records a start before it answers, so it waits for this.
+        let hold = provider.calls.lock().await;
+        let delete = async {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while space.rows_in("runtimes").await? < 2 {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                anyhow::Ok(())
+            })
+            .await??;
+            sql(
+                &space.managed.pool,
+                "delete from automations where id = $1",
+                &[&automation_id],
+            )
+            .await?;
+            drop(hold);
+            anyhow::Ok(())
+        };
+        let (run, deleted) =
+            tokio::join!(automations::automation_scheduler_tick(&space.state), delete);
+        deleted?;
+        run?;
+        let calls = provider.calls.lock().await.clone();
+        let kinds: Vec<&str> = calls.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(kinds, ["launch"], "{calls:?}");
+        for table in ["prompts", "runs", "agent_jobs"] {
+            assert_eq!(space.rows_in(table).await?, 0, "{table}");
+        }
+        assert_eq!(space.charged_prompts().await?, 0);
+        Ok(())
+    }
+    .await;
+    let cleanup = space.managed.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+/// A run its owner's daily limit refuses starts no hosted machine, and the
+/// automation says what it was refused for.
+#[tokio::test]
+async fn an_automation_over_the_daily_limit_starts_no_machine() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping automation daily limit test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let mut space = Space::seed(pool, "automation-daily-limit").await?;
+    let test_result: anyhow::Result<()> = async {
+        let provider = spawn_recording_hosted_provider().await?;
+        space.reconfigure(|config| {
+            config.managed_ai_daily_prompt_limit = 1;
+            config.runtime_providers[0].endpoint = Some(provider.endpoint.clone());
+        });
+        // The day's one prompt, which the hosted machine takes before it stops.
+        let turn = space.turn(Uuid::new_v4(), &["octo"], None);
+        space.machine_of(turn, "the day's prompt").await?;
+        sql(
+            &space.managed.pool,
+            "update runtimes set status = 'stopped' where id = $1",
+            &[&space.hosted()],
+        )
+        .await?;
+
+        space.update_last(space.computer()).await?;
+        let refused = space
+            .run_automation("auto", None, &["octo"])
+            .await?
+            .expect_err("a run over the limit");
+        assert!(
+            refused.contains("You have used all 1 Instafy AI prompts available today"),
+            "{refused}"
         );
         assert!(
-            provider
-                .calls
-                .lock()
-                .await
-                .iter()
-                .any(|(call, _)| *call == "launch"),
-            "a hosted machine is started"
+            provider.calls.lock().await.is_empty(),
+            "no machine is started for it"
         );
-        assert_eq!(space.rows_in("runtimes").await?, 2);
+        for table in ["prompts", "runs", "agent_jobs"] {
+            assert_eq!(space.rows_in(table).await?, 1, "{table}: the chat's alone");
+        }
+        assert_eq!(space.charged_prompts().await?, 1);
         Ok(())
     }
     .await;

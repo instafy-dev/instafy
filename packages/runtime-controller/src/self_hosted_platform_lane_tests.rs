@@ -2204,6 +2204,130 @@ async fn lead_checkpoint_pinned_to_a_private_runtime_is_written_to_the_conversat
     cleanup
 }
 
+/// A spread plan's lead goes back to the hosted runtime of its planning turn,
+/// which had left the desktop selected for its person. Its workers are not
+/// pinned: they name no runtime, or that desktop, as their conversation does,
+/// where a lead on Instafy AI is refused. The final lead that the end of an
+/// early one wakes goes there too.
+#[tokio::test]
+async fn a_spread_plans_lead_is_not_refused_on_the_desktop_its_planning_turn_left(
+) -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping spread plan lead test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let space = ManagedSpace::seed(pool, "spread-plan-lead").await?;
+    let test_result: anyhow::Result<()> = async {
+        let state = build_test_state(space.pool.clone(), space.config("spread-plan-lead"));
+        let (desktop, hosted) = (space.desktop_runtime_id, space.hosted_runtime_id);
+        state
+            .runtime_preferences
+            .set_private(
+                space.project_id,
+                space.owner_user_id,
+                Some(desktop),
+                Some(crate::state::RUNTIME_PREFERENCE_AUTO.to_string()),
+                None,
+            )
+            .await;
+        for named in [None, Some(desktop)] {
+            let group_id = Uuid::new_v4();
+            let mut metadata = json!({
+                "agent": { "handle": "scout" },
+                "runtimeRouting": {
+                    "strategy": "spread",
+                    "allowUntargetedAcrossPreferredRuntimes": true
+                },
+                "multiAgentPlan": {
+                    "groupId": group_id,
+                    "role": "worker",
+                    "parentRuntimeId": hosted,
+                    "lead": { "leadHandle": "octo" }
+                }
+            });
+            if let Some(runtime_id) = named {
+                metadata["runtimePreference"] = json!({ "runtimeId": runtime_id });
+            }
+            let (conversation_id, _, failed, payload) =
+                insert_leased_plan_job(&space, hosted, None, metadata).await?;
+            let sibling =
+                queue_pinned_platform_job(&space, conversation_id, hosted, Some(group_id)).await?;
+            sql(
+                &space.pool,
+                "update agent_jobs
+                 set status = 'failed', outcome = 'failed', completed_at = now(),
+                     error_message = 'The agent could not read the files.'
+                 where id = $1",
+                &[&failed],
+            )
+            .await?;
+            let woken = crate::multi_agent_plan::maybe_enqueue_lead_continuation_after_completion(
+                &state, failed, &payload,
+            )
+            .await
+            .map_err(|error| controller_error("early lead checkpoint", error))?;
+            assert!(woken, "{named:?}: the failure wakes the lead early");
+            assert!(
+                !complete_plan_worker(&state, &space.pool, sibling).await?,
+                "{named:?}: the early lead has not ended"
+            );
+            let leads = || {
+                let pool = &space.pool;
+                async move {
+                    Ok::<_, anyhow::Error>(
+                        pool.get()
+                            .await?
+                            .query(
+                                "select id, target_runtime_id,
+                                        payload #>> '{metadata,multiAgentPlan,checkpointKind}'
+                                          as kind
+                                 from agent_jobs
+                                 where conversation_id = $1
+                                   and payload #>> '{metadata,multiAgentPlan,role}'
+                                         = 'lead_continuation'
+                                 order by created_at",
+                                &[&conversation_id],
+                            )
+                            .await?,
+                    )
+                }
+            };
+            let early = leads().await?;
+            assert_eq!(early.len(), 1, "{named:?}");
+            assert!(complete_plan_worker(&state, &space.pool, early[0].get("id")).await?);
+            let leads = leads().await?;
+            assert_eq!(
+                leads.len(),
+                2,
+                "{named:?}: the early lead, then the final one"
+            );
+            assert_eq!(
+                leads[0].get::<_, Option<String>>("kind").as_deref(),
+                Some("early_failure")
+            );
+            assert_eq!(leads[1].get::<_, Option<String>>("kind"), None);
+            for lead in &leads {
+                assert_eq!(
+                    lead.get::<_, Option<Uuid>>("target_runtime_id"),
+                    Some(hosted),
+                    "{named:?}: {:?}",
+                    lead.get::<_, Option<String>>("kind")
+                );
+            }
+            assert_eq!(
+                lead_checkpoints(&space.pool, conversation_id).await?,
+                (2, 0),
+                "{named:?}: none is refused"
+            );
+        }
+        Ok(())
+    }
+    .await;
+    let cleanup = space.cleanup().await;
+    test_result?;
+    cleanup
+}
+
 /// Insert a leased worker `handle` of plan `group_id` in `conversation_id`,
 /// planned by `planning_job_id` on the space's desktop, which its runtime
 /// preference names, with `@octo` (no credential) as the plan's lead.
