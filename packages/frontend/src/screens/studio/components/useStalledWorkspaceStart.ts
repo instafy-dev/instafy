@@ -14,12 +14,15 @@ import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
 import type { StatusIntent } from "../../../status/useStatus";
 import type { RunRecord } from "../../../types";
 import type { ChatMessage } from "../types";
-import { isRuntimeLimitWaitAlert } from "./runtimeAlertPresentation";
+import { isRuntimeLimitWaitAlert, runWaitsForHostedMachine } from "./runtimeAlertPresentation";
 
 export interface StalledWorkspaceStartInput {
   runtimeStatuses: readonly ControllerRuntimeStatusEntry[];
   runtimeReady: boolean;
-  /** The space runs on a desktop runtime, which no hosted retry can help. */
+  /**
+   * The space runs on a desktop runtime, which no hosted retry can help. A turn
+   * on Instafy AI runs on a hosted machine all the same.
+   */
   localRuntime: boolean;
   /** The active conversation's controller id. */
   conversationId: string | null;
@@ -80,7 +83,29 @@ export function resolveStalledWorkspaceStart(
     showNotice: false,
     nextCheckAtMs: null,
   };
-  if (input.runtimeReady || input.localRuntime || input.runtimeLimitReached || input.outOfCredits) {
+  if (input.runtimeLimitReached || input.outOfCredits) {
+    return idle;
+  }
+  // A machine that is up, or the space's desktop one, leaves nothing waiting
+  // here but a turn that runs on a hosted machine all the same.
+  const onlyHostedWaits = input.runtimeReady || input.localRuntime;
+  // No liveness filter: a queued run reads as stale after five minutes,
+  // which is exactly when a launch that never came up is noticed.
+  const pendingRuns = input.conversationId
+    ? Object.values(input.runs ?? {}).filter(
+        (run) =>
+          run.conversationId === input.conversationId &&
+          (run.status === "queued" || run.status === "in_progress") &&
+          (!onlyHostedWaits || runWaitsForHostedMachine(run, input.runtimeStatuses)) &&
+          !input.messages.some((message) => isNonRecoverableRunErrorMessage(message, run.id)) &&
+          !shouldSuppressAgentEvaluationRunPresence({
+            runId: run.id,
+            runMetadata: run.metadata,
+            messages: input.messages,
+          }),
+      )
+    : [];
+  if (onlyHostedWaits && pendingRuns.length === 0) {
     return idle;
   }
   // The most recent stalled launch's request time; null while none is stalled.
@@ -108,21 +133,6 @@ export function resolveStalledWorkspaceStart(
     return { ...idle, nextCheckAtMs };
   }
   const launchRequestedAtMs = stalledLaunchRequestedAtMs;
-  // No liveness filter: a queued run reads as stale after five minutes,
-  // which is exactly when a launch that never came up is noticed.
-  const pendingRuns = input.conversationId
-    ? Object.values(input.runs ?? {}).filter(
-        (run) =>
-          run.conversationId === input.conversationId &&
-          (run.status === "queued" || run.status === "in_progress") &&
-          !input.messages.some((message) => isNonRecoverableRunErrorMessage(message, run.id)) &&
-          !shouldSuppressAgentEvaluationRunPresence({
-            runId: run.id,
-            runMetadata: run.metadata,
-            messages: input.messages,
-          }),
-      )
-    : [];
   const waitingOnRuntimeLimit = pendingRuns.some((run) =>
     isLiveRuntimeLimitWait(readRecord(run.metadata?.runtimeAlert), launchRequestedAtMs),
   );

@@ -215,6 +215,50 @@ describe("resolveStalledWorkspaceStart", () => {
     ).toBe(true);
   });
 
+  it("shows for a message on Instafy AI while the person's own computer is up", () => {
+    // The computer is the machine the chat uses, and Octo's turn waits for the
+    // hosted one all the same, whose launch never came up.
+    const computer = launchingRuntime({
+      runtimeId: "computer",
+      provider: "self-hosted",
+      status: "ready",
+      health: "online",
+      lastSeenAt: new Date(at(6)).toISOString(),
+      isPrivateSelfHosted: true,
+    });
+    const runtimeStatuses = [computer, launchingRuntime({ isPreferred: false })];
+    const onInstafyAi = { "run-1": queuedRun({ metadata: { aiAccessMode: "managed" } }) };
+    for (const onComputer of [{ runtimeReady: true }, { localRuntime: true }, { runtimeReady: true, localRuntime: true }]) {
+      const waiting = input({ ...onComputer, runtimeStatuses, runs: onInstafyAi });
+      expect(resolveStalledWorkspaceStart({ ...waiting, nowMs: at(4) })).toEqual({
+        showNotice: false,
+        nextCheckAtMs: at(5),
+      });
+      expect(resolveStalledWorkspaceStart({ ...waiting, nowMs: at(6) }).showNotice).toBe(true);
+      // A limit or an empty balance has its own message there too.
+      expect(resolveStalledWorkspaceStart({ ...waiting, runtimeLimitReached: true, nowMs: at(6) }).showNotice).toBe(false);
+
+      // A turn the computer runs, one at work, and one a hosted machine can
+      // take by now do not wait for that launch.
+      for (const other of [
+        input({ ...onComputer, runtimeStatuses, runs: { "run-1": queuedRun({ metadata: { aiAccessMode: "byoc" } }) } }),
+        input({ ...onComputer, runtimeStatuses, runs: { "run-1": queuedRun() } }),
+        input({
+          ...onComputer,
+          runtimeStatuses,
+          runs: { "run-1": queuedRun({ status: "in_progress", metadata: { aiAccessMode: "managed" } }) },
+        }),
+        input({
+          ...onComputer,
+          runtimeStatuses: [...runtimeStatuses, launchingRuntime({ runtimeId: "hosted-2", status: "ready", health: "online" })],
+          runs: onInstafyAi,
+        }),
+      ]) {
+        expect(resolveStalledWorkspaceStart({ ...other, nowMs: at(6) })).toEqual({ showNotice: false, nextCheckAtMs: null });
+      }
+    }
+  });
+
   it("is quiet when the workspace is ready, local, or no message of this conversation waits", () => {
     const late = at(10);
     expect(resolveStalledWorkspaceStart({ ...input({ runtimeReady: true }), nowMs: late }).showNotice).toBe(false);

@@ -1049,7 +1049,8 @@ pub(crate) fn dispatch_requires_ai_access(intent: &str) -> bool {
 /// self-hosted runtime (a desktop or a self-hosted machine), which never
 /// leases platform jobs (see `lease_next_agent_job`).
 pub(crate) const MANAGED_AI_SELF_HOSTED_RUNTIME_MESSAGE: &str =
-    "Instafy AI runs on Instafy-hosted runtimes. Connect your own AI to use this runtime.";
+    "Instafy AI runs on hosted machines, not on your own computer. In Machines, press \"Use best \
+     available\" or unpin the agent, or connect your own AI to use this computer.";
 
 /// Error code of that refusal, so callers can tell it from other failures.
 pub(crate) const MANAGED_AI_HOSTED_RUNTIME_REQUIRED_CODE: &str =

@@ -132,6 +132,7 @@ import {
   requestCurrentLocation,
   type LocationSharePrecision,
 } from "../../../location/requestCurrentLocation";
+import { resolveInstafyAiMachine } from "./agentMachine";
 import { setPendingAgentProfileTarget } from "./agentProfileDeepLink";
 import { ChatBubbleRow } from "./ChatBubbleRow";
 import { AssistantSpeakerIdentityLabel } from "./AssistantSpeakerIdentityPill";
@@ -358,7 +359,11 @@ import {
   shouldDisplayJobThreadMessage,
   synthesizeAgentJobThreadMessages,
 } from "./chatMessagePresentation";
-import { resolveAgentWaitingActivityCopy, resolveWorkspaceStarting } from "./runtimeAlertPresentation";
+import {
+  resolveAgentWaitingActivityCopy,
+  resolveTurnRuntimeReady,
+  resolveWorkspaceStarting,
+} from "./runtimeAlertPresentation";
 import {
   formatPromptContextModeLabel,
   isCurrentUserChatMessage,
@@ -3532,10 +3537,17 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     status: run.status,
     displayName: typingLanes.agentByRunId.get(run.id)?.displayName ?? "Agent",
   }))), [activeConversationRuns, typingLanes]);
+  // With the viewer's own computer up, a turn on Instafy AI still waits for a
+  // hosted machine, so what the row says of the turn goes by that machine.
+  const turnRuntimeReady = resolveTurnRuntimeReady({
+    runtimeReady,
+    activeRuns: activeConversationRuns,
+    runtimeStatuses,
+  });
   const workspaceStarting = resolveWorkspaceStarting({
     waitingForPreferredRuntime,
     hostedRuntimeEnsuring,
-    runtimeReady,
+    runtimeReady: turnRuntimeReady,
     activeRunStatus: activeConversationRun?.status ?? null,
     turnPending: assistantTurnPending,
   });
@@ -3573,7 +3585,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // typing status, which would otherwise read as still working.
   const stoppedTurnNotice = useStoppedTurnNotice({
     projectId: activeProjectId ?? null,
-    runtimeReady,
+    runtimeReady: turnRuntimeReady,
     requestingMachine: hostedRuntimeEnsuring || Boolean(runtimeEnsureLimit?.limitReached),
     activeRuns: activeConversationRuns,
     messages,
@@ -3646,7 +3658,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     workspaceStarting,
     queued: activeConversationRun?.status === "queued",
     runtimeLimit:
-      !runtimeReady && runtimeEnsureLimit?.limitReached
+      !turnRuntimeReady && runtimeEnsureLimit?.limitReached
         ? {
             limitReached: true,
             blockerProjectLabel: runtimeEnsureLimit.blockerProjectLabel,
@@ -3681,7 +3693,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         isAssistantTyping,
         typingPhase: typingIndicatorState?.phase ?? null,
         runtimeControllerEnabled,
-        runtimeReady,
+        runtimeReady: turnRuntimeReady,
         waitingForPreferredRuntime,
         hostedRuntimeEnsuring,
         runtimeEnsureError,
@@ -3696,7 +3708,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       hostedRuntimeEnsuring,
       isAssistantTyping,
       runtimeEnsureError,
-      runtimeReady,
+      turnRuntimeReady,
       typingIndicatorState?.phase,
       waitingForPreferredRuntime,
     ],
@@ -5482,12 +5494,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       return parts.length > 0 ? parts.join(" · ") : null;
     };
     // Resolve the machine an agent runs in: its pinned runtime if it has one,
-    // otherwise the workspace's current (shared) runtime. `native` = a local
-    // self-hosted machine, `dedicated` = a pinned cloud box, `shared` = the
-    // default. The id is the grouping key that clusters agents by machine.
-    const resolveRuntime = (runtimeId: string | null): ParticipantRuntimeInfo | null => {
+    // otherwise the workspace's current (shared) runtime, or on Instafy AI the
+    // hosted one. `native` = a local self-hosted machine, `dedicated` = a
+    // pinned cloud box, `shared` = the default. The id is the grouping key that
+    // clusters agents by machine.
+    const resolveRuntime = (runtimeId: string | null, onInstafyAi: boolean): ParticipantRuntimeInfo | null => {
       const pinnedId = (runtimeId ?? "").trim() || null;
-      let option =
+      let option: RuntimeMenuOption | null =
         (pinnedId ? runtimeMenu.runtimeOptionsById.get(pinnedId) : null) ??
         runtimeMenu.currentRuntime;
       // "Auto (best available)" is a policy, not a machine. The roster groups
@@ -5504,6 +5517,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             ),
         );
         if (concrete) option = concrete;
+      }
+      if (!pinnedId && onInstafyAi) {
+        option = resolveInstafyAiMachine(option, runtimeMenu.runtimeOptions);
       }
       if (!option) return null;
       const kind: ParticipantRuntimeInfo["kind"] = option.isLikelyLocal
@@ -5583,7 +5599,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         model,
         modelLabel: resolution?.modelLabel ?? null,
         reasoningEffort: profile?.reasoningEffort ?? null,
-        runtime: profile ? resolveRuntime(profile.runtimeId ?? null) : null,
+        runtime: profile ? resolveRuntime(profile.runtimeId ?? null, credentialState === "managed") : null,
         providerLabel: profile ? formatProviderLabel(providerId) : null,
         credentialId: effectiveCredential?.id ?? null,
         credentialLabel,

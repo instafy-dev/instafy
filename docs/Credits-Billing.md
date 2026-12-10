@@ -126,8 +126,9 @@ credential-less token earlier, with `proxy token missing valid credential_id cla
 
 Managed turns run only on Instafy-hosted runtimes. A managed dispatch whose job would be pinned
 to a desktop or another private self-hosted runtime, through the chosen runtime or the agent's
-own runtime setting, is refused with "Instafy AI runs on Instafy-hosted runtimes. Connect your
-own AI to use this runtime." (error code `managed_ai_hosted_runtime_required`, with the runtimes
+own runtime setting, is refused with "Instafy AI runs on hosted machines, not on your own
+computer. In Machines, press "Use best available" or unpin the agent, or connect your own AI to
+use this computer." (error code `managed_ai_hosted_runtime_required`, with the runtimes
 in `details.runtimeIds`) before the proxy check, the daily prompt count and the reserve, so it
 spends nothing. The exception is a chosen runtime that is not dispatch-ready: not ready or
 running, without a heartbeat in the last 90 seconds, or without the agent and origin

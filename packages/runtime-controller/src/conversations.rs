@@ -3330,6 +3330,7 @@ pub(crate) async fn ensure_conversation_record(
                 transaction,
                 &conversation.project_id,
                 &conversation.metadata,
+                context,
             )
             .await?
             {
@@ -4197,6 +4198,7 @@ async fn resolve_conversation_runtime_preference(
     transaction: &tokio_postgres::Transaction<'_>,
     project_id: &Uuid,
     metadata: &Option<JsonValue>,
+    context: &RequestContext,
 ) -> Result<ConversationRuntimePreferenceResolution, (StatusCode, Json<ApiError>)> {
     let Some(preference) = extract_runtime_preference_metadata(metadata) else {
         return Ok(ConversationRuntimePreferenceResolution::Missing);
@@ -4204,7 +4206,8 @@ async fn resolve_conversation_runtime_preference(
 
     let runtime_row = transaction
         .query_opt(
-            "select status, endpoint_url, last_seen_at, idle_ttl_seconds, display_name
+            "select status, endpoint_url, last_seen_at, idle_ttl_seconds, display_name,
+                    capabilities
              from runtimes
              where id = $1
                and project_id = $2",
@@ -4234,6 +4237,16 @@ async fn resolve_conversation_runtime_preference(
     let is_local = endpoint_matches_local(endpoint_url.as_deref());
     if !runtime_is_recent(last_seen_at, idle_ttl_seconds, is_local) {
         return Ok(ConversationRuntimePreferenceResolution::Stale);
+    }
+
+    // A shared chat can remember the own computer of the member who wrote in
+    // it last, and dispatch refuses that one to anyone else. Their message goes
+    // where it would in a chat that remembers no machine, and the chat keeps
+    // the computer for that member.
+    let capabilities: JsonValue = runtime_row.get("capabilities");
+    let owner = crate::runtime::self_hosted_owner_user_id(&capabilities);
+    if owner.is_some() && owner != context.user_id && !context.is_service_role {
+        return Ok(ConversationRuntimePreferenceResolution::Missing);
     }
 
     let mut resolved = preference;

@@ -29,6 +29,8 @@ export interface RuntimeMenuOption {
   tunnel: ControllerTunnelGrant | null;
   needsActivation: boolean;
   isLikelyLocal: boolean;
+  /** A person's own computer, as the controller says. Only its owner's work runs there. */
+  isPrivateSelfHosted?: boolean;
   resources?: RuntimeResourceUsage | null;
   isAuto?: boolean;
   endpoint?: string | null;
@@ -221,6 +223,7 @@ export function useRuntimeMenuOptions(): RuntimeMenuData & {
         tunnel: runtimeTunnel,
         needsActivation,
         isLikelyLocal: isLocalLike,
+        isPrivateSelfHosted: entry.isPrivateSelfHosted === true,
         isAuto: false,
         endpoint: originEndpoint,
         launchedAt,

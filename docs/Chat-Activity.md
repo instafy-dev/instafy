@@ -20,7 +20,7 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
 
 | Turn | Line |
 |---|---|
-| From the send until the turn's first step | `Thinking…`, however long that takes: the turn waiting behind another, the model reasoning before its first step, the runtime retrying its request, and a turn Instafy resent by itself all read the same. Only while the space's machine has to start first (it stopped after five idle minutes, a deploy replaced it, or it never ran) does the line say `Starting…`, until the model begins (`resolveWorkspaceStarting`, `ChatRuntimeActivityContext`). The page knows that from its own machine status, so the word is right from the send, and the typing row shows from the press of Send, before the controller answers it with the turn's run (`dispatchingSince`, `isAssistantDispatching`): a send that may start no agent (a group chat's message the controller decides, a silent skill-mode evaluation, a terminal command) shows none until a run does |
+| From the send until the turn's first step | `Thinking…`, however long that takes: the turn waiting behind another, the model reasoning before its first step, the runtime retrying its request, and a turn Instafy resent by itself all read the same. Only while the space's machine has to start first (it stopped after five idle minutes, a deploy replaced it, or it never ran) does the line say `Starting…`, until the model begins (`resolveWorkspaceStarting`, `ChatRuntimeActivityContext`). The page knows that from its own machine status, so the word is right from the send (a turn on Instafy AI waits for a hosted machine also while the person's own computer is up, which the page knows once the controller answers with the turn's run: `resolveTurnRuntimeReady`), and the typing row shows from the press of Send, before the controller answers it with the turn's run (`dispatchingSince`, `isAssistantDispatching`): a send that may start no agent (a group chat's message the controller decides, a silent skill-mode evaluation, a terminal command) shows none until a run does |
 | Running a labelled step | its running label, for example `Looking up places…` (the newest running step wins; in a chain, its first command that is not quiet) |
 | Running an unlabelled command or tool | `Working…`; a file edit says `Editing files…` |
 | A runtime status is the newest thing | `Saving your changes…`, `Trying again…` (the runtime sending the turn's request again), until anything newer arrives. A retry for evidence the answer lacked (a look the routing step asked for), or after a browser card that was refused before it was posted, reads `Working…`, since nothing failed that the person saw. A dropped stream that Codex sends again by itself leaves no message: the line keeps its step, then says `Thinking…` as after any pause. A step still running from before the turn's save never names the line again; after a retry, it does |
@@ -299,8 +299,12 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   the answer again (a retry), the answer shown stays until the retry's first words replace it
   there; it is not taken away first. Only an answer the runtime found untrue goes as its retry
   begins: words written for a browser card it refused, or a list of files that were never
-  written. And a first answer written before a command or a lookup its turn must run is not
-  drafted at all, so no retry changes it in front of the person. A turn whose browser step
+  written. And the first answer of a turn that must run a command or a lookup is not drafted
+  until the run has done one the runtime accepts, so no retry changes it in front of the person.
+  The retry's own words are drafted as they come, also in the rare turn where the runtime then
+  keeps the first answer (the first run did run a real program, in a shape the check does not
+  accept, and the retry ran none), so there the saved reply can differ from the last words
+  shown. A turn whose browser step
   ended its run on the approval lane (a step the person said no to or left, or a page waiting for
   their input) shows no draft until its reply lands: the runtime settles that reply, with its
   own sentence for a prompt left to run out ("Your OK didn't come in time, so I didn't do that

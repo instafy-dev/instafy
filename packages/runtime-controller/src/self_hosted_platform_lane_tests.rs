@@ -12,7 +12,8 @@ use super::*;
 mod checkpoint_order_tests;
 
 const SELF_HOSTED_REFUSAL: &str =
-    "Instafy AI runs on Instafy-hosted runtimes. Connect your own AI to use this runtime.";
+    "Instafy AI runs on hosted machines, not on your own computer. In Machines, press \"Use best \
+     available\" or unpin the agent, or connect your own AI to use this computer.";
 const SELF_HOSTED_REFUSAL_CODE: &str = "managed_ai_hosted_runtime_required";
 
 /// Assert that `result` is the refusal of a platform dispatch pinned to the
@@ -4802,6 +4803,102 @@ async fn an_ordinary_turns_rate_limit_never_caps_lanes_and_one_space_cannot_pace
     pacing_cleanup?;
     second_cleanup?;
     first_cleanup
+}
+
+/// A shared chat remembers the machine it was last on, which can be the own
+/// computer of the member who wrote then. A teammate's message there goes to a
+/// hosted machine, and that member's next one still goes to their computer.
+#[tokio::test]
+async fn a_shared_chat_takes_only_its_owner_to_the_computer_it_remembers() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping shared chat machine test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let label = "shared-chat-machine";
+    let space = ManagedSpace::seed(pool, label).await?;
+    let teammate = Uuid::new_v4();
+    let test_result: anyhow::Result<()> = async {
+        ensure_test_user(&space.pool, &teammate).await?;
+        sql(
+            &space.pool,
+            "insert into org_memberships (org_id, user_id, role) values ($1, $2, 'builder')",
+            &[&space.org_id, &teammate],
+        )
+        .await?;
+        sql(
+            &space.pool,
+            "insert into user_agents (id, user_id, provider, handle, avatar_seed)
+             values ($1, $2, 'openai', 'octo', 'octo')",
+            &[&Uuid::new_v4(), &teammate],
+        )
+        .await?;
+        seed_custom_agent(
+            &space.pool,
+            &space.owner_user_id,
+            &Uuid::new_v4(),
+            &Uuid::new_v4(),
+            "reviewer",
+            "Reviews changes with its own key",
+        )
+        .await?;
+        let conversation_id = Uuid::new_v4();
+        let on_the_computer = PgJson(json!({
+            "runtimePreference": { "runtimeId": space.desktop_runtime_id, "source": "user" }
+        }));
+        sql(
+            &space.pool,
+            "insert into conversations (id, project_id, created_by, metadata, visibility)
+             values ($1, $2, $3, $4, 'public')",
+            &[
+                &conversation_id,
+                &space.project_id,
+                &space.owner_user_id,
+                &on_the_computer,
+            ],
+        )
+        .await?;
+        let state = build_test_state(space.pool.clone(), space.config(label));
+
+        // The teammate writes first: the chat keeps the computer all the same.
+        for (person, agent, goes_to_the_computer) in [
+            (teammate, "octo", false),
+            (space.owner_user_id, "reviewer", true),
+        ] {
+            let mut turn = platform_lane_dispatch_request(
+                &space.project_id,
+                &conversation_id,
+                &space.desktop_runtime_id,
+                &[agent],
+                "public",
+            )?;
+            // Their app names no machine.
+            turn.runtime_id = None;
+            turn.runtime_source = None;
+            turn.runtime_updated_at = None;
+            turn.prefer_runtime = false;
+            let sent = dispatch::process_dispatch_prompt(&state, &owner_context(person), turn)
+                .await
+                .map_err(|error| controller_error(agent, error))?;
+            let machine: Option<Uuid> = sql_one(
+                &space.pool,
+                "select target_runtime_id from agent_jobs where id = $1",
+                &[&sent.job_id],
+            )
+            .await?;
+            assert_eq!(
+                machine == Some(space.desktop_runtime_id),
+                goes_to_the_computer,
+                "the message to {agent} went to {machine:?}"
+            );
+        }
+        Ok(())
+    }
+    .await;
+    let space_cleanup = space.cleanup().await;
+    let teammate_cleanup = cleanup_test_user(&space.pool, &teammate).await;
+    test_result?;
+    space_cleanup?;
+    teammate_cleanup
 }
 
 #[path = "turn_rate_limit_retry_tests.rs"]

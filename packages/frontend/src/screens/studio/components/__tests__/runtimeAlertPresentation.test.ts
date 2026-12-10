@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 
+import type { ControllerRuntimeStatusEntry } from "../../../../sdk/instafy";
+import type { RunStatus } from "../../../../types";
 import { resolveControllerConversationNoticeContent } from "../controllerConversationNotice";
 import {
   isRecoverableRuntimeStartAlert,
   isRuntimeAlertSupersededByStart,
   RUNTIME_ALERT_SUPERSEDE_GRACE_MS,
   resolveAgentWaitingActivityCopy,
+  resolveTurnRuntimeReady,
   resolveWorkspaceStarting,
 } from "../runtimeAlertPresentation";
 
@@ -222,6 +225,77 @@ describe("resolveWorkspaceStarting", () => {
   it("is false once the run is at work, or when no turn waits at all", () => {
     expect(resolveWorkspaceStarting({ ...base, runtimeReady: false, activeRunStatus: "in_progress" })).toBe(false);
     expect(resolveWorkspaceStarting({ ...base, runtimeReady: false, turnPending: false })).toBe(false);
+  });
+});
+
+// Desktop connects and is selected by itself. A message to Octo, which is on
+// Instafy AI, goes to the space's hosted machine, and while that one started
+// the row read "Thinking…": the machine the page called ready was the computer.
+describe("resolveTurnRuntimeReady", () => {
+  const machine = (overrides: Partial<ControllerRuntimeStatusEntry>): ControllerRuntimeStatusEntry => ({
+    runtimeId: "machine",
+    status: "ready",
+    provider: "instafy-cloud",
+    idleTtlSeconds: 300,
+    createdAt: "2026-12-11T06:00:00.000Z",
+    isLocal: false,
+    isPreferred: false,
+    health: "online",
+    ...overrides,
+  });
+  const computer = machine({ runtimeId: "computer", provider: "self-hosted", isPrivateSelfHosted: true, isPreferred: true });
+  const startingHosted = machine({ runtimeId: "hosted", status: "requested", health: "offline", isPrivateSelfHosted: false });
+  const readyHosted = machine({ runtimeId: "hosted", isPrivateSelfHosted: false });
+  const run = (status: RunStatus, aiAccessMode: string | null) => ({
+    status,
+    metadata: aiAccessMode ? { aiAccessMode } : null,
+  });
+  const onInstafyAi = run("queued", "managed");
+  const onOwnAi = run("queued", "byoc");
+
+  it("is false for a turn on Instafy AI while only the person's computer is up", () => {
+    for (const runtimeStatuses of [[computer], [computer, startingHosted]]) {
+      const runtimeReady = resolveTurnRuntimeReady({ runtimeReady: true, activeRuns: [onInstafyAi], runtimeStatuses });
+      expect(runtimeReady).toBe(false);
+      expect(
+        resolveWorkspaceStarting({
+          waitingForPreferredRuntime: false,
+          hostedRuntimeEnsuring: false,
+          runtimeReady,
+          activeRunStatus: onInstafyAi.status,
+          turnPending: true,
+        }),
+      ).toBe(true);
+    }
+  });
+
+  it("is true once a hosted machine is up, or the turn is at work", () => {
+    expect(
+      resolveTurnRuntimeReady({ runtimeReady: true, activeRuns: [onInstafyAi], runtimeStatuses: [computer, readyHosted] }),
+    ).toBe(true);
+    expect(
+      resolveTurnRuntimeReady({
+        runtimeReady: true,
+        activeRuns: [run("in_progress", "managed")],
+        runtimeStatuses: [computer, startingHosted],
+      }),
+    ).toBe(true);
+  });
+
+  it("leaves every other turn on the machine the chat uses", () => {
+    const runtimeStatuses = [computer, startingHosted];
+    for (const activeRuns of [
+      // Nothing runs, or the page has no word yet on which AI does.
+      [],
+      [run("queued", null)],
+      [onOwnAi],
+      [run("queued", "claude-code")],
+      // A message to two agents, one of them on the person's own AI.
+      [onInstafyAi, onOwnAi],
+    ]) {
+      expect(resolveTurnRuntimeReady({ runtimeReady: true, activeRuns, runtimeStatuses })).toBe(true);
+      expect(resolveTurnRuntimeReady({ runtimeReady: false, activeRuns, runtimeStatuses })).toBe(false);
+    }
   });
 });
 

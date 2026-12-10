@@ -1,4 +1,7 @@
 import { parseHostedRuntimeLimitError } from "../../../runtime/hostedRuntimeLimitError";
+import { runtimeEntryIsReady } from "../../../runtime/utils/runtimeEntry";
+import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
+import type { RunRecord } from "../../../types";
 
 const RECOVERABLE_RUNTIME_START_STATUSES = new Set([
   "requested",
@@ -105,6 +108,40 @@ export function isRuntimeAlertSupersededByStart(input: {
 }
 
 /**
+ * Whether a run waits for a hosted machine that is not up yet. Instafy AI does
+ * not run on a person's own computer (docs/Credits-Billing.md), so its run
+ * waits also while that computer is up and is the machine the chat uses.
+ */
+export function runWaitsForHostedMachine(
+  run: Pick<RunRecord, "status" | "metadata">,
+  runtimeStatuses: readonly ControllerRuntimeStatusEntry[],
+): boolean {
+  return (
+    run.status === "queued" &&
+    run.metadata?.aiAccessMode === "managed" &&
+    !runtimeStatuses.some((entry) => entry.isPrivateSelfHosted !== true && runtimeEntryIsReady(entry))
+  );
+}
+
+/**
+ * Whether the machine of the chat's live turns is up. `runtimeReady` is about
+ * the machine the viewer's messages go to, and turns that all wait for a hosted
+ * one are on none yet. While another agent's turn is at work, the row says what
+ * each of them does.
+ */
+export function resolveTurnRuntimeReady(input: {
+  runtimeReady: boolean;
+  activeRuns: readonly Pick<RunRecord, "status" | "metadata">[];
+  runtimeStatuses: readonly ControllerRuntimeStatusEntry[];
+}): boolean {
+  const { activeRuns, runtimeReady, runtimeStatuses } = input;
+  return (
+    runtimeReady &&
+    (activeRuns.length === 0 || activeRuns.some((run) => !runWaitsForHostedMachine(run, runtimeStatuses)))
+  );
+}
+
+/**
  * Whether the space's machine has to start before the chat's turn can run: a
  * start this page asked for, a queued run while no machine is ready, or a turn
  * on its way with no run yet while none is (its send starts one). Only then
@@ -113,6 +150,7 @@ export function isRuntimeAlertSupersededByStart(input: {
 export function resolveWorkspaceStarting(input: {
   waitingForPreferredRuntime: boolean;
   hostedRuntimeEnsuring: boolean;
+  /** The turn's machine is up (resolveTurnRuntimeReady). */
   runtimeReady: boolean;
   /** The chat's active run, or null while the page has none. */
   activeRunStatus: string | null;
