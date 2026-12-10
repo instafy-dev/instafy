@@ -470,18 +470,15 @@ struct Record {
 }
 
 /// Writes `record` beside `folder` through a name of its own, flushed to the disk and then renamed
-/// in, so a record is never half written. That name ends as a record's does, so a stray one goes
-/// as a record whose folder is gone ([`TurnFolderPlace::leftovers`]).
+/// in, so a record is never half written, and one that cannot be leaves the one before it. That
+/// name ends as a record's does, so a stray one goes as a record whose folder is gone
+/// ([`TurnFolderPlace::leftovers`]).
 async fn write_record(folder: &Path, record: &Record) -> Result<()> {
-    use tokio::io::AsyncWriteExt;
     let bytes = serde_json::to_vec(record)?;
     let target = record_of(folder);
     let staged = target.with_file_name(format!(".{}{RECORD_SUFFIX}", Uuid::new_v4()));
     let written = async {
-        let mut file = tokio::fs::File::create(&staged).await?;
-        file.write_all(&bytes).await?;
-        file.sync_all().await?;
-        drop(file);
+        write_through(tokio::fs::File::create(&staged).await?, &bytes).await?;
         tokio::fs::rename(&staged, &target).await
     }
     .await;
@@ -490,6 +487,16 @@ async fn write_record(folder: &Path, record: &Record) -> Result<()> {
         return Err(error.into());
     }
     Ok(())
+}
+
+/// Writes `bytes` to `file` and flushes them to the disk.
+async fn write_through(mut file: tokio::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    file.write_all(bytes).await?;
+    // tokio says a write is done once one of its threads has the bytes, and only the next write or
+    // a flush gives back that thread's error: `sync_all` alone passes a file a full disk cut short.
+    file.flush().await?;
+    file.sync_all().await
 }
 
 /// Writes `record` again beside `folder`, saying that `rest` and the turn's versions at `unkept`
@@ -506,12 +513,15 @@ async fn write_left(folder: &Path, record: &mut Record, rest: &[RestChange], unk
 }
 
 /// The entries of `rest` at `failed`, the paths a bring-back could not copy, sorted
-/// ([`BroughtBack::failed`]): what is left of it.
-fn left_of(rest: &[RestChange], failed: &[String]) -> Vec<RestChange> {
-    rest.iter()
+/// ([`BroughtBack::failed`]): what is left of it, without a new folder that could not go in whole
+/// but that the copies of what is under it made ([`without_folders_the_space_holds`]).
+fn left_of(space_folder: &Path, rest: &[RestChange], failed: &[String]) -> Vec<RestChange> {
+    let left: Vec<RestChange> = rest
+        .iter()
         .filter(|change| failed.binary_search(&change.path).is_ok())
         .cloned()
-        .collect()
+        .collect();
+    without_folders_the_space_holds(space_folder, &left)
 }
 
 /// How a turn folder began.
@@ -683,8 +693,8 @@ impl TurnFolder {
     /// that `rest`, with the turn's versions at `unkept` that nothing kept, is all that is left, so
     /// a space's folder that stays locked, or a process that stops while it waits, leaves the next
     /// start only that to do ([`recover`]). The folder is done once all of `rest` went in and
-    /// `unkept` is empty; otherwise it stays, its record listing what did not go in, and `unkept`.
-    /// What went in, `None` when nothing did, and how many entries of the rest wait in the folder.
+    /// `unkept` is empty; otherwise it stays, its record listing what is left ([`left_of`]), and
+    /// `unkept`. What went in, `None` when nothing did, and how many entries of the rest could not.
     pub(crate) async fn bring_in_rest<G: Send + 'static>(
         &self,
         started: &Started,
@@ -703,7 +713,7 @@ impl TurnFolder {
         if brought.failed.is_empty() && unkept.is_empty() {
             self.done();
         } else {
-            let left = left_of(&rest, &brought.failed);
+            let left = left_of(space_folder, &rest, &brought.failed);
             write_left(&self.0.path, &mut self.record(started), &left, unkept).await;
         }
         let waits = brought.failed.len();
@@ -882,13 +892,13 @@ pub(crate) fn rest_past_room(
 }
 
 /// `rest` without each folder the turn made that `space_folder` already holds as a folder, not as
-/// a link nor under one ([`under_folders`]): the save or a put made it there, or the space did.
-/// While the space's folder holds it, such an entry does nothing ([`bring_back_locked`]), so a
-/// rest that goes in at once goes in the same without it. A rest that waits
-/// ([`TurnFolder::bring_in_rest`], [`recover`]) would otherwise clone the whole folder in at a
-/// later start, after the space removed it, with files the save or the put already brought. What
-/// is under the folder stays, and goes in one entry at a time. A rest this leaves empty is done at
-/// once, without a wait.
+/// a link nor under one ([`under_folders`]): the save, a put or the copies of what is under it
+/// ([`left_of`]) made it there, or the space did. While the space's folder holds it, such an entry
+/// does nothing ([`bring_back_locked`]), so a rest that goes in at once goes in the same without
+/// it. A rest that waits ([`TurnFolder::bring_in_rest`], [`recover`]) would otherwise clone the
+/// whole folder in at a later start, after the space removed it, with files that went in before.
+/// What is under the folder stays, and goes in one entry at a time. A rest this leaves empty is
+/// done at once, without a wait.
 fn without_folders_the_space_holds(space_folder: &Path, rest: &[RestChange]) -> Vec<RestChange> {
     rest.iter()
         .filter(|change| {
@@ -1375,7 +1385,8 @@ pub(crate) struct BroughtBack {
     /// The paths it brought into the space's folder (written, made or removed).
     pub(crate) put: Vec<String>,
     /// The paths the space's folder changed since the turn began, which it left as they are, and
-    /// the paths under a link or a file there, or under a folder of the turn's that stayed out.
+    /// the paths under a link or a file there, or under a folder the turn made, or made a link or a
+    /// file, that stayed out.
     pub(crate) changed_meanwhile: Vec<String>,
     /// The files that stayed out where no recovery ref keeps them ([`RestChange::keep_beside`]),
     /// whose turn's versions it kept beside them instead, each with its copy's path, sorted.
@@ -1443,7 +1454,8 @@ pub(crate) async fn bring_back<G: Send + 'static>(
 fn bring_back_locked(turn_folder: &Path, space_folder: &Path, rest: &[RestChange]) -> BroughtBack {
     let mut brought = BroughtBack::default();
     // Folders the turn made, which went in whole: nothing under them is looked at again. And
-    // folders it left that stayed out as changed meanwhile: what is under them stays out too.
+    // folders it left, or made a link or a file, that stayed out as changed meanwhile: what is
+    // under them, or was, stays out too.
     let mut moved_whole: Vec<String> = Vec::new();
     let mut stayed_out: Vec<String> = Vec::new();
     let under = |path: &str, folders: &[String]| {
@@ -1490,8 +1502,11 @@ fn bring_back_locked(turn_folder: &Path, space_folder: &Path, rest: &[RestChange
             _ => false,
         };
         // A folder the space's folder still holds, which the turn made a file or a link, cannot
-        // take one in its place.
+        // take one in its place: it stays, with what is in it.
         let folder_there = current.is_some_and(|current| current.kind == EntryKind::Dir);
+        if folder_there {
+            stayed_out.push(change.path.clone());
+        }
         if !unchanged || left.kind == EntryKind::Other || folder_there {
             stays_out(turn_folder, space_folder, change, &mut brought);
             continue;
@@ -1514,7 +1529,7 @@ fn bring_back_locked(turn_folder: &Path, space_folder: &Path, rest: &[RestChange
         let Some(found) = change.found else {
             continue;
         };
-        if !under_folders(space_folder, &change.path) {
+        if under(&change.path, &stayed_out) || !under_folders(space_folder, &change.path) {
             brought.changed_meanwhile.push(change.path.clone());
             continue;
         }
@@ -1579,8 +1594,8 @@ enum Beside {
     Kept(String),
     /// The turn left no regular file there, so there is no version to keep.
     Nothing,
-    /// It could not be read, named or copied, or its copy would go under a link or a file of the
-    /// space's folder.
+    /// It could not be read or copied, or its copy would go under a link or a file of the space's
+    /// folder.
     Unkept,
 }
 
@@ -1589,10 +1604,9 @@ enum Beside {
 /// as every kept copy is ([`kept_copy_name`]). As the other copies beside a file
 /// (`keep_turn_folder_versions`): the source is a regular file, and a link there is never
 /// followed; nothing is copied where the space's folder holds those bytes, both read without
-/// following a link; the copy's name takes 255 bytes at most; and the copy's own path has no link
-/// or file of the space's folder above it ([`under_folders`]), a missing folder there made first.
-/// It goes in through a name of its own, and under its name only where nothing holds that name
-/// ([`copy_beside`]).
+/// following a link; and the copy's own path has no link or file of the space's folder above it
+/// ([`under_folders`]), a missing folder there made first. It goes in through a name of its own,
+/// and under its name only where nothing holds that name ([`copy_beside`]).
 fn keep_beside(turn_folder: &Path, space_folder: &Path, path: &str) -> Beside {
     let source = turn_folder.join(path);
     match std::fs::symlink_metadata(&source) {
@@ -1611,8 +1625,7 @@ fn keep_beside(turn_folder: &Path, space_folder: &Path, path: &str) -> Beside {
     // no `/apply` takes this one, by its name or past what one takes.
     let copy = kept_copy_name(space_folder, path);
     let target = space_folder.join(&copy);
-    let named = target.file_name().is_some_and(|name| name.len() <= 255);
-    if !named || !under_folders(space_folder, &copy) {
+    if !under_folders(space_folder, &copy) {
         return Beside::Unkept;
     }
     let made = match target.parent() {
@@ -1670,7 +1683,7 @@ fn same_bytes(source: &Path, target: &Path) -> std::io::Result<bool> {
 /// wherever anything holds that name. So no link is followed there, and the space's folder never
 /// holds half of it. The name of its own goes either way.
 fn copy_beside(source: &Path, target: &Path) -> Result<()> {
-    let staged = target.with_file_name(format!(".instafy-turn-{}", Uuid::new_v4()));
+    let staged = staged_beside(target);
     let made = copy_new(source, &staged).and_then(|()| {
         // A clone of a link is the link: only a regular file goes in.
         if !std::fs::symlink_metadata(&staged)?.is_file() {
@@ -1734,11 +1747,19 @@ fn copy_plainly(source: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A name of its own beside `target`, short enough to fit beside any name, for a file or a link on
+/// its way there. It reads as a secret's, which no save and no put sends, so a copy that a process
+/// left there when it stopped is never published. A folder never goes in this way: what is in it
+/// would have names of its own.
+fn staged_beside(target: &Path) -> PathBuf {
+    target.with_file_name(format!(".env.instafy-turn-{}", Uuid::new_v4()))
+}
+
 /// `target` replaced by a clone of `source`, a file or a link, through a name of its own beside
-/// it, so the space's folder never holds half of it. That name is short enough to fit beside any
-/// name, and goes when the copy or the rename fails.
+/// it ([`staged_beside`]), so the space's folder never holds half of it. That name goes when the
+/// copy or the rename fails.
 fn replace_with_clone(source: &Path, target: &Path) -> Result<()> {
-    let staged = target.with_file_name(format!(".instafy-turn-{}", Uuid::new_v4()));
+    let staged = staged_beside(target);
     if let Err(error) = clone_into(source, &staged) {
         remove(&staged);
         return Err(error);
@@ -1752,9 +1773,11 @@ fn replace_with_clone(source: &Path, target: &Path) -> Result<()> {
 
 /// The name a turn's version of `path` gets beside it when the space's history cannot keep it
 /// (a folder whose origin has no repository): `notes (Claude Code's version).md`, then ` 2` and so
-/// on while the space's folder holds a file of that name. A name that would read as a secret's
-/// where the file's own does not, as `.env (Claude Code's version).example` would, has the words
-/// first, `Claude Code's version of .env.example`, since no put takes a secret.
+/// on while the space's folder holds anything of that name, a link that leads nowhere too. A long
+/// name is cut before its extension, so that the copy's fits the 255 bytes a name may take. A name
+/// that would read as a secret's where the file's own does not, as
+/// `.env (Claude Code's version).example` would, has the words first,
+/// `Claude Code's version of .env.example`, since no put takes a secret.
 pub(crate) fn kept_copy_name(space_folder: &Path, path: &str) -> String {
     use origin_http_server::publish_policy::is_secret_path;
     let (dir, name) = match path.rsplit_once('/') {
@@ -1762,11 +1785,16 @@ pub(crate) fn kept_copy_name(space_folder: &Path, path: &str) -> String {
         None => (String::new(), path),
     };
     let (stem, extension) = match name.rsplit_once('.') {
-        Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
+        // A longer part after the last dot is no extension: it is cut as the rest of the name is.
+        Some((stem, extension)) if !stem.is_empty() && extension.len() <= 100 => {
+            (stem, format!(".{extension}"))
+        }
         _ => (name, String::new()),
     };
     let named = |suffix: &str| {
-        let candidate = format!("{dir}{stem} ({suffix}){extension}");
+        let end = format!(" ({suffix}){extension}");
+        let stem = &stem[..stem.floor_char_boundary(255 - end.len())];
+        let candidate = format!("{dir}{stem}{end}");
         if is_secret_path(&candidate) && !is_secret_path(path) {
             format!("{dir}{suffix} of {name}")
         } else {
@@ -1779,7 +1807,7 @@ pub(crate) fn kept_copy_name(space_folder: &Path, path: &str) -> String {
         } else {
             named(&format!("Claude Code's version {index}"))
         };
-        if !space_folder.join(&candidate).exists() {
+        if std::fs::symlink_metadata(space_folder.join(&candidate)).is_err() {
             return candidate;
         }
     }
@@ -1914,7 +1942,7 @@ pub(crate) async fn recover<P, PF, K, KF, G>(
         write_left(
             &folder,
             &mut record,
-            &left_of(&rest, &brought.failed),
+            &left_of(space_folder, &rest, &brought.failed),
             &unkept,
         )
         .await;
@@ -3199,6 +3227,55 @@ mod tests {
         }
     }
 
+    /// A folder of the space's that the turn made a link or a file stays whole, as the space's
+    /// folder holds it: the link and the file stay out as changed meanwhile, and so does the
+    /// removal of every file the folder held. None failed, so the turn's folder is done.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_the_turn_made_a_link_or_a_file_keeps_its_files() {
+        let turn = tempfile::tempdir().expect("turn");
+        let space = tempfile::tempdir().expect("space");
+        repository(turn.path(), &[(".gitignore", "cache\nnode_modules\n")]);
+        let held = ["cache/a.bin", "node_modules/foo/index.js"];
+        for root in [turn.path(), space.path()] {
+            std::fs::create_dir_all(root.join("cache")).expect("cache");
+            std::fs::create_dir_all(root.join("node_modules/foo")).expect("node_modules");
+            for path in held {
+                std::fs::write(root.join(path), "found\n").expect("found");
+            }
+        }
+        same_times(turn.path(), space.path(), &held);
+        let folder = turn_folder_at(turn.path());
+        let started = folder.begin().await.expect("began");
+        for path in ["cache", "node_modules"] {
+            std::fs::remove_dir_all(turn.path().join(path)).expect("turn");
+        }
+        std::fs::write(turn.path().join("cache"), "one file\n").expect("turn");
+        std::os::unix::fs::symlink(space.path(), turn.path().join("node_modules")).expect("a link");
+        let changes = folder.changes(&started).await.expect("changes");
+        let (brought, waits) = folder
+            .bring_in_rest(&started, space.path(), &changes.rest, &[], async {})
+            .await;
+        let brought = brought.expect("the space's folder was free");
+        assert_eq!(
+            brought.changed_meanwhile,
+            [
+                "cache",
+                "cache/a.bin",
+                "node_modules",
+                "node_modules/foo",
+                "node_modules/foo/index.js"
+            ]
+        );
+        assert!(brought.put.is_empty(), "{brought:?}");
+        assert_eq!(waits, 0, "{brought:?}");
+        for path in held {
+            assert_eq!(read(space.path().join(path)).as_deref(), Some("found\n"));
+        }
+        drop(folder);
+        assert!(gone(turn.path()));
+    }
+
     /// A copy the space's folder cannot take waits in the turn's folder: the bring-back lists it
     /// as failed, a new folder's whole clone as much as a file, not as changed meanwhile, and leaves
     /// no staged copy behind; the rest goes in; the folder stays, its record listing only those
@@ -3279,8 +3356,79 @@ mod tests {
         assert!(gone(turn.path()));
     }
 
-    /// A file the turn changed and left unreadable is never dropped: git cannot read the turn's
-    /// changes, so a start puts nothing, and the folder and its record stay for the next start.
+    /// A new folder that cannot go in whole, for one file in it that cannot be read, goes in one
+    /// entry at a time, and the record then lists that file, not the folder, which the space's
+    /// folder holds by then: a start after the space removed the folder brings in the file that
+    /// waited and none that was removed. It is so whether the turn ended in this process or a
+    /// start found it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_folder_that_went_in_one_entry_at_a_time_is_not_left_to_go_in_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        for recovered in [false, true] {
+            let turn = tempfile::tempdir().expect("turn");
+            let space = tempfile::tempdir().expect("space");
+            repository(turn.path(), &[(".gitignore", "cache/\n")]);
+            let folder = turn_folder_at(turn.path());
+            let started = folder.begin().await.expect("began");
+            let cache = turn.path().join("cache");
+            std::fs::create_dir_all(&cache).expect("turn");
+            for name in ["a.bin", "locked.bin"] {
+                std::fs::write(cache.join(name), "x\n").expect("turn");
+            }
+            let mode = |mode| {
+                let mode = std::fs::Permissions::from_mode(mode);
+                std::fs::set_permissions(cache.join("locked.bin"), mode).expect("mode")
+            };
+            mode(0o000);
+            if std::fs::read(cache.join("locked.bin")).is_ok() {
+                return; // Permissions do not bind here (root).
+            }
+            let start = || {
+                recover(
+                    Leftover {
+                        folder: turn.path().to_path_buf(),
+                        record: record_of(turn.path()),
+                    },
+                    space.path(),
+                    ROOMY,
+                    put_into(space.path().to_path_buf(), Default::default()),
+                    keep_all,
+                    async {},
+                )
+            };
+            if recovered {
+                drop(folder);
+                start().await;
+            } else {
+                let changes = folder.changes(&started).await.expect("changes");
+                folder
+                    .bring_in_rest(&started, space.path(), &changes.rest, &[], async {})
+                    .await;
+                drop(folder);
+            }
+            let there = || walk(space.path()).into_keys().collect::<Vec<String>>();
+            assert_eq!(there(), ["cache", "cache/a.bin"], "recovered: {recovered}");
+            assert_eq!(
+                rest_left_in(turn.path()),
+                ["cache/locked.bin"],
+                "recovered: {recovered}"
+            );
+            std::fs::remove_dir_all(space.path().join("cache")).expect("space");
+            mode(0o644);
+            start().await;
+            assert_eq!(
+                there(),
+                ["cache", "cache/locked.bin"],
+                "recovered: {recovered}"
+            );
+            assert!(gone(turn.path()), "recovered: {recovered}");
+        }
+    }
+
+    /// A regression guard for what has always held: a file the turn changed and left unreadable is
+    /// never dropped. git cannot read the turn's changes, so a start puts nothing, and the folder
+    /// and its record stay for the next start.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_file_the_turn_left_unreadable_keeps_its_folder() {
@@ -3605,21 +3753,29 @@ mod tests {
 
     /// A file a save would send but no `/apply` can take, past what one takes or by its name, which
     /// no recovery ref keeps either, keeps the turn's version beside the space's own where the
-    /// space's folder changed it while the turn worked: a clone named as every kept copy is, while
-    /// the space keeps its edit. Where the space's folder holds the turn's bytes already, nothing is
-    /// copied and the file counts as brought. The turn's folder is then done, whether the turn
-    /// ended in this process or a start found it.
+    /// space's folder changed it while the turn worked: a clone named as every kept copy is, a long
+    /// name cut to fit, while the space keeps its edit. Where the space's folder holds the turn's
+    /// bytes already, nothing is copied and the file counts as brought. The turn's folder is then
+    /// done, whether the turn ended in this process or a start found it.
     #[tokio::test]
     async fn a_file_no_apply_takes_that_the_space_changed_keeps_the_turns_version_beside_it() {
         let limits = ApplyLimits {
             archive_bytes: 500,
             ..ROOMY
         };
+        let long = format!("{}.md", "l".repeat(240));
+        let long_copy = format!("{} (Claude Code's version).md", "l".repeat(228));
         let found = [
             ("big.md", "found\n"),
+            (long.as_str(), "found\n"),
             ("run:1.md", "found\n"),
             ("same.md", "found\n"),
             ("small.md", "found\n"),
+        ];
+        let kept = [
+            ("big.md", "big (Claude Code's version).md"),
+            (long.as_str(), long_copy.as_str()),
+            ("run:1.md", "run:1 (Claude Code's version).md"),
         ];
         let turns = "the turn's\n".repeat(100);
         for way in ["a turn that ends", "a start"] {
@@ -3632,12 +3788,12 @@ mod tests {
             same_times(turn.path(), space.path(), &found.map(|(path, _)| path));
             let folder = turn_folder_at(turn.path());
             let started = folder.begin().await.expect("began");
-            for path in ["big.md", "run:1.md", "same.md"] {
+            for path in ["big.md", long.as_str(), "run:1.md", "same.md"] {
                 std::fs::write(turn.path().join(path), &turns).expect("turn");
             }
             std::fs::write(turn.path().join("small.md"), "small\n").expect("turn");
             // Meanwhile the space's folder: its own edits, and the turn's very bytes in same.md.
-            for path in ["big.md", "run:1.md"] {
+            for (path, _) in kept {
                 std::fs::write(space.path().join(path), "the space's\n").expect("space");
             }
             std::fs::write(space.path().join("same.md"), &turns).expect("space");
@@ -3656,7 +3812,7 @@ mod tests {
                 assert_eq!(changes.refused, ["run:1.md"]);
                 let mut files = changes.files;
                 let taken = past_room(turn.path(), &mut files, limits);
-                assert_eq!(taken, ["big.md", "same.md"]);
+                assert_eq!(taken, ["big.md", long.as_str(), "same.md"]);
                 let (sent, expected) = unsaved_changes(turn.path(), &files, &changes.found);
                 assert_eq!(put(sent, expected).await, Some(Vec::new()));
                 let mut rest = changes.rest;
@@ -3667,16 +3823,7 @@ mod tests {
                 let brought = brought.expect("the space's folder was free");
                 assert_eq!(
                     brought.kept_beside,
-                    [
-                        (
-                            "big.md".to_string(),
-                            "big (Claude Code's version).md".to_string()
-                        ),
-                        (
-                            "run:1.md".to_string(),
-                            "run:1 (Claude Code's version).md".to_string()
-                        ),
-                    ]
+                    kept.map(|(path, copy)| (path.to_string(), copy.to_string()))
                 );
                 assert_eq!(brought.put, ["same.md"]);
                 assert!(brought.changed_meanwhile.is_empty(), "{brought:?}");
@@ -3687,17 +3834,9 @@ mod tests {
             assert_eq!(*given.lock(), ["small.md"], "{way}");
             let at = |path: &str| read(space.path().join(path));
             assert_eq!(at("small.md").as_deref(), Some("small\n"), "{way}");
-            for path in ["big", "run:1"] {
-                assert_eq!(
-                    at(&format!("{path}.md")).as_deref(),
-                    Some("the space's\n"),
-                    "{way}"
-                );
-                assert_eq!(
-                    at(&format!("{path} (Claude Code's version).md")).as_deref(),
-                    Some(turns.as_str()),
-                    "{way}"
-                );
+            for (path, copy) in kept {
+                assert_eq!(at(path).as_deref(), Some("the space's\n"), "{way}");
+                assert_eq!(at(copy).as_deref(), Some(turns.as_str()), "{way}");
             }
             assert_eq!(at("same.md").as_deref(), Some(turns.as_str()), "{way}");
             assert!(
@@ -3817,6 +3956,18 @@ mod tests {
         assert!(gone(turn.path()));
     }
 
+    /// A write the disk refuses, as a full one does, fails the whole write of a record, so the one
+    /// before it stays. A file open for reading only refuses it in the same place: in the thread
+    /// that tokio gives the bytes to.
+    #[tokio::test]
+    async fn a_write_the_disk_refuses_is_not_taken_for_done() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("a-file");
+        std::fs::write(&path, "").expect("a file");
+        let read_only = tokio::fs::File::open(&path).await.expect("open");
+        assert!(write_through(read_only, b"{}").await.is_err());
+    }
+
     /// Where no clone can be made, a folder is copied with everything under it, links as links.
     #[test]
     fn a_folder_is_copied_plainly_where_no_clone_can_be_made() {
@@ -3876,6 +4027,157 @@ mod tests {
         assert_eq!(
             kept_copy_name(space.path(), "config/.env.example"),
             "config/Claude Code's version of .env.example"
+        );
+        // A link that leads nowhere holds its name too.
+        #[cfg(unix)]
+        {
+            let link = space.path().join("docs/plan (Claude Code's version).md");
+            std::os::unix::fs::symlink("nowhere", link).expect("a link");
+            assert_eq!(
+                kept_copy_name(space.path(), "docs/plan.md"),
+                "docs/plan (Claude Code's version 2).md"
+            );
+        }
+    }
+
+    /// A kept copy's name takes 255 bytes at most, as a file's name may: a long one is cut before
+    /// the words, never inside a character, and keeps its extension unless that is the long part.
+    #[test]
+    fn a_kept_copy_of_a_long_name_fits_what_a_name_may_take() {
+        let space = tempfile::tempdir().expect("space");
+        let named = |path: String| kept_copy_name(space.path(), &path);
+        assert_eq!(
+            named(format!("docs/a{}.md", "é".repeat(125))),
+            format!("docs/a{} (Claude Code's version).md", "é".repeat(113))
+        );
+        let copy = named(format!("a.{}", "b".repeat(253)));
+        assert_eq!(
+            copy,
+            format!("a.{} (Claude Code's version)", "b".repeat(229))
+        );
+        assert_eq!(copy.len(), 255);
+    }
+
+    /// A file the turn left that became a link before its version goes beside the space's is
+    /// not followed: nothing goes in, and no byte of what it points to.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_swapped_in_where_a_turns_version_was_is_never_followed() {
+        let turn = tempfile::tempdir().expect("turn");
+        let space = tempfile::tempdir().expect("space");
+        let outside = tempfile::tempdir().expect("outside");
+        std::fs::write(outside.path().join("id"), "a key\n").expect("outside");
+        repository(turn.path(), &[("big.md", "found\n")]);
+        std::fs::write(space.path().join("big.md"), "found\n").expect("space");
+        same_times(turn.path(), space.path(), &["big.md"]);
+        let folder = turn_folder_at(turn.path());
+        let started = folder.begin().await.expect("began");
+        std::fs::write(turn.path().join("big.md"), "the turn's\n").expect("turn");
+        std::fs::write(space.path().join("big.md"), "the space's\n").expect("space");
+        let rest = rest_past_room(turn.path(), &["big.md".to_string()], &started);
+        assert_eq!(rest.len(), 1);
+        std::fs::remove_file(turn.path().join("big.md")).expect("removed");
+        std::os::unix::fs::symlink(outside.path().join("id"), turn.path().join("big.md"))
+            .expect("a link");
+        let (brought, _) = folder
+            .bring_in_rest(&started, space.path(), &rest, &[], async {})
+            .await;
+        let brought = brought.expect("free");
+        assert!(brought.kept_beside.is_empty(), "{brought:?}");
+        assert_eq!(brought.changed_meanwhile, ["big.md"]);
+        assert!(
+            std::fs::symlink_metadata(space.path().join("big (Claude Code's version).md")).is_err()
+        );
+    }
+
+    /// A copy beside a file takes no link at its source, and never replaces what holds its name.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_beside_a_file_takes_no_link_and_replaces_nothing() {
+        let root = tempfile::tempdir().expect("root");
+        std::fs::write(root.path().join("id"), "a key\n").expect("file");
+        let link = root.path().join("link.md");
+        std::os::unix::fs::symlink("id", &link).expect("a link");
+        let target = root.path().join("copy.md");
+        assert!(copy_beside(&link, &target).is_err());
+        assert!(std::fs::symlink_metadata(&target).is_err());
+        std::fs::write(&target, "held\n").expect("held");
+        assert!(copy_beside(&root.path().join("id"), &target).is_err());
+        assert_eq!(read(target).as_deref(), Some("held\n"));
+        assert_eq!(std::fs::read_dir(root.path()).expect("root").count(), 3);
+    }
+
+    /// A version no `/apply` takes whose copy cannot be made, or that cannot be read, waits in the
+    /// turn folder, and the next start makes the copy.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_turns_version_that_cannot_go_beside_its_file_waits() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode")
+        };
+        for way in [
+            "the space's folder takes no file",
+            "the version cannot be read",
+        ] {
+            let turn = tempfile::tempdir().expect("turn");
+            let space = tempfile::tempdir().expect("space");
+            repository(turn.path(), &[("lib/big.md", "found\n")]);
+            std::fs::create_dir(space.path().join("lib")).expect("lib");
+            std::fs::write(space.path().join("lib/big.md"), "found\n").expect("space");
+            same_times(turn.path(), space.path(), &["lib/big.md"]);
+            let folder = turn_folder_at(turn.path());
+            let started = folder.begin().await.expect("began");
+            std::fs::write(turn.path().join("lib/big.md"), "the turn's\n").expect("turn");
+            std::fs::write(space.path().join("lib/big.md"), "the space's\n").expect("space");
+            let rest = rest_past_room(turn.path(), &["lib/big.md".to_string()], &started);
+            let (shut, open, closed) = if way == "the version cannot be read" {
+                (turn.path().join("lib"), 0o755, 0o000)
+            } else {
+                (space.path().join("lib"), 0o755, 0o555)
+            };
+            mode(&shut, closed);
+            let (brought, waits) = folder
+                .bring_in_rest(&started, space.path(), &rest, &[], async {})
+                .await;
+            mode(&shut, open);
+            let brought = brought.expect("free");
+            assert_eq!(brought.failed, ["lib/big.md"], "{way}: {brought:?}");
+            assert_eq!(waits, 1, "{way}");
+            assert!(!folder.0.done.load(Ordering::SeqCst), "{way}");
+            assert_eq!(rest_left_in(turn.path()), ["lib/big.md"], "{way}");
+            drop(folder);
+            recover(
+                Leftover {
+                    folder: turn.path().to_path_buf(),
+                    record: record_of(turn.path()),
+                },
+                space.path(),
+                ROOMY,
+                put_into(space.path().to_path_buf(), Default::default()),
+                keep_all,
+                async {},
+            )
+            .await;
+            assert_eq!(
+                read(space.path().join("lib/big (Claude Code's version).md")).as_deref(),
+                Some("the turn's\n"),
+                "{way}"
+            );
+            assert!(gone(turn.path()), "{way}");
+        }
+    }
+
+    /// A copy on its way into the space's folder has a name beside its own that no save and no put
+    /// sends, so one that a process left there when it stopped is never published.
+    #[test]
+    fn a_copy_on_its_way_in_has_a_name_nothing_publishes() {
+        let staged = staged_beside(Path::new("docs/notes.md"));
+        assert_eq!(staged.parent(), Some(Path::new("docs")));
+        let staged = staged.to_str().expect("utf8");
+        assert!(
+            origin_http_server::publish_policy::is_unpublishable(staged),
+            "{staged}"
         );
     }
 

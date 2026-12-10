@@ -3932,8 +3932,9 @@ fn turn_folder_path(path: &str) -> Option<String> {
 /// repository, as a publish keeps the version that conflicted with `main`.
 /// The ref's tree is HEAD's with those copies, a path gone from the turn
 /// folder kept as removed, so History lists them. The working folder, its
-/// index and HEAD are not touched. `None` when the copies are HEAD's, or the
-/// repository has no commit yet.
+/// index and HEAD are not touched. `None` when there is nothing to keep: the
+/// copies are HEAD's, or a person dismissed the same ones before. A repository
+/// with no commit yet takes no ref, which is an error, as no repository is.
 pub(crate) async fn keep_turn_folder_copies(
     state: &AppState,
     turn_folder: PathBuf,
@@ -3957,7 +3958,7 @@ pub(crate) async fn keep_turn_folder_copies(
         let git = WorkspaceGit::bare(&git_dir, None).with_work_tree(&turn_folder);
         let internal = |error: anyhow::Error| OriginError::internal(format!("{error:#}"));
         let Some(head) = git.commit_id("HEAD").map_err(internal)? else {
-            return Ok(None);
+            return Err(OriginError::not_found("the repository has no commit yet"));
         };
         crate::recovery::park_worktree_paths(
             &git,

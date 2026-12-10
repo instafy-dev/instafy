@@ -229,7 +229,8 @@ pub struct TurnFolders {
 
 impl TurnFolders {
     /// The copies of `paths` in `turn_folder`, an absolute path, kept on a
-    /// `conflict` recovery ref; `None` when there was nothing to keep.
+    /// `conflict` recovery ref; `None` when there was nothing to keep, as when
+    /// HEAD holds them all, and an error when the repository has no commit yet.
     pub async fn keep(
         &self,
         turn_folder: std::path::PathBuf,

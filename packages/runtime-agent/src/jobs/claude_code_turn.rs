@@ -878,6 +878,7 @@ pub(super) enum KeptAt {
     Ref(String),
     /// Copies beside the files, in the space's folder, for a space whose origin keeps no history.
     Copies(Vec<String>),
+    /// Nothing kept them, or nothing had to: the last saved version holds them already.
     Nowhere,
 }
 
@@ -900,11 +901,12 @@ fn file_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
 impl JobProcessor {
     /// The turn's versions of `paths`, which the space's folder changed too, kept from its folder
     /// (11.23): on a `conflict` recovery ref of the space's repository, else, when the origin
-    /// keeps no history or keeps nothing, as copies beside the files, unsaved
-    /// (`turn_folder::kept_copy_name`). With where they went, the paths whose versions went
-    /// nowhere, sorted: every path with no origin here, a version that could not be read, and a
-    /// copy the put left out. A file the turn removed or made something else, a link say, has no
-    /// version to keep, nor one the space's folder holds as the turn left it.
+    /// cannot make one, as where it keeps no history, as copies beside the files, unsaved
+    /// (`turn_folder::kept_copy_name`). Versions that HEAD holds already need neither. With where
+    /// they went, the paths whose versions went nowhere, sorted: every path with no origin here, a
+    /// version that could not be read, and a copy the put left out or refused. A file the turn
+    /// removed or made something else, a link say, has no version to keep, nor one the space's
+    /// folder holds as the turn left it.
     pub(super) async fn keep_turn_folder_versions(
         &self,
         folder: &Path,
@@ -915,7 +917,8 @@ impl JobProcessor {
         };
         match hold.keep(folder.to_path_buf(), paths.to_vec()).await {
             Ok(Some(kept)) => return (KeptAt::Ref(kept.reference), Vec::new()),
-            Ok(None) => {}
+            // Nothing to keep: HEAD holds them all already, or a person dismissed them before.
+            Ok(None) => return (KeptAt::Nowhere, Vec::new()),
             Err(error) => warn!(
                 %error,
                 "a turn folder's versions could not go onto a recovery ref; they go beside the files"
@@ -923,9 +926,8 @@ impl JobProcessor {
         }
         let space_folder = self.config.project_workspace_dir(&self.config.project_id);
         let mut copies = Vec::new();
-        let mut expected = std::collections::BTreeMap::new();
-        let mut names = Vec::new();
         let mut unkept = Vec::new();
+        let mut locked = false;
         for path in paths {
             if !turn_folder::under_folders(folder, path) {
                 continue;
@@ -953,29 +955,29 @@ impl JobProcessor {
             if file_bytes(&space_folder.join(path)).ok().flatten().as_ref() == Some(&bytes) {
                 continue;
             }
-            let name = turn_folder::kept_copy_name(&space_folder, path);
-            expected.insert(name.clone(), None);
-            copies.push((name.clone(), Some(bytes)));
-            names.push((path.clone(), name));
-        }
-        let put = match hold.put_unsaved(copies, expected).await {
-            Ok(put) => put.put,
-            Err(error) => {
-                warn!(%error, "a turn folder's versions could not be kept beside the files");
-                Vec::new()
+            // Once the space's folder stayed locked, the other copies do not wait for it in turn.
+            if locked {
+                unkept.push(path.clone());
+                continue;
             }
-        };
-        unkept.extend(
-            names
-                .into_iter()
-                .filter(|(_, name)| !put.contains(name))
-                .map(|(path, _)| path),
-        );
+            // A put of its own, so a copy the put refuses leaves the others kept.
+            let name = turn_folder::kept_copy_name(&space_folder, path);
+            let expected = std::collections::BTreeMap::from([(name.clone(), None)]);
+            match hold.put_unsaved(vec![(name, Some(bytes))], expected).await {
+                Ok(put) if !put.put.is_empty() => copies.extend(put.put),
+                Ok(_) => unkept.push(path.clone()),
+                Err(error) => {
+                    warn!(%error, "a turn folder's version could not be kept beside its file");
+                    locked = matches!(error, origin_http_server::error::OriginError::Conflict(_));
+                    unkept.push(path.clone());
+                }
+            }
+        }
         unkept.sort();
-        let kept_at = if put.is_empty() {
+        let kept_at = if copies.is_empty() {
             KeptAt::Nowhere
         } else {
-            KeptAt::Copies(put)
+            KeptAt::Copies(copies)
         };
         (kept_at, unkept)
     }
@@ -1807,12 +1809,14 @@ mod tests {
         );
     }
 
-    /// An origin that keeps no history makes no recovery ref, whether it has no repository (an
-    /// error) or an empty one (`Ok(None)`), so the turn's versions go beside the files as copies,
-    /// unsaved, a copy of `.env.example` with the words first. What is not kept is exactly what
-    /// landed nowhere: a copy the put leaves out, here a secret's, and a version that cannot be
-    /// read. A file the turn removed or made a folder or a link, one under a link, and one the
-    /// space's folder holds as the turn left it have no version to keep, and no link is followed.
+    /// An origin that keeps no history makes no recovery ref, whether it has no repository or an
+    /// empty one, so the turn's versions go beside the files as copies, unsaved, a copy of
+    /// `.env.example` with the words first, and a long name's cut to the 255 bytes a name takes.
+    /// What is not kept is exactly what landed nowhere: a copy the put leaves out, here a secret's,
+    /// one it refuses, here for its name, which keeps no other from going in, and a version that
+    /// cannot be read. A file the turn removed or made a folder or a link, one under a link, and
+    /// one the space's folder holds as the turn left it have no version to keep, and no link is
+    /// followed.
     async fn versions_go_beside_the_files(empty_history: bool) {
         let root = tempfile::tempdir().expect("root");
         let processor = super::super::tests::test_job_processor(root.path());
@@ -1828,8 +1832,11 @@ mod tests {
             std::fs::create_dir_all(space.join(".instafy")).expect("a folder");
             git_in(&space.join(".instafy"), &["init", "-q", "--bare", ".git"]);
         }
-        std::fs::write(space.join("notes.md"), "the space's\n").expect("space");
-        std::fs::write(turn.join("notes.md"), "the turn's\n").expect("turn");
+        let long = format!("{}.md", "n".repeat(240));
+        for name in ["notes.md", "odd:name.md", long.as_str()] {
+            std::fs::write(space.join(name), "the space's\n").expect("space");
+            std::fs::write(turn.join(name), "the turn's\n").expect("turn");
+        }
         std::fs::write(space.join(".env.example"), "A=\n").expect("space");
         std::fs::write(turn.join(".env.example"), "A=\nB=\n").expect("turn");
         std::fs::write(turn.join(".env"), "A=2\n").expect("turn");
@@ -1855,7 +1862,9 @@ mod tests {
         let locked = std::fs::read(turn.join("locked.md")).is_err();
         let mut server = origin_of(&processor, &space, 1024 * 1024).await;
         let paths = [
+            "odd:name.md",
             "notes.md",
+            long.as_str(),
             ".env",
             ".env.example",
             "same.md",
@@ -1869,19 +1878,24 @@ mod tests {
         let (kept_at, unkept) = processor.keep_turn_folder_versions(&turn, &paths).await;
         server.stop().await.expect("stopped");
         let copy = "notes (Claude Code's version).md";
+        let long_copy = format!("{} (Claude Code's version).md", "n".repeat(228));
+        assert_eq!(long_copy.len(), 255);
         let example = "Claude Code's version of .env.example";
         let KeptAt::Copies(mut put) = kept_at else {
             panic!("the versions went beside the files");
         };
         put.sort();
+        let locked_copy = "locked (Claude Code's version).md";
         if locked {
-            assert_eq!(put, [example, copy]);
-            assert_eq!(unkept, [".env", "locked.md"]);
+            assert_eq!(put, [example, long_copy.as_str(), copy]);
+            assert_eq!(unkept, [".env", "locked.md", "odd:name.md"]);
         } else {
-            assert_eq!(put, [example, "locked (Claude Code's version).md", copy]);
-            assert_eq!(unkept, [".env"]);
+            assert_eq!(put, [example, locked_copy, long_copy.as_str(), copy]);
+            assert_eq!(unkept, [".env", "odd:name.md"]);
         }
-        assert_eq!(read(&space, copy).as_deref(), Some("the turn's\n"));
+        for copy in [copy, long_copy.as_str()] {
+            assert_eq!(read(&space, copy).as_deref(), Some("the turn's\n"));
+        }
         assert_eq!(read(&space, example).as_deref(), Some("A=\nB=\n"));
         assert_eq!(read(&space, "notes.md").as_deref(), Some("the space's\n"));
         assert!(!space.join("same (Claude Code's version).md").exists());
@@ -1899,6 +1913,32 @@ mod tests {
     async fn versions_an_empty_history_keeps_go_beside_the_files_and_only_what_landed_nowhere_is_unkept()
      {
         versions_go_beside_the_files(true).await;
+    }
+
+    /// A turn's version that is the space's last saved one, as of a file the turn took back to it,
+    /// is kept already: it gets no copy beside the file, and the turn's folder does not wait for
+    /// it. Any other version goes onto a recovery ref of that history.
+    #[tokio::test]
+    async fn a_version_the_space_saved_last_gets_no_copy() {
+        let root = tempfile::tempdir().expect("root");
+        let processor = super::super::tests::test_job_processor(root.path());
+        let (space, turn, _folder, _started, _) =
+            a_turn_folder_beside(&processor, root.path(), &["notes.md"], 0).await;
+        std::fs::create_dir_all(space.join(".instafy")).expect("a folder");
+        let saved = turn.to_str().expect("utf8");
+        git_in(&space, &["clone", "-q", "--bare", saved, ".instafy/.git"]);
+        std::fs::write(space.join("notes.md"), "the space's\n").expect("space");
+        let mut server = origin_of(&processor, &space, 1024 * 1024).await;
+        let paths = ["notes.md".to_string()];
+        let as_saved = processor.keep_turn_folder_versions(&turn, &paths).await;
+        std::fs::write(turn.join("notes.md"), "the turn's\n").expect("turn");
+        let edited = processor.keep_turn_folder_versions(&turn, &paths).await;
+        server.stop().await.expect("stopped");
+        assert!(matches!(as_saved.0, KeptAt::Nowhere));
+        assert!(as_saved.1.is_empty(), "{:?}", as_saved.1);
+        assert!(matches!(edited.0, KeptAt::Ref(_)));
+        assert!(edited.1.is_empty(), "{:?}", edited.1);
+        assert!(!space.join("notes (Claude Code's version).md").exists());
     }
 
     /// A turn's other changes that wait in its folder get a note, the same one whether the
