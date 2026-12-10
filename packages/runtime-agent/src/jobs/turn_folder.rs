@@ -856,8 +856,7 @@ fn walk_telling(folder: &Path) -> (Walk, bool) {
 }
 
 /// The folders of `walks` that hold a repository of their own (a `.git` folder or file), in path
-/// order: what a snapshot leaves out. One inside another of them goes with it and is not listed:
-/// git refuses a pathspec inside a submodule the repository tracks.
+/// order: what a snapshot leaves out. One inside another of them goes with it and is not listed.
 fn nested_repos<'a>(walks: impl IntoIterator<Item = &'a Walk>) -> Vec<String> {
     let nested: BTreeSet<&str> = walks
         .into_iter()
@@ -1472,15 +1471,12 @@ async fn snapshot_tree(repo: &TurnRepo, nested: &[String]) -> Result<String> {
     // The runtime's own `.instafy/` (its logs, its staging, the controller's pages) is never a
     // turn's to save (`is_reserved_path`), so it is not read at all. Nor is a repository nested in
     // the folder, which `git add` cannot take while it has no commit: its files go with the rest
-    // of the turn's changes ([`bring_back`]). One whose folder the turn made a link or a file is
-    // not named: git reads nothing under either, and refuses a pathspec under a link, whatever it
-    // says, which would leave the turn without a tree, and all its changes in the turn's folder.
-    let excluded: Vec<String> = nested
-        .iter()
-        .filter(|folder| under_folders(&repo.work_tree, folder))
-        .map(|folder| format!(":(top,literal,exclude){folder}"))
+    // of the turn's changes ([`bring_back`]).
+    let excluded: Vec<String> = std::iter::once(".instafy")
+        .chain(nested.iter().map(String::as_str))
+        .flat_map(left_out_of_add)
         .collect();
-    let mut args = vec!["add", "-A", "--", ".", ":(top,exclude).instafy"];
+    let mut args = vec!["add", "-A", "--", "."];
     args.extend(excluded.iter().map(String::as_str));
     output_of(repo.git(&args, Some(&index)), "add").await?;
     let tree = output_of(repo.git(&["write-tree"], Some(&index)), "write-tree").await?;
@@ -1500,6 +1496,22 @@ async fn copy_index(index: &Path, copy: &Path) -> std::io::Result<()> {
     tokio::fs::copy(index, copy).await?;
     // Opened to read: the copy of an index that nobody may write is one too.
     std::fs::File::open(copy)?.set_modified(written)
+}
+
+/// The pathspecs that leave `folder` and all that is in it out of a `git add`. Git refuses a path in
+/// a folder it ignores, in a submodule or under a link, even one to leave out, and then the turn has
+/// no tree. It asks that only of the part of a path before its first wildcard, and a backslash counts
+/// as one: so the first character has one, which stands for that character alone.
+fn left_out_of_add(folder: &str) -> [String; 2] {
+    let mut path = String::from(":(top,glob,exclude)");
+    for (at, character) in folder.char_indices() {
+        if at == 0 || matches!(character, '*' | '?' | '[' | '\\') {
+            path.push('\\');
+        }
+        path.push(character);
+    }
+    let inside = format!("{path}/**");
+    [path, inside]
 }
 
 /// What a tree held at a path, as a turn folder's save reads it.
@@ -5107,46 +5119,123 @@ mod tests {
         }
     }
 
-    /// A space whose repository tracks a submodule that holds a repository of its own, as a recursive
-    /// clone leaves it: git refuses to leave out a path inside a submodule, so the inner one goes with
-    /// the outer, and a turn begins there. What it changed in either is the walk's to bring in.
+    /// A turn begins in a space that ignores `.instafy/`, or a folder with a repository in it, as the
+    /// worktrees that Claude Code makes in `.claude/worktrees` are, though git refuses a path in an
+    /// ignored folder. What it changed elsewhere is sent, also next to a worktree whose name reads as
+    /// a pattern. What is in a repository or a worktree comes in with the rest, and so does a file the
+    /// turn made of one, which the space's folder has no place for until what was in it goes. A start
+    /// that finds such a folder, which a process left when it stopped, reads what is sent too.
     #[tokio::test]
-    async fn a_repository_inside_a_submodule_keeps_no_turn_from_beginning() {
+    async fn what_a_space_ignores_stops_no_turn() {
         let turn = tempfile::tempdir().expect("turn");
-        let submodule = turn.path().join("vendor/lib");
-        std::fs::create_dir_all(&submodule).expect("a folder");
-        repository(&submodule, &[("lib.txt", "found\n")]);
-        // Its `git add -A` takes the folder as a submodule.
-        repository(turn.path(), &[("README.md", "found\n")]);
-        let inner = submodule.join("deps/inner");
-        std::fs::create_dir_all(&inner).expect("a folder");
-        repository(&inner, &[("inner.txt", "found\n")]);
+        repository(
+            turn.path(),
+            &[
+                (".gitignore", ".claude/\n.instafy/\ndeep/\n"),
+                ("a.md", "found\n"),
+                ("ab/a.md", "found\n"),
+            ],
+        );
+        for worktree in [".claude/worktrees/one", "a[bc]", "gone"] {
+            git_in(
+                turn.path(),
+                &["worktree", "add", "-q", "--detach", worktree],
+            );
+        }
+        for folder in ["deep/lib", ".instafy/pages"] {
+            std::fs::create_dir_all(turn.path().join(folder)).expect("a folder");
+        }
+        git_in(&turn.path().join("deep/lib"), &["init", "-q", "-b", "main"]);
         let folder = turn_folder_at(turn.path());
         let started = folder.begin().await.expect("began");
-        for file in [
-            "README.md",
-            "vendor/lib/lib.txt",
-            "vendor/lib/deps/inner/inner.txt",
-        ] {
-            std::fs::write(turn.path().join(file), "the turn's\n").expect("turn");
+        std::fs::remove_dir_all(turn.path().join("gone")).expect("turn");
+        let of_the_rest = [
+            ".claude/worktrees/one/a.md",
+            "a[bc]/a.md",
+            "deep/lib/a.md",
+            "gone",
+        ];
+        let sent = ["a.md", "ab/a.md"];
+        for path in of_the_rest.iter().chain(&sent) {
+            std::fs::write(turn.path().join(path), "the turn's\n").expect("turn");
         }
         let changes = folder.changes(&started).await.expect("changes");
-        let sent: Vec<&str> = changes
-            .files
-            .iter()
-            .map(|file| file.workspace_path.as_str())
-            .collect();
-        assert_eq!(sent, ["README.md"]);
+        assert_eq!(
+            paths(&changes.files),
+            sent.map(|path| (path.to_string(), "changed".to_string()))
+        );
         let rest: Vec<&str> = changes
             .rest
             .iter()
+            .filter(|change| change.left.is_some())
             .map(|change| change.path.as_str())
             .collect();
-        assert_eq!(
-            rest,
-            ["vendor/lib/deps/inner/inner.txt", "vendor/lib/lib.txt"]
-        );
-        folder.done();
+        assert_eq!(rest, of_the_rest);
+        drop(folder);
+        let space = tempfile::tempdir().expect("space");
+        let given = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        recover(
+            Leftover {
+                folder: turn.path().to_path_buf(),
+                record: record_of(turn.path()),
+            },
+            space.path(),
+            ROOMY,
+            put_into(space.path().to_path_buf(), given.clone()),
+            keep_all,
+            async {},
+        )
+        .await;
+        assert_eq!(*given.lock(), sent);
+    }
+
+    /// A space whose repository tracks a submodule that holds a repository of its own, as a recursive
+    /// clone leaves it: a turn begins there, though git refuses to leave out a path inside a submodule,
+    /// and what it changed in either is the walk's to bring in.
+    #[tokio::test]
+    async fn a_repository_inside_a_submodule_keeps_no_turn_from_beginning() {
+        for checked_out in [true, false] {
+            let turn = tempfile::tempdir().expect("turn");
+            let submodule = turn.path().join("vendor/lib");
+            std::fs::create_dir_all(&submodule).expect("a folder");
+            repository(&submodule, &[("lib.txt", "found\n")]);
+            // Its `git add -A` takes the folder as a submodule.
+            repository(turn.path(), &[("README.md", "found\n")]);
+            let inner = submodule.join("deps/inner");
+            std::fs::create_dir_all(&inner).expect("a folder");
+            repository(&inner, &[("inner.txt", "found\n")]);
+            // And as a clone leaves it when the submodule is not checked out, but for what is in it.
+            if !checked_out {
+                std::fs::remove_dir_all(submodule.join(".git")).expect("no repository");
+            }
+            let folder = turn_folder_at(turn.path());
+            let started = folder.begin().await.expect("began");
+            for file in [
+                "README.md",
+                "vendor/lib/lib.txt",
+                "vendor/lib/deps/inner/inner.txt",
+            ] {
+                std::fs::write(turn.path().join(file), "the turn's\n").expect("turn");
+            }
+            let changes = folder.changes(&started).await.expect("changes");
+            let sent: Vec<&str> = changes
+                .files
+                .iter()
+                .map(|file| file.workspace_path.as_str())
+                .collect();
+            assert_eq!(sent, ["README.md"], "checked out: {checked_out}");
+            let rest: Vec<&str> = changes
+                .rest
+                .iter()
+                .map(|change| change.path.as_str())
+                .collect();
+            assert_eq!(
+                rest,
+                ["vendor/lib/deps/inner/inner.txt", "vendor/lib/lib.txt"],
+                "checked out: {checked_out}"
+            );
+            folder.done();
+        }
     }
 
     /// An edit of the same size, made in the very second the repository's index was written, is the
@@ -5187,9 +5276,8 @@ mod tests {
         folder.done();
     }
 
-    /// A folder that holds a nested repository, which the turn made a link: git refuses to leave out
-    /// a path under a link, so the last tree no longer names the repository, and the turn's other
-    /// changes are read all the same.
+    /// A folder that holds a nested repository, which the turn made a link: the turn's other changes
+    /// are read all the same, though git refuses to leave out a path under a link.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_link_made_of_a_nested_repositorys_folder_strands_no_change() {
