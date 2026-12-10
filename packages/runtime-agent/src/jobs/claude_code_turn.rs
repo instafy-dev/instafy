@@ -6,15 +6,17 @@
 //!
 //! 1. The space's folder as the runtime's Claude Code turns share it (`space_folder_turns`): a
 //!    turn that may have a folder of its own shares it with the others until it ends, and one
-//!    without has it to itself, with the job's process-environment lock, as for every turn. A Stop
-//!    or the runtime's shutdown ends the wait. Then whether its lease still holds.
+//!    without has it to itself, with the job's process-environment lock, as for every turn, and
+//!    keeps it until a Stop's report has read what it changed there. A Stop or the runtime's
+//!    shutdown ends the wait. Then whether its lease still holds.
 //! 2. The workspace token, verified: the end-of-turn save needs it, and a lane job has no
 //!    controller token to fall back on.
 //! 3. The folder: made if missing, brought up to date, its scaffold, the controller's pages. A
 //!    pre-turn refresh that refuses saves ends the turn before anything starts. A turn of its own
 //!    folder is cloned from the space's folder then, unless a Stop came meanwhile, and runs there
-//!    from here on. One whose clone fails lets the others go, runs in the space's folder alone
-//!    once they ended, as a turn without one does, and says why in a note.
+//!    from here on. One whose clone fails lets the others go, waits until it has the space's folder
+//!    alone, as a turn without one does, takes steps 2 and 3 again, since that wait can be long,
+//!    runs there and says why in a note.
 //! 4. The pre-flight of 3.9 (`claude_code::preflight`), which a Stop ends.
 //! 5. The starting point: the folder's `git status` (without one the turn ends here), the record a
 //!    Stop reports from, and the pages of other chats the turn holds.
@@ -202,7 +204,8 @@ async fn until_stopped<T>(
 struct ReadySpaceFolder {
     path: PathBuf,
     workspace_token: String,
-    pre_turn_refresh: Option<workspace_commit::PreTurnRefreshOutcome>,
+    /// The "Not saved: …" sentences of its refresh: work of earlier turns it could not bring in.
+    not_saved: Vec<String>,
 }
 
 impl JobProcessor {
@@ -296,7 +299,10 @@ impl JobProcessor {
         Ok(ReadySpaceFolder {
             path,
             workspace_token,
-            pre_turn_refresh,
+            not_saved: pre_turn_refresh
+                .as_ref()
+                .map(workspace_commit::PreTurnRefreshOutcome::not_saved_sentences)
+                .unwrap_or_default(),
         })
     }
 
@@ -401,6 +407,9 @@ impl JobProcessor {
                             cancel_signal.as_ref(),
                             "before the folder was brought up to date",
                         )?;
+                        // The first refresh named what it could not bring in, and the second one
+                        // finds it kept already: both refreshes' sentences go under the reply.
+                        let first = ready.not_saved;
                         ready = self
                             .ready_the_space_folder(
                                 registration,
@@ -410,6 +419,7 @@ impl JobProcessor {
                                 mode,
                             )
                             .await?;
+                        ready.not_saved.extend(first);
                         None
                     }
                 }
@@ -419,7 +429,7 @@ impl JobProcessor {
         let ReadySpaceFolder {
             path: space_folder,
             workspace_token,
-            pre_turn_refresh,
+            mut not_saved,
         } = ready;
         let folder: PathBuf = turn_folder
             .as_ref()
@@ -647,10 +657,6 @@ impl JobProcessor {
         let progress_sender = progress.as_ref().map(|progress| progress.sender.clone());
         let mut status_steps: Vec<JobMessage> =
             without_a_folder.into_iter().chain(rest_waits).collect();
-        let mut not_saved = pre_turn_refresh
-            .as_ref()
-            .map(workspace_commit::PreTurnRefreshOutcome::not_saved_sentences)
-            .unwrap_or_default();
         let mut files: Vec<CodexFileDescriptor> = Vec::new();
         let mut saved = false;
         if let Some((turn_folder, started)) = isolated.as_ref()
@@ -882,7 +888,7 @@ impl TurnFolderTurn<'_> {
     ) -> Vec<turn_folder::RestChange> {
         let folder = self.turn_folder.path();
         let past_room = limits.map_or_else(Vec::new, |limits| {
-            turn_folder::past_room(folder, files, limits)
+            turn_folder::past_room(folder, files, self.started, limits)
         });
         saving.status_steps.extend(not_saved_step(
             &past_room,
@@ -1246,6 +1252,7 @@ impl JobProcessor {
         let past_room = turn_folder::past_room(
             turn_folder.path(),
             &mut changes.files,
+            started,
             turn_folder::ApplyLimits::of(&hold),
         );
         let (files, expected) =
@@ -1280,7 +1287,7 @@ impl JobProcessor {
         let (_, waits) = turn_folder
             .bring_in_rest(started, space_folder, &rest, &unkept, hold.queue())
             .await;
-        rest_waits_step(waits + unkept.len())
+        rest_waits_step(waits)
     }
 
     /// The save of a turn of its own folder (11.23): what it changed merges into the space's
@@ -1438,9 +1445,7 @@ impl JobProcessor {
                         ));
                     }
                 }
-                saving
-                    .status_steps
-                    .extend(rest_waits_step(waits + unkept.len()));
+                saving.status_steps.extend(rest_waits_step(waits));
                 files.retain(|file| outcome.saved.contains(&file.workspace_path));
                 saving.files = files;
             }
@@ -1882,41 +1887,88 @@ mod tests {
         assert!(removed(&turn));
     }
 
-    /// The note of a put counts a version that nothing kept, which waits in the turn's folder as
-    /// the rest does: here one under a folder the space made a link, in a space without history.
+    /// The note of a put, and of a save, counts a version that nothing kept, which waits in the
+    /// turn's folder as the rest does: here one under a folder the space made a link, in a space
+    /// without history.
     #[cfg(unix)]
     #[tokio::test]
-    async fn the_put_of_a_turn_says_that_a_version_nothing_kept_waits() {
-        let root = tempfile::tempdir().expect("root");
-        let processor = super::super::tests::test_job_processor(root.path());
-        let space = processor
-            .config
-            .project_workspace_dir(&processor.config.project_id);
-        for folder in [&space, &root.path().join("turn")] {
-            std::fs::create_dir_all(folder.join("lib")).expect("a folder");
+    async fn the_note_of_a_turn_counts_a_version_nothing_kept() {
+        // A controller that grants the save its lease and its token.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let controller = format!("http://{}/", listener.local_addr().expect("an address"));
+        let granted = json!({
+            "leaseId": Uuid::new_v4(),
+            "originId": Uuid::new_v4(),
+            "endpoint": controller,
+            "mode": "hosted",
+            "token": "token",
+        });
+        let app = axum::Router::new().fallback(move || async move { axum::Json(granted) });
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await });
+        for saves in [false, true] {
+            let root = tempfile::tempdir().expect("root");
+            let processor = super::super::tests::test_job_processor(root.path());
+            let processor = JobProcessor::new(Arc::new(Config {
+                controller_base_url: controller.parse().expect("a url"),
+                ..processor.config.as_ref().clone()
+            }));
+            let space = processor
+                .config
+                .project_workspace_dir(&processor.config.project_id);
+            for folder in [&space, &root.path().join("turn")] {
+                std::fs::create_dir_all(folder.join("lib")).expect("a folder");
+            }
+            let (space, turn, folder, started, _) =
+                a_turn_folder_beside(&processor, root.path(), &["lib/notes.md"], 0).await;
+            std::fs::write(turn.join("lib/notes.md"), "the turn's\n").expect("turn");
+            let elsewhere = root.path().join("elsewhere");
+            std::fs::rename(space.join("lib"), &elsewhere).expect("space");
+            std::os::unix::fs::symlink(&elsewhere, space.join("lib")).expect("a link");
+            let mut server = origin_of(&processor, &space, 1024 * 1024).await;
+            let job = super::super::tests::test_lease_job(None, json!({}));
+            let held_pages = space_pages::HeldPages::default();
+            let notes = if saves {
+                let saving = processor
+                    .save_turn_folder(TurnFolderTurn {
+                        registration: &super::super::tests::test_registration_with_proxy(),
+                        job: &job,
+                        project_id: processor.config.project_id,
+                        turn_folder: &folder,
+                        space_folder: &space,
+                        started: &started,
+                        workspace_token: "token",
+                        progress_sender: None,
+                        cancel_signal: None,
+                        held_pages: &held_pages,
+                        redactor: &Redactor::new(&turn, None),
+                    })
+                    .await
+                    .expect("a save");
+                assert!(saving.artifacts.is_empty(), "{:?}", saving.artifacts);
+                saving.status_steps
+            } else {
+                let waits = processor
+                    .put_turn_folder_changes(&folder, &started, &space, &held_pages, &job)
+                    .await;
+                Vec::from_iter(waits)
+            };
+            server.stop().await.expect("stopped");
+            let [note] = notes.as_slice() else {
+                panic!("one note, saves: {saves}: {notes:?}");
+            };
+            assert_eq!(note.content, REST_WAITS, "saves: {saves}");
+            let metadata = note.metadata.as_ref().expect("metadata");
+            assert_eq!(metadata["count"], json!(1), "saves: {saves}");
+            drop(folder);
+            assert_eq!(
+                read(&turn, "lib/notes.md").as_deref(),
+                Some("the turn's\n"),
+                "saves: {saves}"
+            );
         }
-        let (space, turn, folder, started, _) =
-            a_turn_folder_beside(&processor, root.path(), &["lib/notes.md"], 0).await;
-        std::fs::write(turn.join("lib/notes.md"), "the turn's\n").expect("turn");
-        let elsewhere = root.path().join("elsewhere");
-        std::fs::rename(space.join("lib"), &elsewhere).expect("space");
-        std::os::unix::fs::symlink(&elsewhere, space.join("lib")).expect("a link");
-        let mut server = origin_of(&processor, &space, 1024 * 1024).await;
-        let job = super::super::tests::test_lease_job(None, json!({}));
-        let waits = processor
-            .put_turn_folder_changes(
-                &folder,
-                &started,
-                &space,
-                &space_pages::HeldPages::default(),
-                &job,
-            )
-            .await;
-        server.stop().await.expect("stopped");
-        let note = waits.expect("a note");
-        assert_eq!(note.metadata.expect("metadata")["count"], json!(1));
-        drop(folder);
-        assert_eq!(read(&turn, "lib/notes.md").as_deref(), Some("the turn's\n"));
+        serving.abort();
     }
 
     /// A change to a file of another chat's page goes back nowhere, whatever the file's name: a

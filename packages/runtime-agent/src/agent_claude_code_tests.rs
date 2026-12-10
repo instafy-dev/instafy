@@ -148,6 +148,7 @@ fn git(folder: &Path, home: &Path, args: &[&str]) {
 #[derive(Clone, Default)]
 struct StandIn {
     jwks: Arc<Mutex<Value>>,
+    origin_id: Uuid,
     origin: Arc<Mutex<String>>,
     /// Every request, as its path and its JSON body (null when it had none), in order.
     requests: Arc<Mutex<Vec<(String, Value)>>>,
@@ -179,7 +180,7 @@ async fn controller(
             None => Json(json!({ "leaseId": Uuid::new_v4() })).into_response(),
         },
         "/access_token" => Json(json!({
-            "originId": Uuid::new_v4(),
+            "originId": stand_in.origin_id,
             "endpoint": stand_in.origin.lock().clone(),
             "mode": "hosted",
             "token": "origin-token",
@@ -356,7 +357,10 @@ impl Space {
             .as_ref()
             .to_vec();
         let pair = Ed25519KeyPair::from_pkcs8(&pkcs8).unwrap();
-        let stand_in = StandIn::default();
+        let stand_in = StandIn {
+            origin_id: Uuid::new_v4(),
+            ..StandIn::default()
+        };
         *stand_in.jwks.lock() = json!({ "keys": [{
             "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig",
             "kid": KEY_ID, "x": URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
@@ -1863,6 +1867,138 @@ fn a_turn_that_waited_for_the_spaces_folder_is_made_ready_again() {
         std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(refreshes(), 2, "and one once it had the folder");
         assert!(space.print_calls().is_empty(), "claude never started");
+    });
+}
+
+/// A turn whose token got too old while it waited for the space's folder ends before Claude Code
+/// starts, with the words of one whose token was too old before the wait, and leaves the folder free.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_turn_whose_token_got_too_old_in_the_wait_starts_no_claude() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    on_a_worker_stack(async {
+        use std::os::unix::fs::PermissionsExt;
+        let space = Arc::new(Space::new(&LATCH).await);
+        space.scenario("success");
+        let _origin = space.turn_folders_on().await;
+        let closed = space.folder.join("closed");
+        std::fs::create_dir_all(&closed).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let turns = space.executor.processor().space_folder_turns();
+        let another_turn = turns.clone().read_owned().await;
+        // A check takes a token up to a minute past its end: this one for five seconds more.
+        let mut job = space.job();
+        let mut claims = space.claims(
+            space.registration.runtime_id,
+            &["workspace.lease.write", "origin.token.mint"],
+            job.run_id,
+        );
+        claims.exp = chrono::Utc::now().timestamp() - 55;
+        job.workspace_token = Some(space.sign(&claims));
+        let running = tokio::spawn({
+            let space = space.clone();
+            let job = job.clone();
+            async move { space.handle(job, 0).await }
+        });
+        eventually("the turn waits for the space's folder", || {
+            turns.try_read().is_err()
+        })
+        .await;
+        eventually("its token is too old", || {
+            chrono::Utc::now().timestamp() > claims.exp + 60
+        })
+        .await;
+        drop(another_turn);
+        tokio::time::timeout(Duration::from_secs(60), running)
+            .await
+            .expect("the turn ended")
+            .unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(turns.try_write().is_ok(), "the space's folder is free");
+
+        let mut too_old = space.job();
+        claims.run_id = too_old.run_id.map(|run| run.to_string());
+        too_old.workspace_token = Some(space.sign(&claims));
+        space.handle(too_old.clone(), 0).await;
+        let [waited, at_once] = [job.id, too_old.id].map(|job| space.completion(job));
+        assert_eq!(waited["outcome"], "failed", "{waited:#}");
+        assert!(
+            waited["error_message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Instafy couldn't confirm this turn may save to the space"),
+            "{waited:#}"
+        );
+        assert_eq!(waited["error_message"], at_once["error_message"]);
+        assert!(space.calls().is_empty(), "nothing of Claude Code started");
+    });
+}
+
+/// A turn made ready twice, since its clone failed, says what its first refresh could not bring
+/// onto the saved version: the second refresh finds that kept already and names nothing.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_turn_made_ready_twice_says_what_its_first_refresh_did_not_save() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    on_a_worker_stack(async {
+        use std::os::unix::fs::PermissionsExt;
+        let space = Space::with_origin(&LATCH, Some(desktop_origin_with_a_remote())).await;
+        space.scenario("success");
+        let _origin = space.turn_folders_on().await;
+        // The origin the turn refreshes and saves through keeps a file aside once.
+        let first = Arc::new(AtomicBool::new(true));
+        let (origin, _serving) = serve(Router::new().fallback({
+            move || {
+                let keeps_aside = first.swap(false, Ordering::SeqCst);
+                async move {
+                    Json(if keeps_aside {
+                        json!({
+                            "conflictedPaths": ["plan.md"],
+                            "recoveryRef": "refs/instafy/recovery/o/x-conflict-1",
+                        })
+                    } else {
+                        json!({ "rev": "applied", "baseRev": "base" })
+                    })
+                }
+            }
+        }))
+        .await;
+        let endpoint = origin.as_str().trim_end_matches('/').to_string();
+        *space.stand_in.origin.lock() = endpoint.clone();
+        space
+            .executor
+            .set_local_origin_sync(Some(crate::origin::LocalOriginSync {
+                origin_id: space.stand_in.origin_id,
+                endpoint,
+                read_only_refresh: None,
+                working_state: None,
+            }));
+        let closed = space.folder.join("closed");
+        std::fs::create_dir_all(&closed).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let job = space.job();
+        space.handle(job.clone(), 0).await;
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let completion = space.completion(job.id);
+        assert_eq!(completion["outcome"], "succeeded", "{completion:#}");
+        assert_eq!(
+            space.requests_to("/lease/acquire").len(),
+            3,
+            "two refreshes and the save"
+        );
+        let steps = space.requests_to("/agent/message");
+        let notes: Vec<&Value> = steps
+            .iter()
+            .filter(|step| step["metadata"]["kind"] == "claude_code_save_not_saved")
+            .map(|step| &step["content"])
+            .collect();
+        assert_eq!(
+            notes,
+            [&json!(
+                "Not saved: plan.md (kept at refs/instafy/recovery/o/x-conflict-1)."
+            )]
+        );
     });
 }
 
