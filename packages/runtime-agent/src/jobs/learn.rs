@@ -401,6 +401,8 @@ const LEGACY_AUTOMATIONS_SHA256: &[&str] = &[
     "641567ce895132d95f6692eac9ae17e0981d9c9f308a5cfe06497b2148ba59f9", // v1
     "fb512bdc31d281fba67c1ed78031b706de67013b0afb0a07477458aba460b54b", // v2
     "25d0f32caaf2bcbe5ae64f0398745f52eac955507468322e7ba603955629b881", // v3
+    // From before it named the fastest repeat, a source for each result and the daily prompts.
+    "e1cddf3f688c1945fcc8325d0dcb1d8426e53fccc848cf97878eec3326efa64d", // v4
 ];
 const PERSISTENT_CONTEXTS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -4316,6 +4318,101 @@ mod tests {
                 "{request}"
             );
         }
+    }
+
+    /// "flip a coin every minute and tell me heads or tails" heard nothing of the limit (a live
+    /// test, Dec 10): Octo opened the skill, which named none, and said only that it could not
+    /// keep sending results. The skills index of every turn names it now, whatever the pace.
+    #[test]
+    fn every_turn_is_told_how_often_a_schedule_can_repeat() {
+        let workspace = tempdir().expect("workspace");
+        ensure_project_memory_scaffold(workspace.path());
+        for request in [
+            "flip a coin every minute and tell me heads or tails",
+            "check the shop's price every 20 minutes",
+            "ok, then do it every hour",
+        ] {
+            let snapshot = super::super::format_project_memory_snapshot(workspace.path(), request)
+                .expect("repeat memory snapshot");
+            assert!(
+                snapshot.text.contains(
+                    "create or update Instafy schedules, once an hour at most, from natural-language"
+                ),
+                "{request}"
+            );
+            assert_eq!(
+                snapshot.text.contains(AUTOMATIONS_TEMPLATE.trim()),
+                request.contains("every hour"),
+                "{request}"
+            );
+        }
+    }
+
+    /// A page or a program that repeats something by itself is no schedule of Octo's. With
+    /// "every minute" and "every 5 minutes" among the automation skill's keywords, such a request
+    /// lost the skill it is about: skills that tie are taken in the order of their names.
+    #[test]
+    fn a_page_that_refreshes_every_few_minutes_still_gets_the_page_skill() {
+        const PAGES_HEADING: &str = "\n# Interactive artifacts\n";
+        assert!(INTERACTIVE_ARTIFACTS_TEMPLATE.contains(PAGES_HEADING));
+        let workspace = tempdir().expect("workspace");
+        ensure_project_memory_scaffold(workspace.path());
+        for request in [
+            "make a status dashboard page that refreshes every minute",
+            "make a status dashboard page that refreshes every 5 minutes",
+            "compare two bus lines, one every 10 minutes and one every 30 minutes",
+        ] {
+            let snapshot = super::super::format_project_memory_snapshot(workspace.path(), request)
+                .expect("paced memory snapshot");
+            assert!(snapshot.text.contains(PAGES_HEADING), "{request}");
+        }
+    }
+
+    /// What the live test of Dec 10 missed: the fastest repeat and what to offer instead, a real
+    /// source for anything random (three scheduled flips in a row were made up), what every hour
+    /// does to Instafy AI's daily prompts, and a run by hand that leaves a paused schedule paused.
+    #[test]
+    fn the_automation_workflow_names_its_limits() {
+        let flat = AUTOMATIONS_TEMPLATE
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for needle in [
+            "every hour is the fastest repeat",
+            "create nothing until the person picks",
+            "a run must never make one up",
+            "every hour (24 runs a day) can use all of it",
+            "never resumes a paused schedule",
+            "Unless it is a space review, also say that each result appears in the automation's own chat",
+        ] {
+            assert!(flat.contains(needle), "{needle}");
+        }
+        assert!(!flat.contains("activates the schedule"), "{flat}");
+        assert!(AUTOMATIONS_TEMPLATE.len() <= super::super::PROJECT_MEMORY_MAX_FILE_BYTES);
+
+        // The flip it writes into a prompt is one the runtime takes as proof that a command ran
+        // (`routing_evidence`), so a run that follows it isn't sent back to do it again. It is
+        // written without backticks: in a double-quoted `--prompt`, the shell would flip once as
+        // the automation is saved, and every run would report that one result.
+        let example = "shuf -n 1 -e Heads Tails";
+        assert!(flat.contains(&format!("such as {example}, and report")));
+        assert!(!flat.contains(&format!("`{example}`")));
+        let ran = super::super::extract_codex_messages(&[serde_json::json!({
+            "type": "item.completed",
+            "item": {
+                "id": "flip",
+                "type": "command_execution",
+                "command": example,
+                "command_argv": ["/bin/bash", "-lc", example],
+                "status": "completed",
+                "exit_code": 0,
+            },
+        })]);
+        assert!(
+            super::super::routing_evidence::routing_evidence_progress(None, &ran)
+                .command_observation,
+            "{example}"
+        );
     }
 
     #[test]

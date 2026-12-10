@@ -54,8 +54,11 @@ automations retain their mode and defaults.
 The controller supports three schedule kinds:
 
 - `once` runs at one future `runAt` time.
-- `hourly` runs every configured number of hours.
+- `hourly` runs every configured number of whole hours. Every hour is the fastest repeat.
 - `weekly` runs on selected weekdays at a local hour and minute in an IANA timezone.
+
+Each run is one prompt. On Instafy AI, an automation that runs every hour can use all of the
+[prompts included in any 24 hours](Credits-Billing.md) (20 by default), chat included.
 
 For one-shot schedules, `runAt` accepts an RFC3339 timestamp with an explicit offset or a local
 date/time in the supplied IANA timezone. A local time skipped or repeated during a daylight-saving
@@ -66,6 +69,10 @@ schedule or explicitly replacing `runAt` requires a future instant. Resuming wit
 Creating a prompt automation also creates its result conversation and adds the owner as a participant.
 Later runs reuse that thread, so results stay together without appearing in an unrelated chat.
 Pausing an automation stops scheduled runs without deleting its configuration or thread.
+Deleting one keeps its thread too. A run already at work finishes unless someone stops it, and a run
+whose machine is still starting does not begin.
+A manual run (**Run now** in Studio, `instafy automations run`) starts one run outside the schedule.
+It leaves a paused repeating schedule paused, and it finishes a one-time schedule.
 
 The owner can update an automation in place through the same controller route that pauses and
 resumes it (`PATCH /automations/{id}`) or with `instafy automations update`. In prompt mode, any
