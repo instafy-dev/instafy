@@ -1,26 +1,30 @@
 // @vitest-environment jsdom
 
-import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ControllerAutomation } from "../../../../sdk/instafy";
 import type { RunRecord } from "../../../../types";
+import { ControllerApiError } from "../../../../services/runtimeController/core";
 import type { FetchControllerRunsResult } from "../../../../services/runtimeController/runs";
 import { StudioDraftsProvider, useStudioDraftStore } from "../../../../workspace/StudioDrafts";
 import { AutomationsPanel } from "../AutomationsPanel";
 
 const mocks = vi.hoisted(() => ({
-  list: vi.fn(), create: vi.fn(), openConversationTab: vi.fn(), requestUrlPush: vi.fn(),
+  list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), stopJobs: vi.fn(), requirements: vi.fn(),
+  openConversationTab: vi.fn(), requestUrlPush: vi.fn(),
   fetchRuns: vi.fn(), showStatus: vi.fn(), projectId: "project-a", userId: "user-a",
   runs: {} as Record<string, RunRecord>,
 }));
 vi.mock("../../../../providers/AuthProvider", () => ({ useAuth: () => ({ user: { id: mocks.userId } }) }));
 vi.mock("../../../../projects/useProjects", () => ({ useProjects: () => ({ activeProjectId: mocks.projectId }) }));
-vi.mock("../../../../runtime/RuntimeStateProvider", () => ({ useRuntimeState: () => ({ runs: mocks.runs }) }));
+vi.mock("../../../../runtime/RuntimeStateProvider", () => ({ useOptionalRuntimeState: () => ({ runs: mocks.runs }) }));
 vi.mock("../../../../status/useStatus", () => ({ useStatus: () => ({ showStatus: mocks.showStatus }) }));
 vi.mock("../../../../workspace/WorkspaceTabsProvider", () => ({ useWorkspaceTabs: () => ({ openConversationTab: mocks.openConversationTab, requestUrlPush: mocks.requestUrlPush }) }));
-vi.mock("../../../../sdk/instafy", () => ({ controllerClient: { automations: { listForProject: mocks.list, create: mocks.create }, runs: { fetch: mocks.fetchRuns } } }));
+vi.mock("../../../../sdk/instafy", () => ({ controllerClient: { automations: { listForProject: mocks.list, create: mocks.create, update: mocks.update, delete: mocks.remove }, runs: { fetch: mocks.fetchRuns } } }));
+vi.mock("../../../../services/runtimeController/conversationStop", () => ({ stopConversationJobs: mocks.stopJobs }));
+vi.mock("../../../../services/runtimeController/credentials", () => ({ getCredentialRequirements: mocks.requirements }));
 vi.mock("../SettingsShell", () => ({ SettingsShell: ({ children, actions }: { children: ReactNode; actions: ReactNode }) => <div>{actions}{children}</div> }));
 vi.mock("../../../../components/aria/StudioModal", () => ({ StudioDialogModal: ({ isOpen, children }: { isOpen: boolean; children: ReactNode }) => isOpen ? <div role="dialog">{children}</div> : null }));
 
@@ -71,8 +75,13 @@ describe("automation activity and thread navigation", () => {
     mocks.userId = "user-a";
     mocks.list.mockReset().mockResolvedValue([automation]);
     mocks.create.mockReset().mockResolvedValue(undefined);
+    mocks.update.mockReset().mockResolvedValue(undefined);
+    mocks.remove.mockReset().mockResolvedValue(true);
+    mocks.stopJobs.mockReset().mockResolvedValue({ ok: true });
+    mocks.requirements.mockReset().mockResolvedValue({ managedAi: { enabled: true, dailyPromptLimit: 20 }, hasDefaultCredential: false });
     mocks.fetchRuns.mockReset().mockImplementation(async () => fetchedRuns(Object.values(mocks.runs)));
-    queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    // Like the app (main.tsx), where a query has to ask for a read on return.
+    queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } });
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -80,8 +89,10 @@ describe("automation activity and thread navigation", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     queryClient.clear();
+    focusManager.setFocused(undefined);
     notifyManager.setNotifyFunction((callback) => { callback(); });
     container.remove();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
@@ -108,6 +119,23 @@ describe("automation activity and thread navigation", () => {
     });
   }
   const status = () => container.querySelector('[data-testid="automation-run-status-automation-a"]')?.textContent;
+  const refreshing = () => [...container.querySelectorAll('[role="status"]')]
+    .find((node) => node.textContent === "Refreshing automations…") ?? null;
+  const byTestId = <T extends HTMLElement>(testId: string) => document.querySelector<T>(`[data-testid="${testId}"]`);
+  const press = (testId: string) => act(async () => byTestId(testId)!.click());
+  const type = (testId: string, value: string) => act(async () => {
+    const field = byTestId<HTMLInputElement>(testId)!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const openMenu = async () => {
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Automation actions"]')!.click());
+    return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  };
+  const choose = async (action: string) => {
+    const item = (await openMenu()).find((entry) => entry.textContent === action)!;
+    await act(async () => item.click());
+  };
 
   it("keeps automation fields visibly labelled as the schedule changes", async () => {
     await render();
@@ -457,5 +485,336 @@ describe("automation activity and thread navigation", () => {
     await render();
     expect(mocks.fetchRuns).toHaveBeenCalledTimes(2);
     expect(status()).not.toContain("Turn completed");
+  });
+
+  // Dogfooding, Dec 10: a run starts in the background, and the row kept its
+  // last launch until the person reloaded the page.
+  it("says that a run is starting, and shows it by itself once it has", async () => {
+    vi.useFakeTimers();
+    const repeating: ControllerAutomation = {
+      ...automation, scheduleKind: "hourly", intervalHours: 1, status: "active", lastRunAt: null,
+      nextRunAt: new Date(Date.now()).toISOString(), lockedUntil: new Date(Date.now() + 600_000).toISOString(),
+    };
+    mocks.list.mockResolvedValue([repeating]);
+    await render();
+    expect(byTestId("automation-launching-automation-a")?.textContent).toBe("Starting a run…");
+    expect(mocks.fetchRuns).not.toHaveBeenCalled();
+    const menu = container.querySelector('[aria-label="Automation actions"]');
+
+    const refresh = deferred<ControllerAutomation[]>();
+    mocks.list.mockReturnValue(refresh.promise);
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+    expect(refreshing()).toBeNull();
+    const started = new Date(Date.now()).toISOString();
+    mocks.fetchRuns.mockResolvedValue(fetchedRuns([{ ...completedRun, status: "in_progress", createdAt: started, updatedAt: started }]));
+    await act(async () => refresh.resolve([{
+      ...repeating, lockedUntil: null, lastRunAt: started, nextRunAt: new Date(Date.now() + 3_600_000).toISOString(),
+    }]));
+    await vi.waitFor(() => expect(status()).toContain("Turn running"));
+    expect(byTestId("automation-launching-automation-a")).toBeNull();
+    // The row itself stays, and with it an open menu or the focus.
+    expect(container.querySelector('[aria-label="Automation actions"]')).toBe(menu);
+
+    // Then the list rests until the next run is due.
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_500_000); });
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(101_000); });
+    expect(mocks.list.mock.calls.length).toBeGreaterThan(2);
+  });
+
+  // The list reads itself by a timer, which rests while the tab is hidden or
+  // nobody uses it. The row then kept "Next run" at a time long gone.
+  it("catches up when the person comes back to the page, without moving the rows", async () => {
+    const repeating: ControllerAutomation = {
+      ...automation, scheduleKind: "hourly", intervalHours: 1, status: "active", nextRunAt: new Date(Date.now() + 3_600_000).toISOString(),
+    };
+    mocks.list.mockResolvedValue([repeating]);
+    mocks.fetchRuns.mockResolvedValue(fetchedRuns([completedRun]));
+    await render({ expectedStatus: "Turn completed" });
+    await act(async () => focusManager.setFocused(false));
+    const refresh = deferred<ControllerAutomation[]>();
+    mocks.list.mockReturnValue(refresh.promise);
+    await act(async () => focusManager.setFocused(true));
+    await vi.waitFor(() => expect(refreshing()).not.toBeNull());
+    expect(byTestId("automation-row-automation-a")!.compareDocumentPosition(refreshing()!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    // The run started meanwhile shows up too, and no live event told of it.
+    const started = "2026-09-08T11:00:00Z";
+    mocks.fetchRuns.mockResolvedValue(fetchedRuns([
+      { ...completedRun, id: "run-b", status: "in_progress", createdAt: started, updatedAt: started }, completedRun,
+    ]));
+    await act(async () => refresh.resolve([{ ...repeating, lastRunAt: started }]));
+    await vi.waitFor(() => expect(status()).toContain("Turn running"));
+    expect(mocks.fetchRuns).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads how a run ended when the person comes back to the page", async () => {
+    vi.useFakeTimers();
+    mocks.fetchRuns.mockResolvedValue(fetchedRuns([{ ...completedRun, status: "in_progress" }]));
+    await render({ expectedStatus: "Turn running" });
+    await act(async () => focusManager.setFocused(false));
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    mocks.fetchRuns.mockResolvedValue(fetchedRuns([completedRun]));
+    await act(async () => focusManager.setFocused(true));
+    await vi.waitFor(() => expect(status()).toContain("Turn completed"));
+  });
+
+  it("keeps saying that there are none while it reads an empty list again", async () => {
+    mocks.list.mockResolvedValue([]);
+    await render();
+    await vi.waitFor(() => expect(byTestId("automations-empty-state")).not.toBeNull());
+    const refresh = deferred<ControllerAutomation[]>();
+    mocks.list.mockReturnValue(refresh.promise);
+    await act(async () => focusManager.setFocused(false));
+    await act(async () => focusManager.setFocused(true));
+    await vi.waitFor(() => expect(refreshing()).not.toBeNull());
+    expect(byTestId("automations-empty-state")).not.toBeNull();
+    await act(async () => refresh.resolve([automation]));
+    await vi.waitFor(() => expect(byTestId("automations-empty-state")).toBeNull());
+  });
+
+  // Resuming one whose time is over starts it at once, and only Run now says so.
+  it("offers Resume for a one-time automation only while its time is still to come", async () => {
+    await render();
+    expect((await openMenu()).map((item) => item.textContent)).toEqual(["Run now", "Edit", "Open thread", "Delete"]);
+  });
+
+  it("starts nothing when the time passes while the menu still offers Resume", async () => {
+    vi.useFakeTimers();
+    const soon = { ...automation, lastRunAt: null, conversationId: null, runAt: new Date(Date.now() + 600_000).toISOString() };
+    mocks.list.mockResolvedValue([soon]);
+    await render();
+    await choose("Resume");
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith({ automationId: "automation-a", status: "active" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    await choose("Resume");
+    expect(mocks.update).toHaveBeenCalledOnce();
+    expect(mocks.showStatus).toHaveBeenLastCalledWith("Its time has passed. Run it now, or edit it to choose a new time.", "error", 5000);
+  });
+
+  describe("deleting an automation", () => {
+    const job = (digit: number) => `00000000-0000-4000-8000-00000000000${digit}`;
+    const running = (digit: number, overrides: Partial<RunRecord> = {}): RunRecord => ({
+      ...completedRun, id: `run-${digit}`, status: "in_progress", lastMessage: null,
+      metadata: { automation: { id: "automation-a" }, jobId: job(digit) }, ...overrides,
+    });
+
+    it("names it first, and Cancel keeps it", async () => {
+      await render();
+      await choose("Delete");
+      expect(byTestId("automation-delete-dialog-detail")?.textContent).toBe("Check reports");
+      // Nothing of it runs, so there is nothing to stop.
+      expect(byTestId("automation-delete-stop-run")).toBeNull();
+      await press("automation-delete-dialog-cancel");
+      expect(byTestId("automation-delete-dialog-confirm")).toBeNull();
+      expect(mocks.remove).not.toHaveBeenCalled();
+
+      await choose("Delete");
+      await press("automation-delete-dialog-confirm");
+      expect(mocks.remove).toHaveBeenCalledExactlyOnceWith({ automationId: "automation-a" });
+      expect(mocks.stopJobs).not.toHaveBeenCalled();
+      expect(mocks.showStatus).toHaveBeenLastCalledWith("Automation deleted.", "success", 2500);
+    });
+
+    it("also stops its run in progress, and only that", async () => {
+      mocks.fetchRuns.mockResolvedValue(fetchedRuns([
+        running(1),
+        running(2, { status: "success" }),
+        // What the person asked in the same thread themselves.
+        running(3, { metadata: { jobId: job(3) } }),
+        running(4, { metadata: { automation: { id: "automation-b" }, jobId: job(4) } }),
+      ]));
+      await render({ expectedStatus: "Turn running" });
+      await choose("Delete");
+      const checkbox = byTestId<HTMLInputElement>("automation-delete-stop-run")!;
+      expect(checkbox.checked).toBe(true);
+      expect(checkbox.closest("label")?.textContent).toContain("Also stop the run in progress");
+      await press("automation-delete-dialog-confirm");
+      expect(mocks.stopJobs).toHaveBeenCalledExactlyOnceWith("thread-a", [job(1)]);
+      // The other way round, its schedule could start another in between.
+      expect(mocks.remove.mock.invocationCallOrder[0]).toBeLessThan(mocks.stopJobs.mock.invocationCallOrder[0]);
+      expect(mocks.showStatus).toHaveBeenLastCalledWith("Automation deleted.", "success", 2500);
+    });
+
+    it("waits until it knows whether a run is at work", async () => {
+      const history = deferred<FetchControllerRunsResult>();
+      mocks.fetchRuns.mockReturnValue(history.promise);
+      await render({ pendingRunHistory: true });
+      await choose("Delete");
+      const confirm = byTestId<HTMLButtonElement>("automation-delete-dialog-confirm")!;
+      expect(confirm.disabled).toBe(true);
+      await act(async () => history.resolve(fetchedRuns([running(1)])));
+      await vi.waitFor(() => expect(confirm.disabled).toBe(false));
+      expect(byTestId<HTMLInputElement>("automation-delete-stop-run")?.checked).toBe(true);
+    });
+
+    it.each([
+      // The client answers an unreachable controller with no runs at all.
+      ["brings none", () => mocks.fetchRuns.mockResolvedValue(fetchedRuns())],
+      ["fails", () => mocks.fetchRuns.mockRejectedValue(new Error("Offline"))],
+    ])("still offers to stop the run it knows when the next read %s", async (_case, arrange) => {
+      mocks.fetchRuns.mockResolvedValue(fetchedRuns([running(1)]));
+      await render({ expectedStatus: "Turn running" });
+      arrange();
+      await choose("Delete");
+      await vi.waitFor(() => expect(byTestId<HTMLButtonElement>("automation-delete-dialog-confirm")?.disabled).toBe(false));
+      expect(mocks.fetchRuns).toHaveBeenCalledTimes(2);
+      expect(status()).toContain("Turn running");
+      await press("automation-delete-dialog-confirm");
+      expect(mocks.stopJobs).toHaveBeenCalledExactlyOnceWith("thread-a", [job(1)]);
+    });
+
+    it("doesn't ask again by itself when the list was gone for a moment", async () => {
+      await render();
+      await choose("Delete");
+      mocks.list.mockRejectedValueOnce(new ControllerApiError({ status: 401, message: "Expired", code: null, details: null }));
+      await act(async () => { await queryClient.refetchQueries({ queryKey: ["project-automations", "user-a", "project-a"] }); });
+      await vi.waitFor(() => expect(byTestId("automation-delete-dialog-confirm")).toBeNull());
+      await act(async () => [...container.querySelectorAll("button")].find((button) => button.textContent === "Retry")!.click());
+      await vi.waitFor(() => expect(byTestId("automation-row-automation-a")).not.toBeNull());
+      expect(byTestId("automation-delete-dialog-confirm")).toBeNull();
+    });
+
+    it("lets the run finish when the person says so", async () => {
+      mocks.fetchRuns.mockResolvedValue(fetchedRuns([running(1)]));
+      await render({ expectedStatus: "Turn running" });
+      await choose("Delete");
+      await press("automation-delete-stop-run");
+      await press("automation-delete-dialog-confirm");
+      expect(mocks.remove).toHaveBeenCalledOnce();
+      expect(mocks.stopJobs).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["is refused", () => mocks.stopJobs.mockResolvedValue({ ok: false })],
+      ["fails", () => mocks.stopJobs.mockRejectedValue(new Error("Offline"))],
+    ])("says that the run goes on when stopping it %s", async (_case, arrange) => {
+      arrange();
+      mocks.fetchRuns.mockResolvedValue(fetchedRuns([running(1)]));
+      await render({ expectedStatus: "Turn running" });
+      await choose("Delete");
+      await press("automation-delete-dialog-confirm");
+      expect(mocks.showStatus).toHaveBeenLastCalledWith(
+        "Automation deleted, but its run is still going. You can stop it in its thread.", "error", 6000,
+      );
+    });
+
+    it("stops nothing when the automation couldn't be deleted", async () => {
+      mocks.remove.mockResolvedValue(false);
+      mocks.fetchRuns.mockResolvedValue(fetchedRuns([running(1)]));
+      await render({ expectedStatus: "Turn running" });
+      await choose("Delete");
+      await press("automation-delete-dialog-confirm");
+      expect(mocks.stopJobs).not.toHaveBeenCalled();
+      expect(mocks.showStatus).toHaveBeenLastCalledWith("Couldn't delete the automation. Try again.", "error", 6000);
+    });
+  });
+
+  // The controller takes only a time to come, and the editor sent the old one
+  // with every change, so a finished one-time automation couldn't be renamed.
+  it("edits a finished one-time automation without its old time, and asks for a new one to run it again", async () => {
+    await render();
+    await choose("Edit");
+    await type("automation-name-input", "Check the reports");
+    await press("automation-save-button");
+    expect(mocks.update).toHaveBeenCalledOnce();
+    expect(mocks.update.mock.calls[0][0]).toMatchObject({ name: "Check the reports", scheduleKind: "once" });
+    expect(mocks.update.mock.calls[0][0].runAt).toBeUndefined();
+    expect(mocks.update.mock.calls[0][0].status).toBeUndefined();
+
+    await choose("Edit");
+    await press("automation-enabled-checkbox");
+    await press("automation-save-button");
+    expect(mocks.update).toHaveBeenCalledOnce();
+    expect(mocks.showStatus).toHaveBeenLastCalledWith("Choose a time that hasn't passed yet.", "error", 5000);
+    await type("automation-runat-input", "2099-01-10T09:00");
+    await press("automation-save-button");
+    expect(mocks.update.mock.calls[1][0]).toMatchObject({ runAt: "2099-01-10T09:00", status: "active" });
+
+    // With another kind of schedule, whether it runs is the editor's to say again.
+    await choose("Edit");
+    await act(async () => container.querySelector<HTMLInputElement>('input[type="radio"][value="hourly"]')!.click());
+    await press("automation-save-button");
+    expect(mocks.update.mock.calls[2][0]).toMatchObject({ scheduleKind: "hourly", status: "paused" });
+  });
+
+  // The run pauses its one-time automation when it starts. The open editor
+  // still had it as active, and saving a new name ran it a second time.
+  it("doesn't run a one-time automation again when an edit from before the run is saved", async () => {
+    const planned: ControllerAutomation = {
+      ...automation, status: "active", lastRunAt: null, conversationId: null, runAt: "2099-01-10T09:00:00Z", nextRunAt: "2099-01-10T09:00:00Z",
+    };
+    mocks.list.mockResolvedValue([planned]);
+    await render();
+    await choose("Edit");
+    expect(byTestId<HTMLInputElement>("automation-enabled-checkbox")?.checked).toBe(true);
+    await type("automation-name-input", "Check the reports");
+    await press("automation-save-button");
+    expect(mocks.update.mock.calls[0][0]).toMatchObject({ automationId: "automation-a", name: "Check the reports" });
+    expect(mocks.update.mock.calls[0][0].status).toBeUndefined();
+    expect(mocks.update.mock.calls[0][0].runAt).toBeUndefined();
+
+    await choose("Edit");
+    await press("automation-enabled-checkbox");
+    await press("automation-save-button");
+    expect(mocks.update.mock.calls[1][0].status).toBe("paused");
+
+    // The same clock time elsewhere is another time, so it is sent.
+    await choose("Edit");
+    await type("automation-timezone-input", "America/New_York");
+    await press("automation-save-button");
+    expect(mocks.update.mock.calls[2][0]).toMatchObject({ timezone: "America/New_York", status: "active" });
+    expect(mocks.update.mock.calls[2][0].runAt).toMatch(/^2099-01-10T09:00/);
+  });
+
+  it("judges whether a time has passed by the automation's own time zone", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-09-08T10:00:00Z"));
+    // It is 22:00 there.
+    mocks.list.mockResolvedValue([{ ...automation, timezone: "Pacific/Auckland", runAt: "2026-09-08T09:00:00Z" }]);
+    await render();
+    await choose("Edit");
+    await type("automation-runat-input", "2026-09-08T21:59");
+    await press("automation-save-button");
+    expect(mocks.showStatus).toHaveBeenLastCalledWith("Choose a time that hasn't passed yet.", "error", 5000);
+    expect(mocks.update).not.toHaveBeenCalled();
+    // And 06:00 here.
+    await type("automation-timezone-input", "America/New_York");
+    await type("automation-runat-input", "2026-09-08T06:01");
+    await press("automation-save-button");
+    expect(mocks.update.mock.calls[0][0]).toMatchObject({ runAt: "2026-09-08T06:01", timezone: "America/New_York" });
+  });
+
+  it("takes only whole hours as an interval, and says what every hour takes of the daily prompts", async () => {
+    mocks.list.mockResolvedValue([{ ...automation, scheduleKind: "hourly", intervalHours: 24 }]);
+    await render();
+    await choose("Edit");
+    expect(byTestId("automation-interval-hint")).toBeNull();
+    for (const hours of ["0", "0.5", ""]) {
+      await type("automation-interval-input", hours);
+      await press("automation-save-button");
+      expect(mocks.showStatus).toHaveBeenLastCalledWith(
+        "Enter a whole number of hours. Every hour is the fastest repeat.", "error", 5000,
+      );
+      mocks.showStatus.mockClear();
+    }
+    expect(mocks.update).not.toHaveBeenCalled();
+    await type("automation-interval-input", "1");
+    await vi.waitFor(() => expect(byTestId("automation-interval-hint")?.textContent).toBe(
+      "That's 24 runs a day. Instafy AI includes 20 prompts a day, so some won't start.",
+    ));
+    const input = byTestId<HTMLInputElement>("automation-interval-input")!;
+    expect(document.getElementById(input.getAttribute("aria-describedby")!)?.textContent).toContain("24 runs a day");
+    await press("automation-save-button");
+    expect(mocks.update.mock.calls[0][0]).toMatchObject({ scheduleKind: "hourly", intervalHours: 1 });
+  });
+
+  it("says nothing of Instafy AI's prompts to a person whose automations use their own AI", async () => {
+    mocks.requirements.mockResolvedValue({ managedAi: { enabled: true, dailyPromptLimit: 20 }, hasDefaultCredential: true });
+    mocks.list.mockResolvedValue([{ ...automation, scheduleKind: "hourly", intervalHours: 1 }]);
+    await render();
+    await choose("Edit");
+    await vi.waitFor(() => expect(queryClient.getQueryData(["automation-daily-prompts", "user-a"])).toBe(0));
+    expect(byTestId("automation-interval-hint")).toBeNull();
   });
 });

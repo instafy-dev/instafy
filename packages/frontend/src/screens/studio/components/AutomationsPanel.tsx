@@ -32,10 +32,19 @@ import { useStatus } from "../../../status/useStatus";
 import { textTones } from "../../../styles/typography";
 import { useProjects } from "../../../projects/useProjects";
 import { useAuth } from "../../../providers/AuthProvider";
+import { stopConversationJobs } from "../../../services/runtimeController/conversationStop";
 import { ControllerApiError } from "../../../services/runtimeController/core";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
-import { AutomationRunHistoryProvider, AutomationRunStatus } from "./AutomationRunStatus";
-import { getAutomationScheduleLabel } from "./automationRunPresentation";
+import { AutomationIntervalField, INTERVAL_HOURS_ERROR, isWholeHours } from "./AutomationIntervalField";
+import { AutomationRunHistoryProvider, AutomationRunStatus, automationRunHistoryKey } from "./AutomationRunStatus";
+import { DeleteAutomationDialog } from "./DeleteAutomationDialog";
+import {
+  AUTOMATIONS_QUICK_REFRESH_MS,
+  getAutomationScheduleLabel,
+  getAutomationsRefreshDelay,
+  isAutomationLaunching,
+  isOneTimeScheduleOver,
+} from "./automationRunPresentation";
 import {
   LIST_ROW_FOCUS_WITHIN_RING,
   LIST_ROW_SURFACE_BASE,
@@ -188,7 +197,8 @@ function formatDateTimeLocalInTimeZone(date: Date, timeZone: string): string {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
-      hour12: false,
+      // Not hour12: false, which some browsers read as 24:00 for midnight.
+      hourCycle: "h23",
     }).formatToParts(date);
     const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
     const year = get("year");
@@ -286,6 +296,9 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
         throw error;
       }
     },
+    refetchInterval: ({ state }) => getAutomationsRefreshDelay(state.data ?? []),
+    // The interval rests while nobody uses the page, and this catches up.
+    refetchOnWindowFocus: true,
   });
   const loading = automationsQuery.isFetching;
   const errorStatus = automationsQuery.error instanceof ControllerApiError ? automationsQuery.error.status : null;
@@ -300,6 +313,14 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
     () => automationsQuery.data ?? [],
     [automationsQuery.data],
   );
+  // A list that is read every few seconds while a run starts doesn't say so each time.
+  const quickRefresh = getAutomationsRefreshDelay(automations) === AUTOMATIONS_QUICK_REFRESH_MS;
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; stopRun: boolean } | null>(null);
+  const deleting = automations.find(({ id }) => id === pendingDelete?.id) ?? null;
+  useEffect(() => {
+    // Deleted elsewhere, or no longer ours to see: the question doesn't come back with the list.
+    if (!deleting) setPendingDelete(null);
+  }, [deleting]);
   const [editorOpen, setEditorOpen] = useState(false);
   const desktopEditor = useBreakpoint("sm", { freeze: editorOpen });
   const [draft, setDraft] = useState<AutomationDraft>(() => emptyDraft());
@@ -361,9 +382,28 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
       showStatus("Prompt is required.", "error", 3500);
       return;
     }
+    if (draft.scheduleKind === "hourly" && !isWholeHours(draft.intervalHours)) {
+      showStatus(INTERVAL_HOURS_ERROR, "error", 5000);
+      return;
+    }
+    const timezone = draft.timezone.trim() || "UTC";
+    // A one-time run keeps the time it had unless the person changed it or turns the run back on.
+    // The controller takes only a time to come, so sending the old one of a finished run refused
+    // every other edit of it.
+    const before = initialDraft.current;
+    const setsRunAt = draft.scheduleKind === "once" && (
+      !draft.id || before.scheduleKind !== "once" || draft.runAtLocal !== before.runAtLocal ||
+      draft.timezone !== before.timezone || (draft.enabled && !before.enabled)
+    );
+    if (setsRunAt && draft.runAtLocal <= formatDateTimeLocalInTimeZone(new Date(), timezone)) {
+      showStatus("Choose a time that hasn't passed yet.", "error", 5000);
+      return;
+    }
+    // Whether it runs is sent only with a change to it: a one-time run can have finished while the
+    // editor was open, and "active" would start it again.
+    const setsStatus = draft.enabled !== before.enabled || draft.scheduleKind !== before.scheduleKind || setsRunAt;
     setSaving(true);
     try {
-      const timezone = draft.timezone.trim() || "UTC";
       const runtimeProvider = draft.runtimeProvider.trim() || null;
       const status: ControllerAutomationStatus = draft.enabled ? "active" : "paused";
 
@@ -373,7 +413,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
           name,
           promptText,
           scheduleKind: draft.scheduleKind,
-          runAt: draft.scheduleKind === "once" ? draft.runAtLocal : undefined,
+          runAt: setsRunAt ? draft.runAtLocal : undefined,
           intervalHours: draft.scheduleKind === "hourly" ? draft.intervalHours : null,
           byDay: draft.scheduleKind === "weekly" ? draft.byDay : null,
           byHour: draft.scheduleKind === "weekly" ? draft.byHour : null,
@@ -382,7 +422,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
           runtimeMode: draft.runtimeMode,
           runtimeProvider,
           silentWhenNothingToReport: draft.silentWhenNothingToReport,
-          status,
+          status: setsStatus ? status : undefined,
         });
       } else {
         await controllerClient.automations.create({
@@ -390,7 +430,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
           name,
           promptText,
           scheduleKind: draft.scheduleKind,
-          runAt: draft.scheduleKind === "once" ? draft.runAtLocal : undefined,
+          runAt: setsRunAt ? draft.runAtLocal : undefined,
           intervalHours: draft.scheduleKind === "hourly" ? draft.intervalHours : null,
           byDay: draft.scheduleKind === "weekly" ? draft.byDay : null,
           byHour: draft.scheduleKind === "weekly" ? draft.byHour : null,
@@ -431,6 +471,11 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
 
   const handleTogglePause = async (automation: ControllerAutomation) => {
     const nextStatus: ControllerAutomationStatus = automation.status === "paused" ? "active" : "paused";
+    if (nextStatus === "active" && isOneTimeScheduleOver(automation)) {
+      // Its time passed while this menu was on the screen.
+      showStatus("Its time has passed. Run it now, or edit it to choose a new time.", "error", 5000);
+      return;
+    }
     try {
       await controllerClient.automations.update({
         automationId: automation.id,
@@ -446,18 +491,25 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
     }
   };
 
-  const handleDelete = async (automation: ControllerAutomation) => {
-    if (typeof window !== "undefined") {
-      const confirmed = window.confirm(`Delete automation "${automation.name}"?`);
-      if (!confirmed) {
-        return;
-      }
-    }
+  const openDelete = (automation: ControllerAutomation) => {
+    setPendingDelete({ id: automation.id, stopRun: true });
+    // Whether a run still works decides what the dialog offers.
+    void queryClient.invalidateQueries({ queryKey: automationRunHistoryKey(userId, activeProjectId), exact: true });
+  };
+
+  const handleDelete = async (automation: ControllerAutomation, jobIds: string[]) => {
+    setPendingDelete(null);
     try {
-      await controllerClient.automations.delete({ automationId: automation.id });
+      // The automation first, so that its schedule starts nothing in between.
+      if (!await controllerClient.automations.delete({ automationId: automation.id })) {
+        throw new Error("Couldn't delete the automation. Try again.");
+      }
+      const stopped = jobIds.length === 0 || !automation.conversationId ||
+        await stopConversationJobs(automation.conversationId, jobIds).then(({ ok }) => ok, () => false);
       await queryClient.invalidateQueries({ queryKey, exact: true });
       if (!mountedRef.current) return;
-      showStatus("Automation deleted.", "success", 2500);
+      if (stopped) showStatus("Automation deleted.", "success", 2500);
+      else showStatus("Automation deleted, but its run is still going. You can stop it in its thread.", "error", 6000);
     } catch (error) {
       if (!mountedRef.current) return;
       const message = error instanceof Error ? error.message : String(error);
@@ -609,16 +661,12 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
             </div>
           </fieldset>
         ) : (
-          <Field label="Interval hours" htmlFor={`${fieldId}-interval`}>
-            <Input
-              id={`${fieldId}-interval`}
-              type="number"
-              min={1}
-              value={draft.intervalHours}
-              onChange={(e) => setDraft((prev) => ({ ...prev, intervalHours: Number(e.target.value) }))}
-              data-testid="automation-interval-input"
-            />
-          </Field>
+          <AutomationIntervalField
+            id={`${fieldId}-interval`}
+            userId={userId}
+            value={draft.intervalHours}
+            onChange={(intervalHours) => setDraft((prev) => ({ ...prev, intervalHours }))}
+          />
         )}
 
         <div className="grid gap-3 md:grid-cols-2">
@@ -681,9 +729,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
       }
     >
       <div className="space-y-3">
-        {loading ? (
-          <LoadingStatus>{automationsQuery.data === undefined ? "Loading automations…" : "Refreshing automations…"}</LoadingStatus>
-        ) : null}
+        {loading && automationsQuery.data === undefined ? <LoadingStatus>Loading automations…</LoadingStatus> : null}
         {loadError ? (
           <div className="flex flex-wrap items-center gap-3">
             <Text role="alert" tone="danger">{loadError}</Text>
@@ -694,7 +740,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
         ) : null}
         {!activeProjectId ? (
           <Text tone="muted">Select a space to manage automations.</Text>
-        ) : !loading && !loadError && sortedAutomations.length === 0 ? (
+        ) : automationsQuery.data?.length === 0 && !loadError && !automationsQuery.failureReason ? (
           <div className="space-y-1 py-3" data-testid="automations-empty-state">
             <Text variant="bodyStrong" tone="secondary">No automations yet.</Text>
             <Text variant="caption" tone="muted">
@@ -747,7 +793,9 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
                           {lastRun ? (
                             <Text variant="caption" tone="muted">Last launch attempt: {lastRun}</Text>
                           ) : null}
-                          {automation.lastError ? (
+                          {isAutomationLaunching(automation) ? (
+                            <Text variant="caption" tone="muted" data-testid={`automation-launching-${automation.id}`}>Starting a run…</Text>
+                          ) : automation.lastError ? (
                             <Text variant="caption" tone="danger" className="mt-1 line-clamp-2 break-words [overflow-wrap:anywhere]" data-testid={`automation-launch-error-${automation.id}`}>
                               Launch failed: {automation.lastError}
                             </Text>
@@ -786,7 +834,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
                                 } else if (action === "thread") {
                                   openThread(automation);
                                 } else if (action === "delete") {
-                                  void handleDelete(automation);
+                                  openDelete(automation);
                                 }
                               }}
                             >
@@ -800,11 +848,13 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
                                   Edit
                                 </MenuItemContent>
                               </StudioMenuItem>
-                              <StudioMenuItem id="toggle">
-                                <MenuItemContent start={automation.status === "paused" ? <Play className="h-4 w-4" aria-hidden={true} /> : <Pause className="h-4 w-4" aria-hidden={true} />}>
-                                  {automation.status === "paused" ? "Resume" : "Pause"}
-                                </MenuItemContent>
-                              </StudioMenuItem>
+                              {automation.status === "paused" && isOneTimeScheduleOver(automation) ? null : (
+                                <StudioMenuItem id="toggle">
+                                  <MenuItemContent start={automation.status === "paused" ? <Play className="h-4 w-4" aria-hidden={true} /> : <Pause className="h-4 w-4" aria-hidden={true} />}>
+                                    {automation.status === "paused" ? "Resume" : "Pause"}
+                                  </MenuItemContent>
+                                </StudioMenuItem>
+                              )}
                               {automation.conversationId ? (
                                 <>
                                   <StudioMenuSeparator />
@@ -836,8 +886,17 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
               );
             })}
           </div>
+          <DeleteAutomationDialog
+            automation={deleting}
+            stopRun={pendingDelete?.stopRun ?? true}
+            onStopRunChange={(stopRun) => setPendingDelete((prev) => prev && { ...prev, stopRun })}
+            onCancel={() => setPendingDelete(null)}
+            onConfirm={(automation, jobIds) => void handleDelete(automation, jobIds)}
+          />
           </AutomationRunHistoryProvider>
         )}
+        {/* Under the rows: the list also reads itself, and that moves none from under a hand. */}
+        {loading && automationsQuery.data !== undefined && !quickRefresh ? <LoadingStatus>Refreshing automations…</LoadingStatus> : null}
       </div>
 
       {desktopEditor ? (

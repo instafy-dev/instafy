@@ -42,7 +42,7 @@ const GATED_FILES = [
   // History, Unsaved work and the Desktop line.
   resolve(components, "SourceControlDrawer.tsx"),
   resolve(components, "HistoryDrawer.tsx"),
-  resolve(components, "HistoryConfirmDialog.tsx"),
+  resolve(src, "components/aria/StudioConfirmDialog.tsx"),
   resolve(components, "UnsavedWorkSection.tsx"),
   resolve(components, "DesktopChangesLine.tsx"),
   resolve(components, "unsavedWorkPathChecks.ts"),

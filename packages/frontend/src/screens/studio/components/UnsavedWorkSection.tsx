@@ -17,7 +17,7 @@ import {
   visibleUnsavedWorkEntries,
   type UnsavedWorkPathChoice,
 } from "../../../workspace/unsavedWorkStore";
-import { HistoryConfirmDialog } from "./HistoryConfirmDialog";
+import { StudioConfirmDialog } from "../../../components/aria/StudioConfirmDialog";
 import {
   ALREADY_REMOVED_COPY,
   conflictedOnComputerCopy,
@@ -872,7 +872,7 @@ export function UnsavedWorkSection({
         );
       })}
 
-      <HistoryConfirmDialog
+      <StudioConfirmDialog
         isOpen={pendingRemove !== null}
         title={REMOVE_DIALOG.title}
         detail={pendingRemove ? `${unsavedWorkTitle(pendingRemove.kind)}, ${unsavedWorkMetaLine(pendingRemove)}` : null}

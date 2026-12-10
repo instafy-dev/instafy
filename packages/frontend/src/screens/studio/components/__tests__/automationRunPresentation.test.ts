@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { ControllerAutomation } from "../../../../sdk/instafy";
 import type { RunRecord, RunStatus } from "../../../../types";
-import { getAutomationLatestRun, getAutomationRunPresentation, getAutomationScheduleLabel } from "../automationRunPresentation";
+import {
+  AUTOMATIONS_QUICK_REFRESH_MS,
+  getAutomationLatestRun,
+  getAutomationRunPresentation,
+  getAutomationScheduleLabel,
+  getAutomationsRefreshDelay,
+  getAutomationUnfinishedJobs,
+  isAutomationLaunching,
+  isOneTimeScheduleOver,
+} from "../automationRunPresentation";
 
 const automation: ControllerAutomation = {
   id: "automation-a", projectId: "project-a", userId: "user-a", name: "Check reports",
@@ -67,5 +76,84 @@ describe("automation schedule and turn presentation", () => {
     const first = run({ id: "earlier", updatedAt: "2026-09-08T11:00:00Z" });
     const latest = run({ id: "latest", createdAt: "2026-09-08T10:05:00Z", status: "in_progress" });
     expect(getAutomationLatestRun(automation, [latest, first])).toBe(latest);
+  });
+
+  it("calls a one-time schedule over once its time has come, whether it ran or not", () => {
+    const now = Date.parse("2026-09-08T10:00:00Z");
+    expect(isOneTimeScheduleOver(automation, now)).toBe(true);
+    expect(isOneTimeScheduleOver({ ...automation, lastRunAt: null }, now)).toBe(true);
+    expect(isOneTimeScheduleOver(automation, now - 1)).toBe(false);
+    expect(isOneTimeScheduleOver({ ...automation, scheduleKind: "hourly" }, now)).toBe(false);
+    expect(isOneTimeScheduleOver({ ...automation, runAt: null }, now)).toBe(false);
+  });
+});
+
+describe("the jobs an automation still has at work", () => {
+  const job = (digit: number) => `00000000-0000-4000-8000-00000000000${digit}`;
+  const own = (digit: number, overrides: Partial<RunRecord> = {}) => run({
+    id: `run-${digit}`, status: "in_progress", metadata: { automation: { id: automation.id }, jobId: job(digit) }, ...overrides,
+  });
+  /** A run of the same thread that says only which job started its team, as the controller records it. */
+  const started = (digit: number, parent: string, overrides: Partial<RunRecord> = {}) => run({
+    id: `run-${digit}`, status: "in_progress", metadata: { jobId: job(digit), multiAgentPlan: { parentJobId: parent } }, ...overrides,
+  });
+
+  it("are its unfinished runs, an older one included, and nobody else's", () => {
+    expect(getAutomationUnfinishedJobs(automation, [
+      own(1, { createdAt: "2026-09-08T09:00:00Z" }), own(2, { status: "awaiting_approval" }), own(3, { status: "queued" }),
+      own(4, { status: "success" }), own(5, { status: "failed" }), own(6, { status: "canceled" }),
+      own(7, { metadata: { jobId: job(7) } }),
+      own(8, { metadata: { automation: { id: "other-automation" }, jobId: job(8) } }),
+      own(9, { conversationId: "other-thread" }),
+    ])).toEqual([job(1), job(2), job(3)]);
+    // Stopping goes by the exact job. A run that names none can't be asked to stop.
+    expect(getAutomationUnfinishedJobs(automation, [own(1, { metadata: { automation: { id: automation.id } } })])).toEqual([]);
+    expect(getAutomationUnfinishedJobs({ ...automation, conversationId: null }, [own(1, { conversationId: null })])).toEqual([]);
+  });
+
+  it("include the agents its turn started, and theirs", () => {
+    expect(getAutomationUnfinishedJobs(automation, [
+      started(4, job(3)), started(3, job(1), { status: "success" }), started(2, job(1)),
+      own(1, { status: "success" }),
+      // Somebody's own team in the same thread, and one whose first turn is not on the page.
+      own(5, { metadata: { jobId: job(5) } }), started(6, job(5)), started(7, job(9)),
+    ])).toEqual([job(4), job(2)]);
+  });
+
+  it("end when runs name each other as their parent", () => {
+    expect(getAutomationUnfinishedJobs(automation, [started(1, job(2)), started(2, job(1)), started(3, job(3))])).toEqual([]);
+  });
+});
+
+describe("when the list of automations is read again by itself", () => {
+  const now = Date.parse("2026-09-08T12:00:00Z");
+  const at = (ms: number) => new Date(now + ms).toISOString();
+  const due = (ms: number): ControllerAutomation => ({ ...automation, scheduleKind: "hourly", status: "active", nextRunAt: at(ms) });
+
+  it("is soon while a run is starting", () => {
+    const launching = { ...automation, lockedUntil: at(1) };
+    expect(isAutomationLaunching(launching, now)).toBe(true);
+    expect(getAutomationsRefreshDelay([due(3_600_000), launching], now)).toBe(AUTOMATIONS_QUICK_REFRESH_MS);
+    // A launch the controller gave up unlocks nothing, but its lock runs out.
+    expect(isAutomationLaunching({ ...automation, lockedUntil: at(0) }, now)).toBe(false);
+  });
+
+  it("is when the next run is due, within the hour", () => {
+    expect(getAutomationsRefreshDelay([due(1_800_000), due(60_000)], now)).toBe(60_000);
+    expect(getAutomationsRefreshDelay([due(86_400_000)], now)).toBe(3_600_000);
+    expect(getAutomationsRefreshDelay([due(1)], now)).toBe(AUTOMATIONS_QUICK_REFRESH_MS);
+  });
+
+  it("is soon for a run that is a little late, and every minute for one that is held up", () => {
+    expect(getAutomationsRefreshDelay([due(-30_000)], now)).toBe(AUTOMATIONS_QUICK_REFRESH_MS);
+    expect(getAutomationsRefreshDelay([due(-120_000)], now)).toBe(AUTOMATIONS_QUICK_REFRESH_MS);
+    expect(getAutomationsRefreshDelay([due(-120_001)], now)).toBe(60_000);
+    expect(getAutomationsRefreshDelay([due(-600_000), due(3_600_000)], now)).toBe(60_000);
+    expect(getAutomationsRefreshDelay([due(-600_000), due(20_000)], now)).toBe(20_000);
+  });
+
+  it("is never when nothing is scheduled", () => {
+    expect(getAutomationsRefreshDelay([], now)).toBe(false);
+    expect(getAutomationsRefreshDelay([automation, { ...due(60_000), status: "paused" }], now)).toBe(false);
   });
 });

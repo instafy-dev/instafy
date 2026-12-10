@@ -7,16 +7,22 @@ assert.match(origin, /^http:\/\/(127\.0\.0\.1|localhost):\d+$/);
 const browser = await chromium.launch();
 let checks = 0;
 const errors = [];
-async function open(page, { theme = "light", save = "success" } = {}) {
+async function load(page, params = {}) {
   page.on("pageerror", error => errors.push(error.message));
   await page.route("**/*", route => {
     const target = new URL(route.request().url());
     if (target.origin !== origin) return route.abort();
     return route.continue();
   });
-  await page.goto(`${origin}/tests/fixtures/style-followups-automation/index.html?theme=${theme}&save=${save}`);
+  await page.goto(`${origin}/tests/fixtures/style-followups-automation/index.html?${new URLSearchParams(params)}`);
+}
+async function choose(page, action) {
   await page.getByRole("button", { name: "Automation actions", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  await page.getByRole("menuitem", { name: action, exact: true }).click();
+}
+async function open(page, { theme = "light", save = "success" } = {}) {
+  await load(page, { theme, save });
+  await choose(page, "Edit");
   await expect(page.getByRole("dialog", { name: "Automation editor", exact: true })).toBeVisible();
 }
 try {
@@ -34,6 +40,11 @@ try {
     await expect(page.getByTestId("automation-runat-input")).toBeVisible();
     await page.getByText("Interval", { exact: true }).click();
     await expect(page.getByTestId("automation-interval-input")).toHaveValue("4");
+    await expect(page.getByTestId("automation-interval-hint")).toHaveCount(0);
+    await page.getByTestId("automation-interval-input").fill("1");
+    await expect(page.getByTestId("automation-interval-hint")).toContainText("24 runs a day");
+    assert(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1));
+    await page.getByTestId("automation-interval-input").fill("4");
     await page.getByText("Weekly", { exact: true }).click();
     await page.getByRole("button", { name: "Saturday", exact: true }).click();
     await expect(page.getByRole("button", { name: "Saturday", exact: true })).toHaveAttribute("aria-pressed", "true");
@@ -88,6 +99,68 @@ try {
     if (height === 400) { await page.setViewportSize({ width: 390, height: 844 }); await open(page); }
   }
   await page.close();
+  for (const [width, height, theme] of [[1440, 900, "light"], [1440, 900, "dark"], [390, 844, "light"], [320, 568, "dark"]]) {
+    const deleting = await browser.newPage({ viewport: { width, height }, hasTouch: width < 640 });
+    await load(deleting, { theme, run: "working" });
+    const dialog = deleting.getByRole("dialog", { name: "Delete automation? Daily project review", exact: true });
+    const row = deleting.getByTestId("automation-row-review-automation");
+    await choose(deleting, "Delete");
+    await expect(dialog).toBeVisible();
+    const bounds = await dialog.boundingBox();
+    assert(bounds && bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= width + 1 && bounds.y + bounds.height <= height + 1);
+    // The safe choice has the focus, and Escape is that choice.
+    await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
+    await deleting.keyboard.press("Escape");
+    await expect(dialog).not.toBeVisible();
+    await expect(row).toBeVisible();
+    await choose(deleting, "Delete");
+    await expect(deleting.getByTestId("automation-delete-stop-run")).toBeChecked();
+    await expect(dialog).toHaveAccessibleDescription(/^It won't run again\. .*Also stop the run in progress/);
+    await deleting.evaluate(() => window.addEventListener("review:stop", event => { window.stopped = event.detail; }));
+    await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(row).toHaveCount(0);
+    await expect(deleting.getByTestId("status-toast")).toHaveCount(0);
+    assert.deepEqual(await deleting.evaluate(() => window.stopped), {
+      conversationId: "review-thread", jobIds: ["00000000-0000-4000-8000-000000000001"],
+    });
+    console.log(`PASS ${width}x${height} ${theme}: delete asks first and stops the run in progress`);
+    checks += 1;
+    await deleting.close();
+  }
+  const goesOn = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  await load(goesOn, { run: "working", stop: "error" });
+  await choose(goesOn, "Delete");
+  await goesOn.getByTestId("automation-delete-dialog-confirm").click();
+  await expect(goesOn.getByTestId("status-toast")).toContainText("Automation deleted, but its run is still going.");
+  console.log("PASS a run that can't be stopped is named");
+  checks += 1;
+  await goesOn.close();
+  const starting = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await load(starting, { run: "starting" });
+  const startingRow = starting.getByTestId("automation-row-review-automation");
+  await expect(startingRow).toContainText("Starting a run…");
+  await expect(startingRow).toContainText("Turn running", { timeout: 15_000 });
+  await expect(startingRow).not.toContainText("Starting a run…");
+  console.log("PASS a run that starts shows up without a reload");
+  checks += 1;
+  await starting.close();
+  const finished = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  await load(finished, { run: "finished" });
+  await finished.getByRole("button", { name: "Automation actions", exact: true }).click();
+  await expect(finished.getByRole("menuitem")).toHaveText(["Run now", "Edit", "Open thread", "Delete"]);
+  await finished.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  await finished.evaluate(() => window.addEventListener("review:save", event => { window.saved = event.detail; }));
+  await finished.getByTestId("automation-name-input").fill("Review before the release");
+  await finished.getByTestId("automation-save-button").click();
+  const finishedRow = finished.getByTestId("automation-row-review-automation");
+  await expect(finishedRow).toContainText("Review before the release");
+  await expect(finishedRow).toContainText("One-time schedule finished");
+  const saved = await finished.evaluate(() => window.saved);
+  assert.equal(saved.name, "Review before the release");
+  assert(!("status" in saved) && !("runAt" in saved), "An edit of the name must not schedule another run");
+  console.log("PASS a finished one-time automation can be renamed and has no Resume");
+  checks += 1;
+  await finished.close();
   assert.deepEqual(errors, [], "Unexpected browser errors");
   console.log(`${checks} responsive/editor flows passed`);
 } finally {

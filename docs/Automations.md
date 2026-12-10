@@ -85,11 +85,28 @@ and activates the result chat, updating browser history so Back returns to Autom
 The panel loads one shared page of up to 100 recent runs per account and space. Live updates
 only enrich runs returned by that authorized query. If access is denied, history is unavailable,
 or the relevant turn is outside that page, the UI says details are unavailable and offers the
-thread. Missing history does not prove that an automation never ran.
+thread. Missing history does not prove that an automation never ran. When a later read fails, the
+runs already shown stay.
 
 **Turn completed** describes execution status, not whether a bug was fixed or a change deployed.
 The latest update remains visible for context, including when it reports a blocker. Existing
 private result conversations remain private.
+
+The list reads itself again while a run is being started, when the next one is due and when you come
+back to the page, so a new run shows up without a reload. Until then its row says **Starting a
+run…**. That can take a minute when a machine has to start first.
+
+**Delete** asks first. While a run of the automation works or waits, the dialog offers to stop it
+too. Otherwise that run finishes, and its result appears in the thread. It only ever stops the
+automation's own runs and the agents they started, not what somebody asked in the thread themselves.
+Like **Stop** in the chat, it also pauses a goal set in that thread.
+
+The editor takes an interval in whole hours. When a repeat needs at least half of the prompts that
+Instafy AI includes each day, the editor says so.
+
+A one-time automation that has run can still be renamed or reworded, which doesn't run it again. Once
+its time has passed there is no **Resume**: **Run now** starts it at once, and turning it back on in
+**Edit** asks for a time that hasn't passed yet.
 
 ## Share results with your team
 

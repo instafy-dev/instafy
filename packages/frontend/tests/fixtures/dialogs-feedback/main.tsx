@@ -6,7 +6,7 @@ import { Button } from "../../../src/components/Button";
 import { Text } from "../../../src/components/Text";
 import { SegmentedControl } from "../../../src/components/SegmentedControl";
 import { SettingsShell } from "../../../src/screens/studio/components/SettingsShell";
-import { HistoryConfirmDialog } from "../../../src/screens/studio/components/HistoryConfirmDialog";
+import { StudioConfirmDialog } from "../../../src/components/aria/StudioConfirmDialog";
 import { AgentProfileModal } from "../../../src/screens/studio/components/AgentProfileModal";
 import { ComposerInviteModal } from "../../../src/screens/studio/components/ComposerInviteModal";
 import { StudioNewChatButton } from "../../../src/screens/studio/components/StudioNewChatButton";
@@ -108,7 +108,7 @@ function Review() {
       <Button onPress={() => setDialog("invite-public")} data-testid="open-invite-public">Invite from an ordinary chat</Button>
     </div></SettingsShell>}
     <Text role="status" variant="caption" className="px-4" data-testid="review-status">{status}</Text>
-    <HistoryConfirmDialog isOpen={dialog === "history"} title="Remove history entry?" detail="Documentation review · version 24" body="This removes the saved history entry. Files in the current workspace are not changed." cancelLabel="Cancel" confirmLabel="Remove" destructive onCancel={() => setDialog(null)} onConfirm={() => { setDialog(null); setStatus("History removal selected in local review."); }} testId="review-history-confirm" />
+    <StudioConfirmDialog isOpen={dialog === "history"} title="Remove history entry?" detail="Documentation review · version 24" body="This removes the saved history entry. Files in the current workspace are not changed." cancelLabel="Cancel" confirmLabel="Remove" destructive onCancel={() => setDialog(null)} onConfirm={() => { setDialog(null); setStatus("History removal selected in local review."); }} testId="review-history-confirm" />
     <AgentProfileModal isOpen={dialog === "agent"} mode="edit" title="Edit agent" subtitle="Update this agent's profile and behavior." pending={pending}
       handle={handle} onHandleChange={setHandle} handleRequired displayName={name} onDisplayNameChange={setName}
       avatarImageUrl="" onAvatarImageUrlChange={noAction} onAvatarFileChange={noAction} avatarSeed="review-writer"

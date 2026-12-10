@@ -18,7 +18,7 @@ import { useWorkspaceAvailability } from "../../../workspace/WorkspaceAvailabili
 import { refreshUnsavedWork } from "../../../workspace/unsavedWorkStore";
 import type { ActiveWorkspaceVersioning } from "../../../workspace/useActiveWorkspaceVersioning";
 import { DesktopChangesLine } from "./DesktopChangesLine";
-import { HistoryConfirmDialog } from "./HistoryConfirmDialog";
+import { StudioConfirmDialog } from "../../../components/aria/StudioConfirmDialog";
 import { UnsavedWorkSection } from "./UnsavedWorkSection";
 import { PROGRAMMATIC_FOCUS_CLASS, restoreLostFocus } from "./historyFocus";
 import {
@@ -901,7 +901,7 @@ export function HistoryDrawer({
         )}
       </div>
 
-      <HistoryConfirmDialog
+      <StudioConfirmDialog
         isOpen={pendingRevert !== null}
         title={REVERT_DIALOG.title}
         detail={
