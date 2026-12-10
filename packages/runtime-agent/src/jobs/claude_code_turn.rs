@@ -74,10 +74,11 @@ const CHANGES_NOT_SAVED: &str =
 /// The note of a turn whose other changes, the ones no save sends, could not all go into the
 /// space's folder, which stayed locked or could not take a copy: they wait in the turn's folder
 /// for the runtime's next start (11.23).
-const REST_WAITS: &str = "Claude Code's changes that no save sends, such as ignored files, wait in this turn's folder: the space's folder stayed busy or couldn't take them. They go into it when Instafy starts again on this computer.";
+const REST_WAITS: &str = "Some of Claude Code's changes wait in this turn's folder: the space's folder stayed busy or couldn't take them. They go into it when Instafy starts again on this computer.";
 
-/// The note of a turn whose folder keeps `waits` of its other changes for the runtime's next
-/// start ([`REST_WAITS`]); none when nothing waits.
+/// The note of a turn whose folder keeps `waits` of its changes for the runtime's next start: its
+/// other changes, and the versions of files that nothing kept ([`REST_WAITS`]); none when nothing
+/// waits.
 fn rest_waits_step(waits: usize) -> Option<JobMessage> {
     (waits > 0).then(|| {
         status_step(
@@ -898,6 +899,11 @@ fn file_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
+/// Whether `folder`, a turn's, holds a folder at `path`.
+fn a_folder_is_at(folder: &Path, path: &str) -> bool {
+    std::fs::symlink_metadata(folder.join(path)).is_ok_and(|metadata| metadata.is_dir())
+}
+
 impl JobProcessor {
     /// The turn's versions of `paths`, which the space's folder changed too, kept from its folder
     /// (11.23): on a `conflict` recovery ref of the space's repository, else, when the origin
@@ -915,7 +921,18 @@ impl JobProcessor {
         let Some(hold) = self.turn_folders() else {
             return (KeptAt::Nowhere, paths.to_vec());
         };
-        match hold.keep(folder.to_path_buf(), paths.to_vec()).await {
+        // A folder the turn made where the file was holds no version of it, and named here it would
+        // bring every file in it, one the lane filter kept off among them: a save sends its files by
+        // themselves.
+        let versions: Vec<String> = paths
+            .iter()
+            .filter(|path| !a_folder_is_at(folder, path))
+            .cloned()
+            .collect();
+        if versions.is_empty() {
+            return (KeptAt::Nowhere, Vec::new());
+        }
+        match hold.keep(folder.to_path_buf(), versions).await {
             Ok(Some(kept)) => return (KeptAt::Ref(kept.reference), Vec::new()),
             // Nothing to keep: HEAD holds them all already, or a person dismissed them before.
             Ok(None) => return (KeptAt::Nowhere, Vec::new()),
@@ -980,6 +997,24 @@ impl JobProcessor {
             KeptAt::Copies(copies)
         };
         (kept_at, unkept)
+    }
+
+    /// The "Not saved: …" sentences of `paths`, the files of `folder` a save left as the space has
+    /// them: those whose turn's versions are at `kept_at`, then those in `unkept`, and those the
+    /// turn made a folder, of which there is no version ([`Self::keep_turn_folder_versions`]).
+    fn kept_aside_sentences(
+        folder: &Path,
+        paths: &[String],
+        kept_at: &KeptAt,
+        unkept: &[String],
+    ) -> Vec<String> {
+        let (nowhere, kept): (Vec<String>, Vec<String>) = paths
+            .iter()
+            .cloned()
+            .partition(|path| unkept.contains(path) || a_folder_is_at(folder, path));
+        let mut sentences = Self::kept_sentences(&kept, kept_at);
+        sentences.extend(Self::kept_sentences(&nowhere, &KeptAt::Nowhere));
+        sentences
     }
 
     /// The "Not saved: …" sentence of the turn's versions of `paths` and where they are kept.
@@ -1089,7 +1124,7 @@ impl JobProcessor {
         let (_, waits) = turn_folder
             .bring_in_rest(started, space_folder, &rest, &unkept, hold.queue())
             .await;
-        rest_waits_step(waits)
+        rest_waits_step(waits + unkept.len())
     }
 
     /// The save of a turn of its own folder (11.23): what it changed merges into the space's
@@ -1203,18 +1238,12 @@ impl JobProcessor {
                     let (kept_at, left) = self
                         .keep_turn_folder_versions(turn.turn_folder.path(), &outcome.kept)
                         .await;
-                    let kept: Vec<String> = outcome
-                        .kept
-                        .iter()
-                        .filter(|path| !left.contains(path))
-                        .cloned()
-                        .collect();
-                    saving
-                        .not_saved
-                        .extend(Self::kept_sentences(&kept, &kept_at));
-                    saving
-                        .not_saved
-                        .extend(Self::kept_sentences(&left, &KeptAt::Nowhere));
+                    saving.not_saved.extend(Self::kept_aside_sentences(
+                        turn.turn_folder.path(),
+                        &outcome.kept,
+                        &kept_at,
+                        &left,
+                    ));
                     unkept = left;
                 }
                 if !outcome.merged.is_empty() {
@@ -1253,7 +1282,9 @@ impl JobProcessor {
                         ));
                     }
                 }
-                saving.status_steps.extend(rest_waits_step(waits));
+                saving
+                    .status_steps
+                    .extend(rest_waits_step(waits + unkept.len()));
                 files.retain(|file| outcome.saved.contains(&file.workspace_path));
                 saving.files = files;
             }
@@ -1695,6 +1726,43 @@ mod tests {
         assert!(removed(&turn));
     }
 
+    /// The note of a put counts a version that nothing kept, which waits in the turn's folder as
+    /// the rest does: here one under a folder the space made a link, in a space without history.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_put_of_a_turn_says_that_a_version_nothing_kept_waits() {
+        let root = tempfile::tempdir().expect("root");
+        let processor = super::super::tests::test_job_processor(root.path());
+        let space = processor
+            .config
+            .project_workspace_dir(&processor.config.project_id);
+        for folder in [&space, &root.path().join("turn")] {
+            std::fs::create_dir_all(folder.join("lib")).expect("a folder");
+        }
+        let (space, turn, folder, started, _) =
+            a_turn_folder_beside(&processor, root.path(), &["lib/notes.md"], 0).await;
+        std::fs::write(turn.join("lib/notes.md"), "the turn's\n").expect("turn");
+        let elsewhere = root.path().join("elsewhere");
+        std::fs::rename(space.join("lib"), &elsewhere).expect("space");
+        std::os::unix::fs::symlink(&elsewhere, space.join("lib")).expect("a link");
+        let mut server = origin_of(&processor, &space, 1024 * 1024).await;
+        let job = super::super::tests::test_lease_job(None, json!({}));
+        let waits = processor
+            .put_turn_folder_changes(
+                &folder,
+                &started,
+                &space,
+                &space_pages::HeldPages::default(),
+                &job,
+            )
+            .await;
+        server.stop().await.expect("stopped");
+        let note = waits.expect("a note");
+        assert_eq!(note.metadata.expect("metadata")["count"], json!(1));
+        drop(folder);
+        assert_eq!(read(&turn, "lib/notes.md").as_deref(), Some("the turn's\n"));
+    }
+
     /// A change to a file of another chat's page goes back nowhere, whatever the file's name: a
     /// file there whose name `/apply` refuses, which goes with the rest, changed by a command that
     /// pointed at no page, stays as it was in the space's folder, and no note names it. The same
@@ -1915,6 +1983,34 @@ mod tests {
         versions_go_beside_the_files(true).await;
     }
 
+    /// A folder the turn made where a file was holds no version of that file, and a recovery ref
+    /// named by it would hold every file in it, one a save keeps off for a Claude key among them.
+    #[tokio::test]
+    async fn a_folder_the_turn_made_of_a_file_puts_none_of_its_files_onto_a_ref() {
+        let root = tempfile::tempdir().expect("root");
+        let processor = super::super::tests::test_job_processor(root.path());
+        let (space, turn, _folder, _started, _) =
+            a_turn_folder_beside(&processor, root.path(), &["config"], 0).await;
+        std::fs::create_dir_all(space.join(".instafy")).expect("a folder");
+        let saved = turn.to_str().expect("utf8");
+        git_in(&space, &["clone", "-q", "--bare", saved, ".instafy/.git"]);
+        std::fs::write(space.join("config"), "the space's\n").expect("space");
+        std::fs::remove_file(turn.join("config")).expect("turn");
+        std::fs::create_dir(turn.join("config")).expect("turn");
+        std::fs::write(
+            turn.join("config/anthropic.json"),
+            "{\"key\":\"sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUV\"}\n",
+        )
+        .expect("turn");
+        let mut server = origin_of(&processor, &space, 1024 * 1024).await;
+        let (kept, unkept) = processor
+            .keep_turn_folder_versions(&turn, &["config".to_string()])
+            .await;
+        server.stop().await.expect("stopped");
+        assert!(matches!(kept, KeptAt::Nowhere));
+        assert!(unkept.is_empty(), "{unkept:?}");
+    }
+
     /// A turn's version that is the space's last saved one, as of a file the turn took back to it,
     /// is kept already: it gets no copy beside the file, and the turn's folder does not wait for
     /// it. Any other version goes onto a recovery ref of that history.
@@ -1939,6 +2035,39 @@ mod tests {
         assert!(matches!(edited.0, KeptAt::Ref(_)));
         assert!(edited.1.is_empty(), "{:?}", edited.1);
         assert!(!space.join("notes (Claude Code's version).md").exists());
+    }
+
+    /// A path the turn made a folder has no version on the recovery ref, so a save names it by
+    /// itself, as it names one whose version nothing kept.
+    #[test]
+    fn a_folder_the_turn_made_of_a_file_is_not_said_to_be_on_the_ref() {
+        let folder = tempfile::tempdir().expect("folder");
+        std::fs::create_dir(folder.path().join("config")).expect("a folder");
+        for path in ["a.md", "b.md"] {
+            std::fs::write(folder.path().join(path), "the turn's\n").expect("a file");
+        }
+        let paths = ["a.md", "b.md", "config"].map(str::to_string);
+        let kept_at = KeptAt::Ref("refs/instafy/local-recovery/one".to_string());
+        let sentences = JobProcessor::kept_aside_sentences(
+            folder.path(),
+            &paths,
+            &kept_at,
+            &["b.md".to_string()],
+        );
+        assert_eq!(sentences.len(), 2, "{sentences:?}");
+        assert!(
+            sentences[0].contains("a.md")
+                && sentences[0].contains("refs/instafy/local-recovery/one"),
+            "{sentences:?}"
+        );
+        assert!(
+            !sentences[0].contains("config") && !sentences[0].contains("b.md"),
+            "{sentences:?}"
+        );
+        assert!(
+            sentences[1].contains("b.md, config") && !sentences[1].contains("refs/"),
+            "{sentences:?}"
+        );
     }
 
     /// A turn's other changes that wait in its folder get a note, the same one whether the

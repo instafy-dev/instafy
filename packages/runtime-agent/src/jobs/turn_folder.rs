@@ -37,7 +37,7 @@
 //!   locked or cannot take a copy, or a version neither a ref nor a copy kept, keeps the folder for
 //!   the next start, which does only that ([`TurnFolder::bring_in_rest`]).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -438,16 +438,24 @@ fn walk(folder: &Path) -> Walk {
 }
 
 /// The folders of `walks` that hold a repository of their own (a `.git` folder or file), in path
-/// order: what a snapshot leaves out.
+/// order: what a snapshot leaves out. One inside another of them goes with it and is not listed:
+/// git refuses a pathspec inside a submodule the repository tracks.
 fn nested_repos<'a>(walks: impl IntoIterator<Item = &'a Walk>) -> Vec<String> {
-    let mut nested: Vec<String> = walks
+    let nested: BTreeSet<&str> = walks
         .into_iter()
         .flat_map(|walk| walk.keys())
-        .filter_map(|path| path.strip_suffix("/.git").map(str::to_string))
+        .filter_map(|path| path.strip_suffix("/.git"))
         .collect();
-    nested.sort();
-    nested.dedup();
+    let inside_another = |folder: &str| {
+        folder
+            .match_indices('/')
+            .any(|(end, _)| nested.contains(&folder[..end]))
+    };
     nested
+        .iter()
+        .filter(|folder| !inside_another(folder))
+        .map(|folder| folder.to_string())
+        .collect()
 }
 
 /// How a turn folder began, which [`TurnFolder::begin`] writes beside it: its repository, its first
@@ -766,6 +774,7 @@ pub(crate) struct RestChange {
 }
 
 async fn changes_in(repo: &TurnRepo, started: &Started) -> Option<TurnChanges> {
+    use crate::claude_code::saves::name_key;
     let read = async {
         let folder = repo.work_tree.clone();
         let last_walk = tokio::task::spawn_blocking(move || walk(&folder))
@@ -773,7 +782,46 @@ async fn changes_in(repo: &TurnRepo, started: &Started) -> Option<TurnChanges> {
             .map_err(|error| anyhow!("the walk failed: {error}"))?;
         let nested = nested_repos([started.walk.as_ref(), &last_walk]);
         let last_tree = snapshot_tree(repo, &nested).await?;
-        let (files, refused) = changed_files(repo, &started.first_tree, &last_tree).await?;
+        let (mut files, mut refused) = changed_files(repo, &started.first_tree, &last_tree).await?;
+        let last = tree_listing(repo, &last_tree).await?;
+        // The trees leave a nested repository out: they hold the files of it that the space's own
+        // repository tracks as last saved, and the first tree those of one the turn made later as the
+        // turn found them. So neither tells what the turn changed there, and its files are the walk's
+        // to bring in. What is under a link or a file the turn made of a folder stays as the space
+        // holds it: git lists it as removed, and a read of it would go through the link.
+        let in_nested = |path: &str| {
+            nested.iter().any(|folder| {
+                path.strip_prefix(folder.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+            })
+        };
+        // Git lists a file that the turn told it to ignore as removed too, but the file is there:
+        // it is one of the rest now, as any file git ignores, and no save sends it. Where the walk
+        // has no file of that name, the disk says so: git's name for one can differ from the walk's
+        // in how an accent is written. One the turn renamed by letter case alone is on the disk
+        // under its old name too, where the volume ignores case, but git has it under its new name:
+        // that is no file git ignores.
+        let names: HashSet<String> = last.keys().map(|path| name_key(path)).collect();
+        let ignored_now = |path: &str| {
+            let walked = || {
+                last_walk
+                    .get(path)
+                    .is_some_and(|entry| entry.kind != EntryKind::Dir)
+            };
+            let on_the_disk = || {
+                !names.contains(&name_key(path))
+                    && under_folders(&repo.work_tree, path)
+                    && std::fs::symlink_metadata(repo.work_tree.join(path))
+                        .is_ok_and(|metadata| !metadata.is_dir())
+            };
+            !last.contains_key(path) && (walked() || on_the_disk())
+        };
+        let of_the_rest = |path: &str| in_nested(path) || ignored_now(path);
+        files.retain(|file| {
+            !of_the_rest(&file.workspace_path)
+                && under_folders(&repo.work_tree, &file.workspace_path)
+        });
+        refused.retain(|path| !of_the_rest(path) && under_folders(&repo.work_tree, path));
         let paths: Vec<String> = files
             .iter()
             .map(|file| file.workspace_path.clone())
@@ -783,8 +831,8 @@ async fn changes_in(repo: &TurnRepo, started: &Started) -> Option<TurnChanges> {
         // Whatever either tree holds that a save could send is the trees' to tell; what the walks
         // add is the rest, unpublishable files among it.
         let mut tracked: HashSet<String> = first.keys().cloned().collect();
-        tracked.extend(tree_listing(repo, &last_tree).await?.into_keys());
-        tracked.retain(|path| a_save_sends(path));
+        tracked.extend(last.keys().cloned());
+        tracked.retain(|path| a_save_sends(path) && !of_the_rest(path));
         let tracked: HashSet<&str> = tracked.iter().map(String::as_str).collect();
         let mut rest = rest_of(&started.walk, &last_walk, &tracked);
         // A file a save would send but for its name keeps the turn's version beside the space's
@@ -988,9 +1036,12 @@ async fn snapshot_tree(repo: &TurnRepo, nested: &[String]) -> Result<String> {
     // The runtime's own `.instafy/` (its logs, its staging, the controller's pages) is never a
     // turn's to save (`is_reserved_path`), so it is not read at all. Nor is a repository nested in
     // the folder, which `git add` cannot take while it has no commit: its files go with the rest
-    // of the turn's changes ([`bring_back`]).
+    // of the turn's changes ([`bring_back`]). One whose folder the turn made a link or a file is
+    // not named: git reads nothing under either, and refuses a pathspec under a link, whatever it
+    // says, which would leave the turn without a tree, and all its changes in the turn's folder.
     let excluded: Vec<String> = nested
         .iter()
+        .filter(|folder| under_folders(&repo.work_tree, folder))
         .map(|folder| format!(":(top,literal,exclude){folder}"))
         .collect();
     let mut args = vec!["add", "-A", "--", ".", ":(top,exclude).instafy"];
@@ -1228,6 +1279,10 @@ enum Version {
 }
 
 fn version_at(folder: &Path, path: &str) -> Version {
+    // A read under a link would be of what the link points to.
+    if !under_folders(folder, path) {
+        return Version::Other;
+    }
     let absolute = folder.join(path);
     match std::fs::symlink_metadata(&absolute) {
         Ok(metadata) if metadata.is_file() => match std::fs::read(&absolute) {
@@ -1306,6 +1361,11 @@ pub(super) async fn plan_merge(
             Err(error) => Err(error),
         };
         match merged {
+            // A Claude key the space's version holds by now stays on this computer (3.8): the
+            // space keeps its file, and the turn's version is kept.
+            Ok(Some(merged)) if crate::claude_code::saves::holds_claude_token(&merged) => {
+                plan.kept.push(path);
+            }
             Ok(Some(merged)) => {
                 plan.writes.push((path.clone(), merged));
                 plan.expected.insert(path.clone(), current_oid);
@@ -1529,9 +1589,25 @@ fn bring_back_locked(turn_folder: &Path, space_folder: &Path, rest: &[RestChange
         let Some(found) = change.found else {
             continue;
         };
-        if under(&change.path, &stayed_out) || !under_folders(space_folder, &change.path) {
+        // Under a link or a file the turn made of a folder, it stays with that folder, whether git
+        // sees the link or the rest holds it.
+        if under(&change.path, &stayed_out)
+            || !under_folders(turn_folder, &change.path)
+            || !under_folders(space_folder, &change.path)
+        {
             brought.changed_meanwhile.push(change.path.clone());
             continue;
+        }
+        // Gone from the turn's folder too, and not only from the walk. The turn did not remove what
+        // is still there under a name in another letter case. One in a folder that could not be read
+        // stays as well, and is named: the turn may have changed it there.
+        match std::fs::symlink_metadata(turn_folder.join(&change.path)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => continue,
+            Err(_) => {
+                brought.changed_meanwhile.push(change.path.clone());
+                continue;
+            }
         }
         let current = std::fs::symlink_metadata(&target)
             .ok()
@@ -1608,6 +1684,9 @@ enum Beside {
 /// ([`under_folders`]), a missing folder there made first. It goes in through a name of its own,
 /// and under its name only where nothing holds that name ([`copy_beside`]).
 fn keep_beside(turn_folder: &Path, space_folder: &Path, path: &str) -> Beside {
+    if !under_folders(turn_folder, path) {
+        return Beside::Nothing;
+    }
     let source = turn_folder.join(path);
     match std::fs::symlink_metadata(&source) {
         Ok(metadata) if metadata.is_file() => {}
@@ -1994,18 +2073,23 @@ impl ApplyLimits {
 /// each, and its bytes as deflate grows them, by an eighth and 128 bytes at most, whether zlib-rs
 /// or miniz_oxide writes them. That is never less than its size, so the files' total stays within
 /// the four times `archive_bytes` an archive may expand to. A file zip could only take with zip64
-/// never fits.
+/// never fits. A removal of the same file name as a file the turn made that does not fit goes with
+/// it: the two can be a move, which is then saved whole or not at all.
 pub(super) fn past_room(
     folder: &Path,
     files: &mut Vec<CodexFileDescriptor>,
     limits: ApplyLimits,
 ) -> Vec<String> {
     use origin_http_server::apply::{normalize_relative_path, planned_install_parent_keys};
+    fn name_of(path: &str) -> &str {
+        path.rsplit_once('/').map_or(path, |(_, name)| name)
+    }
     // The archive's end record, and zip64's two before it, should it need them.
     let mut archive: u64 = 22 + 56 + 20;
     let (mut entries, mut path_bytes) = (0, 0);
     let mut folders = HashSet::new();
     let mut taken = Vec::new();
+    let mut made: HashSet<String> = HashSet::new();
     files.retain(|file| {
         let path = file.workspace_path.as_str();
         let name = normalize_relative_path(path).map_or(path.len(), |name| name.len());
@@ -2031,10 +2115,24 @@ pub(super) fn past_room(
             archive += bytes;
             folders.extend(above.into_iter().flatten());
         } else {
+            if matches!(&file.change, Some(change) if change.kind == FileChangeKind::Created) {
+                made.insert(name_of(path).to_string());
+            }
             taken.push(path.to_string());
         }
         fits
     });
+    // A file the turn made that does not fit may be where it moved one to: what it removed under
+    // the same name then waits with it, so no save takes the file away without its new place.
+    files.retain(|file| {
+        let moved = matches!(&file.change, Some(change) if change.kind == FileChangeKind::Deleted)
+            && made.contains(name_of(&file.workspace_path));
+        if moved {
+            taken.push(file.workspace_path.clone());
+        }
+        !moved
+    });
+    taken.sort();
     taken
 }
 
@@ -3228,52 +3326,57 @@ mod tests {
     }
 
     /// A folder of the space's that the turn made a link or a file stays whole, as the space's
-    /// folder holds it: the link and the file stay out as changed meanwhile, and so does the
-    /// removal of every file the folder held. None failed, so the turn's folder is done.
+    /// folder holds it, whether git ignores the link and the file too or a pattern with a trailing
+    /// slash leaves them to the save: they stay out as changed meanwhile where they are of the rest,
+    /// and so does the removal of every file the folder held. None failed, so the turn's folder is
+    /// done.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_folder_the_turn_made_a_link_or_a_file_keeps_its_files() {
-        let turn = tempfile::tempdir().expect("turn");
-        let space = tempfile::tempdir().expect("space");
-        repository(turn.path(), &[(".gitignore", "cache\nnode_modules\n")]);
-        let held = ["cache/a.bin", "node_modules/foo/index.js"];
-        for root in [turn.path(), space.path()] {
-            std::fs::create_dir_all(root.join("cache")).expect("cache");
-            std::fs::create_dir_all(root.join("node_modules/foo")).expect("node_modules");
-            for path in held {
-                std::fs::write(root.join(path), "found\n").expect("found");
+        let under = ["cache/a.bin", "data/foo", "data/foo/index.js"];
+        for (ignored, of_the_rest) in [
+            ("cache\ndata\n", vec!["cache", "data"]),
+            ("cache/\ndata/\n", Vec::new()),
+        ] {
+            let turn = tempfile::tempdir().expect("turn");
+            let space = tempfile::tempdir().expect("space");
+            repository(turn.path(), &[(".gitignore", ignored)]);
+            let held = ["cache/a.bin", "data/foo/index.js"];
+            for root in [turn.path(), space.path()] {
+                std::fs::create_dir_all(root.join("cache")).expect("cache");
+                std::fs::create_dir_all(root.join("data/foo")).expect("data");
+                for path in held {
+                    std::fs::write(root.join(path), "found\n").expect("found");
+                }
             }
+            same_times(turn.path(), space.path(), &held);
+            let folder = turn_folder_at(turn.path());
+            let started = folder.begin().await.expect("began");
+            for path in ["cache", "data"] {
+                std::fs::remove_dir_all(turn.path().join(path)).expect("turn");
+            }
+            std::fs::write(turn.path().join("cache"), "one file\n").expect("turn");
+            std::os::unix::fs::symlink(space.path(), turn.path().join("data")).expect("a link");
+            let changes = folder.changes(&started).await.expect("changes");
+            let (brought, waits) = folder
+                .bring_in_rest(&started, space.path(), &changes.rest, &[], async {})
+                .await;
+            let brought = brought.expect("the space's folder was free");
+            let mut named = [&under[..], &of_the_rest[..]].concat();
+            named.sort_unstable();
+            assert_eq!(brought.changed_meanwhile, named, "{ignored:?}");
+            assert!(brought.put.is_empty(), "{brought:?}");
+            assert_eq!(waits, 0, "{brought:?}");
+            for path in held {
+                assert_eq!(
+                    read(space.path().join(path)).as_deref(),
+                    Some("found\n"),
+                    "{ignored:?}: {path}"
+                );
+            }
+            drop(folder);
+            assert!(gone(turn.path()));
         }
-        same_times(turn.path(), space.path(), &held);
-        let folder = turn_folder_at(turn.path());
-        let started = folder.begin().await.expect("began");
-        for path in ["cache", "node_modules"] {
-            std::fs::remove_dir_all(turn.path().join(path)).expect("turn");
-        }
-        std::fs::write(turn.path().join("cache"), "one file\n").expect("turn");
-        std::os::unix::fs::symlink(space.path(), turn.path().join("node_modules")).expect("a link");
-        let changes = folder.changes(&started).await.expect("changes");
-        let (brought, waits) = folder
-            .bring_in_rest(&started, space.path(), &changes.rest, &[], async {})
-            .await;
-        let brought = brought.expect("the space's folder was free");
-        assert_eq!(
-            brought.changed_meanwhile,
-            [
-                "cache",
-                "cache/a.bin",
-                "node_modules",
-                "node_modules/foo",
-                "node_modules/foo/index.js"
-            ]
-        );
-        assert!(brought.put.is_empty(), "{brought:?}");
-        assert_eq!(waits, 0, "{brought:?}");
-        for path in held {
-            assert_eq!(read(space.path().join(path)).as_deref(), Some("found\n"));
-        }
-        drop(folder);
-        assert!(gone(turn.path()));
     }
 
     /// A copy the space's folder cannot take waits in the turn's folder: the bring-back lists it
@@ -4058,8 +4161,8 @@ mod tests {
         assert_eq!(copy.len(), 255);
     }
 
-    /// A file the turn left that became a link before its version goes beside the space's is
-    /// not followed: nothing goes in, and no byte of what it points to.
+    /// A file the turn left that became a link, or whose folder did, before its version goes beside
+    /// the space's is not followed: nothing goes in, and no byte of what the link points to.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_link_swapped_in_where_a_turns_version_was_is_never_followed() {
@@ -4067,15 +4170,24 @@ mod tests {
         let space = tempfile::tempdir().expect("space");
         let outside = tempfile::tempdir().expect("outside");
         std::fs::write(outside.path().join("id"), "a key\n").expect("outside");
-        repository(turn.path(), &[("big.md", "found\n")]);
-        std::fs::write(space.path().join("big.md"), "found\n").expect("space");
-        same_times(turn.path(), space.path(), &["big.md"]);
+        std::fs::write(outside.path().join("big.md"), "private\n").expect("outside");
+        let paths = ["big.md", "lib/big.md"];
+        repository(turn.path(), &paths.map(|path| (path, "found\n")));
+        std::fs::create_dir(space.path().join("lib")).expect("space");
+        for path in paths {
+            std::fs::write(space.path().join(path), "found\n").expect("space");
+        }
+        same_times(turn.path(), space.path(), &paths);
         let folder = turn_folder_at(turn.path());
         let started = folder.begin().await.expect("began");
-        std::fs::write(turn.path().join("big.md"), "the turn's\n").expect("turn");
-        std::fs::write(space.path().join("big.md"), "the space's\n").expect("space");
-        let rest = rest_past_room(turn.path(), &["big.md".to_string()], &started);
-        assert_eq!(rest.len(), 1);
+        for path in paths {
+            std::fs::write(turn.path().join(path), "the turn's\n").expect("turn");
+            std::fs::write(space.path().join(path), "the space's\n").expect("space");
+        }
+        let rest = rest_past_room(turn.path(), &paths.map(str::to_string), &started);
+        assert_eq!(rest.len(), 2);
+        std::fs::remove_dir_all(turn.path().join("lib")).expect("removed");
+        std::os::unix::fs::symlink(outside.path(), turn.path().join("lib")).expect("a link");
         std::fs::remove_file(turn.path().join("big.md")).expect("removed");
         std::os::unix::fs::symlink(outside.path().join("id"), turn.path().join("big.md"))
             .expect("a link");
@@ -4084,10 +4196,16 @@ mod tests {
             .await;
         let brought = brought.expect("free");
         assert!(brought.kept_beside.is_empty(), "{brought:?}");
-        assert_eq!(brought.changed_meanwhile, ["big.md"]);
-        assert!(
-            std::fs::symlink_metadata(space.path().join("big (Claude Code's version).md")).is_err()
-        );
+        assert_eq!(brought.changed_meanwhile, paths);
+        for copy in [
+            "big (Claude Code's version).md",
+            "lib/big (Claude Code's version).md",
+        ] {
+            assert!(
+                std::fs::symlink_metadata(space.path().join(copy)).is_err(),
+                "{copy}"
+            );
+        }
     }
 
     /// A copy beside a file takes no link at its source, and never replaces what holds its name.
@@ -4166,6 +4284,425 @@ mod tests {
             );
             assert!(gone(turn.path()), "{way}");
         }
+    }
+
+    /// Two files whose names differ by letter case alone, on a volume that tells them apart: the one
+    /// the turn told git to ignore goes with the rest, though git still has the other.
+    #[tokio::test]
+    async fn a_file_git_ignores_now_is_not_taken_for_another_of_its_name_in_another_case() {
+        let turn = tempfile::tempdir().expect("turn");
+        repository(
+            turn.path(),
+            &[(".gitignore", "dist/\n"), ("notes.md", "found\n")],
+        );
+        if std::fs::symlink_metadata(turn.path().join("Notes.md")).is_ok() {
+            eprintln!("skipped: this volume ignores letter case");
+            return;
+        }
+        std::fs::write(turn.path().join("Notes.md"), "found\n").expect("file");
+        let folder = turn_folder_at(turn.path());
+        let started = folder.begin().await.expect("began");
+        std::fs::write(turn.path().join(".gitignore"), "dist/\n/Notes.md\n").expect("turn");
+        let changes = folder.changes(&started).await.expect("changes");
+        assert_eq!(
+            paths(&changes.files),
+            [(".gitignore".to_string(), "changed".to_string())]
+        );
+        assert!(changes.rest.is_empty(), "{:?}", changes.rest);
+        folder.done();
+    }
+
+    /// A file git had not recorded yet that the turn renamed by letter case alone, on a volume that
+    /// ignores case: git lists its old name as removed and the disk still answers to it, but the
+    /// turn did not tell git to ignore it, so a save still sends what the turn wrote there.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_file_renamed_by_letter_case_alone_is_still_saved() {
+        let turn = tempfile::tempdir().expect("turn");
+        let space = tempfile::tempdir().expect("space");
+        repository(turn.path(), &[("a.md", "found\n")]);
+        for root in [turn.path(), space.path()] {
+            std::fs::write(root.join("Notes.md"), "found\n").expect("file");
+        }
+        if std::fs::symlink_metadata(turn.path().join("NOTES.md")).is_err() {
+            eprintln!("skipped: this volume tells letter case apart");
+            return;
+        }
+        let folder = turn_folder_at(turn.path());
+        let started = folder.begin().await.expect("began");
+        let renamed = turn.path().join("notes.md");
+        std::fs::rename(turn.path().join("Notes.md"), &renamed).expect("turn");
+        std::fs::write(&renamed, "the turn's\n").expect("turn");
+        let changes = folder.changes(&started).await.expect("changes");
+        let plan = plan_merge(
+            &folder,
+            space.path(),
+            &changes.files,
+            &changes.found,
+            "Claude Code",
+        )
+        .await
+        .expect("a plan");
+        assert_eq!(
+            plan.writes,
+            [("Notes.md".to_string(), b"the turn's\n".to_vec())]
+        );
+        folder.done();
+    }
+
+    /// A folder the turn renamed by letter case alone, on a volume that ignores case: git sees no
+    /// change and the walk reads every file in it as gone and new, but none of them was removed, so
+    /// the space's ignored files stay.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_folder_renamed_by_letter_case_alone_keeps_its_ignored_files() {
+        let turn = tempfile::tempdir().expect("turn");
+        let space = tempfile::tempdir().expect("space");
+        repository(
+            turn.path(),
+            &[(".gitignore", "*.env\n"), ("Backend/app.py", "app\n")],
+        );
+        std::fs::create_dir(space.path().join("Backend")).expect("space");
+        for root in [turn.path(), space.path()] {
+            std::fs::write(root.join("Backend/app.py"), "app\n").expect("file");
+            std::fs::write(root.join("Backend/local.env"), "found\n").expect("file");
+        }
+        if std::fs::symlink_metadata(turn.path().join("BACKEND")).is_err() {
+            eprintln!("skipped: this volume tells letter case apart");
+            return;
+        }
+        same_times(
+            turn.path(),
+            space.path(),
+            &["Backend/app.py", "Backend/local.env"],
+        );
+        let folder = turn_folder_at(turn.path());
+        let started = folder.begin().await.expect("began");
+        for (from, to) in [("Backend", "renaming"), ("renaming", "backend")] {
+            std::fs::rename(turn.path().join(from), turn.path().join(to)).expect("turn");
+        }
+        let changes = folder.changes(&started).await.expect("changes");
+        let (brought, waits) = folder
+            .bring_in_rest(&started, space.path(), &changes.rest, &[], async {})
+            .await;
+        assert_eq!(waits, 0, "{brought:?}");
+        assert_eq!(
+            read(space.path().join("Backend/local.env")).as_deref(),
+            Some("found\n")
+        );
+        let brought = brought.expect("the space's folder was free");
+        assert!(
+            brought
+                .changed_meanwhile
+                .iter()
+                .all(|path| path.starts_with("backend/")),
+            "{brought:?}"
+        );
+        drop(folder);
+        assert!(gone(turn.path()));
+    }
+
+    /// What the walk no longer finds is removed from the space's folder only where the turn's
+    /// folder lacks it too: not a file of a folder the turn left without permission to search it,
+    /// which no note names, as the turn changed nothing there.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_the_turns_folder_still_holds_is_not_removed_from_the_spaces() {
+        use std::os::unix::fs::PermissionsExt;
+        let turn = tempfile::tempdir().expect("turn");
+        let space = tempfile::tempdir().expect("space");
+        repository(turn.path(), &[(".gitignore", "certs/\n")]);
+        let held = "certs/server.key";
+        for root in [turn.path(), space.path()] {
+            std::fs::create_dir(root.join("certs")).expect("dir");
+            std::fs::write(root.join(held), "found\n").expect("file");
+        }
+        same_times(turn.path(), space.path(), &[held]);
+        let folder = turn_folder_at(turn.path());
+        let started = folder.begin().await.expect("began");
+        let mode = |mode: u32| {
+            std::fs::set_permissions(
+                turn.path().join("certs"),
+                std::fs::Permissions::from_mode(mode),
+            )
+            .expect("mode")
+        };
+        mode(0o600);
+        let changes = folder.changes(&started).await.expect("changes");
+        let (brought, _) = folder
+            .bring_in_rest(&started, space.path(), &changes.rest, &[], async {})
+            .await;
+        mode(0o755);
+        let brought = brought.expect("the space's folder was free");
+        assert_eq!(read(space.path().join(held)).as_deref(), Some("found\n"));
+        assert_eq!(brought.changed_meanwhile, [held], "{brought:?}");
+        drop(folder);
+        assert!(gone(turn.path()));
+    }
+
+    /// Files of a folder the turn made a link stay as the space holds them: git lists them as
+    /// removed, but a read of them would go through the link, to files outside the space.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn no_version_is_read_through_a_link_the_turn_made_of_a_folder() {
+        let turn = tempfile::tempdir().expect("turn");
+        let outside = tempfile::tempdir().expect("outside");
+        std::fs::write(outside.path().join("README.md"), "private\n").expect("outside");
+        repository(
+            turn.path(),
+            &[
+                ("docs/README.md", "found\n"),
+                ("docs/old.md", "found\n"),
+                ("a.md", "a\n"),
+            ],
+        );
+        let folder = turn_folder_at(turn.path());
+        let started = folder.begin().await.expect("began");
+        std::fs::remove_dir_all(turn.path().join("docs")).expect("turn");
+        std::os::unix::fs::symlink(outside.path(), turn.path().join("docs")).expect("a link");
+        std::fs::write(turn.path().join("a.md"), "edited\n").expect("turn");
+        let changes = folder.changes(&started).await.expect("changes");
+        let sent: Vec<&str> = changes
+            .files
+            .iter()
+            .map(|file| file.workspace_path.as_str())
+            .collect();
+        // The link itself is listed, and stays out as no save takes one.
+        assert_eq!(sent, ["a.md", "docs"]);
+        assert!(
+            changes
+                .rest
+                .iter()
+                .all(|change| !change.path.starts_with("docs/")),
+            "{:?}",
+            changes.rest
+        );
+        assert_eq!(version_at(turn.path(), "docs/README.md"), Version::Other);
+        folder.done();
+    }
+
+    /// A nested repository whose files the space's own repository tracks, as `npx create-next-app
+    /// web` then a save leaves it, or one the turn makes of a folder the space had changed unsaved:
+    /// the last tree never reads it, so the walk brings the turn's changes to its files in, and no
+    /// save sends them.
+    #[tokio::test]
+    async fn a_nested_repository_the_space_tracks_brings_its_files_in() {
+        for made_by_the_turn in [false, true] {
+            let turn = tempfile::tempdir().expect("turn");
+            let space = tempfile::tempdir().expect("space");
+            repository(
+                turn.path(),
+                &[("web/page.tsx", "saved\n"), ("web/old.ts", "old\n")],
+            );
+            let web = turn.path().join("web");
+            std::fs::write(web.join("page.tsx"), "unsaved\n").expect("turn");
+            if !made_by_the_turn {
+                git_in(&web, &["init", "-q", "-b", "main"]);
+            }
+            std::fs::create_dir(space.path().join("web")).expect("space");
+            std::fs::write(space.path().join("web/page.tsx"), "unsaved\n").expect("space");
+            std::fs::write(space.path().join("web/old.ts"), "old\n").expect("space");
+            same_times(turn.path(), space.path(), &["web/page.tsx", "web/old.ts"]);
+            let folder = turn_folder_at(turn.path());
+            let started = folder.begin().await.expect("began");
+            if made_by_the_turn {
+                git_in(&web, &["init", "-q", "-b", "main"]);
+            }
+            std::fs::write(web.join("page.tsx"), "the turn's\n").expect("turn");
+            std::fs::remove_file(web.join("old.ts")).expect("turn");
+            let changes = folder.changes(&started).await.expect("changes");
+            assert!(
+                changes
+                    .files
+                    .iter()
+                    .all(|file| !file.workspace_path.starts_with("web/")),
+                "made by the turn: {made_by_the_turn}, {:?}",
+                changes.files
+            );
+            let (brought, waits) = folder
+                .bring_in_rest(&started, space.path(), &changes.rest, &[], async {})
+                .await;
+            assert_eq!(waits, 0, "{brought:?}");
+            assert_eq!(
+                read(space.path().join("web/page.tsx")).as_deref(),
+                Some("the turn's\n"),
+                "made by the turn: {made_by_the_turn}, {brought:?}"
+            );
+            assert!(std::fs::symlink_metadata(space.path().join("web/old.ts")).is_err());
+            drop(folder);
+            assert!(gone(turn.path()));
+        }
+    }
+
+    /// A space whose repository tracks a submodule that holds a repository of its own, as a recursive
+    /// clone leaves it: git refuses to leave out a path inside a submodule, so the inner one goes with
+    /// the outer, and a turn begins there. What it changed in either is the walk's to bring in.
+    #[tokio::test]
+    async fn a_repository_inside_a_submodule_keeps_no_turn_from_beginning() {
+        let turn = tempfile::tempdir().expect("turn");
+        let submodule = turn.path().join("vendor/lib");
+        std::fs::create_dir_all(&submodule).expect("a folder");
+        repository(&submodule, &[("lib.txt", "found\n")]);
+        // Its `git add -A` takes the folder as a submodule.
+        repository(turn.path(), &[("README.md", "found\n")]);
+        let inner = submodule.join("deps/inner");
+        std::fs::create_dir_all(&inner).expect("a folder");
+        repository(&inner, &[("inner.txt", "found\n")]);
+        let folder = turn_folder_at(turn.path());
+        let started = folder.begin().await.expect("began");
+        for file in [
+            "README.md",
+            "vendor/lib/lib.txt",
+            "vendor/lib/deps/inner/inner.txt",
+        ] {
+            std::fs::write(turn.path().join(file), "the turn's\n").expect("turn");
+        }
+        let changes = folder.changes(&started).await.expect("changes");
+        let sent: Vec<&str> = changes
+            .files
+            .iter()
+            .map(|file| file.workspace_path.as_str())
+            .collect();
+        assert_eq!(sent, ["README.md"]);
+        let rest: Vec<&str> = changes
+            .rest
+            .iter()
+            .map(|change| change.path.as_str())
+            .collect();
+        assert_eq!(
+            rest,
+            ["vendor/lib/deps/inner/inner.txt", "vendor/lib/lib.txt"]
+        );
+        folder.done();
+    }
+
+    /// A folder that holds a nested repository, which the turn made a link: git refuses to leave out
+    /// a path under a link, so the last tree no longer names the repository, and the turn's other
+    /// changes are read all the same.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_made_of_a_nested_repositorys_folder_strands_no_change() {
+        let turn = tempfile::tempdir().expect("turn");
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        repository(turn.path(), &[("README.md", "found\n")]);
+        let nested = turn.path().join("packages/app");
+        std::fs::create_dir_all(&nested).expect("a folder");
+        repository(&nested, &[("page.tsx", "found\n")]);
+        let folder = turn_folder_at(turn.path());
+        let started = folder.begin().await.expect("began");
+        std::fs::remove_dir_all(turn.path().join("packages")).expect("turn");
+        std::os::unix::fs::symlink(elsewhere.path(), turn.path().join("packages")).expect("a link");
+        std::fs::write(turn.path().join("README.md"), "the turn's\n").expect("turn");
+        let changes = folder.changes(&started).await.expect("changes");
+        let sent: Vec<&str> = changes
+            .files
+            .iter()
+            .map(|file| file.workspace_path.as_str())
+            .collect();
+        assert_eq!(sent, ["README.md", "packages"]);
+        folder.done();
+    }
+
+    /// A file that was there when the turn began and that the turn told git to ignore is one of the
+    /// rest: git lists it as removed, but no save sends it, and a change the turn made to it too
+    /// goes in unsaved.
+    #[tokio::test]
+    async fn a_file_the_turn_told_git_to_ignore_goes_with_the_rest() {
+        let turn = tempfile::tempdir().expect("turn");
+        let space = tempfile::tempdir().expect("space");
+        repository(turn.path(), &[(".gitignore", "dist/\n")]);
+        // Git on a Mac writes the last one's accent as one character, the disk as two.
+        let ignored = ["edited.local", "untouched.local", "cafe\u{301}.local"];
+        for root in [turn.path(), space.path()] {
+            for path in ignored {
+                std::fs::write(root.join(path), "found\n").expect("file");
+            }
+        }
+        same_times(turn.path(), space.path(), &ignored);
+        let folder = turn_folder_at(turn.path());
+        let started = folder.begin().await.expect("began");
+        std::fs::write(turn.path().join(".gitignore"), "dist/\n*.local\n").expect("turn");
+        std::fs::write(turn.path().join("edited.local"), "the turn's\n").expect("turn");
+        let changes = folder.changes(&started).await.expect("changes");
+        let sent: Vec<&str> = changes
+            .files
+            .iter()
+            .map(|file| file.workspace_path.as_str())
+            .collect();
+        assert_eq!(sent, [".gitignore"]);
+        let (brought, waits) = folder
+            .bring_in_rest(&started, space.path(), &changes.rest, &[], async {})
+            .await;
+        assert_eq!(waits, 0, "{brought:?}");
+        assert_eq!(
+            ignored.map(|path| read(space.path().join(path))),
+            ["the turn's\n", "found\n", "found\n"].map(|content| Some(content.to_string())),
+            "{brought:?}"
+        );
+        drop(folder);
+        assert!(gone(turn.path()));
+    }
+
+    /// A file the turn moved to a place that does not fit one save waits with its removal from the
+    /// old one, so no save takes it away without its new place. An unrelated removal still goes.
+    #[test]
+    fn a_move_that_does_not_fit_one_save_waits_whole() {
+        let turn = tempfile::tempdir().expect("turn");
+        std::fs::create_dir(turn.path().join("new")).expect("turn");
+        std::fs::write(turn.path().join("new/big.bin"), noise(1 << 16)).expect("turn");
+        let moved = || {
+            [
+                ("new/big.bin", FileChangeKind::Created),
+                ("notes.md", FileChangeKind::Deleted),
+                ("old/big.bin", FileChangeKind::Deleted),
+            ]
+            .map(|(path, kind)| changed_file(path.to_string(), kind))
+            .to_vec()
+        };
+        let small = ApplyLimits {
+            archive_bytes: 1 << 15,
+            ..ROOMY
+        };
+        let mut files = moved();
+        assert_eq!(
+            past_room(turn.path(), &mut files, small),
+            ["new/big.bin", "old/big.bin"]
+        );
+        let sent: Vec<&str> = files
+            .iter()
+            .map(|file| file.workspace_path.as_str())
+            .collect();
+        assert_eq!(sent, ["notes.md"]);
+        assert!(past_room(turn.path(), &mut moved(), ROOMY).is_empty());
+    }
+
+    /// A merge never sends a Claude key that the space's version holds by now: the space keeps its
+    /// file, and the turn's version is kept.
+    #[tokio::test]
+    async fn a_merge_sends_no_claude_key_of_the_spaces_version() {
+        let turn_dir = tempfile::tempdir().expect("turn");
+        let space = tempfile::tempdir().expect("space");
+        let shared = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
+        repository(turn_dir.path(), &[("setup.md", shared)]);
+        let turn = turn_folder_at(turn_dir.path());
+        let started = turn.begin().await.expect("began");
+        std::fs::write(
+            turn_dir.path().join("setup.md"),
+            shared.replace("two\n", "TWO, by the turn\n"),
+        )
+        .expect("turn");
+        std::fs::write(
+            space.path().join("setup.md"),
+            shared.replace("six\n", "six\nsk-ant-api03-ABCDEFGHIJKLMNOPQRSTUV\n"),
+        )
+        .expect("space");
+        let changes = turn.changes(&started).await.expect("changes");
+        let plan = plan_merge(&turn, space.path(), &changes.files, &changes.found, "alpha")
+            .await
+            .expect("a plan");
+        assert_eq!(plan.kept, ["setup.md"]);
+        assert!(plan.writes.is_empty() && plan.merged.is_empty());
+        turn.done();
     }
 
     /// A copy on its way into the space's folder has a name beside its own that no save and no put
