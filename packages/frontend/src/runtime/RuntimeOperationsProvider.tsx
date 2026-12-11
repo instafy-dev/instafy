@@ -559,7 +559,7 @@ export function RuntimeOperationsProvider({
         if (!entry.isLocal) {
           const newRuntime = await ensureHostedRuntime({ insteadOf: runtimeId });
           if (newRuntime) {
-            showStatus("Using a hosted machine instead.", "info", 3000);
+            showStatus("Starting a hosted machine…", "info", 3000);
             return true;
           }
         }

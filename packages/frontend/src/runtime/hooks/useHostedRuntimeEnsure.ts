@@ -36,7 +36,11 @@ export interface EnsureHostedRuntimeOptions {
    * minutes instead of handing it back. Sent only on the user's own retry.
    */
   replaceStalledLaunch?: boolean;
-  /** A machine whose start just failed, so that another one is asked for. */
+  /**
+   * A machine the request does not name: its start just failed, or it can't do
+   * what one is needed for. The request then names the picked machine, or goes
+   * by the name of the space's own, which can be the one that just failed.
+   */
   insteadOf?: string;
 }
 
@@ -331,7 +335,7 @@ export function useHostedRuntimeEnsure({
             onAction: showDesktopRuntimeHelp,
           },
         );
-      } else if (replaceStalledLaunch && !limitDetails) {
+      } else if (replaceStalledLaunch && !limitDetails && !hostedRuntimeUp) {
         // A retry the user pressed must answer. A runtime limit already
         // explains itself where the message waits.
         showStatus(STALLED_LAUNCH_RETRY_FAILED_MESSAGE, "warning", 5000);

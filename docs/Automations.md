@@ -107,8 +107,10 @@ rejected.
   started when it is off.
 
 An `auto` or `hosted` run waits for the hosted machine that was started for it, also while its
-owner's own computer is up. If its start fails, or it hasn't come up after 15 minutes, another
-machine that is up takes the run.
+owner's own computer is up. When that start is refused or fails, the run ends there: a notice in its
+chat says why, and nothing is queued. When the machine was started but hasn't come up after 15
+minutes, another machine that is up takes the run, if it is on the owner's own AI. One on Instafy AI
+waits until a hosted machine is started again.
 
 Instafy AI never runs on a person's own computer (see [Credits and billing](Credits-Billing.md)).
 When an `auto` run on Instafy AI comes to its owner's computer, it goes to the space's newest

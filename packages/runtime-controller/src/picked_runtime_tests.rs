@@ -101,6 +101,37 @@ impl PickedSpace {
         Ok(())
     }
 
+    /// Add a hosted machine to the space that stopped a day ago.
+    async fn add_a_stopped_machine(&self) -> anyhow::Result<Uuid> {
+        let runtime_id = Uuid::new_v4();
+        sql(
+            &self.space.managed.pool,
+            "insert into runtimes (id, project_id, provider, status, idle_ttl_seconds, updated_at)
+             values ($1, $2, $3, 'stopped', 600, now() - interval '1 day')",
+            &[
+                &runtime_id,
+                &self.space.managed.project_id,
+                &self.space.state.provider_registry.default_provider_id(),
+            ],
+        )
+        .await?;
+        Ok(runtime_id)
+    }
+
+    /// Pick `runtime_id` for the space, as a person does in Machines.
+    async fn pick(&self, runtime_id: Uuid) {
+        self.space
+            .state
+            .runtime_preferences
+            .set(
+                self.space.managed.project_id,
+                Some(runtime_id),
+                Some("user".to_string()),
+                None,
+            )
+            .await;
+    }
+
     /// Send the owner's message to `agents`, which names no machine. Returns
     /// its run and its jobs.
     async fn send(&self, agents: &[&str]) -> anyhow::Result<dispatch::DispatchPromptResponse> {
@@ -270,7 +301,7 @@ impl PickedSpace {
     fn on_the_owners_computer(&self) -> (Option<String>, serde_json::Value) {
         (
             Some(
-                "The hosted machine couldn't start, so this runs on the sender's computer."
+                "The hosted machine couldn't start, so the sender's computer runs this while it's on."
                     .to_string(),
             ),
             json!({ "kind": "computer", "ownerUserId": self.space.managed.owner_user_id }),
@@ -992,34 +1023,16 @@ async fn the_machine_list_keeps_the_picked_machine_while_it_is_off() -> anyhow::
     };
     let picked = PickedSpace::seed(pool, "listed-pick").await?;
     let test_result: anyhow::Result<()> = async {
-        let state = &picked.space.state;
-        let project_id = picked.space.managed.project_id;
-        let (one, another) = (Uuid::new_v4(), Uuid::new_v4());
-        for runtime_id in [one, another] {
-            sql(
-                &picked.space.managed.pool,
-                "insert into runtimes
-                     (id, project_id, provider, status, idle_ttl_seconds, updated_at)
-                 values ($1, $2, $3, 'stopped', 600, now() - interval '1 day')",
-                &[
-                    &runtime_id,
-                    &project_id,
-                    &state.provider_registry.default_provider_id(),
-                ],
-            )
-            .await?;
-        }
+        let one = picked.add_a_stopped_machine().await?;
+        let another = picked.add_a_stopped_machine().await?;
         // The picked machine, and for each of the two whether it is listed as
         // the picked one, or not listed.
         for (pick, listed) in [
             (one, [Some(json!(true)), None]),
             (picked.space.hosted(), [None, None]),
         ] {
-            state
-                .runtime_preferences
-                .set(project_id, Some(pick), Some("user".to_string()), None)
-                .await;
-            runtime::sweep_idle_activity(state).await?;
+            picked.pick(pick).await;
+            runtime::sweep_idle_activity(&picked.space.state).await?;
             let list = picked
                 .space
                 .request(runtime::router(), "GET", "runtime/status", json!(null))
@@ -1033,6 +1046,86 @@ async fn the_machine_list_keeps_the_picked_machine_while_it_is_off() -> anyhow::
                         .map(|entry| entry["isPreferred"].clone())
                 }),
                 listed
+            );
+        }
+        Ok(())
+    }
+    .await;
+    let cleanup = picked.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+/// Work that is pinned to the picked machine stays with it at first, as its own
+/// message may be about to start the machine. When that has been off for a
+/// while, the clean-up lets go of the work, and leaves the machine on the list.
+/// Other spaces' picked machines, which have been off for longer, do not hold
+/// that up.
+#[tokio::test]
+async fn work_pinned_to_the_picked_machine_is_let_go_once_it_is_off() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping work pinned to the pick test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let picked = PickedSpace::seed(pool, "pinned-to-pick").await?;
+    let test_result: anyhow::Result<()> = async {
+        let state = &picked.space.state;
+        let pool = &picked.space.managed.pool;
+        // As many as one clean-up takes, and off for longer.
+        let others: Vec<Uuid> = sql_one(
+            pool,
+            "with added as (
+                 insert into runtimes (project_id, provider, status, idle_ttl_seconds, updated_at)
+                 select $1, $2, 'stopped', 600, now() - interval '2 days'
+                 from generate_series(1, 50)
+                 returning id
+             )
+             select array_agg(id) from added",
+            &[
+                &picked.other_space,
+                &state.provider_registry.default_provider_id(),
+            ],
+        )
+        .await?;
+        for other in others {
+            state
+                .runtime_preferences
+                .set(Uuid::new_v4(), Some(other), Some("user".to_string()), None)
+                .await;
+        }
+        let pick = picked.add_a_stopped_machine().await?;
+        picked.pick(pick).await;
+
+        let job_id = Uuid::new_v4();
+        sql(
+            pool,
+            "insert into agent_jobs (id, project_id, status, payload, target_runtime_id)
+             values ($1, $2, 'queued', '{}'::jsonb, $3)",
+            &[&job_id, &picked.space.managed.project_id, &pick],
+        )
+        .await?;
+        for (queued_for, pinned_to) in [("0 seconds", Some(pick)), ("31 seconds", None)] {
+            sql(
+                pool,
+                "update agent_jobs set created_at = now() - $2::text::interval where id = $1",
+                &[&job_id, &queued_for],
+            )
+            .await?;
+            runtime::sweep_idle_activity(state).await?;
+            assert_eq!(
+                sql_one::<Option<Uuid>>(
+                    pool,
+                    "select target_runtime_id from agent_jobs where id = $1 and status = 'queued'",
+                    &[&job_id],
+                )
+                .await?,
+                pinned_to,
+                "queued for {queued_for}"
+            );
+            assert_eq!(
+                sql_one::<String>(pool, "select status from runtimes where id = $1", &[&pick],)
+                    .await?,
+                "stopped"
             );
         }
         Ok(())
@@ -1098,6 +1191,45 @@ async fn an_automations_run_waits_for_the_hosted_machine_it_started() -> anyhow:
             NOTHING,
             "the run waits for the hosted machine, which is starting"
         );
+        Ok(())
+    }
+    .await;
+    let cleanup = picked.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+/// The picked machine is off and gets started for an automation's run, not one
+/// that left the list since, whose removal is the newest change to any of the
+/// space's machines. A lease that its last stop left behind is released first.
+#[tokio::test]
+async fn an_automation_starts_the_picked_machine_rather_than_a_removed_one() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping removed machine automation test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let picked = PickedSpace::seed(pool, "removed-machine").await?;
+    let test_result: anyhow::Result<()> = async {
+        let pool = &picked.space.managed.pool;
+        let pick = picked.add_a_stopped_machine().await?;
+        picked.pick(pick).await;
+        for launches in [1, 2] {
+            sql(
+                pool,
+                "update runtimes set status = 'removed' where id = $1",
+                &[&picked.space.hosted()],
+            )
+            .await?;
+            assert_eq!(
+                picked
+                    .space
+                    .run_automation("hosted", None, &[OWN_AI])
+                    .await?,
+                Ok(vec![Some(pick)])
+            );
+            assert_eq!(picked.launches().await, launches);
+            stop_runtime(pool, &pick).await?;
+        }
         Ok(())
     }
     .await;

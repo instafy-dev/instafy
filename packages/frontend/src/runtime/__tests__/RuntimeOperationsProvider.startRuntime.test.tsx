@@ -115,5 +115,5 @@ it("asks for another hosted machine, not again for the picked one, when its star
   expect(mocks.ensure.mock.calls.map(([{ runtimeId, displayName }]) => ({ runtimeId, displayName }))).toEqual([
     { runtimeId: undefined, displayName: "Hosted Runtime" },
   ]);
-  expect(mocks.showStatus).toHaveBeenLastCalledWith("Using a hosted machine instead.", "info", 3000);
+  expect(mocks.showStatus).toHaveBeenLastCalledWith("Starting a hosted machine…", "info", 3000);
 });

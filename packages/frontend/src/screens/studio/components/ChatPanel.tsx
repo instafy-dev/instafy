@@ -477,6 +477,7 @@ import {
 import { useSharedBrowserHostSnapshot } from "./useSharedBrowserHostSnapshot";
 import { sharedBrowserLateAttachInputs, useSharedBrowserAutoAttach } from "./useSharedBrowserAutoAttach";
 import { hostedBrowserPagesActive, type HostedBrowserViewKind } from "./hostedBrowserViewState";
+import { pickedMachineWithoutBrowser } from "./sharedBrowserHostAttach";
 import { isSkillSetupConversation } from "./skillSetupConversation";
 import { routedBrowserFollowUp, sharedBrowserAgentPageIds, sharedBrowserConversationRunIds } from "./browserHandoffRouting";
 import { BROWSER_AGENT_DEFAULT_NAME } from "./browserAgentTabs";
@@ -4933,9 +4934,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [activeProjectId, runs]);
   // A press that opens Instafy's browser while the space's machine is not
   // running starts it through the generic hosted ensure.
+  const pickWithoutBrowser = pickedMachineWithoutBrowser(runtimeStatuses ?? []);
   const ensureSpaceMachineForBrowser = useCallback(
-    (): Promise<boolean> => ensureHostedRuntime(),
-    [ensureHostedRuntime],
+    (): Promise<boolean> => ensureHostedRuntime({ insteadOf: pickWithoutBrowser }),
+    [ensureHostedRuntime, pickWithoutBrowser],
   );
   const activeConversationRunIds = useMemo(() => {
     const ids = new Set<string>();

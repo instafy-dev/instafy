@@ -710,9 +710,11 @@ pub(crate) async fn sweep_hosted_runtime_limit_waits(
 /// land a moment before dispatch queues the job it was for, so an empty wait
 /// is not dropped straight away.
 ///
-/// A wait whose work a person's own computer would run starts over with each
-/// tick: once that computer is asleep, a hosted machine is asked for at once,
-/// and the work has the whole window ahead of it, however long it was queued.
+/// A wait whose work a person's own computer would run starts over, about once
+/// a minute, for as long as that computer is up: once it is asleep, a hosted
+/// machine is asked for at once, and the work has the whole window ahead of
+/// it, however long it was queued. Other work in the space that no machine
+/// there would run keeps the wait as it is, and the window with it.
 async fn prune_finished_waits(
     tick: &mut TickConnection<'_>,
     policy: &LimitWaitPolicy,
@@ -748,6 +750,10 @@ async fn prune_finished_waits(
                      next_attempt_at = now(),
                      updated_at = now()
                  where (w.claimed_until is null or w.claimed_until < now())
+                   and (
+                     w.attempts > 0
+                     or w.first_refused_at < now() - interval '1 minute'
+                   )
                    and exists (select 1 from agent_jobs j where {waiting})
                    and not exists (select 1 from agent_jobs j where {unserved})",
                 unserved = unserved_job_predicate("j", "w.project_id"),

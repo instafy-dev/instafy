@@ -173,6 +173,8 @@ the Studio calls "Hosted Runtime", so the Studio's ensure by that name finds
 it too and names it. Explicit runtime ids (a Desktop machine, a webdev switch,
 a team worker slot) are separate machines, as before. With a hosted machine
 picked for the space, the Studio's start names that one, as each message does.
+Only the browser dock's request never names a picked browser session: Instafy's
+browser opens on the space's own machine.
 
 When Octo asks for Instafy's browser, Studio never opens the hosted browser
 by itself (see [Browser Profiles](Browser-Profiles.md)). It never starts a
@@ -481,10 +483,16 @@ there.
   need a machine that a message can start: a hosted one whose provider the controller can call. Any
   other pick ends with the first message that finds its machine missing or not started.
 - Ten minutes after a machine stopped, the controller's clean-up takes it off the list, except the
-  one picked for the space: the Studio goes on showing that pick.
+  one picked for the space: the Studio goes on showing that pick. Work that is still pinned to the
+  machine by then is let go either way, so that another one can take it.
+- While the picked machine is off, a page in a visible tab reads the machine list again and again
+  (`resolvePreferredRuntimePoll`), as a start by Machines or by an automation publishes no
+  `runtime.requested`. It does so about once a minute for a hosted machine that waits for someone to
+  start it, every 15 seconds while another machine stands in, and every five seconds while the machine
+  starts and for a person's own computer, which wakes up by itself.
 - When the start is refused and other machines take all of the message's work, the notice in the chat
-  says so, not that the message waits: "The hosted machine couldn't start, so this runs on the
-  sender's computer." or "The hosted machine couldn't start, so this runs on another machine." A
+  says so, not that the message waits: "The hosted machine couldn't start, so the sender's computer
+  runs this while it's on." or "The hosted machine couldn't start, so this runs on another machine." A
   computer that is asleep, or that only controls its Personal Browser, takes none. The notice's
   `runsOn` (`{"kind": "computer", "ownerUserId": "..."}` or `{"kind": "machine"}`), which the run's
   `runtimeAlert` and the `runtime.unavailable` event carry too, lets the Studio tell the sender in the
@@ -523,7 +531,7 @@ presses Start, so the controller retries for them (`runtime/limit_waits.rs`):
 - A sweep on every controller (every 10 s) replays the refused request through
   the ordinary ensure path for spaces that still have queued agent work a
   hosted machine would run (unpinned, or pinned to the space's own hosted
-  runtime) and no live runtime that would run it (see the last point). The
+  runtime) and no live runtime that would run it (see the last two points). The
   organization limit, the credit precheck and the reclaim apply unchanged, so
   it never launches a machine a user's own ensure could not.
 - Retries back off per space: 30 s after the refusal, then 60 s, 120 s,
@@ -592,7 +600,9 @@ presses Start, so the controller retries for them (`runtime/limit_waits.rs`):
   from the last 90 seconds, and one that only controls its Personal Browser
   never does. When it goes to sleep before it has taken the work, the wait
   starts over: the launch is asked for again at once, and the work has the full
-  30 minutes.
+  30 minutes. Only when other work in the space has been waiting for a hosted
+  machine meanwhile does the wait go on as it was, with what is left of its 30
+  minutes.
 
 The table ships in migration `20260924120000_hosted_runtime_limit_waits.sql`.
 A controller running before it is applied logs one warning and does not

@@ -33,7 +33,7 @@ export function resolveHostedMachineToStart(
   entries: readonly ControllerRuntimeStatusEntry[],
   options: {
     replaceStalledLaunch: boolean;
-    /** A machine whose start just failed. */
+    /** A machine not to name (EnsureHostedRuntimeOptions.insteadOf). */
     insteadOf: string | null;
   },
   nowMs: number,

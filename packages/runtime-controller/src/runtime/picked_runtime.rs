@@ -107,7 +107,7 @@ impl RunsInstead {
     pub(crate) fn notice(self) -> &'static str {
         match self {
             Self::OnTheirComputer { .. } => {
-                "The hosted machine couldn't start, so this runs on the sender's computer."
+                "The hosted machine couldn't start, so the sender's computer runs this while it's on."
             }
             Self::OnAnotherRuntime => {
                 "The hosted machine couldn't start, so this runs on another machine."

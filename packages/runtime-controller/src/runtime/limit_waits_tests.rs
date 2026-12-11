@@ -185,7 +185,8 @@ impl LimitWaitFixture {
                         claimed_until is not null and claimed_until > now() as claimed,
                         request_source,
                         ensure_request,
-                        last_error_code
+                        last_error_code,
+                        updated_at
                  from hosted_runtime_limit_waits
                  where project_id = $1",
                 &[&project_id],
@@ -198,6 +199,7 @@ impl LimitWaitFixture {
             request_source: row.get("request_source"),
             ensure_request: row.get::<_, PgJson<JsonValue>>("ensure_request").0,
             last_error_code: row.get("last_error_code"),
+            updated_at: row.get("updated_at"),
         }))
     }
 
@@ -265,6 +267,7 @@ struct WaitRow {
     request_source: String,
     ensure_request: JsonValue,
     last_error_code: Option<String>,
+    updated_at: DateTime<Utc>,
 }
 
 fn drain_events(
@@ -1973,6 +1976,16 @@ async fn a_heartbeating_desktop_only_holds_up_a_wait_for_work_it_would_run() -> 
         for project_id in &fixture.waiting_project_ids {
             fixture.make_due(*project_id).await?;
         }
+        // Asked for twice before the owner's desktop came up, so the next time
+        // would be a while off.
+        crate::tests::sql(
+            &fixture.pool,
+            "update hosted_runtime_limit_waits
+             set attempts = 2, next_attempt_at = now() + interval '2 minutes'
+             where project_id = $1",
+            &[&owners_work],
+        )
+        .await?;
 
         let report = sweep_hosted_runtime_limit_waits(&fixture.state, &policy()).await?;
         assert_eq!(report.attempted, 3, "{report:?}");
@@ -1990,6 +2003,19 @@ async fn a_heartbeating_desktop_only_holds_up_a_wait_for_work_it_would_run() -> 
         assert_eq!(
             wait.attempts, 0,
             "the owner's desktop takes the owner's unpinned work: {wait:?}"
+        );
+        assert!(
+            wait.next_attempt_in <= 0.0,
+            "a hosted machine is asked for as soon as the desktop is asleep: {wait:?}"
+        );
+        sweep_hosted_runtime_limit_waits(&fixture.state, &policy()).await?;
+        assert_eq!(
+            fixture
+                .wait_row(owners_work)
+                .await?
+                .map(|again| again.updated_at),
+            Some(wait.updated_at),
+            "a wait that has just started over is left as it is"
         );
 
         // Past the window, the give-up does not count the desktop either. The

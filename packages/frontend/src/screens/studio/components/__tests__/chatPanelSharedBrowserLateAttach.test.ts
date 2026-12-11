@@ -43,6 +43,12 @@ describe("ChatPanel's attach after a machine that came up late", () => {
     expect(callArguments(chatPanel, "conversationBrowserHostId")).toContain("runtimes: runtimeStatuses ?? null,");
   });
 
+  it("asks for the space's own machine when a press starts one, not for a picked one without the browser", () => {
+    expect(chatPanel).toContain("const pickWithoutBrowser = pickedMachineWithoutBrowser(runtimeStatuses ?? []);");
+    expect(chatPanel).toMatch(/const ensureSpaceMachineForBrowser = useCallback\(\n\s*\(\): Promise<boolean> => ensureHostedRuntime\(\{ insteadOf: pickWithoutBrowser \}\),/);
+    expect(chatPanel).toContain("ensureSpaceMachine={canWriteProject ? ensureSpaceMachineForBrowser : null}");
+  });
+
   it("hands the view the hook's request", () => {
     expect(chatPanel).toMatch(/autoAttachToken: sharedBrowserAutoAttachToken,\n\s*requestAutoAttach: requestSharedBrowserAutoAttach,\n\s*\} = useSharedBrowserAutoAttach\(\{/);
     expect(chatPanel).toContain("autoAttachToken={sharedBrowserAutoAttachToken}");

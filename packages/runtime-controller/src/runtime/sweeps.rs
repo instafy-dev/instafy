@@ -3466,7 +3466,11 @@ async fn auto_stop_orphan_requested_runtimes(
 }
 
 /// Take the machines that have been off for a while off their spaces' lists,
-/// except one that a person picked for the space: the next message starts it.
+/// and let go of the jobs that are still pinned to them.
+///
+/// One that a person picked for the space stays on its list, as the next
+/// message starts it. It is taken only for the jobs pinned to it, and not at
+/// once: a job's own message may be about to start the machine.
 async fn cleanup_terminal_runtime_records(
     state: &AppState,
     tick: &mut TickConnection<'_>,
@@ -3476,12 +3480,22 @@ async fn cleanup_terminal_runtime_records(
         .client("failed to acquire connection for terminal runtime cleanup")
         .await?
         .query(
-            "select id
-             from runtimes
-             where status in ('stopped', 'offline')
-               and updated_at < now() - ($1::bigint * interval '1 second')
-               and id <> all($3::uuid[])
-             order by updated_at asc
+            "select r.id, r.id = any($3::uuid[]) as picked
+             from runtimes r
+             where r.status in ('stopped', 'offline')
+               and r.updated_at < now() - ($1::bigint * interval '1 second')
+               and (
+                 r.id <> all($3::uuid[])
+                 or exists (
+                   select 1
+                   from agent_jobs j
+                   where j.target_runtime_id = r.id
+                     and j.status = 'queued'
+                     and j.engine is null
+                     and j.created_at < now() - interval '30 seconds'
+                 )
+               )
+             order by r.updated_at asc
              limit $2",
             &[
                 &TERMINAL_RUNTIME_RETENTION_SECONDS,
@@ -3532,7 +3546,7 @@ async fn cleanup_terminal_runtime_records(
                 project_id = %stopped.runtime.project_id,
                 requeued_job_count = stopped.outcome.requeued_jobs.len(),
                 requeued_job_ids = ?stopped.outcome.requeued_jobs,
-                "cleared stale job bindings while removing terminal runtime"
+                "cleared stale job bindings of a terminal runtime"
             );
         }
         if !stopped.outcome.failed_personal_browser_jobs.is_empty() {
@@ -3541,8 +3555,11 @@ async fn cleanup_terminal_runtime_records(
                 project_id = %stopped.runtime.project_id,
                 failed_job_count = stopped.outcome.failed_personal_browser_jobs.len(),
                 failed_job_ids = ?stopped.outcome.failed_personal_browser_jobs,
-                "failed Personal Browser jobs while removing disconnected desktop runtime"
+                "failed Personal Browser jobs of a disconnected desktop runtime"
             );
+        }
+        if row.get("picked") {
+            continue;
         }
 
         let mut connection = state

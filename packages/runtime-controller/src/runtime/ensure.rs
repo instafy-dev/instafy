@@ -2297,6 +2297,7 @@ async fn cleanup_stale_runtime_generation_before_ensure(
                    case
                      when r.status in ('ready', 'running') then 0
                      when r.status = 'requested' then 1
+                     when r.status = 'removed' then 3
                      else 2
                    end,
                    r.updated_at desc

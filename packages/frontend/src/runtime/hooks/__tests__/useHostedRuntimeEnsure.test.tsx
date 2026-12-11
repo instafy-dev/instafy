@@ -85,10 +85,19 @@ function computerRow(): ControllerRuntimeStatusEntry {
   } as ControllerRuntimeStatusEntry;
 }
 
+/** The controller's refusal at the team's limit of hosted machines. */
+function limitRefusal(): Error {
+  return Object.assign(new Error("Runtime limit reached"), {
+    code: "runtime_limit_reached",
+    details: { activeCount: 1, maxActiveCount: 1 },
+  });
+}
+
 describe("useHostedRuntimeEnsure force", () => {
   let container: HTMLDivElement;
   let root: Root;
   let ensureHostedRuntime: ReturnType<typeof useHostedRuntimeEnsure>["ensureHostedRuntime"] | null = null;
+  let lastLimit: ReturnType<typeof useHostedRuntimeEnsure>["lastHostedEnsureLimitRef"] | null = null;
   const showStatus = vi.fn();
   const setRuntimeEnsureError = vi.fn<(message: string | null) => void>();
   const setRuntimeEnsureLimit = vi.fn<(details: HostedRuntimeLimitErrorDetails | null) => void>();
@@ -115,6 +124,7 @@ describe("useHostedRuntimeEnsure force", () => {
       runs,
     });
     ensureHostedRuntime = result.ensureHostedRuntime;
+    lastLimit = result.lastHostedEnsureLimitRef;
     return null;
   }
 
@@ -156,11 +166,7 @@ describe("useHostedRuntimeEnsure force", () => {
   });
 
   it("asks for a machine that a refused start only left requested, and learns why it isn't up", async () => {
-    const refused = Object.assign(new Error("Runtime limit reached"), {
-      code: "runtime_limit_reached",
-      details: { activeCount: 1, maxActiveCount: 1 },
-    });
-    ensure.mockRejectedValue(refused);
+    ensure.mockRejectedValue(limitRefusal());
     let result: boolean | undefined;
     await act(async () => {
       result = await ensureHostedRuntime!();
@@ -193,23 +199,16 @@ describe("useHostedRuntimeEnsure force", () => {
         root.render(<Harness statuses={[]} projectId={openThen} />);
       });
       await act(async () => {
-        refuse(
-          Object.assign(new Error("Runtime limit reached"), {
-            code: "runtime_limit_reached",
-            details: { activeCount: 1, maxActiveCount: 1 },
-          }),
-        );
+        refuse(limitRefusal());
         await expect(request).resolves.toBe(false);
       });
-      return [setRuntimeEnsureError.mock.lastCall, setRuntimeEnsureLimit.mock.lastCall];
+      return [setRuntimeEnsureError.mock.lastCall, setRuntimeEnsureLimit.mock.lastCall, lastLimit!.current];
     };
 
     // What the request itself cleared when it began is all the other space gets.
-    expect(await refusedWhileOpen(OTHER_PROJECT_ID)).toEqual([[null], [null]]);
-    expect(await refusedWhileOpen(PROJECT_ID)).toEqual([
-      ["Runtime limit reached"],
-      [expect.objectContaining({ limitReached: true })],
-    ]);
+    expect(await refusedWhileOpen(OTHER_PROJECT_ID)).toEqual([[null], [null], null]);
+    const limitReached = expect.objectContaining({ limitReached: true });
+    expect(await refusedWhileOpen(PROJECT_ID)).toEqual([["Runtime limit reached"], [limitReached], limitReached]);
   });
 
   it("forgets the last refusal once a hosted machine is up or starting, however that one started", async () => {
@@ -243,8 +242,8 @@ describe("useHostedRuntimeEnsure force", () => {
 
   it("forgets a refusal that arrives while its machine is starting or already up", async () => {
     const up = { ...startingRow(), status: "ready", health: "online" } as ControllerRuntimeStatusEntry;
-    /** The list says `machine` when the page gives up on its request. */
-    const giveUpWith = async (machine: ControllerRuntimeStatusEntry) => {
+    /** The list says `machine` when the request ends with `error`. */
+    const giveUpWith = async (machine: ControllerRuntimeStatusEntry, error: Error) => {
       // The viewer's own computer says nothing about the hosted machine.
       const runtimeStatuses = [machine, computerRow()];
       let giveUp: (error: Error) => void = () => {};
@@ -268,14 +267,16 @@ describe("useHostedRuntimeEnsure force", () => {
       // As RuntimeOperationsProvider keeps it.
       vi.stubGlobal("__INSTAFY_RUNTIME__", { getSnapshot: () => ({ runtimeStatuses }) });
       await act(async () => {
-        giveUp(new Error("The request took too long"));
+        giveUp(error);
         await expect(request).resolves.toBe(false);
       });
       vi.unstubAllGlobals();
     };
 
-    await giveUpWith(startingRow());
+    const tookTooLong = new Error("The request took too long");
+    await giveUpWith(startingRow(), tookTooLong);
     expect(setRuntimeEnsureError).toHaveBeenLastCalledWith("The request took too long");
+    expect(showStatus).toHaveBeenLastCalledWith(STALLED_LAUNCH_RETRY_FAILED_MESSAGE, "warning", 5000);
     await act(async () => {
       root.render(<Harness statuses={[up]} />);
     });
@@ -283,8 +284,12 @@ describe("useHostedRuntimeEnsure force", () => {
     expect(setRuntimeEnsureLimit).toHaveBeenLastCalledWith(null);
 
     setRuntimeEnsureError.mockClear();
-    await giveUpWith(up);
-    expect(setRuntimeEnsureError.mock.calls.flat()).not.toContain("The request took too long");
+    showStatus.mockClear();
+    await giveUpWith(up, tookTooLong);
+    await giveUpWith(up, limitRefusal());
+    expect(setRuntimeEnsureError.mock.calls.flat().filter(Boolean)).toEqual([]);
+    expect(lastLimit!.current).toBeNull();
+    expect(showStatus).not.toHaveBeenCalled();
   });
 
   it("requests a machine anyway when forced", async () => {
@@ -330,7 +335,11 @@ describe("useHostedRuntimeEnsure force", () => {
       displayName: "Build machine",
     });
     expect(await asked([off])).toEqual(theSpacesOwn);
-    // Machines' Start on the picked one failed: another one is to stand in.
+    // The second try that follows a failed one at once is for the same machine.
+    ensure.mockRejectedValueOnce(new Error("The request took too long"));
+    expect(await asked([off, picked])).toMatchObject({ runtimeId: picked.runtimeId });
+    expect(ensure.mock.calls.map(([{ runtimeId }]) => runtimeId)).toEqual([picked.runtimeId, picked.runtimeId]);
+    // Machines' Start on the picked one failed: the request does not name it.
     expect(await asked([off, picked], { insteadOf: picked.runtimeId })).toEqual(theSpacesOwn);
     // Try again on a start that hangs replaces that one.
     const sixMinutesAgo = new Date(Date.now() - 6 * 60_000).toISOString();

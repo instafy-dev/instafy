@@ -548,10 +548,10 @@ Runtimes can be provisioned with different runtime-agent container images (for e
   of its newest own launch; a tenant lease is never read.
 - A `/runtime/ensure` that names its runtime and no `runtimeFlavor` keeps the
   webdev image and the browser settings of the runtime's newest own launch in
-  the same way, with its own settings (such as the size) on top. The Studio
-  sends such requests for Start in Machines, when a person types and before it
-  sends a message. If the runtime is up or starting by then, the request gets
-  that launch as it is.
+  the same way, with its own settings on top. The Studio sends such requests
+  for Start in Machines, when a person types and before it sends a message;
+  only the one for typing sends a size. If a runtime launched with the webdev
+  image is up or starting by then, the request gets that launch as it is.
 - Custom and self-hosted providers retain their explicit metadata. A
   self-hosted runtime is started outside Instafy, so no allocator reads its
   image. For a custom provider, the request's top-level
