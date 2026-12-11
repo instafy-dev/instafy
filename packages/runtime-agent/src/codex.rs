@@ -5467,8 +5467,8 @@ impl TurnLifecycleContributor for TurnStartTokenUsageRecorder {
 /// authentication; the run's search mode keeps it unavailable without controller authority.
 /// With `managed_web_search`, an Instafy AI message's allowance, its search tool keeps to that
 /// allowance and counts what each search cost (`managed_web_search::install`). A command or a
-/// code cell that reads a page, a skill or an `AGENTS.md` gets `whole_reads`' caps over the ones
-/// its model set (`whole_reads`).
+/// code cell that reads a page, a skill or an `AGENTS.md` gets `whole_reads`' caps and yield time
+/// over the ones its model set (`whole_reads`).
 fn codex_extension_registry(
     turn_start_token_usage: &TurnStartTokenUsage,
     required_execution: &RequiredExecutionGate,
