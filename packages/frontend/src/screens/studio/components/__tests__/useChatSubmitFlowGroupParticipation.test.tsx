@@ -84,6 +84,7 @@ function createOptions(
     personalBrowserRuntimeOverride: null,
     personalBrowserSetAgentControlEnabled: vi.fn(),
     preferredBrowserPage: null,
+    preferredRuntimeId: null,
     revealAiGatesForCurrentDraft: vi.fn(() => true),
     requestRuntimeRecovery: vi.fn(),
     resolveGroupParticipationBeforeSubmit: vi.fn(async ({ metadata }) => ({

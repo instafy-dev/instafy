@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
 import {
   resolveEffectiveRuntimeSelection,
-  resolveHonoredPreferredRuntimeId,
   resolveLastReadyHostedRuntime,
   resolveRuntimeReady,
   resolveShouldPromptCloudFallback,
@@ -57,15 +56,20 @@ describe("hostedRuntimePolicySelectors", () => {
   });
 
   it("resolves the effective runtime source and readiness consistently", () => {
+    const nothingUp = { preferredRuntimeEntry: null, readyRuntimeEntries: [], hostedRuntimeRefused: false };
     const session = resolveEffectiveRuntimeSelection({
+      ...nothingUp,
       sessionRuntimeId: "runtime-session",
       preferredRuntimeId: "runtime-pref",
+      readyRuntimeEntries: [createRuntimeEntry({ runtimeId: "runtime-other" })],
     });
     const preference = resolveEffectiveRuntimeSelection({
+      ...nothingUp,
       sessionRuntimeId: null,
       preferredRuntimeId: "runtime-pref",
     });
     const auto = resolveEffectiveRuntimeSelection({
+      ...nothingUp,
       sessionRuntimeId: null,
       preferredRuntimeId: null,
     });
@@ -100,7 +104,7 @@ describe("hostedRuntimePolicySelectors", () => {
 
   // The pick stays after a start that was refused and after a Stop, while the
   // controller leaves the space's messages to the machines that are up.
-  describe("the picked machine the page goes by", () => {
+  describe("the machine the page goes by, with one picked", () => {
     const launchRequestedAt = "2026-12-11T10:00:00.000Z";
     const off = createRuntimeEntry({ runtimeId: "picked", status: "stopped", health: "offline" });
     const computer = createRuntimeEntry({
@@ -110,49 +114,71 @@ describe("hostedRuntimePolicySelectors", () => {
       isPrivateSelfHosted: true,
     });
     const otherHosted = createRuntimeEntry({ runtimeId: "other" });
-    const honored = (
+    const starting = { ...off, status: "requested", launchRequestedAt, lastSeenAt: null };
+    const goesBy = (
       picked: ControllerRuntimeStatusEntry | null,
       ready: ControllerRuntimeStatusEntry[],
-      hostedRuntimeRefused: boolean,
-    ) =>
-      resolveHonoredPreferredRuntimeId({
+      hostedRuntimeRefused = false,
+    ) => {
+      const { effectiveRuntimeId, effectiveRuntimeSource } = resolveEffectiveRuntimeSelection({
+        sessionRuntimeId: null,
         preferredRuntimeId: "picked",
         preferredRuntimeEntry: picked,
         readyRuntimeEntries: ready,
         hostedRuntimeRefused,
       });
+      // Only the pick reads as the pick: a send names that one (resolveRuntimeTarget).
+      expect(effectiveRuntimeSource).toBe(effectiveRuntimeId === "picked" ? "preference" : "auto");
+      return effectiveRuntimeId;
+    };
 
-    it("is another one that is up once this page's request for the picked one was refused", () => {
+    it("is the person's computer once this page's request for the picked one was refused", () => {
       // A refused start leaves the machine stopped, or requested with no launch on record.
       for (const picked of [off, { ...off, status: "offline" }, { ...off, status: "requested" }]) {
-        expect(honored(picked, [computer], true), picked.status).toBeNull();
-        // Nobody asked yet: the person's next message starts the picked one.
-        expect(honored(picked, [computer], false), picked.status).toBe("picked");
-        // Nothing else is up, so the page still waits for the picked one.
-        expect(honored(picked, [], true), picked.status).toBe("picked");
+        expect(goesBy(picked, [computer], true), picked.status).toBe("computer");
+        // Nobody asked yet: it only sleeps, and the person's next message starts it.
+        expect(goesBy(picked, [computer], false), picked.status).toBe("picked");
+        // Nothing else is up, so the page waits for the picked one again.
+        expect(goesBy(picked, [], true), picked.status).toBe("picked");
       }
     });
 
     it("is another hosted machine that is up without a request, as the page then asks for none", () => {
-      expect(honored(off, [otherHosted], false)).toBeNull();
-      expect(honored(off, [computer, otherHosted], false)).toBeNull();
+      expect(goesBy(off, [otherHosted])).toBe("other");
+      expect(goesBy(off, [computer, otherHosted])).toBe("other");
+      expect(goesBy(off, [computer, otherHosted], true)).toBe("other");
     });
 
-    it("stays the picked one while that is up or on its way", () => {
+    it("stays the picked one while that is up or starting", () => {
       const up = createRuntimeEntry({ runtimeId: "picked" });
-      const starting = { ...off, status: "requested", launchRequestedAt, lastSeenAt: null };
       for (const picked of [up, starting]) {
-        expect(honored(picked, [computer, otherHosted], true), picked.status).toBe("picked");
+        expect(goesBy(picked, [computer, otherHosted], true), picked.status).toBe("picked");
       }
       // A person's newer stop ends that start.
       const stopping = { ...starting, stopRequestedAt: "2026-12-11T10:01:00.000Z", stopReason: "user_stop" };
-      expect(honored(stopping, [computer], true)).toBeNull();
+      expect(goesBy(stopping, [computer], true)).toBe("computer");
     });
 
-    it("stays the person's own computer, which no request starts, and a machine the list lost", () => {
+    it("goes by what the controller says is up or starting, where the rest of the entry reads otherwise", () => {
+      // A message is having it started.
+      expect(goesBy({ ...off, isUpOrStarting: true }, [computer, otherHosted], true)).toBe("picked");
+      // The start failed at its provider, or the machine is being released.
+      expect(goesBy({ ...starting, isUpOrStarting: false }, [otherHosted])).toBe("other");
+      // A computer whose lid is closed reads idle for a while.
+      const asleep = { ...computer, health: "idle" as const, isUpOrStarting: false };
+      expect(goesBy(off, [asleep], true)).toBe("picked");
+      expect(goesBy({ ...asleep, runtimeId: "picked" }, [{ ...asleep, runtimeId: "picked" }, otherHosted])).toBe(
+        "other",
+      );
+    });
+
+    it("is any machine that is up for a picked computer, which no message starts, and for one the list lost", () => {
       const computerOff = { ...computer, runtimeId: "picked", status: "offline", health: "offline" as const };
-      expect(honored(computerOff, [otherHosted], true)).toBe("picked");
-      expect(honored(null, [otherHosted], true)).toBe("picked");
+      for (const picked of [computerOff, null]) {
+        expect(goesBy(picked, [computer])).toBe("computer");
+        expect(goesBy(picked, [computer, otherHosted])).toBe("other");
+        expect(goesBy(picked, [])).toBe("picked");
+      }
     });
   });
 

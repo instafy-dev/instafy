@@ -93,13 +93,14 @@ describe("useHostedRuntimeSelectionState with a picked machine that is off", () 
     health: "online",
   });
 
-  function Harness({ hosted, refused }: { hosted: ControllerRuntimeStatusEntry; refused: boolean }) {
+  // The first machine is the picked one.
+  function Harness({ statuses, refused }: { statuses: ControllerRuntimeStatusEntry[]; refused: boolean }) {
     selection = useHostedRuntimeSelectionState({
       activeProjectId: "current-project",
       state: {
         ...createInitialRuntimeStoreState(),
-        runtimeStatuses: [hosted, computer],
-        preferredRuntimeId: "hosted",
+        runtimeStatuses: statuses,
+        preferredRuntimeId: statuses[0]!.runtimeId,
       },
       dispatch: vi.fn(),
       runtimeEnsureError: refused ? LIMIT_ERROR : null,
@@ -111,9 +112,9 @@ describe("useHostedRuntimeSelectionState with a picked machine that is off", () 
     return null;
   }
 
-  const read = async (hosted: ControllerRuntimeStatusEntry, refused: boolean) => {
+  const read = async (picked: ControllerRuntimeStatusEntry, other: ControllerRuntimeStatusEntry, refused: boolean) => {
     await act(async () => {
-      root.render(<Harness hosted={hosted} refused={refused} />);
+      root.render(<Harness statuses={[picked, other]} refused={refused} />);
     });
     const { runtimeReady, waitingForPreferredRuntime, effectiveRuntimeId, resolvedPreferredRuntimeId } = selection!;
     return { runtimeReady, waitingForPreferredRuntime, effectiveRuntimeId, resolvedPreferredRuntimeId };
@@ -141,17 +142,29 @@ describe("useHostedRuntimeSelectionState with a picked machine that is off", () 
       effectiveRuntimeId: "hosted",
       resolvedPreferredRuntimeId: "hosted",
     };
-    expect(await read(machine({}), false)).toEqual(waiting);
+    expect(await read(machine({}), computer, false)).toEqual(waiting);
     // The pick itself stays, for Machines and for the next message.
-    expect(await read(machine({}), true)).toEqual({
+    expect(await read(machine({}), computer, true)).toEqual({
       runtimeReady: true,
       waitingForPreferredRuntime: false,
-      effectiveRuntimeId: null,
+      effectiveRuntimeId: "computer",
       resolvedPreferredRuntimeId: "hosted",
     });
     // The next message's start was accepted, whatever this page's own last request came to.
     const starting = machine({ status: "requested", launchRequestedAt: "2026-12-11T10:00:00.000Z", lastSeenAt: null });
-    expect(await read(starting, true)).toEqual(waiting);
+    expect(await read(starting, computer, true)).toEqual(waiting);
+  });
+
+  it("goes by a hosted machine that is up while the picked computer is off", async () => {
+    const up = machine({ status: "ready", health: "online" });
+    const computerOff = { ...computer, status: "offline", health: "offline" as const };
+    expect(await read(computerOff, up, false)).toEqual({
+      runtimeReady: true,
+      waitingForPreferredRuntime: false,
+      effectiveRuntimeId: "hosted",
+      resolvedPreferredRuntimeId: "computer",
+    });
+    expect(await read(computer, up, false)).toMatchObject({ runtimeReady: true, effectiveRuntimeId: "computer" });
   });
 });
 

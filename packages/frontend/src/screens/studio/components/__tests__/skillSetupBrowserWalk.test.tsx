@@ -120,6 +120,7 @@ function submitOptions(overrides: Partial<SubmitOptions>): SubmitOptions {
     personalBrowserRuntimeOverride: null,
     personalBrowserSetAgentControlEnabled: vi.fn(),
     preferredBrowserPage: null,
+    preferredRuntimeId: "shared-runtime",
     revealAiGatesForCurrentDraft: vi.fn(() => true),
     requestRuntimeRecovery: vi.fn(),
     resolveGroupParticipationBeforeSubmit: vi.fn(async ({ metadata }) => ({ mode: "dispatch" as const, metadata })),

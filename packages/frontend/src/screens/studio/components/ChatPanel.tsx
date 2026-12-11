@@ -585,6 +585,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     runtimeOptionsById
   } = runtimeMenu;
   const {
+    preferredRuntimeId,
     effectiveRuntimeId,
     runtimeReady,
     refreshRuntimeStatuses,
@@ -806,6 +807,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     activeConversationId,
     activeProjectId: activeProjectId ?? null,
     effectiveRuntimeId,
+    preferredRuntimeId: preferredRuntimeId ?? null,
     refreshRuntimeStatuses,
     setSessionRuntimeOverride,
   });
@@ -4816,6 +4818,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     personalBrowserRuntimeOverride: personalBrowser.runtimeOverride,
     personalBrowserSetAgentControlEnabled: personalBrowser.setAgentControlEnabled,
     preferredBrowserPage,
+    preferredRuntimeId,
     revealAiGatesForCurrentDraft,
     requestRuntimeRecovery,
     resolvePromptAgentTargets,
@@ -6456,7 +6459,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                   <UserMessageBubble
                     message={message}
                     projectId={activeProjectId}
-                    runtimeId={effectiveRuntimeId}
+                    runtimeId={effectiveRuntimeId ?? preferredRuntimeId ?? null}
                     align={isLeftAligned ? "left" : "right"}
                     showNotch={showNotch}
                     showStartNotch={showStartNotch}
@@ -6766,7 +6769,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                   currentUserId={currentUserId}
                   chatClientSessionId={chatClientSessionId}
                   projectId={activeProjectId}
-                  runtimeId={effectiveRuntimeId}
+                  runtimeId={effectiveRuntimeId ?? preferredRuntimeId ?? null}
                   conversationLocalId={activeConversationId ?? null}
                   conversationControllerId={activeConversationEntry?.controllerId ?? null}
                   firstPlanMessageId={firstPlanMessageId}

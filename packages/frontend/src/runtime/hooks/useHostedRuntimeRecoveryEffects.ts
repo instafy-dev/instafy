@@ -848,8 +848,12 @@ export function useHostedRuntimeRecoveryEffects({
     suppressAutoRuntimeEnsure,
   ]);
 
+  // A picked machine can come back without an event, as a computer that slept
+  // does, so its status is read until it has: also while another stands in.
+  const preferredRuntimeIsOff =
+    waitingForPreferredRuntime || (preferredRuntimeEntry !== null && !runtimeEntryIsReady(preferredRuntimeEntry));
   useEffect(() => {
-    if (!waitingForPreferredRuntime) {
+    if (!preferredRuntimeIsOff) {
       return;
     }
     let cancelled = false;
@@ -881,6 +885,7 @@ export function useHostedRuntimeRecoveryEffects({
   }, [
     hasHostedRuntimeInProgress,
     hostedRuntimeEnsuring,
+    preferredRuntimeIsOff,
     refreshRuntimeStatuses,
     waitingForPreferredRuntime,
   ]);

@@ -112,18 +112,31 @@ impl PickedSpace {
     /// The jobs `runtime_id` gets when it asks for work until there is none.
     async fn taken_by(&self, runtime_id: Uuid) -> anyhow::Result<Vec<Uuid>> {
         let managed = &self.space.managed;
-        let generation: Option<String> = sql_one(
-            &managed.pool,
-            "select capabilities ->> '_instafyRuntimeTokenGeneration' from runtimes where id = $1",
-            &[&runtime_id],
-        )
-        .await?;
-        lease_all_jobs(
-            &agent::router().with_state(self.space.state.clone()),
+        let row = managed
+            .pool
+            .get()
+            .await?
+            .query_one(
+                "select active_lease_id,
+                        capabilities ->> '_instafyRuntimeTokenGeneration' as generation
+                 from runtimes where id = $1",
+                &[&runtime_id],
+            )
+            .await?;
+        let token = crate::auth::issue_agent_token(
             &self.space.config,
-            managed.project_id,
-            runtime_id,
-            generation.map(|id| Uuid::parse_str(&id)).transpose()?,
+            &managed.project_id,
+            &runtime_id,
+            row.get::<_, Option<Uuid>>("active_lease_id").as_ref(),
+            row.get::<_, Option<String>>("generation")
+                .map(|id| Uuid::parse_str(&id))
+                .transpose()?,
+        )
+        .map_err(|error| controller_error("issue agent token", error))?
+        .token;
+        lease_all_jobs_with(
+            &agent::router().with_state(self.space.state.clone()),
+            &token,
         )
         .await
     }
@@ -470,6 +483,105 @@ async fn a_picked_machine_that_timed_out_or_was_stopped_holds_nothing_back() -> 
         .map_err(|error| controller_error("the owner's Stop", error))?;
         assert_eq!(picked.taken_by(computer).await?, [job_id], "stopped");
         assert_eq!(picked.picked().await, Some(hosted));
+        Ok(())
+    }
+    .await;
+    let cleanup = picked.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+/// The space's jobs wait for its picked machine in the same states in which
+/// the machine list says that a machine is up or starting.
+#[tokio::test]
+async fn the_machine_list_says_up_or_starting_while_jobs_wait_for_the_picked_machine(
+) -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping up or starting test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let picked = PickedSpace::seed(pool, "up-or-starting").await?;
+    let test_result: anyhow::Result<()> = async {
+        let pool = &picked.space.managed.pool;
+        let state = &picked.space.state;
+        let (project_id, hosted) = (picked.space.managed.project_id, picked.space.hosted());
+        // What the machine is called in a message, its status, its lease's and
+        // the seconds since its last heartbeat.
+        for (machine, status, lease, heartbeat, up_or_starting) in [
+            ("up", "ready", Some("active"), Some(5.0), true),
+            ("up but quiet", "ready", Some("active"), Some(600.0), true),
+            ("up on its own", "ready", None, Some(5.0), true),
+            ("quiet on its own", "ready", None, Some(600.0), false),
+            ("asked for", "requested", Some("pending"), None, true),
+            ("starting", "requested", Some("launching"), None, true),
+            ("refused", "requested", None, None, false),
+            ("failed to start", "requested", Some("failed"), None, false),
+            (
+                "being stopped",
+                "requested",
+                Some("cleanup_pending"),
+                None,
+                false,
+            ),
+            ("let go", "requested", Some("released"), None, false),
+            ("just stopped", "stopped", None, Some(5.0), false),
+            ("off", "offline", Some("active"), Some(5.0), false),
+        ] {
+            let lease_id = lease.map(|_| Uuid::new_v4());
+            if let Some(lease) = lease {
+                sql(
+                    pool,
+                    "insert into runtime_leases (id, project_id, runtime_id, status, released_at)
+                     values ($1, $2, $3, $4, case when $5 then now() end)",
+                    &[
+                        &lease_id,
+                        &project_id,
+                        &hosted,
+                        &lease,
+                        &(lease == "released"),
+                    ],
+                )
+                .await?;
+            }
+            sql(
+                pool,
+                "update runtimes
+                 set status = $2, active_lease_id = $3,
+                     last_seen_at = now() - make_interval(secs => $4)
+                 where id = $1",
+                &[&hosted, &status, &lease_id, &heartbeat],
+            )
+            .await?;
+            for (message, expected) in [("none", up_or_starting), ("one", true)] {
+                let _asking = (message == "one")
+                    .then(|| state.runtime_preferences.hold_while_starting(hosted));
+                let connection = pool.get().await?;
+                let jobs_wait = runtime::picked_runtime_holds_unpinned_jobs(
+                    state,
+                    &*connection,
+                    &project_id,
+                    &hosted,
+                )
+                .await
+                .map_err(|error| controller_error("the lease poll's rule", error))?;
+                drop(connection);
+                let list = picked
+                    .space
+                    .request(runtime::router(), "GET", "runtime/status", json!(null))
+                    .await?;
+                let listed = list["runtimes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|entry| entry["runtimeId"] == json!(hosted))
+                    .map(|entry| entry["isUpOrStarting"].clone());
+                assert_eq!(
+                    (jobs_wait, listed),
+                    (expected, Some(json!(expected))),
+                    "{machine}, with {message} asking for its start"
+                );
+            }
+        }
         Ok(())
     }
     .await;

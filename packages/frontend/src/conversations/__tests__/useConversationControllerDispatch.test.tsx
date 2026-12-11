@@ -3,8 +3,11 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveEffectiveRuntimeSelection } from "../../runtime/hooks/hostedRuntimePolicySelectors";
+import type { ControllerRuntimeStatusEntry } from "../../sdk/instafy";
 import type { ConversationState } from "../conversationState";
 
+const ensureRuntimeMock = vi.hoisted(() => vi.fn(async () => null));
 const sendMessageMock = vi.hoisted(() => vi.fn());
 const recordMessageMock = vi.hoisted(() => vi.fn());
 const createBlankMock = vi.hoisted(() => vi.fn());
@@ -25,7 +28,7 @@ vi.mock("../../sdk/instafy", async () => {
       },
       runtimes: {
         ...actual.controllerClient.runtimes,
-        ensure: vi.fn(),
+        ensure: ensureRuntimeMock,
         fetchStatus: vi.fn(),
       },
     },
@@ -55,10 +58,15 @@ type DispatchApi = ReturnType<typeof useConversationControllerDispatch>;
 function HookHarness({
   activeConversation = null,
   conversations = [buildConversation()],
+  machines = { preferredRuntimeId: null, runtimeStatuses: [], effectiveRuntimeId: null, effectiveRuntimeSource: "auto" },
   onReady,
 }: {
   activeConversation?: ConversationState | null;
   conversations?: ConversationState[];
+  machines?: Pick<
+    Parameters<typeof useConversationControllerDispatch>[0],
+    "preferredRuntimeId" | "runtimeStatuses" | "effectiveRuntimeId" | "effectiveRuntimeSource"
+  >;
   onReady: (api: DispatchApi) => void;
 }) {
   const api = useConversationControllerDispatch({
@@ -66,10 +74,7 @@ function HookHarness({
     activeConversation,
     activeProjectId: PROJECT_ID,
     currentUserId: "user-1",
-    preferredRuntimeId: null,
-    runtimeStatuses: [],
-    effectiveRuntimeId: null,
-    effectiveRuntimeSource: "auto",
+    ...machines,
     showStatus: showStatusMock,
     createConversation: vi.fn(),
     selectConversation: vi.fn(),
@@ -155,6 +160,47 @@ describe("useConversationControllerDispatch write expectations", () => {
     const metadata = sent.metadata as Record<string, unknown>;
     expect(metadata.writeIntent).toBe(true);
     expect(metadata.runtimeExpectations).toBeUndefined();
+  });
+
+  // The page goes by the machine that is up, and the controller takes the
+  // machine a message names for the pick: named after the one that stands in,
+  // the pick would be lost with the first message.
+  it("names the picked machine while another one stands in for it", async () => {
+    const machine = (overrides: Partial<ControllerRuntimeStatusEntry>): ControllerRuntimeStatusEntry => ({
+      runtimeId: "hosted",
+      provider: "instafy-cloud",
+      status: "ready",
+      health: "online",
+      idleTtlSeconds: 300,
+      isLocal: false,
+      isPreferred: false,
+      ...overrides,
+    });
+    const computer = { runtimeId: "computer", provider: "self-hosted" };
+    const off = { status: "stopped", health: "offline" as const };
+    for (const [picked, standIn] of [
+      [machine(off), machine(computer)],
+      [machine({ ...computer, ...off }), machine({})],
+    ] as const) {
+      const selection = resolveEffectiveRuntimeSelection({
+        sessionRuntimeId: null,
+        preferredRuntimeId: picked.runtimeId,
+        preferredRuntimeEntry: picked,
+        readyRuntimeEntries: [standIn],
+        hostedRuntimeRefused: true,
+      });
+      expect(selection.effectiveRuntimeId).toBe(standIn.runtimeId);
+      await act(async () => {
+        root.render(
+          <HookHarness
+            machines={{ preferredRuntimeId: picked.runtimeId, runtimeStatuses: [standIn, picked], ...selection }}
+            onReady={(value) => (api = value)}
+          />,
+        );
+      });
+      sendMessageMock.mockClear();
+      expect(await dispatch(null)).toMatchObject({ runtimeId: picked.runtimeId, preferRuntime: true });
+    }
   });
 
   it("reports the runs and jobs the controller started for the prompt", async () => {

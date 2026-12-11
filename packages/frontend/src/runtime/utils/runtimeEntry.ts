@@ -291,6 +291,18 @@ export function hostedLaunchIsOnItsWay(
 }
 
 /**
+ * Whether this runtime is up or starting, so that the space's unpinned work
+ * waits for it when it is the picked one. The controller says so itself, as it
+ * alone knows every start and every failed one; the other fields stand in for
+ * a controller older than `isUpOrStarting`.
+ */
+export function runtimeEntryIsUpOrStarting(
+  entry: ControllerRuntimeStatusEntry | null | undefined,
+): boolean {
+  return entry?.isUpOrStarting ?? (runtimeEntryIsReady(entry) || hostedLaunchIsOnItsWay(entry));
+}
+
+/**
  * The hold the stop this hosted runtime's status reports puts on its space,
  * as resolveRuntimeStopHold reads the reason of a runtime.stopped: a person's
  * stop holds like Stop, a platform stop (idle, credits, memory) like an idle

@@ -211,6 +211,7 @@ export function useChatSubmitFlow({
   personalBrowserRuntimeOverride,
   personalBrowserSetAgentControlEnabled,
   preferredBrowserPage,
+  preferredRuntimeId,
   revealAiGatesForCurrentDraft,
   requestRuntimeRecovery,
   resolveGroupParticipationBeforeSubmit,
@@ -314,6 +315,7 @@ export function useChatSubmitFlow({
   personalBrowserRuntimeOverride: SubmitConversationRuntimeOverride | null;
   personalBrowserSetAgentControlEnabled: (enabled: boolean) => void | Promise<unknown>;
   preferredBrowserPage: BrowserSessionPage | null;
+  preferredRuntimeId: string | null;
   revealAiGatesForCurrentDraft: () => boolean;
   requestRuntimeRecovery: () => void;
   resolveGroupParticipationBeforeSubmit: (
@@ -750,8 +752,9 @@ export function useChatSubmitFlow({
           quietOnAbort: true,
         }).catch(() => null);
         if (snapshot) {
-          if (effectiveRuntimeId) {
-            const entry = snapshot.runtimes.find((item) => item.runtimeId === effectiveRuntimeId) ?? null;
+          const targetRuntimeId = effectiveRuntimeId ?? preferredRuntimeId ?? null;
+          if (targetRuntimeId) {
+            const entry = snapshot.runtimes.find((item) => item.runtimeId === targetRuntimeId) ?? null;
             runtimeAvailable = runtimeEntryIsReady(entry);
           } else {
             runtimeAvailable = snapshot.runtimes.some((item) => runtimeEntryIsReady(item));
@@ -936,6 +939,7 @@ export function useChatSubmitFlow({
     personalBrowserRuntimeOverride,
     personalBrowserSetAgentControlEnabled,
     preferredBrowserPage,
+    preferredRuntimeId,
     revealAiGatesForCurrentDraft,
     requestRuntimeRecovery,
     resolveGroupParticipationBeforeSubmit,

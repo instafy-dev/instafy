@@ -142,6 +142,7 @@ describe("useHostedRuntimeRecoveryEffects after a stop", () => {
     clearIdlePaused(PROJECT_ID);
     return true;
   });
+  const refreshRuntimeStatuses = vi.fn(async () => {});
 
   function Harness({
     stopped,
@@ -188,7 +189,8 @@ describe("useHostedRuntimeRecoveryEffects after a stop", () => {
       runtimeReady: readyRuntimeCount > 0,
       readyRuntimeCount,
       runtimeStatusesResolved: true,
-      waitingForPreferredRuntime: preferred && stopped,
+      // Another hosted machine that is up stands in for the picked one.
+      waitingForPreferredRuntime: preferred && stopped && !otherReady,
       preferredRuntimeEntry: preferred ? entry : null,
       hostedRuntimeEnsuring: ensuring,
       hasHostedRuntimeInProgress: false,
@@ -199,7 +201,7 @@ describe("useHostedRuntimeRecoveryEffects after a stop", () => {
       disableAutoRuntimeEnsure: false,
       resolvedPreferredRuntimeId: preferred ? RUNTIME_ID : null,
       ensureHostedRuntime,
-      refreshRuntimeStatuses: async () => {},
+      refreshRuntimeStatuses,
       debugLog: () => {},
       autoEnsureHostedRef,
       pendingHostedPollTimerRef,
@@ -248,6 +250,7 @@ describe("useHostedRuntimeRecoveryEffects after a stop", () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     ensureHostedRuntime.mockClear();
+    refreshRuntimeStatuses.mockClear();
     clearIdlePaused(PROJECT_ID);
     clearManualStop(PROJECT_ID);
     forgetSupersededPersonStopsForTests();
@@ -290,6 +293,29 @@ describe("useHostedRuntimeRecoveryEffects after a stop", () => {
       expect(ensureHostedRuntime).toHaveBeenCalledTimes(1);
     },
   );
+
+  // A computer that slept comes back without an event.
+  it("reads the machines again and again until the picked one is back, also while another stands in", async () => {
+    vi.useFakeTimers();
+    try {
+      const picked = { preferred: true, hasPendingProjectWork: false };
+      const readsIn = async (ms: number) => {
+        refreshRuntimeStatuses.mockClear();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+        return refreshRuntimeStatuses.mock.calls.length;
+      };
+      await render({ ...picked, stopped: true, otherReady: true });
+      expect(await readsIn(60_000)).toBeGreaterThanOrEqual(4);
+      await render({ ...picked, stopped: false, otherReady: true });
+      expect(await readsIn(60_000)).toBe(0);
+      await render({ ...picked, preferred: false, stopped: true, otherReady: true });
+      expect(await readsIn(60_000)).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("asks again at once when this tab has a queued message or open turn there", async () => {
     const busy = { preferred: false, hasPendingProjectWork: true };

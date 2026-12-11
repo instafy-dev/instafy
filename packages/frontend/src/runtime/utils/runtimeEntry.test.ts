@@ -8,6 +8,7 @@ import {
   runtimeEntryIsBooting,
   runtimeEntryIsStaleBooting,
   runtimeEntryIsStopping,
+  runtimeEntryIsUpOrStarting,
   runtimeEntryLaunchedAt,
   STALLED_LAUNCH_AFTER_MS,
   stalledLaunchDeadlineMs,
@@ -141,6 +142,23 @@ describe("hostedLaunchIsOnItsWay", () => {
     ]) {
       expect(hostedLaunchIsOnItsWay(entry), JSON.stringify(entry)).toBe(false);
     }
+  });
+});
+
+describe("runtimeEntryIsUpOrStarting", () => {
+  const up = createEntry({ status: "ready", health: "online" });
+  const onItsWay = createEntry({ lastSeenAt: null, launchRequestedAt: "2026-12-11T10:00:00.000Z" });
+  const off = createEntry({ status: "stopped" });
+
+  it("is what the controller says", () => {
+    for (const entry of [up, onItsWay, off]) {
+      expect(runtimeEntryIsUpOrStarting({ ...entry, isUpOrStarting: true }), entry.status).toBe(true);
+      expect(runtimeEntryIsUpOrStarting({ ...entry, isUpOrStarting: false }), entry.status).toBe(false);
+    }
+  });
+
+  it("is a machine that is ready or has a launch on its way, from a controller that does not say", () => {
+    expect([up, onItsWay, off, null].map(runtimeEntryIsUpOrStarting)).toEqual([true, true, false, false]);
   });
 });
 

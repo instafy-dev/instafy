@@ -2974,12 +2974,21 @@ pub(crate) async fn process_dispatch_prompt_timed(
             context.is_service_role,
         )?;
     }
+    let starts_on_request = runtime_record.as_ref().is_some_and(|record| {
+        runtime::runtime_starts_on_request(
+            state,
+            &record.provider,
+            &record.capabilities,
+            project.org_id,
+        )
+    });
     // Held until this dispatch is over, so before its jobs can be seen and
     // until the notice of a start that failed is stored: the runtime picked
     // for the space has its jobs to itself while it is being started, below,
     // however far that is (`runtime::picked_runtime_holds_unpinned_jobs`).
     let _being_started = runtime_record
         .as_ref()
+        .filter(|_| starts_on_request)
         .map(|record| state.runtime_preferences.hold_while_starting(record.id));
 
     let runtime_display_name_resolved = runtime_display_name.clone().or_else(|| {
@@ -4072,17 +4081,10 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 // A runtime that a person picked and a message can start stays
                 // picked: while it is off it keeps no other runtime from the
                 // space's jobs, and the next message asks for it again.
-                let stays_picked = project_runtime_preference
-                    .as_ref()
-                    .is_some_and(|entry| entry.chosen_by_a_person())
-                    && runtime_record.as_ref().is_some_and(|record| {
-                        runtime::runtime_starts_on_request(
-                            state,
-                            &record.provider,
-                            &record.capabilities,
-                            project.org_id,
-                        )
-                    });
+                let stays_picked = starts_on_request
+                    && project_runtime_preference
+                        .as_ref()
+                        .is_some_and(|entry| entry.chosen_by_a_person());
                 if should_clear_preference && is_the_picked_runtime && !stays_picked {
                     clear_unavailable_runtime_preference(
                         state,

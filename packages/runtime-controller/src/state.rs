@@ -385,8 +385,9 @@ impl RuntimePreferenceRegistry {
         self.starting.claim(runtime_id)
     }
 
-    pub(crate) fn is_being_started(&self, runtime_id: &Uuid) -> bool {
-        self.starting.is_claimed(runtime_id)
+    /// The runtimes that count as starting.
+    pub(crate) fn being_started(&self) -> Vec<Uuid> {
+        lock_unpoisoned(&self.starting.0).keys().copied().collect()
     }
 
     pub(crate) async fn set(
@@ -1037,12 +1038,11 @@ mod tests {
         let runtime_id = Uuid::new_v4();
         let first = preferences.hold_while_starting(runtime_id);
         let second = preferences.clone().hold_while_starting(runtime_id);
-        assert!(!preferences.is_being_started(&Uuid::new_v4()));
+        assert_eq!(preferences.being_started(), [runtime_id]);
         drop(first);
-        assert!(preferences.is_being_started(&runtime_id));
+        assert_eq!(preferences.being_started(), [runtime_id]);
         drop(second);
-        assert!(!preferences.is_being_started(&runtime_id));
-        assert!(lock_unpoisoned(&preferences.starting.0).is_empty());
+        assert!(preferences.being_started().is_empty());
     }
 
     /// A held lease poll wakes for a run event of its own project, whether

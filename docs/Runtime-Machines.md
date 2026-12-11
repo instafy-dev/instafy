@@ -463,7 +463,7 @@ work takes it (`runtime/picked_runtime.rs`): after a start that was refused, fai
 a person's Stop, nothing brings the picked machine up for it. A person's own computer holds nothing
 back, as only their own work goes there.
 
-- A message asks for the picked machine when it finds it off. Until that start is accepted or
+- A message asks for the picked hosted machine when it finds it off. Until that start is accepted or
   refused, the controller counts the machine as starting, also while the machine's old generation is
   still being released, which can take minutes. Once it is accepted, the controller publishes
   `runtime.requested`, so open pages read their machines again at once.
@@ -477,10 +477,14 @@ back, as only their own work goes there.
   (`{"kind": "computer", "ownerUserId": "..."}` or `{"kind": "machine"}`), which the run's
   `runtimeAlert` and the `runtime.unavailable` event carry too, lets the Studio call the computer the
   sender's for everyone else.
-- The Studio goes by the picked machine until a start was refused, and by another machine that is up
-  from then on. When another hosted machine is up, it goes by that one whenever the picked one is off
-  (`resolveHonoredPreferredRuntimeId`). Only a `requested` machine with a `launchRequestedAt` is on
-  its way: a refused start leaves one without.
+- The Studio goes by the machine that does the space's work (`resolveEffectiveRuntimeSelection`): the
+  picked one while it is up or starting, else another one that is up, a hosted one first, and the
+  picked one again when none is. A picked hosted machine also goes off by itself when it is idle, and
+  the next message starts it. So that the page doesn't move to the person's computer and back each
+  time, it goes by that computer only once its own request for a hosted machine was refused. Each
+  message still names the picked machine.
+- Each machine in the status answer says whether it is up or starting (`isUpOrStarting`), by the rule
+  the lease poll goes by (`runtime_is_up_or_starting`).
 - A pick, like a start being asked for, is held in the memory of the controller that took it.
 
 ## Waiting on the runtime limit

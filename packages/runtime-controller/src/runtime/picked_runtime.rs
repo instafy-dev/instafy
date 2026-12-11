@@ -32,6 +32,21 @@ pub(crate) fn runtime_starts_on_request(
         && provider_can_start_a_runtime(state, provider, project_org_id)
 }
 
+/// Whether the runtime `r`, joined to its active lease as `rl`, is up or
+/// starting. `being_started` is the parameter with the runtimes that a message
+/// is having started (`RuntimePreferenceRegistry::being_started`), which the
+/// database does not show yet. Read those before the statement runs: a message
+/// lets go of its runtime only once the start is in the database.
+///
+/// The machine list tells the apps the same (`isUpOrStarting`), so that they go
+/// by the runtime that gets the space's work.
+pub(super) fn runtime_is_up_or_starting(r: &str, rl: &str, being_started: &str) -> String {
+    format!(
+        "coalesce({r}.id = any({being_started}) or ({live}), false)",
+        live = runtime_is_live(r, rl),
+    )
+}
+
 /// Whether the runtime picked for the space keeps the space's other runtimes
 /// from its unpinned jobs. A person's own computer never does: only their own
 /// work goes there.
@@ -41,26 +56,22 @@ pub(crate) async fn picked_runtime_holds_unpinned_jobs(
     project_id: &Uuid,
     picked_runtime_id: &Uuid,
 ) -> Result<bool, (StatusCode, Json<ApiError>)> {
-    // Before the read: a message lets go of the runtime only once its start is
-    // in the database, so a start that gets there meanwhile is found there.
-    let is_being_started = state
-        .runtime_preferences
-        .is_being_started(picked_runtime_id);
+    let being_started = state.runtime_preferences.being_started();
     let row = client
         .query_typed_opt(
             &format!(
-                "select r.provider, r.capabilities, coalesce({live}, false) as live
+                "select r.provider, r.capabilities, {up_or_starting} as up_or_starting
                  from runtimes r
                  left join runtime_leases rl on rl.id = r.active_lease_id
                  where r.id = $1 and r.project_id = $2",
-                live = runtime_is_live("r", "rl"),
+                up_or_starting = runtime_is_up_or_starting("r", "rl", "$3"),
             ),
-            typed![picked_runtime_id, project_id],
+            typed![picked_runtime_id, project_id, &being_started],
         )
         .await
         .map_err(|error| internal_error(format!("failed to load the picked runtime: {error}")))?;
     Ok(row.is_some_and(|row| {
-        (is_being_started || row.get("live"))
+        row.get("up_or_starting")
             && !runtime_is_private_self_hosted(state, row.get("provider"), &row.get("capabilities"))
     }))
 }
