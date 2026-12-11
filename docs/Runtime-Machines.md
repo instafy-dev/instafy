@@ -412,6 +412,25 @@ on the same launch. Three things end a launch that never comes up:
   takes no lease. Its own registration ends that start, and its owner gets a new
   token for it meanwhile.
 
+  Work that waited while it was away (stopped, or silent for more than 90
+  seconds) starts once it has been back for four minutes. A sleeping Mac wakes
+  by itself for up to a minute now and then, sometimes several times in a row,
+  and would cut off a turn it began there. Work sent since its return starts at
+  once, and so does work sent in the 45 seconds before the controller heard from
+  it, as its owner may have opened the lid by then, and everything after its
+  owner started it anew, unless it then stays silent for more than 90 seconds,
+  as in a long first checkout. In a chat where a message waited, the next one to
+  the same agent follows it. A message counts as sent when its person sent it,
+  also when the send queue hands it on later. The controller keeps since when
+  the computer is back in its runtime's capabilities, as `_instafyBackSinceMs`,
+  which no client can set.
+
+  Falling asleep can still cut off a turn that was running when the lid closed,
+  or one sent within such a short wake. A message to an AI other than Claude
+  Code that was sent in the 90 seconds after the computer fell asleep is put
+  back in the queue once the computer is stopped for its silence, and can fail
+  15 minutes later.
+
 `GET /projects/:id/runtime/status` reports `launchRequestedAt`, the active
 lease's request time, so the Studio can tell how long the current launch has
 been coming up without keeping a clock of its own.

@@ -765,6 +765,8 @@ pub(crate) async fn mark_runtime_ready(
 /// every few seconds writes its row at most once per interval.
 pub(crate) const RUNTIME_LAST_SEEN_TOUCH_INTERVAL_SECONDS: i64 = 30;
 
+/// Writes that a runtime was heard from now, and when a person's own computer
+/// comes back from a short sleep, since when (`super::returning_computer`).
 pub(crate) async fn touch_runtime_last_seen(
     transaction: &Transaction<'_>,
     runtime_id: &Uuid,
@@ -772,12 +774,23 @@ pub(crate) async fn touch_runtime_last_seen(
     transaction
         .execute_typed(
             "update runtimes
-             set last_seen_at = now(),
+             set capabilities = case
+                     when capabilities ? '_instafyRuntimeTokenIds' and active_lease_id is null
+                          and last_seen_at < now() - ($3::bigint * interval '1 second')
+                     then jsonb_set(capabilities, '{_instafyBackSinceMs}',
+                              to_jsonb(floor(extract(epoch from now()) * 1000)::bigint))
+                     else capabilities
+                 end,
+                 last_seen_at = now(),
                  updated_at = now()
              where id = $1
                and (last_seen_at is null
                     or last_seen_at < now() - ($2::bigint * interval '1 second'))",
-            typed![runtime_id, &RUNTIME_LAST_SEEN_TOUCH_INTERVAL_SECONDS],
+            typed![
+                runtime_id,
+                &RUNTIME_LAST_SEEN_TOUCH_INTERVAL_SECONDS,
+                &crate::dispatch::DISPATCHABLE_RUNTIME_HEARTBEAT_MAX_AGE_SECONDS,
+            ],
         )
         .await
         .map_err(|error| {

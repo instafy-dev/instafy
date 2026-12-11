@@ -15,8 +15,8 @@ use uuid::Uuid;
 use crate::config::{AppConfig, PgPool, RuntimeProviderConfig};
 use crate::tests::{
     build_app_config, build_test_state, pool_gets, require_origin_test_pool,
-    require_origin_test_pool_with_max_size, test_origin_private_key, test_origin_public_key,
-    with_shared_db_fixture, SharedDbFixture,
+    require_origin_test_pool_with_max_size, sql, sql_one, stay_back_for, test_origin_private_key,
+    test_origin_public_key, with_shared_db_fixture, SharedDbFixture,
 };
 use crate::{agent, AppState};
 
@@ -110,6 +110,51 @@ async fn finish_job(pool: &PgPool, job_id: &Uuid) -> anyhow::Result<()> {
         )
         .await?;
     Ok(())
+}
+
+/// A ready computer of `owner`'s own, as its registration leaves its row,
+/// last heard from `last_seen_age_seconds` ago.
+async fn add_own_computer(
+    pool: &PgPool,
+    project_id: &Uuid,
+    owner: Uuid,
+    last_seen_age_seconds: i64,
+) -> anyhow::Result<Uuid> {
+    let runtime_id = add_runtime(pool, project_id, Some(last_seen_age_seconds)).await?;
+    let mut capabilities = json!({
+        "agent": true,
+        "grantedTurns": true,
+        "_instafyRuntimeTokenIds": [Uuid::new_v4()],
+    });
+    let keys = capabilities.as_object_mut().expect("capabilities");
+    crate::runtime::set_self_hosted_access_attestation(keys, owner);
+    sql(
+        pool,
+        "update runtimes set provider = 'self-hosted', capabilities = $2 where id = $1",
+        &[&runtime_id, &capabilities],
+    )
+    .await?;
+    Ok(runtime_id)
+}
+
+/// Queues a job of `owner`'s, sent `age_seconds` ago.
+async fn queue_job_sent_ago(
+    pool: &PgPool,
+    project_id: &Uuid,
+    target_runtime_id: Option<&Uuid>,
+    owner: Uuid,
+    age_seconds: i64,
+) -> anyhow::Result<Uuid> {
+    let payload = json!({ "user_id": owner });
+    let job_id = queue_job(pool, project_id, target_runtime_id, payload).await?;
+    sql(
+        pool,
+        "update agent_jobs set created_at = now() - $2::bigint * interval '1 second'
+          where id = $1",
+        &[&job_id, &age_seconds],
+    )
+    .await?;
+    Ok(job_id)
 }
 
 /// The runtime row's `last_seen_at` and `updated_at`.
@@ -378,6 +423,191 @@ async fn an_idle_lease_poll_counts_no_job_that_can_no_longer_start() -> anyhow::
         stop.rollback().await?;
         drop(stop_connection);
         assert_eq!((status, body), (StatusCode::OK, json!({ "jobs": [] })));
+        Ok(())
+    })
+    .await
+}
+
+/// Work that waited while a person's own computer was away starts once that
+/// has been back for four minutes, and work sent since its return at once. The
+/// poll that notices the return writes when it was, and one after another
+/// short sleep keeps it. Until the four minutes are over the poll is idle, as
+/// without the work that waits: it answers from one read, without waiting on
+/// the runtime row.
+#[tokio::test]
+async fn work_that_waited_for_a_persons_computer_starts_four_minutes_after_its_return(
+) -> anyhow::Result<()> {
+    let pool = require_origin_test_pool("work_that_waited_for_a_persons_computer").await?;
+    let project_id = Uuid::new_v4();
+    let fixture = SharedDbFixture {
+        projects: vec![project_id],
+        ..SharedDbFixture::default()
+    };
+    with_shared_db_fixture(fixture, async {
+        seed_project(&pool, &project_id).await?;
+        let owner = Uuid::new_v4();
+        // It slept for ten minutes and was sent two jobs meanwhile, one for it
+        // alone and one for whichever machine comes.
+        let computer = add_own_computer(&pool, &project_id, owner, 600).await?;
+        let state = build_test_state(pool.clone(), hosted_config("idle-lease-poll-return"));
+        let mut waited = Vec::new();
+        for target in [Some(&computer), None] {
+            let job = queue_job_sent_ago(&pool, &project_id, target, owner, 300).await?;
+            waited.push(job.to_string());
+        }
+        let poll = || async {
+            let (status, body) = lease(&state, &project_id, &computer, None).await?;
+            anyhow::ensure!(status == StatusCode::OK, "{status}: {body}");
+            anyhow::Ok(leased_job_ids(&body))
+        };
+        let nothing = Vec::<String>::new();
+
+        assert_eq!(poll().await?, nothing, "the poll that notices the return");
+        let back_for_ms: i64 = sql_one(
+            &pool,
+            "select floor(extract(epoch from now()) * 1000)::bigint
+                    - (capabilities ->> '_instafyBackSinceMs')::bigint
+               from runtimes where id = $1",
+            &[&computer],
+        )
+        .await?;
+        assert!((0..30_000).contains(&back_for_ms), "{back_for_ms}");
+
+        let mut stop_connection = pool.get().await?;
+        let stop = stop_connection.transaction().await?;
+        stop.query_one(
+            "select id from runtimes where id = $1 for update",
+            &[&computer],
+        )
+        .await?;
+        let idle = poll().await;
+        stop.rollback().await?;
+        drop(stop_connection);
+        assert_eq!(idle?, nothing, "an idle poll");
+
+        // The send queue hands on only now what its person sent before the
+        // computer went away, behind a turn that has ended since.
+        let queued = queue_job_sent_ago(&pool, &project_id, Some(&computer), owner, 0).await?;
+        sql(
+            &pool,
+            "update agent_jobs set trigger_received_at = now() - interval '5 minutes'
+              where id = $1",
+            &[&queued],
+        )
+        .await?;
+        waited.push(queued.to_string());
+        let since = queue_job_sent_ago(&pool, &project_id, Some(&computer), owner, 0).await?;
+        assert_eq!(poll().await?, vec![since.to_string()], "sent since");
+
+        // Later it wakes from a minute's sleep: still the same return.
+        stay_back_for(&pool, &computer, 200).await?;
+        sql(
+            &pool,
+            "update runtimes set last_seen_at = now() - interval '60 seconds' where id = $1",
+            &[&computer],
+        )
+        .await?;
+        assert_eq!(poll().await?, nothing, "back for over three minutes");
+        stay_back_for(&pool, &computer, 41).await?;
+        let mut started = [poll().await?, poll().await?, poll().await?].concat();
+        started.sort();
+        waited.sort();
+        assert_eq!(started, waited, "back for four minutes");
+        Ok(())
+    })
+    .await
+}
+
+/// Nothing else is held back by that: the work of a machine that is nobody's
+/// own computer or was not away, what its person sent in the half minute
+/// before the controller heard from the computer, which may have had its lid
+/// open by then, a job that holds device grants, which has a minute to start,
+/// and any job by a time that is wrong or still to come.
+#[tokio::test]
+async fn work_starts_at_once_unless_it_waited_for_a_persons_computer() -> anyhow::Result<()> {
+    let pool = require_origin_test_pool("work_starts_at_once_unless_it_waited").await?;
+    let project_id = Uuid::new_v4();
+    let fixture = SharedDbFixture {
+        projects: vec![project_id],
+        ..SharedDbFixture::default()
+    };
+    with_shared_db_fixture(fixture, async {
+        seed_project(&pool, &project_id).await?;
+        let owner = Uuid::new_v4();
+        let state = build_test_state(pool.clone(), hosted_config("idle-lease-poll-at-once"));
+        let hosted = add_runtime(&pool, &project_id, Some(600)).await?;
+        let awake = add_own_computer(&pool, &project_id, owner, 70).await?;
+        let leased = add_own_computer(&pool, &project_id, owner, 600).await?;
+        let lease_id = Uuid::new_v4();
+        sql(
+            &pool,
+            "insert into runtime_leases (id, project_id, runtime_id, status)
+             values ($1, $2, $3, 'active')",
+            &[&lease_id, &project_id, &leased],
+        )
+        .await?;
+        sql(
+            &pool,
+            "update runtimes set active_lease_id = $2 where id = $1",
+            &[&leased, &lease_id],
+        )
+        .await?;
+        let opened = add_own_computer(&pool, &project_id, owner, 100).await?;
+        let granted = add_own_computer(&pool, &project_id, owner, 600).await?;
+        let mut cases = vec![
+            ("a hosted machine that was silent", hosted, 300),
+            ("a computer that was awake", awake, 300),
+            ("a leased machine that was silent", leased, 300),
+            ("sent as the lid opened", opened, 35),
+            ("holds device grants", granted, 50),
+        ];
+        let an_hour_on = chrono::Utc::now().timestamp_millis() + 3_600_000;
+        for wrong in [
+            json!(an_hour_on),
+            json!(1e300),
+            json!(an_hour_on.to_string()),
+            json!([0]),
+            json!(null),
+        ] {
+            let computer = add_own_computer(&pool, &project_id, owner, 5).await?;
+            sql(
+                &pool,
+                "update runtimes
+                    set capabilities = jsonb_set(capabilities, '{_instafyBackSinceMs}', $2)
+                  where id = $1",
+                &[&computer, &wrong],
+            )
+            .await?;
+            cases.push(("a wrong time", computer, 300));
+        }
+
+        for (case, runtime, sent_seconds_ago) in cases {
+            let job =
+                queue_job_sent_ago(&pool, &project_id, Some(&runtime), owner, sent_seconds_ago)
+                    .await?;
+            if runtime == granted {
+                sql(
+                    &pool,
+                    "update agent_jobs
+                        set grant_ids = array[gen_random_uuid()], trigger_received_at = created_at
+                      where id = $1",
+                    &[&job],
+                )
+                .await?;
+            }
+            let token_lease_id = (runtime == leased).then_some(&lease_id);
+            let (status, body) = lease(&state, &project_id, &runtime, token_lease_id).await?;
+            assert_eq!(status, StatusCode::OK, "{case}: {body}");
+            assert_eq!(leased_job_ids(&body), vec![job.to_string()], "{case}");
+        }
+        let came_back: Vec<Uuid> = sql_one(
+            &pool,
+            "select array_agg(id) from runtimes
+              where id = any($1) and capabilities ? '_instafyBackSinceMs'",
+            &[&vec![hosted, awake, leased, opened]],
+        )
+        .await?;
+        assert_eq!(came_back, vec![opened]);
         Ok(())
     })
     .await

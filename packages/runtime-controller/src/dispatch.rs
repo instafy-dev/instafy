@@ -52,7 +52,7 @@ const SHARED_BROWSER_MAX_PAGE_ID_BYTES: usize = 256;
 const SHARED_BROWSER_PAGE_REQUIRED_CODE: &str = "shared_browser_page_required";
 /// A dispatch sends work straight to a ready runtime only when its last
 /// heartbeat is at most this old.
-const DISPATCHABLE_RUNTIME_HEARTBEAT_MAX_AGE_SECONDS: i64 = 90;
+pub(crate) const DISPATCHABLE_RUNTIME_HEARTBEAT_MAX_AGE_SECONDS: i64 = 90;
 /// The job metadata that says who can read the chat a job runs in
 /// ([`conversations::effective_visibility`]): the runtime titles a version in
 /// History, which the whole space reads, with the person's words only when it

@@ -1498,6 +1498,8 @@ struct LeasingRuntime {
 ///   waits unpinned for its person's computer, possibly for days, held at a
 ///   plan's limit or for a login set up on another computer, and must not
 ///   keep this runtime, or any other of the space, from this read meanwhile.
+///   Nor does work count that waits for a computer just back
+///   (`runtime::waited_for_a_computer_just_back`).
 ///   This read counts every other such job, whatever the lease query's other
 ///   filters would say about it.
 ///
@@ -1543,6 +1545,9 @@ async fn idle_lease_poll_finds_no_work(
                 "
                           and not ",
                 crate::sign_in_room::job_connection_is_gone!("aj"),
+                "
+                          and not ",
+                runtime::waited_for_a_computer_just_back!("aj", "r"),
                 "
                           and (
                               aj.target_runtime_id is null
@@ -5293,6 +5298,13 @@ pub(crate) async fn lease_next_agent_job(
                   -- A runtime running Claude Code turns takes no other work
                   -- meanwhile (`claude_code_lane::holds_a_lane_turn`, D54).
                   and (aj.engine is not null or not ", crate::claude_code_lane::holds_a_lane_turn!("$2"), ")
+                  -- A computer just back waits to take the work that waited
+                  -- for it (`runtime::waited_for_a_computer_just_back`).
+                  and not exists (
+                        select 1 from runtimes back_runtime
+                         where back_runtime.id = $2
+                           and ", runtime::waited_for_a_computer_just_back!("aj", "back_runtime"), "
+                  )
                   and ($11::bool or coalesce(aj.agent_role, aj.payload #>> '{metadata,multiAgentPlan,role}', '') <> 'worker')
                   -- A plan agent waits while its AI upstream is paced
                   -- (`upstream_pacing`).

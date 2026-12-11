@@ -28,6 +28,7 @@ use super::db::{
 };
 use super::lease::parse_lease_scope;
 use super::provider::authorize_provider_for_project;
+use super::returning_computer;
 use super::token::{
     default_runtime_token_scopes, effective_runtime_generation, ensure_runtime_generation_matches,
     set_runtime_generation_capability, CLAUDE_CODE_TURNS_SCOPE, PERSONAL_BROWSER_RUNTIME_SCOPE,
@@ -313,6 +314,8 @@ fn is_claude_code_cli_version(text: &str) -> bool {
 struct RuntimeRegistrationIdentity {
     lease_details: Option<RuntimeLeaseDetails>,
     runtime_id: Option<Uuid>,
+    /// The runtime's locked row, if it has one.
+    locked_row: Option<returning_computer::LockedRow>,
 }
 
 fn registration_conflict(message: impl Into<String>) -> (StatusCode, Json<ApiError>) {
@@ -407,10 +410,11 @@ async fn lock_runtime_registration_identity(
     // arbitrary project-scoped token must not be enough to replace or clear a
     // Personal Browser owner's controller attestation. This is also the first
     // row lock in registration, matching stop/sweep lifecycle order.
+    let mut locked_row = None;
     if let Some(runtime_id) = hinted_runtime_id {
         let existing = transaction
             .query_opt(
-                "select provider, capabilities
+                "select provider, capabilities, status, last_seen_at, now() as now
                  from runtimes
                  where project_id = $1 and id = $2
                  for update",
@@ -440,6 +444,12 @@ async fn lock_runtime_registration_identity(
                     "Self-hosted runtime token cannot register a provider-managed runtime",
                 ));
             }
+            locked_row = Some(returning_computer::LockedRow {
+                capabilities,
+                status: existing.get("status"),
+                last_seen_at: existing.get("last_seen_at"),
+                now: existing.get("now"),
+            });
         }
     }
 
@@ -463,6 +473,7 @@ async fn lock_runtime_registration_identity(
     Ok(RuntimeRegistrationIdentity {
         lease_details,
         runtime_id: hinted_runtime_id,
+        locked_row,
     })
 }
 
@@ -657,6 +668,8 @@ fn attest_runtime_capabilities(
     let reported_claude_code = capabilities.remove(CLAUDE_CODE_CAPABILITY);
     capabilities.remove(CLAUDE_CODE_CAPABILITY_SNAKE);
     capabilities.remove(RUNTIME_TOKEN_GENERATION_CAPABILITY);
+    capabilities.remove(returning_computer::RUNTIME_TOKEN_IDS_CAPABILITY);
+    capabilities.remove(returning_computer::BACK_SINCE_CAPABILITY);
     capabilities.remove(super::managed::SHARED_BROWSER_AGENT_CONSENT_CAPABILITY);
     // The runtime reports `browserHost` as `{version, modes}`; the stored
     // value is the controller's, bound to the attested lease generation.
@@ -978,12 +991,26 @@ pub(crate) async fn runtime_register(
         },
         None => None,
     };
-    let personal_browser_owner = attested_personal_browser_owner(scoped_claims.as_ref())?;
     let auth_context = if scoped_claims.is_some() {
         None
     } else {
         // Fallback: allow service role (or dev mode) tokens to proceed, to keep local/dev stacks usable.
-        let auth = authenticate_request(&state.config, &headers).await?;
+        let auth = match authenticate_request(&state.config, &headers).await {
+            Ok(auth) => auth,
+            Err(refusal) => {
+                // A person's own computer that slept longer than its tokens
+                // live comes back on its last one. Unless it does, it is told
+                // what every expired token is.
+                let Some(claims) = bearer_token(&headers).and_then(|token| {
+                    returning_computer::claims_to_come_back_on(&state.config, &token)
+                }) else {
+                    return Err(refusal);
+                };
+                return register_runtime(state, payload, Some(claims), None, true)
+                    .await
+                    .map_err(|failure| returning_computer::answer(failure, refusal));
+            }
+        };
         if !auth.is_service_role && !state.config.dev_mode {
             info!("runtime register missing scoped runtime token");
             return Err(unauthorized(
@@ -992,7 +1019,21 @@ pub(crate) async fn runtime_register(
         }
         Some(auth)
     };
+    register_runtime(state, payload, scoped_claims, auth_context, false).await
+}
 
+/// The registration [`runtime_register`] let in: on a runtime token's claims,
+/// or on none for the service role (or in dev mode). `past_its_time` says that
+/// the token has run out, which is good for nothing but bringing its own
+/// computer back ([`returning_computer`]).
+async fn register_runtime(
+    state: AppState,
+    payload: RuntimeRegisterPayload,
+    scoped_claims: Option<AccessTokenClaims>,
+    auth_context: Option<crate::auth::RequestContext>,
+    past_its_time: bool,
+) -> Result<Json<RuntimeRegisterResponse>, (StatusCode, Json<ApiError>)> {
+    let personal_browser_owner = attested_personal_browser_owner(scoped_claims.as_ref())?;
     let project_id = Uuid::from_str(&payload.project_id)
         .map_err(|_| crate::bad_request("project_id must be a valid UUID"))?;
     let requested_runtime_id = payload
@@ -1111,6 +1152,14 @@ pub(crate) async fn runtime_register(
         self_hosted_owner,
     )
     .await?;
+    // The locked row has the last word on a token past its time.
+    let returning_claims = scoped_claims.as_ref().filter(|_| past_its_time);
+    if let Some(claims) = returning_claims {
+        let row = registration_identity.locked_row.as_ref();
+        if !row.is_some_and(|row| returning_computer::row_lets_it_back(&row.capabilities, claims)) {
+            return Err(unauthorized("runtime token expired"));
+        }
+    }
     let lease_details = registration_identity.lease_details;
     let runtime_id_override = registration_identity.runtime_id;
 
@@ -1305,8 +1354,61 @@ pub(crate) async fn runtime_register(
         shared_browser.browser_host,
         claude_code_owner.is_some(),
     );
+    // Signed before the update below, so that its id is committed with the row:
+    // a computer whose last token the row does not know cannot come back.
+    let runtime_token = mint_scoped_token_with_runtime_generation(
+        &state.config,
+        ScopedTokenRequest {
+            audience: runtime.id.to_string(),
+            // Preserve the immutable authenticated owner on every renewed
+            // self-hosted token. Otherwise an ordinary desktop runtime would
+            // silently become service-owned after its first registration.
+            subject: renewed_runtime_token_subject(
+                self_hosted_owner,
+                state.config.service_runtime_user_id,
+            ),
+            project_id: project_id.to_string(),
+            origin_id: None,
+            runtime_id: Some(runtime.id.to_string()),
+            protocol: None,
+            scopes: renewed_runtime_token_scopes(
+                scoped_claims.as_ref(),
+                personal_browser_owner.is_some(),
+                claude_code_owner.is_some(),
+            ),
+            lease_id: lease_details.as_ref().map(|lease| lease.id.to_string()),
+            run_id: None,
+            prefer_runtime: None,
+            // The runtime-agent keeps this token for its next agent-token
+            // renewal. It must outlive the agent token instead of inheriting
+            // the short origin-only default (typically five minutes).
+            ttl_seconds: Some(
+                state
+                    .config
+                    .agent_token_ttl_seconds
+                    .max(RENEWED_RUNTIME_TOKEN_MIN_TTL_SECONDS),
+            ),
+        },
+        runtime_generation,
+    )
+    .ok();
+
     if let Some(generation) = runtime_generation {
         set_runtime_generation_capability(&mut capabilities, generation);
+    }
+    if super::revocation::self_hosted_person_owner(&state, self_hosted_owner).is_some() {
+        returning_computer::set_runtime_token_ids_capability(
+            &mut capabilities,
+            runtime_token.as_ref().map(|token| token.jti),
+            scoped_claims.as_ref(),
+        );
+        let back_since = registration_identity
+            .locked_row
+            .zip(scoped_claims.as_ref())
+            .and_then(|(row, claims)| returning_computer::back_since(&row, claims));
+        if let Some(back_since) = back_since {
+            capabilities[returning_computer::BACK_SINCE_CAPABILITY] = json!(back_since);
+        }
     }
 
     let endpoint_url = payload.endpoint_url.clone();
@@ -1398,6 +1500,14 @@ pub(crate) async fn runtime_register(
             "a person's own computer registered; ended the start asked for while it was off"
         );
     }
+    if let Some(claims) = returning_claims {
+        info!(
+            runtime_id = %updated_runtime.id,
+            %project_id,
+            expired_seconds_ago = Utc::now().timestamp() - claims.exp,
+            "a person's own computer came back on a runtime token that had run out"
+        );
+    }
 
     let agent_token = issue_agent_token_for_runtime(
         &state.config,
@@ -1424,43 +1534,6 @@ pub(crate) async fn runtime_register(
         None,
         None,
     );
-
-    let runtime_token = mint_scoped_token_with_runtime_generation(
-        &state.config,
-        ScopedTokenRequest {
-            audience: updated_runtime.id.to_string(),
-            // Preserve the immutable authenticated owner on every renewed
-            // self-hosted token. Otherwise an ordinary desktop runtime would
-            // silently become service-owned after its first registration.
-            subject: renewed_runtime_token_subject(
-                self_hosted_owner,
-                state.config.service_runtime_user_id,
-            ),
-            project_id: project_id.to_string(),
-            origin_id: None,
-            runtime_id: Some(updated_runtime.id.to_string()),
-            protocol: None,
-            scopes: renewed_runtime_token_scopes(
-                scoped_claims.as_ref(),
-                personal_browser_owner.is_some(),
-                claude_code_owner.is_some(),
-            ),
-            lease_id: lease_details.as_ref().map(|lease| lease.id.to_string()),
-            run_id: None,
-            prefer_runtime: None,
-            // The runtime-agent keeps this token for its next agent-token
-            // renewal. It must outlive the agent token instead of inheriting
-            // the short origin-only default (typically five minutes).
-            ttl_seconds: Some(
-                state
-                    .config
-                    .agent_token_ttl_seconds
-                    .max(RENEWED_RUNTIME_TOKEN_MIN_TTL_SECONDS),
-            ),
-        },
-        runtime_generation,
-    )
-    .ok();
 
     let response = RuntimeRegisterResponse {
         runtime_id: updated_runtime.id,
@@ -1867,6 +1940,8 @@ mod tests {
                     "ownerUserId": Uuid::new_v4().to_string(),
                 },
                 (RUNTIME_TOKEN_GENERATION_CAPABILITY): Uuid::new_v4().to_string(),
+                (returning_computer::RUNTIME_TOKEN_IDS_CAPABILITY): [Uuid::new_v4().to_string()],
+                (returning_computer::BACK_SINCE_CAPABILITY): 1,
             })),
             None,
             None,
@@ -1877,6 +1952,12 @@ mod tests {
         assert_eq!(spoofed["agent"], json!(true));
         assert!(spoofed.get("personalBrowser").is_none());
         assert!(spoofed.get(RUNTIME_TOKEN_GENERATION_CAPABILITY).is_none());
+        assert!(spoofed
+            .get(returning_computer::RUNTIME_TOKEN_IDS_CAPABILITY)
+            .is_none());
+        assert!(spoofed
+            .get(returning_computer::BACK_SINCE_CAPABILITY)
+            .is_none());
 
         let owner_user_id = Uuid::new_v4();
         let attested = attest_runtime_capabilities(
