@@ -14918,12 +14918,8 @@ fn a_refusal_worded_with_an_accepts_verb_is_declined_beside_the_accept() {
 #[test]
 fn a_refusal_in_an_accepts_words_shows_a_notices_settings_only_beside_an_accept_and_named_once() {
     let fixture = EmbeddedControllerFixture::new();
-    let reading = payload_of(&fixture.run(
-        "cookie-banner-settings-worded",
-        "GET",
-        "/v1/snapshot",
-        None,
-    ));
+    let reading =
+        payload_of(&fixture.run("cookie-banner-settings-worded", "GET", "/v1/snapshot", None));
     assert_eq!(
         std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
         "1\n",
