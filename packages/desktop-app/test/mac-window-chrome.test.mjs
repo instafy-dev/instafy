@@ -65,3 +65,16 @@ test("the shell advertises the integrated title bar to the frontend", () => {
   // that did not. Only darwin has traffic lights to work around.
   assert.match(preloadSource, /titleBarFree:\s*process\.platform === "darwin"/);
 });
+
+test("the Mac's app menu says Instafy, not the package's name", () => {
+  // Electron fills in the roles' labels with app.name, which is
+  // "@instafy/desktop-app": "Quit @instafy/desktop-app" (0.2.25).
+  const start = mainSource.indexOf('label: "Instafy",');
+  assert.ok(start >= 0, "the app menu is named Instafy");
+  const menu = mainSource.slice(start, mainSource.indexOf('{ role: "fileMenu" }', start));
+  for (const role of ["about", "hide", "quit"]) {
+    const label = `${role[0].toUpperCase()}${role.slice(1)} Instafy`;
+    assert.ok(menu.includes(`{ role: "${role}", label: "${label}" }`), label);
+  }
+  assert.ok(!menu.includes("app.name"));
+});

@@ -288,7 +288,9 @@ Menu items and picker options use the same inset keyboard focus ring so scroll a
 do not clip it. AI connection Test, Replace and Make default use quiet actions; mobile
 menus contain actions only, including Replace. Selecting Test closes the menu and
 returns focus to its trigger. Testing progress and results stay in the connection row;
-failure guidance wraps instead of relying on a hover tooltip. The Default badge also
+failure guidance wraps instead of relying on a hover tooltip. A sign-in or key that no
+longer works reads "Needs reconnect" and says what the row's own button does about it
+(sign in again, reconnect or replace), never the server's text. The Default badge also
 belongs to the row, rather than a disabled menu item.
 
 New-chat, recent-space, organization-context and compact-header action popovers also

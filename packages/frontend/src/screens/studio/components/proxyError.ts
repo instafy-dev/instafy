@@ -424,6 +424,22 @@ export function isExpiredCredentialProxyError(content: string): boolean {
   return isExpiredCredentialProxyErrorInfo(info, extractProxyDiagnosticText(content) ?? content);
 }
 
+/**
+ * True when a Test of a saved AI connection failed on its sign-in or key. The
+ * controller answers a Test with the proxy's message alone, without the
+ * "unexpected status …" Codex puts in front of it in a chat. Nobody else's
+ * words come that way, so each status the proxy gives a sign-in it cannot use
+ * stands in for the missing one.
+ */
+export function isRefusedCredentialTest(message: string): boolean {
+  if (extractProxyDiagnosticText(message)) {
+    return isExpiredCredentialProxyError(message);
+  }
+  return SIGN_IN_PROXY_ENVELOPES.some(({ status }) =>
+    isExpiredCredentialProxyError(`unexpected status ${status}: ${message}`),
+  );
+}
+
 export function formatProxyUpstreamErrorSummary(content: string): string | null {
   return resolveProxyUpstreamErrorGuidance(content)?.summary ?? null;
 }

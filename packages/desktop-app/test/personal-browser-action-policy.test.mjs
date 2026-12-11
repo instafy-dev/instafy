@@ -69,6 +69,58 @@ test("the case table covers the risk words in French, Spanish, Italian, Portugue
   }
 });
 
+// A transit operator's privacy dialog offered "Nichts akzeptieren" beside
+// "Alles akzeptieren", the refusal read as an accept, and the Shared
+// Browser declined nothing (a local test, Nov 25). A refusal worded with an
+// accept's verb, the verb with a word for nothing or the verb negated and at
+// most a "cookies" word, is a banner's refusal where the host found it
+// beside an accept of the same banner (`consentAcceptBeside`), with the
+// guards of every banner refusal: never a link, a form's button or a switch.
+// Anywhere else it is judged as before, and an accept with a word for
+// nothing in it, or limited to what is needed, is never a refusal.
+test("a refusal worded with an accept's verb refuses only beside an accept of the same banner", () => {
+  const page = { pageUrl: table.pageUrl };
+  const banner = (text, extra = {}) => ({ tag: "button", type: "button", text, consentContext: true, ...extra });
+  const refusals = [
+    "Nichts akzeptieren", "Akzeptiere nichts", "Accept none", "Accept nothing", "Keine Cookies zulassen",
+    "Nicht akzeptieren", "Do not accept", "Don’t accept cookies", "Keine akzeptieren", "Nicht einwilligen",
+    "N’accepter aucun cookie", "Ne pas accepter", "No aceptar", "Non accettare", "Não aceitar", "Niets accepteren",
+    "Geen toestemming geven", "Nichts akzeptieren →",
+  ];
+  for (const text of refusals) {
+    const beside = security.classifyPersonalBrowserStep("click", banner(text, { consentAcceptBeside: true }), page);
+    assert.equal(beside.verdict, "allow", `${text}: ${JSON.stringify(beside)}`);
+    assert.equal(beside.category, "dismiss", text);
+    assert.equal(beside.consentRejection, true, text);
+    const alone = security.classifyPersonalBrowserStep("click", banner(text), page);
+    assert.notEqual(alone.consentRejection, true, `${text} alone: ${JSON.stringify(alone)}`);
+    assert.notEqual(alone.verdict, "allow", `${text} alone: ${JSON.stringify(alone)}`);
+  }
+  for (const extra of [
+    { tag: "a", type: "", href: "http://127.0.0.1:8765/cookies/none", linkSelf: true },
+    { formOwnerIdentity: "form" },
+    { role: "switch" },
+    { consentContext: false },
+  ]) {
+    const step = security.classifyPersonalBrowserStep("click", banner("Nichts akzeptieren", { consentAcceptBeside: true, ...extra }), page);
+    assert.notEqual(step.consentRejection, true, `${JSON.stringify(extra)}: ${JSON.stringify(step)}`);
+  }
+  for (const text of [
+    "Alles akzeptieren", "Accept all", "Alles akzeptieren und nichts verpassen", "Accept all, nothing else",
+    "Nothing else, accept all", "Cookies akzeptieren", "Accept no tracking",
+  ]) {
+    const step = security.classifyPersonalBrowserStep("click", banner(text, { consentAcceptBeside: true }), page);
+    assert.equal(step.verdict, "refuse", `${text}: ${JSON.stringify(step)}`);
+    assert.equal(step.code, "step_refused_consent", text);
+  }
+  for (const text of ["Accept none but necessary", "Nichts außer notwendigen akzeptieren", "Accept selection"]) {
+    const step = security.classifyPersonalBrowserStep("click", banner(text, { consentAcceptBeside: true }), page);
+    assert.equal(step.verdict, "ask", `${text}: ${JSON.stringify(step)}`);
+    assert.equal(step.consentLimited, true, text);
+    assert.notEqual(step.consentRejection, true, text);
+  }
+});
+
 test("sensitive fields are refused for typing and submitting in every mode", () => {
   for (const op of ["type", "submit"]) {
     const result = security.classifyPersonalBrowserStep(op, { tag: "input", type: "password" });

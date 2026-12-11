@@ -28,6 +28,7 @@ import {
 } from "./device-auth/deviceAuthCompletion";
 import { useDeviceAuthFlow } from "./device-auth/useDeviceAuthFlow";
 import { checkCredentialLabel, savableCredentialLabel } from "../../../utils/credentialLabelRules";
+import { isRefusedCredentialTest } from "./proxyError";
 
 const {
   createCodex: createCodexCredential,
@@ -781,7 +782,11 @@ export function useCredentialsConnectFlow({
           return false;
         }
         if (!testResult.ok) {
-          const detail = formatCredentialTestFailureMessage(testResult.output);
+          // A refused key needs no more than the sentence below: the proxy's own
+          // one speaks of an upstream provider.
+          const detail = isRefusedCredentialTest(testResult.output ?? "")
+            ? null
+            : formatCredentialTestFailureMessage(testResult.output);
           createdCredentialId = null;
           await reportUnverifiedCredential(
             result.credentialId,
