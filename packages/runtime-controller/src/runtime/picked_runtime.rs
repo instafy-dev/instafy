@@ -1,0 +1,160 @@
+//! The runtime picked for a space, and what it means for the space's others.
+//!
+//! The space's unpinned jobs wait for the picked runtime while it is up or
+//! starting. While it is neither, any runtime that leases such jobs takes
+//! them: nothing brings the picked one up for them after a start that was
+//! refused, failed or timed out, nor after a person's Stop. The pick itself
+//! stays, so the next message asks for that runtime again.
+
+use axum::http::StatusCode;
+use axum::Json;
+use serde_json::{json, Value as JsonValue};
+use tokio_postgres::GenericClient;
+use uuid::Uuid;
+
+use crate::typed_sql::typed;
+use crate::{internal_error, ApiError, AppState};
+
+use super::access::runtime_is_private_self_hosted;
+use super::limit_waits::{private_runtime_does_not_lease, runtime_is_live, runtime_is_private};
+use super::provider::provider_can_start_a_runtime;
+
+/// Whether a message can have this runtime started: it is no person's own
+/// computer, which only they start, and the controller can call its provider
+/// for the space.
+pub(crate) fn runtime_starts_on_request(
+    state: &AppState,
+    provider: &str,
+    capabilities: &JsonValue,
+    project_org_id: Option<Uuid>,
+) -> bool {
+    !runtime_is_private_self_hosted(state, provider, capabilities)
+        && provider_can_start_a_runtime(state, provider, project_org_id)
+}
+
+/// Whether the runtime picked for the space keeps the space's other runtimes
+/// from its unpinned jobs. A person's own computer never does: only their own
+/// work goes there.
+pub(crate) async fn picked_runtime_holds_unpinned_jobs(
+    state: &AppState,
+    client: &(impl GenericClient + Sync),
+    project_id: &Uuid,
+    picked_runtime_id: &Uuid,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    // Before the read: a message lets go of the runtime only once its start is
+    // in the database, so a start that gets there meanwhile is found there.
+    let is_being_started = state
+        .runtime_preferences
+        .is_being_started(picked_runtime_id);
+    let row = client
+        .query_typed_opt(
+            &format!(
+                "select r.provider, r.capabilities, coalesce({live}, false) as live
+                 from runtimes r
+                 left join runtime_leases rl on rl.id = r.active_lease_id
+                 where r.id = $1 and r.project_id = $2",
+                live = runtime_is_live("r", "rl"),
+            ),
+            typed![picked_runtime_id, project_id],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to load the picked runtime: {error}")))?;
+    Ok(row.is_some_and(|row| {
+        (is_being_started || row.get("live"))
+            && !runtime_is_private_self_hosted(state, row.get("provider"), &row.get("capabilities"))
+    }))
+}
+
+/// Where a message's jobs run when the hosted runtime it asked for did not
+/// start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunsInstead {
+    /// On the sender's own computer.
+    OnTheirComputer { owner_user_id: Uuid },
+    /// On another runtime of the space.
+    OnAnotherRuntime,
+}
+
+impl RunsInstead {
+    /// The notice stored in the conversation, word for word what Studio shows
+    /// its sender (`controllerConversationNotice.ts`).
+    pub(crate) fn notice(self) -> &'static str {
+        match self {
+            Self::OnTheirComputer { .. } => {
+                "Your hosted machine couldn't start, so this runs on your computer."
+            }
+            Self::OnAnotherRuntime => {
+                "The hosted machine couldn't start, so this runs on another machine."
+            }
+        }
+    }
+
+    /// `runsOn` in a runtime alert, from which Studio words it.
+    pub(crate) fn metadata(self) -> JsonValue {
+        match self {
+            Self::OnTheirComputer { owner_user_id } => {
+                json!({ "kind": "computer", "ownerUserId": owner_user_id })
+            }
+            Self::OnAnotherRuntime => json!({ "kind": "machine" }),
+        }
+    }
+}
+
+/// Which of the space's runtimes run the jobs `job_ids` of one message, now
+/// that the runtime `not_started` did not start. `None` while any of them has
+/// no runtime that takes it, or the message has no job that was for that
+/// runtime: one pinned to another runtime waits for that one, and a
+/// local-engine turn for its person's computer.
+pub(crate) async fn runs_instead_of(
+    client: &(impl GenericClient + Sync),
+    not_started: &Uuid,
+    job_ids: &[Uuid],
+) -> Result<Option<RunsInstead>, tokio_postgres::Error> {
+    let private = format!("coalesce({}, false)", runtime_is_private("r"));
+    let row = client
+        .query_one(
+            &format!(
+                "select count(*) as jobs,
+                        count(*) filter (where taker.theirs or taker.another) as taken,
+                        coalesce(bool_or(taker.another), false) as another,
+                        min(j.payload #>> '{{user_id}}') as owner_user_id
+                 from agent_jobs j
+                 cross join lateral (
+                     select coalesce(bool_or({private}), false) as theirs,
+                            coalesce(bool_or(not {private}), false) as another
+                     from runtimes r
+                     left join runtime_leases rl on rl.id = r.active_lease_id
+                     where r.project_id = j.project_id
+                       and r.id <> $1
+                       and (
+                         r.id = j.leased_by_runtime_id
+                         or (
+                           j.status = 'queued'
+                           and j.target_runtime_id is null
+                           and {live}
+                           and not {does_not_lease}
+                         )
+                       )
+                 ) taker
+                 where j.id = any($2)
+                   and j.engine is null
+                   and (j.target_runtime_id is null or j.target_runtime_id = $1)",
+                live = runtime_is_live("r", "rl"),
+                does_not_lease = private_runtime_does_not_lease("r", "j"),
+            ),
+            &[not_started, &job_ids],
+        )
+        .await?;
+    let (jobs, taken): (i64, i64) = (row.get("jobs"), row.get("taken"));
+    if jobs == 0 || taken < jobs {
+        return Ok(None);
+    }
+    let owner_user_id = row
+        .get::<_, Option<String>>("owner_user_id")
+        .and_then(|user_id| Uuid::parse_str(&user_id).ok())
+        .filter(|_| !row.get::<_, bool>("another"));
+    Ok(Some(match owner_user_id {
+        Some(owner_user_id) => RunsInstead::OnTheirComputer { owner_user_id },
+        None => RunsInstead::OnAnotherRuntime,
+    }))
+}

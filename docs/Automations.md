@@ -99,8 +99,10 @@ rejected.
 - `hosted` uses the space's hosted machine and starts it when it is off.
 - `existing` ("Default") names no machine. The run goes to the machine somebody's last reply in
   its thread used, while that one is up, else to the one selected in Machines, the owner's own
-  selection before the space's. With none selected, whichever of the space's machines is up may
-  take it, and the hosted one is started when it is off.
+  selection before the space's. A selected hosted machine that is off is started, and when it can't
+  start, [another machine that is up takes the run](Runtime-Machines.md#a-picked-machine-that-is-off).
+  With none selected, whichever of the space's machines is up may take it, and the hosted one is
+  started when it is off.
 
 Instafy AI never runs on a person's own computer (see [Credits and billing](Credits-Billing.md)).
 When an `auto` run on Instafy AI comes to its owner's computer, it goes to the space's newest

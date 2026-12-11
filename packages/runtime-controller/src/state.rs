@@ -323,7 +323,7 @@ pub(crate) struct EventHub {
     sender: broadcast::Sender<ControllerEvent>,
     outbound: Option<mpsc::Sender<ControllerEvent>>,
     /// Open `/events` streams on this node, per project.
-    project_watchers: Arc<StdMutex<HashMap<Uuid, usize>>>,
+    project_watchers: Claims,
     /// Lease polls waiting on this node for work, per project. Held weakly:
     /// an entry lives as long as one of its waiting polls.
     lease_wakers: Arc<StdMutex<HashMap<Uuid, std::sync::Weak<tokio::sync::Notify>>>>,
@@ -363,6 +363,8 @@ impl RuntimePreferenceEntry {
 pub(crate) struct RuntimePreferenceRegistry {
     inner: Arc<RwLock<HashMap<Uuid, RuntimePreferenceEntry>>>,
     private_inner: Arc<RwLock<HashMap<(Uuid, Uuid), RuntimePreferenceEntry>>>,
+    /// Runtimes whose start a message is asking for on this node.
+    starting: Claims,
 }
 
 impl RuntimePreferenceRegistry {
@@ -370,7 +372,21 @@ impl RuntimePreferenceRegistry {
         Self {
             inner: Arc::new(RwLock::new(HashMap::new())),
             private_inner: Arc::new(RwLock::new(HashMap::new())),
+            starting: Claims::default(),
         }
+    }
+
+    /// Counts `runtime_id` as starting until the returned guard is dropped. A
+    /// message holds it from before its jobs are queued until the start was
+    /// accepted or refused. The database shows a start only once the launch is
+    /// committed, and reads a stopped machine as off until then, so another
+    /// machine would take the jobs first.
+    pub(crate) fn hold_while_starting(&self, runtime_id: Uuid) -> Claim {
+        self.starting.claim(runtime_id)
+    }
+
+    pub(crate) fn is_being_started(&self, runtime_id: &Uuid) -> bool {
+        self.starting.is_claimed(runtime_id)
     }
 
     pub(crate) async fn set(
@@ -549,7 +565,7 @@ impl EventHub {
         Self {
             sender,
             outbound,
-            project_watchers: Arc::new(StdMutex::new(HashMap::new())),
+            project_watchers: Claims::default(),
             lease_wakers: Arc::new(StdMutex::new(HashMap::new())),
             credit_signals: SignalCoalescer::new(CREDITS_UPDATED_INTERVAL),
         }
@@ -563,13 +579,7 @@ impl EventHub {
     /// returned guard is dropped. Project signals reach this node's
     /// broadcast only for watched projects.
     pub(crate) fn watch_project(&self, project_id: Uuid) -> ProjectWatch {
-        *lock_unpoisoned(&self.project_watchers)
-            .entry(project_id)
-            .or_insert(0) += 1;
-        ProjectWatch {
-            watchers: self.project_watchers.clone(),
-            project_id,
-        }
+        self.project_watchers.claim(project_id)
     }
 
     /// Wakes when a run event of `project_id` reaches this node, from here or
@@ -615,9 +625,9 @@ impl EventHub {
             }
         }
         if PROJECT_SIGNAL_KINDS.contains(&event.kind.as_str())
-            && !event.project_id.is_some_and(|project_id| {
-                lock_unpoisoned(&self.project_watchers).contains_key(&project_id)
-            })
+            && !event
+                .project_id
+                .is_some_and(|project_id| self.project_watchers.is_claimed(&project_id))
         {
             return;
         }
@@ -642,25 +652,48 @@ fn lock_unpoisoned<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// One open stream's claim on a project; see `EventHub::watch_project`.
-/// `/events` keeps it inside its response stream, so a finished, failed or
-/// disconnected stream always stops counting.
-pub(crate) struct ProjectWatch {
-    watchers: Arc<StdMutex<HashMap<Uuid, usize>>>,
-    project_id: Uuid,
+/// How many live claims each id has on this node.
+#[derive(Clone, Default)]
+struct Claims(Arc<StdMutex<HashMap<Uuid, usize>>>);
+
+impl Claims {
+    /// Counts one claim on `id` until the returned guard is dropped.
+    fn claim(&self, id: Uuid) -> Claim {
+        *lock_unpoisoned(&self.0).entry(id).or_insert(0) += 1;
+        Claim {
+            claims: self.clone(),
+            id,
+        }
+    }
+
+    fn is_claimed(&self, id: &Uuid) -> bool {
+        lock_unpoisoned(&self.0).contains_key(id)
+    }
 }
 
-impl Drop for ProjectWatch {
+/// One claim, counted until it is dropped. A request that is cut off drops
+/// its claims too.
+pub(crate) struct Claim {
+    claims: Claims,
+    id: Uuid,
+}
+
+impl Drop for Claim {
     fn drop(&mut self) {
-        let mut watchers = lock_unpoisoned(&self.watchers);
-        if let Some(count) = watchers.get_mut(&self.project_id) {
+        let mut claims = lock_unpoisoned(&self.claims.0);
+        if let Some(count) = claims.get_mut(&self.id) {
             *count = count.saturating_sub(1);
             if *count == 0 {
-                watchers.remove(&self.project_id);
+                claims.remove(&self.id);
             }
         }
     }
 }
+
+/// One open stream's claim on a project; see `EventHub::watch_project`.
+/// `/events` keeps it inside its response stream, so a finished, failed or
+/// disconnected stream always stops counting.
+pub(crate) type ProjectWatch = Claim;
 
 /// Spaces out a per-key signal (per org) on this node. The first signal
 /// publishes at once; later ones inside the interval fold into a single
@@ -994,6 +1027,22 @@ mod tests {
             };
             assert_eq!(entry.chosen_by_a_person(), chosen, "{source:?}");
         }
+    }
+
+    /// Two messages can ask for the same machine at once: it counts as
+    /// starting until both know how their start went.
+    #[test]
+    fn a_machine_is_being_started_until_the_last_message_lets_go() {
+        let preferences = RuntimePreferenceRegistry::new();
+        let runtime_id = Uuid::new_v4();
+        let first = preferences.hold_while_starting(runtime_id);
+        let second = preferences.clone().hold_while_starting(runtime_id);
+        assert!(!preferences.is_being_started(&Uuid::new_v4()));
+        drop(first);
+        assert!(preferences.is_being_started(&runtime_id));
+        drop(second);
+        assert!(!preferences.is_being_started(&runtime_id));
+        assert!(lock_unpoisoned(&preferences.starting.0).is_empty());
     }
 
     /// A held lease poll wakes for a run event of its own project, whether

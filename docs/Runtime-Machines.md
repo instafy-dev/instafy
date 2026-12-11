@@ -454,6 +454,35 @@ any other stop, also of a machine that crashed or never came up, still reads
 as a launch that stalled, so an automatic start or Try again has the
 controller retry the release.
 
+## A picked machine that is off
+
+In Machines, people pick a machine for the space, or their own computer for themselves. Agent work
+that is pinned to no machine waits for the space's picked machine while that one is up or starting,
+and the space's other machines leave it alone. While it is neither, any machine that leases such
+work takes it (`runtime/picked_runtime.rs`): after a start that was refused, failed or timed out, or
+a person's Stop, nothing brings the picked machine up for it. A person's own computer holds nothing
+back, as only their own work goes there.
+
+- A message asks for the picked machine when it finds it off. Until that start is accepted or
+  refused, the controller counts the machine as starting, also while the machine's old generation is
+  still being released, which can take minutes. Once it is accepted, the controller publishes
+  `runtime.requested`, so open pages read their machines again at once.
+- A person's pick stays through all of this, and the next message asks for that machine again. It can
+  also be made while the machine is off. Both need a machine that a message can start: a hosted one
+  whose provider the controller can call. Any other pick ends with the first message that finds its
+  machine missing or not started.
+- When the start is refused and other machines take all of the message's work, the notice in the chat
+  says so, not that the message waits: "Your hosted machine couldn't start, so this runs on your
+  computer." or "The hosted machine couldn't start, so this runs on another machine." Its `runsOn`
+  (`{"kind": "computer", "ownerUserId": "..."}` or `{"kind": "machine"}`), which the run's
+  `runtimeAlert` and the `runtime.unavailable` event carry too, lets the Studio call the computer the
+  sender's for everyone else.
+- The Studio goes by the picked machine until a start was refused, and by another machine that is up
+  from then on. When another hosted machine is up, it goes by that one whenever the picked one is off
+  (`resolveHonoredPreferredRuntimeId`). Only a `requested` machine with a `launchRequestedAt` is on
+  its way: a refused start leaves one without.
+- A pick, like a start being asked for, is held in the memory of the controller that took it.
+
 ## Waiting on the runtime limit
 
 When every hosted runtime an organization may run is in use, an ensure for
@@ -535,8 +564,10 @@ presses Start, so the controller retries for them (`runtime/limit_waits.rs`):
   commands (never a platform AI job), does not end it, and the give-up still
   applies to that work. The `requested` row
   dispatch leaves behind does not count, and neither does a generation
-  quarantined as `cleanup_pending`. A runtime preference held in one
-  controller's memory is invisible to the sweep. A wait with no queued work is
+  quarantined as `cleanup_pending`. The sweep cannot see which machine is
+  picked for the space and need not: that one only keeps work from the others
+  while it is a live runtime itself (see
+  [above](#a-picked-machine-that-is-off)). A wait with no queued work is
   dropped once it has been quiet (no refusal and no retry) for 30 minutes; a
   refusal after that starts a new wait.
 

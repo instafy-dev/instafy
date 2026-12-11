@@ -1,0 +1,697 @@
+//! The hosted machine a person picked is off. Their message asks for its start
+//! and waits for it, while the space's other machines leave the message alone.
+//! Once the start was refused or timed out, or the person stopped the machine,
+//! a machine that can takes the message, and the chat says which. The pick
+//! stays, so the next message asks for that machine again.
+
+use super::*;
+
+/// No job.
+const NOTHING: [Uuid; 0] = [];
+
+const WAITING_FOR_A_FREE_MACHINE: &str = "Waiting for a free hosted machine. All of this team\u{2019}s hosted machines are in use; stop one in Machines and this request will send.";
+
+/// A [`Space`] whose hosted machine its owner picked, and which is off. Their
+/// team may run one hosted machine at a time.
+struct PickedSpace {
+    space: Space,
+    provider: RecordingHostedProvider,
+    /// Another space of the team.
+    other_space: Uuid,
+}
+
+impl PickedSpace {
+    async fn seed(pool: PgPool, label: &str) -> anyhow::Result<Self> {
+        let provider = spawn_recording_hosted_provider().await?;
+        let mut space = Space::seed(pool, label).await?;
+        space.reconfigure(|config| {
+            config.runtime_providers[0].endpoint = Some(provider.endpoint.clone());
+            // A machine in use stays in use.
+            config.runtime_limit_reclaim_idle_seconds = 0;
+        });
+        let picked = Self {
+            space,
+            provider,
+            other_space: Uuid::new_v4(),
+        };
+        let added: anyhow::Result<()> = async {
+            sql(
+                &picked.space.managed.pool,
+                "insert into projects (id, org_id, owner_user_id, project_type, status)
+                 values ($1, $2, $3, 'customer', 'active')",
+                &[
+                    &picked.other_space,
+                    &picked.space.managed.org_id,
+                    &picked.space.managed.owner_user_id,
+                ],
+            )
+            .await?;
+            stop_runtime(&picked.space.managed.pool, &picked.space.hosted()).await
+        }
+        .await;
+        if let Err(error) = added {
+            let _ = picked.cleanup().await;
+            return Err(error);
+        }
+        picked.space.select_hosted().await;
+        Ok(picked)
+    }
+
+    async fn cleanup(&self) -> anyhow::Result<()> {
+        let other_space = cleanup_origin_project(&self.space.managed.pool, &self.other_space).await;
+        self.space.managed.cleanup().await?;
+        other_space
+    }
+
+    /// Add a hosted machine to `project_id` that is up, which is the one the
+    /// team may run.
+    async fn run_the_teams_one_machine_in(&self, project_id: Uuid) -> anyhow::Result<Uuid> {
+        let pool = &self.space.managed.pool;
+        let runtime_id = Uuid::new_v4();
+        insert_ready_runtime(
+            pool,
+            &project_id,
+            &runtime_id,
+            &self.space.state.provider_registry.default_provider_id(),
+            json!({ "agent": true, "origin": true }),
+        )
+        .await?;
+        self.lease_to(project_id, runtime_id).await?;
+        Ok(runtime_id)
+    }
+
+    /// Give the machine `runtime_id` of `project_id` a lease, as its start does.
+    async fn lease_to(&self, project_id: Uuid, runtime_id: Uuid) -> anyhow::Result<()> {
+        let pool = &self.space.managed.pool;
+        let lease_id = Uuid::new_v4();
+        sql(
+            pool,
+            "insert into runtime_leases (id, project_id, runtime_id, status)
+             values ($1, $2, $3, 'active')",
+            &[&lease_id, &project_id, &runtime_id],
+        )
+        .await?;
+        sql(
+            pool,
+            "update runtimes set active_lease_id = $2 where id = $1",
+            &[&runtime_id, &lease_id],
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Send the owner's message to `agents`, which names no machine. Returns
+    /// its run and its jobs.
+    async fn send(&self, agents: &[&str]) -> anyhow::Result<dispatch::DispatchPromptResponse> {
+        self.space
+            .send(self.space.turn(Uuid::new_v4(), agents, None))
+            .await
+            .map_err(|error| controller_error("the owner's message", error))
+    }
+
+    /// The jobs `runtime_id` gets when it asks for work until there is none.
+    async fn taken_by(&self, runtime_id: Uuid) -> anyhow::Result<Vec<Uuid>> {
+        let managed = &self.space.managed;
+        let generation: Option<String> = sql_one(
+            &managed.pool,
+            "select capabilities ->> '_instafyRuntimeTokenGeneration' from runtimes where id = $1",
+            &[&runtime_id],
+        )
+        .await?;
+        lease_all_jobs(
+            &agent::router().with_state(self.space.state.clone()),
+            &self.space.config,
+            managed.project_id,
+            runtime_id,
+            generation.map(|id| Uuid::parse_str(&id)).transpose()?,
+        )
+        .await
+    }
+
+    /// The machine picked for the space.
+    async fn picked(&self) -> Option<Uuid> {
+        self.space
+            .state
+            .runtime_preferences
+            .get(&self.space.managed.project_id)
+            .await
+            .and_then(|entry| entry.runtime_id)
+    }
+
+    /// The notice in the chat of the message `sent`, and where it says the
+    /// message runs instead. The message's run says the same.
+    async fn notice(
+        &self,
+        sent: &dispatch::DispatchPromptResponse,
+    ) -> anyhow::Result<(Option<String>, serde_json::Value)> {
+        let row = self
+            .space
+            .managed
+            .pool
+            .get()
+            .await?
+            .query_one(
+                "select notice.content,
+                        notice.metadata #> '{details,runsOn}' as runs_on,
+                        run.metadata #> '{runtimeAlert,runsOn}' as run_runs_on
+                 from runs run
+                 left join conversation_messages notice
+                   on notice.conversation_id = run.conversation_id
+                  and notice.metadata ->> 'kind' = 'runtime_alert'
+                 where run.id = $1",
+                &[&sent.run_id],
+            )
+            .await?;
+        let content: Option<String> = row.get("content");
+        let runs_on = row
+            .get::<_, Option<serde_json::Value>>("runs_on")
+            .unwrap_or_default();
+        if content.is_some() {
+            assert_eq!(
+                row.get::<_, Option<serde_json::Value>>("run_runs_on")
+                    .unwrap_or_default(),
+                runs_on,
+                "the run says the same as the chat"
+            );
+        }
+        Ok((content, runs_on))
+    }
+
+    /// What the space's open apps were told since the last time.
+    fn told(
+        &self,
+        events: &mut tokio::sync::broadcast::Receiver<crate::state::ControllerEvent>,
+    ) -> Vec<crate::state::ControllerEvent> {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|event| event.project_id == Some(self.space.managed.project_id))
+            .collect()
+    }
+
+    /// How often the picked machine's start reached its provider.
+    async fn launches(&self) -> usize {
+        self.provider
+            .calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(call, _)| *call == "launch")
+            .count()
+    }
+
+    fn on_the_owners_computer(&self) -> (Option<String>, serde_json::Value) {
+        (
+            Some("Your hosted machine couldn't start, so this runs on your computer.".to_string()),
+            json!({ "kind": "computer", "ownerUserId": self.space.managed.owner_user_id }),
+        )
+    }
+}
+
+/// The team's machine limit refuses the start: the owner's computer, which is
+/// up, takes the message on their own AI. The next message asks for the picked
+/// machine again, and waits for it once it starts.
+#[tokio::test]
+async fn a_refused_start_leaves_the_message_to_the_owners_computer() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping refused start test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let picked = PickedSpace::seed(pool, "refused-start").await?;
+    let test_result: anyhow::Result<()> = async {
+        let (hosted, computer) = (picked.space.hosted(), picked.space.computer());
+        let blocker = picked
+            .run_the_teams_one_machine_in(picked.other_space)
+            .await?;
+        let mut events = picked.space.state.events.subscribe();
+
+        let sent = picked.send(&[OWN_AI]).await?;
+        assert_eq!(picked.launches().await, 0, "the limit refuses the start");
+        assert_eq!(picked.notice(&sent).await?, picked.on_the_owners_computer());
+        let told = picked.told(&mut events);
+        let unavailable = told
+            .iter()
+            .find(|event| event.kind == "runtime.unavailable")
+            .expect("the app is told");
+        assert_eq!(
+            unavailable.data["runsOn"],
+            picked.on_the_owners_computer().1
+        );
+        assert_eq!(unavailable.data["clearedRuntimePreference"], json!(null));
+        for kind in ["runtime.preference_updated", "runtime.requested"] {
+            assert!(
+                !told.iter().any(|event| event.kind == kind),
+                "nobody changed the pick, and nothing starts: {kind}"
+            );
+        }
+        assert_eq!(picked.picked().await, Some(hosted));
+
+        let job_id = sent.job_id.expect("a queued job");
+        assert_eq!(picked.taken_by(computer).await?, [job_id]);
+        let connection = picked.space.managed.pool.get().await?;
+        assert_eq!(
+            runtime::runs_instead_of(&*connection, &hosted, &[job_id]).await?,
+            Some(runtime::RunsInstead::OnTheirComputer {
+                owner_user_id: picked.space.managed.owner_user_id,
+            }),
+            "also once it has taken it"
+        );
+        drop(connection);
+
+        stop_runtime(&picked.space.managed.pool, &blocker).await?;
+        let sent = picked.send(&[OWN_AI]).await?;
+        assert_eq!(picked.launches().await, 1, "the next message asks again");
+        let requested: Vec<_> = picked
+            .told(&mut events)
+            .into_iter()
+            .filter(|event| event.kind == "runtime.requested")
+            .map(|event| {
+                (
+                    event.data["runtimeId"].clone(),
+                    event.data["source"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            requested,
+            [(json!(hosted), json!("dispatch_runtime_alert"))],
+            "an open app reads its machines again at once"
+        );
+        assert_eq!(picked.notice(&sent).await?, (None, json!(null)));
+        assert_eq!(picked.picked().await, Some(hosted));
+        assert_eq!(
+            picked.taken_by(computer).await?,
+            NOTHING,
+            "the message waits for the picked machine, which is starting"
+        );
+        Ok(())
+    }
+    .await;
+    let cleanup = picked.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+/// A computer never takes a message on Instafy AI: the space's other hosted
+/// machine does, which is the one the team may run. A message whose turn on
+/// Instafy AI no machine takes still waits for a free one.
+#[tokio::test]
+async fn a_refused_start_leaves_instafy_ai_to_another_hosted_machine() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping refused start on Instafy AI test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let picked = PickedSpace::seed(pool, "refused-start-instafy-ai").await?;
+    let test_result: anyhow::Result<()> = async {
+        let (hosted, computer) = (picked.space.hosted(), picked.space.computer());
+        let another = picked
+            .run_the_teams_one_machine_in(picked.space.managed.project_id)
+            .await?;
+
+        let sent = picked.send(&["octo"]).await?;
+        assert_eq!(picked.launches().await, 0, "the limit refuses the start");
+        assert_eq!(
+            picked.notice(&sent).await?,
+            (
+                Some(
+                    "The hosted machine couldn't start, so this runs on another machine."
+                        .to_string()
+                ),
+                json!({ "kind": "machine" })
+            )
+        );
+        assert_eq!(picked.picked().await, Some(hosted));
+        assert_eq!(picked.taken_by(computer).await?, NOTHING);
+        assert_eq!(
+            picked.taken_by(another).await?,
+            [sent.job_id.expect("a queued job")]
+        );
+
+        // The team's one machine is in another space now.
+        stop_runtime(&picked.space.managed.pool, &another).await?;
+        picked
+            .run_the_teams_one_machine_in(picked.other_space)
+            .await?;
+        let sent = picked.send(&["octo", OWN_AI]).await?;
+        assert_eq!(
+            picked.notice(&sent).await?,
+            (Some(WAITING_FOR_A_FREE_MACHINE.to_string()), json!(null)),
+            "the turn on Instafy AI waits"
+        );
+        Ok(())
+    }
+    .await;
+    let cleanup = picked.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+/// With no other machine up, the refused start is asked for again, and the
+/// message is given up on after 30 minutes.
+#[tokio::test]
+async fn a_refused_start_with_no_other_machine_up_still_waits() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping refused start wait test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let picked = PickedSpace::seed(pool, "refused-start-waits").await?;
+    let test_result: anyhow::Result<()> = async {
+        let pool = &picked.space.managed.pool;
+        let project_id = picked.space.managed.project_id;
+        stop_runtime(pool, &picked.space.computer()).await?;
+        picked
+            .run_the_teams_one_machine_in(picked.other_space)
+            .await?;
+
+        let sent = picked.send(&[OWN_AI]).await?;
+        let job_id = sent.job_id.expect("a queued job");
+        assert_eq!(
+            picked.notice(&sent).await?,
+            (Some(WAITING_FOR_A_FREE_MACHINE.to_string()), json!(null))
+        );
+        assert_eq!(picked.picked().await, Some(picked.space.hosted()));
+
+        for (minutes, status) in [(1, "queued"), (31, "failed")] {
+            sql(
+                pool,
+                "update agent_jobs set created_at = now() - make_interval(mins => $2)
+                 where id = $1",
+                &[&job_id, &minutes],
+            )
+            .await?;
+            sql(
+                pool,
+                "update hosted_runtime_limit_waits
+                 set first_refused_at = now() - make_interval(mins => $2),
+                     next_attempt_at = now()
+                 where project_id = $1",
+                &[&project_id, &minutes],
+            )
+            .await?;
+            runtime::sweep_hosted_runtime_limit_waits(
+                &picked.space.state,
+                &runtime::LimitWaitPolicy::default(),
+            )
+            .await?;
+            let attempts: i32 = sql_one(
+                pool,
+                "select attempts from hosted_runtime_limit_waits where project_id = $1",
+                &[&project_id],
+            )
+            .await?;
+            assert_eq!(
+                (
+                    job_status_and_error(pool, job_id).await?.0.as_str(),
+                    attempts
+                ),
+                (status, 1),
+                "after {minutes} minutes"
+            );
+        }
+        Ok(())
+    }
+    .await;
+    let cleanup = picked.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+/// A start that was accepted holds the message for the picked machine until it
+/// times out, and one that a person stopped runs nothing: the owner's computer
+/// takes the message then.
+#[tokio::test]
+async fn a_picked_machine_that_timed_out_or_was_stopped_holds_nothing_back() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping timed out start test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let picked = PickedSpace::seed(pool, "timed-out-start").await?;
+    let test_result: anyhow::Result<()> = async {
+        let pool = &picked.space.managed.pool;
+        let project_id = picked.space.managed.project_id;
+        let (hosted, computer) = (picked.space.hosted(), picked.space.computer());
+
+        let sent = picked.send(&[OWN_AI]).await?;
+        let job_id = sent.job_id.expect("a queued job");
+        assert_eq!(picked.launches().await, 1);
+        assert_eq!(picked.taken_by(computer).await?, NOTHING, "while it starts");
+        sql(
+            pool,
+            "update runtime_leases set requested_at = now() - interval '16 minutes'
+             where id = (select active_lease_id from runtimes where id = $1)",
+            &[&hosted],
+        )
+        .await?;
+        runtime::sweep_idle_activity(&picked.space.state).await?;
+        assert_eq!(picked.taken_by(computer).await?, [job_id], "timed out");
+        assert_eq!(picked.picked().await, Some(hosted));
+
+        // The machine is up, and a message is queued for it.
+        sql(
+            pool,
+            "update runtimes
+             set status = 'ready', last_seen_at = now(),
+                 capabilities = '{\"agent\": true, \"origin\": true}'
+             where id = $1",
+            &[&hosted],
+        )
+        .await?;
+        picked.lease_to(project_id, hosted).await?;
+        let sent = picked.send(&[OWN_AI]).await?;
+        let job_id = sent.job_id.expect("a queued job");
+        assert_eq!(picked.notice(&sent).await?, (None, json!(null)));
+        assert_eq!(picked.taken_by(computer).await?, NOTHING, "while it is up");
+        runtime::stop_runtime_for_project(
+            &picked.space.state,
+            &project_id,
+            &hosted,
+            Some("user_stop".to_string()),
+            "runtime_stop",
+        )
+        .await
+        .map_err(|error| controller_error("the owner's Stop", error))?;
+        assert_eq!(picked.taken_by(computer).await?, [job_id], "stopped");
+        assert_eq!(picked.picked().await, Some(hosted));
+        Ok(())
+    }
+    .await;
+    let cleanup = picked.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+/// A hosted provider whose release says that it was asked, and then waits to
+/// be let go.
+struct SlowRelease {
+    endpoint: String,
+    asked: Arc<tokio::sync::Notify>,
+    let_go: Arc<tokio::sync::Notify>,
+    _server: AbortingTask<()>,
+}
+
+async fn spawn_slow_release() -> anyhow::Result<SlowRelease> {
+    let asked = Arc::new(tokio::sync::Notify::new());
+    let let_go = Arc::new(tokio::sync::Notify::new());
+    let app = axum::Router::new().route(
+        "/runtime/release",
+        axum::routing::post({
+            let (asked, let_go) = (asked.clone(), let_go.clone());
+            move || {
+                let (asked, let_go) = (asked.clone(), let_go.clone());
+                async move {
+                    asked.notify_one();
+                    let_go.notified().await;
+                    StatusCode::NO_CONTENT
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    Ok(SlowRelease {
+        endpoint: format!("http://{address}"),
+        asked,
+        let_go,
+        _server: spawn_aborting(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("serve the slow provider");
+        }),
+    })
+}
+
+/// A picked machine that went quiet is stopped before it starts again, which
+/// takes as long as its provider needs. It is off all that time, and the
+/// message still waits for it: until that start is refused.
+#[tokio::test]
+async fn a_message_waits_while_its_picked_machine_is_being_restarted() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping restarted machine test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let mut picked = PickedSpace::seed(pool, "restarted-machine").await?;
+    let test_result: anyhow::Result<()> = async {
+        let (hosted, computer) = (picked.space.hosted(), picked.space.computer());
+        let slow = spawn_slow_release().await?;
+        picked.space.reconfigure(|config| {
+            config.runtime_providers[0].endpoint = Some(slow.endpoint.clone());
+        });
+        picked.space.select_hosted().await;
+        sql(
+            &picked.space.managed.pool,
+            "update runtimes
+             set status = 'ready', last_seen_at = now() - interval '10 minutes'
+             where id = $1",
+            &[&hosted],
+        )
+        .await?;
+        picked
+            .lease_to(picked.space.managed.project_id, hosted)
+            .await?;
+        picked
+            .run_the_teams_one_machine_in(picked.other_space)
+            .await?;
+
+        let (sent, taken_meanwhile) = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            futures_util::future::join(picked.send(&[OWN_AI]), async {
+                slow.asked.notified().await;
+                let taken = picked.taken_by(computer).await;
+                slow.let_go.notify_one();
+                taken
+            }),
+        )
+        .await?;
+        let sent = sent?;
+        assert_eq!(
+            taken_meanwhile?, NOTHING,
+            "the message waits for its machine"
+        );
+        assert_eq!(picked.notice(&sent).await?, picked.on_the_owners_computer());
+        assert_eq!(
+            picked.taken_by(computer).await?,
+            [sent.job_id.expect("a queued job")]
+        );
+        assert_eq!(picked.picked().await, Some(hosted));
+        Ok(())
+    }
+    .await;
+    let cleanup = picked.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+/// Only a pick that a person made, of a machine that a message can start,
+/// outlives a message that found it off.
+#[tokio::test]
+async fn a_pick_nobody_made_or_nothing_can_start_still_ends() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping ended pick test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let mut picked = PickedSpace::seed(pool, "ended-pick").await?;
+    let test_result: anyhow::Result<()> = async {
+        let project_id = picked.space.managed.project_id;
+        let (hosted, computer) = (picked.space.hosted(), picked.space.computer());
+        picked
+            .run_the_teams_one_machine_in(picked.other_space)
+            .await?;
+
+        picked
+            .space
+            .state
+            .runtime_preferences
+            .set(project_id, Some(hosted), Some("auto".to_string()), None)
+            .await;
+        let sent = picked.send(&[OWN_AI]).await?;
+        assert_eq!(picked.notice(&sent).await?, picked.on_the_owners_computer());
+        assert_eq!(picked.picked().await, None, "nobody made it");
+        assert_eq!(picked.taken_by(computer).await?.len(), 1);
+
+        picked
+            .space
+            .reconfigure(|config| config.runtime_providers[0].endpoint = None);
+        picked.space.select_hosted().await;
+        stop_runtime(&picked.space.managed.pool, &hosted).await?;
+        let sent = picked.send(&[OWN_AI]).await?;
+        assert_eq!(picked.notice(&sent).await?, picked.on_the_owners_computer());
+        assert_eq!(picked.picked().await, None, "nothing can start it");
+        assert_eq!(picked.taken_by(computer).await?.len(), 1);
+
+        // Their own computer is theirs to start.
+        picked.space.select_computer(Some("user")).await;
+        stop_runtime(&picked.space.managed.pool, &computer).await?;
+        let sent = picked.send(&[OWN_AI]).await?;
+        assert_eq!(picked.notice(&sent).await?.1, json!(null));
+        assert_eq!(picked.space.selected_computer().await, None);
+        Ok(())
+    }
+    .await;
+    let cleanup = picked.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+/// Machines can pick a hosted machine that is off: the next message starts it.
+/// Nothing starts a computer that is off, or a machine whose provider cannot
+/// be called.
+#[tokio::test]
+async fn a_machine_that_is_off_can_be_picked_when_a_message_starts_it() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping picked machine that is off test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let mut picked = PickedSpace::seed(pool, "pick-one-that-is-off").await?;
+    let test_result: anyhow::Result<()> = async {
+        let project_id = picked.space.managed.project_id;
+        let (hosted, computer) = (picked.space.hosted(), picked.space.computer());
+        stop_runtime(&picked.space.managed.pool, &computer).await?;
+        for (case, runtime_id, can_be_called, accepted) in [
+            ("a hosted machine", hosted, true, true),
+            ("the owner's computer", computer, true, false),
+            ("one nothing can start", hosted, false, false),
+        ] {
+            if !can_be_called {
+                picked
+                    .space
+                    .reconfigure(|config| config.runtime_providers[0].endpoint = None);
+            }
+            picked
+                .space
+                .state
+                .runtime_preferences
+                .clear(&project_id)
+                .await;
+            let answer = picked
+                .space
+                .request(
+                    runtime::router(),
+                    "POST",
+                    "runtime/preference",
+                    json!({ "runtimeId": runtime_id }),
+                )
+                .await;
+            assert_eq!(
+                picked.picked().await,
+                accepted.then_some(runtime_id),
+                "{case}"
+            );
+            match answer {
+                Ok(answer) => {
+                    assert!(accepted, "{case}: {answer}");
+                    assert_eq!(answer["runtimeId"], json!(runtime_id), "{case}");
+                }
+                Err(error) => {
+                    let error = error.to_string();
+                    assert!(
+                        !accepted && error.contains("runtimeId is not ready for leases"),
+                        "{case}: {error}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+    .await;
+    let cleanup = picked.cleanup().await;
+    test_result?;
+    cleanup
+}

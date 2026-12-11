@@ -56,7 +56,7 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::background_loops::TickConnection;
-use crate::{publish_controller_event, ApiError, AppState};
+use crate::{ApiError, AppState};
 
 use super::lease::RuntimeLeaseScope;
 
@@ -344,7 +344,7 @@ fn hosted_provider(r: &str) -> String {
 /// leaves behind for a refused space, is not, and neither is a generation
 /// quarantined after a failed provider release (`cleanup_pending`): it holds
 /// a slot but runs nothing.
-fn runtime_is_live(r: &str, rl: &str) -> String {
+pub(super) fn runtime_is_live(r: &str, rl: &str) -> String {
     format!(
         "{r}.status not in ('stopped', 'offline', 'removed')
          and (
@@ -358,7 +358,7 @@ fn runtime_is_live(r: &str, rl: &str) -> String {
 
 /// Whether the runtime `r` is a private machine: a desktop, a personal
 /// browser or another self-hosted machine.
-fn runtime_is_private(r: &str) -> String {
+pub(super) fn runtime_is_private(r: &str) -> String {
     format!(
         "(lower(replace(replace(btrim({r}.provider), '-', '_'), ' ', '_')) = 'self_hosted'
           or {r}.capabilities ? '_instafySelfHostedAccess'
@@ -394,7 +394,7 @@ fn private_runtime_does_not_lease_pinned(r: &str, j: &str) -> String {
 /// Whether the runtime `r` is a private machine that does not lease the
 /// unpinned job `j`: work of another user, or a platform AI job. The same
 /// rules `lease_next_agent_job` applies when that machine asks for work.
-fn private_runtime_does_not_lease(r: &str, j: &str) -> String {
+pub(super) fn private_runtime_does_not_lease(r: &str, j: &str) -> String {
     format!(
         "coalesce(
            {private}
@@ -422,9 +422,9 @@ fn private_runtime_does_not_lease(r: &str, j: &str) -> String {
 /// owner's own-key work and terminal commands, or one a platform AI job is
 /// pinned to) leaves the job waiting on the limit.
 ///
-/// A runtime preference held in one controller's memory can also keep a
-/// machine from leasing unpinned work; the database cannot see it, so such a
-/// machine still counts here.
+/// The runtime picked for the space also keeps the others from its unpinned
+/// work, which the database cannot see, but only while it is live itself
+/// (`picked_runtime`), and then it is the job's runner here.
 fn job_has_live_runner(j: &str) -> String {
     format!(
         "exists (
@@ -875,22 +875,11 @@ async fn process_claimed_wait(
             finish_wait(state, project_id, claim.claim_token).await?;
             report.launched += 1;
             report.finished_waits += 1;
-            // Open studios of that space refresh their runtime list now
-            // instead of on their next poll.
-            publish_controller_event(
-                &state.events,
-                "runtime.requested",
-                Some(project_id),
-                None,
-                Uuid::parse_str(&response.runtime_id).ok(),
-                None,
-                json!({
-                    "runtimeId": response.runtime_id,
-                    "leaseId": response.lease_id,
-                    "status": response.status,
-                    "provider": response.provider,
-                    "source": "runtime_limit_wait",
-                }),
+            super::ensure::announce_requested_runtime(
+                state,
+                project_id,
+                &response,
+                "runtime_limit_wait",
             );
         }
         Err(error) => {

@@ -1442,7 +1442,15 @@ pub(super) async fn set_runtime_preference(
             auth_context.user_id,
             auth_context.is_service_role,
         )?;
-        if !status_is_viable(candidate.status.as_str()) {
+        // One that is off can be picked too, when the next message starts it.
+        let starts_on_request = matches!(candidate.status.as_str(), "stopped" | "offline")
+            && super::picked_runtime::runtime_starts_on_request(
+                &state,
+                &candidate.provider,
+                &candidate.capabilities,
+                project.org_id,
+            );
+        if !status_is_viable(candidate.status.as_str()) && !starts_on_request {
             return Err(bad_request("runtimeId is not ready for leases"));
         }
         let is_private = super::access::runtime_is_private_self_hosted(
