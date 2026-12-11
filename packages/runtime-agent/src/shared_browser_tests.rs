@@ -623,6 +623,20 @@ const descriptionFor = (targetId) => ({
 // "hidden-*" modes put a control a person cannot see ahead of the visible
 // one; "page-links" lists links and a toggle.
 const clickLogPath = process.env.INSTAFY_SHARED_BROWSER_FAKE_CLICK_LOG;
+// The buttons of a cookie banner before its settings, by its mode: a
+// refusal worded with an accept's verb beside the accept, the verb with a
+// word for nothing ("-nichts-akzeptieren", "-accept-none",
+// "-akzeptiere-nichts") or negated ("-nicht-akzeptieren"); the first with no
+// accept beside it ("-nichts-alone"); and accepts with a word for nothing in
+// them, with no refusal ("-nothing-in-accepts").
+const COOKIE_BANNER_WORDS = {
+  "cookie-banner-nichts-akzeptieren": ["Nichts akzeptieren", "Alles akzeptieren"],
+  "cookie-banner-accept-none": ["Accept none", "Accept all"],
+  "cookie-banner-akzeptiere-nichts": ["Akzeptiere nichts", "Alle akzeptieren"],
+  "cookie-banner-nicht-akzeptieren": ["Nicht akzeptieren", "Alles akzeptieren"],
+  "cookie-banner-nichts-alone": ["Nichts akzeptieren"],
+  "cookie-banner-nothing-in-accepts": ["Alles akzeptieren und nichts verpassen", "Accept all, nothing else"],
+};
 const controlsFor = (targetId) => {
   if (mode === "hidden-controls" || mode === "hidden-secret-name") {
     return [
@@ -772,17 +786,20 @@ const controlsFor = (targetId) => {
   // part of the page, "-sign-in" a sign-in form below it, "-secret" a page
   // that shows a secret, "-privacy" a dialog about a privacy policy with no
   // word of cookies, "-payment-frame" a checkout whose card fields sit in a
-  // frame, and "-stays" a banner whose refusal took no press.
+  // frame, and "-stays" a banner whose refusal took no press. The banners of
+  // COOKIE_BANNER_WORDS word their buttons before the settings so, and
+  // "-sign-in" or "-payment-frame" after one's name is it on such a page.
   if (mode.startsWith("cookie-banner")) {
     const banner = (text) => plain({ tag: "button", inputType: "button", text, area: "dialog",
       policy: { consentContext: true, areas: "dialog" } });
+    const words = COOKIE_BANNER_WORDS[mode.replace(/-(?:sign-in|payment-frame)$/, "")] ||
+      (mode === "cookie-banner-no-reject" || mode === "cookie-banner-settings" ? ["Accept all"] : ["Reject all", "Accept all"]);
     return [
-      ...(mode === "cookie-banner-no-reject" || mode === "cookie-banner-settings" ? [] : [banner("Reject all")]),
-      banner("Accept all"),
+      ...words.map((text) => banner(text)),
       banner("Customize"),
       plain({ tag: "a", inputType: "", text: "Opening hours", href: "https://example.test/hours",
         policy: { href: "https://example.test/hours", linkSelf: true } }),
-      ...(mode === "cookie-banner-sign-in"
+      ...(mode.endsWith("-sign-in")
         ? [plain({ tag: "input", inputType: "password", ariaLabel: "Password", labels: "Password",
           autocomplete: "current-password", formMethod: "post", formAction: "https://example.test/session",
           formActionText: "form post Sign in",
@@ -1165,9 +1182,9 @@ const makePage = (targetId, opened = null) => {
       }
       if (arg && arg.kind === "page-policy") return signalsFor();
       // Whether a frame on the page names a payment, password or code field:
-      // "cookie-banner-payment-frame" is a checkout whose card fields sit in
-      // a payment provider's frame.
-      if (arg && arg.kind === "sensitive-frames") return mode === "cookie-banner-payment-frame";
+      // a cookie banner's "-payment-frame" is a checkout whose card fields
+      // sit in a payment provider's frame.
+      if (arg && arg.kind === "sensitive-frames") return mode.startsWith("cookie-banner") && mode.endsWith("-payment-frame");
       // Whether a field holds what someone typed: none of these pages does.
       if (arg && arg.kind === "typed-values") return false;
       // The text around each control, read in one call.
@@ -14811,6 +14828,67 @@ fn the_browser_declines_a_cookie_banner_itself() {
         "0\n"
     );
     assert!(reading["activity"].get("declined").is_none(), "{reading}");
+}
+
+/// A local test (Nov 25): a transit operator's privacy dialog offered "Nichts akzeptieren" beside
+/// "Alles akzeptieren", the action policy read the refusal as an accept, the browser declined
+/// nothing, and every click on the planner's stops under it was refused for four turns. A refusal
+/// worded with an accept's verb, the verb with a word for nothing ("Nichts akzeptieren", "Accept
+/// none", "Akzeptiere nichts") or negated ("Nicht akzeptieren"), is the banner's refusal beside
+/// an accept of the same banner: the browser presses it, and nothing else, as it does "Reject
+/// all", asking nobody. With no accept beside it, it is no refusal and nothing is pressed;
+/// accepts with a word for nothing in them ("Alles akzeptieren und nichts verpassen", "Accept
+/// all, nothing else") are never pressed; and nothing is pressed over a sign-in form or on a
+/// checkout whose card fields sit in a frame.
+#[test]
+fn a_refusal_worded_with_an_accepts_verb_is_declined_beside_the_accept() {
+    for mode in [
+        "cookie-banner-nichts-akzeptieren",
+        "cookie-banner-accept-none",
+        "cookie-banner-akzeptiere-nichts",
+        "cookie-banner-nicht-akzeptieren",
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        let (output, requests) = fixture.run_with_decisions(
+            mode,
+            "page-target",
+            "GET",
+            "/v1/snapshot",
+            None,
+            &["https://example.test"],
+            &[],
+        );
+        let reading = payload_of(&output);
+        assert!(requests.is_empty(), "{mode}: declining asked: {requests:?}");
+        assert_eq!(
+            std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+            "0\n",
+            "{mode}: only the banner's refusal was pressed"
+        );
+        assert_eq!(reading["activity"]["declined"], "cookies", "{mode}");
+        assert!(
+            fixture
+                .action_log()
+                .contains("\"type\":\"click\",\"label\":\"Decline cookies\""),
+            "{mode}: {}",
+            fixture.action_log()
+        );
+    }
+    for mode in [
+        "cookie-banner-nichts-alone",
+        "cookie-banner-nothing-in-accepts",
+        "cookie-banner-nichts-akzeptieren-sign-in",
+        "cookie-banner-nichts-akzeptieren-payment-frame",
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        let reading = payload_of(&fixture.run(mode, "GET", "/v1/snapshot", None));
+        assert_eq!(
+            std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+            "",
+            "{mode} pressed something"
+        );
+        assert!(reading["activity"].get("declined").is_none(), "{mode}");
+    }
 }
 
 /// A local test (Nov 5): a click under a tourism site's consent notice waited 16.4 s and came back with
