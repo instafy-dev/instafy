@@ -9,6 +9,7 @@ import { WorkspaceTabsProvider, useWorkspaceTabs } from "../../workspace/Workspa
 import { AutomationsPanel } from "../studio/components/AutomationsPanel";
 import { useStudioLayoutWorkspaceRouting } from "../useStudioLayoutWorkspaceRouting";
 import { resolveSettingsRoute } from "../studio/settingsRoute";
+import { useStartNewChat } from "../studio/useStartNewChat";
 import { useSettingsOrganization } from "../studio/components/useSettingsOrganization";
 import { resolveTeamNavigationScope } from "../studio/teamNavigation";
 import { useStudioNavigation, StudioNavigationProvider } from "../../navigation/useStudioNavigation";
@@ -22,7 +23,9 @@ const fixture = vi.hoisted(() => ({
   projectTeamId: "44444444-4444-4444-8444-444444444444",
   threadId: "automation-thread",
   controllerId: "33333333-3333-4333-8333-333333333333",
+  newControllerId: "55555555-5555-4555-8555-555555555555",
   listAutomations: vi.fn(),
+  createBlank: vi.fn(),
 }));
 // Only data sources are replaced. Tabs, URL intents, router and route hydration remain real.
 vi.mock("../../conversations/ConversationsProvider", () => ({ useConversations: () => useContext(DataContext)!.conversations }));
@@ -32,7 +35,9 @@ vi.mock("../../projects/useProjects", () => ({ useProjects: () => ({ activeProje
 vi.mock("../../code/useCode", () => ({ useCode: () => ({ workspace: { files: [] }, setActiveFile: () => {} }) }));
 vi.mock("../../providers/AuthProvider", () => ({ useAuth: () => ({ user: { id: "test-user" } }) }));
 vi.mock("../../status/useStatus", () => ({ useStatus: () => ({ showStatus: () => {} }) }));
-vi.mock("../../sdk/instafy", () => ({ controllerClient: { automations: { listForProject: fixture.listAutomations } } }));
+vi.mock("../../sdk/instafy", () => ({ controllerClient: {
+  automations: { listForProject: fixture.listAutomations }, conversations: { createBlank: fixture.createBlank },
+} }));
 vi.mock("../../services/runtimeController/projects", () => ({ listControllerOrganizations: async () => [
   { id: fixture.projectTeamId, name: "Project team", slug: "project-team", role: "builder" },
   { id: fixture.emptyTeamId, name: "Empty team", slug: "empty-team", role: "owner" },
@@ -48,7 +53,7 @@ type Data = {
     selectConversation: (id: string) => void;
     setConversationControllerId: (id: string, controllerId: string | null) => void;
     markConversationRead: () => void;
-    createConversation: () => ConversationState;
+    createConversation: (options?: Partial<ConversationState> & { select?: boolean }) => ConversationState;
   };
 };
 const DataContext = createContext<Data | null>(null);
@@ -62,12 +67,19 @@ function DataProvider({ children }: { children: ReactNode }) {
   const setConversationControllerId = useCallback((id: string, controllerId: string | null) => {
     setConversations((previous) => previous.map((conversation) => conversation.localId === id ? { ...conversation, controllerId } : conversation));
   }, []);
+  const createConversation = useCallback((options?: Partial<ConversationState> & { select?: boolean }) => {
+    const { select, ...made } = options ?? {};
+    const conversation = { ...createInitialConversation(), ...made };
+    setConversations((previous) => [...previous, conversation]);
+    if (select !== false) selectConversation(conversation.localId);
+    return conversation;
+  }, []);
   const value = useMemo<Data>(() => ({
     workspace: { activePanel, setActivePanel },
     conversations: { conversations, activeConversationId, projectKey: fixture.projectId,
       remoteConversationHistoryResolved: true, selectConversation, setConversationControllerId,
-      markConversationRead: () => {}, createConversation: () => createInitialConversation() },
-  }), [activeConversationId, activePanel, conversations, setConversationControllerId]);
+      markConversationRead: () => {}, createConversation },
+  }), [activeConversationId, activePanel, conversations, createConversation, setConversationControllerId]);
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
 }
 
@@ -94,6 +106,7 @@ function RoutedWorkspace() {
   }), [consumeUrlNavigation, runAfterSidebarClose]);
   const go = useStudioNavigation(runNavigation);
   const [, setIsProjectLauncherOpen] = useState(false);
+  const startNewChat = useStartNewChat({ activeProjectId: fixture.projectId, beforeOpen: tabs.requestUrlPush });
   const tab = tabs.activeTab;
   const conversation = data.conversations.conversations.find((item) => item.localId === data.conversations.activeConversationId);
   const route = useStudioLayoutWorkspaceRouting({
@@ -154,6 +167,7 @@ function RoutedWorkspace() {
     <button data-testid="open-home" onClick={() => {
       go({ kind: "panel", panel: "home", teamId: navigationScope.orgKey });
     }}>Home</button>
+    <button data-testid="new-chat" onClick={startNewChat}>New chat</button>
     <button data-testid="open-workspace-automations" onClick={() => go({ kind: "panel", panel: "automations" })}>Open workspace automations</button>
     <button data-testid="navigate-back" onClick={() => {
       tabs.consumeUrlNavigation();
@@ -211,6 +225,7 @@ describe("automation workspace navigation", () => {
       silentWhenNothingToReport: false, status: "active", lockedUntil: null, lastRunAt: null, nextRunAt: null,
       lastError: null, createdAt: "2026-09-08", updatedAt: "2026-09-08",
     }]);
+    fixture.createBlank.mockReset().mockResolvedValue({ conversationId: fixture.newControllerId });
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     container = document.createElement("div"); document.body.append(container); root = createRoot(container);
   });
@@ -288,6 +303,40 @@ describe("automation workspace navigation", () => {
     expect(new URLSearchParams(window.location.search).get("panel")).toBe("automations");
     expect(container.querySelector('[data-testid="automations-panel"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="visible-chat"]')).toBeNull();
+  });
+  // New chat on Machines, live, Dec 11: the chat was made and the page stayed
+  // on Machines. The chat was selected a render before its tab opened, so the
+  // address written in between still named Machines, and led back there.
+  it.each([
+    ["automations", `panel=automations`],
+    ["home", `panel=home&teamId=${fixture.projectTeamId}`],
+    ["settings", `panel=settings&settingsTab=org&settingsOrgId=${fixture.emptyTeamId}`],
+  ] as const)("opens New chat pressed on %s: the chat, its tab and one history entry", async (panel, search) => {
+    window.history.replaceState(null, "", `/studio?projectId=${fixture.projectId}&${search}`);
+    await render();
+    const address = window.location.search;
+    const entries = window.history.state.idx;
+    expect(container.querySelector('[data-testid="active-panel"]')?.textContent).toBe(panel);
+    await click("new-chat");
+    const visible = container.querySelector('[data-testid="visible-chat"]');
+    expect(visible?.textContent).toBe("New chat");
+    expect(container.querySelector('[data-testid="active-panel"]')?.textContent).toBe("chat");
+    const chatId = visible?.getAttribute("data-conversation-id");
+    expect(container.querySelector('[data-testid="selected-workspace-tab"]')?.textContent).toContain(`${chatId}`);
+    expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({
+      projectId: fixture.projectId, conversationId: chatId, conversationControllerId: fixture.newControllerId,
+    });
+    expect(window.history.state.idx).toBe(entries + 1);
+
+    await back();
+    expect(window.location.search).toBe(address);
+    expect(container.querySelector('[data-testid="active-panel"]')?.textContent).toBe(panel);
+    expect(container.querySelector('[data-testid="visible-chat"]')).toBeNull();
+    // The chat made above is empty: New chat goes there instead of making another.
+    await click("new-chat");
+    expect(container.querySelector('[data-testid="visible-chat"]')?.getAttribute("data-conversation-id")).toBe(chatId);
+    expect(new URLSearchParams(window.location.search).has("panel")).toBe(false);
+    expect(fixture.createBlank).toHaveBeenCalledOnce();
   });
   it("restores the exact empty-team settings target across reload and browser Back", async () => {
     await render();

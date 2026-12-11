@@ -173,7 +173,8 @@ position in either width, with **New chat** beside it when expanded and below it
 New chat makes a chat at once, here, in the tab bar and in the phone's More menu alike; in an empty
 chat the person started (nothing said in it, here or on another device) it stays there, and with
 such a chat open elsewhere it goes to that one, so an empty chat never stays behind beside the new
-one. A teammate's empty chat, or a tool's thread, is never taken over. A private
+one. Pressed on another screen, such as Machines, it opens the chat at once, and Back returns to that
+screen. A teammate's empty chat, or a tool's thread, is never taken over. A private
 chat starts from the composer's Invite menu, where **New private chat** lists the space's teammates.
 New chat stays available for the active accessible space when another tab, including personal
 Settings, is selected. It is unavailable on Home or when no space in the selected team is active.

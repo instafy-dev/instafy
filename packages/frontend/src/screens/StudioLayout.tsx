@@ -133,7 +133,7 @@ import { useHomeAttentionInbox } from "./useHomeAttentionInbox";
 import { useStartNewChat } from "./studio/useStartNewChat";
 import { NO_SPACE_OPEN_NAME } from "../projects/spaceName";
 import { useCreatePrivateConversation } from "./studio/hooks/useCreatePrivateConversation";
-import { useConversations } from "../conversations/ConversationsProvider";
+import { useConversations, type ConversationState } from "../conversations/ConversationsProvider";
 import { isUUID } from "../utils/uuid";
 import { writeClipboardText } from "../runtime/runtimeMenuShared";
 import {
@@ -366,7 +366,6 @@ function StudioLayoutInner() {
     remoteConversationHistoryError,
     retryRemoteConversationHistory,
     createConversation,
-    markConversationRead,
     selectConversation,
     setConversationControllerId
   } = useConversations();
@@ -795,9 +794,6 @@ function StudioLayoutInner() {
     setMobileSidebarOpen,
     workspaceTabs,
   });
-  const [pendingConversationTabOpenId, setPendingConversationTabOpenId] = useState<string | null>(
-    null,
-  );
   const filesMobileView = resolveStudioFilesMobileView({
     isLargeScreen,
     leftDrawer,
@@ -1172,16 +1168,13 @@ function StudioLayoutInner() {
   const createFreshConversation = useStartNewChat({
     activeProjectId,
     beforeOpen: prepareNewChat,
-    openTab: setPendingConversationTabOpenId,
   });
 
-  const handlePrivateConversationCreated = useCallback((conversation: { localId: string }) => {
-    requestHistoryPush();
-    if (!isLargeScreen) setLeftDrawer(null);
-    selectConversation(conversation.localId);
-    markConversationRead(conversation.localId);
-    setPendingConversationTabOpenId(conversation.localId);
-  }, [isLargeScreen, markConversationRead, requestHistoryPush, selectConversation, setLeftDrawer]);
+  // As New chat opens one (useStartNewChat): the chat, its tab and the screen at once.
+  const handlePrivateConversationCreated = useCallback((conversation: ConversationState) => {
+    prepareNewChat();
+    openConversationTab(conversation.localId, { fallbackConversation: conversation });
+  }, [openConversationTab, prepareNewChat]);
 
   const handleCreatePrivateConversation = useCreatePrivateConversation({
     projectId: activeProjectId,
@@ -1191,14 +1184,6 @@ function StudioLayoutInner() {
     showStatus,
     onCreated: handlePrivateConversationCreated,
   });
-
-  useEffect(() => {
-    if (!pendingConversationTabOpenId) {
-      return;
-    }
-    openConversationTab(pendingConversationTabOpenId);
-    setPendingConversationTabOpenId(null);
-  }, [openConversationTab, pendingConversationTabOpenId]);
 
   const handleCreateBlankProject = useCallback(
     async (

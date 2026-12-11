@@ -12,9 +12,8 @@ const mocks = vi.hoisted(() => ({
   conversations: [] as ConversationState[],
   activeConversationId: null as string | null,
   createConversation: vi.fn(),
-  markConversationRead: vi.fn(),
-  selectConversation: vi.fn(),
   setConversationControllerId: vi.fn(),
+  openConversationTab: vi.fn(),
   createBlank: vi.fn(),
 }));
 
@@ -23,10 +22,11 @@ vi.mock("../../../conversations/ConversationsProvider", () => ({
     conversations: mocks.conversations,
     activeConversationId: mocks.activeConversationId,
     createConversation: mocks.createConversation,
-    markConversationRead: mocks.markConversationRead,
-    selectConversation: mocks.selectConversation,
     setConversationControllerId: mocks.setConversationControllerId,
   }),
+}));
+vi.mock("../../../workspace/WorkspaceTabsProvider", () => ({
+  useWorkspaceTabs: () => ({ openConversationTab: mocks.openConversationTab }),
 }));
 vi.mock("../../../sdk/instafy", () => ({
   controllerClient: { conversations: { createBlank: mocks.createBlank } },
@@ -51,10 +51,11 @@ describe("New chat", () => {
   let root: Root;
   let start: () => void;
   const beforeOpen = vi.fn();
-  const openTab = vi.fn();
+  /** The tab opens in the press itself, from the chat just made: the workspace lists it a render later. */
+  const opensMade = ["made", { fallbackConversation: expect.objectContaining({ localId: "made" }) }];
 
   function Probe() {
-    start = useStartNewChat({ activeProjectId: PROJECT, beforeOpen, openTab });
+    start = useStartNewChat({ activeProjectId: PROJECT, beforeOpen });
     return null;
   }
 
@@ -87,9 +88,9 @@ describe("New chat", () => {
     await act(async () => start());
     expect(mocks.createConversation).not.toHaveBeenCalled();
     expect(mocks.createBlank).not.toHaveBeenCalled();
-    expect(mocks.selectConversation).toHaveBeenCalledWith("first");
-    expect(openTab).toHaveBeenCalledWith("first");
+    expect(mocks.openConversationTab).toHaveBeenCalledExactlyOnceWith("first");
     expect(beforeOpen).toHaveBeenCalledOnce();
+    expect(beforeOpen).toHaveBeenCalledBefore(mocks.openConversationTab);
   });
 
   it("goes to an empty chat that is open elsewhere", async () => {
@@ -101,7 +102,7 @@ describe("New chat", () => {
     await render();
     await act(async () => start());
     expect(mocks.createConversation).not.toHaveBeenCalled();
-    expect(openTab).toHaveBeenCalledWith("empty");
+    expect(mocks.openConversationTab).toHaveBeenCalledExactlyOnceWith("empty");
   });
 
   // A chat loaded from the server keeps its history there until it is
@@ -113,7 +114,7 @@ describe("New chat", () => {
     await render();
     await act(async () => start());
     expect(mocks.createConversation).toHaveBeenCalledOnce();
-    expect(openTab).toHaveBeenCalledWith("made");
+    expect(mocks.openConversationTab).toHaveBeenCalledExactlyOnceWith(...opensMade);
   });
 
   // In a team space every member sees the others' chats: one a teammate just
@@ -130,7 +131,7 @@ describe("New chat", () => {
       await render();
       await act(async () => start());
       expect(mocks.createConversation, String(active)).toHaveBeenCalledOnce();
-      expect(openTab, String(active)).toHaveBeenCalledWith("made");
+      expect(mocks.openConversationTab, String(active)).toHaveBeenCalledExactlyOnceWith(...opensMade);
     }
   });
 
@@ -144,9 +145,8 @@ describe("New chat", () => {
     await render();
     await act(async () => start());
     expect(mocks.createConversation).toHaveBeenCalledOnce();
-    expect(mocks.selectConversation).toHaveBeenCalledWith("made");
-    expect(mocks.markConversationRead).toHaveBeenCalledWith("made");
-    expect(openTab).toHaveBeenCalledWith("made");
+    expect(beforeOpen).toHaveBeenCalledBefore(mocks.openConversationTab);
+    expect(mocks.openConversationTab).toHaveBeenCalledExactlyOnceWith(...opensMade);
     expect(mocks.createBlank).toHaveBeenCalledWith({ projectId: PROJECT, metadata: { title: "New chat", localId: "made" } });
   });
 });

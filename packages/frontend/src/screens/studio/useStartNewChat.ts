@@ -4,6 +4,7 @@ import { findReusableBlankConversation, isReusableBlankConversation } from "../.
 import { NEW_CHAT_TITLE } from "../../conversations/conversationState";
 import { controllerClient } from "../../sdk/instafy";
 import { isUUID } from "../../utils/uuid";
+import { useWorkspaceTabs } from "../../workspace/WorkspaceTabsProvider";
 
 /** What the empty chat New chat makes says before the person writes. */
 export const NEW_CHAT_GREETING = "How can I help with your space?";
@@ -16,34 +17,33 @@ export const NEW_CHAT_GREETING = "How can I help with your space?";
  * empty only when its whole history is known to be (isReusableBlankConversation):
  * never one with history on the server, a teammate's or a tool's. Otherwise it
  * makes a chat at once and opens it.
+ *
+ * Either way the chat, its tab and the screen change in one update. With the
+ * tab a render behind the chat, the address was written in between: it still
+ * named the screen New chat was pressed on, and led back there.
  */
 export function useStartNewChat({
   activeProjectId,
   beforeOpen,
-  openTab,
 }: {
   activeProjectId: string | null;
   /** Runs first: history, and the phone's drawer. */
   beforeOpen: () => void;
-  /** Opens the chat's tab once the workspace has it. */
-  openTab: (localId: string) => void;
 }): () => void {
   const {
     conversations,
     activeConversationId,
     createConversation,
-    markConversationRead,
-    selectConversation,
     setConversationControllerId,
   } = useConversations();
+  const { openConversationTab } = useWorkspaceTabs();
 
   return useCallback(() => {
     beforeOpen();
     const active = conversations.find((conversation) => conversation.localId === activeConversationId) ?? null;
     const blank = isReusableBlankConversation(active) ? active : findReusableBlankConversation(conversations);
     if (blank) {
-      selectConversation(blank.localId);
-      openTab(blank.localId);
+      openConversationTab(blank.localId);
       return;
     }
     const projectId = activeProjectId && isUUID(activeProjectId) ? activeProjectId : null;
@@ -62,9 +62,7 @@ export function useStartNewChat({
       ],
       select: true,
     });
-    selectConversation(conversation.localId);
-    markConversationRead(conversation.localId);
-    openTab(conversation.localId);
+    openConversationTab(conversation.localId, { fallbackConversation: conversation });
     if (!projectId) {
       return;
     }
@@ -84,9 +82,7 @@ export function useStartNewChat({
     beforeOpen,
     conversations,
     createConversation,
-    markConversationRead,
-    openTab,
-    selectConversation,
+    openConversationTab,
     setConversationControllerId,
   ]);
 }

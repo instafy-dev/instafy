@@ -49,6 +49,18 @@ describe("StudioLayout's presses on a chat", () => {
     );
   });
 
+  // New chat (useStartNewChat.ts) and a private chat with a teammate. With the
+  // chat's tab opened a render after the chat was selected, the address still
+  // named the screen the press was on, and led back there (live, Dec 11):
+  // automationWorkspaceRouting.integration.test.tsx covers what happens then.
+  it("opens a chat just made at once: a history entry, then the chat with its tab", () => {
+    expect(layout).toMatch(/useStartNewChat\(\{\s*activeProjectId,\s*beforeOpen: prepareNewChat,\s*\}\)/);
+    expect(block("const prepareNewChat = useCallback(", "\n  const createFreshConversation = ")).toContain("requestHistoryPush();");
+    expect(block("const handlePrivateConversationCreated = useCallback(", "\n  const handleCreatePrivateConversation = ")).toMatch(
+      /\{\s*prepareNewChat\(\);\s*openConversationTab\(conversation\.localId, \{ fallbackConversation: conversation \}\);\s*\}/,
+    );
+  });
+
   // chatSwitchFrames.test.tsx draws the chat area as StudioLayout keys it.
   it("mounts the chat area once per active tab", () => {
     expect(layout).toContain('<div key={activeWorkspaceTab?.id ?? "empty"} className="h-full"');
