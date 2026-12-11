@@ -660,6 +660,30 @@ pub(crate) async fn release_tenant_leases_of_parent(
     Ok(())
 }
 
+/// Whether nobody holds `lease_id`: a start was asked for, and no machine was
+/// launched for it or registered under it. Locks the lease.
+pub(super) async fn runtime_lease_is_only_asked_for(
+    transaction: &Transaction<'_>,
+    runtime_id: &Uuid,
+    lease_id: &Uuid,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    Ok(transaction
+        .query_opt(
+            "select 1
+             from runtime_leases
+             where id = $1
+               and runtime_id = $2
+               and status in ('pending', 'launching')
+               and launched_at is null
+               and released_at is null
+             for update",
+            &[lease_id, runtime_id],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to load the asked-for start: {error}")))?
+        .is_some())
+}
+
 pub(crate) async fn mark_runtime_lease_released(
     transaction: &Transaction<'_>,
     runtime_id: &Uuid,
