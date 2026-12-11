@@ -50,16 +50,19 @@ import { fixtureEnvironment, policyScriptNames } from "./shared-browser-cobrowsi
 //    presses the banner's own reject button itself, in a banner that speaks of
 //    cookies or of tracking technologies, never its accept, and the step says
 //    so once the banner is gone. A refusal worded with an accept's verb
-//    ("Nichts akzeptieren", "Accept none", "Nicht akzeptieren") is one
-//    beside the banner's accept, and none without one. A banner whose own buttons hold no refusal is
-//    refused in its own settings, which its settings button shows once when
-//    the page holds them hidden with a refusal: their refusal of the whole
-//    notice, never an accept, a purpose's box or button, the save there, or a
-//    dialog the press showed outside the notice, after 192 of the page's own
-//    controls too. Settings with no refusal or with a sign-in field are never
-//    shown, so the page under them still clicks, and settings shown with no
-//    refusal pressed (it stayed hidden, or a sign-in form showed with them)
-//    are closed with their own "Close" or Escape, so it clicks there too.
+//    ("Nichts akzeptieren", "Accept none", "Nicht akzeptieren") is one beside
+//    the banner's accept, and none without one. A banner whose own buttons
+//    hold no refusal, or one in another part of the page, is refused in its
+//    own settings, which its settings button shows once when the page holds
+//    them hidden with a refusal: their refusal of the whole notice, worded
+//    with an accept's verb too, never an accept, a purpose's box or button,
+//    the save there, or a dialog the press showed outside the notice, after
+//    192 of the page's own controls too. Settings with no refusal, with a
+//    sign-in field, or whose refusals in an accept's words are each purpose's
+//    own are never shown, so the page under them still clicks, and settings
+//    shown with no refusal pressed (it stayed hidden, or a sign-in form
+//    showed with them), or still there after a purpose's own refusal, are
+//    closed with their own "Close" or Escape, so it clicks there too.
 //    Never one with no reject button anywhere, one in a frame, one on
 //    a page with a sign-in field or a frame holding card fields, a notice that
 //    names neither cookies nor tracking, a dialog about a privacy policy that
@@ -526,8 +529,10 @@ const CHECKOUT = `<p>Total 140 euros</p><form method="post" action="/pay">
 // "Confirm My Choices" (`refusal: false`: a save alone; `"hidden"`: one that
 // stays hidden when they show, as in a part of them still closed). `pairs`
 // gives each purpose an "Accept" and a "Reject" button of its own instead of
-// its box, `inSettings` adds to the settings (a sign-in form), and what
-// `extra` marks `data-with-settings` shows with them, as a late dialog would.
+// its box (`purposeButtons` names them), `inSettings` adds to the settings (a
+// sign-in form), and what `extra` marks `data-with-settings` shows with them,
+// as a late dialog would. `accept` names the banner's accept and `reject` the
+// settings' refusal.
 // `purposes` names the purposes the settings list. `close` lets a person close
 // the settings as they are, with nothing chosen: "button" with an icon button
 // named "Close" at their top, "escape" with the Escape key.
@@ -544,6 +549,9 @@ const TWO_LAYER_NOTICE = ({
   label = "Cookie banner",
   refusal = true,
   pairs = false,
+  purposeButtons = ["Accept", "Reject"],
+  accept = "I Accept",
+  reject = "Reject All",
   inSettings = "",
   purposes = SETTINGS_PURPOSES,
   close = "",
@@ -551,16 +559,16 @@ const TWO_LAYER_NOTICE = ({
 <div id="consent-sdk">
 <div role="region" aria-label="${label}" style="position:fixed;left:0;right:0;bottom:0;padding:16px;background:#fff;z-index:10"><div role="dialog" aria-label="Privacy">
 <h2>We Care About Your Privacy</h2><p>${words}</p>
-<button type="button" id="partners">226</button> <button type="button" id="choices">Your Privacy Choices</button> <button type="button" id="accept">I Accept</button> <a href="/reading/visit">Privacy Policy</a>
+<button type="button" id="partners">226</button> <button type="button" id="choices">Your Privacy Choices</button> <button type="button" id="accept">${accept}</button> <a href="/reading/visit">Privacy Policy</a>
 </div></div>
 <div id="preference-center" style="display:none;position:fixed;left:40px;right:40px;top:20px;height:440px;background:#fff;z-index:20">
 <div role="dialog" aria-modal="true" aria-label="Privacy Preference Center" style="display:flex;flex-direction:column;height:100%"><div style="flex:1;overflow:auto;padding:16px">
 ${close === "button" ? `<button type="button" id="close-settings" aria-label="Close" style="float:right;width:24px;height:24px"></button>` : ""}<h2>Privacy Preference Center</h2><p>When you visit any website, it may store or retrieve information on your browser, mostly in the form of cookies.</p>${inSettings}
 <button type="button" id="allow-all">Allow All</button><h3>Manage Consent Preferences</h3>
 ${purposes.map((name, index) => `<div><h4 id="purpose-${index}">${name}</h4><p>${"Partners can use this purpose to keep and read information on your device, measure what was shown and learn how the service is used, across sessions and devices. ".repeat(4)}</p>${pairs
-    ? `<button type="button" class="purpose-button">Accept</button> <button type="button" class="purpose-button">Reject</button>`
+    ? purposeButtons.map((name) => `<button type="button" class="purpose-button">${name}</button>`).join(" ")
     : `<input type="checkbox" class="purpose" aria-labelledby="purpose-${index}">`}</div>`).join("\n")}
-</div><div style="padding:16px;border-top:1px solid #94a3b8">${refusal ? `<button type="button" id="reject-all"${refusal === "hidden" ? " hidden" : ""}>Reject All</button> ` : ""}<button type="button" id="confirm">Confirm My Choices</button></div>
+</div><div style="padding:16px;border-top:1px solid #94a3b8">${refusal ? `<button type="button" id="reject-all"${refusal === "hidden" ? " hidden" : ""}>${reject}</button> ` : ""}<button type="button" id="confirm">Confirm My Choices</button></div>
 </div></div></div>
 <script>
 const answer = (choice) => { window.consentAnswer = choice; window.switchedOn = document.querySelectorAll(".purpose:checked").length; document.getElementById("consent-sdk").remove(); };
@@ -610,6 +618,9 @@ const SIGN_IN_FORM = `<form method="post" action="/session"><label>Email <input 
 <label>Password <input type="password" name="password" autocomplete="current-password"></label><button>Sign in</button></form>`;
 // A button of the page's own, where a notice's settings would open over it.
 const UNDER_SETTINGS = `<p style="margin-top:120px"><button type="button" onclick="window.pageButton = (window.pageButton || 0) + 1">Show prices</button></p>`;
+// A part of the page with privacy options of its own, apart from any notice,
+// whose refusal is worded with an allow's verb.
+const PRIVACY_OPTIONS = `<section class="privacy-options"><h2>Recommendations</h2><p>Personalised recommendations on this site.</p><button type="button" onclick="window.pressed = 'recommendations'">Don't allow</button></section>`;
 // A dialog about the account's privacy policy, whose "Decline" would close
 // the account, that the page shows with a notice's settings, outside the
 // notice, as a late dialog would arrive while they open.
@@ -1497,6 +1508,32 @@ export async function runSharedBrowserPageReadingFixture() {
         extra: UNDER_SETTINGS,
         inSettings: `<p>Sign in to keep your choices on every device.</p>${SIGN_IN_FORM}`,
       })),
+      // Settings whose refusal of the whole notice is worded with an accept's
+      // verb, beside the banner's accept; settings that give each purpose its
+      // own such refusal and none for the whole notice; a banner whose only
+      // accept is that refusal; and a notice beside a part of the page with
+      // such a refusal of its own, apart from the notice.
+      "site.test /reading/two-layer-worded": page("Magazine", TWO_LAYER_NOTICE({ reject: "Nichts akzeptieren" })),
+      "site.test /reading/two-layer-worded-purposes": page("Magazine", TWO_LAYER_NOTICE({
+        pairs: true,
+        refusal: false,
+        purposeButtons: ["Akzeptieren", "Nicht akzeptieren"],
+        extra: UNDER_SETTINGS,
+      })),
+      "site.test /reading/two-layer-worded-only": page("Magazine", TWO_LAYER_NOTICE({
+        accept: "Nichts akzeptieren",
+        reject: "Nichts akzeptieren",
+        extra: UNDER_SETTINGS,
+      })),
+      "site.test /reading/two-layer-refusal-apart": page("Magazine", TWO_LAYER_NOTICE({ extra: PRIVACY_OPTIONS })),
+      // Settings whose only refusals are each purpose's own "Reject", which a
+      // person can close.
+      "site.test /reading/two-layer-pairs-no-refusal": page("Magazine", TWO_LAYER_NOTICE({
+        pairs: true,
+        refusal: false,
+        extra: UNDER_SETTINGS,
+        close: "button",
+      })),
       "site.test /reading/two-layer-late-policy": page("Magazine", TWO_LAYER_NOTICE({ extra: POLICY_WITH_SETTINGS })),
       "site.test /reading/two-layer-sign-in": page("Magazine", TWO_LAYER_NOTICE({ extra: SIGN_IN_FORM })),
       "site.test /reading/two-layer-checkout": page("Checkout", TWO_LAYER_NOTICE({ extra: CHECKOUT })),
@@ -2141,6 +2178,51 @@ export async function runSharedBrowserPageReadingFixture() {
     reading = await ok("GET", "/v1/snapshot");
     assert.deepEqual(await noticeState(), { answer: null, shown: 1, on: 0, pressed: null }, "a second look pressed the settings button again");
     await pageButtonClicks(reading, "under settings whose refusal stayed hidden");
+    // Beside the banner's accept, settings whose refusal of the whole notice
+    // is worded with an accept's verb are refused there, and nothing is
+    // accepted or switched on.
+    actionsBeforeSettings = fs.readFileSync(actionsPath, "utf8").length;
+    reading = await read("/reading/two-layer-worded");
+    assert.deepEqual(await noticeState(), { answer: "rejected", shown: 1, on: 0, pressed: null }, "settings whose refusal read \"Nichts akzeptieren\" were not refused");
+    assert.equal(reading.activity.declined, "cookies");
+    assert.deepEqual(settingsActions(actionsBeforeSettings), ["Open cookie settings", "Decline cookies"]);
+    // Settings that give each purpose its own such refusal, and none for the
+    // whole notice, hold no refusal of the notice: they are never shown, and
+    // a button of the page's own under them still clicks. Nor are settings
+    // whose banner's only accept is such a refusal, which accepts nothing
+    // beside it.
+    for (const [where, what] of [
+      ["/reading/two-layer-worded-purposes", "settings whose purposes each have their own \"Nicht akzeptieren\""],
+      ["/reading/two-layer-worded-only", "a notice whose banner's only accept is \"Nichts akzeptieren\""],
+    ]) {
+      actionsBeforeSettings = fs.readFileSync(actionsPath, "utf8").length;
+      reading = await read(where);
+      assert.deepEqual(await noticeState(), { answer: null, shown: 0, on: 0, pressed: null }, `${what} were pressed on`);
+      assert.equal(await settingsOpen(), false, `${what} were left open over the page`);
+      assert.deepEqual(settingsActions(actionsBeforeSettings), [], what);
+      assert.equal(reading.activity.declined, undefined, what);
+      await pageButtonClicks(reading, `under ${what}`);
+    }
+    // Settings whose only refusals are each purpose's own: a purpose's
+    // refusal pressed there leaves them up, so they are closed again, and a
+    // button of the page's own under them still clicks. Nothing is accepted
+    // or switched on.
+    actionsBeforeSettings = fs.readFileSync(actionsPath, "utf8").length;
+    reading = await read("/reading/two-layer-pairs-no-refusal");
+    const { answer: pairsAnswer, shown: pairsShown, on: pairsOn } = await noticeState();
+    assert.deepEqual([pairsAnswer, pairsShown, pairsOn], [null, 1, 0], "settings with each purpose's own refusal were answered");
+    assert.equal(await settingsOpen(), false, "settings whose purpose's refusal was pressed were left open over the page");
+    assert.equal(settingsActions(actionsBeforeSettings).at(-1), "Close cookie settings");
+    assert.equal(reading.activity.declined, undefined);
+    await pageButtonClicks(reading, "under settings whose purpose's refusal was pressed");
+    // A refusal in another part of the page, which sits in no banner with the
+    // notice's accept, leaves the notice to its own settings, as it would
+    // without that part.
+    actionsBeforeSettings = fs.readFileSync(actionsPath, "utf8").length;
+    reading = await read("/reading/two-layer-refusal-apart");
+    assert.deepEqual(await noticeState(), { answer: "rejected", shown: 1, on: 0, pressed: null }, "a refusal apart from the notice kept it from being refused in its settings");
+    assert.equal(reading.activity.declined, "cookies");
+    assert.deepEqual(settingsActions(actionsBeforeSettings), ["Open cookie settings", "Decline cookies"]);
     reading = await read("/reading/tracking-sign-in");
     assert.equal(await consentAnswer(), null, "a tracking notice on a sign-in page was answered");
     assert.ok(labels(reading).includes("Ablehnen"));
