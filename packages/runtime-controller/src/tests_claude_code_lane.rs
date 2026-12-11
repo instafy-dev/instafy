@@ -31,8 +31,8 @@ use crate::dispatch::{DispatchPromptNormalized, DispatchPromptRequest};
 use crate::job_trigger::JobTrigger;
 use crate::tests::{
     build_app_config, build_test_state, ensure_test_user, eventually, require_origin_test_pool,
-    sql, sql_one, test_origin_private_key, test_origin_public_key, with_shared_db_fixture,
-    SharedDbFixture,
+    sql, sql_one, stay_back_for, test_origin_private_key, test_origin_public_key,
+    with_shared_db_fixture, SharedDbFixture,
 };
 use crate::tests_provider_space::{Harness, Space, SERVICE_ROLE};
 use crate::{ApiError, AppState};
@@ -5277,6 +5277,57 @@ async fn a_lane_turn_waits_for_its_persons_computer_however_long() -> anyhow::Re
             );
             // Its computer is back.
             lane.lease_one(lane.desktop, job).await?;
+            Ok(())
+        },
+    )
+    .await
+}
+
+/// A lane turn that waited while its person's computer was away starts once
+/// that has been back for four minutes (docs/Local-Engine-Turns.md 11.7):
+/// begun while a sleeping Mac wakes by itself for a moment, it would be cut
+/// off and never run again. One sent a minute before the return waited too.
+/// Until then the computer's poll idles, and a turn sent since its return
+/// starts at once.
+#[tokio::test]
+async fn a_lane_turn_of_the_night_waits_until_its_computer_is_back_for_four_minutes(
+) -> anyhow::Result<()> {
+    with_lane(
+        "lane-computer-just-back",
+        |_, _| {},
+        |lane| async move {
+            let (_, of_the_night) = lane.lane_turn().await?;
+            sql(
+                lane.pool(),
+                "update agent_jobs
+                    set created_at = now() - interval '1 minute',
+                        trigger_received_at = now() - interval '1 minute'
+                  where id = $1",
+                &[&of_the_night],
+            )
+            .await?;
+            sql(
+                lane.pool(),
+                "update runtimes
+                    set capabilities = jsonb_set(
+                            capabilities, '{_instafyBackSinceMs}',
+                            to_jsonb(floor(extract(epoch from now()) * 1000)::bigint)
+                        )
+                  where id = $1",
+                &[&lane.desktop],
+            )
+            .await?;
+            let what = "its computer just came back";
+            lane.leases_nothing(lane.desktop, what).await?;
+            lane.idles(lane.desktop, what).await?;
+
+            let (_, since) = lane.lane_turn().await?;
+            lane.lease_one(lane.desktop, since).await?;
+            lane.end_job(since).await?;
+            lane.leases_nothing(lane.desktop, what).await?;
+
+            stay_back_for(lane.pool(), &lane.desktop, 241).await?;
+            lane.lease_one(lane.desktop, of_the_night).await?;
             Ok(())
         },
     )

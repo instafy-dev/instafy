@@ -15,10 +15,10 @@
 //!   [`DURABLE_MARKER`]. The origin's shutdown writes it only when nothing is
 //!   left only on this node and canonical holds everything the folder held,
 //!   and every origin start removes it. A checkout without it (a crash, a
-//!   kill, a stop that could not save, a workspace without a canonical
-//!   remote, which never gets one) or with anything else in it (a marker
-//!   from before rolling saves says `stopped`) may hold work that exists
-//!   nowhere else, and is kept until a later start and durable stop.
+//!   kill, a stop that could not save or left files out, a workspace without
+//!   a canonical remote, which never gets one) or with anything else in it (a
+//!   marker from before rolling saves says `stopped`) may hold work that
+//!   exists nowhere else, and is kept until a later start and durable stop.
 //!
 //! Stopping a runtime never evicts anything; it only marks the checkout as
 //! used, under the same per-project lock as a start, and the sweep reads the
