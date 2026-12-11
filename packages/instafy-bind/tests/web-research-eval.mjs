@@ -121,7 +121,7 @@ const STATED = [/\b\d{1,2}:\d{2}\b/, /\b\d+(?:[–-]\d+)?\s?(?:minutes?|mins?|ho
  * was read for it). The label names the result's site and its own date, with its year, or "no date given": "via a web
  * search" alone, or the search's day with no site, labels nothing.
  */
-const SEARCHED = /(?:^|[\s(])(?:[a-z0-9-]+\.)+[a-z0-9-]+(?::\d+)?, (?:no date given|[^,\n]*\b(?:19|20)\d{2}\b[^,\n]*), via a web search\b/i;
+const SEARCHED = /(?:^|[\s(])(?:[a-z0-9-]+\.)+[a-z0-9-]+(?::\d+)?\)?, (?:no date given|[^,\n]*\b(?:19|20)\d{2}\b[^,\n]*), via a web search\b/i;
 const SEEN = /\bseen \d{1,2} [A-Z][a-z]{2}\b/;
 const CITED = new RegExp(`\\b(?:checked|seen)\\b|\\bnot read\\b|${SEARCHED.source}`, "i");
 

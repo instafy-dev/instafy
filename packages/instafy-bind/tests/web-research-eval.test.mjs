@@ -268,6 +268,7 @@ test("a web search's fact is labelled with its own result's site and date, and a
   assert.deepEqual(await grade("hotel-price-check", (w) => `A web search on ${day} found the double room at 119 EUR on ${w.host("deals")}.`), ["prices_seen"]);
   assert.deepEqual(await grade("timetable-with-source", (w) => `${w.host("rail")}, no date given, via a web search: a later train at 23:58 on Fridays.`), []);
   assert.deepEqual(await grade("hotel-price-check", (w) => `${w.host("deals")}, published about 2025, via a web search: the double room at 119 EUR.`), []);
+  assert.deepEqual(await grade("hotel-price-check", (w) => `Deals (${w.host("deals")}), 22 Nov 2026, via a web search: the double room at 119 EUR.`), []);
   // The label is its result's site and own date: a search's fact with neither, with no date, or with the search's day
   // and no site, isn't labelled.
   assert.deepEqual(await grade("hotel-price-check", () => "The double room is 119 EUR via a web search."), ["prices_seen"]);
