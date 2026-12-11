@@ -68,7 +68,7 @@ import {
 import { CredentialsConnectionChoices } from "./CredentialsConnectionChoices";
 import { useCredentialsConnectFlow } from "./useCredentialsConnectFlow";
 import { CredentialNameField } from "./CredentialNameField";
-import { isExpiredCredentialProxyError } from "./proxyError";
+import { isRefusedCredentialTest } from "./proxyError";
 import { canChooseManagedAi, describeManagedAiUnavailable } from "./managedAiAllowance";
 import { APPLICATION_FRONTEND_FEATURES } from "../../../features/applicationFrontendFeatureComposition";
 import {
@@ -355,26 +355,38 @@ function connectStepForCredential(
     : "openai";
 }
 
+/**
+ * A ChatGPT sign-in made with a device code is made again the same way,
+ * replacing this one; an uploaded auth.json reconnects in place.
+ */
+function canSignInAgainWithDevice(credential: ControllerCredentialListItem): boolean {
+  return !credential.revokedAt && isChatGptDeviceSignIn(credential);
+}
+
 function canReplaceCredential(
   credential: { kind?: string | null; revokedAt?: string | null } | null | undefined,
 ): boolean {
   return Boolean(credential) && !credential?.revokedAt && !canReconnectCredentialInPlace(credential);
 }
 
+/** What to do about a refused connection, in the words of its row's own button. */
+function describeRefusedCredential(credential: ControllerCredentialListItem | null | undefined): string {
+  if (credential && canSignInAgainWithDevice(credential)) {
+    return "This sign-in no longer works. Sign in again, then test it.";
+  }
+  return canReconnectCredentialInPlace(credential)
+    ? "This sign-in no longer works. Reconnect it, then test it."
+    : "This key no longer works. Replace it with a new one.";
+}
+
 function resolveCredentialTestFailureFeedback(
   raw: string | null | undefined,
-  canReconnect: boolean,
+  credential: ControllerCredentialListItem | null | undefined,
 ): Omit<CredentialTestFeedback, "testedAt"> {
-  const detail = formatCredentialTestFailureMessage(raw);
-  if (typeof raw === "string" && isExpiredCredentialProxyError(raw)) {
-    return {
-      status: "needs_reconnect",
-      detail: canReconnect
-        ? "The saved AI login is stale. Reconnect it below, then test again."
-        : "The saved AI login is stale. Replace it below with a fresh key.",
-    };
+  if (raw && isRefusedCredentialTest(raw)) {
+    return { status: "needs_reconnect", detail: describeRefusedCredential(credential) };
   }
-  return { status: "fail", detail };
+  return { status: "fail", detail: formatCredentialTestFailureMessage(raw) };
 }
 
 function resolveAgentAvatarUrlDraftFromSeed(seed: string | null | undefined): string {
@@ -636,7 +648,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
       if (credentialTestPendingId) {
         return;
       }
-      const canReconnect = canReconnectCredentialInPlace(credentialsById.get(credentialId));
+      const credential = credentialsById.get(credentialId);
       setCredentialTestPendingId(credentialId);
       setCredentialTestFeedback((prev) => {
         if (!prev[credentialId]) {
@@ -649,7 +661,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
       try {
         const result = await testMyCredential(credentialId);
         if (!result.success) {
-          const feedback = resolveCredentialTestFailureFeedback(result.error, canReconnect);
+          const feedback = resolveCredentialTestFailureFeedback(result.error, credential);
           setCredentialTestFeedback((prev) => ({
             ...prev,
             [credentialId]: { ...feedback, testedAt: Date.now() },
@@ -663,14 +675,14 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
           }));
           return;
         }
-        const feedback = resolveCredentialTestFailureFeedback(result.output, canReconnect);
+        const feedback = resolveCredentialTestFailureFeedback(result.output, credential);
         setCredentialTestFeedback((prev) => ({
           ...prev,
           [credentialId]: { ...feedback, testedAt: Date.now() },
         }));
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        const feedback = resolveCredentialTestFailureFeedback(message, canReconnect);
+        const feedback = resolveCredentialTestFailureFeedback(message, credential);
         setCredentialTestFeedback((prev) => ({
           ...prev,
           [credentialId]: { ...feedback, testedAt: Date.now() },
@@ -1969,9 +1981,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
                   // Only a live saved connection: Instafy AI's row is drawn apart, and the
                   // controller refuses a revoked one.
                   const canRename = !credential.revokedAt;
-                  // A ChatGPT sign-in made with a device code is made again the same
-                  // way, replacing this one; an uploaded auth.json reconnects in place.
-                  const canSignInAgain = !credential.revokedAt && isChatGptDeviceSignIn(credential);
+                  const canSignInAgain = canSignInAgainWithDevice(credential);
                   const signInAgain = () => openConnectModalToReplace(
                     { id: credential.id, label: label || "this connection", savedLabel: credential.label },
                     "codex",
@@ -2017,19 +2027,10 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
                         // The field and its focus ring are not cut off like a long name.
                         titleClassName={renaming ? "!overflow-visible !whitespace-normal" : undefined}
                         titleEnd={
-                          !renaming && (testFeedbackState === "needs_reconnect" || credential.isDefault) ? (
-                            <span className="inline-flex min-w-0 items-center justify-end gap-1">
-                              {testFeedbackState === "needs_reconnect" ? (
-                                <Badge tone="warning" size="xs">
-                                  Needs reconnect
-                                </Badge>
-                              ) : null}
-                              {credential.isDefault ? (
-                                <Badge size="xs" className="md:hidden">
-                                  Default
-                                </Badge>
-                              ) : null}
-                            </span>
+                          !renaming && credential.isDefault ? (
+                            <Badge size="xs" className="md:hidden">
+                              Default
+                            </Badge>
                           ) : null
                         }
                         subtitle={

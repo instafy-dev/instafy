@@ -41,6 +41,8 @@ interface HarnessProps {
   statuses: ControllerRuntimeStatusEntry[];
   statusesResolved: boolean;
   preferred?: boolean;
+  /** The pick the page's store holds (`state.preferredRuntimeId`). */
+  pick?: string | null;
 }
 
 describe("opening a space does not start its machine", () => {
@@ -50,14 +52,16 @@ describe("opening a space does not start its machine", () => {
   const dispatch = vi.fn();
   const showStatus = vi.fn();
   const setPreferredRuntime = vi.fn<(runtimeId: string | null) => Promise<boolean>>(async () => true);
+  const setRuntimeEnsureError = vi.fn();
+  const setRuntimeEnsureLimit = vi.fn();
   const noop = () => {};
 
   // The two hooks useHostedRuntimePolicy composes, in the same order, so the
   // project-change layout effect and the auto-start effects share a commit.
-  function Harness({ projectId, statuses, statusesResolved, preferred = false }: HarnessProps) {
+  function Harness({ projectId, statuses, statusesResolved, preferred = false, pick = null }: HarnessProps) {
     const state = useMemo(
-      () => ({ ...createInitialRuntimeStoreState(), runtimeStatuses: statuses }),
-      [statuses],
+      () => ({ ...createInitialRuntimeStoreState(), runtimeStatuses: statuses, preferredRuntimeId: pick }),
+      [pick, statuses],
     );
     const readyRuntimeCount = statuses.filter((entry) => entry.status === "ready").length;
     const preferredEntry = preferred ? statuses[0] ?? null : null;
@@ -126,8 +130,8 @@ describe("opening a space does not start its machine", () => {
       preferenceClearRequestedRef,
       latestReadyHostedRuntimeRef,
       pendingHostedRuntimeRecoveryRef,
-      setRuntimeEnsureError: noop,
-      setRuntimeEnsureLimit: noop,
+      setRuntimeEnsureError,
+      setRuntimeEnsureLimit,
       setRuntimeStatusesResolved: noop,
     });
     return null;
@@ -153,6 +157,8 @@ describe("opening a space does not start its machine", () => {
     dispatch.mockClear();
     showStatus.mockClear();
     setPreferredRuntime.mockClear();
+    setRuntimeEnsureError.mockClear();
+    setRuntimeEnsureLimit.mockClear();
     clearHolds();
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -224,10 +230,33 @@ describe("opening a space does not start its machine", () => {
     expect(isRestoredAwaitingIntent(SPACE_A)).toBe(true);
   });
 
-  it("offers the best available machine once when the selected machine is offline", async () => {
-    const props = { projectId: SPACE_A, statuses: [hostedEntry("stopped")], statusesResolved: true, preferred: true };
+  it("forgets what the last request came to when another machine is picked, not when the pick ends", async () => {
+    const answers = () => [setRuntimeEnsureError.mock.calls.length, setRuntimeEnsureLimit.mock.calls.length];
+    const props = { projectId: SPACE_A, statuses: [hostedEntry("stopped")], statusesResolved: true };
     await render(props);
-    await render({ ...props, statuses: [hostedEntry("stopped")] });
+    setRuntimeEnsureError.mockClear();
+    setRuntimeEnsureLimit.mockClear();
+
+    await render({ ...props, pick: RUNTIME_ID });
+    expect(setRuntimeEnsureError.mock.calls).toEqual([[null]]);
+    expect(setRuntimeEnsureLimit.mock.calls).toEqual([[null]]);
+
+    // A status answer that names the same pick, or none, is no new pick.
+    await render({ ...props, pick: RUNTIME_ID, statuses: [hostedEntry("stopped")] });
+    await render({ ...props, pick: null });
+    expect(answers()).toEqual([1, 1]);
+  });
+
+  it("offers the best available machine once when the selected computer is offline", async () => {
+    const computerOff = () => ({
+      ...hostedEntry("stopped"),
+      provider: "self-hosted",
+      isLocal: true,
+      isPrivateSelfHosted: true,
+    });
+    const props = { projectId: SPACE_A, statuses: [computerOff()], statusesResolved: true, preferred: true };
+    await render(props);
+    await render({ ...props, statuses: [computerOff()] });
 
     const offers = showStatus.mock.calls.filter(
       ([, , , options]) => (options as { actionLabel?: string } | undefined)?.actionLabel === "Use best available",
@@ -243,5 +272,10 @@ describe("opening a space does not start its machine", () => {
       (options as { onAction?: () => void }).onAction?.();
     });
     expect(setPreferredRuntime).toHaveBeenCalledWith(null);
+  });
+
+  it("says nothing of a selected hosted machine that is off, which the next message starts", async () => {
+    await render({ projectId: SPACE_A, statuses: [hostedEntry("stopped")], statusesResolved: true, preferred: true });
+    expect(showStatus).not.toHaveBeenCalled();
   });
 });

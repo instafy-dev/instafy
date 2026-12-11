@@ -220,7 +220,6 @@ describe("resolveAgentWaitingActivityCopy", () => {
 // controller answers the send.
 describe("resolveWorkspaceStarting", () => {
   const base = {
-    waitingForPreferredRuntime: false,
     hostedRuntimeEnsuring: false,
     runtimeReady: true,
     activeRunStatus: null,
@@ -241,11 +240,12 @@ describe("resolveWorkspaceStarting", () => {
     expect(resolveWorkspaceStarting({ ...base, runtimeReady: false, activeRunStatus: "queued", turnPending: false })).toBe(true);
     // A start this page asked for, whatever the machine status still says.
     expect(resolveWorkspaceStarting({ ...base, hostedRuntimeEnsuring: true })).toBe(true);
-    expect(resolveWorkspaceStarting({ ...base, waitingForPreferredRuntime: true })).toBe(true);
   });
 
   it("is false once the run is at work, or when no turn waits at all", () => {
-    expect(resolveWorkspaceStarting({ ...base, runtimeReady: false, activeRunStatus: "in_progress" })).toBe(false);
+    for (const activeRunStatus of ["in_progress", "awaiting_approval"]) {
+      expect(resolveWorkspaceStarting({ ...base, runtimeReady: false, activeRunStatus }), activeRunStatus).toBe(false);
+    }
     expect(resolveWorkspaceStarting({ ...base, runtimeReady: false, turnPending: false })).toBe(false);
   });
 });
@@ -281,7 +281,6 @@ describe("resolveTurnRuntimeReady", () => {
       expect(runtimeReady).toBe(false);
       expect(
         resolveWorkspaceStarting({
-          waitingForPreferredRuntime: false,
           hostedRuntimeEnsuring: false,
           runtimeReady,
           activeRunStatus: onInstafyAi.status,

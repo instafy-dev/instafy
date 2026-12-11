@@ -802,6 +802,9 @@ export interface UnsavedWorkPlacement {
   unsavedWorkInHistory: boolean;
   // The space keeps versions the old way, so Changes still has Save version.
   saveVersionInChanges?: boolean;
+  // The turn ran on a person's own computer. Changes no save took are only in
+  // the folder there: History has no copy of them.
+  onOwnComputer?: boolean | "unknown";
 }
 
 // Only a History drawer with an Unsaved work section can be pointed at: the
@@ -817,6 +820,14 @@ export function unsavedWorkPlacementFor(versioning: { mode: VersioningMode; reco
 
 function keptAs({ unsavedWorkInHistory }: UnsavedWorkPlacement): string {
   return unsavedWorkInHistory ? KEPT_IN_UNSAVED_WORK : "kept as unsaved work";
+}
+
+// Where changes no save took are.
+function leftIn(placement: UnsavedWorkPlacement): string {
+  if (placement.onOwnComputer === "unknown") {
+    return `${keptAs(placement)}. If this turn ran on a person's own computer, they're in the space's folder there`;
+  }
+  return placement.onOwnComputer ? "in the space's folder on the computer that ran this turn" : keptAs(placement);
 }
 
 // A turn whose save did not run. The artifact records only that no save was
@@ -836,12 +847,12 @@ export function describeUnsavedChanges(reason: ChatMessageUnsavedReason, placeme
     // A later turn saves only what it changes itself, and the chat's next
     // turn puts these back before it changes anything, so nothing promises
     // them a save.
-    return `Stopped before these changes were saved. They're ${keptAs(placement)}.`;
+    return `Stopped before these changes were saved. They're ${leftIn(placement)}.`;
   }
   if (reason === "save_not_started") {
     // The save never reached the space, so no saved work waits for the next
     // turn to publish it: nothing promises these a save either.
-    return `These changes weren't saved to the space. They're ${keptAs(placement)}.`;
+    return `These changes weren't saved to the space. They're ${leftIn(placement)}.`;
   }
   if (reason === "auto_save_off") {
     // No later turn is promised to save these, and nothing says they were

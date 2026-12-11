@@ -23,7 +23,8 @@ use crate::{ApiError, AppState};
 
 use super::db::{
     ensure_project_exists, ensure_runtime_record, fetch_runtime_lease_for_update, map_runtime_row,
-    mark_runtime_lease_active, record_runtime_event, RuntimeLeaseDetails,
+    mark_runtime_lease_active, mark_runtime_lease_released, record_runtime_event,
+    runtime_lease_is_only_asked_for, RuntimeLeaseDetails, RuntimeRecord,
 };
 use super::lease::parse_lease_scope;
 use super::provider::authorize_provider_for_project;
@@ -904,6 +905,51 @@ fn validate_loaded_lease_binding(
     Ok(())
 }
 
+/// Ends a start that somebody asked for on a person's own computer, now that
+/// the computer itself registers.
+///
+/// Such a computer takes no lease, as only its person starts it. But a message
+/// to it while it is off, and Reconnect, ask for its start like a hosted
+/// machine's. No machine can claim that lease, and it refused the computer
+/// too: its tokens name no lease, so it could neither take work nor register
+/// until the launch timeout ended the start, 15 minutes after the message.
+///
+/// A lease that a machine registered under stays. Returns the lease it ended:
+/// a later check can still refuse the registration, so only the caller knows
+/// when that holds.
+async fn end_start_asked_for_own_computer(
+    transaction: &Transaction<'_>,
+    runtime: &mut RuntimeRecord,
+) -> Result<Option<Uuid>, (StatusCode, Json<ApiError>)> {
+    let Some(lease_id) = runtime.active_lease_id else {
+        return Ok(None);
+    };
+    if !runtime_lease_is_only_asked_for(transaction, &runtime.id, &lease_id).await? {
+        return Ok(None);
+    }
+    mark_runtime_lease_released(transaction, &runtime.id, &lease_id, false).await?;
+    // The computer's own origin has a row of its own, without a lease.
+    transaction
+        .execute(
+            "update origin_instances
+             set status = 'released',
+                 required = false,
+                 endpoint = null,
+                 updated_at = now()
+             where runtime_id = $1
+               and lease_id = $2",
+            &[&runtime.id, &lease_id],
+        )
+        .await
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to release the asked-for start's origin: {error}"
+            ))
+        })?;
+    runtime.active_lease_id = None;
+    Ok(Some(lease_id))
+}
+
 pub(crate) async fn runtime_register(
     axum::extract::State(state): axum::extract::State<AppState>,
     headers: HeaderMap,
@@ -1078,7 +1124,7 @@ pub(crate) async fn runtime_register(
         }
     }
 
-    let runtime = ensure_runtime_record(
+    let mut runtime = ensure_runtime_record(
         &transaction,
         &project_id,
         runtime_id_override,
@@ -1089,6 +1135,20 @@ pub(crate) async fn runtime_register(
         true,
     )
     .await?;
+    // Only with a token that names this very computer, and before the space's
+    // lock below, as every path locks runtime, lease, project. A check further
+    // down that refuses the registration rolls this back with it.
+    let mut ended_start = None;
+    if lease_id.is_none()
+        && runtime_id_from_token == Some(runtime.id)
+        && super::access::runtime_is_private_self_hosted(
+            &state,
+            &runtime.provider,
+            &runtime.capabilities,
+        )
+    {
+        ended_start = end_start_asked_for_own_computer(&transaction, &mut runtime).await?;
+    }
     // The runtime row is locked now. Read the space again under a share lock
     // (runtime -> lease -> project, the launch's order too): a delete that
     // committed since the read above is refused here, and a later one waits
@@ -1330,6 +1390,14 @@ pub(crate) async fn runtime_register(
         .commit()
         .await
         .map_err(|error| internal_error(format!("failed to commit runtime/register: {error}")))?;
+    if let Some(lease_id) = ended_start {
+        info!(
+            runtime_id = %updated_runtime.id,
+            %project_id,
+            %lease_id,
+            "a person's own computer registered; ended the start asked for while it was off"
+        );
+    }
 
     let agent_token = issue_agent_token_for_runtime(
         &state.config,

@@ -629,6 +629,23 @@ describe("useRuntimeControllerSync controller access results", () => {
     expect(controllerMocks.fetchOriginSummaryResult).toHaveBeenCalledOnce();
   });
 
+  // Desktop stopped: it ends what its folder served, not what the gateway does.
+  it.each([
+    ["keeps the gateway", gatewayOrigin, gatewayOrigin],
+    ["forgets the folder's origin", desktopOrigin, null],
+  ])("%s when the space's folder goes away", async (_case, before, after) => {
+    controllerMocks.fetchOriginSummaryResult.mockResolvedValue(found(before));
+    const { emit, latest } = await renderStore();
+    expect(latest().desktopOrigin).toEqual(before);
+
+    await emit(originEvent("local_workspace.unregistered", {}));
+
+    expect(latest().localWorkspace).toBeNull();
+    expect(latest().desktopOrigin).toEqual(after);
+    // No origin is an answer too, not one still loading.
+    expect(latest().desktopOriginAnsweredProjectId).toBe("project-current");
+  });
+
   it("ignores an origin.expired payload it cannot read", async () => {
     controllerMocks.fetchOriginSummaryResult.mockResolvedValue(found(desktopOrigin));
     const { emit, latest } = await renderStore();

@@ -103,6 +103,11 @@ pub(crate) struct RuntimeStatusEntry {
     /// it lasts, then the stop's finish.
     #[serde(skip_serializing_if = "Option::is_none")]
     last_stopped_at: Option<String>,
+    /// Whether it is up or starting, by the rule that has the space's unpinned
+    /// jobs wait for the picked runtime
+    /// ([`super::picked_runtime::runtime_is_up_or_starting`]), without the
+    /// starts that messages are still asking for.
+    is_up_or_starting: bool,
     endpoint_url: Option<String>,
     task_ref: Option<String>,
     #[serde(default)]
@@ -1053,7 +1058,8 @@ async fn load_runtime_status_response_for_viewer(
 ) -> Result<RuntimeStatusResponse, (StatusCode, Json<ApiError>)> {
     let rows = transaction
         .query(
-            "select r.id,
+            &format!(
+                "select r.id,
                     r.provider,
                     r.capabilities,
                     r.status,
@@ -1064,6 +1070,7 @@ async fn load_runtime_status_response_for_viewer(
                     r.task_ref,
                     r.updated_at,
                     r.display_name,
+                    {up_or_starting} as is_up_or_starting,
                     oi.id as origin_instance_id,
                     oi.status as origin_status,
                     oi.origin_id as origin_origin_id,
@@ -1143,11 +1150,14 @@ async fn load_runtime_status_response_for_viewer(
                and r.status <> 'removed'
              order by
                case
-                 when coalesce(rl.metadata #>> '{source}', '') = 'skill_multi_agent_plan' then 1
+                 when coalesce(rl.metadata #>> '{{source}}', '') = 'skill_multi_agent_plan' then 1
                  else 0
                end,
                r.updated_at desc",
-            &[project_id],
+                up_or_starting = super::picked_runtime::runtime_is_up_or_starting("r", "rl", "$2"),
+            ),
+            // None that a message is still asking for.
+            &[project_id, &Vec::<Uuid>::new()],
         )
         .await
         .map_err(|error| internal_error(format!("failed to load runtime status: {error}")))?;
@@ -1252,6 +1262,7 @@ async fn load_runtime_status_response_for_viewer(
             stop_reason,
             last_stopped_at: last_stop.as_ref().map(|stop| stop.at.to_rfc3339()),
             last_stop_reason: last_stop.map(|stop| stop.reason),
+            is_up_or_starting: row.get("is_up_or_starting"),
             endpoint_url: endpoint_url.clone(),
             task_ref: row.get("task_ref"),
             is_local,
@@ -1442,7 +1453,15 @@ pub(super) async fn set_runtime_preference(
             auth_context.user_id,
             auth_context.is_service_role,
         )?;
-        if !status_is_viable(candidate.status.as_str()) {
+        // One that is off can be picked too, when the next message starts it.
+        let starts_on_request = matches!(candidate.status.as_str(), "stopped" | "offline")
+            && super::picked_runtime::runtime_starts_on_request(
+                &state,
+                &candidate.provider,
+                &candidate.capabilities,
+                project.org_id,
+            );
+        if !status_is_viable(candidate.status.as_str()) && !starts_on_request {
             return Err(bad_request("runtimeId is not ready for leases"));
         }
         let is_private = super::access::runtime_is_private_self_hosted(

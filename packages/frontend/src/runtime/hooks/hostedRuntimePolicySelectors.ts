@@ -1,5 +1,8 @@
 import type { ControllerRuntimeStatusEntry } from "../../sdk/instafy";
-import { isHostedRuntime, runtimeEntryIsReady } from "../utils/runtimeEntry";
+import { isHostedRuntime, runtimeEntryIsReady, runtimeEntryIsUpOrStarting } from "../utils/runtimeEntry";
+
+/** "auto" with no pick, and while another machine stands in for the picked one. */
+export type EffectiveRuntimeSource = "session" | "preference" | "auto";
 
 export function sortRuntimeStatuses(
   entries: ControllerRuntimeStatusEntry[],
@@ -20,7 +23,9 @@ export function sortRuntimeStatuses(
     }
     const labelA = a.displayName ?? a.runtimeId;
     const labelB = b.displayName ?? b.runtimeId;
-    return labelA.localeCompare(labelB);
+    // Computers share a display name, and the list's own order changes with
+    // every heartbeat.
+    return labelA.localeCompare(labelB) || a.runtimeId.localeCompare(b.runtimeId);
   });
 }
 
@@ -58,42 +63,77 @@ export function resolveRecommendedCloudRuntime(
   return sortRuntimeStatuses(readyCloudRuntimes, true)[0] ?? null;
 }
 
-export function resolveWaitingForPreferredRuntime(args: {
-  preferredRuntimeId: string | null;
-  sessionRuntimeId: string | null;
-  preferredRuntimeEntry: ControllerRuntimeStatusEntry | null;
-}) {
-  const { preferredRuntimeId, sessionRuntimeId, preferredRuntimeEntry } = args;
-  if (!preferredRuntimeId || sessionRuntimeId) {
-    return false;
-  }
-  if (!preferredRuntimeEntry) {
-    return true;
-  }
-  return !runtimeEntryIsReady(preferredRuntimeEntry);
-}
-
+/**
+ * The machine the page goes by, the one that does the space's work: the
+ * session's (the Shared Browser's) while it is up or starting, else the picked
+ * one while that is, else another that is up, a hosted one first, as the
+ * controller leaves the space's messages to that one then
+ * (runtime/picked_runtime.rs). With none up it is the session's or the picked
+ * one again. Both choices stay: each message names its machine.
+ *
+ * A hosted machine also goes off by itself when it is idle, and the next
+ * message starts it. The page would move to the person's computer and back each
+ * time, so that one stands in only once a start was refused: this page's own
+ * request, or one on the controller's record, which leaves the machine
+ * `requested` with no launch. Another hosted one always does: the page asks for
+ * none while the space has one.
+ */
 export function resolveEffectiveRuntimeSelection(args: {
   sessionRuntimeId: string | null;
+  sessionRuntimeEntry: ControllerRuntimeStatusEntry | null;
   preferredRuntimeId: string | null;
+  preferredRuntimeEntry: ControllerRuntimeStatusEntry | null;
+  readyRuntimeEntries: ControllerRuntimeStatusEntry[];
+  /** This page's last request for a hosted machine was refused or failed. */
+  hostedRuntimeRefused: boolean;
 }): {
   effectiveRuntimeId: string | null;
-  effectiveRuntimeSource: "session" | "preference" | "auto";
+  effectiveRuntimeSource: EffectiveRuntimeSource;
 } {
-  const { sessionRuntimeId, preferredRuntimeId } = args;
-  return {
-    effectiveRuntimeId: sessionRuntimeId ?? preferredRuntimeId ?? null,
-    effectiveRuntimeSource: sessionRuntimeId
-      ? "session"
-      : preferredRuntimeId
-        ? "preference"
-        : "auto",
-  };
+  const {
+    hostedRuntimeRefused,
+    preferredRuntimeEntry,
+    preferredRuntimeId,
+    readyRuntimeEntries,
+    sessionRuntimeEntry,
+    sessionRuntimeId,
+  } = args;
+  const bySession = { effectiveRuntimeId: sessionRuntimeId, effectiveRuntimeSource: "session" } as const;
+  const byPick = { effectiveRuntimeId: preferredRuntimeId, effectiveRuntimeSource: "preference" } as const;
+  if (sessionRuntimeId && runtimeEntryIsUpOrStarting(sessionRuntimeEntry)) {
+    return bySession;
+  }
+  if (preferredRuntimeId && runtimeEntryIsUpOrStarting(preferredRuntimeEntry)) {
+    return byPick;
+  }
+  if (!sessionRuntimeId && !preferredRuntimeId) {
+    return { effectiveRuntimeId: null, effectiveRuntimeSource: "auto" };
+  }
+  // A message names the picked one before the session's.
+  const off = preferredRuntimeId ? preferredRuntimeEntry : sessionRuntimeEntry;
+  const startRefused = hostedRuntimeRefused || (off?.status === "requested" && !off.launchRequestedAt);
+  const onlySleeps = off !== null && isHostedRuntime(off) && !startRefused;
+  const up = readyRuntimeEntries.filter(
+    (entry) => runtimeEntryIsUpOrStarting(entry) && (!onlySleeps || isHostedRuntime(entry)),
+  );
+  const standIn = resolveRecommendedCloudRuntime(up) ?? sortRuntimeStatuses(up, true)[0];
+  if (standIn) {
+    return { effectiveRuntimeId: standIn.runtimeId, effectiveRuntimeSource: "auto" };
+  }
+  return sessionRuntimeId ? bySession : byPick;
+}
+
+/** The page goes by the picked machine, which is not up. */
+export function resolveWaitingForPreferredRuntime(args: {
+  effectiveRuntimeSource: EffectiveRuntimeSource;
+  preferredRuntimeEntry: ControllerRuntimeStatusEntry | null;
+}) {
+  return args.effectiveRuntimeSource === "preference" && !runtimeEntryIsReady(args.preferredRuntimeEntry);
 }
 
 export function resolveRuntimeReady(args: {
   waitingForPreferredRuntime: boolean;
-  effectiveRuntimeSource: "session" | "preference" | "auto";
+  effectiveRuntimeSource: EffectiveRuntimeSource;
   sessionRuntimeEntry: ControllerRuntimeStatusEntry | null;
   preferredRuntimeEntry: ControllerRuntimeStatusEntry | null;
   readyRuntimeEntries: ControllerRuntimeStatusEntry[];

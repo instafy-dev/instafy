@@ -432,6 +432,31 @@ describe("ConversationMessageRows", () => {
     expect(container.querySelector('[data-testid="chat-controller-notice-action"]')).not.toBeNull();
   });
 
+  it("says whose computer took a message over by who reads the card", async () => {
+    const sender = "11111111-1111-4111-8111-111111111111";
+    const notice = createMessage({
+      id: "runs-instead",
+      role: "assistant",
+      authorId: null,
+      content: "The hosted machine couldn't start, so this runs on the sender's computer.",
+      metadata: {
+        source: "controller",
+        kind: "runtime_alert",
+        details: { reason: "runtime_not_ready", runsOn: { kind: "computer", ownerUserId: sender } },
+      },
+    });
+    const noticeText = () =>
+      container.querySelector('[data-testid="chat-controller-notice"]')?.textContent ?? "";
+    const handlers = { onOpenMachines: vi.fn(), onShowSelfHostHelp: vi.fn(), onOpenCredits: vi.fn() };
+
+    await renderWithNoticeActions([notice], { ...handlers, viewerUserId: sender });
+    expect(noticeText()).toContain("so this runs on your computer.");
+
+    await renderWithNoticeActions([notice], { ...handlers, viewerUserId: "22222222-2222-4222-8222-222222222222" });
+    expect(noticeText()).toContain("so this runs on the sender's computer.");
+    expect(noticeText()).not.toContain("your computer");
+  });
+
   it("routes an out-of-credits failure to credits rather than Machines", async () => {
     const onOpenMachines = vi.fn();
     const onOpenCredits = vi.fn();

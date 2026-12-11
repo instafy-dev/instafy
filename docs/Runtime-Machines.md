@@ -388,7 +388,7 @@ goes out as usual, which can start the machine.
 
 Until a launched runtime registers, it stays `requested` with a `launching`
 lease and every ensure reuses that launch, so pressing Start again only waits
-on the same launch. Two things end a launch that never comes up:
+on the same launch. Three things end a launch that never comes up:
 
 - An explicit retry. `POST /runtime/ensure` with `replaceStalledLaunch: true`
   (the Studio sends it from the chat's Try again, and from Machines Start on a
@@ -406,6 +406,10 @@ on the same launch. Two things end a launch that never comes up:
   (`REQUESTED_RUNTIME_LAUNCH_TIMEOUT_SECONDS`) it stops the launch, files a
   bug report, and publishes `runtime.stopped` with reason `launch_timeout` so
   open tabs refresh at once.
+- A person's own computer that comes back. A message to it while it is off, and
+  **Reconnect**, ask for its start too, which nothing can claim: such a computer
+  takes no lease. Its own registration ends that start, and its owner gets a new
+  token for it meanwhile.
 
 `GET /projects/:id/runtime/status` reports `launchRequestedAt`, the active
 lease's request time, so the Studio can tell how long the current launch has
@@ -453,6 +457,47 @@ none. A launch requested after that stop is a launch again. The release of
 any other stop, also of a machine that crashed or never came up, still reads
 as a launch that stalled, so an automatic start or Try again has the
 controller retry the release.
+
+## A picked machine that is off
+
+In Machines, people pick a machine for the space, or their own computer for themselves. Agent work
+that is pinned to no machine waits for the space's picked machine while that one is up or starting,
+and the space's other machines leave it alone. While it is neither, any machine that leases such
+work takes it (`runtime/picked_runtime.rs`): after a start that was refused, failed or timed out, or
+a person's Stop, nothing but the [limit's own retry](#waiting-on-the-runtime-limit) brings the
+picked machine up for it. A person's own computer holds nothing back, as only their own work goes
+there.
+
+- A message asks for the picked hosted machine when it finds it off. Until that start is accepted or
+  refused, the controller counts the machine as starting, also while the machine's old generation is
+  still being released, which can take minutes. A start that failed at the provider counts no longer,
+  also while the provider still cleans up after it. Once a start is accepted, the controller
+  publishes `runtime.requested`, so open pages read their machines again at once.
+- A person's pick stays through all of this, and the next message asks for that machine again, unless
+  the failed start left a lease that still reads as a start: then the pick ends, as work would wait
+  for that machine until the launch times out. A pick can also be made while the machine is off. Both
+  need a machine that a message can start: a hosted one whose provider the controller can call. Any
+  other pick ends with the first message that finds its machine missing or not started.
+- The Studio shows a pick only until ten minutes after its machine stopped, when the controller's
+  clean-up takes the machine off the list.
+- When the start is refused and other machines take all of the message's work, the notice in the chat
+  says so, not that the message waits: "The hosted machine couldn't start, so this runs on the
+  sender's computer." or "The hosted machine couldn't start, so this runs on another machine." A
+  computer that is asleep, or that only controls its Personal Browser, takes none. The notice's
+  `runsOn` (`{"kind": "computer", "ownerUserId": "..."}` or `{"kind": "machine"}`), which the run's
+  `runtimeAlert` and the `runtime.unavailable` event carry too, lets the Studio tell the sender in the
+  chat that it is their own computer.
+- The Studio goes by the machine that does the space's work (`resolveEffectiveRuntimeSelection`): the
+  Shared Browser's while it is up or starting, else the picked one while that is, else another one
+  that is up, a hosted one first, and the Shared Browser's or the picked one again when none is. A
+  hosted machine also goes off by itself when it is idle, and the next message starts it. So that the
+  page doesn't move to the person's computer and back each time, it goes by that computer only once a
+  start was refused: its own request, or one that the controller has on record, which leaves the
+  machine `requested` with no launch. Each message still names the picked machine.
+- Each machine in the status answer says whether it is up or starting (`isUpOrStarting`), by the rule
+  the lease poll goes by (`runtime_is_up_or_starting`). The lease poll also counts a start that a
+  message is still asking for; the status answer does not.
+- A pick, like a start being asked for, is held in the memory of the controller that took it.
 
 ## Waiting on the runtime limit
 
@@ -535,8 +580,10 @@ presses Start, so the controller retries for them (`runtime/limit_waits.rs`):
   commands (never a platform AI job), does not end it, and the give-up still
   applies to that work. The `requested` row
   dispatch leaves behind does not count, and neither does a generation
-  quarantined as `cleanup_pending`. A runtime preference held in one
-  controller's memory is invisible to the sweep. A wait with no queued work is
+  quarantined as `cleanup_pending`. The sweep cannot see which machine is
+  picked for the space and need not: that one only keeps work from the others
+  while it is a live runtime itself (see
+  [above](#a-picked-machine-that-is-off)). A wait with no queued work is
   dropped once it has been quiet (no refusal and no retry) for 30 minutes; a
   refusal after that starts a new wait.
 
@@ -820,7 +867,10 @@ loses only work that never reached the remote:
   which pushes parked recovery refs, publishes commits a previous turn left on
   the local branch and moves the checkout to `main`. This runs before the
   project memory scaffold is written, so scaffold copies of files `main`
-  already has cannot block the move. A run that cannot get a lease (a
+  already has cannot block the move. In a Desktop folder the copies from the
+  turn before can: when the folder could not move, the runtime puts the saved
+  versions of its own copies back and tries once more, and the scaffold then
+  writes the copies again. A run that cannot get a lease (a
   read-only run, or someone else holds it) refreshes read-only instead: the
   origin fetches with its own `git.read` credential and moves the checkout
   only when it holds nothing unpublished. The outcome is recorded on the turn

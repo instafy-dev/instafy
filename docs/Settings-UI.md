@@ -288,7 +288,9 @@ Menu items and picker options use the same inset keyboard focus ring so scroll a
 do not clip it. AI connection Test, Replace and Make default use quiet actions; mobile
 menus contain actions only, including Replace. Selecting Test closes the menu and
 returns focus to its trigger. Testing progress and results stay in the connection row;
-failure guidance wraps instead of relying on a hover tooltip. The Default badge also
+failure guidance wraps instead of relying on a hover tooltip. A sign-in or key that no
+longer works reads "Needs reconnect" and says what the row's own button does about it
+(sign in again, reconnect or replace), never the server's text. The Default badge also
 belongs to the row, rather than a disabled menu item.
 
 New-chat, recent-space, organization-context and compact-header action popovers also
@@ -450,8 +452,11 @@ The neutral selection surface includes the whole header, including its disclosur
 action controls; each control retains its own focus and hit area. In pickers the name
 selects a machine and the separate chevron opens details. On the Machines page the name
 and chevron form one disclosure control; choosing a machine requires **Use this machine**
-in its details. Start/Stop stay visible in the header, while More actions opens the existing
-Remove confirmation. Inspecting a machine never changes the space's preferred machine.
+in its details. A hosted machine that is off can be chosen too: the space's own machine
+[starts on intent](Runtime-Machines.md#starting-a-machine-on-intent), any other one with the next
+message. When a choice is refused, the selection stays as it was and a toast says so.
+Start/Stop stay visible in the header, while More actions opens the existing Remove confirmation.
+Inspecting a machine never changes the space's preferred machine.
 Expanded machine details use alignment and spacing, without a divider or enclosing card.
 Routine actions use the shared ghost button treatment; empty states remain plain content.
 The Machines page's empty state lines up with the heading and says what a machine is for. Only to

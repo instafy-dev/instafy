@@ -595,13 +595,15 @@ export function useRuntimeControllerSync({
           if (event.kind?.startsWith("local_workspace.")) {
             if (event.kind === "local_workspace.unregistered") {
               dispatch({ type: "setLocalWorkspace", workspace: null });
-              // The controller says this space's folder is gone: it has no
-              // origin now, which is an answer, not an origin still loading.
+              // The controller says this space's folder is gone: without the
+              // gateway it has no origin now, which is an answer, not an
+              // origin still loading.
               dispatch({
                 type: "applyOriginSummary",
                 summary: null,
                 derivedPresence: null,
                 projectId,
+                keepGateway: true,
               });
             } else {
               const presence = mapLocalWorkspacePresenceFromPayload(

@@ -387,6 +387,12 @@ describe("describeUnsavedChanges", () => {
     expect(describeUnsavedChanges("save_not_started", { unsavedWorkInHistory: true })).toBe(
       "These changes weren't saved to the space. They're kept under History, in Unsaved work.",
     );
+    expect(describeUnsavedChanges("save_not_started", { unsavedWorkInHistory: true, onOwnComputer: true })).toBe(
+      "These changes weren't saved to the space. They're in the space's folder on the computer that ran this turn.",
+    );
+    expect(describeUnsavedChanges("save_not_started", { unsavedWorkInHistory: false, onOwnComputer: "unknown" })).toBe(
+      "These changes weren't saved to the space. They're kept as unsaved work. If this turn ran on a person's own computer, they're in the space's folder there.",
+    );
     for (const placement of [{ unsavedWorkInHistory: false }, { unsavedWorkInHistory: true }]) {
       expect(describeUnsavedChanges("save_not_started", placement)).not.toMatch(/next turn|saves them/i);
     }
@@ -398,6 +404,9 @@ describe("describeUnsavedChanges", () => {
     );
     expect(describeUnsavedChanges("stopped_before_save", { unsavedWorkInHistory: true })).toBe(
       "Stopped before these changes were saved. They're kept under History, in Unsaved work.",
+    );
+    expect(describeUnsavedChanges("stopped_before_save", { unsavedWorkInHistory: true, onOwnComputer: true })).toBe(
+      "Stopped before these changes were saved. They're in the space's folder on the computer that ran this turn.",
     );
   });
 });

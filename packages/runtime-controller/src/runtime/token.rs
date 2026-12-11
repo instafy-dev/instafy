@@ -523,12 +523,25 @@ pub(super) async fn mint_runtime_access_token(
             let provider: String = existing.get("provider");
             let active_lease_id: Option<uuid::Uuid> = existing.get("active_lease_id");
             let capabilities: JsonValue = existing.get("capabilities");
+            // A start asked for on a person's own computer keeps nobody from
+            // starting it there: its registration ends that start.
+            let leased = match active_lease_id {
+                Some(lease_id) if !context.is_service_role => {
+                    !super::db::runtime_lease_is_only_asked_for(
+                        &transaction,
+                        &runtime_id,
+                        &lease_id,
+                    )
+                    .await?
+                }
+                _ => active_lease_id.is_some(),
+            };
             if !context.is_service_role
                 && (!super::access::runtime_is_private_self_hosted(
                     &state,
                     &provider,
                     &capabilities,
-                ) || active_lease_id.is_some())
+                ) || leased)
             {
                 return Err(crate::forbidden(
                     "Existing hosted runtime tokens may only be issued by controller service automation",

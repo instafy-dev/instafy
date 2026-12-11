@@ -233,6 +233,9 @@ async fn main() -> anyhow::Result<()> {
     if let Some(warning) = config.previews.tunnel_domain_warning() {
         tracing::warn!("{warning}");
     }
+    if let Some(warning) = config.own_machines_warning() {
+        tracing::warn!("{warning}");
+    }
     let pool = config.build_pool().await?;
 
     // Hosted workspaces are git-canonical working copies on an ephemeral node
@@ -292,14 +295,7 @@ async fn main() -> anyhow::Result<()> {
     let http_client = Client::builder()
         .user_agent("instafy-runtime-controller")
         .build()?;
-    // Origin and speech proxying: no total deadline, since a large file or a
-    // slow answer that keeps arriving must go on. The answer's idle timeout is
-    // applied per request (see `proxy_read`).
-    let origin_proxy_client = Client::builder()
-        .user_agent("instafy-runtime-controller-origin-proxy")
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(proxy_read::ORIGIN_PROXY_CONNECT_TIMEOUT)
-        .build()?;
+    let origin_proxy_client = proxy_read::origin_proxy_client()?;
     let (events, redis_event_bus) = match config.redis_url.clone() {
         Some(redis_url) => {
             let channel = config

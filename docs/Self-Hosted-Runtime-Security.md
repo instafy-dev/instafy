@@ -48,7 +48,7 @@ The owner must also still be able to write the space. Registration, which renews
 
 Private preferences and local-workspace registrations are keyed by user as well as project. A project teammate cannot make the owner's machine the project's shared preference. Controller-mediated operations revalidate scoped credentials against the current runtime owner and generation. Registration renews a runtime token for the same owner and generation, never with a scope the presented token lacked, so renewal alone never ends it; a new generation does. The controller writes one when the runtime is removed, when its owner stops it with their own sign-in (not the agent's own stop), and when a member or team change made through the controller leaves its owner unable to write the space. Every route that checks the generation (registration, the agent's lease, heartbeat and job routes, tunnels, and the machine capabilities above) then refuses the old generation's runtime, agent and job tokens with 401 `runtime token generation is no longer current`, which is what a person removed from a space and its team, or made a viewer, meets on their machines there. Telemetry writes do not check the generation and end when their token expires. Only a fresh mint by a person who can write the space names the new generation, so a removed or stopped runtime cannot register itself ready again.
 
-An admission and a removal never miss each other. The runtime token mint, `/agent/login` and registration hold a per-person lock, shared, while they admit that person's machine, and a member or team change holds it exclusively while it rotates that person's runtimes, so a machine admitted while its owner loses access is either rotated by the change or refused by the owner check: the 403 above is what a first registration that raced a removal gets. The change also rotates a runtime of theirs that terminal cleanup marked `removed` while a token issued for it may still be alive, because registration takes such a runtime back. A runtime token minted for a new machine names no runtime the controller has stored until its first registration, so a removal has nothing of it to rotate: the owner check refuses it while the person cannot write the space, but if they can write it again before the token expires, at most an hour after the mint, it registers. Idle, heartbeat and terminal-cleanup sweeps never rotate: a machine that slept comes back on the tokens it holds, and a status of `removed` proves no removal, since terminal cleanup sets it too.
+An admission and a removal never miss each other. The runtime token mint, `/agent/login` and registration hold a per-person lock, shared, while they admit that person's machine, and a member or team change holds it exclusively while it rotates that person's runtimes, so a machine admitted while its owner loses access is either rotated by the change or refused by the owner check: the 403 above is what a first registration that raced a removal gets. The change also rotates a runtime of theirs that terminal cleanup marked `removed` while a token issued for it may still be alive, because registration takes such a runtime back. A runtime token minted for a new machine names no runtime the controller has stored until its first registration, so a removal has nothing of it to rotate: the owner check refuses it while the person cannot write the space, but if they can write it again before the token expires, at most an hour after the mint, it registers. Idle, heartbeat and terminal-cleanup sweeps never rotate: a machine that slept comes back on the tokens it holds, unless they expired meanwhile (they last an hour by default and are renewed only while it is awake), and a status of `removed` proves no removal, since terminal cleanup sets it too.
 
 A membership edited in the database outside the controller rotates nothing. The owner check then refuses the next registration and machine capability call with the 403, but the agent's lease, heartbeat and job routes and tunnels check only the generation, so they keep working until the tokens already issued expire: an agent token after `AGENT_TOKEN_TTL_SECONDS`, a renewed runtime token after at most the longer of that and an hour. The runtime agent does not yet treat any of these refusals as final and keeps retrying registration until it is stopped. Direct origin credentials, and Git tokens already minted from a runtime token, remain stateless until their short expiry (normally about five minutes for origin credentials), and an already-upgraded origin WebSocket is not continuously introspected; it ends on expiry or explicit connection closure. That limitation is one reason Team runtime is not enabled.
 
@@ -122,12 +122,71 @@ Origin registration is part of the same runtime generation. Mutation tokens must
 Stopping a runtime retains its released origin binding. A live, unleased private runtime may
 reactivate that canonical binding with its current generation, preserving the runtime and origin
 IDs. After a sleep, an idle stop or the agent's own shutdown, that is the generation it already
-holds. After its owner stopped it or somebody removed it, only a newly minted token names the
-current one. Registration still rejects an older generation, another owner, a different
+holds, though a token that expired in a long sleep is refused all the same. After its owner stopped
+it or somebody removed it, only a newly minted token names the current one. Registration still
+rejects an older generation, another owner, a different
 project/runtime binding, and released managed or lease-bound allocations. Presence alone cannot
 reactivate a released binding; successful origin registration must happen first.
 
-Private local startup does not call the hosted `/runtime/request` allocator or create an allocator lease. The CLI first mints the owner-bound unleased runtime token, the runtime registers that exact signed identity, and only then the runtime-agent requests `/tunnels/request` with its runtime ID and no lease ID. The controller revalidates the private owner, signed generation, live runtime status, and exact target before issuing the tunnel. Provider-managed agents retain their explicit lease-bound tunnel flow; omitting that lease fails closed for them.
+Private local startup does not call the hosted `/runtime/request` allocator or create an allocator lease. The CLI first mints the owner-bound unleased runtime token, the runtime registers that exact signed identity, and only then, when it was started with `ORIGIN_TUNNEL_ENABLED=1`, the runtime-agent requests `/tunnels/request` with its runtime ID and no lease ID. The controller revalidates the private owner, signed generation, live runtime status, and exact target before issuing the tunnel. Provider-managed agents retain their explicit lease-bound tunnel flow; omitting that lease fails closed for them.
+
+## Where the controller contacts a person's own machine
+
+The controller sends requests of its own to a space's file server: it relays the file routes of
+Studio, the CLI and agents (`/origin/:originId/*`), applies GitHub imports and writes a new space's
+first files. A hosted or leased machine runs at the operator's own provider, so the controller uses
+the address it registers, and for the hosted gateway the address the operator set. A person's own
+machine (Desktop or `instafy runtime start`) is contacted only through a tunnel, a name under the
+configured `TUNNEL_DOMAIN`. That is the safe default: only the operator's tunnel broker gives out
+names under that domain, and a tunnel works wherever the machine is, with no port opened for it.
+
+One check (`ensure_origin_contact_allowed` in `origins.rs`) decides this before each of those
+requests, and none of them follows a redirect. Registration is not refused: the rest of the runtime
+works without a tunnel, and a refused registration would stop it. A request that needs a machine
+without a tunnel gets 503 `origin_needs_tunnel`, with the sentence Studio shows: how to start the
+runtime with one, or what the operator sets where the controller knows no tunnels.
+
+Where the controller can't contact the machine, the hosted gateway serves the space's files to the
+machine's owner, as it does to the other members, if the machine saves to the space's git. The
+owner then sees the files as last saved, without changes the machine has not saved yet. What is
+saved there reaches the machine's folder before its next turn. While the folder holds an unsaved
+change to one of the same files, the whole folder stays on its version. When a turn there saves
+such a file and both changed the same lines, the version saved in Studio stays and the folder keeps
+its own. The next turn there that changes the file saves the folder's version over it. The earlier
+one stays in History. If another unsaved file kept the folder from moving at that save, the folder's
+version is in History, in Unsaved work, and the folder takes the one saved in Studio once it moves.
+
+This needs `HOSTED_ORIGIN_ENDPOINT` and `GIT_REMOTE_PUBLIC_BASE_URL` on the controller, and the
+newest Instafy Desktop, which says `savesToSpaceGit` when it registers. An older Desktop does not
+say it. A machine started with `instafy runtime start` does not save to the space's git, nor does
+Desktop with `RUNTIME_GIT_SYNC_AFTER_APPLY=0`. For those the gateway could show old files and take
+edits that never reach the machine, so their owner gets the refusal instead.
+
+Desktop and `instafy runtime start` ask for a tunnel only when `ORIGIN_TUNNEL_ENABLED=1` is set
+where they are started. Desktop opened from the Dock or the Start menu does not see a variable set
+in a terminal: quit it and start it from that terminal, on macOS with
+`open -a Instafy --env ORIGIN_TUNNEL_ENABLED=1`. If the variable is set and there is still no
+tunnel, the runtime's log says what went wrong. Desktop keeps that log as
+`runtime-agent-<space id>.log` in its logs folder.
+
+- **`SELF_HOSTED_ORIGIN_NETWORKS=private`** on the controller also allows the address a machine
+  registered, for an operator who runs the whole stack on their own network. `pnpm stack:up`,
+  `pnpm controller:up` and the end-to-end runner set it. Any other value stops the controller at
+  startup. Set it only where the controller can reach that address. A runtime on another computer
+  registers its own loopback address by default, so `instafy runtime start` needs `--bind-host` or
+  `--origin-endpoint` there. The setting counts every own machine as reachable, so the gateway then
+  stands in for none: for Desktop on another computer leave it unset, and set the two gateway
+  settings above or run a tunnel broker.
+- **`TUNNEL_DOMAIN`** must be set on the controller to the broker's value before you upgrade it.
+  Without it the controller knows no tunnel, so by default it contacts no own machine. It warns
+  about that at startup when it has a broker. The local broker's `rt.test` counts only where
+  `TUNNEL_DOMAIN` names it.
+- **What the default costs:** where the gateway can't stand in for a machine without a tunnel,
+  Files, History, saving, GitHub imports and a space's first files, with their later refresh, do not
+  work for its owner. `SELF_HOSTED_ORIGIN_NETWORKS=private` allows all of it at a private IP address.
+  Where the controller reaches its machines that way and has no broker, set it before you upgrade. At
+  any other address (`--origin-endpoint`) the setting allows only the imports and the first files:
+  Studio goes through the relay, which takes only tunnels and private IP addresses.
 
 ## Model traffic goes through the Instafy proxy
 
@@ -220,6 +279,7 @@ cargo test --manifest-path packages/runtime-controller/Cargo.toml --bin runtime-
 cargo test --manifest-path packages/runtime-controller/Cargo.toml --bin runtime-controller \
   private_self_hosted_origin_tokens_are_owner_bound_and_revoked_on_rotation
 cargo test --manifest-path packages/runtime-controller/Cargo.toml --bin runtime-controller runtime::revocation
+cargo test --manifest-path packages/runtime-controller/Cargo.toml --bin runtime-controller contact_tests
 cargo test --manifest-path packages/origin-http-server/Cargo.toml
 cargo test --manifest-path packages/runtime-controller/Cargo.toml --test startup \
   startup_refuses_a_controller_that_cannot_sign_proxy_grants

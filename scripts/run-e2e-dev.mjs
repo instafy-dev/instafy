@@ -3141,6 +3141,10 @@ async function startControllerIfNeeded(
     RUNTIME_LEASE_PATH: process.env.RUNTIME_LEASE_PATH || "/agent/lease",
     RUNTIME_HEARTBEAT_PATH: process.env.RUNTIME_HEARTBEAT_PATH || "/agent/heartbeat",
     DEV_MODE: process.env.DEV_MODE || "1",
+    // Desktop and `instafy runtime start` on this computer serve their files at a local
+    // address. Set it empty, with TUNNEL_DOMAIN=rt.test, to try the default, which contacts
+    // them only through a tunnel.
+    SELF_HOSTED_ORIGIN_NETWORKS: process.env.SELF_HOSTED_ORIGIN_NETWORKS ?? "private",
   };
   if (proxyByocModeEnabled()) {
     delete env.OPENAI_API_KEY;
