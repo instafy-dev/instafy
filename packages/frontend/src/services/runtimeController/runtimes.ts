@@ -63,8 +63,9 @@ export interface ControllerRuntimeStatusEntry {
   /**
    * Whether the runtime is up or starting, by the rule that has the space's
    * unpinned work wait for the picked one (docs/Runtime-Machines.md, "A picked
-   * machine that is off"). Read it with runtimeEntryIsUpOrStarting. Absent
-   * from controllers older than the field.
+   * machine that is off"). False while a message is still asking for its
+   * start. Read it with runtimeEntryIsUpOrStarting. Absent from controllers
+   * older than the field.
    */
   isUpOrStarting?: boolean;
   endpointUrl?: string | null;

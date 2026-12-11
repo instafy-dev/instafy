@@ -105,7 +105,8 @@ pub(crate) struct RuntimeStatusEntry {
     last_stopped_at: Option<String>,
     /// Whether it is up or starting, by the rule that has the space's unpinned
     /// jobs wait for the picked runtime
-    /// ([`super::picked_runtime::runtime_is_up_or_starting`]).
+    /// ([`super::picked_runtime::runtime_is_up_or_starting`]), without the
+    /// starts that messages are still asking for.
     is_up_or_starting: bool,
     endpoint_url: Option<String>,
     task_ref: Option<String>,
@@ -1055,7 +1056,6 @@ async fn load_runtime_status_response_for_viewer(
     include_all_private_runtimes: bool,
     claude_code_viewer: Option<Uuid>,
 ) -> Result<RuntimeStatusResponse, (StatusCode, Json<ApiError>)> {
-    let being_started = state.runtime_preferences.being_started();
     let rows = transaction
         .query(
             &format!(
@@ -1156,7 +1156,8 @@ async fn load_runtime_status_response_for_viewer(
                r.updated_at desc",
                 up_or_starting = super::picked_runtime::runtime_is_up_or_starting("r", "rl", "$2"),
             ),
-            &[project_id, &being_started],
+            // None that a message is still asking for.
+            &[project_id, &Vec::<Uuid>::new()],
         )
         .await
         .map_err(|error| internal_error(format!("failed to load runtime status: {error}")))?;

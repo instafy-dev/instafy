@@ -94,13 +94,22 @@ describe("useHostedRuntimeSelectionState with a picked machine that is off", () 
   });
 
   // The first machine is the picked one.
-  function Harness({ statuses, refused }: { statuses: ControllerRuntimeStatusEntry[]; refused: boolean }) {
+  function Harness({
+    statuses,
+    refused,
+    sessionRuntimeId = null,
+  }: {
+    statuses: ControllerRuntimeStatusEntry[];
+    refused: boolean;
+    sessionRuntimeId?: string | null;
+  }) {
     selection = useHostedRuntimeSelectionState({
       activeProjectId: "current-project",
       state: {
         ...createInitialRuntimeStoreState(),
         runtimeStatuses: statuses,
         preferredRuntimeId: statuses[0]!.runtimeId,
+        sessionRuntimeId,
       },
       dispatch: vi.fn(),
       runtimeEnsureError: refused ? LIMIT_ERROR : null,
@@ -165,6 +174,19 @@ describe("useHostedRuntimeSelectionState with a picked machine that is off", () 
       resolvedPreferredRuntimeId: "computer",
     });
     expect(await read(computer, up, false)).toMatchObject({ runtimeReady: true, effectiveRuntimeId: "computer" });
+  });
+
+  it("goes by the session's machine, the Shared Browser's, only while that one is up", async () => {
+    const goesBy = async (browser: ControllerRuntimeStatusEntry) => {
+      await act(async () => {
+        root.render(<Harness statuses={[computer, browser]} refused={false} sessionRuntimeId="browser" />);
+      });
+      return { runtimeReady: selection!.runtimeReady, effectiveRuntimeId: selection!.effectiveRuntimeId };
+    };
+    const browser = machine({ runtimeId: "browser", status: "ready", health: "online" });
+    expect(await goesBy(browser)).toEqual({ runtimeReady: true, effectiveRuntimeId: "browser" });
+    const asleep = machine({ runtimeId: "browser" });
+    expect(await goesBy(asleep)).toEqual({ runtimeReady: true, effectiveRuntimeId: "computer" });
   });
 });
 

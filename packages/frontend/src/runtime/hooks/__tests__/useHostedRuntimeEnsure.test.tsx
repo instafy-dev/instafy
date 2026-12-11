@@ -44,6 +44,7 @@ import {
 } from "../useHostedRuntimeEnsure";
 
 const PROJECT_ID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const OTHER_PROJECT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 // The row the controller leaves behind when a queued prompt asked for a
 // machine and the org slot check refused it: requested, never seen, and
@@ -82,13 +83,15 @@ describe("useHostedRuntimeEnsure force", () => {
   function Harness({
     statuses,
     runs = null,
+    projectId = PROJECT_ID,
   }: {
     statuses: ControllerRuntimeStatusEntry[];
     runs?: Record<string, RunRecord> | null;
+    projectId?: string;
   }) {
     const result = useHostedRuntimeEnsure({
       enabled: true,
-      projectId: PROJECT_ID,
+      projectId,
       runtimeStatuses: statuses,
       runtimeStatusesResolved: true,
       refreshRuntimeStatuses: async () => {},
@@ -156,9 +159,48 @@ describe("useHostedRuntimeEnsure force", () => {
     expect(showStatus).not.toHaveBeenCalledWith("A hosted machine is already starting.", "info", 3000);
   });
 
-  it("forgets the last refusal once a hosted machine is up, however that one started", async () => {
+  it("drops a refusal that arrives once the person has opened another space", async () => {
+    let refuse: (error: Error) => void = () => {};
+    ensure.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          refuse = reject;
+        }),
+    );
+    const refusedWhileOpen = async (openThen: string) => {
+      await act(async () => {
+        root.render(<Harness statuses={[]} />);
+      });
+      let request: Promise<boolean> | undefined;
+      await act(async () => {
+        // This retry asks the controller once, so the first refusal is its answer.
+        request = ensureHostedRuntime!({ force: true, replaceStalledLaunch: true });
+      });
+      await act(async () => {
+        root.render(<Harness statuses={[]} projectId={openThen} />);
+      });
+      await act(async () => {
+        refuse(
+          Object.assign(new Error("Runtime limit reached"), {
+            code: "runtime_limit_reached",
+            details: { activeCount: 1, maxActiveCount: 1 },
+          }),
+        );
+        await expect(request).resolves.toBe(false);
+      });
+      return [setRuntimeEnsureError.mock.lastCall, setRuntimeEnsureLimit.mock.lastCall];
+    };
+
+    // What the request itself cleared when it began is all the other space gets.
+    expect(await refusedWhileOpen(OTHER_PROJECT_ID)).toEqual([[null], [null]]);
+    expect(await refusedWhileOpen(PROJECT_ID)).toEqual([
+      ["Runtime limit reached"],
+      [expect.objectContaining({ limitReached: true })],
+    ]);
+  });
+
+  it("forgets the last refusal once a hosted machine is up or starting, however that one started", async () => {
     const answers = () => [setRuntimeEnsureError.mock.calls.length, setRuntimeEnsureLimit.mock.calls.length];
-    // Neither a start on its way nor the viewer's own computer settles it.
     const computer = {
       ...staleRequestedRow(),
       runtimeId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
@@ -168,23 +210,30 @@ describe("useHostedRuntimeEnsure force", () => {
       isPrivateSelfHosted: true,
       health: "online",
     } as ControllerRuntimeStatusEntry;
-    await act(async () => {
-      root.render(<Harness statuses={[startingRow(), computer]} />);
-    });
+    const show = async (machine: ControllerRuntimeStatusEntry) => {
+      await act(async () => {
+        root.render(<Harness statuses={[machine, computer]} />);
+      });
+    };
+    // Neither the viewer's own computer settles it, nor a start that failed
+    // while the controller still cleans up its launch.
+    await show({ ...startingRow(), isUpOrStarting: false });
     expect(answers()).toEqual([0, 0]);
 
-    const up = { ...startingRow(), status: "ready", health: "online" } as ControllerRuntimeStatusEntry;
-    await act(async () => {
-      root.render(<Harness statuses={[up, computer]} />);
-    });
+    await show(startingRow());
     expect(setRuntimeEnsureError.mock.calls).toEqual([[null]]);
     expect(setRuntimeEnsureLimit.mock.calls).toEqual([[null]]);
 
-    // While it stays up, a newer refusal is the next request's own.
-    await act(async () => {
-      root.render(<Harness statuses={[{ ...up }, computer]} />);
-    });
+    // Once it is settled, a newer refusal is the next request's own.
+    const up = { ...startingRow(), status: "ready", health: "online" } as ControllerRuntimeStatusEntry;
+    await show(up);
+    await show({ ...up });
     expect(answers()).toEqual([1, 1]);
+
+    // So does one that is up the moment it shows.
+    await show(staleRequestedRow());
+    await show(up);
+    expect(answers()).toEqual([2, 2]);
   });
 
   it("requests a machine anyway when forced", async () => {

@@ -31,6 +31,7 @@ import {
   latestHostedLaunchRequestedAtMs,
   reportedRuntimeStopHold,
   runtimeEntryIsReady,
+  runtimeEntryIsUpOrStarting,
 } from "../utils/runtimeEntry";
 import {
   resolveHostedStatusPollInterval,
@@ -849,9 +850,12 @@ export function useHostedRuntimeRecoveryEffects({
   ]);
 
   // A picked machine can come back without an event, as a computer that slept
-  // does, so its status is read until it has: also while another stands in.
+  // does, so its status is read until it has: also while another stands in, and
+  // in the minutes such a computer still reads ready after it went to sleep.
   const preferredRuntimeIsOff =
-    waitingForPreferredRuntime || (preferredRuntimeEntry !== null && !runtimeEntryIsReady(preferredRuntimeEntry));
+    waitingForPreferredRuntime ||
+    (preferredRuntimeEntry !== null &&
+      (!runtimeEntryIsReady(preferredRuntimeEntry) || !runtimeEntryIsUpOrStarting(preferredRuntimeEntry)));
   useEffect(() => {
     if (!preferredRuntimeIsOff) {
       return;
@@ -860,7 +864,6 @@ export function useHostedRuntimeRecoveryEffects({
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
     const steadyPollMs = resolveHostedStatusPollInterval({
       hostedRuntimeEnsuring,
-      hasHostedRuntimeInProgress,
       waitingForPreferredRuntime,
     });
     const pollStatuses = async () => {
@@ -883,7 +886,6 @@ export function useHostedRuntimeRecoveryEffects({
       }
     };
   }, [
-    hasHostedRuntimeInProgress,
     hostedRuntimeEnsuring,
     preferredRuntimeIsOff,
     refreshRuntimeStatuses,

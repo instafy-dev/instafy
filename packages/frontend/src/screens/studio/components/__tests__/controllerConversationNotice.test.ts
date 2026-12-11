@@ -142,10 +142,12 @@ describe("controllerConversationNotice", () => {
   });
 
   describe("of a message that another machine runs, as its hosted one did not start", () => {
-    // Whatever kept it from starting: the team's limit, its credits, a failed launch.
+    // Word for word what the controller stores (RunsInstead::notice in
+    // packages/runtime-controller/src/runtime/picked_runtime.rs).
+    const stored = "The hosted machine couldn't start, so this runs on the sender's computer.";
     const notice = (runsOn: Record<string, unknown>, code = "runtime_limit_reached") =>
       makeMessage({
-        content: "Your hosted machine couldn't start, so this runs on your computer.",
+        content: stored,
         metadata: {
           source: "controller",
           kind: "runtime_alert",
@@ -155,27 +157,21 @@ describe("controllerConversationNotice", () => {
     const onComputer = { kind: "computer", ownerUserId: "AAAAAAAA-aaaa-4aaa-8aaa-aaaaaaaaaaaa" };
     const sender = { viewerUserId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" };
 
-    // Word for word what the controller stores (RunsInstead::notice in
-    // packages/runtime-controller/src/runtime/picked_runtime.rs).
-    it("says which machine runs it, in the words the controller stores", () => {
+    it("says which machine runs it, whatever kept the hosted one from starting", () => {
       for (const code of ["runtime_limit_reached", "insufficient_credits", "provider_launch_failed"]) {
-        for (const reader of [sender, undefined, null, { viewerUserId: null }]) {
-          expect(resolveControllerConversationNoticeContent(notice(onComputer, code), reader)).toBe(
-            "Your hosted machine couldn't start, so this runs on your computer.",
-          );
-        }
+        expect(resolveControllerConversationNoticeContent(notice(onComputer, code), sender)).toBe(
+          "Your hosted machine couldn't start, so this runs on your computer.",
+        );
         expect(resolveControllerConversationNoticeContent(notice({ kind: "machine" }, code), sender)).toBe(
           "The hosted machine couldn't start, so this runs on another machine.",
         );
       }
     });
 
-    it("calls the computer the sender's for everyone else", () => {
-      for (const canChangeSpace of [true, false]) {
-        const reader = { viewerUserId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", canChangeSpace };
-        expect(resolveControllerConversationNoticeContent(notice(onComputer), reader)).toBe(
-          "The hosted machine couldn't start, so this runs on the sender's computer.",
-        );
+    it("calls the computer the sender's for everyone else, and for a reader it does not know", () => {
+      const other = { viewerUserId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" };
+      for (const reader of [other, { ...other, canChangeSpace: false }, { viewerUserId: null }, null, undefined]) {
+        expect(resolveControllerConversationNoticeContent(notice(onComputer), reader)).toBe(stored);
       }
     });
 

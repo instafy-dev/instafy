@@ -438,7 +438,7 @@ describe("ConversationMessageRows", () => {
       id: "runs-instead",
       role: "assistant",
       authorId: null,
-      content: "Your hosted machine couldn't start, so this runs on your computer.",
+      content: "The hosted machine couldn't start, so this runs on the sender's computer.",
       metadata: {
         source: "controller",
         kind: "runtime_alert",

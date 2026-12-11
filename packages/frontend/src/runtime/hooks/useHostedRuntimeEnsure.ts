@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   controllerClient,
   type ControllerRuntimeStatusEntry,
@@ -21,6 +21,7 @@ import {
   runtimeEntryIsBooting,
   runtimeEntryIsReady,
   runtimeEntryIsStopping,
+  runtimeEntryIsUpOrStarting,
 } from "../utils/runtimeEntry";
 import { getDefaultRuntimeMetadata } from "../utils/webdevRuntime";
 import type { RunRecord } from "../../types";
@@ -164,6 +165,11 @@ export function useHostedRuntimeEnsure({
     }
     return null;
   }, [projectId]);
+  // The space that is open when an answer arrives, not when it was asked for.
+  const resolveOpenProjectIdRef = useRef(resolveEffectiveProjectId);
+  useLayoutEffect(() => {
+    resolveOpenProjectIdRef.current = resolveEffectiveProjectId;
+  }, [resolveEffectiveProjectId]);
 
   const performHostedRuntimeEnsure = useCallback(async (
     options?: Pick<EnsureHostedRuntimeOptions, "replaceStalledLaunch">,
@@ -276,9 +282,12 @@ export function useHostedRuntimeEnsure({
         error: message,
         limitDetails,
       });
-      setRuntimeEnsureError(message);
-      setRuntimeEnsureLimit(limitDetails);
-      lastHostedEnsureLimitRef.current = limitDetails;
+      // A refusal for a space the person has left says nothing about this one.
+      if (resolveOpenProjectIdRef.current() === effectiveProjectId) {
+        setRuntimeEnsureError(message);
+        setRuntimeEnsureLimit(limitDetails);
+        lastHostedEnsureLimitRef.current = limitDetails;
+      }
       // Capacity and credit refusals carry their own plain-language message —
       // surface it directly instead of leaving it behind "View details".
       const errorCode =
@@ -483,17 +492,18 @@ export function useHostedRuntimeEnsure({
     [debugLog, requestHostedRuntime, resolveEffectiveProjectId],
   );
 
-  // A hosted machine that is up settles what the last request came to. Its
-  // refusal must not answer for the next start, which nobody asked for yet.
-  const hostedRuntimeReady = runtimeStatuses.some(
-    (entry) => Boolean(entry) && isHostedRuntime(entry) && runtimeEntryIsReady(entry),
+  // A hosted machine that is up or starting settles what the last request came
+  // to. Its refusal must not answer for the next start, which nobody asked for
+  // yet.
+  const hostedRuntimeUpOrStarting = runtimeStatuses.some(
+    (entry) => Boolean(entry) && isHostedRuntime(entry) && runtimeEntryIsUpOrStarting(entry),
   );
   useEffect(() => {
-    if (hostedRuntimeReady) {
+    if (hostedRuntimeUpOrStarting) {
       setRuntimeEnsureError(null);
       setRuntimeEnsureLimit(null);
     }
-  }, [hostedRuntimeReady, setRuntimeEnsureError, setRuntimeEnsureLimit]);
+  }, [hostedRuntimeUpOrStarting, setRuntimeEnsureError, setRuntimeEnsureLimit]);
 
   // A machine on its way down counts as well as one on its way up: a stop's
   // release reads `requested` on the old launch, and the automatic starts

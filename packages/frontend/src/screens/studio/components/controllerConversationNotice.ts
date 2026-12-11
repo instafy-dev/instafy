@@ -67,13 +67,14 @@ export type ControllerConversationNoticeReader = {
 /// `runtime_alert_fallback_message` (and RUNTIME_LIMIT_WAIT_MESSAGE) in
 /// packages/runtime-controller/src/dispatch.rs and `RunsInstead::notice` in its
 /// runtime/picked_runtime.rs store, in the Studio's words for machines; keep
-/// them in step. Someone who can only view the space reads it without the
-/// instruction, which Machines would refuse them; the stored copy stays the
-/// writer's. Both sides used to say "Use the Runtime button by the composer";
-/// that button's only renderer lost its last importer and has since been
-/// deleted, so the copy pointed at a control that does not exist. Machines is
-/// where runtimes live now, and `resolveControllerConversationNoticeAction`
-/// puts a button on the card.
+/// them in step. Only the sender reads that a message runs on their own
+/// computer: the stored copy is everyone's. Someone who can only view the space
+/// reads it without the instruction, which Machines would refuse them; the
+/// stored copy stays the writer's. Both sides used to say "Use the Runtime
+/// button by the composer"; that button's only renderer lost its last importer
+/// and has since been deleted, so the copy pointed at a control that does not
+/// exist. Machines is where runtimes live now, and
+/// `resolveControllerConversationNoticeAction` puts a button on the card.
 function resolveRuntimeAlertContent(
   metadata: Record<string, unknown> | null,
   legacyContent: string | null | undefined,
@@ -92,9 +93,9 @@ function resolveRuntimeAlertContent(
       }
       if (runsInstead) {
         const viewerId = normalizeString(reader?.viewerUserId);
-        return viewerId && runsInstead.ownerUserId && viewerId !== runsInstead.ownerUserId
-          ? "The hosted machine couldn't start, so this runs on the sender's computer."
-          : "Your hosted machine couldn't start, so this runs on your computer.";
+        return viewerId && viewerId === runsInstead.ownerUserId
+          ? "Your hosted machine couldn't start, so this runs on your computer."
+          : "The hosted machine couldn't start, so this runs on the sender's computer.";
       }
       if (isRuntimeLimitWaitAlert(details)) {
         // Count-neutral, because plans allow different numbers of runtimes,

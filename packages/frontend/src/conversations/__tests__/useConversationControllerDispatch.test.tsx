@@ -184,6 +184,7 @@ describe("useConversationControllerDispatch write expectations", () => {
     ] as const) {
       const selection = resolveEffectiveRuntimeSelection({
         sessionRuntimeId: null,
+        sessionRuntimeEntry: null,
         preferredRuntimeId: picked.runtimeId,
         preferredRuntimeEntry: picked,
         readyRuntimeEntries: [standIn],

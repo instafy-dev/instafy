@@ -130,12 +130,20 @@ export function useHostedRuntimeSelectionState({
     () =>
       resolveEffectiveRuntimeSelection({
         sessionRuntimeId,
+        sessionRuntimeEntry,
         preferredRuntimeId: resolvedPreferredRuntimeId,
         preferredRuntimeEntry,
         readyRuntimeEntries,
         hostedRuntimeRefused: runtimeEnsureError !== null,
       }),
-    [preferredRuntimeEntry, readyRuntimeEntries, resolvedPreferredRuntimeId, runtimeEnsureError, sessionRuntimeId],
+    [
+      preferredRuntimeEntry,
+      readyRuntimeEntries,
+      resolvedPreferredRuntimeId,
+      runtimeEnsureError,
+      sessionRuntimeEntry,
+      sessionRuntimeId,
+    ],
   );
   const waitingForPreferredRuntime = useMemo(
     () => resolveWaitingForPreferredRuntime({ effectiveRuntimeSource, preferredRuntimeEntry }),

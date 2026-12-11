@@ -460,31 +460,39 @@ In Machines, people pick a machine for the space, or their own computer for them
 that is pinned to no machine waits for the space's picked machine while that one is up or starting,
 and the space's other machines leave it alone. While it is neither, any machine that leases such
 work takes it (`runtime/picked_runtime.rs`): after a start that was refused, failed or timed out, or
-a person's Stop, nothing brings the picked machine up for it. A person's own computer holds nothing
-back, as only their own work goes there.
+a person's Stop, nothing but the [limit's own retry](#waiting-on-the-runtime-limit) brings the
+picked machine up for it. A person's own computer holds nothing back, as only their own work goes
+there.
 
 - A message asks for the picked hosted machine when it finds it off. Until that start is accepted or
   refused, the controller counts the machine as starting, also while the machine's old generation is
-  still being released, which can take minutes. Once it is accepted, the controller publishes
-  `runtime.requested`, so open pages read their machines again at once.
-- A person's pick stays through all of this, and the next message asks for that machine again. It can
-  also be made while the machine is off. Both need a machine that a message can start: a hosted one
-  whose provider the controller can call. Any other pick ends with the first message that finds its
-  machine missing or not started.
+  still being released, which can take minutes. A start that failed at the provider counts no longer,
+  also while the provider still cleans up after it. Once a start is accepted, the controller
+  publishes `runtime.requested`, so open pages read their machines again at once.
+- A person's pick stays through all of this, and the next message asks for that machine again, unless
+  the failed start left a lease that still reads as a start: then the pick ends, as work would wait
+  for that machine until the launch times out. A pick can also be made while the machine is off. Both
+  need a machine that a message can start: a hosted one whose provider the controller can call. Any
+  other pick ends with the first message that finds its machine missing or not started.
+- The Studio shows a pick only until ten minutes after its machine stopped, when the controller's
+  clean-up takes the machine off the list.
 - When the start is refused and other machines take all of the message's work, the notice in the chat
-  says so, not that the message waits: "Your hosted machine couldn't start, so this runs on your
-  computer." or "The hosted machine couldn't start, so this runs on another machine." Its `runsOn`
-  (`{"kind": "computer", "ownerUserId": "..."}` or `{"kind": "machine"}`), which the run's
-  `runtimeAlert` and the `runtime.unavailable` event carry too, lets the Studio call the computer the
-  sender's for everyone else.
+  says so, not that the message waits: "The hosted machine couldn't start, so this runs on the
+  sender's computer." or "The hosted machine couldn't start, so this runs on another machine." A
+  computer that is asleep, or that only controls its Personal Browser, takes none. The notice's
+  `runsOn` (`{"kind": "computer", "ownerUserId": "..."}` or `{"kind": "machine"}`), which the run's
+  `runtimeAlert` and the `runtime.unavailable` event carry too, lets the Studio tell the sender in the
+  chat that it is their own computer.
 - The Studio goes by the machine that does the space's work (`resolveEffectiveRuntimeSelection`): the
-  picked one while it is up or starting, else another one that is up, a hosted one first, and the
-  picked one again when none is. A picked hosted machine also goes off by itself when it is idle, and
-  the next message starts it. So that the page doesn't move to the person's computer and back each
-  time, it goes by that computer only once its own request for a hosted machine was refused. Each
-  message still names the picked machine.
+  Shared Browser's while it is up or starting, else the picked one while that is, else another one
+  that is up, a hosted one first, and the Shared Browser's or the picked one again when none is. A
+  hosted machine also goes off by itself when it is idle, and the next message starts it. So that the
+  page doesn't move to the person's computer and back each time, it goes by that computer only once a
+  start was refused: its own request, or one that the controller has on record, which leaves the
+  machine `requested` with no launch. Each message still names the picked machine.
 - Each machine in the status answer says whether it is up or starting (`isUpOrStarting`), by the rule
-  the lease poll goes by (`runtime_is_up_or_starting`).
+  the lease poll goes by (`runtime_is_up_or_starting`). The lease poll also counts a start that a
+  message is still asking for; the status answer does not.
 - A pick, like a start being asked for, is held in the memory of the controller that took it.
 
 ## Waiting on the runtime limit

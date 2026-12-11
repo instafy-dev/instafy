@@ -8065,7 +8065,7 @@ mod tests {
             for (runs_instead, message, runs_on) in [
                 (
                     ON_THEIR_COMPUTER,
-                    "Your hosted machine couldn't start, so this runs on your computer.",
+                    "The hosted machine couldn't start, so this runs on the sender's computer.",
                     json!({ "kind": "computer", "ownerUserId": Uuid::nil() }),
                 ),
                 (

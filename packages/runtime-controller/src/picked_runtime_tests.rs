@@ -1,8 +1,8 @@
 //! The hosted machine a person picked is off. Their message asks for its start
 //! and waits for it, while the space's other machines leave the message alone.
-//! Once the start was refused or timed out, or the person stopped the machine,
-//! a machine that can takes the message, and the chat says which. The pick
-//! stays, so the next message asks for that machine again.
+//! Once the start was refused, failed or timed out, or the person stopped the
+//! machine, a machine that can takes the message, and the chat says which. The
+//! pick stays, so the next message asks for that machine again.
 
 use super::*;
 
@@ -80,14 +80,15 @@ impl PickedSpace {
         Ok(runtime_id)
     }
 
-    /// Give the machine `runtime_id` of `project_id` a lease, as its start does.
+    /// Give the machine `runtime_id` of `project_id` a lease, as its start does,
+    /// with which it came up.
     async fn lease_to(&self, project_id: Uuid, runtime_id: Uuid) -> anyhow::Result<()> {
         let pool = &self.space.managed.pool;
         let lease_id = Uuid::new_v4();
         sql(
             pool,
-            "insert into runtime_leases (id, project_id, runtime_id, status)
-             values ($1, $2, $3, 'active')",
+            "insert into runtime_leases (id, project_id, runtime_id, status, launched_at)
+             values ($1, $2, $3, 'active', now())",
             &[&lease_id, &project_id, &runtime_id],
         )
         .await?;
@@ -137,6 +138,61 @@ impl PickedSpace {
         lease_all_jobs_with(
             &agent::router().with_state(self.space.state.clone()),
             &token,
+        )
+        .await
+    }
+
+    /// Have `slow` start the space's machines from here on.
+    async fn start_on(&mut self, slow: &SlowRelease) {
+        self.space.reconfigure(|config| {
+            config.runtime_providers[0].endpoint = Some(slow.endpoint.clone());
+        });
+        self.space.select_hosted().await;
+    }
+
+    /// Send the owner's message, for which `slow` releases the picked machine.
+    /// Returns it with the jobs that the owner's computer gets meanwhile.
+    async fn send_during_the_release(
+        &self,
+        slow: &SlowRelease,
+    ) -> anyhow::Result<(dispatch::DispatchPromptResponse, Vec<Uuid>)> {
+        let (sent, taken_meanwhile) = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            futures_util::future::join(self.send(&[OWN_AI]), async {
+                slow.asked.notified().await;
+                let taken = self.taken_by(self.space.computer()).await;
+                slow.let_go.notify_one();
+                taken
+            }),
+        )
+        .await?;
+        Ok((sent?, taken_meanwhile?))
+    }
+
+    /// Run the limit's retry as it is due `minutes` after the refusal. Returns
+    /// how often it has asked for the picked machine since, and fails once the
+    /// space does not wait for that one any more.
+    async fn retry_after(&self, minutes: i32) -> anyhow::Result<i32> {
+        let pool = &self.space.managed.pool;
+        let project_id = self.space.managed.project_id;
+        sql(
+            pool,
+            "update hosted_runtime_limit_waits
+             set first_refused_at = now() - make_interval(mins => $2),
+                 next_attempt_at = now()
+             where project_id = $1",
+            &[&project_id, &minutes],
+        )
+        .await?;
+        runtime::sweep_hosted_runtime_limit_waits(
+            &self.space.state,
+            &runtime::LimitWaitPolicy::default(),
+        )
+        .await?;
+        sql_one(
+            pool,
+            "select attempts from hosted_runtime_limit_waits where project_id = $1",
+            &[&project_id],
         )
         .await
     }
@@ -213,7 +269,10 @@ impl PickedSpace {
 
     fn on_the_owners_computer(&self) -> (Option<String>, serde_json::Value) {
         (
-            Some("Your hosted machine couldn't start, so this runs on your computer.".to_string()),
+            Some(
+                "The hosted machine couldn't start, so this runs on the sender's computer."
+                    .to_string(),
+            ),
             json!({ "kind": "computer", "ownerUserId": self.space.managed.owner_user_id }),
         )
     }
@@ -368,7 +427,6 @@ async fn a_refused_start_with_no_other_machine_up_still_waits() -> anyhow::Resul
     let picked = PickedSpace::seed(pool, "refused-start-waits").await?;
     let test_result: anyhow::Result<()> = async {
         let pool = &picked.space.managed.pool;
-        let project_id = picked.space.managed.project_id;
         stop_runtime(pool, &picked.space.computer()).await?;
         picked
             .run_the_teams_one_machine_in(picked.other_space)
@@ -390,26 +448,7 @@ async fn a_refused_start_with_no_other_machine_up_still_waits() -> anyhow::Resul
                 &[&job_id, &minutes],
             )
             .await?;
-            sql(
-                pool,
-                "update hosted_runtime_limit_waits
-                 set first_refused_at = now() - make_interval(mins => $2),
-                     next_attempt_at = now()
-                 where project_id = $1",
-                &[&project_id, &minutes],
-            )
-            .await?;
-            runtime::sweep_hosted_runtime_limit_waits(
-                &picked.space.state,
-                &runtime::LimitWaitPolicy::default(),
-            )
-            .await?;
-            let attempts: i32 = sql_one(
-                pool,
-                "select attempts from hosted_runtime_limit_waits where project_id = $1",
-                &[&project_id],
-            )
-            .await?;
+            let attempts = picked.retry_after(minutes).await?;
             assert_eq!(
                 (
                     job_status_and_error(pool, job_id).await?.0.as_str(),
@@ -425,6 +464,60 @@ async fn a_refused_start_with_no_other_machine_up_still_waits() -> anyhow::Resul
     let cleanup = picked.cleanup().await;
     test_result?;
     cleanup
+}
+
+/// A computer that only controls its Personal Browser takes no message, and
+/// neither does one that is asleep, also while its last start is still open:
+/// the message waits, and the picked machine is asked for again.
+#[tokio::test]
+async fn a_computer_that_takes_nothing_leaves_the_message_waiting() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping computer that takes nothing test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    for (case, computer) in [
+        (
+            "it only controls its Personal Browser",
+            "update runtimes
+             set capabilities = capabilities || '{\"personalBrowser\": {\"enabled\": true}}'
+             where id = $1",
+        ),
+        (
+            "it is asleep, with an open start",
+            "with start as (
+                 insert into runtime_leases (project_id, runtime_id, status)
+                 select project_id, id, 'launching' from runtimes where id = $1
+                 returning id
+             )
+             update runtimes set last_seen_at = null, active_lease_id = start.id
+             from start where runtimes.id = $1",
+        ),
+    ] {
+        let picked = PickedSpace::seed(pool.clone(), "computer-takes-nothing").await?;
+        let test_result: anyhow::Result<()> = async {
+            sql(
+                &picked.space.managed.pool,
+                computer,
+                &[&picked.space.computer()],
+            )
+            .await?;
+            picked
+                .run_the_teams_one_machine_in(picked.other_space)
+                .await?;
+            let sent = picked.send(&[OWN_AI]).await?;
+            assert_eq!(
+                picked.notice(&sent).await?,
+                (Some(WAITING_FOR_A_FREE_MACHINE.to_string()), json!(null))
+            );
+            assert_eq!(picked.retry_after(1).await?, 1);
+            Ok(())
+        }
+        .await;
+        let cleanup = picked.cleanup().await;
+        test_result.map_err(|error| error.context(case))?;
+        cleanup?;
+    }
+    Ok(())
 }
 
 /// A start that was accepted holds the message for the picked machine until it
@@ -492,7 +585,8 @@ async fn a_picked_machine_that_timed_out_or_was_stopped_holds_nothing_back() -> 
 }
 
 /// The space's jobs wait for its picked machine in the same states in which
-/// the machine list says that a machine is up or starting.
+/// the machine list says that a machine is up or starting. They also wait while
+/// a message is asking for its start, until the provider fails that one.
 #[tokio::test]
 async fn the_machine_list_says_up_or_starting_while_jobs_wait_for_the_picked_machine(
 ) -> anyhow::Result<()> {
@@ -527,34 +621,40 @@ async fn the_machine_list_says_up_or_starting_while_jobs_wait_for_the_picked_mac
             ("just stopped", "stopped", None, Some(5.0), false),
             ("off", "offline", Some("active"), Some(5.0), false),
         ] {
-            let lease_id = lease.map(|_| Uuid::new_v4());
-            if let Some(lease) = lease {
+            // Whether it has been up since that lease's start, and whether a
+            // message is asking for its start now.
+            for (came_up, asked_for) in [(true, false), (true, true), (false, false), (false, true)]
+            {
+                let lease_id = lease.map(|_| Uuid::new_v4());
+                if let Some(lease) = lease {
+                    sql(
+                        pool,
+                        "insert into runtime_leases
+                             (id, project_id, runtime_id, status, launched_at, released_at)
+                         values ($1, $2, $3, $4, case when $5 then now() end,
+                                 case when $6 then now() end)",
+                        &[
+                            &lease_id,
+                            &project_id,
+                            &hosted,
+                            &lease,
+                            &came_up,
+                            &(lease == "released"),
+                        ],
+                    )
+                    .await?;
+                }
                 sql(
                     pool,
-                    "insert into runtime_leases (id, project_id, runtime_id, status, released_at)
-                     values ($1, $2, $3, $4, case when $5 then now() end)",
-                    &[
-                        &lease_id,
-                        &project_id,
-                        &hosted,
-                        &lease,
-                        &(lease == "released"),
-                    ],
+                    "update runtimes
+                     set status = $2, active_lease_id = $3,
+                         last_seen_at = now() - make_interval(secs => $4)
+                     where id = $1",
+                    &[&hosted, &status, &lease_id, &heartbeat],
                 )
                 .await?;
-            }
-            sql(
-                pool,
-                "update runtimes
-                 set status = $2, active_lease_id = $3,
-                     last_seen_at = now() - make_interval(secs => $4)
-                 where id = $1",
-                &[&hosted, &status, &lease_id, &heartbeat],
-            )
-            .await?;
-            for (message, expected) in [("none", up_or_starting), ("one", true)] {
-                let _asking = (message == "one")
-                    .then(|| state.runtime_preferences.hold_while_starting(hosted));
+                let _asking =
+                    asked_for.then(|| state.runtime_preferences.hold_while_starting(hosted));
                 let connection = pool.get().await?;
                 let jobs_wait = runtime::picked_runtime_holds_unpinned_jobs(
                     state,
@@ -575,10 +675,15 @@ async fn the_machine_list_says_up_or_starting_while_jobs_wait_for_the_picked_mac
                     .flatten()
                     .find(|entry| entry["runtimeId"] == json!(hosted))
                     .map(|entry| entry["isUpOrStarting"].clone());
+                // The provider failed the start of a lease that never came up.
+                let start_failed = lease == Some("cleanup_pending") && !came_up;
                 assert_eq!(
                     (jobs_wait, listed),
-                    (expected, Some(json!(expected))),
-                    "{machine}, with {message} asking for its start"
+                    (
+                        up_or_starting || (asked_for && !start_failed),
+                        Some(json!(up_or_starting))
+                    ),
+                    "{machine}, came up: {came_up}, asked for: {asked_for}"
                 );
             }
         }
@@ -590,8 +695,8 @@ async fn the_machine_list_says_up_or_starting_while_jobs_wait_for_the_picked_mac
     cleanup
 }
 
-/// A hosted provider whose release says that it was asked, and then waits to
-/// be let go.
+/// A hosted provider that fails every start, and whose release says that it was
+/// asked, and then waits to be let go.
 struct SlowRelease {
     endpoint: String,
     asked: Arc<tokio::sync::Notify>,
@@ -602,20 +707,25 @@ struct SlowRelease {
 async fn spawn_slow_release() -> anyhow::Result<SlowRelease> {
     let asked = Arc::new(tokio::sync::Notify::new());
     let let_go = Arc::new(tokio::sync::Notify::new());
-    let app = axum::Router::new().route(
-        "/runtime/release",
-        axum::routing::post({
-            let (asked, let_go) = (asked.clone(), let_go.clone());
-            move || {
+    let app = axum::Router::new()
+        .route(
+            "/runtime/ensure",
+            axum::routing::post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+        )
+        .route(
+            "/runtime/release",
+            axum::routing::post({
                 let (asked, let_go) = (asked.clone(), let_go.clone());
-                async move {
-                    asked.notify_one();
-                    let_go.notified().await;
-                    StatusCode::NO_CONTENT
+                move || {
+                    let (asked, let_go) = (asked.clone(), let_go.clone());
+                    async move {
+                        asked.notify_one();
+                        let_go.notified().await;
+                        StatusCode::NO_CONTENT
+                    }
                 }
-            }
-        }),
-    );
+            }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     Ok(SlowRelease {
@@ -643,10 +753,7 @@ async fn a_message_waits_while_its_picked_machine_is_being_restarted() -> anyhow
     let test_result: anyhow::Result<()> = async {
         let (hosted, computer) = (picked.space.hosted(), picked.space.computer());
         let slow = spawn_slow_release().await?;
-        picked.space.reconfigure(|config| {
-            config.runtime_providers[0].endpoint = Some(slow.endpoint.clone());
-        });
-        picked.space.select_hosted().await;
+        picked.start_on(&slow).await;
         sql(
             &picked.space.managed.pool,
             "update runtimes
@@ -662,19 +769,9 @@ async fn a_message_waits_while_its_picked_machine_is_being_restarted() -> anyhow
             .run_the_teams_one_machine_in(picked.other_space)
             .await?;
 
-        let (sent, taken_meanwhile) = tokio::time::timeout(
-            std::time::Duration::from_secs(60),
-            futures_util::future::join(picked.send(&[OWN_AI]), async {
-                slow.asked.notified().await;
-                let taken = picked.taken_by(computer).await;
-                slow.let_go.notify_one();
-                taken
-            }),
-        )
-        .await?;
-        let sent = sent?;
+        let (sent, taken_meanwhile) = picked.send_during_the_release(&slow).await?;
         assert_eq!(
-            taken_meanwhile?, NOTHING,
+            taken_meanwhile, NOTHING,
             "the message waits for its machine"
         );
         assert_eq!(picked.notice(&sent).await?, picked.on_the_owners_computer());
@@ -683,6 +780,82 @@ async fn a_message_waits_while_its_picked_machine_is_being_restarted() -> anyhow
             [sent.job_id.expect("a queued job")]
         );
         assert_eq!(picked.picked().await, Some(hosted));
+        Ok(())
+    }
+    .await;
+    let cleanup = picked.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+/// The provider fails the start, and takes its time to release what that may
+/// have left: the owner's computer gets the message at once.
+#[tokio::test]
+async fn a_failed_start_holds_nothing_back_while_it_is_released() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping failed start test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let mut picked = PickedSpace::seed(pool, "failed-start").await?;
+    let test_result: anyhow::Result<()> = async {
+        let slow = spawn_slow_release().await?;
+        picked.start_on(&slow).await;
+        let (sent, taken_meanwhile) = picked.send_during_the_release(&slow).await?;
+        assert_eq!(taken_meanwhile, [sent.job_id.expect("a queued job")]);
+        assert_eq!(picked.notice(&sent).await?, picked.on_the_owners_computer());
+        assert_eq!(picked.picked().await, Some(picked.space.hosted()));
+        Ok(())
+    }
+    .await;
+    let cleanup = picked.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+/// A start can fail inside the controller, here on the signing key that a
+/// self-hosted one never set, and leave its lease as that of a start. The pick
+/// would hold the message for it until it times out, so the pick ends.
+#[tokio::test]
+async fn a_failed_start_whose_lease_still_reads_as_one_ends_the_pick() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping stranded start test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let mut picked = PickedSpace::seed(pool, "stranded-start").await?;
+    let test_result: anyhow::Result<()> = async {
+        let signing_key = picked.space.config.origin_token_private_key.clone();
+        picked
+            .space
+            .reconfigure(|config| config.origin_token_private_key = None);
+        // The computer's own token is signed with it.
+        picked.space.config.origin_token_private_key = signing_key;
+        picked.space.select_hosted().await;
+        let mut events = picked.space.state.events.subscribe();
+
+        let sent = picked.send(&[OWN_AI]).await?;
+        assert_eq!(picked.launches().await, 0);
+        let lease: String = sql_one(
+            &picked.space.managed.pool,
+            "select rl.status
+             from runtimes r
+             join runtime_leases rl on rl.id = r.active_lease_id
+             where r.id = $1 and rl.released_at is null",
+            &[&picked.space.hosted()],
+        )
+        .await?;
+        assert_eq!(lease, "launching");
+        assert_eq!(picked.picked().await, None);
+        assert_eq!(picked.notice(&sent).await?, picked.on_the_owners_computer());
+        let unavailable = picked
+            .told(&mut events)
+            .into_iter()
+            .find(|event| event.kind == "runtime.unavailable")
+            .expect("the app is told");
+        assert_eq!(unavailable.data["clearedRuntimePreference"], json!(true));
+        assert_eq!(
+            picked.taken_by(picked.space.computer()).await?,
+            [sent.job_id.expect("a queued job")]
+        );
         Ok(())
     }
     .await;

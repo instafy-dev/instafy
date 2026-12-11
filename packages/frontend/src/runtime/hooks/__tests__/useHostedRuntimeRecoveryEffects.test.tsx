@@ -106,6 +106,11 @@ interface HarnessProps {
   /** A second hosted machine in the space that stays ready. */
   otherReady?: boolean;
   /**
+   * The ready machine as a picked computer reads for some minutes after it
+   * went to sleep: the controller no longer counts it as up.
+   */
+  asleep?: boolean;
+  /**
    * The stopped machine as a stop's provider release leaves it: `requested`,
    * offline and never seen, on the old launch. The ensure hook reads that
    * row as neither ready nor booting.
@@ -149,6 +154,7 @@ describe("useHostedRuntimeRecoveryEffects after a stop", () => {
     preferred,
     hasPendingProjectWork,
     otherReady = false,
+    asleep = false,
     releasing = false,
     launchRequestedAtMs,
     lastStop,
@@ -159,7 +165,10 @@ describe("useHostedRuntimeRecoveryEffects after a stop", () => {
     activeProjectId = PROJECT_ID,
   }: HarnessProps) {
     const status = stopped ? (releasing || launchRequestedAtMs !== undefined ? "requested" : "stopped") : "ready";
-    const entry = withLastStop(hostedEntry(status, RUNTIME_ID, launchRequestedAtMs), stopped ? lastStop : undefined);
+    const entry = {
+      ...withLastStop(hostedEntry(status, RUNTIME_ID, launchRequestedAtMs), stopped ? lastStop : undefined),
+      ...(asleep ? { isUpOrStarting: false } : {}),
+    };
     const statuses = otherReady
       ? [entry, hostedEntry("ready", OTHER_RUNTIME_ID)]
       : otherLastStop
@@ -193,7 +202,7 @@ describe("useHostedRuntimeRecoveryEffects after a stop", () => {
       waitingForPreferredRuntime: preferred && stopped && !otherReady,
       preferredRuntimeEntry: preferred ? entry : null,
       hostedRuntimeEnsuring: ensuring,
-      hasHostedRuntimeInProgress: false,
+      hasHostedRuntimeInProgress: readyRuntimeCount > 0,
       hasLocalRuntime: false,
       hasPendingProjectWork,
       runs,
@@ -306,8 +315,16 @@ describe("useHostedRuntimeRecoveryEffects after a stop", () => {
         });
         return refreshRuntimeStatuses.mock.calls.length;
       };
-      await render({ ...picked, stopped: true, otherReady: true });
-      expect(await readsIn(60_000)).toBeGreaterThanOrEqual(4);
+      const anotherStandsIn = [
+        { ...picked, stopped: true, otherReady: true },
+        { ...picked, stopped: false, asleep: true, otherReady: true },
+      ];
+      for (const props of anotherStandsIn) {
+        await render(props);
+        const reads = await readsIn(60_000);
+        expect(reads).toBeGreaterThanOrEqual(4);
+        expect(reads).toBeLessThanOrEqual(5);
+      }
       await render({ ...picked, stopped: false, otherReady: true });
       expect(await readsIn(60_000)).toBe(0);
       await render({ ...picked, preferred: false, stopped: true, otherReady: true });

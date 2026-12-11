@@ -2,9 +2,10 @@
 //!
 //! The space's unpinned jobs wait for the picked runtime while it is up or
 //! starting. While it is neither, any runtime that leases such jobs takes
-//! them: nothing brings the picked one up for them after a start that was
-//! refused, failed or timed out, nor after a person's Stop. The pick itself
-//! stays, so the next message asks for that runtime again.
+//! them: after a start that was refused, failed or timed out, and after a
+//! person's Stop, nothing but the limit's own retry (`limit_waits`) brings the
+//! picked one up for them. The pick itself stays, so the next message asks for
+//! that runtime again.
 
 use axum::http::StatusCode;
 use axum::Json;
@@ -38,11 +39,23 @@ pub(crate) fn runtime_starts_on_request(
 /// database does not show yet. Read those before the statement runs: a message
 /// lets go of its runtime only once the start is in the database.
 ///
+/// A message also holds its runtime while the provider cleans up after a start
+/// that failed, which can take minutes. That start is over: its lease never
+/// came up (`launched_at`), unlike that of a runtime which is released to be
+/// started again.
+///
 /// The machine list tells the apps the same (`isUpOrStarting`), so that they go
-/// by the runtime that gets the space's work.
+/// by the runtime that gets the space's work, but leaves out a start that a
+/// message is still asking for. That one may be refused, and the apps are told
+/// once it is accepted (`runtime.requested`).
 pub(super) fn runtime_is_up_or_starting(r: &str, rl: &str, being_started: &str) -> String {
     format!(
-        "coalesce({r}.id = any({being_started}) or ({live}), false)",
+        "coalesce(
+           ({r}.id = any({being_started})
+              and not coalesce({rl}.status = 'cleanup_pending' and {rl}.launched_at is null, false))
+           or ({live}),
+           false
+         )",
         live = runtime_is_live(r, rl),
     )
 }
@@ -87,12 +100,14 @@ pub(crate) enum RunsInstead {
 }
 
 impl RunsInstead {
-    /// The notice stored in the conversation, word for word what Studio shows
-    /// its sender (`controllerConversationNotice.ts`).
+    /// The notice stored in the conversation, which every participant reads in
+    /// their home feed and with `instafy chat`. Studio words the notice in the
+    /// chat itself, from `runsOn`, and tells the sender that it is their own
+    /// computer (`controllerConversationNotice.ts`).
     pub(crate) fn notice(self) -> &'static str {
         match self {
             Self::OnTheirComputer { .. } => {
-                "Your hosted machine couldn't start, so this runs on your computer."
+                "The hosted machine couldn't start, so this runs on the sender's computer."
             }
             Self::OnAnotherRuntime => {
                 "The hosted machine couldn't start, so this runs on another machine."

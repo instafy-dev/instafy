@@ -109,6 +109,7 @@ function Studio({ selection }: { selection: Selection }) {
   const readyRuntimeEntries = useMemo(() => resolveReadyRuntimeEntries(statuses), [statuses]);
   const { effectiveRuntimeSource } = resolveEffectiveRuntimeSelection({
     sessionRuntimeId,
+    sessionRuntimeEntry,
     preferredRuntimeId,
     preferredRuntimeEntry,
     readyRuntimeEntries,

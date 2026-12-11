@@ -392,8 +392,11 @@ fn private_runtime_does_not_lease_pinned(r: &str, j: &str) -> String {
 }
 
 /// Whether the runtime `r` is a private machine that does not lease the
-/// unpinned job `j`: work of another user, or a platform AI job. The same
-/// rules `lease_next_agent_job` applies when that machine asks for work.
+/// unpinned job `j`: work of another user, a platform AI job, or any on a
+/// machine that only controls its Personal Browser. The same rules
+/// `lease_next_agent_job` applies when that machine asks for work, which one
+/// that is asleep does not: its open lease says no more than that it was
+/// started once.
 pub(super) fn private_runtime_does_not_lease(r: &str, j: &str) -> String {
     format!(
         "coalesce(
@@ -406,6 +409,9 @@ pub(super) fn private_runtime_does_not_lease(r: &str, j: &str) -> String {
                {r}.capabilities #>> '{{personal_browser,owner_user_id}}'
              ) is distinct from {j}.payload #>> '{{user_id}}'
              or {platform}
+             or {r}.capabilities ? 'personalBrowser'
+             or {r}.capabilities ? 'personal_browser'
+             or coalesce({r}.last_seen_at <= now() - interval '90 seconds', true)
            ),
            false
          )",

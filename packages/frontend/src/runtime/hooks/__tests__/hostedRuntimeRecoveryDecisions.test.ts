@@ -44,18 +44,19 @@ describe("hostedRuntimeRecoveryDecisions", () => {
     expect(
       resolveHostedStatusPollInterval({
         hostedRuntimeEnsuring: false,
-        hasHostedRuntimeInProgress: false,
         waitingForPreferredRuntime: false,
       }),
     ).toBe(15_000);
 
-    expect(
-      resolveHostedStatusPollInterval({
-        hostedRuntimeEnsuring: true,
-        hasHostedRuntimeInProgress: false,
-        waitingForPreferredRuntime: false,
-      }),
-    ).toBe(5_000);
+    for (const hurry of [{ hostedRuntimeEnsuring: true }, { waitingForPreferredRuntime: true }]) {
+      expect(
+        resolveHostedStatusPollInterval({
+          hostedRuntimeEnsuring: false,
+          waitingForPreferredRuntime: false,
+          ...hurry,
+        }),
+      ).toBe(5_000);
+    }
   });
 
   it("auto-ensures a hosted runtime for empty fallback states only when allowed", () => {

@@ -247,10 +247,16 @@ describe("opening a space does not start its machine", () => {
     expect(answers()).toEqual([1, 1]);
   });
 
-  it("offers the best available machine once when the selected machine is offline", async () => {
-    const props = { projectId: SPACE_A, statuses: [hostedEntry("stopped")], statusesResolved: true, preferred: true };
+  it("offers the best available machine once when the selected computer is offline", async () => {
+    const computerOff = () => ({
+      ...hostedEntry("stopped"),
+      provider: "self-hosted",
+      isLocal: true,
+      isPrivateSelfHosted: true,
+    });
+    const props = { projectId: SPACE_A, statuses: [computerOff()], statusesResolved: true, preferred: true };
     await render(props);
-    await render({ ...props, statuses: [hostedEntry("stopped")] });
+    await render({ ...props, statuses: [computerOff()] });
 
     const offers = showStatus.mock.calls.filter(
       ([, , , options]) => (options as { actionLabel?: string } | undefined)?.actionLabel === "Use best available",
@@ -266,5 +272,10 @@ describe("opening a space does not start its machine", () => {
       (options as { onAction?: () => void }).onAction?.();
     });
     expect(setPreferredRuntime).toHaveBeenCalledWith(null);
+  });
+
+  it("says nothing of a selected hosted machine that is off, which the next message starts", async () => {
+    await render({ projectId: SPACE_A, statuses: [hostedEntry("stopped")], statusesResolved: true, preferred: true });
+    expect(showStatus).not.toHaveBeenCalled();
   });
 });
