@@ -3966,9 +3966,9 @@ unless the policy is `"covered"`.
   ("On livrarialello.pt: Open daily, 09:00 to 19:30."), as a fact may name its
   page only as "this page", then each page that stopped it, by its site, in
   plain words ("The page on visitporto.travel didn't answer in time."), one
-  sentence for a site and a stop, then what its missing line names, as Octo
-  says it to its later turns ("I didn't find a metro route."), and "Finished
-  in the browser." only when they give none of these. Told only that line, the person never read that a journey
+  sentence for a site and a stop, then what its missing line names ("I didn't
+  find a metro route."), and "Finished in the browser." only when they give none
+  of these. Told only that line, the person never read that a journey
   planner "did not display a route result". The building turn cannot open the
   browser, so the browser turn reads what the request needs before it ends, as
   "Finding a page" and the topic skills its words route say (a comparison's
@@ -3999,16 +3999,18 @@ unless the policy is `"covered"`.
   the browser turn's own words. Told plain words for two stops, a build wrote
   "Notebookcheck was blocked" for a search a cookie notice covered. Its
   hand-back, the browser turns since its last turn and its replay of the chat
-  quote, with each browser turn's findings, what that turn didn't find in the
-  runtime's own words (`notFound`: "I didn't find <name>", never where: the
-  record says which pages the turn read, not where it looked for a value, and
-  an address the browser refused leaves no finding), and the build uses those
-  words as they are wherever such a value would go, unless the person gave it,
-  or a finding or a page it read itself gives it: told to say "I didn't
-  find…" and where it looked of a "not found" fact, a build still wrote that a
-  maker's specs pages "don't give runtime estimates"; and a replay quotes
-  turns the person may have answered since, as `AGENTS.md` lets a reply state
-  a value the person gave. A building turn never says a site or page lacks
+  quote, with each browser turn's findings, what that turn didn't find, by name
+  and as data (`notFound`), never where: the record says which pages the turn
+  read, not where it looked for a value, and an address the browser refused
+  leaves no finding. The build's page shows such a value as a note saying why,
+  with no page, and as "Not found" with a page only where a finding itself says
+  it was looked for there, unless the person gave it, or a finding or a page it
+  read itself gives it (a replay quotes turns the person may have answered
+  since, as `AGENTS.md` lets a reply state a value the person gave). Told to say
+  "I didn't find…" and where it looked of a "not found" fact, a build wrote that
+  a maker's specs pages "don't give runtime estimates"; given the runtime's own
+  "I didn't find <name>" to use as it was, a comparison printed it in every
+  reviews cell. A building turn never says a site or page lacks
   what it didn't find there, even of a page it read: beside "unless a page you
   read says so", findings quoted as page data read as such a page.
   Wherever a building turn reads findings (its hand-back, the browser turns

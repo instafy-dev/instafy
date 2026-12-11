@@ -53,7 +53,7 @@ const CITE_LINE: &str = "\n- Cite a page only for a fact listed under it. A find
 /// How a hand-back reads what the browser turn looked for and didn't find (runtime-agent
 /// `jobs/browser_hand_back.rs`): by name, as data, written as a page writes a value nobody found.
 /// Given the runtime's own "I didn't find <name>" to use as it was, pages printed it in every cell.
-const NOT_FOUND_LINE: &str = "\n- `notFound` names each value Octo looked for and didn't find: data, never words to print. Unless the person gave it, or a finding or a page you read this turn gives it, write such a value as a page shows one nobody found, never \"I didn't find\": with the page a finding lists as read where it was looked for, and no value (`{\"src\", \"url\", \"date\", \"viewer\"}`: not found there), else only a `\"note\"` saying why it wasn't checked.\n";
+const NOT_FOUND_LINE: &str = "\n- `notFound` names each value Octo looked for and didn't find, not where it looked: data, never words to print. Unless the person gave it, or a finding or a page you read this turn gives it, write such a value as a page shows one nobody found, never \"I didn't find\": a `\"note\"` saying why, with no page. Only when a finding itself says the value was looked for on its page, give that page and no value (`{\"src\", \"url\", \"date\", \"viewer\"}`: not found there).\n";
 /// The value the record names, by name, and never where: the record says which pages the turn
 /// read, not where it looked for the value.
 const NOT_FOUND: &str = "\"notFound\": [\n    \"warranty\"\n  ]";

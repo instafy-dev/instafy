@@ -32,6 +32,12 @@ Instafy's browser cannot show a space's own sites: its safety policy blocks the 
    open` itself for a page `instafy bind serve` serves (only `site.trust` and `site.cite` write those words, from a
    fact that says how its page was read); its reply gets the line "The new page isn't ready to open: a line on it
    says "checked" or "seen" with a date, which has to be fixed first."
+   Then each page the turn changed, new or not, is checked, its files only and with no credential
+   (`instafy bind check ./sites/<name> --json --files-only`, at most three pages and 20 s in all; not another chat's
+   page, nor one where the turn only added a record). Where the page doesn't show something, such as an item, a column
+   past the fifth or a value with no source, the check's one plain line goes under the reply ("“Three tablets” doesn't
+   show Warranty: a comparison page shows five columns."). Claude Code turns have neither the card step nor this check
+   yet.
 2. The CLI checks that something is listening, asks the controller for a preview, starts a rathole client for it and
    tells the controller it is ready. It never prints a URL. Its JSON output has ids, the port, the path, a status and
    `viewerHostSuffix` (for a dev server's allowed-hosts list).

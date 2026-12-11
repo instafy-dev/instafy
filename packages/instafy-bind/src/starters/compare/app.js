@@ -49,7 +49,7 @@
  *   17 Oct on maker.com ↗)"; any other missing value says why with {"note": "the store blocks price checks"}. A value
  *   of an item whose own page wasn't opened is {"note": "its own page wasn't opened"}, and one whose page couldn't be
  *   read is its "url" and a note ({"url", "note": "its page couldn't be read"}): its cell reads "Unknown · <why>". A
- *   fact whose words say its page wasn't read ("Not read", "did not answer") is read as that note, whatever its
+ *   value that says its page wasn't read ("Not read", "page did not answer") is read as that note, whatever its
  *   source, day or reader say, and a value with no source reads "<value>, not checked". "Still to confirm" names each
  *   missing value once, with its note; its cell reads "Unknown". Never a dash. A value cites only a page that gives
  *   it: a count of what you found ("1 of 2 reviews found") cites a page it counts, and with none found it is

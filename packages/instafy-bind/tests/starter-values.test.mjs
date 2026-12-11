@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
-import { knownNumber, saysUnread, shownLine, unsortedNumbers } from "../src/check.mjs";
+import { NO_VALUE, UNREAD, checkValues, knownNumber, saysUnread, shownLine, unsortedNumbers } from "../src/check.mjs";
 
 const STARTERS = new URL("../src/starters/", import.meta.url);
 const SITE_JS = fs.readFileSync(new URL("site.js", STARTERS), "utf8");
@@ -1610,8 +1610,9 @@ test("compare: the check's line for the reply counts the values the table draws,
 // A comparison's Details said "WIRED review · Not read · checked 25 Nov on wired.com ↗": its data gave each review the
 // reader's own words for a page nobody read ("Not read"), with that page, the day and the reader, and site.trust drew
 // "checked" from them (a local test, Nov 25; tests/fixtures/tablet-comparison/data.json is that page's data). A value
-// or note that says its page wasn't read is drawn as a note, with its page as where to check: never "checked" or "seen",
-// never a source. In a table of options it reads the starter's "Unknown · <why>".
+// that says its page wasn't read, or a note that says it where there is no value, is drawn as a note, with its page as
+// where to check: never "checked" or "seen", never a source. In a table of options it reads the starter's "Unknown ·
+// <why>".
 test("no page shows \"checked\" beside a value that says its page wasn't read: it is a note, and its cell reads \"Unknown · <why>\"", async () => {
   const fixture = JSON.parse(fs.readFileSync(new URL("fixtures/tablet-comparison/data.json", import.meta.url), "utf8"));
   for (const width of [1280, 390]) {
@@ -1649,19 +1650,61 @@ test("no page shows \"checked\" beside a value that says its page wasn't read: i
   const unread = { v: "Not read", src: "WIRED", url: "https://www.wired.com/review/x", date: "2026-11-25", viewer: "server fetch" };
   assert.equal(site.trust(unread).textContent, "Not checked · Not read · where to check ↗");
   assert.equal(site.trust(unread, { unknown: "Unknown" }).textContent, "Unknown · Not read · where to check ↗");
+  // a dash is no value, so its note decides: never "Not found · … · checked <date>" of a page nobody read
+  for (const v of ["\u2014", "n/a"]) {
+    assert.equal(site.trust({ ...unread, v, note: "page did not answer in time" }, { unknown: "Unknown" }).textContent, "Unknown · page did not answer in time · where to check ↗", v);
+  }
   assert.equal(site.cite(unread), null);
   assert.equal(site.readThere(unread), false);
   assert.deepEqual(Array.from(site.sourcesOf([unread, { v: "2 years", src: "Maker", url: "https://maker.example/warranty" }]), (s) => s.name), ["Maker"]);
   // a value that only has the words stays a value, with its page
   assert.match(site.trust({ v: "Did not answer requests for comment", src: "News", url: "https://news.example/a", date: "2026-11-25", viewer: "server fetch" }).textContent,
     /^Did not answer requests for comment · checked 25 Nov( 2026)? on news\.example ↗$/);
-  // the check reads the words as the page draws them
-  for (const words of ["Not read", "Not read: page did not answer in time", "its page couldn't be read", "robots.txt refused the reader", "maker.example did not answer",
-    "Did not answer requests for comment", "Returns refused after 30 days", "Not readable in direct sun", "Up to 3 weeks"]) {
-    for (const fact of [{ v: words, src: "Site", url: "https://site.example/a" }, { note: words }]) {
+  // the check reads the words as the page draws them: by the same patterns, in the value or in the note of one with none
+  const page = vm.runInNewContext(`${SITE_JS.slice(SITE_JS.indexOf("var NO_VALUE ="), SITE_JS.indexOf("function wordsOf("))}; [NO_VALUE, UNREAD].map(String)`);
+  assert.deepEqual(Array.from(page), [NO_VALUE, UNREAD].map(String));
+  for (const words of ["Not read", "Not read: page did not answer in time", "its page couldn't be read", "The page can't be read", "robots.txt refused the reader",
+    "Refused by the site", "maker.example did not answer", "Not read because of a paywall", "The site did not answer at wired.com.", "Articles can't be read offline",
+    "Did not answer requests for comment", "Refused after 30 days", "Not readable in direct sun", "Up to 3 weeks", "\u2014", 12, ["Not read"]]) {
+    for (const fact of [{ v: words, src: "Site", url: "https://site.example/a" }, { note: words }, { v: "n/a", note: words }, { v: "€499", note: words }, { v: words, note: "Not read" }]) {
       assert.equal(site.unread(fact), saysUnread(fact), `check and page agree: ${JSON.stringify(fact)}`);
     }
   }
+});
+
+// A note beside a value says something of another page: €499, read on the maker's page with "the shop's page did not
+// answer" as its note, was drawn "Unknown · €499 · …", left out of "€700 or less" and no longer the lowest price, over a
+// check that passed. The value stands: read on its page, from a web search, an estimate, or with no source at all.
+test("a value stands whatever its note says of another page: its source, its place under a limit and the line under the title stay", async () => {
+  const note = "the shop's page did not answer; this is the maker's own price";
+  const price = (v, id, extra = {}) => ({ v, src: "Maker", url: `https://maker.example/${id}`, date: "2026-11-25", viewer: "server fetch", ...extra });
+  const laptop = (id, fact) => ({ ref: `laptop:${id}`, name: `Laptop ${id.toUpperCase()}`, facts: { price: fact } });
+  const data = {
+    title: "Three laptops under €700",
+    filter: { key: "price", max: 700, label: "€700 or less", rest: "over €700" },
+    sort: [{ key: "price", label: "Price, low to high", dir: "asc" }],
+    columns: [{ key: "price", label: "Price", type: "price" }],
+    items: [laptop("a", price("€499", "a", { note })), laptop("b", price("€649", "b")), laptop("c", price("€699", "c"))],
+  };
+  for (const width of [1280, 390]) {
+    const { document } = await draw("compare", data, { width });
+    assert.deepEqual(rows(document), { within: ["laptop:a", "laptop:b", "laptop:c"], apart: [], heading: null }, `${width}px`);
+    assert.equal(document.getElementById("lede").textContent, "Lowest price: Laptop A", `${width}px`);
+    assert.match(rowText(document, "laptop:a"), /€499.*seen 25 Nov( 2026)? on maker\.example ↗/, `${width}px`);
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "compare-noted-"));
+  try {
+    fs.writeFileSync(path.join(dir, "data.json"), JSON.stringify(data));
+    assert.equal(shownLine(dir), "The page shows 3 of 3 values: Price 3 of 3.");
+    assert.deepEqual([checkValues(dir).problems, checkValues(dir).notes], [[], []]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  const { site } = await draw("blank", null);
+  const line = (fact) => site.trust(fact).textContent;
+  assert.match(line(price("€450", "a", { viewer: "provider search", note })), /^€450 · from a web search, 25 Nov( 2026)? · maker\.example ↗$/);
+  assert.equal(line({ v: "€450", est: true, note }), "€450 · Estimate");
+  assert.equal(line({ v: "€450", note }), `€450, not checked · ${note}`);
 });
 
 // A comparison asked for from what Octo knows read "10.3-inch, not checked"; its spare took "from": "memory" off and
@@ -1685,17 +1728,21 @@ test("a value with no source on a page not from memory reads \"<value>, not chec
         price: { v: "EUR 479 starting price", src: "reMarkable Paper Pro Move", url: "https://remarkable.com/products/remarkable-paper/pro-move", date: "2026-11-25", viewer: "Instafy's browser" } } },
     ],
   };
+  let saysNotChecked = 0;
   for (const width of [1280, 390]) {
     const { document } = await draw("compare", data, { width });
     const pure = rowText(document, "tablet:paper-pure");
     for (const value of ["10.3-inch", "Black-and-white E Ink", "Larger; less pocketable"]) assert.ok(pure.includes(`${value}, not checked`), `${width}px: ${value}: ${pure}`);
     // never named as missing: the page shows it, not checked
     assert.doesNotMatch(missingEntry(document, "reMarkable Paper Pure")?.textContent ?? "", /Screen|Display|Portability/, `${width}px`);
+    saysNotChecked = pure.match(/, not checked/g).length;
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "compare-unsourced-"));
   try {
     fs.writeFileSync(path.join(dir, "data.json"), JSON.stringify(data));
     assert.equal(shownLine(dir), "The page shows 4 of 8 values: Screen 1 of 2, Display 1 of 2, Portability 1 of 2, Price 1 of 2.");
+    // as many as the line under a reply says the page has "not checked" beside
+    assert.equal(checkValues(dir).unsourced, saysNotChecked);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1707,4 +1754,3 @@ test("a value with no source on a page not from memory reads \"<value>, not chec
   assert.equal(site.shown({ v: "9.1 oz" }), false);
   assert.equal(site.within({ v: "€399" }, { key: "price", max: 600 }), "unknown");
 });
-

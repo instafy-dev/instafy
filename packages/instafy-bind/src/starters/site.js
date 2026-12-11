@@ -21,8 +21,9 @@
  *   "from a web search, 17 Oct · maker.com ↗" (the day of the search; a source's own date follows its page:
  *   "maker.com ↗, 5 Oct"), never "checked" or "seen", and no filter or sort counts it as read. A value that only says
  *   nothing is known ("—", "n/a", "?", "unknown") is no value, and so is one whose words say its page wasn't read
- *   ("Not read", "did not answer", "could not be read", "refused"): its words are a note, and it is never "checked" or
- *   "seen" (site.unread, site.asNote). A value with no source reads "<value>, not checked".
+ *   ("Not read", "page did not answer", "its page couldn't be read", "Refused by robots.txt"): its words are a note, and
+ *   it is never "checked" or "seen" (site.unread, site.asNote); a "note" in such words says so only where there is no
+ *   value. A value with no source reads "<value>, not checked".
  *   site.trust(fact | record, opts) draws the one trust line: "checked 17 Oct on maker.com ↗", "at Store ↗ · checked
  *   4 min ago", "Estimate", "Price not checked" (nobody checked it), "Not found · checked 16 Oct on maker.com ↗" (a
  *   fact with a source and no value: the source was read and the value not found on it); in a table of options a value nobody
@@ -227,35 +228,40 @@
   function isRecord(x) { return !!(x && typeof x === "object" && x.prov && x.type); }
   /** A value that only says nothing is known: blank, dashes, "?", "n/a", "unknown", "TBD". */
   var NO_VALUE = /^(?:[\s\-\u2010-\u2015?.\u00b7\u2026/]*|n\s*\/\s*a|unknown|tb[ad])$/i;
+  /** Where a pattern's words must end: with the text, at a mark ("Not read: …", "did not answer (HTTP 503)") or at
+   * their reason ("Not read because of a paywall"). */
+  var ENDS = "\\s*(?:$|[.:;,!()\u00b7\u2013\u2014]|-(?!\\w)|(?:because|due to)\\b)";
   /** Words that say a fact's page wasn't read, the reader's and the browser's own: "Not read", a page or a site that
    * "did not answer", "could not be read" or "refused" (robots.txt, the reader). They name a page as what wasn't read,
-   * so a value that only has them ("did not answer requests for comment") stays a value. `instafy bind check` reads them
-   * the same way (UNREAD). */
+   * so a value that only has them ("Refused after 30 days", "did not answer requests for comment") stays a value.
+   * `instafy bind check` reads them by the same patterns (UNREAD), which its tests hold together. */
   var UNREAD = new RegExp([
-    "^\\s*(?:not read|refused)\\b",
+    "^\\s*(?:refused by (?:robots|the (?:site|page|server))\\b|not read" + ENDS + ")",
     "\\b(?:page|site|review|article|server|robots(?:\\.txt)?|reader)s?\\s+(?:was |were )?(?:not read|refused)\\b",
     "\\b(?:was|were)(?: not|n['\u2019]t) read\\b",
-    "\\b(?:page|site|review|article|it)s?\\s+(?:could|can)(?:not| not|n['\u2019]t) be read\\b",
-    "\\b(?:page|site|server|[\\w-]+(?:\\.[\\w-]+)+)s?\\s+(?:did|does)(?: not|n['\u2019]t) answer\\b",
+    "\\b(?:page|site|review|article|it)s?\\s+(?:could(?: not|n['\u2019]t) be read\\b|ca(?:nnot|n not|n['\u2019]t) be read" + ENDS + ")",
+    "\\b(?:page|site|server|[\\w-]+(?:\\.[\\w-]+)+)s?\\s+(?:did|does)(?: not|n['\u2019]t) answer(?: in time| at [\\w-]+(?:\\.[\\w-]+)+)?" + ENDS,
     "\\bdid(?: not|n['\u2019]t) answer in time\\b",
-    "\\brefused\\s+(?:the\\s+)?(?:read|reader|request)\\b"
+    "\\brefused\\s+(?:the\\s+)?(?:read|reader)\\b"
   ].join("|"), "i");
-  /** A fact (not a check's record) whose value or note says its page wasn't read (UNREAD): no value but a note, so it
-   * counts as none and is never "checked" or "seen", whatever its source, day or reader say. A comparison's Details
-   * said "WIRED review \u00b7 Not read \u00b7 checked 25 Nov on wired.com \u2197" of a review whose page the reader was refused (a
-   * local test, Nov 25). */
+  function wordsOf(t) { return t == null || typeof t === "object" ? "" : String(t).trim(); }
+  /** A fact (not a check's record) that says its page wasn't read (UNREAD), in its value or, where it has none or one
+   * that says nothing (NO_VALUE), in its note: no value but a note, so it counts as none and is never "checked" or
+   * "seen", whatever its source, day or reader say. A value stands whatever its note says of another page ("€499", read
+   * on the maker's, with "the shop's page did not answer"). A comparison's Details said "WIRED review \u00b7 Not read \u00b7
+   * checked 25 Nov on wired.com \u2197" of a review whose page the reader was refused (a local test, Nov 25). */
   function unread(x) {
     if (!x || typeof x !== "object" || isRecord(x)) return false;
-    return [x.v, x.note].some(function (t) { return t != null && typeof t !== "object" && UNREAD.test(String(t)); });
+    var value = wordsOf(x.v);
+    return UNREAD.test(NO_VALUE.test(value) ? wordsOf(x.note) : value);
   }
   /** An unread fact as the page draws it: its words as a note, and its page as where to check ({note, url}). Any other
    * fact as it is. */
   function asNote(x) {
     if (!unread(x)) return x;
     var words = [];
-    [x.v, x.note].forEach(function (t) {
-      var text = t == null ? "" : String(t).trim();
-      if (text && words.indexOf(text) < 0) words.push(text);
+    [x.v, x.note].map(wordsOf).forEach(function (text) {
+      if (!NO_VALUE.test(text) && words.indexOf(text) < 0) words.push(text);
     });
     return { note: words.join(" \u00b7 "), url: x.url };
   }

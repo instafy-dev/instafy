@@ -11498,6 +11498,7 @@ impl JobProcessor {
                 page_cards::check_changed_pages(
                     &workspace_dir,
                     read_only_workspace,
+                    participation_decline_sentinel(&retry_outcome.summary),
                     retry_picture_files
                         .as_deref()
                         .unwrap_or(&retry_outcome.files),
@@ -11877,6 +11878,7 @@ impl JobProcessor {
             page_cards::check_changed_pages(
                 &workspace_dir,
                 read_only_workspace,
+                participation_decline_sentinel(&outcome.summary),
                 picture_files.as_deref().unwrap_or(&outcome.files),
                 &[&output.events],
                 &held_pages,

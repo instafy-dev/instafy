@@ -2856,27 +2856,30 @@ a finding's `factsLeftOut` more facts): never guess what it was.";
 /// were, and pages printed them: every reviews cell of a comparison said "I didn't find
 /// independent reviews", in place of a note that said which review pages couldn't be read, and a
 /// page said "I didn't find route" (local tests, Nov 25). A page writes a value nobody found in
-/// its own words: not found, with the page that was read for it (the fact without its value,
-/// which the starter draws "Not found · checked <date> on <site>"), else a note that says why it
-/// wasn't checked, as `instafy-comparing` says. Only a value nothing else gives is one Octo
+/// its own words: a note that says why, naming no page, since the record doesn't say where the
+/// turn looked (a review site refused the browser, and the one page it read was the maker's:
+/// "Not found · checked 25 Nov on maker.example" would be untrue of the reviews). Only where a
+/// finding's own fact says the value was looked for on its page ("Warranty terms not found on
+/// this page.") is it that page with no value, which the starter draws "Not found · checked
+/// <date> on <site>"; `instafy-comparing` says both. Only a value nothing else gives is one Octo
 /// didn't find: a second pass that opens a page's own tab writes what it found there after the
 /// first pass named the value missing, another page may give what one didn't, and the person may
 /// give it, or the building turn read it, as `AGENTS.md` lets a reply state either: a building
 /// turn whose replay quotes a browser turn the person answered after it ("It's open 9:30 to
 /// 19:00, I called them.") was once told to print "I didn't find opening hours" where the hours
 /// go.
-pub(super) const NOT_FOUND_LINE: &str = "`notFound` names each value Octo looked for and didn't find: data, never words to print. \
+pub(super) const NOT_FOUND_LINE: &str = "`notFound` names each value Octo looked for and didn't find, not where it looked: data, never words to print. \
 Unless the person gave it, or a finding or a page you read this turn gives it, write such a value as a page shows one nobody found, never \"I didn't find\": \
-with the page a finding lists as read where it was looked for, and no value (`{\"src\", \"url\", \"date\", \"viewer\"}`: not found there), \
-else only a `\"note\"` saying why it wasn't checked.";
+a `\"note\"` saying why, with no page. Only when a finding itself says the value was looked for on its page, give that page and no value \
+(`{\"src\", \"url\", \"date\", \"viewer\"}`: not found there).";
 
 /// Each value the browser turn looked for and didn't find, by its name, as data
 /// ([`NOT_FOUND_LINE`]): the names of a record's or a listed turn's `missing` (runtime-controller
 /// `browser_hand_back::missing_from_reply`), each one line and bounded again here, and never
 /// where: the record says which pages the turn read, not where it looked for a value, as an
 /// address the browser refused leaves no finding and a page that stopped the turn may have been
-/// where it looked. Which page a value was looked for on is the build's to tell from the
-/// findings; when it can't, the value is a note. None for one with no `missing`.
+/// where it looked. So such a value is a note that names no page, unless a finding itself says it
+/// was looked for on its page. None for one with no `missing`.
 fn not_found_names(record: &serde_json::Map<String, JsonValue>) -> Vec<String> {
     record.get("missing").map(missing_names).unwrap_or_default()
 }
@@ -3782,21 +3785,23 @@ mod tests {
         assert!(!section.contains("request_browser"));
         // What the browser turn didn't find comes by name, as data, never as words to print:
         // given "I didn't find <name>" to use as it was, pages printed it in every cell (local
-        // tests, Nov 25). A page writes such a value in its own words: not found with the page
-        // read for it, else a note saying why it wasn't checked. Only where nothing else gives
-        // the value: the person, a finding or a page the building turn reads.
+        // tests, Nov 25). A page writes such a value in its own words: a note saying why, which
+        // names no page, since the record never says where the browser looked; a page only when a
+        // finding itself says the value was looked for on it. Only where nothing else gives the
+        // value: the person, a finding or a page the building turn reads.
         assert!(
             section.contains(
-                "\n- `notFound` names each value Octo looked for and didn't find: data, never \
-                 words to print. Unless the person gave it, or a finding or a page you read this \
-                 turn gives it, write such a value as a page shows one nobody found, never \"I \
-                 didn't find\": with the page a finding lists as read where it was looked for, \
-                 and no value (`{\"src\", \"url\", \"date\", \"viewer\"}`: not found there), else \
-                 only a `\"note\"` saying why it wasn't checked.\n"
+                "\n- `notFound` names each value Octo looked for and didn't find, not where it \
+                 looked: data, never words to print. Unless the person gave it, or a finding or a \
+                 page you read this turn gives it, write such a value as a page shows one nobody \
+                 found, never \"I didn't find\": a `\"note\"` saying why, with no page. Only when \
+                 a finding itself says the value was looked for on its page, give that page and no \
+                 value (`{\"src\", \"url\", \"date\", \"viewer\"}`: not found there).\n"
             ),
             "{section}"
         );
         assert!(!section.contains("use them as they are"), "{section}");
+        assert!(!section.contains("lists as read where"), "{section}");
         assert!(!section.contains("A \"not found\" fact"), "{section}");
         // A fact keeps the limits its finding names (a route's end stop that Octo chose, the
         // walk from it it leaves out); what a route's are is `instafy-getting-around`'s.

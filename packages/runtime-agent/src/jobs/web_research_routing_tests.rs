@@ -3359,11 +3359,11 @@ fn a_banners_reject_button_is_the_browsers_to_press() {
 /// <page>", and a comparison page built after them said a laptop's battery was "not stated in the
 /// pages read", of spec pages its turn had printed only in slices (a local test, Nov 5). They say
 /// "price not found on <page>" now, and a page read without the value says "Not found · checked
-/// …" (`site.js`). A value only Octo's browser looked for is said as its finding says: "Not found"
-/// with the page read, else a note saying why it wasn't checked (`browser_hand_back::NOT_FOUND_LINE`
-/// hands the build its name, since the runtime does not know where the browser looked), and the
-/// hub and the research skill once told the build to say where it looked of that value too.
-/// `instafy-comparing` says both, once.
+/// …" (`site.js`). A value only Octo's browser looked for is a note saying why, with no page, or
+/// "Not found" with a page only when a finding itself says it was looked for there
+/// (`browser_hand_back::NOT_FOUND_LINE` hands the build its name, since the runtime does not know
+/// where the browser looked), and the hub and the research skill once told the build to say where
+/// it looked of that value too. `instafy-comparing` says both, once.
 #[test]
 fn a_value_nobody_found_says_where_it_was_looked_for() {
     let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -3404,9 +3404,9 @@ fn a_value_nobody_found_says_where_it_was_looked_for() {
 /// A value Octo's browser looked for and didn't find reached the page in the runtime's own words: every reviews cell of
 /// a comparison said "I didn't find independent reviews", over a note that had said which review pages couldn't be read,
 /// and a page said "I didn't find route" (local tests, Nov 25). The runtime now hands the build the names as data, and
-/// `instafy-comparing` says such a value as its finding says, in the starter's words: "Not found" with the page read,
-/// else a note saying why it wasn't checked; "I didn't find" is a reply's. A value in a part of a page nobody saw is
-/// "not checked", never "not found": reads cut by a turn's own output cap called values missing that their pages gave.
+/// `instafy-comparing` says such a value in the starter's words: a note saying why, with no page, as the names don't say
+/// where the browser looked; "Not found" with a page only when a finding itself says it was looked for there; "I didn't
+/// find" is a reply's. A value in a part of a page nobody saw is "not checked", never "not found": reads cut by a turn's own output cap called values missing that their pages gave.
 /// The review links each item's own page gives come first, for every item (the maker's pages linked three reviews each,
 /// and a comparison read two of them), one not opened stays listed as not checked, and a named item's own page never
 /// comes from a booking or review site nobody named.
@@ -3416,7 +3416,7 @@ fn a_comparison_says_a_value_nobody_found_in_the_starters_words_and_takes_its_it
     let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let comparing = flat(COMPARING_SKILL);
     for line in [
-        "One Octo's browser looked for and didn't find is said as its finding says: \"Not found\" with the page read, else a note saying why it wasn't checked.",
+        "One Octo's browser looked for and didn't find is a note saying why, with no page; it is \"Not found\" with a page only when a finding itself says it was looked for there.",
         "- A value in a part of a page you didn't see (cut, closed or still loading) is \"not checked\", never \"not found\".",
         "- Take the review links each item's own page gives, for every item, before any reviewer's home page or search; one not opened stays listed with its link as not checked.",
         "- A named item's own page comes from a search result or its site's home page, menu or own search box, never a booking or review site nobody named.",
@@ -3426,7 +3426,7 @@ fn a_comparison_says_a_value_nobody_found_in_the_starters_words_and_takes_its_it
     for gone in [
         "in the words its findings give",
         "(\"I didn't find the warranty\")",
-        "naming no page.",
+        "\"Not found\" with the page read",
     ] {
         assert!(!comparing.contains(gone), "{gone}");
     }
