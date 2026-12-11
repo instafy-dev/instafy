@@ -725,6 +725,11 @@ const INTERRUPTED_RUN_EXPIRED_KIND = "interrupted_run_expired";
 const STOPPED_RUN_EXPIRED_FRIENDLY_TEXT =
   "This turn was stopped and didn't pick up again in time. Try again to continue.";
 
+// The connection a turn was sent with is gone, so no machine runs the turn
+// (AI_CONNECTION_REMOVED_CODE in runtime/sweeps.rs). The controller's sentence
+// asks the person to connect an AI, so the block offers Manage AI.
+const AI_CONNECTION_REMOVED_KIND = "ai_connection_removed";
+
 function interruptedRunExpiredFriendlyText(metadata: Record<string, unknown> | null): string {
   return isPersonRuntimeStopReason(normalizedStringField(metadata, "interruptionReason"))
     ? STOPPED_RUN_EXPIRED_FRIENDLY_TEXT
@@ -1325,7 +1330,15 @@ export function resolveRunFailurePresentation(params: {
   if (!kind) {
     return null;
   }
-  return withNextSignIn({ kind, friendlyText: runFailureFriendlyText(kind, rawText, metadata), rawText }, metadata);
+  const presentation: RunFailurePresentation = {
+    kind,
+    friendlyText: runFailureFriendlyText(kind, rawText, metadata),
+    rawText,
+  };
+  if (normalizedStringField(metadata, "kind") === AI_CONNECTION_REMOVED_KIND) {
+    presentation.manageAi = true;
+  }
+  return withNextSignIn(presentation, metadata);
 }
 
 function runFailureFriendlyText(

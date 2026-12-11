@@ -770,12 +770,16 @@ pub(crate) fn job_backup_credential(
 
 /// Whether the `agent_jobs` row `$job` was sent on one of its person's own
 /// connections, as the `aiSignIn` in its payload names it, and that connection
-/// is gone: deleting a connection clears its jobs' `credential_id`. Only that
-/// stamp tells such a job from one on Instafy AI, which has no credential and
-/// no stamp. `aiAccessMode` cannot: the service role's jobs on Instafy AI (a
-/// team's workers, say) say `byoc` too. A terminal command and a Claude Code
-/// turn carry no such stamp. The lease and the idle poll leave such a job out,
-/// and the idle sweep fails it. [`lost_its_connection`] is the same rule.
+/// is gone: deleting its row clears its jobs' `credential_id`. Removing a
+/// connection in Studio or the CLI only revokes it
+/// (`credentials::retire_user_credential`): its jobs keep their
+/// `credential_id`, and the credential lease refuses it. Only that stamp tells
+/// a job whose connection is gone from one on Instafy AI, which has no
+/// credential and no stamp. `aiAccessMode` cannot: the service role's jobs on
+/// Instafy AI (a team's workers, say) say `byoc` too. A terminal command and a
+/// Claude Code turn carry no such stamp. The lease and the idle poll leave such
+/// a job out, and the idle sweep fails it. [`lost_its_connection`] is the same
+/// rule.
 macro_rules! job_connection_is_gone {
     ($job:literal) => {
         concat!(

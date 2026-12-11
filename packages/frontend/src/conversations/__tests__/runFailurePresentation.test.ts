@@ -1297,7 +1297,7 @@ describe("resolveRunFailurePresentation", () => {
     }
   });
 
-  it("shows why a turn stopped when the AI connection it was sent with was removed", () => {
+  it("says why a turn stopped when its AI connection was removed, and offers Manage AI", () => {
     // runtime/sweeps.rs, AI_CONNECTION_REMOVED_MESSAGE.
     const reason =
       "The AI connection this turn was sent with was removed, so the turn stopped. Connect an AI again, or choose another one for the agent, then send your message again.";
@@ -1313,8 +1313,7 @@ describe("resolveRunFailurePresentation", () => {
       },
       content: reason,
     });
-    expect(presentation?.kind).toBe("generic");
-    expect(presentation?.friendlyText).toBe(reason);
+    expect(presentation).toEqual({ kind: "generic", friendlyText: reason, rawText: reason, manageAi: true });
   });
 
   it("shows the controller's run-once reasons in full for a turn that holds device grants", () => {

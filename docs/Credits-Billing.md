@@ -302,7 +302,9 @@ credential rows: a signed-in person reads their own but cannot change or delete 
 a lease always sends an API key to its provider's own endpoint, never to one stored in the row.
 A turn sent on a person's own AI connection never moves to the managed lane: when the connection's
 row is gone, which deleting its person does too, no runtime leases the turn. The idle sweep fails
-it once (`ai_connection_removed`) and says why in its conversation.
+it once (`ai_connection_removed`) and says why in its conversation. Removing a connection in Studio
+or the CLI keeps its row and revokes it: a turn already queued on it still starts, and then fails
+because the credential lease refuses the connection.
 `MANAGED_AI_STARTUP_CHECK=true` makes the controller fail closed when its own proxy can serve
 neither path; it does not probe per-runtime sidecars. When the check passes, the controller logs
 how that proxy serves managed turns, from the `platformLane` object on the proxy's `/healthz` (see
