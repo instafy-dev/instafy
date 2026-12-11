@@ -486,7 +486,7 @@ impl Edits {
                 clashes.push(path.clone());
                 continue;
             }
-            let mode = if file.executable {
+            let mode = if file.executable == Some(true) {
                 "100755"
             } else {
                 current.map_or("100644", |entry| entry.mode.as_str())
