@@ -13,8 +13,9 @@
 //   reserved addresses are refused, and the connection goes to the address that was checked (no second lookup, so DNS
 //   rebinding cannot swap it); at most 5 redirects, ports 80 and 443 only;
 // - an address no message, page read or search result gave the turn is not read, as the Shared Browser opens none:
-//   past a site's root, only an address in the turn's record of what it was given (web-shared.ts), and the answer
-//   names the site's home page to read instead. A turn without that record refuses none;
+//   past a site's root, only an address in the turn's record of what it was given (web-shared.ts). The same call reads
+//   the site's home page in its place, by every rule here, and answers with that page's links whose words match the
+//   address's or --find's, each then given to the turn. A turn without that record refuses none;
 // - a login, CAPTCHA or bot check, paywall, HTTP 401/403/429, download or secret screen stops that URL. A stopped URL
 //   is remembered and never read again in this turn (nor from the cache for a day), whatever the options;
 // - page text is redacted (the browsers' redaction.js) before anything is printed or cached, and comes back wrapped
@@ -65,6 +66,7 @@ import {
   barsAgents,
   checkAddress,
   defaultSkillRoots,
+  givenSitePath,
   linkOnlyMessage,
   linkOnlySite,
   listedSite,
@@ -143,6 +145,8 @@ export const LIMITS = Object.freeze({
   maxChars: 12_000,
   defaultLinks: 30,
   maxLinks: 200,
+  /** the most of a home page's links that a call lists for the addresses it refused as not given (homePageSteps) */
+  homeLinks: 10,
   /** all of a page's structured items together, as JSON; items that do not fit are dropped and counted */
   maxStructuredChars: 8_000,
   /** a redirect to a longer address is not followed (it would only echo page-chosen text back) */
@@ -234,6 +238,11 @@ export type PageResult = {
   structured?: StructuredItem[];
   /** structured items left out to keep the page's structured data within its bound */
   structuredDropped?: number;
+  /**
+   * The site's home page, read by this call in place of these addresses, which it refused as not given
+   * (homePageSteps): read, its `links` are only those whose words match theirs or --find's, and it has no `text`.
+   */
+  homePageFor?: string[];
 };
 
 export type WebReadReport = {
@@ -634,26 +643,173 @@ const NOT_GIVEN_MESSAGE = "no message, page read or search result gave this addr
 
 /**
  * The answer to an address no message, page read or search result gave the turn: as the Shared Browser opens none
- * (`refuseUngivenAddress`), it is not read, and the answer names the site's home page to read instead, which is never
- * refused so. A reader asked for a product address no page gave read it, and the turn's reply, its card and its page
- * passed it on as the shop's own page. A search nobody gave (an address with a query) on a site nobody gave names no
- * home page, as in the browser: told one is there, a turn refused a search engine's results address went to that
- * engine's home page. Nothing is fetched and nothing is remembered as a stop: the address may be given later in the
- * turn. Null for an address that may be read: one given, a site's root, one on a link-only site (whose own refusal
- * answers) or one on no public site by its name (an IP address or a local name, which the address check refuses), and
- * every address in a turn without a record.
+ * (`refuseUngivenAddress`), it is not read. A reader asked for a product address no page gave read it, and the turn's
+ * reply, its card and its page passed it on as the shop's own page. The same call reads the site's home page in its
+ * place (homePageSteps), which is never refused so: told only to read it, a turn took that step or didn't, and 2 turns
+ * in 12 got from a refused address to the page they needed (a local test, Nov 25). A search nobody gave (an address
+ * with a query) on a site nobody gave names no home page and reads none, as in the browser: told one is there, a turn
+ * refused a search engine's results address went to that engine's home page. A search on a site the turn was given
+ * goes to that site's home page, whose own search box the browser can use. Nothing is fetched for the address itself
+ * and nothing is remembered as a stop: it may be given later in the turn. Null for an address that may be read: one
+ * given, a site's root, one on a link-only site (whose own refusal answers) or one on no public site by its name (an IP
+ * address or a local name, which the address check refuses), and every address in a turn without a record.
  */
-function notGivenRefusal(url: URL, ctx: ReadContext): { message: string; tell: string } | null {
+function notGivenRefusal(url: URL, ctx: ReadContext): { message: string; tell: string; home?: string; search?: boolean } | null {
   const given = ctx.given;
   if (!given || given.has(url) || linkOnlySite(url, ctx.guard)) return null;
   const host = url.hostname.replace(/^\[|\]$/g, "");
   if (net.isIP(host) || isLocalHostName(host)) return null;
-  if (!given.siteGiven(url) && url.search.length > 1) return { message: NOT_GIVEN_MESSAGE, tell: TELL.not_given };
-  const home = redaction.redactUrl(`${url.origin}/`).text;
+  const search = url.search.length > 1;
+  if (!given.siteGiven(url) && search) return { message: NOT_GIVEN_MESSAGE, tell: TELL.not_given };
+  const home = `${url.origin}/`;
   return {
     message: NOT_GIVEN_MESSAGE,
-    tell: `Octo reads only addresses it was given, and a site's home page: read this site's, ${home}, instead and find the page from there. ${NOT_GIVEN_LINK_TELL}`,
+    // Its words until the home page's read answers, and if that read can't run in this call (homePageSteps).
+    tell: `Octo reads only addresses it was given, and a site's home page: read this site's, ${redaction.redactUrl(home).text}, instead and find the page from there. ${NOT_GIVEN_LINK_TELL}`,
+    home,
+    search,
   };
+}
+
+/** A refusal as not given whose site's home page this call reads in the address's place (homePageSteps). */
+type HomePageStep = {
+  /** the refused address's answer, whose tell the home page's read replaces */
+  refused: PageResult;
+  /** the site's home page: its origin and "/" */
+  home: string;
+  /** what its links are matched by: the refused address's words and --find's */
+  words: string[];
+  /** the refused address was a search (it had a query): the browser can use the home page's own search box */
+  search: boolean;
+  /** --find's terms are among the words */
+  find: boolean;
+};
+
+type ShownLink = NonNullable<PageResult["links"]>[number];
+
+/** A text's words as addresses and links are matched by: in lower case, without accents, of three letters or digits or more. */
+function plainWords(text: string): string[] {
+  return text
+    .normalize("NFKD")
+    .replace(/\p{M}+/gu, "")
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word.length >= 3);
+}
+
+/** An address's words: its path's, less a file name's extension (".html"), and its query's values', decoded. */
+function addressWords(raw: string): string[] {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return [];
+  }
+  let path = url.pathname;
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // an address that isn't encoded as it should be keeps its path as written
+  }
+  return plainWords([path.replace(/\.[A-Za-z0-9]{1,5}$/, ""), ...url.searchParams.values()].join(" "));
+}
+
+/** One word for another: the same word, or one the start of the other where both have four letters or more ("hour", "hours"). */
+const sameWord = (a: string, b: string) => a === b || (Math.min(a.length, b.length) >= 4 && (a.startsWith(b) || b.startsWith(a)));
+
+/**
+ * A home page's links whose words (their text's, and their address's path's and query's) match any of `words`: those
+ * matching the most words first, then in the page's order, never the home page itself. On a page of 8 links or more,
+ * a word that more than half of them hold says how its site is laid out ("products", a section every link is under),
+ * not what the turn looked for, so it matches none.
+ */
+function matchingLinks(links: readonly ShownLink[], words: readonly string[], home: string): ShownLink[] {
+  const homeSite = givenSitePath(home)?.site;
+  const candidates = links.filter((link) => {
+    const at = givenSitePath(link.href);
+    return !(at && at.site === homeSite && at.path === "/");
+  });
+  const own = candidates.map((link) => [...plainWords(link.text), ...addressWords(link.href)]);
+  const holds = (linkWords: string[], word: string) => linkWords.some((other) => sameWord(other, word));
+  const telling = [...new Set(words)].filter((word) => {
+    const holders = own.filter((linkWords) => holds(linkWords, word)).length;
+    return holders > 0 && (candidates.length < 8 || holders * 2 <= candidates.length);
+  });
+  return candidates
+    .map((link, at) => ({ link, at, matched: telling.filter((word) => holds(own[at]!, word)).length }))
+    .filter((entry) => entry.matched > 0)
+    .sort((a, b) => b.matched - a.matched || a.at - b.at)
+    .map((entry) => entry.link);
+}
+
+/** What a refused address's answer says once its site's home page was read, or wasn't, in its place (homePageSteps). */
+function homePageTell(read: PageResult, step: HomePageStep, matched: boolean): string {
+  const home = redaction.redactUrl(step.home).text;
+  const words = step.find ? "this address's words or --find's" : "this address's words";
+  const outcome =
+    read.status === "read" || read.status === "needs_browser"
+      ? matched
+        ? `it read this site's, ${home}, in its place: that page's links that match ${words} are listed in its own entry below, and each of them can be read now.`
+        : `it read this site's, ${home}, in its place, and none of that page's links matches ${words}: read that page whole for its menu and links, or use another source.`
+      : read.status === "stopped"
+        ? `this site's, ${home}, refuses this reader too (${read.message}), as its own entry below says.`
+        : `this site's, ${home}, wasn't read either (${read.message}), as its own entry below says.`;
+  const searchBox = step.search ? " The browser can use that home page's own search box." : "";
+  return `Octo reads only addresses it was given, and a site's home page: ${outcome}${searchBox} ${NOT_GIVEN_LINK_TELL}`;
+}
+
+/**
+ * Reads the home pages of the addresses this call refused as not given (notGivenRefusal), once each and after the
+ * addresses it was asked for, by the same rules as any read: one of the turn's (or the task's) loads, the site's own
+ * allowance and its 2-second spacing, robots.txt, the address check and every stop; a stop held from before answers
+ * without a fetch, and the cache spares a load. A home page read so gives the turn only its own address, where it
+ * redirected, and its links that match a refused address's words or --find's (at most LIMITS.homeLinks, each refused
+ * address's best ones first), each then given for the rest of the turn as a page read's links are; read again, from
+ * the cache, it gives the rest. Each refused address's answer then says what its home page gave: those links, none,
+ * or that it refuses this reader too. The home page's own answer comes after the pages asked for, without its text,
+ * its `homePageFor` naming the addresses it was read in place of.
+ */
+async function homePageSteps(steps: readonly HomePageStep[], ctx: ReadContext, call: { fresh: boolean; asked: readonly string[] }): Promise<PageResult[]> {
+  const byHome = new Map<string, HomePageStep[]>();
+  for (const step of steps) byHome.set(step.home, [...(byHome.get(step.home) ?? []), step]);
+  const answers: PageResult[] = [];
+  for (const [home, group] of byHome) {
+    let read: PageResult;
+    try {
+      // Asked for in this call too, the home page was just read: its cached copy is fresh enough.
+      const fresh = call.fresh && !call.asked.includes(home);
+      read = await readOne(home, { maxChars: LIMITS.minChars, links: LIMITS.maxLinks, fresh, terms: [] }, ctx, false);
+    } catch (error) {
+      // The task's shared allowance could not be checked: the refusals keep their words, and the home page is read later.
+      if (error instanceof ResearchBudgetError) break;
+      throw error;
+    }
+    const opened = read.status === "read" || read.status === "needs_browser";
+    const found = group.map((step) => (opened ? matchingLinks(read.links ?? [], step.words, home) : []));
+    const listed: ShownLink[] = [];
+    for (let rank = 0; listed.length < LIMITS.homeLinks && found.some((links) => rank < links.length); rank += 1) {
+      for (const links of found) {
+        const link = links[rank];
+        if (link && listed.length < LIMITS.homeLinks && !listed.some((kept) => kept.href === link.href)) listed.push(link);
+      }
+    }
+    if (opened) {
+      ctx.given?.add([home, read.provenance.finalUrl, ...read.redirects, ...listed.map((link) => link.href)]);
+      ctx.given?.save("read");
+    } else if (read.status === "failed" && unanswered(read.code, read)) {
+      await ctx.turn.update((state) => {
+        (state.unanswered ??= {})[unansweredKey(new URL(home))] = ctx.now();
+      });
+    }
+    group.forEach((step, index) => {
+      step.refused.tell = homePageTell(read, step, found[index]!.length > 0);
+    });
+    const answer: PageResult = { ...read, homePageFor: group.map((step) => step.refused.requestedUrl) };
+    for (const key of ["text", "textChars", "truncated", "pageChars", "find", "structured", "structuredDropped"] as const) delete answer[key];
+    if (opened) answer.links = listed;
+    answers.push(answer);
+  }
+  return answers;
 }
 
 /**
@@ -712,6 +868,8 @@ type ReadContext = {
   guard: LinkOnlyGuard;
   /** the turn's record of the addresses it was given; null where there is none, and nothing is refused as not given */
   given: TurnGiven | null;
+  /** the refusals as not given whose site's home page this call reads after the addresses asked for (homePageSteps) */
+  homePageSteps: HomePageStep[];
   viewer: WebViewer;
   deadline: number;
   robotsMemo: Map<string, Promise<{ refused: string | null } | { failed: FailCode; message: string }>>;
@@ -809,7 +967,16 @@ function basePage(requested: string, readAt: string, viewer: WebViewer): PageRes
   };
 }
 
-async function readOne(rawUrl: string, options: Required<Omit<WebReadOptions, "urls" | "find">> & { terms: string[] }, ctx: ReadContext): Promise<PageResult> {
+/**
+ * Reads one address under every rule above. `remember: false` keeps what the page gives out of the turn's record of
+ * given addresses, for a home page read in a refused address's place, which gives only what matches (homePageSteps).
+ */
+async function readOne(
+  rawUrl: string,
+  options: Required<Omit<WebReadOptions, "urls" | "find">> & { terms: string[] },
+  ctx: ReadContext,
+  remember = true,
+): Promise<PageResult> {
   const requestedUrl = new URL(rawUrl);
   const requested = stripHash(requestedUrl);
   const page = basePage(requested, new Date(ctx.now()).toISOString(), ctx.viewer);
@@ -885,7 +1052,14 @@ async function readOne(rawUrl: string, options: Required<Omit<WebReadOptions, "u
   // or the workspace already holds for it, or for its whole site, answers first, as it did: sent to the home page of a
   // site that stopped the turn (a CAPTCHA, a rate limit), the turn would only meet that stop again.
   const notGiven = notGivenRefusal(requestedUrl, ctx);
-  if (notGiven) return { ...page, status: "skipped", code: "not_given", ...notGiven };
+  if (notGiven) {
+    const refused: PageResult = { ...page, status: "skipped", code: "not_given", message: notGiven.message, tell: notGiven.tell };
+    if (notGiven.home) {
+      const words = [...addressWords(requested), ...options.terms.flatMap(plainWords)];
+      ctx.homePageSteps.push({ refused, home: notGiven.home, words, search: Boolean(notGiven.search), find: options.terms.length > 0 });
+    }
+    return refused;
+  }
 
   if (!options.fresh) {
     const cached = ctx.cache.get<CachedPage>("pages", requested, LIMITS.pageTtlMs, ctx.now());
@@ -893,7 +1067,7 @@ async function readOne(rawUrl: string, options: Required<Omit<WebReadOptions, "u
     // it is a copy of one.
     const listed = (url: string) => Boolean(linkOnlySite(url, ctx.guard));
     if (cached && ![requested, cached.finalUrl, ...cached.redirects, ...(cached.originals ?? [])].some(listed)) {
-      rememberRead(ctx, requested, cached);
+      if (remember) rememberRead(ctx, requested, cached);
       return present(page, cached, true, options, ctx.guard);
     }
   }
@@ -1075,7 +1249,7 @@ async function readOne(rawUrl: string, options: Required<Omit<WebReadOptions, "u
     structured: redacted.digest.structured,
   };
   if (!response.noStore) ctx.cache.put("pages", requested, record, ctx.now());
-  rememberRead(ctx, requested, record);
+  if (remember) rememberRead(ctx, requested, record);
   return present(page, record, false, options, ctx.guard);
 }
 
@@ -1227,6 +1401,7 @@ export async function webRead(options: WebReadOptions, deps: WebReadDeps = {}): 
     cache: new Cache<CacheKind>(cacheDir === null ? null : apart(cacheDir)),
     guard,
     given: TurnGiven.load(env),
+    homePageSteps: [],
     viewer,
     deadline,
     robotsMemo: new Map(),
@@ -1260,6 +1435,10 @@ export async function webRead(options: WebReadOptions, deps: WebReadDeps = {}): 
       });
     }
     pages.push(page);
+  }
+  // The home pages of the addresses refused as not given, read in their place after the addresses asked for.
+  if (!interruptedBudget && ctx.homePageSteps.length) {
+    pages.push(...(await homePageSteps(ctx.homePageSteps, ctx, { fresh: Boolean(options.fresh), asked: urls })));
   }
   const budget = interruptedBudget ? lastKnownBudget(interruptedBudget, warnings)
     : ctx.sharedBudget ? await finalSharedBudget(ctx.sharedBudget, deadline - now(), warnings)
@@ -1364,11 +1543,15 @@ export function formatWebRead(report: WebReadReport): string {
   for (const page of report.pages) {
     const head = page.status === "read" ? "read" : page.code ? `${page.status}: ${page.code}` : page.status;
     out.push(`[${head}] ${page.requestedUrl}${page.provenance.finalUrl !== page.requestedUrl ? ` -> ${page.provenance.finalUrl}` : ""}`);
+    // A home page read in place of addresses refused as not given: which, and that only its matching links are listed.
+    if (page.homePageFor) {
+      out.push(`  this site's home page, in place of ${page.homePageFor.join(", ")}${page.links ? ": only its links that match are listed" : ""}`);
+    }
     if (page.message) out.push(`  ${page.message}${page.previouslyStopped ? " (stopped earlier; not read again)" : ""}`);
     if (page.tell) out.push(`  ${page.tell}`);
-    if (page.text !== undefined) {
+    if (page.text !== undefined || (page.homePageFor && page.links)) {
       // A cut read says so on its own line too, not only in its JSON: a turn read the start of a status page as all of it.
-      const cut = page.find || !page.truncated
+      const cut = page.text === undefined || page.find || !page.truncated
         ? ""
         : page.pageChars
           ? `; cut: the text below is the first ${Math.max(0, (page.textChars ?? 1) - 1)} of the page's ${page.pageChars} characters, not the whole page`
@@ -1395,7 +1578,7 @@ export function formatWebRead(report: WebReadReport): string {
         }
       }
       out.push(wrapUntrusted(pageWritten.join("\n"), page.provenance.finalUrl, page.provenance.readAt, page.provenance.viewer));
-      out.push(page.text);
+      if (page.text !== undefined) out.push(page.text);
       if (page.structured?.length) out.push(`  structured data: ${page.structured.map((item) => item.kind).join(", ")} (see --json)`);
     }
     out.push("");
@@ -1460,7 +1643,8 @@ export function registerWebCommand(program: Command): Command {
         `(exit 2: nothing read, 64: bad options). Uses the task's shared allowance; standalone: ${LIMITS.loadsPerTurn} loads, ${LIMITS.loadsPerHost} per site, ` +
         `${LIMITS.hostSpacingMs / 1000} s apart. Stopped URLs (login, CAPTCHA, paywall, 401/403/429, download, secret ` +
         "screen, robots.txt, link-only, private address) are never read another way. In an Instafy turn, an address past " +
-        "a site's home page that no message, page read or search result gave is not read.",
+        "a site's home page that no message, page read or search result gave is not read: the call reads that site's home " +
+        "page in its place and lists only its links that match (none for a search on a site nobody gave).",
     )
     .argument("<url...>", "http(s) URLs to read")
     .option(
