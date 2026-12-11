@@ -1633,11 +1633,18 @@ mod blob_tests {
             folder.set_modified(made).unwrap();
             copies
         });
+        // Git's own folders there can be as old, and stay.
+        let objects = git.git_dir().join("objects");
+        let made = std::time::SystemTime::now() - std::time::Duration::from_secs(11 * 60);
+        std::fs::File::open(&objects)
+            .unwrap()
+            .set_modified(made)
+            .unwrap();
         let copies = super::temp_copies_dir(&git).unwrap();
         let path = copies.path().to_path_buf();
         let mode = path.metadata().unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
-        assert!(!died.exists() && at_work.exists());
+        assert!(!died.exists() && at_work.exists() && objects.is_dir());
         drop(copies);
         assert!(!path.exists());
     }

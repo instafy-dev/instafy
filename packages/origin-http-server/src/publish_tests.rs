@@ -2286,6 +2286,178 @@ fn a_save_by_name_stores_files_as_git_add_does() {
     }
 }
 
+/// A folder where git refuses the list of what changed, so that a save takes
+/// each path by its own name: a saved file in a folder that `.gitignore` names
+/// now changed. `seed` is saved too.
+fn refused_list(mut seed: Vec<(&'static str, Vec<u8>)>, desktop: bool) -> Scenario {
+    seed.push(("cache/x.pyc", b"1\n".to_vec()));
+    let sc = Scenario::new(Options {
+        seed,
+        desktop,
+        ..Options::default()
+    });
+    sc.write(".gitignore", b"/cache/\n");
+    sc.write("cache/x.pyc", b"2\n");
+    sc
+}
+
+/// On a disk that ignores case, a new file in a folder renamed by case only is
+/// saved by name under the folder's saved name, as when git takes the list.
+/// Where the disk tells case apart there is nothing to check.
+#[test]
+fn a_new_file_in_a_folder_renamed_by_case_only_is_saved_by_name() {
+    let sc = refused_list(vec![("Docs/a.md", b"a\n".to_vec())], true);
+    if !sc.ws.join("DOCS/a.md").exists() {
+        return;
+    }
+    fs::rename(sc.ws.join("Docs"), sc.ws.join("docs-now")).unwrap();
+    fs::rename(sc.ws.join("docs-now"), sc.ws.join("docs")).unwrap();
+    sc.write("docs/a.md", b"edit\n");
+    sc.write("docs/new.md", b"new\n");
+    let report = sc.publish(Selection::AllDirty);
+    assert!(report.rejected_paths.is_empty(), "{report:?}");
+    let saved = git_in(
+        &sc.remote,
+        &["ls-tree", "-r", "--name-only", "main", "Docs", "docs"],
+    );
+    assert_eq!(saved, "Docs/a.md\nDocs/new.md");
+    assert_eq!(sc.remote_file("Docs/a.md").as_deref(), Some("edit\n"));
+    assert_eq!(sc.remote_file("Docs/new.md").as_deref(), Some("new\n"));
+}
+
+/// A file that changed while each of its copies was made is saved as last
+/// copied: what it held when that copy began, nothing added since. A stop
+/// counts it as left out, so it writes no marker. A file that changed once is
+/// copied again, and counts.
+#[test]
+fn a_file_that_changes_while_each_copy_is_made_is_left_out_of_a_stop() {
+    use std::io::Write as _;
+    let cases = [
+        (1, "0123456789+", Vec::new()),
+        (usize::MAX, "0123456789++", vec!["data/app.db"]),
+    ];
+    for (changes, copied, left_out) in cases {
+        let sc = refused_list(Vec::new(), false);
+        sc.write("data/app.db", b"0123456789");
+        let db = sc.ws.join("data/app.db");
+        let mut left = changes;
+        let _writes = crate::test_support::change_while_copying(move |copy| {
+            if copy.ends_with("data/app.db") && left > 0 {
+                left -= 1;
+                let mut file = fs::OpenOptions::new().append(true).open(&db).unwrap();
+                file.write_all(b"+").unwrap();
+            }
+        });
+        let stopped = flush(&sc.ctx(true), false).expect("a stop");
+        assert_eq!(stopped.left_out, left_out, "{stopped:?}");
+        let rev = &stopped.recovery_refs[0].reference;
+        let saved = git_output(&sc.remote, &["show", &format!("{rev}:data/app.db")], None);
+        assert_eq!(String::from_utf8_lossy(&saved.stdout), copied, "{changes}");
+    }
+}
+
+/// A file whose path fits the folder but not the copies, which add their own
+/// folder to it, keeps its saved version and is reported, and the rest is
+/// saved. A stop counts it as left out.
+#[test]
+fn a_path_too_long_for_the_copies_is_left_out_of_a_save_by_name() {
+    let sc = refused_list(Vec::new(), false);
+    // 16 bytes short of the longest path the system takes, with its last byte.
+    let longest = if cfg!(target_os = "macos") {
+        1024
+    } else {
+        4096
+    };
+    let length = longest - 16 - sc.ws.as_os_str().len() - 1;
+    let mut name = String::new();
+    while name.len() + 101 < length {
+        name.push_str(&"d".repeat(100));
+        name.push('/');
+    }
+    name.push_str(&"f".repeat(length - name.len()));
+    sc.write(&name, b"long\n");
+    sc.write("short.md", b"short\n");
+    let report = sc.publish(Selection::AllDirty);
+    assert_eq!(report.git_sync_status, SyncStatus::Partial, "{report:?}");
+    let rejected: Vec<_> = report
+        .rejected_paths
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry.reason, entry.kept_saved_version))
+        .collect();
+    assert_eq!(
+        rejected,
+        [(name.as_str(), RejectReason::Unsupported, false)]
+    );
+    assert!(sc.remote_file(&name).is_none());
+    assert_eq!(sc.remote_file("short.md").as_deref(), Some("short\n"));
+    assert_eq!(sc.remote_file("cache/x.pyc").as_deref(), Some("2\n"));
+    sc.write("cache/x.pyc", b"3\n");
+    let stopped = flush(&sc.ctx(true), false).expect("a stop");
+    assert_eq!(stopped.left_out, [name]);
+}
+
+/// A save by name makes its copies a limited number at a time, each lot in a
+/// folder of its own, so that a big save needs no room for all of its files
+/// once more.
+#[cfg(unix)]
+#[test]
+fn a_save_by_name_copies_a_limited_number_of_files_at_a_time() {
+    let sc = refused_list(Vec::new(), false);
+    let count = crate::git::FILES_COPIED_AT_ONCE;
+    for number in 0..count {
+        sc.write(
+            &format!("many/{number}.md"),
+            format!("{number}\n").as_bytes(),
+        );
+    }
+    let log = sc.root.join("copies.log");
+    let _wrapper = GitWrapper::install(
+        &sc.root,
+        &format!(
+            "case \" $* \" in *\" add --force \"*) pwd -P >> '{}';; esac",
+            log.display()
+        ),
+    );
+    let report = sc.publish(Selection::AllDirty);
+    assert!(report.rejected_paths.is_empty(), "{report:?}");
+    let saved = git_in(
+        &sc.remote,
+        &["ls-tree", "-r", "--name-only", "main", "many"],
+    );
+    assert_eq!(saved.lines().count(), count);
+    let folders = fs::read_to_string(&log).unwrap();
+    let folders: Vec<&str> = folders.lines().collect();
+    assert_eq!(folders.len(), 2, "{folders:?}");
+    assert_ne!(folders[0], folders[1]);
+    assert!(
+        folders
+            .iter()
+            .all(|folder| folder.contains("instafy-copies-")),
+        "{folders:?}"
+    );
+}
+
+/// A save by name stores a file as one that can be run when its owner may run
+/// it, as git does, and not when only its group may.
+#[cfg(unix)]
+#[test]
+fn a_save_by_name_takes_a_file_as_runnable_when_its_owner_may_run_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sc = refused_list(Vec::new(), false);
+    for (path, mode) in [("group.sh", 0o654), ("owner.sh", 0o744)] {
+        sc.write(path, b"echo\n");
+        fs::set_permissions(sc.ws.join(path), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let report = sc.publish(Selection::AllDirty);
+    assert!(report.rejected_paths.is_empty(), "{report:?}");
+    let listed = git_in(&sc.remote, &["ls-tree", "main", "group.sh", "owner.sh"]);
+    let modes: Vec<&str> = listed
+        .lines()
+        .filter_map(|line| line.split(' ').next())
+        .collect();
+    assert_eq!(modes, ["100644", "100755"], "{listed}");
+}
+
 /// An edit that is made while a refresh compares the folder with `main` stays
 /// one, and the checkout follows `main`.
 #[cfg(unix)]
@@ -7208,6 +7380,39 @@ fn a_stop_never_publishes_dismissed_work() {
         "{:?}",
         sc.remote_refs("refs/instafy/")
     );
+}
+
+/// What a stop leaves out is what its last look at the folder left out: one
+/// that looks again, after a dismissal, reports what the second look left out.
+#[cfg(unix)]
+#[test]
+fn a_stop_that_looks_twice_reports_what_the_second_look_left_out() {
+    for dismissed in [false, true] {
+        let sc = Scenario::new(Options::default());
+        let (_, reference) = parked_and_pushed(&sc);
+        // The parked commit's file is a pipe now, which git cannot store, and
+        // it is gone once the stop has fetched.
+        let pipe = sc.ws.join("x.rs");
+        fs::remove_file(&pipe).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .expect("mkfifo is available on Unix");
+        assert!(made.success());
+        let _gone = GitWrapper::install(
+            &sc.root,
+            &format!(
+                "case \" $* \" in *\" fetch \"*) rm -f '{}';; esac",
+                pipe.display()
+            ),
+        );
+        if dismissed {
+            git_in(&sc.remote, &["update-ref", "-d", &reference]);
+        }
+        let report = flush(&sc.ctx(true), false).unwrap();
+        let left_out: &[&str] = if dismissed { &[] } else { &["x.rs"] };
+        assert_eq!(report.left_out, left_out, "{report:?}");
+    }
 }
 
 /// A later runtime on the same checkout runs with a new origin id: the refs

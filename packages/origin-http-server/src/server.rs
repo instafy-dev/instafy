@@ -1413,6 +1413,40 @@ mod presence_tests {
         );
         server.stop().await.expect("stop");
     }
+
+    /// A start removes the copies that a save which died left, once no save
+    /// needs them, and keeps those of a save at work.
+    #[tokio::test]
+    async fn a_start_removes_the_copies_of_a_save_that_died() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        crate::test_support::init_workspace_repo(workspace.path());
+        let git_dir = crate::git::instafy_git_dir(workspace.path());
+        let [died, at_work] = [11u64, 1].map(|minutes| {
+            let copies = git_dir.join(format!("instafy-copies-{minutes}"));
+            std::fs::create_dir(&copies).unwrap();
+            let made = std::time::SystemTime::now() - Duration::from_secs(minutes * 60);
+            std::fs::File::open(&copies)
+                .unwrap()
+                .set_modified(made)
+                .unwrap();
+            copies
+        });
+        let mut config = presence_config(None);
+        config.workspace_root = workspace.path().to_path_buf();
+        config.enable_presence_heartbeat = false;
+        let mut server = OriginHttpServer::new(config).expect("server");
+        server.start().await.expect("start");
+        let deadline = time::Instant::now() + Duration::from_secs(10);
+        while died.exists() && time::Instant::now() < deadline {
+            time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !died.exists(),
+            "the copies of a save that died are still there"
+        );
+        assert!(at_work.exists());
+        server.stop().await.expect("stop");
+    }
 }
 
 #[cfg(test)]
