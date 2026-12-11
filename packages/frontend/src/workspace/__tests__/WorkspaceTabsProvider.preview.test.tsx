@@ -9,7 +9,7 @@ import { createInitialConversation, type ConversationState } from "../../convers
 import type { StudioPanel } from "../../screens/studio/types";
 import { publishChatParticipants, EMPTY_CHAT_PARTICIPANTS_SNAPSHOT } from "../../screens/studio/components/chatParticipantsStore";
 import { ConversationWorkspaceViews } from "../ConversationWorkspaceViews";
-import { openConversationPreview } from "../conversationSurfaces";
+import { closeConversationBrowser, openConversationPreview } from "../conversationSurfaces";
 import { ownPresentation, rememberOwnPresentation, resetFollowStoreForTests } from "../../screens/studio/components/previewHost/followStore";
 import { WorkspaceTabsProvider, useWorkspaceTabs } from "../WorkspaceTabsProvider";
 import { getTabIdForConversation, getTabIdForJobThread, getTabIdForPanel } from "../workspaceTabFactories";
@@ -203,6 +203,26 @@ describe("conversation preview tabs", () => {
     expect(api.conversationSurfaces.read(api.conversationWorkspaceScope).activeId).toBe("chat");
   });
 
+  it("closes a chat's Browser view from the view bar: the tab goes at once and Chat comes forward", async () => {
+    showViewBar = true;
+    await render({ conversationWorkspaceUserId: "user-a" });
+    const scope = api.conversationWorkspaceScope;
+    const header = () => container.querySelector('[data-testid="header-view-host"]')!;
+    // As ChatPanel's close does with its panel off screen: Chat comes forward, the view stays closed.
+    const close = vi.fn(() => api.conversationSurfaces.update(scope, closeConversationBrowser));
+    await act(async () => api.setConversationBrowser(scope, { available: true, attention: false, agentName: "Octo", close }));
+    await act(async () => header().querySelector<HTMLButtonElement>('[data-testid="conversation-subtab-browser"]')?.click());
+    expect(api.conversationSurfaces.read(scope).activeId).toBe("browser");
+    expect(header().querySelector('[data-testid="conversation-subtab-browser"]')?.getAttribute("aria-label")).toBe("Browser, Octo is using the browser");
+
+    await act(async () => header().querySelector<HTMLButtonElement>('[aria-label="Close Browser view"]')?.click());
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(api.conversationBrowser).toMatchObject({ available: false, agentName: "Octo" });
+    expect(header().querySelector('[data-testid="conversation-subtab-browser"]')).toBeNull();
+    expect(api.conversationSurfaces.read(scope)).toMatchObject({ activeId: "chat", resourceId: "browser" });
+    expect(header().querySelector('[data-testid="conversation-subtab-chat"]')?.getAttribute("aria-selected")).toBe("true");
+  });
+
   it("keeps a run's selected view and file navigation in the compact composer switcher", async () => {
     showViewBar = true;
     fixture.isLargeScreen = false;
@@ -255,6 +275,8 @@ describe("conversation preview tabs", () => {
     await openPreview("b");
     await render(props);
     await act(async () => api.openJobThreadTab({ conversationId: "b", jobId: "run-b" }));
+    // Named for what it shows, as the message menu's "Open steps in a tab" says.
+    expect(api.activeTab).toMatchObject({ kind: "jobThread", title: "Steps" });
     const runId = api.activeTabId;
     await act(async () => api.openConversationTab("a", { restoreWorkspace: true }));
     expect(api.activeTabId).toBe(reviewId);
@@ -739,28 +761,6 @@ describe("conversation preview tabs", () => {
     expect(ids()).toEqual(["a", "b", "c"]);
     expect(previews()).toEqual([]);
     expect(api.tabs.some((tab) => tab.kind === "panel" && tab.panel === "home")).toBe(true);
-  });
-
-  it("keeps or closes background-space tabs without resurrecting them on return", async () => {
-    const props = { conversationWorkspaceUserId: "user-a" };
-    save(["a", "b", "c"], "b");
-    await render(props);
-    expect(api.conversationTabsRestored).toBe(true);
-    fixture.projectId = projectB;
-    await render(props);
-    expect(api.conversationTabsRestored).toBe(false);
-    fixture.projectKey = projectB;
-    fixture.conversations = [conversation("x")]; fixture.activeConversationId = "x";
-    await render(props);
-    await act(async () => api.updateInactiveConversationTab(projectA, "b", "keep"));
-    await act(async () => api.updateInactiveConversationTab(projectA, "c", "close"));
-    expect(loadPersistedWorkspaceTabs()?.projects[projectA]).toMatchObject({ conversations: ["a", "b"] });
-    expect(loadPersistedWorkspaceTabs()?.projects[projectA]?.previewConversationId).toBeUndefined();
-    fixture.projectId = projectA; fixture.projectKey = projectA;
-    fixture.conversations = [conversation("a"), conversation("b"), conversation("c")]; fixture.activeConversationId = "a";
-    await render(props);
-    expect(ids()).toEqual(["a", "b"]); expect(previews()).toEqual([]);
-    expect(api.conversationTabsRestored).toBe(true);
   });
 
   it("restores each space's own preview and kept tabs", async () => {

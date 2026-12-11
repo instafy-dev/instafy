@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import readline from "node:readline";
 import { createBinder, discoverSites, trimEnd } from "../src/server.mjs";
 import { initSite, STARTER_NAMES } from "../src/init.mjs";
@@ -16,7 +16,8 @@ import { COMMAND_NAMES, safeText } from "../src/protocol.mjs";
 import { envNameRefusal } from "../src/executors/script.mjs";
 import { DEFAULT_AGENT_BUDGET_PER_HOUR } from "../src/budget.mjs";
 import { handlerHash, readTried, tryIntent } from "../src/try.mjs";
-import { checkReport } from "../src/check.mjs";
+import { cardTitle, cardWaits, checkReport, readSite } from "../src/check.mjs";
+import { cardArgs, cardCommand, inFolder, inSpace, lookAtPage, pageRecorded, previewPort, previewShows, shellWord } from "../src/preview-host.mjs";
 
 const HELP = `instafy-bind: a website plus a generic backend that turns clicks into typed intents.
 
@@ -32,6 +33,7 @@ Usage:
   instafy-bind doctor [dir]
   instafy-bind try <dir> <intent> [json-params] [--save] [--allow-local]
   instafy-bind check <dir> --expect "<item>,<item>,…" [--json]
+  instafy-bind card <dir> [--json]
 
 serve      Serve the site (or every subfolder with a bound.json) with the binder endpoints under
            __bind/. Prints share URLs with the viewer token: #k=... for pages that load __bind/client.js,
@@ -48,7 +50,8 @@ serve      Serve the site (or every subfolder with a bound.json) with the binder
            given). --agent-conversation <id> uses an existing conversation instead. --agent-budget caps Octo
            turns per site per hour (repairs included). --dry-run prints those prompts instead.
            --detach: start the binder in the background (its own session, output to --log, default
-           <tmp>/instafy-bind-<port>.log), wait until it answers, print where it serves and exit. A server
+           <tmp>/instafy-bind-<port>.log), wait until it answers as itself, print where it serves and exit. A
+           binder of this folder already serving on the port is kept; another server there is refused. A server
            started in an agent turn without it stops when the turn ends.
            In a folder of an Instafy space, the binder saves the data files it writes for clicks (records,
            data/version.json): it commits them to the space's checkout a few seconds after the last write, and
@@ -56,14 +59,40 @@ serve      Serve the site (or every subfolder with a bound.json) with the binder
 init       Write a starter bound.json, index.html and handlers/hello.mjs. --starter <name>: a themed page instead,
            with theme.css and site.js (compare 2-8 options; ranked a top-N; timeline days or steps in time;
            checklist ticks; blank anything else). You design the content in data.json and app.js. Existing
-           files are kept; --force overwrites them.
+           files are kept; --force overwrites them. In a space a starter's next step is the check, which posts
+           the page's card while no preview shows the folder; for a folder with no starter content, while no
+           preview shows it, the next step is the command that serves the page and posts its card in Studio.
 check      Does the site show every item the request named (each product, stop or entry)? Reads the text of its
-           HTML pages and every value in its data files (data.json, data/**/*.json), and lists the items it does
-           not show. On a page of options (the compare and ranked starters' data.json) it also lists values that
-           only say nothing ("—", "n/a"), values without the page and day they were read, and a filter that
-           would count a row whose value is unknown; and it notes the rows a filter lists apart. Exit 1 when an
-           item is missing or a value needs fixing, 2 when there is nothing to check. Items: --expect, plus an
-           "expect" array in data.json. Run it before telling anyone the page is done.
+           HTML pages, every value in its data files (data.json, data/**/*.json), and in its own scripts the text
+           they pass to site.h and site.head (a blank page's app.js) and the strings of their lists and objects;
+           lists the items no file of the site names. On a page of options (the compare and ranked starters'
+           data.json) it also lists values that only say nothing ("—", "n/a"), values without the page and day
+           they were read, and a filter that would count a row whose value is unknown; and it notes the rows a
+           filter lists apart. On any page it lists a source line drawn by hand (class "trust") that links no
+           page, unless it says "not checked", and a fact with its source and no page; and each line that says
+           "checked <date>" or "seen <date>" in typed words, linked or not, with the words to delete: site.trust
+           and site.cite write those from how a fact's page was read ("viewer"). Exit 1 when an item is
+           missing, a value or a source line needs fixing; 2 when there is nothing to check. It also fails a page
+           that loads a file from outside its folder (a page is served from its own folder) and names the init
+           command that gives it its own files. Items: --expect, plus an "expect" array in data.json. Run it
+           before telling anyone the page is done. In a space, while no preview shows the site, a check that
+           passes on a new page (one whose card was never opened) serves it and posts its card itself, and any
+           other check names the command that does as its next step: a failing check never holds the card back,
+           except for a page that loads files from outside its folder and one with typed "checked <date>" or
+           "seen <date>" words, whose card waits until they are deleted (rewording never passes; the card's own
+           command names them too, and posts no card). An item whose words a script holds where the check
+           cannot place them (or fetches from another site) is looked for on the page as drawn, in the same step:
+           where the page is served (a new page's card is posted first, as a passing check posts it), the page
+           check (\`instafy preview check\`) loads it, and the check answers with what it drew, failing (1) for
+           an item it doesn't draw or an error on it, and saying it cannot tell (2) when nothing could look at it.
+           It names each line that sets HTML from a string (innerHTML), which never fails the page. A
+           comparison's check ends with one line for the reply ("The page shows 1 of 9 values: …"; --json:
+           for_the_reply): how many of its values the page shows, in all and per column.
+card       The card step a check that passes takes, without the check: in a space, for a page whose card was
+           never opened, while no preview shows it, it serves the page and posts its card, titled from the page.
+           As for a check, none for a page that loads files from outside its folder, or that says "checked
+           <date>" or "seen <date>" in typed words (it answers with the check's lines for them). Exit 0 when it
+           posted the card, 1 when the card's command failed, 2 when there is no card to post.
 command    Push a command (select, highlight, toast, reload) to every open viewer. Uses the
            admin token in .bind/admin-token.
 confirm    Approve (or --no: decline) jobs waiting for confirmation.
@@ -73,7 +102,8 @@ try        Run one script intent as a viewer's click would (same input, environm
            Nothing is written to the site. Run it for every script intent before telling anyone the site works.
            --save: also store the accepted records in the site, exactly as a click's would be (same checks,
            provenance and merge), so the page opens with the values, each with its source and age. Use it to fill
-           a new page (one try per item); a served page shows them after \`command <dir> reload '{}'\`.
+           a new page (one try per item). In a space every open page shows them once the change is saved;
+           elsewhere a served page shows them after \`command <dir> reload '{}'\`.
 `;
 
 function parseArgs(argv) {
@@ -119,6 +149,15 @@ function detachedServeArgs(argv) {
   return out;
 }
 
+/** The folder's real path, or the path itself when it cannot be resolved. */
+function realOr(dir) {
+  try {
+    return fs.realpathSync(path.resolve(String(dir)));
+  } catch {
+    return path.resolve(String(dir));
+  }
+}
+
 async function serveDetached(dir, flags) {
   const port = flags.port === undefined ? 4180 : Number(flags.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) fail("--detach needs a fixed --port");
@@ -132,16 +171,39 @@ async function serveDetached(dir, flags) {
   fs.closeSync(fd);
   child.unref();
   const host = flags.host || "127.0.0.1";
+  const folder = realOr(dir);
+  // A gallery answers under each site's folder: ask the first one.
+  let prefix = "";
+  try {
+    prefix = discoverSites(dir, { plain: true })[0]?.prefix ?? "";
+  } catch {
+    // the binder says why in its log
+  }
+  const running = () => child.exitCode === null && child.signalCode === null;
   const deadline = Date.now() + 20_000;
   let up = false;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) break;
+  // Whether something else answered on the port: another site's server, or another binder.
+  let other = false;
+  // A binder of this same folder that was already serving on the port (an earlier --detach): it is kept.
+  let earlier = null;
+  while (Date.now() < deadline && running()) {
     try {
-      const response = await fetch(`http://${host.includes(":") ? `[${host}]` : host}:${port}/__bind/health`);
-      if (response.status < 500) {
-        up = true;
-        break;
+      const response = await fetch(`http://${host.includes(":") ? `[${host}]` : host}:${port}${prefix}/__bind/health`, { signal: AbortSignal.timeout(2_000) });
+      // Only this site's own binder counts: the folder it serves and the process it runs in. The child started here
+      // while it still runs, or a binder of this same folder that already held the port, whose answer is never taken
+      // for the child's. Any other answer on the port is another server, never this site being served.
+      const binder = (await response.json().catch(() => null))?.binder;
+      if (response.ok && binder && realOr(binder.root) === folder && Number.isInteger(binder.pid)) {
+        if (binder.pid === child.pid && running()) {
+          up = true;
+          break;
+        }
+        if (binder.pid !== child.pid) {
+          earlier = binder.pid;
+          break;
+        }
       }
+      other = true;
     } catch {
       // not listening yet
     }
@@ -154,7 +216,22 @@ async function serveDetached(dir, flags) {
       return "";
     }
   };
-  if (!up) fail(`the background binder did not start (log ${logFile}):\n${tail()}`);
+  if (!up) {
+    // A binder that never answered as itself is not left running in the background.
+    if (running()) {
+      try {
+        process.kill(child.pid, "SIGTERM");
+      } catch {
+        // already gone
+      }
+    }
+    if (earlier !== null) {
+      process.stdout.write(`instafy-bind already serves ${dir} on port ${port} in the background (pid ${earlier}); it keeps running after this turn.\n`);
+      return;
+    }
+    if (other) fail(`port ${port} is in use by another server, so ${dir} is not served there; pick another --port (log ${logFile}):\n${tail()}`);
+    fail(`the background binder did not start (log ${logFile}):\n${tail()}`);
+  }
   process.stdout.write(`instafy-bind serving ${dir} on port ${port} in the background (pid ${child.pid}; log ${logFile}); it keeps running after this turn.\n`);
   const shown = tail().split("\n").filter((line) => /show it in Studio|public link|agent executor|intents:/.test(line));
   for (const line of shown) process.stdout.write(`${line}\n`);
@@ -260,7 +337,7 @@ async function serve(dir, flags) {
     url: binder.shareUrl(site),
     intents: [...site.runnable],
     unavailable: site.unavailable,
-    ...(binder.preview ? { preview_command: previewCommand(listenPort, site) } : {}),
+    ...(binder.preview ? { preview_command: previewCommand(listenPort, site, binder.root) } : {}),
     ...(flags["public-url"]?.length ? { public_urls: flags["public-url"].map((origin) => binder.shareUrl(site, trimEnd(origin, "/"))) } : {}),
   }));
   if (json) {
@@ -296,11 +373,85 @@ async function serve(dir, flags) {
   process.on("SIGTERM", stop);
 }
 
-/** The `instafy preview open` command that shows one site of this binder in Studio's preview card. */
-function previewCommand(port, site) {
+/** The command that serves the site in `dir` and posts its card, while no preview shows it: in a space's workspace, for
+ *  a folder `serve` shows as one site (not a folder of sites, nor a folder with no page). Otherwise null. */
+function cardStep(dir) {
+  if (!inSpace(dir)) return null;
+  let sites = [];
+  try {
+    sites = discoverSites(dir, { plain: true });
+  } catch {
+    return null;
+  }
+  return sites.length === 1 && sites[0].prefix === "" && !previewShows(dir) ? cardCommand(dir) : null;
+}
+
+// How long the card's command may take: it may wait for another preview command on this machine, then for the site to
+// answer, then for its picture.
+const CARD_TIMEOUT_MS = 300_000;
+
+/** The card's step for the site in `dir`, taken by a check that passes: its command, run in the site's folder and titled
+ *  from the page. `{ ok, title, command, output, error }`: whether it posted the card, the card's title, the command as
+ *  a shell would say it, what it printed, and why it did not. */
+function postCard(dir) {
+  const title = cardTitle(dir);
+  const command = cardCommand(dir, title);
+  const run = spawnSync("instafy", cardArgs(title), { cwd: dir, env: process.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: CARD_TIMEOUT_MS });
+  const output = String(run.stdout ?? "").trim();
+  if (!run.error && run.status === 0) return { ok: true, title, command, output };
+  const said = String(run.stderr || run.stdout || "").trim().split("\n").slice(-3).join(" ").trim();
+  const error = run.error?.code === "ENOENT" ? "the instafy command was not found" : run.error ? run.error.message : said || `its command ended with ${run.signal ?? `exit ${run.status}`}`;
+  return { ok: false, title, command, output, error };
+}
+
+/** `card <dir>`: the card's step a check that passes takes, without the check, for a page that never had a card (the
+ *  runtime takes it for a page a turn left without one). As for a check, nothing is posted for a page the space's record
+ *  of its pages holds (its card was opened before: another chat's page, or one a person stopped), while a preview shows
+ *  the folder, outside a space, for a folder the binder does not serve as one page, or for a page that loads files from
+ *  outside its folder (the check's own reading of it): served from its own folder it can't load them, so, as for the
+ *  check, its card waits until it loads its own. Nor for a page that says "checked <date>" or "seen <date>" in typed
+ *  words: as for the check, its card waits until they are deleted, and the answer is the check's own lines for them
+ *  (`typed` in --json). `{ exit, lines }`: 0 posted, 1 its command failed, 2 no card to post, with why. */
+const TYPED_WORDS_HOLD = 'it says "checked <date>" or "seen <date>" in typed words';
+function cardReport(dir, { json = false } = {}) {
+  const none = !inSpace(dir)
+    ? "the folder is not in a space"
+    : pageRecorded(dir)
+      ? "its card was opened before"
+      : previewShows(dir)
+        ? "a preview shows it"
+        : cardStep(dir) === null
+          ? "the binder serves no one page from this folder"
+          : readSite(dir).outside.length
+            ? "it loads files from outside its folder"
+            : null;
+  if (none) return { exit: 2, lines: [json ? JSON.stringify({ posted: false, reason: none }) : `No card to post: ${none}.`] };
+  const waits = cardWaits(dir);
+  if (waits) return { exit: 2, lines: json ? [JSON.stringify({ posted: false, reason: TYPED_WORDS_HOLD, typed: waits.typed })] : [`No card to post: ${TYPED_WORDS_HOLD}.`, ...waits.lines] };
+  const posted = postCard(dir);
+  const exit = posted.ok ? 0 : 1;
+  if (json) {
+    let answer = posted.output;
+    try {
+      answer = JSON.parse(posted.output);
+    } catch {
+      /* its words */
+    }
+    return { exit, lines: [JSON.stringify({ posted: posted.ok, title: posted.title, command: posted.command, ...(posted.ok ? { answer } : { error: posted.error }) })] };
+  }
+  if (posted.ok) return { exit, lines: [`Posted its card: ran ${posted.command}, which answered:`, ...(posted.output ? posted.output.split("\n") : [])] };
+  return { exit, lines: [`The card was not posted: ${posted.error}.`, `next: post its card: ${posted.command}`] };
+}
+
+/** The `instafy preview open` command that shows one site of the binder serving `root` in Studio's preview card. */
+function previewCommand(port, site, root) {
   // Printed for a shell: keep the title inside double quotes without anything the shell would expand.
   const title = String(site.title || site.name).replace(/["$`\\\s]+/g, " ").trim().slice(0, 120) || site.name;
-  return `instafy preview open --port ${port}${site.prefix ? ` --path ${site.prefix}/` : ""} --title "${title}"`;
+  const open = `instafy preview open --port ${port}${site.prefix ? ` --path ${site.prefix}/` : ""} --title "${title}"`;
+  // In a space the preview records the folder its site is served from, and how to serve it again after a sleep: run in
+  // the folder this binder serves, with --serve-cmd, it records that folder (the CLI reads the folder it runs in), so a
+  // check of the site knows its card is up.
+  return inSpace(root) ? inFolder(path.relative(process.cwd(), root), `${open} --serve-cmd 'instafy bind serve . --port ${port} --preview'`) : open;
 }
 
 function locate(dir) {
@@ -308,8 +459,12 @@ function locate(dir) {
   if (!found) fail(`no running binder for ${dir} (start one with: instafy-bind serve <dir>)`);
   const abs = fs.realpathSync(path.resolve(dir));
   const sites = found.state.sites || [];
-  const site = sites.find((s) => fs.existsSync(s.dir) && fs.realpathSync(s.dir) === abs) || (sites.length === 1 ? sites[0] : null);
-  if (!site) fail(`${dir} is a gallery; name one site folder (${sites.map((s) => s.name).join(", ")})`);
+  // The binder's own folder names its one site (a folder of sites that holds only one). Any other folder below it that
+  // is none of its sites is a page something else serves: a command for it would reach this binder's viewers instead.
+  const atRoot = fs.realpathSync(found.root) === abs;
+  const site = sites.find((s) => fs.existsSync(s.dir) && fs.realpathSync(s.dir) === abs) || (atRoot && sites.length === 1 ? sites[0] : null);
+  if (!site && atRoot) fail(`${dir} is a gallery; name one site folder (${sites.map((s) => s.name).join(", ")})`);
+  if (!site) fail(`no running binder serves ${dir} (the binder above it serves ${sites.map((s) => s.name).join(", ") || "no site"})`);
   return { url: found.state.url, root: found.root, site };
 }
 
@@ -503,7 +658,21 @@ async function main() {
       }
       for (const file of result.written) process.stdout.write(`wrote ${path.join(rest[0], file)}\n`);
       for (const file of result.skipped) process.stdout.write(`kept  ${path.join(rest[0], file)} (exists; --force overwrites)\n`);
-      if (flags.starter) process.stdout.write(`next: put the real content in ${path.join(rest[0], flags.starter === "blank" ? "app.js" : "data.json")}, then instafy-bind serve ${rest[0]}\n`);
+      // In a space the page ends with its card, posted by the command that also serves it, unless a preview already
+      // shows the folder (a page made before: an edit needs no new card); anywhere else the binder runs on its own, and
+      // serving the site is the next step. A page with content to check gets its card from the check: one that passes
+      // posts it, and one that fails names its command, so it never holds the card back (but for the two findings whose
+      // card waits: files from outside the folder, and typed "checked <date>" or "seen <date>"). Named here as well, the
+      // card was asked for twice, the second time under another title.
+      const content = flags.starter ? path.join(rest[0], flags.starter === "blank" ? "app.js" : "data.json") : null;
+      if (inSpace(rest[0])) {
+        const steps = [
+          content && `put the real content in ${content}`,
+          !content && !previewShows(rest[0]) && `post its card: ${cardCommand(rest[0])}`,
+          content && `check it (\`instafy bind check ${shellWord(rest[0])} --expect "<item>,<item>"\`)`,
+        ].filter(Boolean);
+        if (steps.length) process.stdout.write(`next: ${[steps.slice(0, -1).join(", "), steps.at(-1)].filter(Boolean).join(", then ")}\n`);
+      } else if (content) process.stdout.write(`next: put the real content in ${content}, then instafy-bind serve ${rest[0]}\n`);
       else process.stdout.write(`next: instafy-bind serve ${rest[0]}   (add --dry-run to see agent prompts without an Instafy login)\n`);
       return;
     }
@@ -518,7 +687,24 @@ async function main() {
       if (!rest[0]) fail('usage: instafy-bind check <dir> --expect "<item>,<item>" [--json]', 64);
       let report;
       try {
-        report = checkReport(rest[0], flags.expect ?? [], { json: Boolean(flags.json) });
+        // a new page's check posts its card; a page the space's record holds had one, and its check only names the command.
+        // An item it can't read in the files is looked for on the page as drawn, where that card or a preview serves it.
+        report = checkReport(rest[0], flags.expect ?? [], {
+          json: Boolean(flags.json), card: cardStep(rest[0]), post: pageRecorded(rest[0]) ? null : () => postCard(rest[0]),
+          look: (port) => lookAtPage(port), served: () => previewPort(rest[0]),
+        });
+      } catch (error) {
+        fail(error.message, 64);
+      }
+      process.stdout.write(`${report.lines.join("\n")}\n`);
+      process.exitCode = report.exit;
+      return;
+    }
+    case "card": {
+      if (!rest[0]) fail("usage: instafy-bind card <dir> [--json]", 64);
+      let report;
+      try {
+        report = cardReport(rest[0], { json: Boolean(flags.json) });
       } catch (error) {
         fail(error.message, 64);
       }

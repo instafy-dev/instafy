@@ -17,7 +17,7 @@ async function mountCompactBrowserChrome(
     import { BrowserStatusPill } from "/src/screens/studio/components/BrowserChromeShell.tsx";
     import { BrowserExpandButton } from "/src/screens/studio/components/BrowserExpandButton.tsx";
     import { ConversationSurfaceTabs } from "/src/workspace/ConversationSurfaceLayout.tsx";
-    import { BrowserTransportSelector } from "/src/screens/studio/components/PersonalBrowserSurface.tsx";
+    import { BrowserLocationOptions } from "/src/screens/studio/components/PersonalBrowserSurface.tsx";
     import { RemoteBrowserMobileKeyboard } from "/src/screens/studio/components/RemoteBrowserMobileKeyboard.tsx";
     import { SharedBrowserSessionControl } from "/src/screens/studio/components/SharedBrowserSessionControl.tsx";
     import { SharedBrowserChrome } from "/src/screens/studio/components/SharedBrowserChrome.tsx";
@@ -61,6 +61,7 @@ async function mountCompactBrowserChrome(
       const [optionsOpen, setOptionsOpen] = React.useState(false);
       const [expanded, setExpanded] = React.useState(false);
       const [keyboardHeight, setKeyboardHeight] = React.useState(0);
+      const [keyboardSlot, setKeyboardSlot] = React.useState(null);
       const compact = shouldUseCompactBrowserChrome({
         containerWidth: window.innerWidth,
         compactViewport: window.innerWidth < 640,
@@ -74,9 +75,8 @@ async function mountCompactBrowserChrome(
       const localControlOwner = agentControls
         ? { kind: "agent", displayName: "Octo with a very long agent name" }
         : { kind: "human" };
-      const transport = h(BrowserTransportSelector, {
+      const location = h(BrowserLocationOptions, {
         checked: true,
-        compact,
         mode: "shared",
         onModeChange: () => {},
         personalAvailable: true,
@@ -113,16 +113,17 @@ async function mountCompactBrowserChrome(
           onReload: () => {},
           onFocusPage: () => {},
           onClearError: () => {},
-          toolbarLeading: transport,
           toolbarStatus: h(BrowserStatusPill, {
             compact,
             detail: "Shared Browser is connected and ready.",
             state: "ready",
             testId: "browser-session-status",
           }),
-          toolbarActions: (compactNavigation) => h(React.Fragment, null, collaboration, h(SharedBrowserSessionControl, {
+          toolbarActions: (compactNavigation) => h(React.Fragment, null, collaboration,
+            h("span", { ref: setKeyboardSlot, className: "contents" }), h(SharedBrowserSessionControl, {
             runtimeId: "fixture-runtime", resumeUrl: null, open: optionsOpen, onOpenChange: setOptionsOpen,
             busy: false, candidates: [], error: null, canStart: false, onChoose: () => {}, onStart: () => {}, onRefresh: () => {},
+            location,
             actions: compact ? h(React.Fragment, null, compactNavigation,
               h(BrowserExpandButton, { expanded, showLabel: true, onPress: () => setExpanded(!expanded) })) : null,
           }), compact ? null : h(BrowserExpandButton, { expanded, onPress: () => setExpanded(!expanded) })),
@@ -131,8 +132,11 @@ async function mountCompactBrowserChrome(
         }),
         h("div", { "data-testid": "keyboard-layout-stage", style: { position: "relative", height: 240 } },
           h("div", { "data-testid": "keyboard-layout-viewer", style: { position: "absolute", inset: 0, bottom: keyboardHeight } }),
+          // The touch keyboard is there while the person controls the page;
+          // its icon goes in the toolbar, as in the browser view.
           h(RemoteBrowserMobileKeyboard, {
-            enabled: true,
+            enabled: ${interactive},
+            triggerPortalTarget: keyboardSlot,
             onOccupiedHeightChange: setKeyboardHeight,
             onMessage: (message) => window.__remoteKeyboardMessages.push(message),
           }),
@@ -254,20 +258,24 @@ for (const width of [320, 360, 390]) {
     expect(geometry.address?.width ?? 0).toBeGreaterThanOrEqual(96);
     expect(geometry.collaboration!.left - geometry.address!.right).toBeCloseTo(4, 1);
     expect(geometry.options!.left - geometry.collaboration!.right).toBeCloseTo(8, 1);
-    for (const target of [geometry.address, geometry.collaboration, geometry.locationMenu, geometry.options]) {
+    // Where the browser runs is in Options, not the toolbar.
+    expect(geometry.locationMenu).toBeNull();
+    for (const target of [geometry.address, geometry.collaboration, geometry.options]) {
       expect(target!.top - geometry.chrome!.top).toBeGreaterThanOrEqual(4);
       expect(geometry.chrome!.bottom - target!.bottom).toBeGreaterThanOrEqual(4);
     }
     expect(Math.abs((geometry.collaboration!.top + geometry.collaboration!.bottom) / 2 - (geometry.address!.top + geometry.address!.bottom) / 2)).toBeLessThanOrEqual(1);
-    for (const target of [geometry.collaboration, geometry.browserTab, geometry.locationMenu, geometry.options]) {
+    for (const target of [geometry.collaboration, geometry.browserTab, geometry.options]) {
       expect(target).not.toBeNull();
       expect(target!.height).toBeGreaterThanOrEqual(32);
       expect(target!.left).toBeGreaterThanOrEqual(0);
       expect(target!.right).toBeLessThanOrEqual(width);
     }
     expect(geometry.tabPicker).not.toBeNull();
-    expect(geometry.tabPicker!.height).toBeGreaterThanOrEqual(44);
-    expect(geometry.tabPicker!.width).toBeGreaterThanOrEqual(44);
+    // A narrow viewport still has a fine pointer here: use the shared 32px
+    // toolbar target. The coarse-pointer cases below retain the 44px minimum.
+    expect(geometry.tabPicker!.height).toBeGreaterThanOrEqual(32);
+    expect(geometry.tabPicker!.width).toBeGreaterThanOrEqual(32);
     expect(geometry.tabPicker!.left).toBeGreaterThanOrEqual(0);
     expect(geometry.tabPicker!.right).toBeLessThanOrEqual(width);
     expect(geometry.tabPicker!.top).toBeGreaterThanOrEqual(geometry.chrome!.top);
@@ -367,7 +375,8 @@ for (const counts of [{ participantCount: 4, pageCount: 3 }, { participantCount:
       expect(geometry.address?.width ?? 0).toBeGreaterThanOrEqual(96);
       expect(geometry.collaboration!.left - geometry.address!.right).toBeCloseTo(4, 1);
       expect(geometry.options!.left - geometry.collaboration!.right).toBeCloseTo(8, 1);
-      for (const target of [geometry.address, geometry.collaboration, geometry.tabPicker, geometry.locationMenu, geometry.options]) {
+      expect(geometry.locationMenu).toBeNull();
+      for (const target of [geometry.address, geometry.collaboration, geometry.tabPicker, geometry.options]) {
         expect(target).not.toBeNull();
         expect(target!.height).toBeGreaterThanOrEqual(44);
         expect(target!.width).toBeGreaterThanOrEqual(44);
@@ -376,6 +385,62 @@ for (const counts of [{ participantCount: 4, pageCount: 3 }, { participantCount:
         expect(target!.top - geometry.chrome!.top).toBeGreaterThanOrEqual(4);
         expect(geometry.chrome!.bottom - target!.bottom).toBeGreaterThanOrEqual(4);
       }
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+// A local test: a floating "Keyboard" button sat over the page on a phone. The icon fits the toolbar at its
+// narrowest, with many people and tabs too.
+const KEYBOARD_TOOLBARS = [
+  { width: 320, counts: { participantCount: 4, pageCount: 3 } },
+  { width: 390, counts: { participantCount: 4, pageCount: 3 } },
+  { width: 320, counts: { participantCount: 32, pageCount: 24 } },
+] as const;
+for (const { width, counts } of KEYBOARD_TOOLBARS) {
+  test(`puts the touch keyboard's icon in the ${width}px toolbar with ${counts.participantCount} participants, never over the page`, async ({ browser, baseURL }) => {
+    const context = await browser.newContext({ baseURL, hasTouch: true, viewport: { width, height: 800 } });
+    try {
+      const page = await context.newPage();
+      await mountCompactBrowserChrome(page, true, counts);
+      const chrome = page.getByTestId("shared-browser-chrome");
+      const stage = page.getByTestId("keyboard-layout-stage");
+      const trigger = chrome.getByTestId("shared-browser-mobile-keyboard-open");
+      await expect(trigger).toBeVisible();
+      await expect(trigger).toHaveAccessibleName("Open remote keyboard");
+      await expect(trigger).toHaveText("");
+      await expect(stage.getByRole("button")).toHaveCount(0);
+
+      const geometry = await browserChromeGeometry(page);
+      const icon = await trigger.boundingBox();
+      expect(geometry.coarse).toBe(true);
+      expect(geometry.chromeFits).toBe(true);
+      expect(geometry.documentWidth).toBeLessThanOrEqual(width);
+      expect(geometry.address?.width ?? 0).toBeGreaterThanOrEqual(96);
+      // Between the people in the browser and its options, as in a shared tab.
+      expect(icon!.x - geometry.collaboration!.right).toBeCloseTo(8, 1);
+      expect(geometry.options!.left - (icon!.x + icon!.width)).toBeCloseTo(8, 1);
+      expect(Math.min(icon!.width, icon!.height)).toBeGreaterThanOrEqual(44);
+      expect(icon!.y - geometry.chrome!.top).toBeGreaterThanOrEqual(4);
+      expect(geometry.chrome!.bottom - (icon!.y + icon!.height)).toBeGreaterThanOrEqual(4);
+
+      // Its bar opens over the bottom of the page, and the page makes room.
+      await trigger.tap();
+      const input = page.getByTestId("shared-browser-mobile-keyboard-input");
+      await expect(input).toBeFocused();
+      await expect(chrome.getByTestId("shared-browser-mobile-keyboard-open")).toHaveCount(0);
+      const bar = await page.getByTestId("shared-browser-mobile-keyboard").boundingBox();
+      const stageBox = await stage.boundingBox();
+      expect(bar!.y).toBeGreaterThanOrEqual(stageBox!.y);
+      expect(bar!.y + bar!.height).toBeLessThanOrEqual(stageBox!.y + stageBox!.height);
+      await expect.poll(async () => {
+        const viewer = await page.getByTestId("keyboard-layout-viewer").boundingBox();
+        return Boolean(viewer && viewer.y + viewer.height <= bar!.y);
+      }).toBe(true);
+      await page.getByTestId("shared-browser-mobile-keyboard-close").tap();
+      await expect(trigger).toBeVisible();
+      await expect.poll(async () => (await page.getByTestId("keyboard-layout-viewer").boundingBox())?.height).toBe(240);
     } finally {
       await context.close();
     }
@@ -432,11 +497,17 @@ test("keeps the unified browser address usable at tablet portrait width", async 
 
   const chrome = page.getByTestId("shared-browser-chrome");
   const address = page.getByTestId("shared-browser-address");
-  const transport = page.getByTestId("browser-transport-selector");
 
-  await expect(transport).toHaveAttribute("data-compact", "true");
   await expect(chrome).toBeVisible();
   await expect(address).toBeVisible();
+  // Enter in the address goes; there is no Go button beside it.
+  await expect(chrome.getByTestId("shared-browser-go")).toHaveCount(0);
+  await expect(chrome.getByTestId("browser-location-menu")).toHaveCount(0);
+  await page.getByTestId("shared-browser-sessions-toggle").click();
+  const options = page.getByRole("dialog", { name: "Browser options" });
+  await expect(options.getByRole("group", { name: "Browser location" })).toBeVisible();
+  await expect(options.getByTestId("browser-transport-shared")).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
 
   const geometry = await page.evaluate(() => {
     const chromeElement = document.querySelector<HTMLElement>(
@@ -457,48 +528,87 @@ test("keeps the unified browser address usable at tablet portrait width", async 
   expect(geometry.addressWidth).toBeGreaterThanOrEqual(96);
 });
 
-test("uses one real Chromium action per mobile keyboard control key", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await mountCompactBrowserChrome(page);
-
-  const keyboard = page.getByTestId("shared-browser-mobile-keyboard");
-  await keyboard.evaluate((element) => {
-    element.style.setProperty("display", "flex", "important");
+test("keyboard history actions preserve the draft and return to the toolbar focus order", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.addInitScript(() => {
+    localStorage.setItem("instafy:browser-address-history:v1:component-browser-user", JSON.stringify([
+      { url: "https://history.example.test/", title: "History review", lastVisitedAt: Date.now() },
+    ]));
   });
-  await page.getByTestId("shared-browser-mobile-keyboard-open").click();
-  const input = page.getByTestId("shared-browser-mobile-keyboard-input");
-  await expect(input).toBeFocused();
-  await expect(input).toHaveAttribute("autocapitalize", "none");
-  await expect(input).toHaveAttribute("autocorrect", "off");
-  await expect(input).toHaveAttribute("spellcheck", "false");
-  // The app input reserves its measured footer; it does not cover the remote
-  // surface. This fixture substitutes the transport, not the keyboard control.
-  await expect.poll(async () => {
-    const viewer = await page.getByTestId("keyboard-layout-viewer").boundingBox();
-    const bar = await keyboard.boundingBox();
-    return Boolean(viewer && bar && viewer.height > 100 && viewer.y + viewer.height <= bar.y);
-  }).toBe(true);
+  await mountCompactBrowserChrome(page, true);
+  const address = page.getByTestId("shared-browser-address");
+  const clear = page.getByRole("button", { name: "Clear recent sites", exact: true });
+  await address.fill("history");
+  await address.press("ArrowDown");
+  await address.press("Tab");
+  await expect(clear).toBeFocused();
+  await expect(address).toHaveValue("history");
+  await page.keyboard.press("Shift+Tab");
+  await expect(address).toBeFocused();
+  await address.press("Tab");
+  await page.keyboard.press("Escape");
+  await expect(address).toBeFocused();
+  await expect(clear).toBeHidden();
+  await address.press("ArrowDown");
+  await address.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(page.getByTestId("shared-browser-collaboration-toggle")).toBeFocused();
+  await expect(clear).toBeHidden();
+  await address.fill("history");
+  await address.press("Tab");
+  await expect(clear).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(address).toBeFocused();
+  await expect(clear).toBeHidden();
+  expect(await page.evaluate(() => localStorage.getItem("instafy:browser-address-history:v1:component-browser-user"))).toBeNull();
+  expect(await page.evaluate(() => (window as Window & { __browserNavigations?: unknown[] }).__browserNavigations)).toEqual([]);
+});
 
-  await input.press("Backspace");
-  await input.press("Enter");
-  await input.pressSequentially("a");
+test("uses one real Chromium action per mobile keyboard control key", async ({ browser, baseURL }) => {
+  // A touch utility: a coarse pointer shows its icon, and then its bar.
+  const context = await browser.newContext({ baseURL, hasTouch: true, viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  try {
+    await mountCompactBrowserChrome(page, true);
 
-  const messages = await page.evaluate(
-    () =>
-      (window as Window & { __remoteKeyboardMessages?: Record<string, unknown>[] })
-        .__remoteKeyboardMessages ?? [],
-  );
-  expect(messages.filter((message) => message.type === "key")).toEqual([
-    expect.objectContaining({ kind: "rawKeyDown", key: "Backspace" }),
-    expect.objectContaining({ kind: "keyUp", key: "Backspace" }),
-    expect.objectContaining({ kind: "keyDown", key: "Enter", text: "\r" }),
-    expect.objectContaining({ kind: "keyUp", key: "Enter", text: "" }),
-  ]);
-  expect(messages.filter((message) => message.type === "text")).toEqual([
-    { type: "text", text: "a" },
-  ]);
-  await page.getByTestId("shared-browser-mobile-keyboard-close").click();
-  await expect.poll(async () => (await page.getByTestId("keyboard-layout-viewer").boundingBox())?.height).toBe(240);
+    const keyboard = page.getByTestId("shared-browser-mobile-keyboard");
+    await page.getByTestId("shared-browser-mobile-keyboard-open").click();
+    const input = page.getByTestId("shared-browser-mobile-keyboard-input");
+    await expect(input).toBeFocused();
+    await expect(input).toHaveAttribute("autocapitalize", "none");
+    await expect(input).toHaveAttribute("autocorrect", "off");
+    await expect(input).toHaveAttribute("spellcheck", "false");
+    // The app input reserves its measured footer; it does not cover the remote
+    // surface. This fixture substitutes the transport, not the keyboard control.
+    await expect.poll(async () => {
+      const viewer = await page.getByTestId("keyboard-layout-viewer").boundingBox();
+      const bar = await keyboard.boundingBox();
+      return Boolean(viewer && bar && viewer.height > 100 && viewer.y + viewer.height <= bar.y);
+    }).toBe(true);
+
+    await input.press("Backspace");
+    await input.press("Enter");
+    await input.pressSequentially("a");
+
+    const messages = await page.evaluate(
+      () =>
+        (window as Window & { __remoteKeyboardMessages?: Record<string, unknown>[] })
+          .__remoteKeyboardMessages ?? [],
+    );
+    expect(messages.filter((message) => message.type === "key")).toEqual([
+      expect.objectContaining({ kind: "rawKeyDown", key: "Backspace" }),
+      expect.objectContaining({ kind: "keyUp", key: "Backspace" }),
+      expect.objectContaining({ kind: "keyDown", key: "Enter", text: "\r" }),
+      expect.objectContaining({ kind: "keyUp", key: "Enter", text: "" }),
+    ]);
+    expect(messages.filter((message) => message.type === "text")).toEqual([
+      { type: "text", text: "a" },
+    ]);
+    await page.getByTestId("shared-browser-mobile-keyboard-close").click();
+    await expect.poll(async () => (await page.getByTestId("keyboard-layout-viewer").boundingBox())?.height).toBe(240);
+  } finally {
+    await context.close();
+  }
 });
 
 test("keeps Unicode remote input out of a previously focused local editor", async ({ page }) => {

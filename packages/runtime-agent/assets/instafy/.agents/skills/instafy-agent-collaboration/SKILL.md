@@ -38,19 +38,17 @@ Plan handoffs carry deliverables, completion checks and unresolved task requirem
 
 ## Execution model
 
-Choose the execution mode deliberately:
-
-- **Hidden Codex subagents**: use supported native helpers for bounded subtasks within the current turn. They share its outcome, are not user-facing personas or linked threads, and have no separate controller write-scope metadata.
-- **Top-level Instafy agents**: use linked `threadKind=agent` conversations for durable context, an independent reply stream, or a handoff. Coordinate through normal `@agent` messages and thread/message references.
-- **Multiple runtimes**: use for actual parallel top-level work. One runtime may lease a read-only batch but serialize execution because its Codex/proxy/tool environment is process-scoped. Ordinary native jobs serialize on one runtime.
-- **Experimental isolated tool workers**: only an opted-in runtime supports disjoint owned paths in private source copies with native tool sessions. Do not assume it is enabled. Workers have no shared process state, browser/MCP tools or native subdelegation. Use real commands for timers and observations; model text is not execution evidence. Without opt-in, scoped file generation is tool-free and cannot execute a real timer.
+- **Hidden Codex subagents**: supported native helpers for bounded subtasks within the current turn. They share its outcome, are not user-facing personas or linked threads, and have no controller write scopes.
+- **Top-level Instafy agents**: linked `threadKind=agent` conversations for durable context, independent replies or handoffs. Coordinate with normal `@agent` messages and thread/message references.
+- **Multiple runtimes**: use for parallel top-level work. A runtime may lease read-only batches yet serialize execution: ordinary native jobs serialize because they share process-scoped Codex/proxy/tool state.
+- **Experimental isolated tool workers**: require runtime opt-in and disjoint owned paths in private source copies with native tool sessions. They share no process state and have no browser/MCP tools or native subdelegation. Timers and observations need real commands, not model text. Without opt-in, scoped file generation is tool-free.
 
 Write-scope rules for top-level agents:
 
 - Assign disjoint owned paths/modules before concurrent edits. Write access must be explicit structured metadata; the controller cannot infer it from prompt text. Do not rely on one runtime serializing work as a safety boundary.
 - If scope is missing or overlaps, expect `writeScope.mode = coordination_required`; stop before editing and ask for an explicit split.
 - With `writeScope.mode = owned`, edit only `ownedPaths`; treat `readOnlyPaths` as inspect-only. Read-only/Q&A agents need no editable paths.
-- For independent generated files or small disjoint edits on one machine, prefer exact `ownedPaths` over `ownedPathGlobs` only when the scoped worker's execution capabilities cover the task. Tool-free file generation cannot perform required commands, tests or observations. Do not remove requirements to make a worker eligible; explain an unavailable explicitly requested mechanism.
+- For independent generated files or small disjoint edits on one machine, prefer exact `ownedPaths` over `ownedPathGlobs` only if the worker has the required capabilities. Set `requiresTools: true` per worker for commands, tests or live observations; it survives retries/replies and grants no permissions. Tool-free generation cannot do this work. Use admitted tool-capable execution or explain the unavailable mechanism; never drop requirements or silently replace an explicit choice.
 
 ## Observing concurrency
 
@@ -287,7 +285,7 @@ Sibling prompt requirements:
 - State the scope boundary and expected evidence. Ask for exact files actually inspected, checks run, and remaining gaps; distinguish complete file reads from bounded previews.
 - Include exact source locators from the user request when the sibling needs external evidence.
 - Tell the sibling whether it is read-only or which paths it may edit.
-- Tell the sibling to save durable findings with `instafy agents context put` when the finding may help the lead decision or a future follow-up.
+- Tell the sibling to save durable findings with `instafy agents context put --agent <lead>` when the finding may help the lead decision or a future follow-up.
 - Tell the sibling not to assume it can read other sibling transcripts unless linked references or context cards are provided.
 
 Lead continuation requirements:
@@ -394,7 +392,7 @@ When a linked work thread exists for that agent/task, continue there instead of 
 - Create linked coordination threads with `instafy conversation create --parent <conversationId> --thread-kind agent --title "<short title>" --json` when peer coordination should stay out of the main chat.
 - When you are inside an active runtime/Codex turn, do not synchronously wait for another top-level agent in the same runtime. Post the peer message with `--no-wait`, reference the linked thread, and let that agent continue there after the current turn releases the runtime.
 - Compact context cards are optional bounded hints/cache, not the primary memory model. Use `instafy agents list --json` to see available agents and `instafy agents context list --json --query "<topic>"` when a compact index would help select a relevant agent/thread or retrieve soft project observations.
-- If you need to save a compact scoped summary for future coordination, use `instafy agents context put --agent <handle> --scope-kind conversation --scope-id <conversationId> "<short summary>" --json`. Inside runtime jobs, the CLI usually has `SPACE_ID`, `CONTROLLER_ACCESS_TOKEN`, and `INSTAFY_CONVERSATION_ID` available, so `--space` and `--scope-id` are often optional.
+- If you need to save a compact scoped summary for future coordination, use `instafy agents context put --agent <lead> --scope-kind conversation --scope-id <conversationId> "<short summary>" --json`, where `<lead>` is your own handle when you lead and your plan's lead when you are a sibling: a job never creates an agent, so a sibling's own handle saves to its lead too. Inside runtime jobs, the CLI usually has `SPACE_ID`, `CONTROLLER_ACCESS_TOKEN`, and `INSTAFY_CONVERSATION_ID` available, so `--space` and `--scope-id` are often optional.
 - Use context cards for soft work focus, not locks. Good card content is: "agent/thread X is currently investigating Y paths/domains, found Z, next question is Q." Bad card content is: large transcripts, hard locks, or claims that other agents must not touch a topic.
 - For project-specific host IO observations, prefer a project-scoped card such as `instafy agents context put --agent @octo --scope-kind project --scope-id <spaceId> --title "Device-provider host IO" "<hints, not truth>" --json`. Do not encode live USB/BLE facts as project skills; query cards for hints, then verify the current runtime.
 - A read-only request still permits non-mutating lookups such as `instafy agents context list`; do not answer “not found” unless you actually ran the lookup or explain the concrete blocker.

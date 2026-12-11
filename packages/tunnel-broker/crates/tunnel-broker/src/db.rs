@@ -7,62 +7,52 @@ use uuid::Uuid;
 
 pub type DbPool = PgPool;
 
+/// The `ingress_nodes` columns the broker reads; `FromRow` skips the rest of the row.
 #[derive(Debug, Clone, FromRow)]
-#[allow(dead_code)]
 pub struct IngressRecord {
     pub id: Uuid,
-    pub name: String,
-    pub host: String,
-    pub port: i32,
-    pub ipv4: Option<String>,
-    pub ipv6: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub(crate) host: String,
+    pub(crate) port: i32,
+    pub(crate) ipv4: Option<String>,
+    pub(crate) ipv6: Option<String>,
 }
 
+/// The `dns_nodes` columns the DNS sidecar reads; `FromRow` skips the rest of the row.
 #[derive(Debug, Clone, FromRow)]
-#[allow(dead_code)]
 pub struct DnsNodeRecord {
-    pub id: Uuid,
     pub hostname: String,
     pub ipv4: Option<String>,
     pub ipv6: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, FromRow)]
-#[allow(dead_code)]
 pub struct TunnelRecord {
-    pub id: Uuid,
+    pub(crate) id: Uuid,
     pub project_id: Uuid,
     pub org_id: Option<Uuid>,
     pub runtime_id: Option<Uuid>,
     pub lease_id: Option<Uuid>,
-    pub idempotency_key: Option<String>,
-    pub ingress_id: Uuid,
-    pub hostname: String,
-    pub rathole_service: Option<String>,
-    pub rathole_port: Option<i32>,
-    pub status: String,
-    pub token: String,
-    pub token_expires_at: Option<DateTime<Utc>>,
-    pub url: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub expires_at: Option<DateTime<Utc>>,
-    pub metadata: Option<serde_json::Value>,
+    pub(crate) idempotency_key: Option<String>,
+    pub(crate) ingress_id: Uuid,
+    pub(crate) hostname: String,
+    pub(crate) rathole_service: Option<String>,
+    pub(crate) rathole_port: Option<i32>,
+    pub(crate) status: String,
+    pub(crate) token: String,
+    pub(crate) token_expires_at: Option<DateTime<Utc>>,
+    pub(crate) url: Option<String>,
+    pub(crate) created_at: DateTime<Utc>,
+    pub(crate) expires_at: Option<DateTime<Utc>>,
+    pub(crate) metadata: Option<serde_json::Value>,
     /// When the ingress sidecar last probed this tunnel's site ([`record_tunnel_listening`]).
-    pub listening_checked_at: Option<DateTime<Utc>>,
+    pub(crate) listening_checked_at: Option<DateTime<Utc>>,
     /// The HTTP status that probe got back, or `None` when nothing answered.
-    pub listening_status: Option<i32>,
+    pub(crate) listening_status: Option<i32>,
 }
 
 /// An active public tunnel row for handler tests.
 #[cfg(test)]
-#[allow(dead_code)]
 pub(crate) fn test_tunnel_record() -> TunnelRecord {
-    let now = Utc::now();
     TunnelRecord {
         id: Uuid::new_v4(),
         project_id: Uuid::new_v4(),
@@ -78,8 +68,7 @@ pub(crate) fn test_tunnel_record() -> TunnelRecord {
         token: "tok".into(),
         token_expires_at: None,
         url: None,
-        created_at: now,
-        updated_at: now,
+        created_at: Utc::now(),
         expires_at: None,
         metadata: None,
         listening_checked_at: None,
@@ -458,7 +447,6 @@ async fn replace_record(
     Ok(())
 }
 
-#[allow(dead_code)]
 pub async fn ensure_dns_node(
     pool: &DbPool,
     hostname: &str,
@@ -1028,42 +1016,6 @@ pub async fn revoke_tunnel(
     Ok(record)
 }
 
-/// Marks expired tunnels as revoked and expires their DNS records.
-/// Returns the number of tunnels revoked.
-#[allow(dead_code)]
-pub async fn revoke_expired_tunnels(pool: &DbPool, _cfg: &BrokerConfig) -> Result<u64> {
-    let mut tx = pool.begin().await?;
-
-    #[derive(Debug, FromRow)]
-    struct RevokedTunnel {
-        hostname: String,
-    }
-
-    let revoked: Vec<RevokedTunnel> = sqlx::query_as(
-        r#"
-        update tunnels
-        set status = 'revoked',
-            token = '',
-            token_expires_at = null,
-            updated_at = now()
-        where status != 'revoked'
-          and expires_at is not null
-          and expires_at <= now()
-        returning hostname
-        "#,
-    )
-    .fetch_all(&mut *tx)
-    .await?;
-
-    let revoked_count = revoked.len() as u64;
-    let hostnames: Vec<String> = revoked.into_iter().map(|row| row.hostname).collect();
-    delete_address_records(&mut tx, &hostnames).await?;
-
-    tx.commit().await?;
-    Ok(revoked_count)
-}
-
-#[allow(dead_code)]
 pub async fn revoke_expired_tunnels_for_ingress(
     pool: &DbPool,
     _cfg: &BrokerConfig,
@@ -1100,63 +1052,37 @@ pub async fn revoke_expired_tunnels_for_ingress(
 }
 
 #[derive(Debug, Clone, FromRow)]
-#[allow(dead_code)]
 pub struct RatholeBinding {
-    pub tunnel_id: Uuid,
-    pub rathole_service: String,
-    pub rathole_port: i32,
-    pub token: String,
-    pub hostname: String,
+    pub(crate) tunnel_id: Uuid,
+    pub(crate) rathole_service: String,
+    pub(crate) rathole_port: i32,
+    pub(crate) token: String,
+    pub(crate) hostname: String,
     /// `labels.visibility`, `public` when unset.
-    pub visibility: String,
-    /// `labels.kind`, `tunnel` when unset.
-    pub kind: String,
+    pub(crate) visibility: String,
 }
 
-#[allow(dead_code)]
 impl RatholeBinding {
     /// Anything other than an explicit `public` routes through preview auth.
-    pub fn is_private(&self) -> bool {
+    pub(crate) fn is_private(&self) -> bool {
         visibility_is_private(&self.visibility)
     }
 
     /// The tunnel id as it appears in preview hostnames.
-    pub fn tunnel_hex(&self) -> String {
+    pub(crate) fn tunnel_hex(&self) -> String {
         self.tunnel_id.simple().to_string()
     }
 }
 
-#[allow(dead_code)]
 pub fn visibility_is_private(visibility: &str) -> bool {
     !visibility.trim().eq_ignore_ascii_case("public")
 }
 
-/// Shared by both binding queries so routing never sees a binding without its labels.
+/// The binding query's columns, so routing never sees a binding without its labels.
 const RATHOLE_BINDING_COLUMNS: &str =
     "id as tunnel_id, rathole_service, rathole_port, token, hostname, \
-    coalesce(metadata->'labels'->>'visibility', 'public') as visibility, \
-    coalesce(metadata->'labels'->>'kind', 'tunnel') as kind";
+    coalesce(metadata->'labels'->>'visibility', 'public') as visibility";
 
-#[allow(dead_code)]
-pub async fn list_active_rathole_bindings(pool: &DbPool) -> Result<Vec<RatholeBinding>> {
-    let query = format!(
-        r#"
-        select {RATHOLE_BINDING_COLUMNS}
-        from tunnels
-        where rathole_service is not null
-          and rathole_port is not null
-          and status != 'revoked'
-          and (expires_at is null or expires_at > now())
-        order by rathole_port asc
-        "#
-    );
-    let bindings = sqlx::query_as::<_, RatholeBinding>(&query)
-        .fetch_all(pool)
-        .await?;
-    Ok(bindings)
-}
-
-#[allow(dead_code)]
 pub async fn list_active_rathole_bindings_for_ingress(
     pool: &DbPool,
     ingress_id: Uuid,
@@ -1292,15 +1218,14 @@ mod tests {
     }
 
     #[test]
-    fn binding_queries_read_visibility_and_kind_from_labels() {
+    fn binding_query_reads_visibility_from_labels() {
         let source = include_str!("db.rs");
         assert!(RATHOLE_BINDING_COLUMNS.contains("id as tunnel_id"));
         assert!(RATHOLE_BINDING_COLUMNS
             .contains("coalesce(metadata->'labels'->>'visibility', 'public') as visibility"));
-        assert!(RATHOLE_BINDING_COLUMNS
-            .contains("coalesce(metadata->'labels'->>'kind', 'tunnel') as kind"));
         let uses = ["select {", "RATHOLE_BINDING_COLUMNS}"].concat();
-        assert_eq!(source.matches(&uses).count(), 2);
+        // The one binding query, `list_active_rathole_bindings_for_ingress`.
+        assert_eq!(source.matches(&uses).count(), 1);
     }
 
     #[test]
@@ -1312,7 +1237,6 @@ mod tests {
             token: "tok".into(),
             hostname: "abc.rt.test".into(),
             visibility: visibility.into(),
-            kind: "preview".into(),
         };
         assert!(!binding("public").is_private());
         assert!(!binding(" Public ").is_private());

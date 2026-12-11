@@ -33,7 +33,7 @@ async fn wait_for_channel_lock_waiters(
 async fn assert_concurrent_channel_cas(
     first: OtaRegistry,
     second: OtaRegistry,
-    pool: Option<PgPool>,
+    pool: PgPool,
 ) -> anyhow::Result<()> {
     let app_a = app_for(first.clone()).await?;
     let app_b = app_for(second).await?;
@@ -48,19 +48,11 @@ async fn assert_concurrent_channel_cas(
     }
     let path = format!("/ota/channels/ios/{channel}/activate");
     // Deliberately queue independent controllers behind the same lock while the channel is absent.
-    let mut connection = match &pool {
-        Some(pool) => Some(pool.get().await?),
-        None => None,
-    };
-    let transaction = match connection.as_mut() {
-        Some(connection) => Some(connection.transaction().await?),
-        None => None,
-    };
-    if let Some(transaction) = &transaction {
-        lock_channel(transaction, OtaPlatform::Ios, &channel)
-            .await
-            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    }
+    let mut connection = pool.get().await?;
+    let transaction = connection.transaction().await?;
+    lock_channel(&transaction, OtaPlatform::Ios, &channel)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let task_a = tokio::spawn({
         let app = app_a.clone();
         let path = path.clone();
@@ -87,13 +79,8 @@ async fn assert_concurrent_channel_cas(
             .await
         }
     });
-    let waiting = match &pool {
-        Some(pool) => wait_for_channel_lock_waiters(pool, &channel, 2).await,
-        None => Ok(()),
-    };
-    if let Some(transaction) = transaction {
-        transaction.commit().await?;
-    }
+    let waiting = wait_for_channel_lock_waiters(&pool, &channel, 2).await;
+    transaction.commit().await?;
     let results = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         Ok::<_, anyhow::Error>([task_a.await??, task_b.await??])
     })
@@ -202,21 +189,11 @@ async fn assert_concurrent_registration(
 }
 
 #[tokio::test]
-async fn concurrent_channel_cas_in_memory() -> anyhow::Result<()> {
-    let registry = OtaRegistry::new_in_memory();
-    assert_concurrent_channel_cas(registry.clone(), registry, None).await
-}
-#[tokio::test]
 async fn concurrent_channel_cas_postgres() -> anyhow::Result<()> {
     let Some((first, second, pool)) = postgres_registries().await? else {
         return Ok(());
     };
-    assert_concurrent_channel_cas(first, second, Some(pool)).await
-}
-#[tokio::test]
-async fn concurrent_registration_in_memory() -> anyhow::Result<()> {
-    let registry = OtaRegistry::new_in_memory();
-    assert_concurrent_registration(registry.clone(), registry).await
+    assert_concurrent_channel_cas(first, second, pool).await
 }
 #[tokio::test]
 async fn concurrent_registration_postgres() -> anyhow::Result<()> {
@@ -304,7 +281,7 @@ async fn post(
 }
 
 async fn app_for(registry: OtaRegistry) -> anyhow::Result<Router> {
-    let (mut state, _temp_dir) = super::tests::test_state().await?;
+    let mut state = super::tests::test_state(super::tests::build_dummy_pool()?);
     state.ota_registry = registry;
     Ok(router().with_state(state))
 }
@@ -321,15 +298,6 @@ async fn postgres_registries() -> anyhow::Result<Option<(OtaRegistry, OtaRegistr
     let pool = bb8::Pool::builder().max_size(5).build(manager).await?;
     let first = OtaRegistry::new_postgres(pool.clone());
     let second = OtaRegistry::new_postgres(pool.clone());
-    // Initialize independent controller registries before racing their mutations.
-    first
-        .list_releases()
-        .await
-        .map_err(|error| anyhow::anyhow!("{error:?}"))?;
-    second
-        .list_releases()
-        .await
-        .map_err(|error| anyhow::anyhow!("{error:?}"))?;
     Ok(Some((first, second, pool)))
 }
 
@@ -567,19 +535,11 @@ async fn assert_immutable_registration(registry: OtaRegistry) -> anyhow::Result<
 }
 
 #[tokio::test]
-async fn native_build_guards_in_memory() -> anyhow::Result<()> {
-    assert_native_build_guards(OtaRegistry::new_in_memory()).await
-}
-#[tokio::test]
 async fn native_build_guards_postgres() -> anyhow::Result<()> {
     let Some((registry, _, _)) = postgres_registries().await? else {
         return Ok(());
     };
     assert_native_build_guards(registry).await
-}
-#[tokio::test]
-async fn channel_cas_in_memory() -> anyhow::Result<()> {
-    assert_channel_cas(OtaRegistry::new_in_memory()).await
 }
 #[tokio::test]
 async fn channel_cas_postgres() -> anyhow::Result<()> {
@@ -589,15 +549,42 @@ async fn channel_cas_postgres() -> anyhow::Result<()> {
     assert_channel_cas(registry).await
 }
 #[tokio::test]
-async fn immutable_registration_in_memory() -> anyhow::Result<()> {
-    assert_immutable_registration(OtaRegistry::new_in_memory()).await
-}
-#[tokio::test]
 async fn immutable_registration_postgres() -> anyhow::Result<()> {
     let Some((registry, _, _)) = postgres_registries().await? else {
         return Ok(());
     };
     assert_immutable_registration(registry).await
+}
+
+/// A bundle_version is unique per platform and channel
+/// (`ota_releases_platform_channel_bundle_version_idx`): registering it again
+/// under another release_id is a conflict, and stores nothing.
+#[tokio::test]
+async fn bundle_version_of_another_release_conflicts_postgres() -> anyhow::Result<()> {
+    let Some((registry, _, _)) = postgres_registries().await? else {
+        return Ok(());
+    };
+    let app = app_for(registry.clone()).await?;
+    let channel = format!("bundle-taken-{}", Uuid::new_v4());
+    let first = release_for(&channel, "first");
+    assert_eq!(
+        post(&app, "/ota/releases", json!(first)).await?.0,
+        StatusCode::CREATED
+    );
+    let mut other = release_for(&channel, "other");
+    other.bundle_version = first.bundle_version.clone();
+    let (status, body) = post(&app, "/ota/releases", json!(other)).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let stored = registry
+        .list_releases()
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?
+        .into_iter()
+        .filter(|r| r.channel == channel)
+        .collect::<Vec<_>>();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].release_id, first.release_id);
+    Ok(())
 }
 
 #[test]

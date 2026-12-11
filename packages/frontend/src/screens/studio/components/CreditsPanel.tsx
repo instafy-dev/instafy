@@ -9,33 +9,43 @@ import { LoadingStatus } from "../../../components/LoadingStatus";
 import { Text } from "../../../components/Text";
 import { BILLING_PLANS, type BillingPlanDefinition } from "../../../credits/plans";
 import { fetchCreditPolicy, type CreditPolicy } from "../../../credits/creditService";
-import { parseLedgerTokenUsage } from "../../../credits/ledgerTokenUsage";
+import { ledgerActivityRows } from "../../../credits/ledgerActivityRows";
 import {
   requestBillingPortalSession,
   requestCheckoutSession,
   requestPlanChange,
 } from "../../../credits/checkoutService";
 import {
+  HOSTED_MACHINE_SINGULAR,
+  HOSTED_MACHINES_PLURAL,
   LIVE_ACCESS_PLURAL,
   LIVE_ACCESS_SINGULAR,
+  LIVE_CONNECTION_SINGULAR,
   LIVE_CONNECTIONS_PLURAL,
+  OWN_AI_CONNECTION_CREDITS_LINE,
 } from "../../../credits/usageLabels";
 import { CREDITS_UPDATED_EVENT, useCredits } from "../../../credits/useCredits";
+import { isPersonalOrgName } from "../../../org/orgNaming";
 import { useProjects } from "../../../projects/useProjects";
 import { useStatus } from "../../../status/useStatus";
+import { textTones } from "../../../styles/typography";
 import { CreditActivityChart, type CreditActivityRange } from "./CreditActivityChart";
 import {
   CreditsUsageRates,
   formatCreditsPerMinute,
   formatIntervalSeconds,
-  formatProviderLabel,
   formatUnits,
+  isMeteredRate,
+  unitFor,
 } from "./CreditsUsageRates";
 import { SettingsShell, type SettingsCategory } from "./SettingsShell";
-import { compactIdentifier } from "../../../utils/compactIdentifier";
 
 const CHECKOUT_STATUS_PARAM = "billingCheckout";
 const CHECKOUT_PLAN_PARAM = "billingPlan";
+// The Activity log opens on the newest rows; "Show more" reveals the rest of
+// what the panel loaded, a page at a time.
+const ACTIVITY_FIRST_ROWS = 8;
+const ACTIVITY_MORE_ROWS = 20;
 
 function formatMonthlyPrice(cents: number, currency: string): string {
   if (!Number.isFinite(cents) || cents <= 0) {
@@ -57,19 +67,6 @@ function formatUsdAmount(value: number, currency: string): string {
   }).format(value);
 }
 
-function formatTokenCount(value: number): string {
-  if (!Number.isFinite(value) || value < 0) {
-    return "0";
-  }
-  if (value >= 1_000_000) {
-    return `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 0 : 1)}M`;
-  }
-  if (value >= 1_000) {
-    return `${(value / 1_000).toFixed(value >= 10_000 ? 0 : 1)}k`;
-  }
-  return new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(value);
-}
-
 function formatEstimateSeconds(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) {
     return "—";
@@ -78,6 +75,18 @@ function formatEstimateSeconds(seconds: number): string {
     return "0m";
   }
   return formatIntervalSeconds(seconds);
+}
+
+/** "1 hosted machine", "3 hosted machines". */
+function formatCount(count: number, singular: string, plural: string): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+/** "a", "a and b", "a, b and c". */
+function joinWithAnd(items: readonly string[]): string {
+  return items.length < 2
+    ? items.join("")
+    : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 }
 
 export function CreditsPanel() {
@@ -90,7 +99,10 @@ export function CreditsPanel() {
     ledgerError,
     refresh: refreshCredits,
   } = useCredits();
-  const { activeProjectId } = useProjects();
+  const { activeProjectId, projectList } = useProjects();
+  // A space of the person's own: no team shares its balance, so the panel
+  // never says "team" or "shared" there (the same rule as "Personal settings").
+  const personal = isPersonalOrgName(projectList.find((project) => project.id === activeProjectId)?.orgName);
   const { showStatus } = useStatus();
   const location = useLocation();
   const navigate = useNavigate();
@@ -109,6 +121,11 @@ export function CreditsPanel() {
   const [activityView, setActivityView] = useState<"log" | "graph">("log");
   const [graphRange, setGraphRange] = useState<CreditActivityRange>("7d");
   const [amountView, setAmountView] = useState<"units" | "usd">("units");
+  const [activityRowCount, setActivityRowCount] = useState(ACTIVITY_FIRST_ROWS);
+  // "Show more" moves focus to the first row it revealed, as Details' "Show
+  // earlier steps" does, since the button itself may go away.
+  const [activityFocusRow, setActivityFocusRow] = useState<number | null>(null);
+  const activityFocusRowRef = useRef<HTMLDivElement | null>(null);
   const policyInFlightRef = useRef(false);
   const lastPolicyProjectRef = useRef<string | null>(null);
   const didInitSelectionRef = useRef(false);
@@ -194,14 +211,14 @@ export function CreditsPanel() {
       rows.push(
         ...hostedRuntimeProviderRates.map((provider) => ({
           key: `hosted-${provider.providerId}`,
-          label: `Hosted runtime (${provider.displayName})`,
+          label: `Hosted machine (${provider.displayName})`,
           rate: provider,
         })),
       );
     } else {
       rows.push({
         key: "hosted-runtimes",
-        label: "Hosted runtimes",
+        label: "Hosted machines",
         rate: policy.usage.hostedRuntime,
       });
     }
@@ -209,22 +226,38 @@ export function CreditsPanel() {
     return rows;
   }, [hostedRuntimeProviderRates, policy]);
 
+  // The cheapest metered hosted machine's rate. A Boost machine costs twice
+  // its type's rate (runtime/sizes.rs), so the Usage line says "from".
   const hostedRuntimeEstimate = useMemo(() => {
-    const enabledProviders = hostedRuntimeProviderRates.filter(
-      (provider) => provider.enabled && provider.creditsPerMinute > 0,
-    );
-    if (enabledProviders.length === 0) {
-      return { enabled: false as const, range: null as null | [number, number], creditsPerMinute: 0 };
-    }
-    const values = enabledProviders.map((provider) => provider.creditsPerMinute);
-    const min = Math.min(...values);
-    const max = Math.max(...values);
-    return {
-      enabled: true as const,
-      range: min === max ? null : ([min, max] as [number, number]),
-      creditsPerMinute: min,
-    };
+    const rates = hostedRuntimeProviderRates
+      .filter((provider) => isMeteredRate(provider))
+      .map((provider) => provider.creditsPerMinute);
+    return rates.length === 0
+      ? { enabled: false as const, creditsPerMinute: 0 }
+      : { enabled: true as const, creditsPerMinute: Math.min(...rates) };
   }, [hostedRuntimeProviderRates]);
+
+  // What the balance pays for, named only where the policy meters it: hosted
+  // machine time and live access cost nothing until the operator sets a rate
+  // (docs/Credits-Billing.md). The same in a team's space and a person's own:
+  // credits.rs burns the space's org balance either way.
+  const hostedMachinesMetered = usageRateRows.some(
+    ({ key, rate }) => key !== "tunnels" && isMeteredRate(rate),
+  );
+  const liveAccessMetered = usageRateRows.some(
+    ({ key, rate }) => key === "tunnels" && isMeteredRate(rate),
+  );
+  const balancePaysFor = [
+    managedAiUsage?.enabled ? `${managedAiUsage.label?.trim() || "Instafy AI"} messages` : null,
+    hostedMachinesMetered ? "hosted machine time" : null,
+    liveAccessMetered ? "live access" : null,
+  ].filter((item): item is string => item !== null);
+  const balanceSpendLine = [
+    balancePaysFor.length > 0 ? `This balance pays for ${joinWithAnd(balancePaysFor)}.` : null,
+    OWN_AI_CONNECTION_CREDITS_LINE,
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   const refreshPolicy = useCallback(
     async (options?: { force?: boolean; notifyOnError?: boolean }) => {
@@ -294,17 +327,8 @@ export function CreditsPanel() {
     if (!normalized) {
       return "Activity";
     }
-    if (normalized === "managed_ai_prompt") {
-      return "AI usage";
-    }
-    if (normalized === "managed_ai_adjustment") {
-      return "AI adjustment";
-    }
-    if (normalized === "managed_ai_refund") {
-      return "AI refund";
-    }
     if (normalized === "hosted_runtime") {
-      return "Hosted runtime";
+      return "Hosted machine time";
     }
     if (normalized === "tunnel_grant") {
       return `${LIVE_ACCESS_SINGULAR} usage`;
@@ -313,113 +337,15 @@ export function CreditsPanel() {
       return "Starting balance";
     }
     if (normalized === "auto_refill_daily") {
-      return "Daily refill";
+      // Says what the panel's refill line says: the balance tops back up.
+      return "Daily top-up";
+    }
+    if (normalized === "managed_ai_web_search") {
+      // What an Instafy AI turn's web searches cost: a row of their own.
+      return "Web search";
     }
     const humanized = normalized.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
     return humanized.charAt(0).toUpperCase() + humanized.slice(1);
-  }, []);
-
-  const formatLedgerMetadataDetail = useCallback((entry: Record<string, unknown> | null | undefined) => {
-    if (!entry) {
-      return null;
-    }
-
-    const findStringValue = (...keys: string[]): string | null => {
-      for (const key of keys) {
-        const raw = entry[key];
-        if (typeof raw === "string" && raw.trim().length > 0) {
-          return raw.trim();
-        }
-      }
-      return null;
-    };
-
-    const usage = (() => {
-      const raw = entry["usage"];
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-        return null;
-      }
-      return raw as Record<string, unknown>;
-    })();
-    const { inputTokens, cachedInputTokens, outputTokens, totalTokens } =
-      parseLedgerTokenUsage(usage);
-    const provider = formatProviderLabel(
-      findStringValue("managedAiProvider") ?? findStringValue("provider"),
-    );
-    const managedAiLabel = findStringValue("managedAiLabel");
-    const managedAiModelLabel = findStringValue("managedAiModelLabel");
-
-    if (provider || managedAiLabel || managedAiModelLabel || usage) {
-      const inlineParts = [managedAiLabel, managedAiModelLabel, provider]
-        .filter((value): value is string => Boolean(value && value.trim().length > 0));
-      if (totalTokens > 0) {
-        inlineParts.push(`${formatTokenCount(totalTokens)} tokens`);
-      }
-      if (inlineParts.length > 0) {
-        const fullParts = [...inlineParts];
-        if (usage) {
-          fullParts.push(
-            `in ${inputTokens ?? 0}`,
-            `cached ${cachedInputTokens ?? 0}`,
-            `out ${outputTokens ?? 0}`,
-          );
-        }
-        return {
-          inline: inlineParts.join(" · "),
-          full: fullParts.join(" · "),
-        };
-      }
-    }
-
-    const planId = findStringValue("planId");
-    if (planId) {
-      return {
-        inline: `plan ${planId}`,
-        full: `plan ${planId}`,
-      };
-    }
-
-    const runtimeId = findStringValue("runtimeId", "runtime");
-    if (runtimeId) {
-      return {
-        inline: `runtime ${compactIdentifier(runtimeId)}`,
-        full: `runtime ${runtimeId}`,
-      };
-    }
-
-    const runId = findStringValue("runId");
-    if (runId) {
-      return {
-        inline: `run ${compactIdentifier(runId)}`,
-        full: `run ${runId}`,
-      };
-    }
-
-    const requestId = findStringValue("requestId");
-    if (requestId) {
-      return {
-        inline: `request ${compactIdentifier(requestId)}`,
-        full: `request ${requestId}`,
-      };
-    }
-
-    const jobId = findStringValue("jobId");
-    if (jobId) {
-      return {
-        inline: `job ${compactIdentifier(jobId)}`,
-        full: `job ${jobId}`,
-      };
-    }
-
-    const leaseId = findStringValue("leaseId");
-    if (leaseId) {
-      return {
-        inline: `lease ${compactIdentifier(leaseId)}`,
-        full: `lease ${leaseId}`,
-      };
-    }
-
-    return null;
   }, []);
 
   const formatDeltaValue = useCallback(
@@ -429,12 +355,28 @@ export function CreditsPanel() {
         const sign = usdValue > 0 ? "+" : "";
         return `${sign}${formatUsdAmount(usdValue, displayCurrency)}`;
       }
-      return `${formatDelta(delta)} ${unitLabel}`;
+      return `${formatDelta(delta)} ${unitFor(delta, unitLabel)}`;
     },
     [amountView, displayCurrency, formatDelta, unitLabel, unitsPerUsd],
   );
 
-  const recentLedger = ledger.slice(0, 8);
+  // One row per Instafy AI turn, named by its chat; other entries as they are.
+  const activityRows = useMemo(
+    () => ledgerActivityRows(ledger, formatLedgerReason),
+    [formatLedgerReason, ledger],
+  );
+  const recentActivity = activityRows.slice(0, activityRowCount);
+  const hasMoreActivity = activityRows.length > recentActivity.length;
+  const showMoreActivity = useCallback(() => {
+    setActivityFocusRow(activityRowCount);
+    setActivityRowCount((count) => count + ACTIVITY_MORE_ROWS);
+  }, [activityRowCount]);
+
+  useEffect(() => {
+    if (activityFocusRow !== null) {
+      activityFocusRowRef.current?.focus();
+    }
+  }, [activityFocusRow]);
 
   const planCatalog = useMemo<BillingPlanDefinition[]>(() => {
     const policyPlans = policy?.plans;
@@ -482,17 +424,6 @@ export function CreditsPanel() {
 
     return merged;
   }, [policy]);
-
-  const activePlan = useMemo(() => {
-    return (
-      (subscriptionPlanId ? planCatalog.find((plan) => plan.id === subscriptionPlanId) : null) ??
-      planCatalog.find((plan) => plan.id === "starter") ??
-      null
-    );
-  }, [planCatalog, subscriptionPlanId]);
-
-  const activePlanDailyBudget = activePlan?.creditLimit ?? 0;
-  const activePlanDailyBudgetUsd = activePlanDailyBudget / unitsPerUsd;
 
   const selectedPlan = useMemo(() => {
     return planCatalog.find((plan) => plan.id === selectedPlanId) ?? planCatalog[0];
@@ -566,6 +497,8 @@ export function CreditsPanel() {
     didInitSelectionRef.current = false;
     setActivation(null);
     setArmedPlanChangeId(null);
+    setActivityRowCount(ACTIVITY_FIRST_ROWS);
+    setActivityFocusRow(null);
   }, [activeProjectId]);
 
   // Two-step plan-change confirmation resets when the selection moves.
@@ -658,7 +591,11 @@ export function CreditsPanel() {
     }
     const plan = planCatalog.find((entry) => entry.id === (target ?? subscriptionPlanId)) ?? null;
     const message = plan
-      ? `You're on ${plan.name}! ${plan.creditLimit} credits/day · ${plan.maxActiveTunnels} ${LIVE_CONNECTIONS_PLURAL} · ${plan.maxActiveHostedRuntimes} hosted runtimes.`
+      ? `You're on ${plan.name}! ${plan.creditLimit} credits/day · ${formatCount(
+          plan.maxActiveTunnels,
+          LIVE_CONNECTION_SINGULAR,
+          LIVE_CONNECTIONS_PLURAL,
+        )} · ${formatCount(plan.maxActiveHostedRuntimes, HOSTED_MACHINE_SINGULAR, HOSTED_MACHINES_PLURAL)}.`
       : "You're all set — your new plan is active.";
     showStatus(message, "success", 8000, { forceVisible: true, id: "billing-checkout-success" });
     setActivation(null);
@@ -810,26 +747,6 @@ export function CreditsPanel() {
     amountView === "usd" ? formatUsdAmount(balanceUsd, displayCurrency) : String(creditBalance);
   const limitDisplayValue =
     amountView === "usd" ? formatUsdAmount(limitUsd, displayCurrency) : String(creditLimit);
-  const planResetDisplay = useMemo(() => {
-    if (activePlanDailyBudget <= 0) {
-      return null;
-    }
-    if (amountView === "usd") {
-      return `${formatUsdAmount(activePlanDailyBudgetUsd, displayCurrency)} daily`;
-    }
-    return `${formatUnits(activePlanDailyBudget, unitLabel)} daily`;
-  }, [amountView, displayCurrency, activePlanDailyBudget, activePlanDailyBudgetUsd, unitLabel]);
-  const planSummary = useMemo(() => {
-    if (!planResetDisplay) {
-      return null;
-    }
-    const parts: string[] = [`${activePlan?.name ?? "Starter"} resets to ${planResetDisplay}`];
-    if (managedAiUsage?.dailyPromptLimit && managedAiUsage.dailyPromptLimit > 0) {
-      parts.push(`managed AI soft cap ${managedAiUsage.dailyPromptLimit} prompts/day`);
-    }
-    parts.push("resets at 00:00 UTC");
-    return parts.join(" · ");
-  }, [activePlan?.name, managedAiUsage?.dailyPromptLimit, planResetDisplay]);
 
   // Fuel gauge: what a hosted machine costs and how long the current balance
   // lasts — pre-answers "why did my runtime pause" before it happens.
@@ -847,7 +764,7 @@ export function CreditsPanel() {
       perHour,
     );
     if (creditBalance <= 0) {
-      return `Hosted machine costs ≈${perHourLabel} ${unitLabel}/hour — balance is empty until the daily refill.`;
+      return `Hosted machine costs ≈${perHourLabel} ${unitLabel}/hour — balance is empty until the daily top-up.`;
     }
     const minutesLeft = creditBalance / creditsPerMinute;
     const runway =
@@ -878,7 +795,7 @@ export function CreditsPanel() {
 
   return (
     <SettingsShell
-      title="Team credits"
+      title={personal ? "Credits" : "Team credits"}
       subtitle={sectionLabel}
       navLabel="Sections"
       categories={categories}
@@ -895,8 +812,8 @@ export function CreditsPanel() {
         <div className="space-y-2">
           <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between">
             <div className="min-w-0">
-              <Text variant="bodyStrong" tone="secondary">
-                Shared team balance
+              <Text variant="bodyStrong" tone="secondary" data-testid="credits-balance-label">
+                {personal ? "Balance" : "Shared team balance"}
               </Text>
               {!creditsLoaded && !creditsError ? (
                 <LoadingStatus
@@ -920,17 +837,15 @@ export function CreditsPanel() {
                   </Button>
                 </div>
               ) : (
+                // The balance is a number of credits, never a fraction of the
+                // limit: paid credits can take it past the daily refill.
                 <Text as="div" variant="display" tone="primary" data-testid="credits-balance-row" className="mt-1">
                   <span data-testid="credits-balance">{balanceDisplayValue}</span>
-                  <Text
-                    as="span"
-                    variant="subtitle"
-                    tone="muted"
-                    className="ml-2 inline-flex items-baseline gap-1"
-                  >
-                    <span aria-hidden="true">/</span>
-                    <span data-testid="credits-limit">{limitDisplayValue}</span>
-                  </Text>
+                  {amountView === "usd" ? null : (
+                    <Text as="span" variant="subtitle" tone="muted" className="ml-2">
+                      {unitFor(creditBalance, unitLabel)}
+                    </Text>
+                  )}
                 </Text>
               )}
             </div>
@@ -954,9 +869,15 @@ export function CreditsPanel() {
               ) : null}
             </div>
           </div>
-          {planSummary ? (
+          {/* Once a UTC day, the first time the controller finds the balance
+              under the team's own limit, it tops it back up to that limit (the
+              ledger's "Daily top-up" row adds the difference; credits.rs
+              attempt_daily_refill). That can be at any hour, so the line names
+              the level and how often, never an hour or an amount added. */}
+          {creditsLoaded && creditLimit > 0 ? (
             <Text as="div" variant="caption" tone="muted" data-testid="credits-starter-budget">
-              {planSummary}
+              Tops back up to <span data-testid="credits-limit">{limitDisplayValue}</span>
+              {amountView === "usd" ? "" : ` ${unitFor(creditLimit, unitLabel)}`} once a day
             </Text>
           ) : null}
           {runtimeRunwayDisplay ? (
@@ -987,7 +908,7 @@ export function CreditsPanel() {
           <Text as="p" variant="body" tone="secondary">
             We couldn't charge your card for {currentPlanLabel ?? "your plan"}. Stripe retries
             automatically — update your payment method to keep your plan. If payment keeps
-            failing, your team drops back to the free Starter tier.
+            failing, {personal ? "you go" : "your team drops"} back to the free Starter tier.
           </Text>
           <Button
             onPress={handleManageSubscription}
@@ -1023,7 +944,7 @@ export function CreditsPanel() {
               Usage rates
             </Heading>
             <Text variant="body" tone="secondary">
-              AI prompts, live access, and hosted runtimes all burn from the same team balance.
+              Everything below uses the same {personal ? "" : "team "}balance.
             </Text>
           </div>
           {policyLoading ? (
@@ -1038,24 +959,17 @@ export function CreditsPanel() {
                 usageRateRows={usageRateRows}
                 managedAiUsage={managedAiUsage}
                 unitLabel={unitLabel}
-                displayCurrency={displayCurrency}
               />
-              <Text variant="caption" tone="muted">
-                {hostedRuntimeEstimate.enabled
-                  ? `At ${formatCreditsPerMinute(hostedRuntimeEstimate.creditsPerMinute)} credits/min per hosted runtime` +
-                    (hostedRuntimeEstimate.range
-                      ? ` (varies by type: ${formatCreditsPerMinute(hostedRuntimeEstimate.range[0])}–${formatCreditsPerMinute(
-                          hostedRuntimeEstimate.range[1],
-                        )}), `
-                      : ", ") +
-                    `your current balance covers ~${formatEstimateSeconds(
-                      (creditBalance / hostedRuntimeEstimate.creditsPerMinute) * 60,
-                    )} for one active hosted runtime.`
-                  : `Hosted runtime metering is currently disabled (0 credits/min). ` +
-                    `If you plan for 1 credit/min, your current balance covers ~${formatEstimateSeconds(
-                      creditBalance * 60,
-                    )} for one hosted runtime.`}
-              </Text>
+              {/* How long the balance runs a hosted machine, only when one costs something. */}
+              {hostedRuntimeEstimate.enabled ? (
+                <Text variant="caption" tone="muted">
+                  {`Hosted machine time costs from ${formatCreditsPerMinute(
+                    hostedRuntimeEstimate.creditsPerMinute,
+                  )} credits/min, so your current balance runs one hosted machine for up to ~${formatEstimateSeconds(
+                    (creditBalance / hostedRuntimeEstimate.creditsPerMinute) * 60,
+                  )}.`}
+                </Text>
+              ) : null}
             </div>
           ) : (
             <div className="space-y-2">
@@ -1083,13 +997,18 @@ export function CreditsPanel() {
               Plans
             </Heading>
             <Text variant="body" tone="secondary">
-              Your shared balance refills daily (UTC) up to the selected plan limit. Limits shown below are defaults;
-              team-specific overrides may apply.
+              {personal
+                ? "Your balance tops back up daily (UTC) to the selected plan limit. Limits shown below are defaults; overrides may apply."
+                : "Your shared balance tops back up daily (UTC) to the selected plan limit. Limits shown below are defaults; team-specific overrides may apply."}
             </Text>
+            {/* Says the balance pays for them only where the policy meters them.
+                The size is the smallest in runtime/sizes.rs (Standard; Boost is
+                4 CPU · 8 GB), the catalog ensure.rs sets every hosted
+                machine's CPU and memory limits from. */}
             <Text variant="caption" tone="muted" data-testid="billing-hosted-runtime-definition">
-              "Hosted runtimes" are cloud machines (2 CPU · 4 GB · Node, Python, browsers) that run
-              from this credit balance while active and pause when idle. Your own machine, connected
-              via the desktop agent, is always free and unlimited.
+              Hosted machines are cloud computers (from 2 CPU · 4 GB) that pause when idle.
+              {hostedMachinesMetered ? " This balance pays for their time while they run." : null}{" "}
+              Your own machine, connected via the desktop agent, is always free and unlimited.
             </Text>
           </div>
           <div className="grid gap-3 lg:grid-cols-2">
@@ -1141,8 +1060,9 @@ export function CreditsPanel() {
                       {plan.description}
                     </Text>
                     <Text variant="caption" tone="muted" className="mt-2">
-                      {formatUnits(plan.creditLimit, unitLabel)}/day · {plan.maxActiveTunnels}{" "}
-                      {LIVE_CONNECTIONS_PLURAL} · {plan.maxActiveHostedRuntimes} hosted runtimes
+                      {formatUnits(plan.creditLimit, unitLabel)}/day ·{" "}
+                      {formatCount(plan.maxActiveTunnels, LIVE_CONNECTION_SINGULAR, LIVE_CONNECTIONS_PLURAL)} ·{" "}
+                      {formatCount(plan.maxActiveHostedRuntimes, HOSTED_MACHINE_SINGULAR, HOSTED_MACHINES_PLURAL)}
                     </Text>
                   </Card>
                 </Button>
@@ -1216,8 +1136,9 @@ export function CreditsPanel() {
               <Heading level={3} variant="subtitle">
                 Recent balance activity
               </Heading>
-              <Text variant="caption" tone="muted">
-                AI, runtime, and live access spend all land in this shared ledger.
+              {/* Shown in a person's own space too: nothing in it is a team's. */}
+              <Text variant="caption" tone="muted" data-testid="credits-balance-spend-line">
+                {balanceSpendLine}
               </Text>
             </div>
             <div className="flex items-center gap-2">
@@ -1240,7 +1161,7 @@ export function CreditsPanel() {
             <Text variant="body" tone="danger" className="font-medium">
               {ledgerError}
             </Text>
-          ) : recentLedger.length === 0 ? (
+          ) : (activityView === "graph" ? ledger.length === 0 : recentActivity.length === 0) ? (
             <Text variant="body" tone="secondary">
               No balance activity recorded yet.
             </Text>
@@ -1257,13 +1178,21 @@ export function CreditsPanel() {
             />
           ) : (
             <div className="divide-y divide-slate-200/70 dark:divide-slate-800">
-              {recentLedger.map((entry, index) => {
-                const deltaClass = entry.delta >= 0 ? "text-primary-600" : "text-rose-600";
-                const metadataDetail = formatLedgerMetadataDetail(entry.metadata);
+              {recentActivity.map((row, index) => {
+                // A spend takes the danger text in both themes: rose-600 alone
+                // read 4.5:1 on the white card but 3.7:1 on the dark one.
+                const deltaClass = row.delta >= 0 ? textTones.info : textTones.danger;
+                const takesFocus = index === activityFocusRow;
                 return (
                   <div
-                    key={`${entry.createdAt}-${entry.reason}-${index}`}
-                    className="py-2.5"
+                    key={row.key}
+                    ref={takesFocus ? activityFocusRowRef : undefined}
+                    tabIndex={takesFocus ? -1 : undefined}
+                    className={
+                      takesFocus
+                        ? "py-2.5 focus:outline-none focus-visible:rounded-lg focus-visible:ring-2 focus-visible:ring-primary-400 dark:focus-visible:ring-primary-300/80"
+                        : "py-2.5"
+                    }
                     data-testid="credit-ledger-entry"
                   >
                     <div className="flex items-center justify-between gap-3">
@@ -1272,33 +1201,19 @@ export function CreditsPanel() {
                           as="p"
                           variant="body"
                           tone="primary"
-                          className="font-medium leading-tight"
+                          className="truncate font-medium leading-tight"
+                          title={row.label}
                         >
-                          {formatLedgerReason(entry.reason)}
+                          {row.label}
                         </Text>
                         <Text
                           as="p"
                           variant="caption"
                           tone="muted"
-                          className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-medium leading-tight"
+                          className="mt-0.5 truncate font-medium leading-tight"
                         >
-                          <span>{new Date(entry.createdAt).toLocaleString()}</span>
-                          {metadataDetail ? (
-                            <>
-                              <span
-                                aria-hidden="true"
-                                className="text-slate-300 dark:text-slate-700"
-                              >
-                                •
-                              </span>
-                              <span
-                                className="font-mono text-xxs tracking-tight text-slate-500 dark:text-slate-400"
-                                title={metadataDetail.full}
-                              >
-                                {metadataDetail.inline}
-                              </span>
-                            </>
-                          ) : null}
+                          {/* A turn from another space names it, as Home's rows do. */}
+                          {[row.space, new Date(row.createdAt).toLocaleString()].filter(Boolean).join(" · ")}
                         </Text>
                       </div>
 
@@ -1309,7 +1224,7 @@ export function CreditsPanel() {
                         className={`shrink-0 text-right tabular-nums leading-tight ${deltaClass}`}
                         data-testid="credit-ledger-delta"
                       >
-                        {formatDeltaValue(entry.delta)}
+                        {formatDeltaValue(row.delta)}
                       </Text>
                     </div>
                   </div>
@@ -1317,6 +1232,17 @@ export function CreditsPanel() {
               })}
             </div>
           )}
+          {!ledgerError && activityView === "log" && hasMoreActivity ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              radius="xl"
+              onPress={showMoreActivity}
+              data-testid="credits-activity-show-more"
+            >
+              Show more
+            </Button>
+          ) : null}
         </Card>
       ) : null}
     </SettingsShell>

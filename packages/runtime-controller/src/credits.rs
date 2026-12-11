@@ -305,6 +305,89 @@ pub(crate) struct CreditLedgerEntry {
     pub(crate) reason: String,
     pub(crate) metadata: Option<JsonValue>,
     pub(crate) created_at: String,
+    /// For an Instafy AI turn's row, the name of the chat it was in, when the
+    /// viewer may open that chat ([`load_turn_chat_names`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) chat_name: Option<String>,
+    /// With `chat_name`, the name of that chat's space when it is not the
+    /// space the ledger was asked from ("" for a space with no name): the
+    /// ledger is the team's, and chats in two spaces can share a name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) space_name: Option<String>,
+}
+
+/// The chat an Instafy AI turn was sent in, as the ledger names it.
+struct TurnChat {
+    name: String,
+    space_id: Uuid,
+    space_name: String,
+}
+
+/// The reasons of the ledger rows one Instafy AI turn writes, each carrying
+/// the turn's `promptId`: its reserve, its adjustment and its refund.
+const MANAGED_AI_TURN_REASONS: [&str; 3] = [
+    "managed_ai_prompt",
+    "managed_ai_adjustment",
+    MANAGED_AI_REFUND_REASON,
+];
+
+/// The turn a managed-AI ledger row belongs to: its `promptId`.
+fn ledger_turn_prompt_id(reason: &str, metadata: Option<&JsonValue>) -> Option<Uuid> {
+    if !MANAGED_AI_TURN_REASONS.contains(&reason) {
+        return None;
+    }
+    metadata?
+        .get("promptId")?
+        .as_str()
+        .and_then(|raw| Uuid::parse_str(raw.trim()).ok())
+}
+
+/// The chats `prompt_ids` were sent in, with their spaces, for the chats
+/// `viewer` may open: Home's rule (crate::activity::ACCESS_CTE), a space of
+/// theirs and a chat that is not private or is theirs. The ledger is the
+/// team's, and a teammate's private chat, or a chat in a space the viewer is
+/// not in, stays unnamed. A chat without a title is left out too.
+async fn load_turn_chat_names(
+    client: &impl GenericClient,
+    viewer: &Uuid,
+    prompt_ids: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, TurnChat>, (StatusCode, Json<ApiError>)> {
+    if prompt_ids.is_empty() {
+        return Ok(Default::default());
+    }
+    let sql = format!(
+        "{access}
+         select prompt.id, btrim(chat.metadata ->> 'title') as chat_name,
+                chat.project_id as space_id, coalesce(btrim(space.name), '') as space_name
+           from prompts prompt
+           join conversations chat on chat.id = prompt.conversation_id
+           join accessible space on space.id = chat.project_id
+           left join conversation_participants participant
+             on participant.conversation_id = chat.id and participant.user_id = $1
+          where prompt.id = any($2)
+            and (chat.visibility <> 'private'
+                 or chat.created_by = $1
+                 or participant.user_id is not null)
+            and nullif(btrim(chat.metadata ->> 'title'), '') is not null",
+        access = crate::activity::ACCESS_CTE,
+    );
+    let rows = client
+        .query(sql.as_str(), &[viewer, &prompt_ids])
+        .await
+        .map_err(|error| internal_error(format!("failed to name the turns' chats: {error}")))?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.get::<_, Uuid>("id"),
+                TurnChat {
+                    name: row.get("chat_name"),
+                    space_id: row.get("space_id"),
+                    space_name: row.get("space_name"),
+                },
+            )
+        })
+        .collect())
 }
 
 pub(crate) struct CreditLedgerEntryData {
@@ -422,6 +505,204 @@ pub(crate) fn calculate_managed_ai_usage_charge(
         output_cost_usd_micros,
         total_cost_usd_micros,
     }
+}
+
+/// The ledger reason of the charge for an Instafy AI turn's web searches, a row
+/// of its own that Credits names "Web search".
+pub(crate) const MANAGED_AI_WEB_SEARCH_REASON: &str = "managed_ai_web_search";
+
+/// The kind of the artifact an Instafy AI job's completion carries with what
+/// its web searches cost (runtime-agent `managed_web_search`), whether the job
+/// succeeded or failed.
+pub(crate) const MANAGED_AI_WEB_SEARCH_USAGE_ARTIFACT: &str = "ai/web-search-usage";
+
+/// What an Instafy AI job's web searches cost, as its runtime reports them
+/// ([`MANAGED_AI_WEB_SEARCH_USAGE_ARTIFACT`]): how many ran, and their
+/// requests' tokens, the search content among the input.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ManagedAiWebSearchUsage {
+    pub(crate) searches: u64,
+    pub(crate) input_tokens: u64,
+    pub(crate) cached_input_tokens: u64,
+    pub(crate) output_tokens: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ManagedAiWebSearchCharge {
+    /// The searches, each at `MANAGED_AI_WEB_SEARCH_USD_MICROS_PER_SEARCH`.
+    pub(crate) searches_usd_micros: i64,
+    /// Their tokens, priced as a turn's are.
+    pub(crate) tokens_usd_micros: i64,
+    pub(crate) total_usd_micros: i64,
+    pub(crate) charged_units: i32,
+    /// The part the team's balance could not cover: the searches already ran,
+    /// so it is recorded rather than refused.
+    pub(crate) unpaid_units: i32,
+    /// Whether this call wrote the row: false for nothing to charge and for a
+    /// turn charged before.
+    pub(crate) ledger_row_written: bool,
+}
+
+/// The price of a turn's web searches: each search at the configured price
+/// (OpenAI's $10 per 1,000 by default), plus their tokens at the managed rates,
+/// each kind of token in whole micro-dollars rounded up as a turn's are, and the
+/// sum rounded up to whole credits at `BILLING_UNITS_PER_USD`. So searches that
+/// cost anything cost at least one credit.
+pub(crate) fn calculate_managed_ai_web_search_charge(
+    config: &AppConfig,
+    usage: ManagedAiWebSearchUsage,
+) -> ManagedAiWebSearchCharge {
+    let searches_usd_micros = (i128::from(usage.searches)
+        * i128::from(config.managed_ai_web_search_usd_micros_per_search.max(0)))
+    .clamp(0, i128::from(i64::MAX)) as i64;
+    let tokens_usd_micros = calculate_managed_ai_usage_charge(
+        config,
+        ManagedAiTokenUsage {
+            input_tokens: usage.input_tokens,
+            cached_input_tokens: usage.cached_input_tokens,
+            output_tokens: usage.output_tokens,
+        },
+    )
+    .total_cost_usd_micros;
+    let total_usd_micros = searches_usd_micros.saturating_add(tokens_usd_micros);
+    let mut charged_units = if total_usd_micros > 0 && config.billing_units_per_usd > 0 {
+        clamp_i128_to_i32(ceil_div_i128(
+            i128::from(total_usd_micros) * i128::from(config.billing_units_per_usd),
+            1_000_000,
+        ))
+    } else {
+        0
+    };
+    if total_usd_micros > 0 && charged_units == 0 {
+        charged_units = 1;
+    }
+    ManagedAiWebSearchCharge {
+        searches_usd_micros,
+        tokens_usd_micros,
+        total_usd_micros,
+        charged_units,
+        unpaid_units: 0,
+        ledger_row_written: false,
+    }
+}
+
+/// Charges an Instafy AI turn's web searches on the message it served
+/// (`prompt_id`), in a row of their own (`managed_ai_web_search`), once per
+/// turn: a completion settled again takes the same key
+/// (`managed-ai-web-search:{prompt_id}:{job_id}`) and writes nothing. The
+/// searches already ran, so their cost is owed whatever the balance: when the
+/// team cannot cover it, the row takes what the balance holds and records the
+/// rest as unpaid, as a turn's tokens are settled.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn charge_managed_ai_web_searches(
+    transaction: &Transaction<'_>,
+    config: &AppConfig,
+    project_id: &Uuid,
+    org_id: &Uuid,
+    runtime_id: Option<Uuid>,
+    prompt_id: &Uuid,
+    job_id: &Uuid,
+    usage: ManagedAiWebSearchUsage,
+) -> Result<ManagedAiWebSearchCharge, (StatusCode, Json<ApiError>)> {
+    let mut charge = calculate_managed_ai_web_search_charge(config, usage);
+    if charge.charged_units <= 0 {
+        return Ok(charge);
+    }
+    let key = format!("managed-ai-web-search:{prompt_id}:{job_id}");
+    let mut metadata = json!({
+        "category": "ai_usage",
+        "source": "managed_ai_web_search",
+        "managedAiProvider": DEFAULT_MANAGED_AI_PROVIDER_ID,
+        "promptId": prompt_id,
+        "jobId": job_id,
+        "webSearch": {
+            "searches": usage.searches,
+            "usage": {
+                "input_tokens": usage.input_tokens,
+                "cached_input_tokens": usage.cached_input_tokens,
+                "output_tokens": usage.output_tokens,
+            },
+        },
+        "pricing": {
+            "currency": "USD",
+            "billingUnitsPerUsd": config.billing_units_per_usd,
+            "webSearchUsdMicrosPerSearch": config.managed_ai_web_search_usd_micros_per_search,
+            "inputUsdMicrosPer1k": config.managed_ai_input_usd_micros_per_1k,
+            "cachedInputUsdMicrosPer1k": config.managed_ai_cached_input_usd_micros_per_1k,
+            "outputUsdMicrosPer1k": config.managed_ai_output_usd_micros_per_1k,
+        },
+        "cost": {
+            "searchesUsdMicros": charge.searches_usd_micros,
+            "tokensUsdMicros": charge.tokens_usd_micros,
+            "estimatedUsdMicros": charge.total_usd_micros,
+            "chargedUnits": charge.charged_units,
+        },
+    });
+    let mut units = charge.charged_units;
+    for attempt in 0..2 {
+        transaction
+            .batch_execute("savepoint managed_ai_web_search")
+            .await
+            .map_err(|error| {
+                internal_error(format!(
+                    "failed to open web search charge savepoint: {error}"
+                ))
+            })?;
+        match process_credit_burn(
+            transaction,
+            project_id,
+            org_id,
+            runtime_id,
+            units,
+            MANAGED_AI_WEB_SEARCH_REASON,
+            Some(&key),
+            &mut metadata,
+        )
+        .await
+        {
+            Ok(_) => {
+                transaction
+                    .batch_execute("release savepoint managed_ai_web_search")
+                    .await
+                    .map_err(|error| {
+                        internal_error(format!(
+                            "failed to release web search charge savepoint: {error}"
+                        ))
+                    })?;
+                charge.ledger_row_written = credit_ledger_row_written(&metadata);
+                break;
+            }
+            Err(error) => {
+                transaction
+                    .batch_execute(
+                        "rollback to savepoint managed_ai_web_search;
+                         release savepoint managed_ai_web_search",
+                    )
+                    .await
+                    .map_err(|rollback_error| {
+                        internal_error(format!(
+                            "failed to roll back web search charge savepoint: {rollback_error}"
+                        ))
+                    })?;
+                if attempt > 0 || !error.1.message.contains("insufficient credits") {
+                    return Err(error);
+                }
+                let available = get_credit_snapshot(transaction, org_id).await?.balance;
+                match partial_burn_units(units, available) {
+                    Some(partial) => {
+                        charge.unpaid_units = units - partial;
+                        metadata["cost"]["unpaidUnits"] = json!(charge.unpaid_units);
+                        units = partial;
+                    }
+                    None => {
+                        charge.unpaid_units = units;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Ok(charge)
 }
 
 fn parse_json_i32(value: &JsonValue) -> Option<i32> {
@@ -849,14 +1130,37 @@ pub(crate) async fn credit_ledger(
             );
             (status, json)
         })?;
+    // Each Instafy AI turn's rows name the chat it was in, so the panel can
+    // show one row per turn as the person knows it.
+    let turn_prompt_ids: Vec<Uuid> = {
+        let mut ids: Vec<Uuid> = entries
+            .iter()
+            .filter_map(|entry| ledger_turn_prompt_id(&entry.reason, entry.metadata.as_ref()))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    };
+    let chat_names = match context.user_id.filter(|_| !context.is_service_role) {
+        Some(viewer) => load_turn_chat_names(&*connection, &viewer, &turn_prompt_ids).await?,
+        None => Default::default(),
+    };
     let response = CreditLedgerResponse {
         entries: entries
             .into_iter()
-            .map(|entry| CreditLedgerEntry {
-                delta: entry.delta,
-                reason: entry.reason,
-                metadata: entry.metadata,
-                created_at: entry.created_at.to_rfc3339(),
+            .map(|entry| {
+                let chat = ledger_turn_prompt_id(&entry.reason, entry.metadata.as_ref())
+                    .and_then(|prompt_id| chat_names.get(&prompt_id));
+                CreditLedgerEntry {
+                    delta: entry.delta,
+                    reason: entry.reason,
+                    metadata: entry.metadata,
+                    created_at: entry.created_at.to_rfc3339(),
+                    chat_name: chat.map(|chat| chat.name.clone()),
+                    space_name: chat
+                        .filter(|chat| chat.space_id != project_id)
+                        .map(|chat| chat.space_name.clone()),
+                }
             })
             .collect(),
     };
@@ -1034,14 +1338,6 @@ pub(crate) async fn credit_event(
         axum::http::HeaderValue::from_static("application/x-protobuf"),
     )];
     Ok((StatusCode::OK, headers, buf))
-}
-
-pub(crate) fn extract_credit_snapshot(metadata: &Option<JsonValue>) -> Option<JsonValue> {
-    metadata
-        .as_ref()
-        .and_then(JsonValue::as_object)
-        .and_then(|map| map.get("creditSnapshot"))
-        .cloned()
 }
 
 pub(crate) fn extract_provider_from_metadata(metadata: &Option<JsonValue>) -> Option<String> {
@@ -1395,6 +1691,7 @@ pub(crate) async fn load_credit_ledger_reference_by_idempotency_key(
             &[org_id, project_id, &trimmed_key],
         )
         .await
+        .inspect_err(crate::errors::note_sql_state)
         .map_err(|error| {
             internal_error(format!(
                 "failed to load credit ledger reference for idempotency key {trimmed_key}: {error}"
@@ -1628,6 +1925,7 @@ pub(crate) async fn merge_credit_ledger_metadata_by_idempotency_key(
             &[org_id, project_id, &trimmed_key, &PgJson(metadata_patch)],
         )
         .await
+        .inspect_err(crate::errors::note_sql_state)
         .map_err(|error| {
             internal_error(format!(
                 "failed to merge credit ledger metadata for idempotency key {trimmed_key}: {error}"
@@ -1644,6 +1942,101 @@ pub(crate) fn partial_burn_units(units: i32, available: i32) -> Option<i32> {
     (partial > 0).then_some(partial)
 }
 
+/// The reserve row's `billingKind` once a turn's usage has settled it.
+const TOKEN_USAGE_RECONCILED: &str = "token_usage_reconciled";
+
+/// What settling one Instafy AI turn's usage wrote: its charge, and the key
+/// of its adjustment.
+#[derive(Debug, Clone)]
+pub(crate) struct ManagedAiSettlement {
+    pub(crate) charge: ManagedAiUsageCharge,
+    /// The prompt's own adjustment key when this turn settled the reserve,
+    /// else a key of the turn's own.
+    pub(crate) adjustment_key: String,
+}
+
+/// Takes the prompt's row lock, so the settlements and refunds of one
+/// message's Instafy AI turns take turns: exactly one settlement goes against
+/// the reserve, and no refund races a settlement or another refund.
+async fn lock_prompt_for_managed_ai_billing(
+    transaction: &Transaction<'_>,
+    prompt_id: &Uuid,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    transaction
+        .execute(
+            "select 1 from prompts where id = $1 for update",
+            &[prompt_id],
+        )
+        .await
+        .inspect_err(crate::errors::note_sql_state)
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to lock prompt {prompt_id} for managed AI billing: {error}"
+            ))
+        })?;
+    Ok(())
+}
+
+/// Which turn's settlement the prompt's reserve went to: `None` while no
+/// settlement has, `Some(Some(job))` once one has, and `Some(None)` for one
+/// from before settlements named their turn. The reserve row names it
+/// (`settledJobId`); for a prompt without a reserve row, the first
+/// settlement's own adjustment row does (`jobId`).
+async fn managed_ai_reserve_settled_by(
+    transaction: &Transaction<'_>,
+    org_id: &Uuid,
+    project_id: &Uuid,
+    prompt_id: &Uuid,
+    reserve_metadata: Option<&JsonValue>,
+) -> Result<Option<Option<Uuid>>, (StatusCode, Json<ApiError>)> {
+    let named_job = |metadata: &JsonValue, key: &str| {
+        metadata
+            .get(key)
+            .and_then(JsonValue::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok())
+    };
+    if let Some(metadata) = reserve_metadata {
+        if let Some(job_id) = named_job(metadata, "settledJobId") {
+            return Ok(Some(Some(job_id)));
+        }
+        if metadata.get("billingKind").and_then(JsonValue::as_str) == Some(TOKEN_USAGE_RECONCILED) {
+            return Ok(Some(None));
+        }
+    }
+    let adjustment = transaction
+        .query_opt(
+            "select metadata from org_credit_ledger
+             where org_id = $1 and project_id = $2 and idempotency_key = $3
+             limit 1",
+            &[
+                org_id,
+                project_id,
+                &format!("managed-ai-adjustment:{prompt_id}"),
+            ],
+        )
+        .await
+        .inspect_err(crate::errors::note_sql_state)
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to load managed AI adjustment ledger row for prompt {prompt_id}: {error}"
+            ))
+        })?;
+    Ok(adjustment.map(|row| {
+        row.get::<_, Option<PgJson<JsonValue>>>("metadata")
+            .and_then(|metadata| named_job(&metadata.0, "jobId"))
+    }))
+}
+
+/// Settles one Instafy AI turn's usage, `job_id`'s, against its prompt.
+///
+/// A message to several agents on Instafy AI holds one reserve and one daily
+/// prompt slot. The first of its turns to settle settles against the reserve,
+/// under the prompt's own adjustment key, and the reserve row records it
+/// (`settledJobId`). Each later turn is charged its whole cost under a key of
+/// its own (`managed-ai-adjustment:{prompt_id}:{job_id}`), so the message is
+/// charged every reply's tokens. A turn settled again (a retried completion)
+/// takes the same key and writes nothing new.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn reconcile_managed_ai_usage_charge(
     transaction: &Transaction<'_>,
     config: &AppConfig,
@@ -1651,16 +2044,18 @@ pub(crate) async fn reconcile_managed_ai_usage_charge(
     org_id: &Uuid,
     runtime_id: Option<Uuid>,
     prompt_id: &Uuid,
+    job_id: &Uuid,
     provider: Option<&str>,
     managed_ai_label: Option<&str>,
     usage: ManagedAiTokenUsage,
-) -> Result<ManagedAiUsageCharge, (StatusCode, Json<ApiError>)> {
+) -> Result<ManagedAiSettlement, (StatusCode, Json<ApiError>)> {
     let charge = calculate_managed_ai_usage_charge(config, usage);
     let base_idempotency_key = format!("managed-ai-prompt:{prompt_id}");
 
-    let reserved_units = transaction
+    lock_prompt_for_managed_ai_billing(transaction, prompt_id).await?;
+    let reserve = transaction
         .query_opt(
-            "select abs(delta) as reserved_units
+            "select abs(delta) as reserved_units, metadata
              from org_credit_ledger
              where org_id = $1 and project_id = $2 and idempotency_key = $3
              limit 1",
@@ -1671,9 +2066,38 @@ pub(crate) async fn reconcile_managed_ai_usage_charge(
             internal_error(format!(
                 "failed to load managed AI reserve ledger row for prompt {prompt_id}: {error}"
             ))
-        })?
-        .map(|row| row.get::<_, i32>("reserved_units"))
-        .unwrap_or(0);
+        })?;
+    let reserve_metadata = reserve
+        .as_ref()
+        .and_then(|row| row.get::<_, Option<PgJson<JsonValue>>>("metadata"))
+        .map(|metadata| metadata.0);
+    let settles_reserve = match managed_ai_reserve_settled_by(
+        transaction,
+        org_id,
+        project_id,
+        prompt_id,
+        reserve_metadata.as_ref(),
+    )
+    .await?
+    {
+        None => true,
+        Some(settled_by) => settled_by == Some(*job_id),
+    };
+    let (reserved_units, adjustment_key) = if settles_reserve {
+        (
+            reserve
+                .as_ref()
+                .map(|row| row.get::<_, i32>("reserved_units"))
+                .unwrap_or(0),
+            format!("managed-ai-adjustment:{prompt_id}"),
+        )
+    } else {
+        (0, format!("managed-ai-adjustment:{prompt_id}:{job_id}"))
+    };
+    // An adjustment names its message's reserve, so the Credits log can leave
+    // out a later reply whose reserve is older than the rows it loaded, as it
+    // leaves out a turn whose settled reserve is (`cost.reservedUnits`).
+    let reserve_reference = reserve.as_ref().map(|_| base_idempotency_key.clone());
 
     let adjustment_units = charge.charged_units - reserved_units;
     let managed_ai_label = managed_ai_label
@@ -1683,7 +2107,8 @@ pub(crate) async fn reconcile_managed_ai_usage_charge(
 
     let base_metadata_patch = json!({
         "category": "ai_usage",
-        "billingKind": "token_usage_reconciled",
+        "billingKind": TOKEN_USAGE_RECONCILED,
+        "settledJobId": job_id,
         "managedAiLabel": managed_ai_label,
         "managedAiProvider": DEFAULT_MANAGED_AI_PROVIDER_ID,
         "managedAiModelLabel": config.managed_ai_model_label,
@@ -1724,6 +2149,8 @@ pub(crate) async fn reconcile_managed_ai_usage_charge(
             "managedAiModelLabel": config.managed_ai_model_label,
             "provider": provider,
             "promptId": prompt_id,
+            "jobId": job_id,
+            "reserveIdempotencyKey": reserve_reference,
             "usage": {
                 "input_tokens": usage.input_tokens,
                 "cached_input_tokens": usage.cached_input_tokens,
@@ -1736,7 +2163,6 @@ pub(crate) async fn reconcile_managed_ai_usage_charge(
                 "adjustmentUnits": adjustment_units,
             }
         });
-        let adjustment_key = format!("managed-ai-adjustment:{prompt_id}");
         // The turn has already run, so its cost is owed whatever the balance.
         // A refused burn used to write nothing at all: a 173-unit turn on a
         // 75-unit balance cost its 1-unit reserve. Take what the org holds
@@ -1812,6 +2238,8 @@ pub(crate) async fn reconcile_managed_ai_usage_charge(
             "managedAiModelLabel": config.managed_ai_model_label,
             "provider": provider,
             "promptId": prompt_id,
+            "jobId": job_id,
+            "reserveIdempotencyKey": reserve_reference,
             "usage": {
                 "input_tokens": usage.input_tokens,
                 "cached_input_tokens": usage.cached_input_tokens,
@@ -1832,32 +2260,38 @@ pub(crate) async fn reconcile_managed_ai_usage_charge(
             adjustment_units.abs(),
             None,
             "managed_ai_adjustment",
-            Some(&format!("managed-ai-adjustment:{prompt_id}")),
+            Some(&adjustment_key),
             &mut metadata,
         )
         .await?;
         ledger_row_written = credit_ledger_row_written(&metadata);
     }
 
-    // The reserve row carries the turn's whole cost; what the org could not
-    // pay is stated there too, so the ledger never claims an adjustment that
-    // was not written.
-    base_metadata_patch["cost"]["unpaidUnits"] = json!(unpaid_units);
-    merge_credit_ledger_metadata_by_idempotency_key(
-        transaction,
-        org_id,
-        project_id,
-        &base_idempotency_key,
-        &base_metadata_patch,
-    )
-    .await?;
+    // The reserve row carries the cost of the turn that settled it; what the
+    // org could not pay is stated there too, so the ledger never claims an
+    // adjustment that was not written. A later turn's cost and unpaid part
+    // stay on its own adjustment row.
+    if settles_reserve {
+        base_metadata_patch["cost"]["unpaidUnits"] = json!(unpaid_units);
+        merge_credit_ledger_metadata_by_idempotency_key(
+            transaction,
+            org_id,
+            project_id,
+            &base_idempotency_key,
+            &base_metadata_patch,
+        )
+        .await?;
+    }
 
-    Ok(ManagedAiUsageCharge {
-        reserve_units: reserved_units,
-        adjustment_units,
-        unpaid_units,
-        ledger_row_written,
-        ..charge
+    Ok(ManagedAiSettlement {
+        charge: ManagedAiUsageCharge {
+            reserve_units: reserved_units,
+            adjustment_units,
+            unpaid_units,
+            ledger_row_written,
+            ..charge
+        },
+        adjustment_key,
     })
 }
 
@@ -1876,14 +2310,50 @@ pub(crate) enum ManagedAiRefundOutcome {
     AlreadyRefunded(CreditLedgerReference),
 }
 
-impl ManagedAiRefundOutcome {
-    /// The refund ledger row, whether this call or an earlier one wrote it.
-    pub(crate) fn ledger(&self) -> Option<&CreditLedgerReference> {
-        match self {
-            Self::NotRefundable => None,
-            Self::Applied(reference) | Self::AlreadyRefunded(reference) => Some(reference),
-        }
-    }
+/// Whether another Instafy AI turn of `prompt_id`'s message than `job_id`'s
+/// can still use its reserve: one that answered, or one that has not ended
+/// (queued, held by a runtime). One that failed, expired or was canceled
+/// holds it no longer, and neither does a queued one no runtime has held in
+/// a deleted space, which never runs: a space delete marks the space deleted
+/// before it cancels the space's work, in the same transaction. A turn on
+/// its own credential (`credential_id`) never holds the reserve, and neither
+/// does a local-engine turn (`engine`, crate::claude_code_lane), which has no
+/// credential but runs on its person's own Claude Code.
+pub(crate) async fn other_instafy_ai_turns_hold_reserve(
+    transaction: &Transaction<'_>,
+    project_id: &Uuid,
+    prompt_id: &Uuid,
+    job_id: &Uuid,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    transaction
+        .query_one(
+            "select exists (
+                 select 1 from agent_jobs aj
+                  where aj.project_id = $1
+                    and aj.prompt_id = $2
+                    and aj.id <> $3
+                    and aj.credential_id is null
+                    and aj.engine is null
+                    and aj.status not in ('failed', 'expired', 'canceled', 'cancelled')
+                    and not (
+                        aj.status = 'queued'
+                        and aj.lease_attempts = 0
+                        and exists (
+                            select 1 from projects p
+                             where p.id = aj.project_id and p.status = 'deleted'
+                        )
+                    )
+             )",
+            &[project_id, prompt_id, job_id],
+        )
+        .await
+        .map(|row| row.get::<_, bool>(0))
+        .inspect_err(crate::errors::note_sql_state)
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to read the other Instafy AI turns of prompt {prompt_id}: {error}"
+            ))
+        })
 }
 
 /// Give a managed-AI prompt reserve back when the run never reached a model.
@@ -1896,6 +2366,12 @@ impl ManagedAiRefundOutcome {
 /// refills dedupe on the key alone, so reusing the burn key would no-op) and
 /// is skipped when no reserve exists or a usage adjustment already settled it.
 ///
+/// `job_id` is the turn whose end would give the reserve back. A message to
+/// several agents on Instafy AI holds one reserve for all of their turns, so
+/// it comes back only when no other of them can still use it
+/// ([`other_instafy_ai_turns_hold_reserve`]): with the last of them to end,
+/// when none answered.
+///
 /// A repeated call reports `AlreadyRefunded` with the existing refund row so
 /// callers can tell a fresh refund from a dedupe and skip their side effects.
 pub(crate) async fn refund_unused_managed_ai_prompt(
@@ -1904,8 +2380,10 @@ pub(crate) async fn refund_unused_managed_ai_prompt(
     org_id: &Uuid,
     runtime_id: Option<Uuid>,
     prompt_id: &Uuid,
+    job_id: &Uuid,
     refund_reason: &str,
 ) -> Result<ManagedAiRefundOutcome, (StatusCode, Json<ApiError>)> {
+    lock_prompt_for_managed_ai_billing(transaction, prompt_id).await?;
     let reserve_key = format!("managed-ai-prompt:{prompt_id}");
     let Some(reserve) = load_credit_ledger_reference_by_idempotency_key(
         transaction,
@@ -1922,17 +2400,32 @@ pub(crate) async fn refund_unused_managed_ai_prompt(
         return Ok(ManagedAiRefundOutcome::NotRefundable);
     }
 
-    // An adjustment row means usage reconciliation ran: a model turn happened
-    // and the reserve was settled against real tokens. Nothing to give back.
-    let adjustment_key = format!("managed-ai-adjustment:{prompt_id}");
-    if load_credit_ledger_reference_by_idempotency_key(
+    // A settlement means usage reconciliation ran: a model turn happened and
+    // the reserve was settled against real tokens. Nothing to give back.
+    let reserve_metadata = transaction
+        .query_one(
+            "select metadata from org_credit_ledger where id = $1",
+            &[&reserve.ledger_id],
+        )
+        .await
+        .inspect_err(crate::errors::note_sql_state)
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to load managed AI reserve metadata for prompt {prompt_id}: {error}"
+            ))
+        })?
+        .get::<_, Option<PgJson<JsonValue>>>("metadata")
+        .map(|metadata| metadata.0);
+    if managed_ai_reserve_settled_by(
         transaction,
         org_id,
         project_id,
-        &adjustment_key,
+        prompt_id,
+        reserve_metadata.as_ref(),
     )
     .await?
     .is_some()
+        || other_instafy_ai_turns_hold_reserve(transaction, project_id, prompt_id, job_id).await?
     {
         return Ok(ManagedAiRefundOutcome::NotRefundable);
     }
@@ -2026,6 +2519,7 @@ pub(crate) async fn process_credit_refill(
                 &[org_id, project_id, &key],
             )
             .await
+            .inspect_err(crate::errors::note_sql_state)
             .map_err(|error| internal_error(format!("failed to check refill idempotency: {error}")))?;
         if existing.is_some() {
             metadata_map.insert("deduped".to_string(), JsonValue::Bool(true));
@@ -2083,6 +2577,7 @@ pub(crate) async fn process_credit_refill(
         }
         Ok(_) => {}
         Err(error) => {
+            crate::errors::note_sql_state(&error);
             return Err(internal_error(format!("failed to refill credits: {error}")));
         }
     }
@@ -2095,6 +2590,7 @@ pub(crate) async fn process_credit_refill(
                 &[org_id, &limit],
             )
             .await
+            .inspect_err(crate::errors::note_sql_state)
             .map_err(|error| internal_error(format!("failed to update credit limit: {error}")))?;
     }
 
@@ -2363,6 +2859,7 @@ where
             &[org_id],
         )
         .await
+        .inspect_err(crate::errors::note_sql_state)
         .map_err(|error| internal_error(format!("failed to load credit balance: {error}")))?;
 
     let (balance, credit_limit) = balance_row
@@ -2380,6 +2877,7 @@ where
             &[org_id],
         )
         .await
+        .inspect_err(crate::errors::note_sql_state)
         .map_err(|error| internal_error(format!("failed to load last burn entry: {error}")))?
         .map(|row| row.get::<_, DateTime<Utc>>("created_at"));
 
@@ -2389,6 +2887,7 @@ where
             &[org_id],
         )
         .await
+        .inspect_err(crate::errors::note_sql_state)
         .map_err(|error| internal_error(format!("failed to load last refill entry: {error}")))?
         .map(|row| row.get::<_, DateTime<Utc>>("created_at"));
 
@@ -2920,6 +3419,7 @@ mod tests {
             &org_id,
             None,
             &prompt_id,
+            &Uuid::new_v4(),
             "proxy_auth_rejected",
         )
         .await
@@ -2951,6 +3451,7 @@ mod tests {
             &org_id,
             None,
             &prompt_id,
+            &Uuid::new_v4(),
             "runtime_not_ready",
         )
         .await
@@ -3057,12 +3558,14 @@ mod tests {
             &org_id,
             None,
             &prompt_id,
+            &Uuid::new_v4(),
             None,
             None,
             usage,
         )
         .await
-        .map_err(|error| credit_error("partial adjustment", error))?;
+        .map_err(|error| credit_error("partial adjustment", error))?
+        .charge;
         assert_eq!(charge.charged_units, 100);
         assert_eq!(charge.adjustment_units, 99);
         assert_eq!(charge.unpaid_units, 91);
@@ -3127,12 +3630,14 @@ mod tests {
             &org_id,
             None,
             &second_prompt,
+            &Uuid::new_v4(),
             None,
             None,
             usage,
         )
         .await
-        .map_err(|error| credit_error("unpaid adjustment", error))?;
+        .map_err(|error| credit_error("unpaid adjustment", error))?
+        .charge;
         assert_eq!(charge.unpaid_units, 99);
         assert!(!charge.ledger_row_written);
         tx.commit().await?;
@@ -3169,6 +3674,7 @@ mod tests {
             &org_id,
             None,
             &prompt_id,
+            &Uuid::new_v4(),
             "proxy_auth_rejected",
         )
         .await
@@ -3216,6 +3722,7 @@ mod tests {
             &project_id,
             &org_id,
             None,
+            &Uuid::new_v4(),
             &Uuid::new_v4(),
             "runtime_not_ready",
         )
@@ -3460,6 +3967,7 @@ mod tests {
                     &org_id,
                     None,
                     &prompt_id,
+                    &Uuid::new_v4(),
                     "proxy_auth_rejected",
                 )
                 .await
@@ -3635,6 +4143,84 @@ mod tests {
         assert_eq!(charge.total_cost_usd_micros, 180);
         assert_eq!(charge.charged_units, 1);
         assert_eq!(charge.adjustment_units, 0);
+    }
+
+    /// Each web search Instafy AI runs costs the configured price, OpenAI's $10 per 1,000 by
+    /// default (10 credits at 1,000 credits a dollar), plus its tokens at the managed rates, the
+    /// sum rounded up: one search that read 8,412 tokens of pages and wrote 391 costs 12 credits.
+    /// The price and the credit's value are the configured ones, not literals.
+    #[test]
+    fn a_web_search_costs_its_price_and_its_tokens_at_the_configured_rates() {
+        let mut config = crate::tests::build_app_config(
+            crate::tests::test_origin_private_key(),
+            crate::tests::test_origin_public_key(),
+            "test-key",
+        );
+        assert_eq!(config.managed_ai_web_search_usd_micros_per_search, 10_000);
+        assert_eq!(config.billing_units_per_usd, 1_000);
+        let search = |searches: u64| ManagedAiWebSearchUsage {
+            searches,
+            input_tokens: 8_412 * searches,
+            cached_input_tokens: 0,
+            output_tokens: 391 * searches,
+        };
+        let one = calculate_managed_ai_web_search_charge(&config, search(1));
+        // 10,000 for the search; 8,412 input tokens at 100 per 1K is 842 (rounded up), 391
+        // output tokens at 500 per 1K is 196: 11,038 micro-dollars, 12 credits.
+        assert_eq!(one.searches_usd_micros, 10_000);
+        assert_eq!(one.tokens_usd_micros, 1_038);
+        assert_eq!(one.total_usd_micros, 11_038);
+        assert_eq!(one.charged_units, 12);
+        assert_eq!(one.unpaid_units, 0);
+        assert!(!one.ledger_row_written);
+        let two = calculate_managed_ai_web_search_charge(&config, search(2));
+        assert_eq!((two.total_usd_micros, two.charged_units), (22_074, 23));
+
+        // Cached content is priced once, at the cached rate, as a turn's is.
+        let cached = calculate_managed_ai_web_search_charge(
+            &config,
+            ManagedAiWebSearchUsage {
+                searches: 1,
+                input_tokens: 8_000,
+                cached_input_tokens: 8_000,
+                output_tokens: 0,
+            },
+        );
+        assert_eq!(cached.tokens_usd_micros, 80);
+
+        // The configured price and the credit's value, whatever they are.
+        config.managed_ai_web_search_usd_micros_per_search = 25_000;
+        assert_eq!(
+            calculate_managed_ai_web_search_charge(&config, search(1)).charged_units,
+            27
+        );
+        config.billing_units_per_usd = 2_000;
+        assert_eq!(
+            calculate_managed_ai_web_search_charge(&config, search(1)).charged_units,
+            53
+        );
+
+        // Nothing searched costs nothing; a free search that read pages costs at least a credit.
+        assert_eq!(
+            calculate_managed_ai_web_search_charge(&config, ManagedAiWebSearchUsage::default())
+                .charged_units,
+            0
+        );
+        config.managed_ai_web_search_usd_micros_per_search = 0;
+        config.billing_units_per_usd = 1_000;
+        assert_eq!(
+            calculate_managed_ai_web_search_charge(
+                &config,
+                ManagedAiWebSearchUsage {
+                    searches: 1,
+                    input_tokens: 10,
+                    cached_input_tokens: 0,
+                    output_tokens: 0,
+                },
+            )
+            .charged_units,
+            1
+        );
     }
 
     #[test]

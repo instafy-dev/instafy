@@ -8,10 +8,12 @@ import {
   useState,
 } from "react";
 import { NavArrowLeft, NavArrowRight, Refresh } from "iconoir-react";
-import { Button, IconButton } from "../../../components/Button";
+import { IconButton } from "../../../components/Button";
+import { Select } from "../../../components/Select";
 import { browserSessionPageIsPlaceholder, type BrowserSessionPage } from "./browserSessionPages";
 import { normalizeBrowserAddress } from "./browserAddress";
 import { BrowserAddressField } from "./BrowserAddressField";
+import { useBrowserAddressDraft } from "./useBrowserAddressDraft";
 import { BrowserChromeShell } from "./BrowserChromeShell";
 import { SendPageToOctoButton } from "./SendPageToOctoButton";
 import { resolveAgentTabIds, sharedBrowserAgentTabLabel, shownBrowserPageTitle } from "./browserAgentTabs";
@@ -40,8 +42,6 @@ export type SharedBrowserChromeProps = {
   onClearError: () => void;
   /** Send page to Octo for the page on screen; absent when this person cannot. */
   onSendPage?: (pageId: string) => void;
-  /** Keep tab: one of Octo's tabs stays open when its turn ends. */
-  onKeepPage?: (pageId: string) => void;
   sendPagePending?: boolean;
   toolbarLeading?: ReactNode;
   toolbarStatus?: ReactNode;
@@ -68,7 +68,6 @@ export function normalizeSharedBrowserAddress(rawAddress: string): string | null
   return normalizeBrowserAddress(rawAddress);
 }
 
-export const KEEP_TAB_LABEL = "Keep tab";
 
 function pageOptionLabel(page: BrowserSessionPage, agentName: string | null = null): string {
   const label = shownBrowserPageTitle(page.title) || shownBrowserPageTitle(page.label) || page.host.trim() || page.url;
@@ -129,7 +128,6 @@ export function SharedBrowserChrome({
   onFocusPage,
   onClearError,
   onSendPage,
-  onKeepPage,
   sendPagePending = false,
   toolbarLeading,
   toolbarStatus,
@@ -139,8 +137,10 @@ export function SharedBrowserChrome({
   interactionEnabled,
   controls = { navigate: true, history: true, reload: true, focusPage: true },
 }: SharedBrowserChromeProps) {
+  // The tab in front, when the browser names one: never the first tab in its
+  // place, whose address may be another chat's page.
   const activePage = useMemo(
-    () => pages.find((page) => page.isActive) ?? pages[0] ?? null,
+    () => pages.find((page) => page.isActive) ?? null,
     [pages],
   );
   const agentName = controlOwner.kind === "agent" ? controlOwner.displayName : null;
@@ -155,19 +155,21 @@ export function SharedBrowserChrome({
   const addressInputRef = useRef<HTMLInputElement | null>(null);
   const submittedAddressRef = useRef<string | null>(null);
   const errorId = useId();
-  const [addressDraft, setAddressDraft] = useState(activePageAddress);
   const [addressError, setAddressError] = useState<string | null>(null);
+  const { value: addressDraft, setValue: setAddressDraft } = useBrowserAddressDraft({
+    pageIdentity: activePage?.id ?? null,
+    pageAddress: activePageAddress,
+    inputRef: addressInputRef,
+    onPageChange: () => {
+      submittedAddressRef.current = null;
+      setAddressError(null);
+    },
+  });
   const displayedError = addressError ?? error;
   const busy = pendingAction !== null;
   const humanHasControl = interactionEnabled ?? controlOwner.kind === "human";
   const controlsDisabled = !resolved || !activePage || busy || !humanHasControl;
   const historyPage = activePage as BrowserSessionPageWithHistory | null;
-
-  useEffect(() => {
-    if (document.activeElement !== addressInputRef.current) {
-      setAddressDraft(activePageAddress);
-    }
-  }, [activePage?.id, activePageAddress]);
 
   useEffect(() => {
     if (!error) {
@@ -177,7 +179,7 @@ export function SharedBrowserChrome({
     if (document.activeElement !== addressInputRef.current) {
       setAddressDraft(activePageAddress);
     }
-  }, [activePageAddress, error]);
+  }, [activePageAddress, error, setAddressDraft]);
 
   const navigateToAddress = useCallback((nextAddress: string) => {
     if (!activePage || controlsDisabled || !controls.navigate) {
@@ -192,12 +194,13 @@ export function SharedBrowserChrome({
     if (error) {
       onClearError();
     }
-    setAddressDraft(normalizedAddress);
-    submittedAddressRef.current = normalizedAddress;
+    const displayedAddress = browserSessionPageIsPlaceholder({ url: normalizedAddress }) ? "" : normalizedAddress;
+    setAddressDraft(displayedAddress);
+    submittedAddressRef.current = displayedAddress;
     onNavigate(activePage.id, normalizedAddress);
     addressInputRef.current?.blur();
     return true;
-  }, [activePage, controlsDisabled, controls.navigate, error, onClearError, onNavigate]);
+  }, [activePage, controlsDisabled, controls.navigate, error, onClearError, onNavigate, setAddressDraft]);
 
   const clearDisplayedError = () => {
     setAddressError(null);
@@ -241,28 +244,20 @@ export function SharedBrowserChrome({
     </ChromeButton>
   );
   const pageSelectionDisabled = !resolved || busy || !controls.focusPage || !humanHasControl;
-  // On one of Octo's tabs that is not kept yet: it closes when Octo's turn
-  // ends unless someone keeps it. Works while Octo has control.
-  const keepTab = onKeepPage && resolved && activePage?.openedBy === "agent" && !activePage.kept ? (
-    <Button
-      className="shrink-0"
-      data-testid="shared-browser-keep-tab"
-      onPress={() => onKeepPage(activePage.id)}
-      size="sm"
-      title="Octo's tab closes when its turn ends. Keep it open as an ordinary tab."
-      type="button"
-      variant="ghost"
-    >
-      {KEEP_TAB_LABEL}
-    </Button>
-  ) : null;
   const pageSelect = (
-    <select
+    <Select
+      native
+      size="sm"
+      radius="lg"
+      nativeTrigger={compact ? (
+        <span
+          className={`inline-flex h-5 min-w-5 items-center justify-center rounded-[5px] border-[1.5px] border-current px-0.5 text-[10px] font-semibold ${agentTabIds.size ? "text-violet-700 dark:text-violet-300" : ""}`}
+          data-agent-tabs={agentTabIds.size || undefined}
+        >{pages.length}</span>
+      ) : undefined}
+      selectClassName="truncate"
       aria-label="Shared browser tab"
       aria-description={`${pages.length} tabs${agentName && agentTabIds.size ? `, ${agentTabIds.size} used by ${agentName}` : ""}. Current tab: ${activePage ? tabLabel(activePage) : "none"}`}
-      className={compact
-        ? "absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default"
-        : "h-8 w-36 shrink-0 truncate rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-700 outline-none focus:border-primary-400 focus:ring-2 focus:ring-primary-500/20 max-[540px]:h-10 pointer-coarse:h-11 dark:border-[color:var(--color-studio-dark-raised-control-border)] dark:bg-slate-950 dark:text-slate-200"}
       data-testid="shared-browser-page-select"
       disabled={pageSelectionDisabled}
       onChange={(event) => onFocusPage(event.target.value)}
@@ -274,27 +269,15 @@ export function SharedBrowserChrome({
           {tabLabel(page)}
         </option>
       ))}
-    </select>
+    </Select>
   );
   // A native picker keeps page selection one tap away on mobile. The compact
   // count avoids squeezing a long page title beside the address field.
   const pageSelector = pages.length > 1 ? (
-    compact ? (
-      <label
-        title={`Switch browser tab (${pages.length} tabs)`}
-        data-testid="shared-browser-tabs-picker"
-        className={`relative inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-600 focus-within:ring-2 focus-within:ring-inset focus-within:ring-primary-500/50 dark:text-slate-300 ${pageSelectionDisabled ? "opacity-50" : "hover:bg-slate-200/60 dark:hover:bg-slate-800"}`}
-      >
-        <span
-          aria-hidden="true"
-          className={`inline-flex h-5 min-w-5 items-center justify-center rounded-[5px] border-[1.5px] border-current px-0.5 text-[10px] font-semibold ${agentTabIds.size ? "text-violet-700 dark:text-violet-300" : ""}`}
-          data-agent-tabs={agentTabIds.size || undefined}
-        >
-          {pages.length}
-        </span>
-        {pageSelect}
-      </label>
-    ) : pageSelect
+    <div className={compact ? "shrink-0" : "w-40 shrink-0"}
+      data-testid="shared-browser-tabs-picker">
+      {pageSelect}
+    </div>
   ) : null;
   const compactNavigation = compact ? (
     <div className="flex min-w-0 items-center gap-2 px-1 py-1" aria-label="Browser navigation">
@@ -321,7 +304,7 @@ export function SharedBrowserChrome({
           </div>
         ) : null}
         address={
-          <div className="flex min-w-0 items-center gap-1">
+          <div className="flex min-w-0 items-center gap-2">
             {pageSelector}
             <div className="min-w-0 flex-1">
               <BrowserAddressField
@@ -347,6 +330,9 @@ export function SharedBrowserChrome({
                   const submittedAddress = submittedAddressRef.current;
                   submittedAddressRef.current = null;
                   setAddressDraft(submittedAddress ?? activePageAddress);
+                  // Leaving an invalid edit restores the actual page address.
+                  // Command failures remain visible through the separate error prop.
+                  setAddressError(null);
                 }}
                 onValueChange={(value) => {
                   setAddressDraft(value);
@@ -360,9 +346,8 @@ export function SharedBrowserChrome({
           </div>
         }
         status={toolbarStatus}
-        actions={onSendPage || keepTab ? (
+        actions={onSendPage ? (
           <>
-            {keepTab}
             {onSendPage ? (
               <SendPageToOctoButton
                 onPress={() => activePage && onSendPage(activePage.id)}

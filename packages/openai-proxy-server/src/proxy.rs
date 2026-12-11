@@ -27,16 +27,21 @@ use crate::client::{
     CodexClient, CodexCompletion, CodexReply, DEFAULT_INSTRUCTIONS, DEFAULT_MODEL,
     RequiredToolCallFallbackHook, SendHook, ServiceTierEndpoints, conversation_id_enabled,
     is_additional_tools_item, normalize_reasoning_effort, sends_service_tier, sends_tool_controls,
+    takes_later_developer_messages,
 };
 use crate::context_controls::{AffinityCodec, ResponseContext, TURN_STATE_HEADER};
 use crate::controller_integration::ControllerIntegration;
 use crate::credential_lease::LeasedCredentials;
 use crate::incomplete_response;
+use crate::model_transport::ModelTransportConfig;
 use crate::proxy_auth::ProxyClaims;
 use crate::stream_passthrough;
 use crate::upstream_error::{self, ToolControlRejection, UpstreamFailure};
 use crate::usage::responses_to_chat_usage;
 use crate::usage_diagnostics::UsageDiagnostics;
+
+#[path = "native_search.rs"]
+mod native_search;
 
 const MAX_PROXY_REQUEST_BYTES: usize = 25 * 1024 * 1024;
 const PUBLIC_PROXY_LANE_HEADER: &str = "x-instafy-proxy-lane";
@@ -55,6 +60,84 @@ enum ProxyBackend {
     RemoteDynamic,
 }
 
+/// `PROXY_STATIC_PLATFORM_CREDENTIALS`: whether a proxy with controller integration serves
+/// managed runs from its own static credentials (`OPENAI_API_KEY` or `auth.json`) rather than
+/// the controller's managed lease. A proxy without a controller has no managed runs: its static
+/// credentials serve every request, whatever the setting says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StaticPlatformCredentials {
+    /// Unset. This release still loads and serves them, and warns at startup and on every
+    /// managed run they serve. The next release treats unset as [`Self::Refused`].
+    Unset,
+    /// On: loads and serves them, as before, in this release and the next.
+    Allowed,
+    /// Off: never loads them, so managed runs lease the controller's managed credential. The
+    /// next release's default.
+    Refused,
+}
+
+impl StaticPlatformCredentials {
+    pub const ENV: &'static str = "PROXY_STATIC_PLATFORM_CREDENTIALS";
+
+    pub fn from_env() -> Result<Self> {
+        Ok(match optional_boolean_env(Self::ENV)? {
+            None => Self::Unset,
+            Some(true) => Self::Allowed,
+            Some(false) => Self::Refused,
+        })
+    }
+}
+
+/// Whether the proxy binary reads static credentials (`OPENAI_API_KEY` or `auth.json`) at all:
+/// not when controller integration is configured and `PROXY_STATIC_PLATFORM_CREDENTIALS` is off.
+pub fn loads_static_credentials() -> Result<bool> {
+    Ok(
+        StaticPlatformCredentials::from_env()? != StaticPlatformCredentials::Refused
+            || ControllerIntegration::from_env()?.is_none(),
+    )
+}
+
+const STATIC_PLATFORM_CREDENTIALS_STARTUP_WARNING: &str = "[proxy] WARNING: managed runs are served from this proxy's own static credentials (OPENAI_API_KEY or auth.json) although controller integration is configured. The next release stops loading them here unless PROXY_STATIC_PLATFORM_CREDENTIALS=1 is set; managed runs then lease the controller's managed credential (MANAGED_AI_OPENAI_API_KEY on the controller). Set PROXY_STATIC_PLATFORM_CREDENTIALS=1 to keep serving them, or PROXY_STATIC_PLATFORM_CREDENTIALS=0 to lease now.";
+
+const STATIC_PLATFORM_CREDENTIALS_RUN_WARNING: &str = "[proxy] WARNING: a managed run was served from this proxy's own static credentials (OPENAI_API_KEY or auth.json) although controller integration is configured; the next release stops this unless PROXY_STATIC_PLATFORM_CREDENTIALS=1 is set (set it to 0 to lease the controller's managed credential now)";
+
+/// The backend a proxy serves with, from the static credentials it loaded, whether it has
+/// controller integration, and `PROXY_STATIC_PLATFORM_CREDENTIALS`.
+fn select_backend(
+    credentials: Option<Credentials>,
+    has_controller: bool,
+    setting: StaticPlatformCredentials,
+    pinned_model: Option<String>,
+) -> Result<ProxyBackend> {
+    if !has_controller && setting != StaticPlatformCredentials::Unset {
+        eprintln!(
+            "[proxy] {} has no effect without controller integration: static credentials serve every request",
+            StaticPlatformCredentials::ENV
+        );
+    }
+    if has_controller && setting == StaticPlatformCredentials::Refused {
+        eprintln!(
+            "[proxy] {}=0: this proxy uses no static credentials; managed runs lease the controller's managed credential",
+            StaticPlatformCredentials::ENV
+        );
+        return Ok(ProxyBackend::RemoteDynamic);
+    }
+    match credentials {
+        Some(creds) => {
+            let mut static_creds = StaticCredentials::new(creds, pinned_model);
+            if has_controller && setting == StaticPlatformCredentials::Unset {
+                eprintln!("{STATIC_PLATFORM_CREDENTIALS_STARTUP_WARNING}");
+                static_creds.managed_runs_warned = Some(Arc::new(AtomicU64::new(0)));
+            }
+            Ok(ProxyBackend::RemoteStatic(static_creds))
+        }
+        None if has_controller => Ok(ProxyBackend::RemoteDynamic),
+        None => anyhow::bail!(
+            "proxy requires either static credentials (OPENAI_API_KEY or auth.json) or controller integration (PROXY_CONTROLLER_BASE_URL/CONTROLLER_BASE_URL + CONTROLLER_INTERNAL_TOKEN + PROXY_CREDENTIAL_LEASE_TOKEN)"
+        ),
+    }
+}
+
 /// The credentials the proxy started with (`OPENAI_API_KEY` or `auth.json`).
 /// They serve the platform lane and, on a proxy without a controller, every
 /// request, so they are the operator's key just like the controller's managed
@@ -69,6 +152,10 @@ struct StaticCredentials {
     /// `PROXY_PINNED_MODEL`: at most one, and the proxy builds one backend per
     /// process.
     unpinned_managed_run_warnings: Arc<AtomicUsize>,
+    /// Managed runs served on these credentials with controller integration
+    /// configured and `PROXY_STATIC_PLATFORM_CREDENTIALS` unset, each with a
+    /// warning ([`select_backend`]); `None` when nothing warns.
+    managed_runs_warned: Option<Arc<AtomicU64>>,
 }
 
 impl StaticCredentials {
@@ -79,6 +166,7 @@ impl StaticCredentials {
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
             unpinned_managed_run_warnings: Arc::new(AtomicUsize::new(0)),
+            managed_runs_warned: None,
         }
     }
 
@@ -94,6 +182,10 @@ impl StaticCredentials {
     /// model-naming client tools. Without the setting the lease is unpinned
     /// and none of that applies.
     fn platform_lease(&self) -> LeasedCredentials {
+        if let Some(warned) = self.managed_runs_warned.as_ref() {
+            warned.fetch_add(1, Ordering::Relaxed);
+            eprintln!("{STATIC_PLATFORM_CREDENTIALS_RUN_WARNING}");
+        }
         if self.pinned_model.is_none()
             && self
                 .unpinned_managed_run_warnings
@@ -101,7 +193,7 @@ impl StaticCredentials {
                 .is_ok()
         {
             eprintln!(
-                "[proxy] static proxy credentials are serving a managed run but the managed model is not pinned: managed runs keep the model they ask for and every client tool, hosted ones such as web search included, and speech and transcription stay available, on these credentials. Set PROXY_PINNED_MODEL to MANAGED_AI_MODEL_ID to pin them."
+                "[proxy] static proxy credentials are serving a managed run but the managed model is not pinned: managed runs keep the model they ask for and client tools including other hosted tools (web search remains disabled), and speech and transcription stay available, on these credentials. Set PROXY_PINNED_MODEL to MANAGED_AI_MODEL_ID to pin them."
             );
         }
         LeasedCredentials {
@@ -138,6 +230,13 @@ struct ProxyState {
     /// since it started. Shared by every clone of the state, as above.
     required_tool_call_fallbacks: Arc<AtomicU64>,
     affinity_codec: Arc<AffinityCodec>,
+    /// `PROXY_MANAGED_NATIVE_WEB_SEARCH`: whether a managed run that the
+    /// controller granted native search may search (see
+    /// [`managed_native_web_search_claims_allowed`]). Off by default.
+    managed_native_web_search: bool,
+    /// `PROXY_MANAGED_WEB_SEARCH_MODEL`: the model the search bridge runs a
+    /// managed run's searches as, instead of the lease's.
+    managed_web_search_model: Option<String>,
 }
 
 struct AuthenticatedProxyClaims(Option<ProxyClaims>);
@@ -385,26 +484,20 @@ const PINNED_LEASE_TOOL_TYPES: [&str; 4] = ["function", "custom", "namespace", "
 
 /// Codex tool types that OpenAI runs on its side, billed per call on top of
 /// tokens. A pinned lease drops them on purpose: credits price tokens only.
-/// Web search, the only one codex sends, is also off on every other lease
-/// ([`is_hosted_web_search`]).
+/// Web search needs a separate controller-granted ChatGPT capability.
 const PINNED_LEASE_DROPPED_TOOL_TYPES: [&str; 1] = ["web_search"];
 
-/// OpenAI's hosted web search, under any of its tool types (`web_search`,
-/// `web_search_preview` and their dated forms). No lease forwards it, pinned
-/// or not, so it is off for Lite, own keys and ChatGPT logins alike: Octo
-/// searches the web only through Instafy's own command, which keeps the
-/// web-research skill's link-only sites link-only and caps searches per turn,
-/// and OpenAI's search can do neither. The runtime sets Codex's web search to
-/// disabled on every lane; this is the proxy's half of the same rule.
+/// OpenAI's hosted search tool names, including preview and dated variants.
+/// These require the controller's job capability and resolved BYOC ChatGPT
+/// material; a static login, API key, or unpinned managed lease does not qualify.
 fn is_hosted_web_search(tool_type: &str) -> bool {
     tool_type == "web_search" || tool_type.starts_with("web_search_")
 }
 
-/// Why any lease, pinned or not, drops a client tool: hosted web search, on
-/// its own or inside a namespace.
-fn any_lease_tool_rejection(tool: &Value) -> Option<&'static str> {
+/// A disallowed hosted search also rejects the namespace that contains it.
+fn any_lease_tool_rejection(tool: &Value, native_web_search: bool) -> Option<&'static str> {
     let tool_type = tool.get("type").and_then(Value::as_str).unwrap_or_default();
-    if is_hosted_web_search(tool_type) {
+    if !native_web_search && is_hosted_web_search(tool_type) {
         return Some("hosted");
     }
     if tool
@@ -413,7 +506,7 @@ fn any_lease_tool_rejection(tool: &Value) -> Option<&'static str> {
         .is_some_and(|members| {
             members
                 .iter()
-                .any(|member| any_lease_tool_rejection(member).is_some())
+                .any(|member| any_lease_tool_rejection(member, native_web_search).is_some())
         })
     {
         return Some("member");
@@ -423,12 +516,17 @@ fn any_lease_tool_rejection(tool: &Value) -> Option<&'static str> {
 
 /// Why a lease drops a client tool, or `None` to forward it: a pinned lease
 /// forwards only codex's client tools ([`pinned_lease_tool_rejection`]), and
-/// every lease drops hosted web search ([`any_lease_tool_rejection`]).
-fn lease_tool_rejection(tool: &Value, pinned: bool) -> Option<&'static str> {
+/// other leases forward search only with verified capability.
+fn lease_tool_rejection(
+    tool: &Value,
+    pinned: bool,
+    native_web_search: bool,
+) -> Option<&'static str> {
     if pinned {
-        pinned_lease_tool_rejection(tool).or_else(|| any_lease_tool_rejection(tool))
+        pinned_lease_tool_rejection(tool)
+            .or_else(|| any_lease_tool_rejection(tool, native_web_search))
     } else {
-        any_lease_tool_rejection(tool)
+        any_lease_tool_rejection(tool, native_web_search)
     }
 }
 
@@ -485,7 +583,7 @@ fn tools_for_pinned_lease(
     tools: &[Value],
     carrier: &'static str,
 ) -> (Vec<Value>, Vec<DroppedTool>) {
-    tools_for_lease(tools, carrier, true)
+    tools_for_lease(tools, carrier, true, false)
 }
 
 /// The client tools a lease forwards, plus each one it drops.
@@ -493,11 +591,12 @@ fn tools_for_lease(
     tools: &[Value],
     carrier: &'static str,
     pinned: bool,
+    native_web_search: bool,
 ) -> (Vec<Value>, Vec<DroppedTool>) {
     let mut kept = Vec::with_capacity(tools.len());
     let mut dropped = Vec::new();
     for tool in tools {
-        match lease_tool_rejection(tool, pinned) {
+        match lease_tool_rejection(tool, pinned, native_web_search) {
             None => kept.push(tool.clone()),
             Some(reason) => dropped.push(DroppedTool {
                 carrier,
@@ -568,7 +667,7 @@ const TOOL_CARRYING_INPUT_TYPES: [&str; 2] = ["additional_tools", "tool_search_o
 /// dropped.
 #[cfg(test)]
 fn input_items_for_pinned_lease(input_items: &[Value]) -> (Cow<'_, [Value]>, Vec<DroppedTool>) {
-    input_items_for_lease(input_items, true)
+    input_items_for_lease(input_items, true, false)
 }
 
 /// The input a lease forwards, its tool-carrying items filtered like the
@@ -576,6 +675,7 @@ fn input_items_for_pinned_lease(input_items: &[Value]) -> (Cow<'_, [Value]>, Vec
 fn input_items_for_lease(
     input_items: &[Value],
     pinned: bool,
+    native_web_search: bool,
 ) -> (Cow<'_, [Value]>, Vec<DroppedTool>) {
     let mut filtered: Option<Vec<Value>> = None;
     let mut dropped = Vec::new();
@@ -594,7 +694,7 @@ fn input_items_for_lease(
         let Some(tools) = item.get("tools").and_then(Value::as_array) else {
             continue;
         };
-        let (kept, item_dropped) = tools_for_lease(tools, carrier, pinned);
+        let (kept, item_dropped) = tools_for_lease(tools, carrier, pinned, native_web_search);
         if item_dropped.is_empty() {
             continue;
         }
@@ -1130,6 +1230,18 @@ where
     let require_credential_claim = boolean_env("PROXY_REQUIRE_CREDENTIAL_CLAIM")?;
     let service_tier_endpoints =
         ServiceTierEndpoints::parse(std::env::var(ServiceTierEndpoints::ENV).ok().as_deref())?;
+    let managed_native_web_search = boolean_env("PROXY_MANAGED_NATIVE_WEB_SEARCH")?;
+    let managed_web_search_model = crate::search_bridge::search_model_setting()?;
+    if managed_native_web_search {
+        eprintln!(
+            "[proxy] PROXY_MANAGED_NATIVE_WEB_SEARCH is on: managed runs the controller grants native search may search; on an API key the proxy runs OpenAI's hosted web search as {}",
+            managed_web_search_model
+                .as_deref()
+                .unwrap_or("the managed run's model")
+        );
+    }
+    // Fail at startup rather than accepting requests with unusable transport settings.
+    ModelTransportConfig::from_env()?;
     let controller = ControllerIntegration::from_env()?;
     if (require_controller_auth || require_credential_claim) && controller.is_none() {
         anyhow::bail!(
@@ -1137,23 +1249,14 @@ where
         );
     }
 
-    let backend = match credentials {
-        // Only static credentials read the pin: a remote_dynamic proxy takes
-        // it from the controller's managed lease.
-        Some(creds) => ProxyBackend::RemoteStatic(StaticCredentials::new(
-            creds,
-            std::env::var("PROXY_PINNED_MODEL").ok(),
-        )),
-        None => {
-            if controller.is_some() {
-                ProxyBackend::RemoteDynamic
-            } else {
-                anyhow::bail!(
-                    "proxy requires either static credentials (OPENAI_API_KEY or auth.json) or controller integration (PROXY_CONTROLLER_BASE_URL/CONTROLLER_BASE_URL + CONTROLLER_INTERNAL_TOKEN + PROXY_CREDENTIAL_LEASE_TOKEN)"
-                );
-            }
-        }
-    };
+    // Only static credentials read the pin: a remote_dynamic proxy takes it
+    // from the controller's managed lease.
+    let backend = select_backend(
+        credentials,
+        controller.is_some(),
+        StaticPlatformCredentials::from_env()?,
+        std::env::var("PROXY_PINNED_MODEL").ok(),
+    )?;
 
     let state = ProxyState {
         backend,
@@ -1164,12 +1267,15 @@ where
         service_tier_endpoints,
         required_tool_call_fallbacks: Arc::new(AtomicU64::new(0)),
         affinity_codec: Arc::new(AffinityCodec::from_env()),
+        managed_native_web_search,
+        managed_web_search_model,
     };
 
     let app = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/v1/responses", post(create_response))
+        .route("/v1/alpha/search", post(native_search::search))
         .route("/v1/chat/completions", post(create_chat_completion))
         .route("/v1/audio/speech", post(create_speech))
         .route("/v1/audio/transcriptions", post(create_transcription))
@@ -1277,16 +1383,21 @@ async fn readyz(State(state): State<ProxyState>) -> impl IntoResponse {
 }
 
 fn boolean_env(name: &str) -> Result<bool> {
+    Ok(optional_boolean_env(name)?.unwrap_or(false))
+}
+
+/// A boolean setting, `None` when unset or blank.
+fn optional_boolean_env(name: &str) -> Result<Option<bool>> {
     let Some(raw) = std::env::var(name)
         .ok()
         .map(|value| value.trim().to_ascii_lowercase())
         .filter(|value| !value.is_empty())
     else {
-        return Ok(false);
+        return Ok(None);
     };
     match raw.as_str() {
-        "1" | "true" | "yes" | "on" => Ok(true),
-        "0" | "false" | "no" | "off" => Ok(false),
+        "1" | "true" | "yes" | "on" => Ok(Some(true)),
+        "0" | "false" | "no" | "off" => Ok(Some(false)),
         _ => anyhow::bail!("{name} must be a boolean (1/0, true/false, yes/no, on/off)"),
     }
 }
@@ -1602,6 +1713,37 @@ fn required_tool_call_fallback_hook(
     })
 }
 
+fn native_web_search_claims_allowed(claims: Option<&ProxyClaims>) -> bool {
+    claims.is_some_and(|claims| {
+        claims.native_web_search
+            && claims.job_id.is_some()
+            && claims.lease_attempt.is_some_and(|attempt| attempt > 0)
+            && credential_id_from_claims(Some(claims))
+                .is_some_and(|id| !is_reserved_credential_id(id))
+    })
+}
+
+/// A managed run's job token that the controller granted native search: bound
+/// to its job and lease attempt, on the platform lane (a run id and no
+/// credential of its own). The proxy serves it only with
+/// `PROXY_MANAGED_NATIVE_WEB_SEARCH` on, and only on the standalone search
+/// route: hosted search in a model request stays off on the platform lane.
+fn managed_native_web_search_claims_allowed(claims: Option<&ProxyClaims>) -> bool {
+    claims.is_some_and(|claims| {
+        claims.native_web_search
+            && claims.job_id.is_some()
+            && claims.lease_attempt.is_some_and(|attempt| attempt > 0)
+            && credential_id_from_claims(Some(claims)).is_none()
+            && run_id_from_claims(Some(claims)).is_some()
+    })
+}
+
+fn native_web_search_allowed(leased: &LeasedCredentials, claims: Option<&ProxyClaims>) -> bool {
+    leased.pinned_model().is_none()
+        && leased.credentials.is_chatgpt()
+        && native_web_search_claims_allowed(claims)
+}
+
 /// Also returns the input items to send, which a pinned lease may filter.
 /// `log_lease_policy` is false when a lease renewal rebuilds the client for a
 /// request that already logged what its pinned lease changed, and
@@ -1618,6 +1760,7 @@ fn build_remote_completion_client<'i>(
     let upstream_model = resolve_model_for_lease(options.requested_model, &leased);
     let requested_model = options.requested_model.trim();
     let pinned = leased.pinned_model().is_some();
+    let native_web_search = native_web_search_allowed(&leased, options.claims);
     if log_lease_policy
         && pinned
         && !requested_model.is_empty()
@@ -1634,8 +1777,8 @@ fn build_remote_completion_client<'i>(
     }
     // Only the pinned model may run on a pinned lease, so a client tool that
     // brings its own model or hosted work does not go upstream, whether the
-    // request lists it in `tools` or in a tool-carrying input item. No lease
-    // forwards hosted web search. The client sends input items as given, so
+    // request lists it in `tools` or in a tool-carrying input item. Hosted
+    // search additionally requires a verified ChatGPT grant. The client sends input as given, so
     // the filtered ones below are the ones the provider sees.
     let mut dropped_tools = Vec::new();
     let requested_tools = options
@@ -1643,11 +1786,11 @@ fn build_remote_completion_client<'i>(
         .as_ref()
         .and_then(|controls| controls.requested_tools)
         .map(|tools| {
-            let (kept, dropped) = tools_for_lease(tools, "tools", pinned);
+            let (kept, dropped) = tools_for_lease(tools, "tools", pinned, native_web_search);
             dropped_tools.extend(dropped);
             kept
         });
-    let (input_items, dropped) = input_items_for_lease(input_items, pinned);
+    let (input_items, dropped) = input_items_for_lease(input_items, pinned, native_web_search);
     dropped_tools.extend(dropped);
     let run_id = run_id_from_claims(options.claims);
     if log_lease_policy && !dropped_tools.is_empty() {
@@ -1698,7 +1841,7 @@ fn build_remote_completion_client<'i>(
     // tools it already kept pass unchanged.
     let run_id_for_filter = run_id.map(str::to_string);
     client = client.with_tool_filter(move |tools| {
-        let (kept, dropped) = tools_for_lease(tools, "tools", pinned);
+        let (kept, dropped) = tools_for_lease(tools, "tools", pinned, native_web_search);
         if log_lease_policy && !dropped.is_empty() {
             log_dropped_tools(&dropped, run_id_for_filter.as_deref());
         }
@@ -1929,7 +2072,8 @@ async fn create_response(
         .unwrap_or_default()
         .to_string();
 
-    let input_items = extract_input_items(&payload).map_err(AppError::bad_request)?;
+    let input_items =
+        extract_input_items(&payload, LaterInstructions::InPlace).map_err(AppError::bad_request)?;
 
     let auth_mode = lane.auth_mode();
     let plain_text_completion = plain_text_completion_requested(&payload);
@@ -1994,6 +2138,15 @@ async fn create_response(
             leased.credentials.is_chatgpt(),
         )
         .map_err(AppError::bad_request)?;
+    // The only developer messages left in the input are later ones. A renewed lease is the same
+    // credential, so it takes what this one takes.
+    let input_items = if takes_later_developer_messages(&leased.credentials)
+        || !input_items.iter().any(is_instruction_message)
+    {
+        input_items
+    } else {
+        extract_input_items(&payload, LaterInstructions::Folded).map_err(AppError::bad_request)?
+    };
     let send_hook = state.service_tier_override_hook(
         &service_tier,
         &leased.credentials,
@@ -3359,33 +3512,73 @@ fn apply_instruction_overrides(
     items.insert(0, build_user_message_from_text(&combined));
 }
 
-fn split_input_instruction_messages(input_items: &[Value]) -> (Vec<String>, Vec<Value>) {
+/// Where a request's later developer and system messages go upstream: the ones after the run of
+/// them that opens the request (a thread's first developer message and any right after it, or
+/// the ones a compaction put back).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LaterInstructions {
+    /// Each stays in its place, as a developer message. Codex records a turn's changed run
+    /// instructions or note where the turn starts, so the start of every later request, which
+    /// the provider caches, stays as it was. The Responses API takes developer messages
+    /// anywhere in its input.
+    InPlace,
+    /// Each joins the instruction message at the start of the request, as all of them did
+    /// before: the providers behind a Chat Completions or Gemini upstream differ on
+    /// instructions after the first message, and some refuse the developer role.
+    Folded,
+}
+
+/// Whether `item` is a developer or system message, and so instructions rather than history.
+fn is_instruction_message(item: &Value) -> bool {
+    let is_message = item
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|item_type| item_type.eq_ignore_ascii_case("message"));
+    let role = item.get("role").and_then(Value::as_str).unwrap_or("");
+    is_message && (role.eq_ignore_ascii_case("system") || role.eq_ignore_ascii_case("developer"))
+}
+
+/// Splits a request's input into the text of the developer and system messages that open it,
+/// which [`apply_instruction_overrides`] puts into the instruction message at the start of the
+/// request, and the rest of the input in order. The opening ones are the first developer or
+/// system message and those right after it: a thread's initial context, or the context a
+/// compaction put back. A later one is placed as `later` says; in place, it keeps no system
+/// role, which the Responses API's developer role stands for.
+fn split_input_instruction_messages(
+    input_items: &[Value],
+    later: LaterInstructions,
+) -> (Vec<String>, Vec<Value>) {
     let mut instruction_segments: Vec<String> = Vec::new();
     let mut normalized_items: Vec<Value> = Vec::new();
+    // None until the first developer or system message; then whether the run it opens goes on.
+    let mut opening: Option<bool> = None;
 
     for item in input_items {
-        let is_message = item
-            .get("type")
-            .and_then(Value::as_str)
-            .map(|item_type| item_type.eq_ignore_ascii_case("message"))
-            .unwrap_or(false);
-        if is_message {
-            let role = item.get("role").and_then(Value::as_str).unwrap_or("");
-            if role.eq_ignore_ascii_case("system") || role.eq_ignore_ascii_case("developer") {
-                if let Some(text) = extract_message_text(item) {
-                    instruction_segments.push(text);
-                }
-                continue;
+        if !is_instruction_message(item) {
+            if opening == Some(true) {
+                opening = Some(false);
             }
+            normalized_items.push(item.clone());
+            continue;
         }
-
-        normalized_items.push(item.clone());
+        let opens = *opening.get_or_insert(true);
+        // A message without text carries no instructions, as before.
+        let Some(text) = extract_message_text(item) else {
+            continue;
+        };
+        if opens || later == LaterInstructions::Folded {
+            instruction_segments.push(text);
+        } else {
+            let mut item = item.clone();
+            item["role"] = json!("developer");
+            normalized_items.push(item);
+        }
     }
 
     (instruction_segments, normalized_items)
 }
 
-fn extract_input_items(payload: &Value) -> Result<Vec<Value>> {
+fn extract_input_items(payload: &Value, later: LaterInstructions) -> Result<Vec<Value>> {
     if let Some(input_array) = payload.get("input").and_then(Value::as_array) {
         let object_items = input_array
             .iter()
@@ -3393,7 +3586,8 @@ fn extract_input_items(payload: &Value) -> Result<Vec<Value>> {
             .cloned()
             .collect::<Vec<_>>();
         if !object_items.is_empty() {
-            let (instruction_segments, mut items) = split_input_instruction_messages(&object_items);
+            let (instruction_segments, mut items) =
+                split_input_instruction_messages(&object_items, later);
             apply_instruction_overrides(payload, instruction_segments, &mut items);
             return Ok(items);
         }
@@ -3402,7 +3596,7 @@ fn extract_input_items(payload: &Value) -> Result<Vec<Value>> {
     if let Some(obj) = payload.get("input").and_then(Value::as_object) {
         let item = Value::Object(obj.clone());
         let (instruction_segments, mut items) =
-            split_input_instruction_messages(std::slice::from_ref(&item));
+            split_input_instruction_messages(std::slice::from_ref(&item), later);
         apply_instruction_overrides(payload, instruction_segments, &mut items);
         if !items.is_empty() {
             return Ok(items);
@@ -3592,10 +3786,12 @@ mod tests {
             "prompt": "Say hello"
         });
 
-        let items = extract_input_items(&payload).unwrap();
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0]["role"], json!("user"));
-        assert_eq!(items[0]["content"][0]["text"], json!("Say hello"));
+        for later in [LaterInstructions::InPlace, LaterInstructions::Folded] {
+            let items = extract_input_items(&payload, later).unwrap();
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0]["role"], json!("user"));
+            assert_eq!(items[0]["content"][0]["text"], json!("Say hello"));
+        }
     }
 
     #[test]
@@ -3619,22 +3815,161 @@ mod tests {
             ]
         });
 
-        let items = extract_input_items(&payload).unwrap();
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0]["role"], json!("user"));
-        assert_eq!(items[1]["role"], json!("user"));
-        assert_eq!(
-            items[0]["content"][0]["text"],
-            json!("Always explain your steps.")
+        for later in [LaterInstructions::InPlace, LaterInstructions::Folded] {
+            let items = extract_input_items(&payload, later).unwrap();
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[0]["role"], json!("user"));
+            assert_eq!(items[1]["role"], json!("user"));
+            assert_eq!(
+                items[0]["content"][0]["text"],
+                json!("Always explain your steps.")
+            );
+            assert_eq!(
+                items[1]["content"][0]["text"],
+                json!("Generate a simple React app.")
+            );
+            assert!(
+                items
+                    .iter()
+                    .all(|item| item.get("role").and_then(Value::as_str) != Some("developer"))
+            );
+        }
+    }
+
+    fn message(role: &str, text: &str) -> Value {
+        let kind = if role == "assistant" {
+            "output_text"
+        } else {
+            "input_text"
+        };
+        json!({ "type": "message", "role": role, "content": [{ "type": kind, "text": text }] })
+    }
+
+    /// Two requests of one thread as Codex sends them: its instructions, the thread's opening
+    /// developer message and the first turn; then the same, the first answer, and the second
+    /// turn, whose changed run instructions and note Codex records where that turn starts.
+    fn one_thread_two_turns() -> (Value, Value) {
+        let opening = message(
+            "developer",
+            "<permissions instructions>Opening rules.</permissions instructions>",
         );
+        let first = vec![opening, message("user", "First request.")];
+        let mut second = first.clone();
+        second.extend([
+            message("assistant", "First answer."),
+            message(
+                "developer",
+                "<instafy_run_instructions>\nThese run instructions replace all run instructions given earlier.\n</instafy_run_instructions>",
+            ),
+            message("system", "<instafy_turn_notes>\nFor this turn only.\n</instafy_turn_notes>"),
+            message("user", "Second request."),
+        ]);
+        let request = |input: Vec<Value>| json!({ "instructions": "Codex base.", "input": input });
+        (request(first), request(second))
+    }
+
+    #[test]
+    fn a_later_developer_message_stays_in_its_place_so_the_start_stays_the_same() {
+        let (first, second) = one_thread_two_turns();
+        let first = extract_input_items(&first, LaterInstructions::InPlace).unwrap();
+        let second = extract_input_items(&second, LaterInstructions::InPlace).unwrap();
+
+        // The whole of the earlier request starts the later one, so a provider that cached it
+        // serves the later one's start from its cache.
         assert_eq!(
-            items[1]["content"][0]["text"],
-            json!("Generate a simple React app.")
+            second.get(..first.len()),
+            Some(&first[..]),
+            "the later request does not start with the earlier one: {second:#?}"
         );
-        assert!(
-            items
-                .iter()
-                .all(|item| item.get("role").and_then(Value::as_str) != Some("developer"))
+        // The opening developer message and Codex's instructions are the instruction message.
+        assert_eq!(
+            first[0],
+            message(
+                "user",
+                "<permissions instructions>Opening rules.</permissions instructions>\n\nCodex base."
+            )
+        );
+        // The later ones are where Codex put them, as developer messages, a system one too.
+        assert_eq!(
+            second[2..],
+            [
+                message("assistant", "First answer."),
+                message(
+                    "developer",
+                    "<instafy_run_instructions>\nThese run instructions replace all run instructions given earlier.\n</instafy_run_instructions>",
+                ),
+                message(
+                    "developer",
+                    "<instafy_turn_notes>\nFor this turn only.\n</instafy_turn_notes>"
+                ),
+                message("user", "Second request."),
+            ]
+        );
+    }
+
+    #[test]
+    fn folded_later_developer_messages_join_the_instruction_message_as_before() {
+        let (_, second) = one_thread_two_turns();
+        let items = extract_input_items(&second, LaterInstructions::Folded).unwrap();
+
+        assert_eq!(
+            items,
+            [
+                message(
+                    "user",
+                    "<permissions instructions>Opening rules.</permissions instructions>\n\n<instafy_run_instructions>\nThese run instructions replace all run instructions given earlier.\n</instafy_run_instructions>\n\n<instafy_turn_notes>\nFor this turn only.\n</instafy_turn_notes>\n\nCodex base."
+                ),
+                message("user", "First request."),
+                message("assistant", "First answer."),
+                message("user", "Second request."),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_developer_messages_that_open_a_request_go_first_wherever_they_start() {
+        let tools = json!({ "type": "additional_tools", "role": "developer", "tools": [] });
+        // A Responses Lite request: its tool list, then Codex's instructions and the thread's
+        // opening developer message, both as developer messages.
+        let lite = json!({ "input": [
+            tools.clone(),
+            message("developer", "Codex base."),
+            message("developer", "Opening rules."),
+            message("user", "First request."),
+            message("assistant", "First answer."),
+            message("developer", "Changed rules."),
+            message("user", "Second request."),
+        ]});
+        assert_eq!(
+            extract_input_items(&lite, LaterInstructions::InPlace).unwrap(),
+            [
+                message("user", "Codex base.\n\nOpening rules."),
+                tools,
+                message("user", "First request."),
+                message("assistant", "First answer."),
+                message("developer", "Changed rules."),
+                message("user", "Second request."),
+            ]
+        );
+        // After a compaction: the requests kept come first, then the context it put back.
+        let compacted = json!({ "instructions": "Codex base.", "input": [
+            message("user", "First request."),
+            json!({ "type": "compaction", "encrypted_content": "opaque" }),
+            message("developer", "Opening rules."),
+            message("user", "Second request."),
+            message("developer", "Changed rules."),
+            message("user", "Third request."),
+        ]});
+        assert_eq!(
+            extract_input_items(&compacted, LaterInstructions::InPlace).unwrap(),
+            [
+                message("user", "Opening rules.\n\nCodex base."),
+                message("user", "First request."),
+                json!({ "type": "compaction", "encrypted_content": "opaque" }),
+                message("user", "Second request."),
+                message("developer", "Changed rules."),
+                message("user", "Third request."),
+            ]
         );
     }
 
@@ -3955,6 +4290,8 @@ mod tests {
             service_tier_endpoints: ServiceTierEndpoints::default(),
             required_tool_call_fallbacks: Arc::new(AtomicU64::new(0)),
             affinity_codec: Arc::new(AffinityCodec::from_env()),
+            managed_native_web_search: false,
+            managed_web_search_model: None,
         }
     }
 
@@ -4045,6 +4382,61 @@ mod tests {
             pinned.unpinned_managed_run_warnings.load(Ordering::Relaxed),
             0
         );
+    }
+
+    /// `PROXY_STATIC_PLATFORM_CREDENTIALS` with controller integration: unset keeps today's
+    /// static platform lane and warns on every managed run it serves, on keeps it quietly, and
+    /// off never uses static credentials. Without a controller the setting changes nothing.
+    #[test]
+    fn static_platform_credentials_setting_picks_the_backend() {
+        use StaticPlatformCredentials::{Allowed, Refused, Unset};
+        let key = || Some(api_key("https://api.openai.com/v1/responses", None));
+        let warned = |backend: &ProxyBackend| match backend {
+            ProxyBackend::RemoteStatic(static_creds) => Some(
+                static_creds
+                    .managed_runs_warned
+                    .as_ref()
+                    .map(|count| count.load(Ordering::Relaxed)),
+            ),
+            ProxyBackend::RemoteDynamic => None,
+        };
+
+        let unset = select_backend(key(), true, Unset, None).unwrap();
+        assert_eq!(warned(&unset), Some(Some(0)));
+        let ProxyBackend::RemoteStatic(static_creds) = &unset else {
+            unreachable!()
+        };
+        // Handlers get a clone of the state, so the count is shared.
+        for _ in 0..3 {
+            static_creds.clone().platform_lease();
+        }
+        static_creds.unauthenticated_lease();
+        assert_eq!(warned(&unset), Some(Some(3)));
+
+        assert_eq!(
+            warned(&select_backend(key(), true, Allowed, None).unwrap()),
+            Some(None)
+        );
+        for credentials in [key(), None] {
+            for setting in [Unset, Allowed, Refused] {
+                let backend = select_backend(credentials.clone(), true, setting, None).unwrap();
+                if credentials.is_none() || setting == Refused {
+                    assert!(
+                        matches!(backend, ProxyBackend::RemoteDynamic),
+                        "{setting:?}"
+                    );
+                }
+            }
+        }
+
+        for setting in [Unset, Allowed, Refused] {
+            let backend = select_backend(key(), false, setting, None).unwrap();
+            assert_eq!(warned(&backend), Some(None), "{setting:?}");
+            let error = select_backend(None, false, setting, None)
+                .err()
+                .expect("nothing to serve with");
+            assert!(error.to_string().starts_with("proxy requires either"));
+        }
     }
 
     #[test]
@@ -5253,6 +5645,7 @@ mod tests {
     /// claims and nothing else set.
     fn controller_claims(run_id: Option<&str>, credential_id: Option<&str>) -> ProxyClaims {
         ProxyClaims {
+            native_web_search: false,
             _aud: None,
             _iss: None,
             project_id: "project".to_string(),

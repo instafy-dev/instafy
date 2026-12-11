@@ -49,6 +49,7 @@ use crate::tokens::{
     decode_scoped_token, mint_scoped_token, mint_scoped_token_expires_no_later_than,
     mint_scoped_token_with_browser_actor, ScopedTokenRequest,
 };
+use crate::typed_sql::typed;
 use runtime_contracts::{
     AccessTokenClaims, GIT_DELETE_SCOPE, GIT_DELETE_TOKEN_SUBJECT, GIT_DELETE_TOKEN_TTL_SECONDS,
 };
@@ -268,187 +269,6 @@ fn normalize_origin_registration_endpoint(
     Ok(endpoint.to_string().trim_end_matches('/').to_string())
 }
 
-// Retained from the GitHub-import hardening branch. The shipped
-// `register_runtime_bound_origin` path performs origin/runtime binding; these
-// endpoint-provenance helpers are kept for parity and future reuse but are not
-// wired into the shipped registration flow (self-hosted runtimes legitimately
-// register without a controller-issued tunnel).
-#[allow(dead_code)]
-fn endpoint_is_local_development(endpoint: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(endpoint) else {
-        return false;
-    };
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    host.eq_ignore_ascii_case("localhost")
-        || host.eq_ignore_ascii_case("host.docker.internal")
-        || host.eq_ignore_ascii_case("rt.test")
-        || host.to_ascii_lowercase().ends_with(".rt.test")
-        || is_private_or_local_ip_host(host)
-}
-
-#[allow(dead_code)]
-async fn authorize_origin_registration_binding(
-    transaction: &tokio_postgres::Transaction<'_>,
-    config: &AppConfig,
-    claims: &AccessTokenClaims,
-    project_id: &Uuid,
-    origin_id: &Uuid,
-    mode: OriginMode,
-    endpoint: &str,
-) -> Result<OriginClaimBinding, (StatusCode, Json<ApiError>)> {
-    let binding = validate_origin_identity_claims(claims, project_id, origin_id)?;
-
-    let existing_origin = transaction
-        .query_opt(
-            "select project_id, endpoint from workspace_origins where id = $1 for update",
-            &[origin_id],
-        )
-        .await
-        .map_err(|error| internal_error(format!("failed to lock origin registration: {error}")))?;
-    let existing_endpoint = if let Some(row) = existing_origin {
-        let existing_project: Uuid = row.get("project_id");
-        if existing_project != *project_id {
-            return Err(forbidden(
-                "Origin ID is already registered to a different project",
-            ));
-        }
-        Some(row.get::<_, String>("endpoint"))
-    } else {
-        None
-    };
-
-    let mut origin_instance_matches = false;
-    if let Some(runtime_id) = binding.runtime_id {
-        let runtime_exists = transaction
-            .query_opt(
-                "select id from runtimes where id = $1 and project_id = $2 limit 1",
-                &[&runtime_id, project_id],
-            )
-            .await
-            .map_err(|error| {
-                internal_error(format!(
-                    "failed to validate origin runtime binding: {error}"
-                ))
-            })?
-            .is_some();
-        if !runtime_exists {
-            return Err(unauthorized("token runtime does not belong to project"));
-        }
-
-        if let Some(lease_id) = binding.lease_id {
-            let lease_matches = transaction
-                .query_opt(
-                    "select id
-                     from runtime_leases
-                     where id = $1 and project_id = $2 and runtime_id = $3
-                       and status in ('pending', 'launching', 'active')
-                     limit 1",
-                    &[&lease_id, project_id, &runtime_id],
-                )
-                .await
-                .map_err(|error| {
-                    internal_error(format!("failed to validate origin lease binding: {error}"))
-                })?
-                .is_some();
-            if !lease_matches {
-                return Err(unauthorized("token lease does not match runtime"));
-            }
-        }
-
-        let expected_instance = transaction
-            .query_opt(
-                "select id, origin_id
-                 from origin_instances
-                 where project_id = $1 and runtime_id = $2 and status <> 'released'
-                   and ($3::uuid is null or lease_id = $3)
-                 order by updated_at desc
-                 limit 1
-                 for update",
-                &[project_id, &runtime_id, &binding.lease_id],
-            )
-            .await
-            .map_err(|error| {
-                internal_error(format!(
-                    "failed to validate origin instance binding: {error}"
-                ))
-            })?;
-        if let Some(row) = expected_instance {
-            // Desktop/CLI runtimes may receive an assignment before they have
-            // chosen their origin UUID. Once `origin_id` is populated it is
-            // immutable for this active runtime/lease; the caller keeps this
-            // row lock until the first claim is persisted below.
-            let assigned_origin: Option<Uuid> = row.get("origin_id");
-            if assigned_origin.is_some_and(|assigned| assigned != *origin_id) {
-                return Err(unauthorized("origin does not match runtime assignment"));
-            }
-            origin_instance_matches = true;
-        }
-    }
-
-    let existing_endpoint_matches = existing_endpoint
-        .as_deref()
-        .and_then(|value| normalize_origin_registration_endpoint(value).ok())
-        .is_some_and(|value| value == endpoint);
-    let hosted_endpoint_matches = mode == OriginMode::Hosted
-        && config
-            .hosted_origin_endpoint
-            .as_deref()
-            .and_then(|value| normalize_origin_registration_endpoint(value).ok())
-            .is_some_and(|value| value == endpoint);
-
-    let tunnel_endpoint_matches = if let Some(runtime_id) = binding.runtime_id {
-        let rows = transaction
-            .query(
-                "select url
-                 from runtime_tunnel_grants
-                 where project_id = $1 and runtime_id = $2
-                   and status in ('issuing', 'active') and expires_at > now()
-                   and ($3::uuid is null or runtime_lease_id = $3)",
-                &[project_id, &runtime_id, &binding.lease_id],
-            )
-            .await
-            .map_err(|error| {
-                internal_error(format!(
-                    "failed to validate origin tunnel endpoint: {error}"
-                ))
-            })?;
-        rows.into_iter().any(|row| {
-            normalize_origin_registration_endpoint(row.get::<_, String>("url").as_str())
-                .is_ok_and(|value| value == endpoint)
-        })
-    } else {
-        false
-    };
-
-    if !existing_endpoint_matches
-        && !hosted_endpoint_matches
-        && !tunnel_endpoint_matches
-        && !(config.dev_mode && endpoint_is_local_development(endpoint))
-    {
-        let identity_detail = if origin_instance_matches {
-            "runtime assignment exists but endpoint was not controller-issued"
-        } else {
-            "endpoint is not associated with a controller-issued tunnel"
-        };
-        tracing::warn!(
-            %project_id,
-            %origin_id,
-            runtime_id = ?binding.runtime_id,
-            lease_id = ?binding.lease_id,
-            %endpoint,
-            %identity_detail,
-            "origin registration endpoint rejected"
-        );
-        return Err(forbidden(
-            "Origin endpoint is not authorized for this runtime",
-        ));
-    }
-
-    Ok(binding)
-}
-
 /// A presence beat's two checks of its origin instance, read in one
 /// statement before the beat loads the origin:
 ///
@@ -597,8 +417,9 @@ struct ScopedGitMintContext {
 fn runtime_token_has_capability(claims: &AccessTokenClaims, capability: &str) -> bool {
     claims.scopes.iter().any(|scope| scope == capability)
         // Tokens minted before the dedicated machine capabilities shipped
-        // carried the complete compatibility baseline. Keep those live
-        // runtimes working until their short-lived tokens rotate.
+        // carried the complete compatibility baseline, and registration renews
+        // a token with the scopes it holds, so a runtime started on one keeps
+        // it: a token with the whole baseline holds every machine capability.
         || claims_have_scopes(claims, RUNTIME_TOKEN_DEFAULT_SCOPES)
 }
 
@@ -752,6 +573,24 @@ async fn authorize_runtime_capability_on(
         lease_released_at,
     ) {
         return Err(forbidden("runtime is not active"));
+    }
+    // The person a private machine acts for must still be able to write the
+    // space. After the deleted-space refusal, so a deleted space stays gone.
+    if !provider_managed {
+        if let Some(owner) = crate::runtime::self_hosted_person_owner(
+            state,
+            crate::runtime::self_hosted_owner_user_id(&capabilities),
+        ) {
+            let project = load_project_record(connection, project_id).await?;
+            if project
+                ._status
+                .as_deref()
+                .is_some_and(|status| status.eq_ignore_ascii_case("deleted"))
+            {
+                return Err(space_deleted(StatusCode::GONE));
+            }
+            crate::runtime::ensure_self_hosted_owner_may_write(connection, &project, owner).await?;
+        }
     }
 
     Ok(RuntimeCapabilityContext {
@@ -910,6 +749,29 @@ async fn authorize_active_job_capability(
     project_id: &Uuid,
     capability: &str,
 ) -> Result<JobCapabilityContext, (StatusCode, Json<ApiError>)> {
+    authorize_job_capability(state, context, project_id, capability, JobLiveness::Running).await
+}
+
+/// Whether a job token's job must still be running for a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JobLiveness {
+    /// Every capability but one: the job is still leased.
+    Running,
+    /// Only for releasing a workspace lease the job took: a Stop ends the job
+    /// while its save may still hold the space's lease, and releasing it
+    /// grants nothing. The caller checks that the lease is that job's own
+    /// (`ensure_workspace_lease_matches_job`), so an ended job's token can
+    /// release its own lock and do nothing else.
+    EndedMayReleaseItsLease,
+}
+
+async fn authorize_job_capability(
+    state: &AppState,
+    context: &RequestContext,
+    project_id: &Uuid,
+    capability: &str,
+    liveness: JobLiveness,
+) -> Result<JobCapabilityContext, (StatusCode, Json<ApiError>)> {
     let claims = context
         .scoped_claims
         .as_ref()
@@ -967,7 +829,7 @@ async fn authorize_active_job_capability(
         .await
         .map_err(|error| internal_error(format!("failed to validate active job: {error}")))?;
     let job = transaction
-        .query_opt(
+        .query_typed_opt(
             "select j.id, j.payload, j.plan_group_id, r.provider, r.capabilities,
                     r.active_lease_id,
                     rl.project_id as runtime_lease_project_id,
@@ -980,12 +842,16 @@ async fn authorize_active_job_capability(
              where j.project_id = $1
                and j.run_id = $2
                and j.leased_by_runtime_id = $3
-               and j.status = 'leased'
-               and j.lease_expires_at > now()
+               and ($4 or (j.status = 'leased' and j.lease_expires_at > now()))
                and r.status in ('ready', 'running', 'draining')
              order by j.leased_at desc nulls last
              limit 1",
-            &[project_id, &run_id, &runtime_id],
+            typed![
+                project_id,
+                &run_id,
+                &runtime_id,
+                &(liveness == JobLiveness::EndedMayReleaseItsLease),
+            ],
         )
         .await
         .map_err(|error| internal_error(format!("failed to validate active job: {error}")))?;
@@ -1288,6 +1154,7 @@ pub(crate) struct WorkspaceOriginRecord {
     pub(crate) updated_at: DateTime<Utc>,
 }
 
+// These four records mirror their table rows; not every column is read.
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) struct OriginPresenceRecord {
@@ -2214,12 +2081,12 @@ async fn runtime_provider_for_project(
         .context("failed to acquire connection for runtime project validation")?;
 
     let row = connection
-        .query_opt(
+        .query_typed_opt(
             "select provider, capabilities
              from runtimes
              where id = $1
                and project_id = $2",
-            &[runtime_id, project_id],
+            typed![runtime_id, project_id],
         )
         .await
         .context("failed to validate preferred runtime project")?;
@@ -2465,31 +2332,6 @@ async fn workspace_runtime_binding_is_visible(
             is_service_role,
         )
     }))
-}
-
-#[instrument(skip(pool))]
-#[allow(dead_code)]
-pub(crate) async fn list_project_origins(
-    pool: &PgPool,
-    project_id: &Uuid,
-) -> Result<Vec<WorkspaceOriginRecord>> {
-    let connection = pool
-        .get()
-        .await
-        .context("failed to acquire connection for list_project_origins")?;
-
-    let rows = connection
-        .query(
-            "select *
-             from workspace_origins
-             where project_id = $1
-             order by created_at asc",
-            &[project_id],
-        )
-        .await
-        .context("failed to query workspace origins for project")?;
-
-    rows.iter().map(origin_from_row).collect()
 }
 
 async fn auth_user_exists(pool: &PgPool, user_id: &Uuid) -> Result<bool> {
@@ -2807,44 +2649,6 @@ pub(crate) async fn resolve_accessible_origin_for_protocol_with_hosted_fallback(
     Ok(None)
 }
 
-#[instrument(skip(pool))]
-pub(crate) async fn resolve_desktop_origin_presence(
-    pool: &PgPool,
-    project_id: &Uuid,
-) -> Result<Option<OriginPresenceRecord>> {
-    let connection = pool
-        .get()
-        .await
-        .context("failed to acquire connection for resolve_desktop_origin_presence")?;
-
-    let rows = connection
-        .query(
-            "select p.*
-             from workspace_origins o
-             left join origin_presence p on p.origin_id = o.id
-             where o.project_id = $1
-               and o.mode = 'desktop'
-             order by coalesce(p.updated_at, o.updated_at) desc
-             limit 1",
-            &[project_id],
-        )
-        .await
-        .context("failed to resolve desktop origin presence")?;
-
-    match rows.first() {
-        Some(row) => {
-            // If there is no presence row (nulls), p.* will be nulls; guard by checking a not-nullable
-            // origin_id field via Option<Uuid> extraction from row.
-            let origin_id: Option<Uuid> = row.try_get("origin_id").unwrap_or(None);
-            if origin_id.is_none() {
-                return Ok(None);
-            }
-            presence_from_row(row).map(Some)
-        }
-        None => Ok(None),
-    }
-}
-
 #[instrument(skip(pool, metadata))]
 pub(crate) async fn upsert_workspace_origin(
     pool: &PgPool,
@@ -3114,15 +2918,15 @@ async fn acquire_lease_with_policy(
     // two devices to both observe an empty set and become writers. The project
     // row serializes that empty-set transition as well as renew/takeover.
     transaction
-        .query_one(
+        .query_typed_one(
             "select id from projects where id = $1 for update",
-            &[project_id],
+            typed![project_id],
         )
         .await
         .context("failed to lock project for workspace lease acquisition")?;
 
     let existing_row = transaction
-        .query_opt(
+        .query_typed_opt(
             "select *
              from workspace_leases
              where project_id = $1
@@ -3130,7 +2934,7 @@ async fn acquire_lease_with_policy(
                and expires_at > now()
              order by expires_at desc
              for update",
-            &[project_id],
+            typed![project_id],
         )
         .await
         .context("failed to load active workspace lease")?;
@@ -3138,11 +2942,44 @@ async fn acquire_lease_with_policy(
     if let Some(row) = existing_row {
         let existing = lease_from_row(&row);
 
+        // A lease a job took for its save and never released (the job was
+        // stopped first, or its machine went away) ends here instead of
+        // refusing every other save and Undo until it runs out: nobody is
+        // left to finish that save.
+        if lease_job_has_ended(&transaction, project_id, &existing).await? {
+            transaction
+                .execute(
+                    "update workspace_leases
+                     set status = 'released',
+                         released_at = now(),
+                         updated_at = now()
+                     where id = $1",
+                    &[&existing.id],
+                )
+                .await
+                .context("failed to end the lease of a job that has ended")?;
+            return insert_granted_lease(
+                transaction,
+                project_id,
+                user_id,
+                runtime_id,
+                &expires_at,
+                &metadata_param,
+            )
+            .await;
+        }
+
+        // A job's lease is renewed implicitly by that job alone. A person on
+        // the same machine (Studio's Undo, say), or another of their turns,
+        // would otherwise take over the lease of a save still running, and
+        // release it when done: that save then loses its lease halfway.
         if renew_same_user
             && user_id.is_some()
             && existing.user_id == user_id.copied()
             && existing.runtime_id == runtime_id.copied()
             && lease_allows_implicit_renewal(existing.metadata.as_ref())
+            && metadata_uuid(existing.metadata.as_ref(), "jobId")
+                == metadata_uuid(metadata_param.as_ref(), "jobId")
         {
             let updated_row = transaction
                 .query_one(
@@ -3173,12 +3010,31 @@ async fn acquire_lease_with_policy(
         return Ok(LeaseAcquireOutcome::Conflict { holder: existing });
     }
 
+    insert_granted_lease(
+        transaction,
+        project_id,
+        user_id,
+        runtime_id,
+        &expires_at,
+        &metadata_param,
+    )
+    .await
+}
+
+async fn insert_granted_lease(
+    transaction: tokio_postgres::Transaction<'_>,
+    project_id: &Uuid,
+    user_id: Option<&Uuid>,
+    runtime_id: Option<&Uuid>,
+    expires_at: &DateTime<Utc>,
+    metadata: &Option<JsonValue>,
+) -> Result<LeaseAcquireOutcome> {
     let inserted_row = transaction
-        .query_one(
+        .query_typed_one(
             "insert into workspace_leases (project_id, user_id, runtime_id, status, acquired_at, expires_at, metadata)
              values ($1, $2, $3, 'active', now(), $4, $5)
              returning *",
-            &[project_id, &user_id, &runtime_id, &expires_at, &metadata_param],
+            typed![project_id, &user_id, &runtime_id, expires_at, metadata],
         )
         .await
         .context("failed to insert new workspace lease")?;
@@ -3189,6 +3045,39 @@ async fn acquire_lease_with_policy(
         .context("failed to commit workspace lease acquisition")?;
 
     Ok(LeaseAcquireOutcome::Granted(lease_from_row(&inserted_row)))
+}
+
+/// Whether `lease` is a job's (its metadata names the job, as a job's lease
+/// acquire must: `ensure_job_lease_metadata`) and that job ended on the
+/// lease's machine: it was stopped, finished or failed there. A job still
+/// leased counts as running even past its lease's expiry, which a late
+/// heartbeat renews and only the expired-job sweep ends. A lease that names no
+/// job, or a job this project no longer has on that machine (a stop of the
+/// machine put it back in the queue, and that stop saves under its lease), is
+/// nobody's to end early: it runs out.
+async fn lease_job_has_ended(
+    transaction: &tokio_postgres::Transaction<'_>,
+    project_id: &Uuid,
+    lease: &WorkspaceLeaseRecord,
+) -> Result<bool> {
+    let Some(job_id) = metadata_uuid(lease.metadata.as_ref(), "jobId") else {
+        return Ok(false);
+    };
+    let Some(runtime_id) = lease.runtime_id else {
+        return Ok(false);
+    };
+    let row = transaction
+        .query_opt(
+            "select j.status = 'leased' as running
+               from agent_jobs j
+              where j.id = $1
+                and j.project_id = $2
+                and j.leased_by_runtime_id = $3",
+            &[&job_id, project_id, &runtime_id],
+        )
+        .await
+        .context("failed to check the job behind a workspace lease")?;
+    Ok(row.is_some_and(|row| !row.get::<_, bool>("running")))
 }
 
 #[instrument(skip(pool, metadata))]
@@ -3306,13 +3195,13 @@ pub(crate) async fn load_active_lease_by_id(
         .context("failed to acquire connection for load_active_lease_by_id")?;
 
     let row = connection
-        .query_opt(
+        .query_typed_opt(
             "select *
              from workspace_leases
              where id = $1
                and status = 'active'
                and expires_at > now()",
-            &[lease_id],
+            typed![lease_id],
         )
         .await
         .context("failed to query workspace lease by id")?;
@@ -3397,7 +3286,7 @@ pub(crate) async fn release_lease(
         .context("failed to acquire connection for release_lease")?;
 
     let row = connection
-        .query_opt(
+        .query_typed_opt(
             "update workspace_leases
              set status = $1,
                  released_at = now(),
@@ -3407,37 +3296,12 @@ pub(crate) async fn release_lease(
                and ($4::uuid is null or coalesce(user_id, $4::uuid) = $4)
                and ($5::uuid is null or coalesce(runtime_id, $5::uuid) = $5)
              returning *",
-            &[&status, lease_id, project_id, &user_id, &runtime_id],
+            typed![&status, lease_id, project_id, &user_id, &runtime_id],
         )
         .await
         .context("failed to release workspace lease")?;
 
     Ok(row.map(|record| lease_from_row(&record)))
-}
-
-#[instrument(skip(pool))]
-#[allow(dead_code)]
-pub(crate) async fn expire_stale_leases(pool: &PgPool) -> Result<Vec<WorkspaceLeaseRecord>> {
-    let connection = pool
-        .get()
-        .await
-        .context("failed to acquire connection for expire_stale_leases")?;
-
-    let rows = connection
-        .query(
-            "update workspace_leases
-             set status = 'expired',
-                 released_at = now(),
-                 updated_at = now()
-             where status = 'active'
-               and expires_at <= now()
-             returning *",
-            &[],
-        )
-        .await
-        .context("failed to expire stale workspace leases")?;
-
-    Ok(rows.into_iter().map(|row| lease_from_row(&row)).collect())
 }
 
 #[instrument(skip(pool, metadata))]
@@ -3997,6 +3861,8 @@ fn build_origin_proxy_upstream_url(
     Ok(upstream)
 }
 
+// The tests' shorthand for the two steps `proxy_origin_request` takes.
+#[cfg(test)]
 fn classify_origin_proxy_request(
     method: &Method,
     path: &str,
@@ -4047,6 +3913,8 @@ fn classify_canonical_origin_proxy_request(
                 Ok(ORIGIN_PROXY_BROWSER_VIEW_SCOPES)
             } else if normalized == "browser/approval/decision"
                 || normalized == BROWSER_HOST_START_PATH
+                // A chat's own tab: one blank tab, behind the one on screen.
+                || normalized == BROWSER_NEW_PAGE_PATH
             {
                 Ok(ORIGIN_PROXY_BROWSER_CONTROL_SCOPES)
             } else if is_exact_browser_page_action(normalized, "focus")
@@ -4056,6 +3924,9 @@ fn classify_canonical_origin_proxy_request(
                 || is_exact_browser_page_action(normalized, "capture")
                 // Keep tab: one of Octo's tabs stays open when its turn ends.
                 || is_exact_browser_page_action(normalized, "keep")
+                // A Stop ended the turn that paused on the person's fields:
+                // the outlines that pause drew come off the page.
+                || is_exact_browser_page_action(normalized, "end-pause")
             {
                 Ok(ORIGIN_PROXY_BROWSER_CONTROL_SCOPES)
             } else {
@@ -4111,6 +3982,9 @@ fn ensure_origin_proxy_client_label(
 /// covers the origin's space; see [`ensure_browser_host_route_allowed`].
 const BROWSER_HOST_STATUS_PATH: &str = "browser/host";
 const BROWSER_HOST_START_PATH: &str = "browser/host/start";
+/// One blank tab for a chat whose browser turn has none yet (Studio gives
+/// each chat a tab of its own in the shared browser).
+const BROWSER_NEW_PAGE_PATH: &str = "browser/pages/new";
 
 fn is_browser_host_route(path: &CanonicalOriginProxyPath) -> bool {
     matches!(
@@ -4218,6 +4092,31 @@ async fn proxy_origin_vnc_ws(
         BrowserRelayTransport::Rfb,
         None,
         ORIGIN_PROXY_BROWSER_INTERACTIVE_SCOPES,
+    )
+    .await
+}
+
+/// The view-only RFB lane: anyone with `browser.view` watches the browser,
+/// such as while Octo drives it. The origin drops every input message the
+/// viewer sends (`browser_rfb_view` in origin-http-server).
+#[instrument(skip_all)]
+async fn proxy_origin_vnc_view_ws(
+    State(state): State<AppState>,
+    Path(params): Path<OriginProxyPathParams>,
+    headers: HeaderMap,
+    Query(query): Query<OriginProxyWsQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, (StatusCode, Json<ApiError>)> {
+    proxy_origin_browser_ws(
+        state,
+        params,
+        headers,
+        query,
+        ws.max_message_size(64 * 1024).max_frame_size(64 * 1024),
+        "browser/vnc/view",
+        BrowserRelayTransport::Rfb,
+        None,
+        ORIGIN_PROXY_BROWSER_VIEW_SCOPES,
     )
     .await
 }
@@ -4761,6 +4660,10 @@ pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/origin/register", post(post_origin_register))
         .route("/origin/:origin_id/browser/vnc", get(proxy_origin_vnc_ws))
+        .route(
+            "/origin/:origin_id/browser/vnc/view",
+            get(proxy_origin_vnc_view_ws),
+        )
         .route(
             "/origin/:origin_id/browser/screencast",
             get(proxy_origin_screencast_ws),
@@ -6053,6 +5956,18 @@ MCowBQYDK2VwAyEAFQAEX0aYqix3VQUBg05FFISGxhx2Ry93VE51GzM5iXA=
                 .expect("keeping one of Octo's tabs should be proxyable");
         assert_eq!(keep_scopes, ORIGIN_PROXY_BROWSER_CONTROL_SCOPES);
         assert!(classify_origin_proxy_request(&Method::GET, "/browser/pages/ABC123/keep").is_err());
+        let end_pause_scopes =
+            classify_origin_proxy_request(&Method::POST, "/browser/pages/ABC123/end-pause")
+                .expect("ending a stopped pause should be proxyable");
+        assert_eq!(end_pause_scopes, ORIGIN_PROXY_BROWSER_CONTROL_SCOPES);
+        assert!(
+            classify_origin_proxy_request(&Method::GET, "/browser/pages/ABC123/end-pause").is_err()
+        );
+        // A chat's own tab: opening a blank one needs control, and only POST.
+        let new_page_scopes = classify_origin_proxy_request(&Method::POST, "/browser/pages/new")
+            .expect("opening a chat's tab should be proxyable");
+        assert_eq!(new_page_scopes, ORIGIN_PROXY_BROWSER_CONTROL_SCOPES);
+        assert!(classify_origin_proxy_request(&Method::GET, "/browser/pages/new").is_err());
 
         for path in [
             "/browser/pages/ABC123/command/",
@@ -6065,6 +5980,12 @@ MCowBQYDK2VwAyEAFQAEX0aYqix3VQUBg05FFISGxhx2Ry93VE51GzM5iXA=
             "/browser/pages/ABC123/keep/",
             "/browser/pages/ABC123/kept",
             "/browser/pages/ABC123/nested/keep",
+            "/browser/pages/ABC123/end-pause/",
+            "/browser/pages/ABC123/end-pauses",
+            "/browser/pages/ABC123/nested/end-pause",
+            "/browser/pages/new/",
+            "/browser/pages/newer",
+            "/browser/pages/new/tab",
         ] {
             assert!(
                 classify_origin_proxy_request(&Method::POST, path).is_err(),
@@ -6689,18 +6610,6 @@ eth0\t000012AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n";
     }
 }
 
-#[allow(dead_code)]
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PresenceBeatBody {
-    project_id: String,
-    origin_id: String,
-    status: Option<String>,
-    latency_ms: Option<i32>,
-    region: Option<String>,
-    metadata: Option<JsonValue>,
-}
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PresenceBeatResponse {
@@ -6712,49 +6621,6 @@ struct PresenceBeatResponse {
     region: Option<String>,
     metadata: Option<JsonValue>,
     updated_at: String,
-}
-
-#[instrument(skip_all)]
-#[allow(dead_code)]
-async fn post_presence_beat(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<PresenceBeatBody>,
-) -> Result<Json<PresenceBeatResponse>, (StatusCode, Json<ApiError>)> {
-    let project_id = parse_optional_uuid_param(Some(body.project_id), "projectId")?
-        .ok_or_else(|| bad_request("projectId is required"))?;
-    let origin_id = parse_optional_uuid_param(Some(body.origin_id), "originId")?
-        .ok_or_else(|| bad_request("originId is required"))?;
-    // Every read of a beat goes through one checkout, taken at its first read.
-    let mut db = RequestConnection::new(&state.pool);
-    let claims =
-        authorize_origin_request_on(&state, &mut db, &headers, &project_id, &["origin.presence"])
-            .await?;
-
-    let status_str = body.status.unwrap_or_else(|| "online".to_string());
-    let status = OriginPresenceStatus::from_str(status_str.to_lowercase().as_str())
-        .map_err(|_| bad_request("invalid presence status"))?;
-    let instance = check_presence_origin_instance(
-        &mut db,
-        &claims,
-        &project_id,
-        &origin_id,
-        status == OriginPresenceStatus::Offline,
-    )
-    .await?;
-
-    handle_presence_beat(
-        &state,
-        &mut db,
-        instance,
-        project_id,
-        origin_id,
-        status,
-        body.latency_ms,
-        body.region,
-        body.metadata,
-    )
-    .await
 }
 
 #[derive(Debug, Deserialize)]
@@ -7340,13 +7206,19 @@ async fn post_lease_release(
         .ok_or_else(|| bad_request("projectId is required"))?;
     let runtime_id = parse_optional_uuid_param(body.runtime_id.clone(), "runtimeId")?;
 
+    // A job may release the lease it took after it ended: a Stop cancels the
+    // job while its save holds the space's lease, and that lease would
+    // otherwise refuse every other save and Undo until it runs out.
+    // Releasing grants nothing, and the lease must be this job's own
+    // (`ensure_workspace_lease_matches_job` below).
     let job_capability = if context.scoped_claims.is_some() {
         Some(
-            authorize_active_job_capability(
+            authorize_job_capability(
                 &state,
                 &context,
                 &project_id,
                 JOB_WORKSPACE_LEASE_WRITE_SCOPE,
+                JobLiveness::EndedMayReleaseItsLease,
             )
             .await?,
         )
@@ -8495,14 +8367,6 @@ async fn load_and_authorize_project(
     context: &RequestContext,
 ) -> Result<ProjectRecord, (StatusCode, Json<ApiError>)> {
     load_and_authorize_project_with_scopes(state, project_id, context, None).await
-}
-
-async fn load_and_authorize_project_for_write(
-    state: &AppState,
-    project_id: &Uuid,
-    context: &RequestContext,
-) -> Result<ProjectRecord, (StatusCode, Json<ApiError>)> {
-    load_and_authorize_project_with_scopes(state, project_id, context, Some(&[])).await
 }
 
 async fn load_and_authorize_project_write(

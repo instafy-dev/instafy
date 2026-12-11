@@ -205,6 +205,9 @@ html[data-host-title="shown"] .title {
 .stack.tight { gap: var(--if-s1); }
 .notes { display: flex; flex-direction: column; gap: var(--if-s2); }
 .notes ul { padding-left: var(--if-s4); }
+/* an entry of "Still to confirm" ("Option B: Weight (not found · checked 17 Oct on maker.com ↗), Price") wraps
+   inside the page */
+.notes li { overflow-wrap: anywhere; }
 .name { font-size: 14px; line-height: 20px; font-weight: 500; color: var(--if-fg); }
 .cap { font-size: 12px; line-height: 16px; color: var(--if-muted); }
 .num { font-variant-numeric: tabular-nums; }
@@ -258,17 +261,24 @@ html[data-host-title="shown"] .title {
   .trust a:hover, .cap a:hover, .notes a:hover { color: var(--if-link); text-decoration-color: currentColor; }
 }
 .trust .age, .trust .sp.keep { white-space: nowrap; }
-/* a part the line wrapped before takes its own line, without its dot (site.js measures the drawn lines) */
+/* a part the line wrapped before takes its own line, without its dot (site.js measures the drawn lines), and the
+   break before it adds no empty line */
 .trust .sp.is-wrap, .trust .meta.is-wrap { display: block; }
 .trust .sp.is-wrap > .dot, .trust .meta.is-wrap > .lead { display: none; }
+.trust .meta > wbr:has(+ .sp.is-wrap) { display: none; }
 :where(a) .arr { white-space: nowrap; }
 .trust.is-old .v { color: var(--if-muted); }
 .trust .icon { width: 12px; height: 12px; color: var(--if-danger-icon); vertical-align: -1px; margin-right: 2px; }
 .trust .err { display: block; }
 .table .trust .meta, .facts .trust .meta, .sortv .trust .meta { display: block; }
-/* a phone row's narrow cell: the row's action ("Open Amazon ↗") on its own line, without a dot in front */
-.facts .trust .sp.is-act, .sortv .trust .sp.is-act { display: block; }
+/* a phone row's narrow cell: the row's action ("Open Amazon ↗") on its own line, without a dot in front, wrapping
+   inside the cell when it is wider */
+.facts .trust .sp.is-act, .sortv .trust .sp.is-act { display: block; white-space: normal; }
 .facts .trust .sp.is-act > .dot, .sortv .trust .sp.is-act > .dot { display: none; }
+/* a phone row's sorted value is narrow, with no wider place to go: every part of its caption wraps inside it ("seen
+   27 Oct on target.com ↗"); a fact's grid takes one column instead (site.js) */
+.sortv .trust .sp.keep, .sortv .trust .age { white-space: normal; }
+.facts .trust .meta > wbr:has(+ .sp.is-act), .sortv .trust .meta > wbr:has(+ .sp.is-act) { display: none; }
 .table .trust .lead, .facts .trust .lead, .sortv .trust .lead { display: none; }
 /* a cell's value wraps between words (a long "J-Frame guidance for overpronation" never pushes the last columns out of
    the card); a number keeps its unit on its line through the value's own non-breaking spaces */
@@ -296,6 +306,8 @@ html[data-host-title="shown"] .title {
 .card-head .sortv { flex: none; max-width: 45%; text-align: right; font-variant-numeric: tabular-nums; }
 .facts { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--if-s2); }
 @media (min-width: 360px) { .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* one column when a value or its source line would wrap in two (site.js measures the drawn lines) */
+.facts.is-one { grid-template-columns: minmax(0, 1fr); }
 .facts > div { min-width: 0; }
 .facts dt { font-size: 12px; line-height: 16px; color: var(--if-muted); }
 .facts dd { font-size: 14px; line-height: 20px; font-weight: 500; color: var(--if-fg); }
@@ -371,6 +383,12 @@ html[data-host-title="shown"] .title {
 .seg label:hover span { color: var(--if-fg); }
 .seg input:checked + span { background: var(--if-seg-on); border-color: var(--if-seg-on-line); color: var(--if-fg); box-shadow: var(--if-shadow-card); }
 .seg input:focus-visible + span { outline: 2px solid var(--if-focus); outline-offset: -2px; }
+
+/* ---------- what a page puts straight in its list ---------- */
+/* each block after the first keeps the theme's gap above it, so two cards one under the other never touch, and a
+   button, a picture or a line of text keeps its own size and place (after .list and .seg, whose margin: 0 it wins
+   over; the other starters put one block there) */
+:where(#list) > :not(:first-child) { margin-top: var(--if-s3); }
 
 /* ---------- inputs ---------- */
 .field { display: flex; flex-direction: column; gap: var(--if-s2); min-width: 0; }
@@ -474,7 +492,7 @@ html[data-host-title="shown"] .in-studio { display: inline; }
 @media (pointer: coarse) {
   .btn { min-height: 44px; }
   .name-line > .more-btn { min-height: 44px; margin-top: -12px; margin-bottom: -12px; }
-  .seg span { min-height: 36px; }
+  .seg span { min-height: 36px; min-width: 44px; justify-content: center; }
   .seg label { margin: -4px 0; padding: 4px 0; }
   .field input, .field select, .field textarea { min-height: 44px; }
   .trust a, .cap a, .lede a, .notes a, .facts a, .link-btn {

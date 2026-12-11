@@ -17,6 +17,7 @@ import {
 } from "../src/web-search.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const TEST_POLICY = JSON.parse(fs.readFileSync(path.resolve(here, "../../browser-action-policy/test/link-only-policy.json"), "utf8"));
 const ANSWERS = path.join(here, "fixtures", "web-reference");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-web-reference-"));
 const START = Date.parse("2026-10-27T09:00:00Z");
@@ -69,6 +70,7 @@ function deps(env: NodeJS.ProcessEnv, transport: SearchTransport, over: Partial<
     now: () => START,
     stateDir: path.join(base, "state"),
     skillRoots: [],
+    bundledLinkOnly: TEST_POLICY,
     env,
     cwd: tmp,
     ...over,
@@ -88,6 +90,20 @@ describe("reference search (Wikipedia, Wikivoyage, Wikidata)", () => {
     }
     expect(catalog.providers.get("wikipedia")).toMatchObject({ langInHost: true, host: "wikipedia.org", attribution: "Wikipedia, CC BY-SA 4.0", license: "CC BY-SA 4.0" });
     expect(catalog.providers.get("wikidata-official-site")).toMatchObject({ langInHost: false, host: "query.wikidata.org", attribution: "Wikidata, CC0" });
+  });
+
+  // A turn with no time limit has a start and no deadline: a map turn's reference search there came back "runs only
+  // in Octo's turns" (a local test, Nov 5).
+  it("searches in a turn with no time limit", async () => {
+    const { requests, transport } = wikimedia();
+    // Such a turn lasts while the folder the runtime made for its job is there.
+    const folder = path.join(base, "instafy-turns", "job-1");
+    fs.mkdirSync(folder, { recursive: true });
+    const { INSTAFY_TURN_DEADLINE: _limit, ...unlimited } = turnEnv(caseNo, { INSTAFY_STEP_TIMINGS_FILE: path.join(folder, "step-timings.ndjson") });
+    const report = await reference("Seville Cathedral official site", unlimited, transport);
+    expect(report).toMatchObject({ status: "ok", chain: "reference-search" });
+    expect(report.count).toBeGreaterThan(0);
+    expect(requests).toHaveLength(3);
   });
 
   it("asks each source once and maps its fields, with the source's attribution on every result", async () => {
@@ -170,6 +186,9 @@ describe("reference search (Wikipedia, Wikivoyage, Wikidata)", () => {
     const none = wikimedia({ "en.wikipedia.org": 503, "en.wikivoyage.org": 503, "query.wikidata.org": 503 });
     const report = await reference("Belém Tower", turnEnv(caseNo + 1), none.transport);
     expect(report).toMatchObject({ status: "unavailable", code: "provider_error" });
+    // Never the end of the task, and never back to this same search: official sites read directly, then the answer.
+    expect(report.tell).toMatch(/Go on without it: read the official sites you know of, and for reviews a reviewer's home page and the pages it links, with `instafy web read`\. Then answer or build the page with what you read/);
+    expect(report.tell).not.toMatch(/--chain reference-search/);
   });
 
   it("asks at most one request at a time of each source, so at most 3 at once", async () => {

@@ -66,23 +66,38 @@ Octo's notes, reasoning titles and plan updates. The line and Details contain no
 controls. See [Chat activity line](Chat-Activity.md).
 
 A writable chat has one square Stop icon in the composer while jobs are live, including thinking
-before any command runs. With an empty draft it replaces the primary send/voice action; with text
-or attachments it sits beside Send. Active voice recording keeps its own controls. The icon has an
-accessible label and tooltip, with the same touch target as the other composer controls. With
-multiple agents it opens an agent choice and **Stop both** (or **Stop all**).
+before any command runs, in every view of the chat that keeps its composer: Chat, the chat's
+Browser view, a page (a map too) or a file in front. With an empty draft it replaces
+the primary send/voice action; with text or attachments it sits beside Send. Active voice
+recording keeps its own controls. The icon has an accessible label and tooltip, with the same
+touch target as the other composer controls. With multiple agents it opens an agent choice and
+**Stop both** (or **Stop all**).
 Escape stops the current set only when no dialog, menu, preview, or other interface owns the key.
-Stopping a turn owned by someone else, or whose owner is unknown, asks for confirmation. Read-only
-viewers and historical/lingering previews have no Stop action.
+The Browser view keeps Escape for the browser, so there Stop's tooltip and spoken status don't
+offer it. Stopping a turn owned by someone else, or whose owner is unknown, asks for
+confirmation. Read-only viewers and historical/lingering previews have no Stop action.
 
-Stop targets the captured job IDs, never the whole conversation as a fallback. It immediately
-shows a pending indicator, then a disabled Stop icon until updated job state arrives; accessible
-labels distinguish **Stopping…** and **Stop requested**. Controller acceptance
+Stop targets the captured job IDs, never the whole conversation as a fallback. Its request goes
+out before the chat redraws for it, which then shows a pending indicator, then a disabled Stop icon
+until updated job state arrives; accessible labels distinguish **Stopping…** and **Stop requested**.
+The controller's answer, sent once the Stop is committed, is such state: the runs it names as
+canceled read canceled at once, so the turn's row says Stopped without waiting for their own
+records. Controller acceptance
 is not a physical executor shutdown acknowledgment; failures and timeouts remain visible with a
 retry for the same jobs. Separately queued messages are preserved and remain eligible for normal
 delivery; Stop does not pause the chat's queue. It suppresses the selected plan's follow-up when
 all remaining workers were stopped. A muted persisted notice identifies who asked
-the agent to stop. **Continue**, when the chat is idle and writable, sends a fresh targeted request
-to check existing work before proceeding; it does not replay the original turn or consume a draft.
+the agent to stop. **Continue**, when the chat is idle and writable, the stopped turn is still its
+latest (nobody wrote after it, also after a reload; in a chat opened at a searched message, once its
+newest messages are shown) and its request is the viewer's own, carries that request on in nobody's
+words: when the browser turn of a message had finished and the Stop came before or during its build,
+the build starts again from what that turn found (the same hand-back, which the controller checks as
+any, up to half an hour after that browser turn ended), with no routing step and no browser turn;
+otherwise the stopped request runs again under its own words, when they are words the viewer wrote
+(not a site's Ask Octo or an answer to Octo's question). Once the viewer undid a change of any turn
+of that request, it offers no Continue. The chat shows no bubble for it, History names the save by
+the request, the composer's draft stays as it was, and a Continue the controller refuses leaves the
+button.
 
 For local interaction review without credentials or real cancellations, run:
 `pnpm --filter @instafy/frontend exec vite --config tests/fixtures/run-stop-control/vite.config.ts --host 127.0.0.1 --port 5208`
@@ -99,8 +114,8 @@ The hero sits on warm paper with a dot grid: the headline, the entries and the s
 on the left, and Cub, a pen-drawn octopus, perches on the example window's top-right corner (on its
 top edge on narrow windows and phones). He loads after the page has painted, notices the visitor
 before the example's first turn starts, lends Octo an arm while Octo works (a short hook from the
-window's ledge onto Octo's coin in the roster beside him), squirts crew ink onto the window's ledge
-when clicked or tapped, and, apart from the lent arm's taps on Octo's coin, never rests on the
+window's ledge onto Octo's tile in the roster beside him), squirts crew ink onto the window's ledge
+when clicked or tapped, and, apart from the lent arm's taps on Octo's tile, never rests on the
 copy, the entries, the chips, the roster or the window's controls. Under reduced motion he stays on one calm frame, and without WebGL a still of him takes
 his place. The header sits plainly on the paper. The landing workspace is an example that never
 creates a real session and carries no control of its own: the chips in the hero name the three
@@ -149,6 +164,11 @@ outer rail. Opening search shows the full team/space path for adjusting search s
 The controls stay in place when the inner sidebar collapses. The adjacent sidebar
 contains a Chats entry and workspace tools. Its expand/collapse control stays at the same
 position in either width, with **New chat** beside it when expanded and below it when compact.
+New chat makes a chat at once, here, in the tab bar and in the phone's More menu alike; in an empty
+chat the person started (nothing said in it, here or on another device) it stays there, and with
+such a chat open elsewhere it goes to that one, so an empty chat never stays behind beside the new
+one. A teammate's empty chat, or a tool's thread, is never taken over. A private
+chat starts from the composer's Invite menu, where **New private chat** lists the space's teammates.
 New chat stays available for the active accessible space when another tab, including personal
 Settings, is selected. It is unavailable on Home or when no space in the selected team is active.
 Existing saved collapse preferences are preserved.
@@ -158,13 +178,15 @@ spaces that have never been visited in this browser. The same alphabetical picke
 appears in the top navigation drawer, the composer's bottom sheet and the desktop
 header. It names the team, marks the current space and shows unread counts. More
 than six spaces adds a name filter, and long lists scroll within the popover.
-**Browse all spaces** still opens the full directory for its management actions.
+**Browse all spaces** still opens the full directory for its management actions, and
+**New space**, the picker's last item, opens the same "Create a new space" dialog as the
+directory's New space. The rail's **+** is **New team**.
 Expanded inline sidebar shortcuts retain their bounded recent-space list.
 
-Desktop conversation shortcuts have a **+** after the last tab to start a chat
-in the current space. Its tooltip names that space, including when open chats span
-several spaces in the team. The action stays reachable at the edge when tabs overflow;
-mobile keeps its existing New chat controls.
+Desktop conversation shortcuts list the open space's chats only; another space's
+chats come back with that space. A **+** after the last tab starts a chat in the
+current space, and its tooltip names that space. The action stays reachable at the
+edge when tabs overflow; mobile keeps its existing New chat controls.
 
 Desktop drawer headings such as Chats, Files and Changes use the shared 14px
 medium navigation typography, matching the sidebar labels and workspace tabs.
@@ -179,9 +201,7 @@ Chats and Files reveal their filters on demand from the header. The Files filter
 matches names and paths in already-loaded folders and states that scope beside the
 input. Closing it clears the query; Escape returns focus to its toggle. File
 breadcrumbs appear only below the workspace root. On mobile, Files shares the
-navigation header, with secondary file actions in its More menu. Changes shows
-version-note and selection controls only when there are pending changes, while
-saved versions remain available in a clean workspace. Collapsed navigation keeps these headers inside
+navigation header, with secondary file actions in its More menu. Collapsed navigation keeps these headers inside
 the pane so the team and space pickers remain usable. Phone layouts retain their
 full-screen lists and navigation.
 
@@ -219,8 +239,8 @@ Mobile browsers show **Get the app · Soon** in the profile menu, linking to the
 availability section; iOS and Android downloads are marked coming soon. Native apps hide
 these acquisition actions and retain their existing update controls.
 
-The space chip opens an anchored picker of all accessible spaces in the selected team
-and **Browse all spaces**. Spaces appear alphabetically, with the current space highlighted
+The space chip opens an anchored picker of all accessible spaces in the selected team,
+**Browse all spaces** and **New space**. Spaces appear alphabetically, with the current space highlighted
 in its alphabetical position. More than six spaces adds a name filter. Expanded inline
 sidebar shortcuts keep up to six spaces selected by recent visits, remembered per account
 on this device, and display that set alphabetically.
@@ -245,21 +265,29 @@ names nothing. A newer chat never stands in for the first one, and a space whose
 are cut to 60 characters at a word. A name a person chose is never replaced, and a rename made on
 another device is read before writing.
 
-A chat that still has its numbered title and holds a `/skills import` line is titled after what
-it sets up: **Connect FreeFinance** for a built-in connector or **Set up Bookkeeping** for any
-other pack. Otherwise the controller's model titles the chat, but only when the person has a
-default AI credential of their own. Without one, the client of the person who wrote the chat's
-opening message titles it from that message: the first sentence that says something, without
-greetings or "can you help me" openers, links, email addresses, mentions, file paths or code, at
-most six words and 48 characters, and without a dangling small word such as "the" or "for" where
-it was cut. The title holds plain words only (letters in any script, apostrophes, hyphens and
-ending punctuation) and ends before the first word with a digit or any other character, or one
-longer than 20 characters. Other slash commands, messages that leave fewer than two such words,
-and messages that mention a password, PIN, login, secret, token or key, or hold a known key prefix
-or a long run of letters and digits, keep the numbered title.
-This fallback reads only the opening message, never a later reply, so a chat whose earlier
-messages are not loaded keeps its numbered title until they are. A chat this tab learns of from a
-single incoming message, or rebuilds from a saved draft, is not titled until the chat list has
+Every untitled chat is called **New chat**, in the chat list, its tab, Home and on every device:
+never a number taken from its place in the list, which changed whenever the list did. (Older chats
+stored as "Conversation 3" keep that name until they are titled.) Home's rows use a chat's real
+name, and a run that belongs to no chat is named after its space. The header's way back from a
+settings or utility page is the one exception: for an untitled chat it reads **Back to chat**, so it
+is not mistaken for the **New chat** command, and for a titled chat it shows the title, with "Back
+to <title>" as its tooltip and accessible name. A new chat holding a `/skills
+import` line is titled after what it sets up: **Connect FreeFinance** for a built-in connector or
+**Set up Bookkeeping** for any other pack. Otherwise the client of the person who wrote the chat's
+opening message names it from that message's first line as soon as it is sent, so the chat has a
+name while its first turn runs and after that turn fails: the first sentence that says something,
+without greetings or "can you help me" openers, links, email addresses, mentions, file paths or
+code, cut to about 40 characters at a word with "…" where it was cut, and without a dangling small
+word such as "the" or "for" there. The name holds plain words (letters in any script, apostrophes,
+hyphens and ending punctuation) and small numbers (a count up to 99, or a year), and ends before
+the first other word: a longer number, a word with a digit or another character, or one longer
+than 20 characters. Other slash commands, messages that leave fewer than two such words, and
+messages that mention a password, PIN, login, secret, token or key, or hold a known key prefix or
+a long run of letters and digits, stay **New chat**. When the person has a default AI credential
+of their own, the controller's model title then replaces that name once, unless someone renamed
+the chat meanwhile. Names come only from the opening message, never a later reply, so a chat whose
+earlier messages are not loaded stays **New chat** until they are. A chat this tab learns of from
+a single incoming message, or rebuilds from a saved draft, is not titled until the chat list has
 confirmed its title.
 
 ## Scoped search
@@ -305,7 +333,9 @@ team has a persistent side marker as well as its background highlight.
 The team chip opens an anchored menu for Switch team, Team overview and Team settings.
 The space chip beside it changes the working space. Less frequent tools, personal AI
 connections and Credits appear in navigation when space permits, with remaining destinations
-available through More. Desktop and mobile both use available height; no destination is
+available through More. A quiet divider separates these setup pages (Extensions, Secrets, Skills,
+Your AI, Machines and Credits) from the everyday tools above them, in the expanded sidebar, the
+compact rail and mobile navigation. Desktop and mobile both use available height; no destination is
 permanently kept in More. The desktop space picker shows only
 the selected team's spaces; Browse teams retains the full team-and-space directory.
 Home hides the team-specific desktop sidebar. Personal settings opened alongside a space keep
@@ -469,11 +499,12 @@ requests use the current browser context; selecting Chat returns to the conversa
 The Browser view contains its webpage tabs: compact browser controls expose a numbered tab
 picker beside the address when more than one page exists. Compact Browser options groups Back,
 Forward and Reload, keeping room for the address and page picker. A message goes to the
-browser's active tab, which that picker chooses; the chat does not repeat the tabs in a strip of
-its own. The Browser view tab names the active tab in its tooltip and accessible description, and
+chat's own tab, which that picker chooses; the chat does not repeat the tabs in a strip of its
+own, and its view never shows another chat's page. The Browser view tab names the chat's tab in
+its tooltip and accessible description, and
 shows a violet dot ("Octo is using the browser" to screen readers) while the agent uses the
-browser. The composer's **Ask AI for a new tab** action prepares the next AI request to ask for
-another page; it does not immediately create a blank browser tab. A removable **New tab for the
+browser. While a browser is open, the composer's **Ask AI for a new tab** action prepares the
+next AI request to ask for another page; it does not immediately create a blank browser tab. A removable **New tab for the
 next message** token above the input makes that pending intent visible.
 
 The workspace tab owner remembers each conversation's selected resource, open file references,
@@ -483,12 +514,23 @@ existing workspace draft store when switching resources or conversations. These 
 do not store copies of files, pages, cookies or browser credentials.
 
 Resource tabs use the workspace tab icon, dirty marker and close control, with a quieter
-underline to distinguish them from the outer workspace tabs. Reopening a file keeps its place;
+underline to distinguish them from the outer workspace tabs. With a mouse, a view's close control
+shows on the selected tab, and on another tab while it is hovered or holds keyboard focus; on a
+touch screen, which has no hover, it always shows. Reopening a file keeps its place;
 closing the selected file selects the next neighbor, then the previous one. Closing a background
 file keeps the current selection. Arrow keys, Home and End select views; Delete closes a focused
 file view and restores focus to the selected view. Duplicate filenames include their parent path,
 and overflow arrows reveal additional views. Divider movement previews live, saving the width
 when the drag ends; keyboard adjustments save immediately.
+
+The Browser view tab has the same close control, and Delete closes it too. Closing it closes only
+the chat's view: the browser, its pages and any turn Octo is running in it go on, and the machine
+it runs on stays the chat's for the next open. Chat comes forward when Browser was in front and
+the next view takes its place beside Chat; focus moves to the selected view, or to the chat itself
+when no other view remains. The chat keeps the view closed, after a reload or in a new window too,
+until the browser is opened there again: **Open browser** in the composer's "+" menu, a turn's or
+a card's browser button, or Octo pausing on the person's own fields brings it back. While it stays
+closed, Octo opens no browser there by itself; its browser cards wait for a press.
 
 An explicitly shared native browser tab keeps sharing when its resource pane is hidden. A new
 share still starts from the visible browser; stopping it, releasing its owner, switching account
@@ -512,9 +554,9 @@ Hover and keyboard focus follow the compact icon-and-label group while the full 
 tappable. Keyboard focus uses a clear outline, separate from the filled selection indicator.
 
 In compact conversations, the composer's leading hamburger opens navigation as a bottom sheet
-on both touch devices and narrow browser windows. The sheet lists the current team's open chats,
+on both touch devices and narrow browser windows. The sheet lists the current space's open chats,
 using the same references and order as desktop tabs and the header title picker. The current chat
-is marked; space names appear when the list includes another space. Selecting the current chat
+is marked. Selecting the current chat
 only dismisses the sheet, while another chat restores its remembered workspace. One fixed toolbar
 places Home before the team/space breadcrumb, followed by Browse all chats, Search and New chat (+).
 Only conversation entries occupy the independently scrolling list below it.
@@ -633,7 +675,24 @@ and unread updates preserve the order of tabs across different kinds of content.
 
 Home separates **Unread** conversations from **Recent activity**, using flat rows on the
 shared panel surface. Failed runs retain a warning icon and a concise failure label while
-remaining markable as read. A completion or failure retires the matching running entry.
+remaining markable as read. A run someone stopped reads **Stopped**, with no check mark: the
+controller records the stop (`run.stopped`), so the chat's row never shows an earlier run's
+**Run finished** in its place. A completion, failure or stop retires the matching running entry. A failed
+run is read with its chat: its notification names the row's status but never keeps the chat under
+**Unread** once the chat itself is read, and a failed run in no chat is not listed. Nor is a read
+update about a chat Home cannot name, unless it shares that chat's row. A row from a
+space other than the open one names its space.
+
+Home lists each chat once. An unread chat is under **Unread** only, so **Continue working** does
+not repeat it, and comes first there when Continue working gave way to it; **Recent chats** leaves
+out both; and **Recent activity** leaves out every chat listed above it, stepping aside rather than
+reading "Quiet so far" when that leaves it empty. A chat listed above that is running says so on its
+own row ("Run in progress"), in place of its In progress row. Rows that follow each other for the
+same chat read as one row, the chat's newest state, with no count of the updates behind it: opening
+the chat shows them. Past rows that follow each other for different
+chats that would read exactly the same (the same name, space and last update) show as one row that
+counts the chats and opens the newest; the others stay in Chats. A row never calls an update new:
+only **Unread** lists what is unread.
 
 Narrow panels initially show four unread rows with **View all**; wide panels show up to
 eight. Previews can wrap to two lines in narrow panels. When team filters are available,
@@ -675,11 +734,35 @@ field continues to influence responses; About never enters runtime prompts. Agen
 cards fetch public fields by exact agent ID and space, with current access required for both
 the viewer and the agent owner. A cleared bio disappears from the card.
 
+Lists that mix people and AI mark each AI's name with a quiet **AI** word: the mention picker's
+rows, the participants list (which heads its agents **AI**, or **Machines & AI** when it groups
+them by machine), the Shared Browser's participant list and agent profile cards. Thread rows and
+sentences never carry it; there the rounded square face says it. AI faces and controls with an
+accessible name add ", AI" to it, so a screen reader hears "Pia, AI".
+
+Every AI other than Octo that has no picture of its own wears one of Octo's hatchlings on Octo's
+tile ([Octo's hatchlings](Brand.md#octos-hatchlings)), and no AI face carries a gradient or an
+initial. Plan helpers and saved agents wear one of eight numbered faces. A row's face comes from
+the seed it carries, on every surface that draws the row and on every reload. A chat draws the
+viewer's own saved agents from their current profile, so a newly picked face shows there at
+once; another member's agent keeps the face each of its rows was stamped with, and only its
+profile card shows a face picked since. A plan's workstream chips show each helper's face before
+its task label. Stacks of faces (the typing row, a thread's branch row and the header roster)
+never draw one face twice: a repeat folds into the stack's count, the typing row's "3 working"
+or a "+N". Two AIs that share a handle, such as two members' @pia, each show their own face in
+the transcript. Two members' Octos are two speakers in the same way: back to back, each one's
+reply shows Octo's tile and name. An AI known only by its handle (one a chat names that the
+viewer has no saved agent for, in the mention picker, the header roster and the participants
+drawer alike; the AI on a mention chip's profile card; or a thread's owner before any of its rows
+carries a face) wears the hollow hatchling, unless it is Octo or, in a chat, one of the viewer's
+own saved agents.
+
 The Studio corner-radius scale uses 6px for compact search scope chips, 8px for menu rows,
-12px for form controls and profile actions, and 16px for cards and dialogs. Avatars remain
-circular and settings category tabs retain their flat underline. Default selects match input
-heights: 44px for narrow/touch layouts and 38px for wider fine-pointer layouts; explicit
-compact selects keep their existing size.
+12px for form controls and profile actions, and 16px for cards and dialogs. People's avatars
+remain circular, every AI's face (Octo's included) is a rounded square tile
+([One rule for faces](Brand.md#one-rule-for-faces)), and settings category tabs retain their
+flat underline. Default selects match input heights: 44px for narrow/touch layouts and 38px
+for wider fine-pointer layouts; explicit compact selects keep their existing size.
 
 On mobile, installed skill titles open the skill file directly, the enable toggle remains
 visible, and other actions live in the row menu. Skills uses a flat installed list on the
@@ -693,20 +776,22 @@ Automations uses a flat empty state on the shared panel surface, with a labeled
 ## First run
 
 An empty space opens with the getting-started card in the chat, at message weight. Its AI step
-is one decision: **Choose your AI** with **Start free with Instafy AI** (the live allowance on the
-button) and **Connect AI**; when the free tier is paused the heading stays, the line reads "Free
-Instafy AI is paused right now. Connect your own AI to start; you pay your provider directly and
-Instafy adds nothing." and **Connect AI** is the one button. The same verb names the act
+is one decision: **Choose your AI** with **Start with Instafy AI** ("Uses credits.", or the prompts left
+today when there is a daily cap) and **Connect AI**. Instafy AI is paid for with credits, so the card
+never calls it free. When it is paused the heading stays, the line reads "Instafy AI is paused right
+now. Connect your own AI to start; you pay for it directly and Instafy adds nothing." and **Connect
+AI** is the one button. The same verb names the act
 everywhere: **Connect AI** on the card and in the gate, **Add AI connection** as the modal's
-title, **AI connections** as the AI panel's heading. When a free lane is offered the line ends
+title, **AI connections** as the AI panel's heading. When Instafy AI is offered the line ends
 "Next: pick a tool, or just type.", which is what the step below actually asks. Once settled, a
 status line above **Start with a tool you already use** names what will answer ("Using OpenAI
-API key" or "Using free Instafy AI: 20 prompts a day, 1 credit each") followed by **Change AI**,
-which reopens the AI step for the free choice and opens the AI panel for a saved connection.
+API key" or "Using Instafy AI · uses credits") followed by **Change AI**, which reopens the AI
+step for Instafy AI and opens the AI panel for a saved connection.
 
 Typing or sending with no AI connected shows one sentence in the chat, "Connect AI to send this.
 Your message is kept.", with a primary **Connect AI** that opens the Add AI connection modal and,
-while the free tier is available, **Use free Instafy AI (20 a day)**. "Just chatting with
+while Instafy AI is available, **Use Instafy AI** ("Use Instafy AI (20 a day)" when there is a daily
+cap), never "free", as on the card. "Just chatting with
 teammates? Turn the assistant off." appears as a quiet caption below only when the space has
 more than one member. The draft stays in the composer. Switching the assistant on with no AI
 connected, or an expired connection, shows the same hand-off in the chat: no provider list is
@@ -722,9 +807,9 @@ not published is not on the card at all. The card carries no action cards and no
 
 The blank path is the composer itself, which is already on screen asking "Ask for something…":
 the closing line points at it, the send button enables on the first character, and typing folds
-the card to one row, **Notion**, **Import a repo** and **More tools**, which unfolds when the draft
-is cleared; history and dismissal hide it as before. The collapsed row names the same tools in
-text form, in the same order, keeping the verb for the repo import.
+the card to one row, **Notion**, **GitHub** and **More tools**, which unfolds when the draft is
+cleared; history and dismissal hide it as before. The collapsed row is the full row's first tools
+in text form, under the same names and in the same order, so typing only drops tools from the end.
 
 A member without write access keeps the heading, the closing line and the **GitHub** chip,
 whose press opens the import form and sends nothing. The skill chips and **More tools** are
@@ -741,6 +826,11 @@ with `+` and the primary microphone/send action at the right. The surface has 28
 14px side insets, increasing up to 18px when a bottom safe area is present; it retains the
 existing keyboard-aware bottom safe area. The editor stays
 mounted as its draft and primary action change, and longer drafts still grow upward normally.
+
+**Connect an AI** in the composer `+` menu, after **Connect a tool**, opens the Add AI
+connection dialog that Your AI opens: a ChatGPT sign-in or an API key, each of which
+gets an agent of its own. Like **Connect a tool**, it is hidden while the space is
+read-only.
 
 **Connect a tool** in the composer `+` menu, next to **Import GitHub repo**, lists the
 featured tools that can be selected today (Notion, GitHub and FreeFinance, until the Slack and Discord
@@ -783,7 +873,7 @@ for a person on their own AI connection, or in Instafy's browser on the conversa
 machine in a space the controller covers, while nobody else is using that browser (see
 [Browser Profiles](Browser-Profiles.md)); everywhere else nothing opens before the press.
 The card names the host its task is headed for. The person signs in themselves: the walk
-pauses at the sign-in, they sign in on the page and choose **Let AI continue**, and the
+pauses at the sign-in, they sign in on the page and choose **Let Octo continue**, and the
 agent types no credential. The walk stops on that list: the agent is told never to open, or
 ask the person to open, a screen in Instafy's browser that shows the value itself, because
 others watching that browser can see it, it often cannot be copied out, and a browser turn
@@ -850,7 +940,9 @@ The composer exposes three one-shot actions instead of a persistent delivery mod
   immediately rather than leave an idle queue entry behind.
 - **Stash** saves a private draft without creating a transcript message, run, or job. Use
   `Cmd+Shift+Enter` on macOS or `Ctrl+Shift+Enter` elsewhere, or choose **Stash draft** from the
-  composer actions. Stashes never auto-send, remain private to their author, and are capped per
+  composer actions. The composer's **+** menu lists only what can be done now: **Queue message**
+  and **Stash draft** appear once there is a draft they can take, never as disabled rows, and the
+  menu carries no keyboard tip (the send button's label says what `Enter` does). Stashes never auto-send, remain private to their author, and are capped per
   author and conversation at 50 drafts and 5 MiB of serialized draft data.
 
 `Shift+Enter` always inserts a newline. When no matching agent is active, ordinary `Enter` sends a

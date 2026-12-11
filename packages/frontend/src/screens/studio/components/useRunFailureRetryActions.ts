@@ -4,6 +4,8 @@ import {
   isRunFailureRetryQueued,
   isRunFailureRetrySuperseded,
   resolveRunFailureRetrySource,
+  turnEngineTurnOwner,
+  type TurnEngineTurnOwner,
 } from "../../../conversations/runFailurePresentation";
 import {
   claimAutoRetryForPromptSentFromThisPage,
@@ -11,13 +13,25 @@ import {
   readRetrySentFromThisPage,
 } from "../../../conversations/sentPromptRegistry";
 import type { StatusIntent } from "../../../status/StatusProvider";
+import type { RunRecord } from "../../../types";
 import type { ChatMessage } from "../types";
+import { readBrowserHandBackOf } from "./browserHandBack";
+import { extractRunIdFromMetadata } from "./chatAssistantIdentity";
 import { readBrowserRequestOf } from "./browserRequest";
+import { isLetOctoContinuePrompt } from "./useBrowserHumanInput";
 import type { ChatSubmitOverride } from "./chatSubmitPlanning";
 import type { RunFailureRetryContextValue } from "./RunFailureNotice";
 import { useRunFailureAutoRetry } from "./useRunFailureAutoRetry";
 
 const NO_QUEUED_SENDS: ReadonlyArray<{ metadata?: Record<string, unknown> | null }> = [];
+
+/**
+ * What Try again on a hand-back says when it cannot send the hand-back again:
+ * the controller refused it (someone wrote after its browser turn, that turn
+ * is over half an hour old, or it was someone else's), or this panel cannot
+ * send one.
+ */
+const HAND_BACK_NOT_SENT_AGAIN = "Octo can't try this again from here. Ask Octo to continue instead.";
 
 /** How a resend asks the panel's submit to behave. */
 export type RunFailureResendOptions = {
@@ -46,6 +60,10 @@ export type RunFailureResendOptions = {
  * `messages` or `queuedSends`. A resend the controller did not take (its
  * dispatch failed) retires nothing: its local copy keeps the link, but the
  * card keeps its "Try again".
+ *
+ * A failed turn of a turn engine is sent again by hand as any failure is, to
+ * the same agent and so to that engine again, and never automatically
+ * (docs/Local-Engine-Turns.md 11.14, useRunFailureAutoRetry).
  */
 export function useRunFailureRetryActions({
   messages,
@@ -59,6 +77,8 @@ export function useRunFailureRetryActions({
   resendBrowserRequest,
   showStatus,
   onConnectAi,
+  humanLabelByUserId,
+  runs,
 }: {
   messages: ChatMessage[];
   /** Sends waiting in the local and controller send queues. */
@@ -79,13 +99,25 @@ export function useRunFailureRetryActions({
    */
   submit: (override: ChatSubmitOverride, options?: RunFailureResendOptions) => Promise<boolean>;
   /**
-   * Sends a browser card's task again for a failed continuation of it, with
-   * the given retry metadata. Resolves to whether it went out. Without it, a
-   * continuation is not resent here: its shown text is only a notice.
+   * Sends a browser card's task again for a failed continuation of it,
+   * presses Let Octo continue again for a failed turn a press started, or
+   * sends a hand-back again for a failed hand-back (its claim on the browser
+   * turn and Studio's words), with the given retry metadata. Resolves to
+   * whether it went out. Without it, none is resent here: its shown text is
+   * only a notice or the button's words. A hand-back that did not go out
+   * withdraws the card's Try again, with one plain line: the controller
+   * refuses it again for the same reason.
    */
   resendBrowserRequest?: (promptMessage: ChatMessage, retryMetadata: Record<string, unknown>) => Promise<boolean>;
   showStatus: (message: string, intent?: StatusIntent, durationMs?: number) => void;
   onConnectAi?: () => void;
+  /** The names the chat shows for people, by user id: what a turn-engine turn's teammates read. */
+  humanLabelByUserId?: ReadonlyMap<string, string>;
+  /**
+   * The space's runs, by id: whose turn a turn-engine turn is, by the person
+   * its run names, also when no person wrote its prompt (an automation's).
+   */
+  runs?: Readonly<Record<string, RunRecord>> | null;
 }): RunFailureRetryContextValue {
   const [pendingRetryKey, setPendingRetryKey] = useState<string | null>(null);
   const retryInFlightRef = useRef(false);
@@ -97,6 +129,20 @@ export function useRunFailureRetryActions({
       current.has(failureMessageId) ? current : new Set(current).add(failureMessageId),
     );
   }, []);
+  // Failures whose Try again cannot send their prompt again (a hand-back the
+  // controller refused): the card offers neither Try again nor Retried.
+  const [withdrawnFailureIds, setWithdrawnFailureIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const withdrawRetry = useCallback((failureMessageId: string) => {
+    setWithdrawnFailureIds((current) =>
+      current.has(failureMessageId) ? current : new Set(current).add(failureMessageId),
+    );
+  }, []);
+  const isRetryWithdrawn = useCallback(
+    (failureMessage: ChatMessage) => withdrawnFailureIds.has(failureMessage.id),
+    [withdrawnFailureIds],
+  );
   // The failed send is recorded in the registry, which React does not watch:
   // a new set makes the cards ask isRetrySuperseded again.
   const markNotRetried = useCallback((failureMessageId: string) => {
@@ -124,7 +170,7 @@ export function useRunFailureRetryActions({
         {
           message: promptText,
           editorState: null,
-          metadata: buildRunFailureRetryMetadata(failureMessage),
+          metadata: buildRunFailureRetryMetadata(failureMessage, { automatic }),
         },
         {
           automatic,
@@ -182,10 +228,25 @@ export function useRunFailureRetryActions({
         return;
       }
       // A continuation of a browser card shows a one-line notice in place of
-      // the task it sent: Try again sends that task again, never the notice.
-      const browserContinuation = readBrowserRequestOf(promptMessage) !== null;
+      // the task it sent, a press of Let Octo continue the button's words in
+      // place of its prompt, and a hand-back is stored with words of its own
+      // in place of its claim on the browser turn: Try again sends that task
+      // again, presses the button again, or sends the hand-back again. Never
+      // those words, which alone would reach Octo as a chat turn with no
+      // page, or as the person's request with nothing the browser turn found.
+      const browserCard = readBrowserRequestOf(promptMessage) !== null;
+      const handBack = readBrowserHandBackOf(promptMessage) !== null;
+      const browserContinuation = browserCard || handBack || isLetOctoContinuePrompt(promptMessage);
       if (browserContinuation && !resendBrowserRequest) {
-        showStatus("Open the browser from Octo's message to try again.", "info", 4000);
+        if (handBack) {
+          showStatus(HAND_BACK_NOT_SENT_AGAIN, "info", 6000);
+        } else {
+          showStatus(
+            browserCard ? "Open the browser from Octo's message to try again." : "Open the browser to try again.",
+            "info",
+            4000,
+          );
+        }
         return;
       }
       // Retried by hand, so never also automatically: this uses up the
@@ -200,6 +261,11 @@ export function useRunFailureRetryActions({
           if (sent) {
             if (readRetrySentFromThisPage(failureMessage.id) === "failed") markNotRetried(failureMessage.id);
             else markRetried(failureMessage.id);
+          } else if (handBack) {
+            // The controller said no, in its own words, which the chat does
+            // not show (browserHandBackSender): pressed again, it says no again.
+            showStatus(HAND_BACK_NOT_SENT_AGAIN, "info", 6000);
+            withdrawRetry(failureMessage.id);
           }
         } else {
           await resend(failureMessage, promptMessage.content);
@@ -209,7 +275,30 @@ export function useRunFailureRetryActions({
         setPendingRetryKey(null);
       }
     },
-    [isRetrySuperseded, markNotRetried, markRetried, messages, resend, resendBrowserRequest, showStatus],
+    [isRetrySuperseded, markNotRetried, markRetried, messages, resend, resendBrowserRequest, showStatus, withdrawRetry],
+  );
+
+  /**
+   * Whose turn-engine turn a message belongs to: the person its run names,
+   * else the author of the prompt that started it, by
+   * {@link turnEngineTurnOwner}. Null when the chat cannot tell, which every
+   * card and line words for everyone else.
+   */
+  const turnEngineOwnerOf = useCallback(
+    (message: Pick<ChatMessage, "id" | "timestamp" | "metadata">): TurnEngineTurnOwner | null => {
+      const runId = extractRunIdFromMetadata(message.metadata);
+      return turnEngineTurnOwner(
+        {
+          runMetadata: runId ? runs?.[runId]?.metadata ?? null : null,
+          prompt: resolveRunFailureRetrySource({
+            conversationMessages: messages,
+            failureMessage: message,
+          }),
+        },
+        { currentUserId, nameOf: (userId) => humanLabelByUserId?.get(userId) },
+      );
+    },
+    [currentUserId, humanLabelByUserId, messages, runs],
   );
 
   // The automatic re-dispatch shares the resend but deliberately does NOT touch
@@ -241,16 +330,20 @@ export function useRunFailureRetryActions({
       scheduledAutoRetry,
       cancelAutoRetry: cancelScheduledAutoRetry,
       isRetrySuperseded,
+      isRetryWithdrawn,
       onConnectAi,
+      turnEngineOwnerOf,
     }),
     [
       autoRetryingKey,
       cancelScheduledAutoRetry,
       isRetrySuperseded,
+      isRetryWithdrawn,
       onConnectAi,
       pendingRetryKey,
       requestRetry,
       scheduledAutoRetry,
+      turnEngineOwnerOf,
     ],
   );
 }

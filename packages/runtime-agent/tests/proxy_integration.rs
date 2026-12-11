@@ -35,8 +35,23 @@ use uuid::Uuid;
 static ENV_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "proxy_integration/browser_hand_back.rs"]
+mod browser_hand_back;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "proxy_integration/client_timezone.rs"]
+mod client_timezone;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "support/code_mode_host.rs"]
+mod code_mode_host_support;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "proxy_integration/codex_never_starts_claude.rs"]
+mod codex_never_starts_claude;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "proxy_integration/evidence_retry.rs"]
 mod evidence_retry;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "proxy_integration/granted_turns.rs"]
+mod granted_turns;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "proxy_integration/isolated_tool_workers.rs"]
 mod isolated_tool_workers;
@@ -47,11 +62,29 @@ mod native_images;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "proxy_integration/native_subagents.rs"]
 mod native_subagents;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "proxy_integration/page_cards.rs"]
+mod page_cards;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "proxy_integration/pages_of_their_own_chats.rs"]
+mod pages_of_their_own_chats;
 #[path = "proxy_integration/proxy_stream.rs"]
 mod proxy_stream;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "proxy_integration/saved_change_reload.rs"]
+mod saved_change_reload;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "proxy_integration/stopped_turn.rs"]
+mod stopped_turn;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "proxy_integration/thread_mode.rs"]
+mod thread_mode;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "proxy_integration/turn_wrap_up.rs"]
 mod turn_wrap_up;
+
+#[path = "proxy_integration/reply_draft_stream.rs"]
+mod reply_draft_stream;
 
 async fn env_guard() -> tokio::sync::MutexGuard<'static, ()> {
     ENV_MUTEX.get_or_init(|| Mutex::new(())).lock().await
@@ -660,6 +693,40 @@ fn write_inert_chatgpt_login(dir: &Path) -> Result<PathBuf> {
     Ok(auth_path)
 }
 
+/// Code-mode-only models run every tool in `codex-code-mode-host`, which runtime-agent looks for
+/// beside its own executable: in these tests the test binary. Links the host that
+/// `cargo build --features code-mode-host -p runtime-agent -p codex-code-mode-host` left in the
+/// Cargo profile directory above it (support/code_mode_host.rs), as proxy_retry_budget does, and
+/// fails naming that command when it is missing.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn stage_code_mode_host() -> Result<()> {
+    static STAGED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
+    STAGED
+        .get_or_init(|| {
+            let stage = || -> Result<()> {
+                let executable = std::env::current_exe()?;
+                let deps = executable.parent().context("test binary directory")?;
+                let name = runtime_agent::code_mode_host::EXECUTABLE_NAME;
+                let built = code_mode_host_support::built_code_mode_host(deps, name).with_context(|| {
+                    format!(
+                        "a code-mode model needs {name} in the Cargo profile directory above {}; build it with `cargo build --features code-mode-host -p runtime-agent -p codex-code-mode-host` (see DEV_SETUP.md)",
+                        deps.display()
+                    )
+                })?;
+                let staged = deps.join(name);
+                // Replace any earlier copy so a rebuilt host is the one under test.
+                let _ = fs::remove_file(&staged);
+                if fs::hard_link(&built, &staged).is_err() {
+                    fs::copy(&built, &staged)?;
+                }
+                Ok(())
+            };
+            stage().map_err(|error| format!("{error:#}"))
+        })
+        .clone()
+        .map_err(anyhow::Error::msg)
+}
+
 /// Runs this binary's `test_name` again in a child process that sets
 /// `child_flag=1`, so the child runs the fixture itself. As in
 /// proxy_retry_budget, the whole model-capable run has an owned HOME and an
@@ -792,13 +859,14 @@ impl ReadReferenceCase {
 
     /// How the job fails, when it does.
     fn failure(self) -> Option<&'static str> {
-        if self == Self::ResumedRequiredWriteWithoutAFinalAnswer {
-            Some("without returning a final assistant message")
-        } else if self.required_write() && !self.saves_the_cut_off_attempts_file() {
-            Some("did not apply any workspace changes")
-        } else {
-            None
-        }
+        (self == Self::ResumedRequiredWriteWithoutAFinalAnswer)
+            .then_some("without returning a final assistant message")
+    }
+
+    /// A required write whose attempts only read the reference: after its recovery pass, its
+    /// reply stands, with the runtime's "Nothing was changed." under it.
+    fn changed_nothing(self) -> bool {
+        self.required_write() && !self.saves_the_cut_off_attempts_file() && self.failure().is_none()
     }
 
     /// Why the job's last attempt retried, where the case checks it.
@@ -825,7 +893,7 @@ const PARKED_FILE_CONTENT: &str = "# Parked\n";
 
 /// Runs git in `dir` without the operator's own git configuration.
 fn git_in(dir: &Path, args: &[&str]) -> Result<()> {
-    let status = std::process::Command::new("git")
+    let status = runtime_agent::git_env::git_command()
         .args(args)
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -1088,6 +1156,10 @@ async fn read_reference_proxy_case(case: ReadReferenceCase) -> Result<()> {
         workspace_token_scopes: None,
         workspace_token_expires_at: None,
         lease_attempts: 1,
+        grants: Vec::new(),
+        grant_token: None,
+        engine: None,
+        claude_code_login_id: None,
     };
     let registration = registration_for_live(Uuid::new_v4());
     // Where a write turn records how its folder began, until its job ends.
@@ -1139,6 +1211,7 @@ async fn read_reference_proxy_case(case: ReadReferenceCase) -> Result<()> {
             Some(JobProgress {
                 sender,
                 status: Arc::new(AtomicBool::new(true)),
+                reply_draft: None,
             }),
             None,
             None,
@@ -1219,10 +1292,15 @@ async fn read_reference_proxy_case(case: ReadReferenceCase) -> Result<()> {
             .to_vec()
     } else {
         let execution = result.context("read-reference apply job failed")?;
-        assert_eq!(
-            execution.summary,
-            "Read reference.txt: deployment_status is READY_FOR_REVIEW."
-        );
+        let reply = "Read reference.txt: deployment_status is READY_FOR_REVIEW.";
+        if case.changed_nothing() {
+            assert_eq!(
+                execution.summary,
+                format!("{reply}\n\nNothing was changed.")
+            );
+        } else {
+            assert_eq!(execution.summary, reply);
+        }
         execution.artifacts
     };
     if case.reads_the_reference() {
@@ -1435,6 +1513,10 @@ async fn codex_embedded_via_proxy_creates_file_inner() -> Result<()> {
         workspace_token_scopes: None,
         workspace_token_expires_at: None,
         lease_attempts: 1,
+        grants: Vec::new(),
+        grant_token: None,
+        engine: None,
+        claude_code_login_id: None,
     };
 
     let execution = tokio::time::timeout(
@@ -1689,6 +1771,10 @@ async fn codex_embedded_retries_after_stream_error_inner() -> Result<()> {
         workspace_token_scopes: None,
         workspace_token_expires_at: None,
         lease_attempts: 1,
+        grants: Vec::new(),
+        grant_token: None,
+        engine: None,
+        claude_code_login_id: None,
     };
 
     let execution = tokio::time::timeout(
@@ -1881,6 +1967,10 @@ async fn codex_proxy_live_creates_file() -> Result<()> {
         workspace_token_scopes: None,
         workspace_token_expires_at: None,
         lease_attempts: 1,
+        grants: Vec::new(),
+        grant_token: None,
+        engine: None,
+        claude_code_login_id: None,
     };
 
     let execution = tokio::time::timeout(
@@ -2116,6 +2206,10 @@ async fn codex_proxy_live_browser_prompt_simulation() -> Result<()> {
         workspace_token_scopes: None,
         workspace_token_expires_at: None,
         lease_attempts: 1,
+        grants: Vec::new(),
+        grant_token: None,
+        engine: None,
+        claude_code_login_id: None,
     };
 
     let execution = tokio::time::timeout(
@@ -3011,5 +3105,42 @@ fn registration_for_live(runtime_id: Uuid) -> Registration {
         agent_token_issued_at: Some("2024-01-01T00:00:00Z".into()),
         agent_token_expires_at: Some("2024-01-01T01:00:00Z".into()),
         agent_token_ttl: Some(3600),
+    }
+}
+
+/// The grant the controller signs for every model job, which the job loop
+/// refuses to run one without. Signed with an inert secret: the proxies these
+/// tests start have no controller, so they never check it, and the runtime
+/// checks only that its scope matches the lease. `proxy_origin` is the proxy
+/// without `/v1`, which the runtime adds, as the controller's grants name it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn job_grant(
+    job: &LeaseJob,
+    registration: &Registration,
+    proxy_origin: &str,
+) -> runtime_contracts::ProxyEnvelopePayload {
+    let project_id = job.project_id.expect("a model job belongs to a space");
+    let expires_at = chrono::Utc::now() + chrono::Duration::minutes(30);
+    let token = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &json!({
+            "aud": "proxy",
+            "iss": "runtime-controller",
+            "sub": format!("proxy:{project_id}:{}", registration.runtime_id),
+            "project_id": project_id,
+            "runtime_id": registration.runtime_id,
+            "job_id": job.id,
+            "lease_attempt": job.lease_attempts,
+            "run_id": job.run_id,
+            "credential_id": job.credential_id,
+            "exp": expires_at.timestamp(),
+        }),
+        &jsonwebtoken::EncodingKey::from_secret(b"inert-integration-signer"),
+    )
+    .expect("sign an inert grant");
+    runtime_contracts::ProxyEnvelopePayload {
+        url: proxy_origin.to_string(),
+        token,
+        expires_at: Some(expires_at.to_rfc3339()),
     }
 }

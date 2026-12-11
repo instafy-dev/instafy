@@ -1,6 +1,7 @@
 import { organizationChatId, useOrganizationChatTabs } from "../workspace/useOrganizationChatTabs";
 import { ConversationWorkspaceViews } from "../workspace/ConversationWorkspaceViews";
-import { chatListDestination } from "../navigation/studioNavigation";
+import { chatListDestination, type StudioDestination } from "../navigation/studioNavigation";
+import { openChat } from "../workspace/openChat";
 import { DEFAULT_HOME_LIST_STATE, StudioListNavigationProvider, useStudioListNavigation } from "../navigation/StudioListNavigation";
 import { StudioDraftsProvider, StudioDraftPanel } from "../workspace/StudioDrafts";
 import { StudioDraftNavigationGuard } from "../navigation/StudioDraftNavigationGuard";
@@ -9,6 +10,7 @@ import { buildHomeFeed } from "./studio/homeFeed";
 import { getHomeNotificationTarget } from "./studio/homeNotifications";
 import { processNotificationClickDestination } from "../notifications/notificationClickDestination";
 import { useNotificationCenter } from "../notifications/useNotificationCenter";
+import { isDefaultConversationTitle } from "../conversations/conversationAutoTitle";
 import { UUID_PATTERN, parseNotificationClickUrl } from "../notifications/notificationContract";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -73,6 +75,13 @@ import { MobileBottomDock } from "./studio/components/MobileBottomDock";
 import { ProjectLauncher } from "./studio/components/ProjectLauncher";
 import { ChatPanel } from "./studio/components/ChatPanel";
 import {
+  chatReadingOwnPrompts,
+  openChatAwaitingOk,
+  useStudioTabTitle,
+  WaitingBrowserPrompts,
+  withChatsAwaitingOk,
+} from "./studio/components/WaitingBrowserPrompts";
+import {
   ControllerNoticeActionsProvider,
   type ControllerNoticeActionsContextValue,
 } from "./studio/components/ControllerNoticeActions";
@@ -97,6 +106,7 @@ import { HomePanel } from "./studio/components/HomePanel";
 import { useStudioBugReportController } from "./studio/components/useStudioBugReportController";
 import { StudioDiagnostics } from "./studio/components/StudioDiagnostics";
 import { Status } from "../status/Status";
+import { useToastAreaRef } from "../status/toastClearance";
 import type { SettingsTab, StudioNavItem, StudioPanel } from "./studio/types";
 import { useAuth } from "../providers/AuthProvider";
 import { useWorkspaceUi } from "../workspace/useWorkspace";
@@ -112,8 +122,6 @@ import {
   controllerClient,
   type ControllerAuthErrorDetail,
 } from "../sdk/instafy";
-import { useBuildLogs } from "../debug/useBuildLogs";
-import { BuildLogOverlay } from "./studio/components/BuildLogOverlay";
 import { ProviderBindingApprovalHost } from "./studio/components/ProviderBindingApprovalHost";
 import { useRuntime } from "../runtime/useRuntime";
 import { type SubmitPromptResult } from "../prompts/usePromptActions";
@@ -121,11 +129,17 @@ import { usePromptBootstrap } from "./studio/hooks/usePromptBootstrap";
 import { useProjectMemoryBootstrap } from "./useProjectMemoryBootstrap";
 import { useSpacesPanelForMissingProject } from "./useSpacesPanelForMissingProject";
 import { useHomeAttentionInbox } from "./useHomeAttentionInbox";
+import { useStartNewChat } from "./studio/useStartNewChat";
 import { NO_SPACE_OPEN_NAME } from "../projects/spaceName";
 import { useCreatePrivateConversation } from "./studio/hooks/useCreatePrivateConversation";
 import { useConversations } from "../conversations/ConversationsProvider";
 import { isUUID } from "../utils/uuid";
 import { writeClipboardText } from "../runtime/runtimeMenuShared";
+import {
+  canStartSpaceOnThisComputer,
+  describeDesktopSpaceStartOutcome,
+  startSpaceOnThisComputer,
+} from "../runtime/desktopSpaceStart";
 import { INSTAFY_CLI_URL } from "../config/externalLinks";
 import { isWorkspaceLoadingChats, resolveMobileOverviewSection, resolveTopbarLocation, resolveWorkspaceEmptyState, useStudioNavigationPosture, type TopbarLocation } from "./studio/useStudioNavigationPosture";
 import { WorkspaceTabsProvider, useWorkspaceTabs } from "../workspace/WorkspaceTabsProvider";
@@ -141,7 +155,6 @@ import {
   executeGithubProjectImport,
   formatGithubImportSuccessMessage,
 } from "./studio/components/githubImport";
-import { SOCIAL_CARD_IMAGE, applyPageMeta } from "../utils/seo";
 import { isPersonalOrgName } from "../org/orgNaming";
 import { buildStudioViewportStyle, shouldHideContextWhileTyping } from "./studioViewport";
 import { useStudioViewportState } from "./useStudioViewportState";
@@ -183,11 +196,6 @@ const topbarLocations: Record<TopbarLocation, { title: string; icon: ReactNode }
   chat: { title: "Chat", icon: <ChatLines className="text-[16px]" aria-hidden="true" /> },
 };
 
-type SourceControlOpenDetail = {
-  projectId?: string | null;
-  previewPath?: string | null;
-  reviewMode?: "focused" | "all";
-};
 type GitReviewOpenDetail = {
   review?: WorkspaceGitReviewSource | null;
 };
@@ -253,12 +261,12 @@ function StudioLayoutInner() {
     setIsProjectLauncherOpen,
   } = useWorkspaceUi();
   const [projectLauncherPreferredOrgId, setProjectLauncherPreferredOrgId] = useState<string | null>(null);
+  const [projectLauncherPreferredOrgName, setProjectLauncherPreferredOrgName] = useState<string | null>(null);
   const {
     conversationWorkspace,
     tabs: workspaceTabs,
     conversationTabsReady,
     conversationTabsRestored,
-    updateInactiveConversationTab,
     closeTab: closeWorkspaceTab,
     keepTabOpen,
     openPanelTab,
@@ -273,7 +281,9 @@ function StudioLayoutInner() {
     consumeUrlNavigation,
     resetTabs,
     activeTab: activeWorkspaceTab,
-    setPanelTabMeta
+    setPanelTabMeta,
+    conversationSurfaces,
+    conversationBrowser,
   } =
     useWorkspaceTabs();
   const requestHistoryPush = useCallback(() => {
@@ -288,9 +298,10 @@ function StudioLayoutInner() {
     projectAccessBlocked: projectAccessBlockedFromProject,
     activeProjectName,
     activeProjectId,
+    canWriteProject,
   } = useProject();
   const { billing: creditBilling, controllerEnabled: creditsControllerEnabled } = useCredits();
-  const { runtime, runtimeReady, effectiveRuntimeId, runtimeStatuses, showDesktopRuntimeHelp, localWorkspace, desktopOrigin } =
+  const { runtime, runtimeReady, effectiveRuntimeId, runtimeStatuses, showDesktopRuntimeHelp, localWorkspace, desktopOrigin, runs } =
     useRuntime();
 
   const controllerProjectMissing =
@@ -414,8 +425,11 @@ function StudioLayoutInner() {
         })();
       },
       viewerUserId: currentUserId,
+      // False until the space's access resolves, as for the machine controls
+      // themselves (RuntimeOperationsProvider, MachinesPanel).
+      canChangeSpace: canWriteProject,
     }),
-    [currentUserId, openPanelTab, requestHistoryPush, showDesktopRuntimeHelp, showStatus],
+    [canWriteProject, currentUserId, openPanelTab, requestHistoryPush, showDesktopRuntimeHelp, showStatus],
   );
   const isChatSurfaceVisible =
     activeWorkspaceTab?.kind === "conversation" ||
@@ -462,28 +476,28 @@ function StudioLayoutInner() {
     visibleConversationControllerId,
     searchHidesWorkspace,
   ]);
-  const {
-    buildLogs,
-    hasBuildLogs,
-    isBuildLogOverlayOpen,
-    handleClearBuildLogs,
-    handleShowBuildLogs,
-    handleHideBuildLogs
-  } = useBuildLogs();
-  const notificationCenter = useNotificationCenter({ userId: currentUserId, accessToken: auth.session?.access_token ?? null, navigate });
+  // A reply's toast names its chat, as the chat list names it, when the chat is one this tab has.
+  const chatNamesRef = useRef(conversations);
+  chatNamesRef.current = conversations;
+  const notificationChatName = useCallback((conversationId: string) => {
+    const id = conversationId.trim().toLowerCase();
+    const title = chatNamesRef.current.find(conversation => conversation.controllerId?.trim().toLowerCase() === id)?.title.trim();
+    return title && !isDefaultConversationTitle(title) ? title : null;
+  }, []);
+  const notificationCenter = useNotificationCenter({
+    userId: currentUserId, accessToken: auth.session?.access_token ?? null, navigate, chatName: notificationChatName,
+  });
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const openDiagnostics = useCallback(() => setDiagnosticsOpen(true), []);
   useEffect(() => { setDiagnosticsOpen(false); }, [currentUserId]);
   const bugReportController = useStudioBugReportController({
     onOpenDiagnostics: openDiagnostics,
-    legacyResolutionToasts: false,
     currentUserId,
     activeProjectId,
     activeConversationId: activeConversation?.controllerId ?? null,
     activeConversationLocalId: activeConversation?.localId ?? null,
     activeRuntimeId: effectiveRuntimeId,
     controllerProjectMissing,
-    buildLogs,
   });
   const openSupportReport = bugReportController.onOpenBugReportInbox;
   const notificationDestinationIdentity = useRef({ userId: currentUserId, accessToken: auth.session?.access_token ?? null });
@@ -599,16 +613,6 @@ function StudioLayoutInner() {
   }, [homeAttentionFeed.needs]);
 
   useEffect(() => {
-    // While the open space is blocked, or none is open, the title names none.
-    const projectName = activeProjectId && !controllerProjectMissing ? (activeProjectName ?? "").trim() : "";
-    applyPageMeta({
-      title: projectName ? `${projectName} · Instafy` : "Instafy",
-      description: "Chat with Octo, edit files, and manage your space in Instafy.",
-      image: SOCIAL_CARD_IMAGE,
-    });
-  }, [activeProjectId, activeProjectName, controllerProjectMissing]);
-
-  useEffect(() => {
     if (typeof window === "undefined") {
       return;
     }
@@ -667,8 +671,6 @@ function StudioLayoutInner() {
     setSidebarCollapsed,
     toggleSidebar: handleToggleSidebar,
     sidebarCollapsed,
-    sourceControlOpenRequest,
-    setSourceControlOpenRequest,
   } = useStudioLayoutChromeState({ isLargeScreen, conversationWorkspace, scopeKey: currentUserId ? `${currentUserId}:${activeProjectId ?? "no-project"}` : null });
   useEffect(() => {
     if (mobileSidebarNavigation.error) showStatus(mobileSidebarNavigation.error, "error", 5000);
@@ -682,38 +684,62 @@ function StudioLayoutInner() {
     });
   }, [consumeUrlNavigation, runAfterSidebarClose]);
   const navigateToDestination = useStudioNavigation(runStudioNavigation);
+  // A press on a chat of this space opens it in the press itself (openChat):
+  // nothing of the chat on screen stays drawn after it.
+  const openChatFromPress = useCallback((destination: Extract<StudioDestination, { kind: "conversation" }>,
+    options: { restoreWorkspace: boolean }) => openChat(destination, {
+    activeProjectId, conversationsProjectKey, conversations,
+    // Another space's chat: commit the destination before any following
+    // click builds on it. Mixing local tab mutation with routed cross-space
+    // selection loses rapid clicks.
+    navigate: navigateToDestination,
+    open: (conversationId, openOptions) => runStudioNavigation(() => {
+      requestHistoryPush();
+      openConversationTab(conversationId, openOptions);
+    }),
+  }, options), [activeProjectId, conversations, conversationsProjectKey, navigateToDestination, openConversationTab,
+    requestHistoryPush, runStudioNavigation]);
+  // The chats where a prompt of the person's browser turn waits, off screen
+  // (WaitingBrowserPrompts): their tabs say Approve.
+  const [chatsAwaitingOk, setChatsAwaitingOk] = useState<ReadonlySet<string>>(() => new Set());
+  // The chat on screen reads its own prompts; its Browser view says Approve.
+  const chatOnScreen = chatReadingOwnPrompts(activeWorkspaceTab?.kind, visibleConversationControllerId);
+  // While the open space is blocked, or none is open, the title names none.
+  // While a prompt waits, here or in another chat, it says so instead.
+  useStudioTabTitle(
+    activeProjectId && !controllerProjectMissing ? (activeProjectName ?? "").trim() : "",
+    chatsAwaitingOk.size > 0 || (chatOnScreen !== null && conversationBrowser.attention),
+  );
+  const updateConversationSurfaces = conversationSurfaces.update;
+  const viewChatAwaitingOk = useCallback((chat: { conversationId: string; localId: string | null }) => {
+    if (!activeProjectId) return;
+    // Its prompt shows in its Chat or Browser view, never a file or a site.
+    openChatAwaitingOk({ userId: currentUserId, projectId: activeProjectId, chat,
+      updateSurfaces: updateConversationSurfaces,
+      navigate: (destination) => destination.kind === "conversation"
+        ? openChatFromPress(destination, { restoreWorkspace: false })
+        : navigateToDestination(destination) });
+  }, [activeProjectId, currentUserId, navigateToDestination, openChatFromPress, updateConversationSurfaces]);
   const organizationTabActions = {
-    tabs: organizationTabs.tabs,
+    tabs: withChatsAwaitingOk(organizationTabs.tabs, chatsAwaitingOk),
     activeId: activeProjectId && activeConversationId ? organizationChatId(activeProjectId, activeConversationId) : null,
     onSelect: (id: string) => {
       const tab = organizationTabs.tabs.find(item => item.id === id);
       if (!tab) return;
-      // Commit the destination before any following click builds on it. Mixing
-      // local tab mutation with routed cross-space selection loses rapid clicks.
-      navigateToDestination({ kind: "conversation", projectId: tab.projectId,
-        conversationId: tab.conversationId, conversationControllerId: tab.controllerId, viewTabId: tab.viewTabId });
+      openChatFromPress({ kind: "conversation", projectId: tab.projectId,
+        conversationId: tab.conversationId, conversationControllerId: tab.controllerId, viewTabId: tab.viewTabId },
+      { restoreWorkspace: true });
     },
+    // Every listed tab is the open space's.
     onClose: (id: string) => {
       const tab = organizationTabs.tabs.find(item => item.id === id);
-      if (!tab) return;
-      if (tab.projectId === activeProjectId) {
-        const current = workspaceTabs.find(item => item.kind === "conversation" && item.conversationId === tab.conversationId);
-        if (current) closeWorkspaceTab(current.id);
-      } else {
-        updateInactiveConversationTab(tab.projectId, tab.conversationId, "close");
-        organizationTabs.updateInactive(tab, "close");
-      }
+      const current = tab && workspaceTabs.find(item => item.kind === "conversation" && item.conversationId === tab.conversationId);
+      if (current) closeWorkspaceTab(current.id);
     },
     onKeep: (id: string) => {
       const tab = organizationTabs.tabs.find(item => item.id === id);
-      if (!tab) return;
-      if (tab.projectId === activeProjectId) {
-        const current = workspaceTabs.find(item => item.kind === "conversation" && item.conversationId === tab.conversationId);
-        if (current) keepTabOpen(current.id);
-      } else {
-        updateInactiveConversationTab(tab.projectId, tab.conversationId, "keep");
-        organizationTabs.updateInactive(tab, "keep");
-      }
+      const current = tab && workspaceTabs.find(item => item.kind === "conversation" && item.conversationId === tab.conversationId);
+      if (current) keepTabOpen(current.id);
     },
   };
   const handleHomeReturn = homeReturn.canReturn ? () => runStudioNavigation(homeReturn.returnToPrevious) : undefined;
@@ -933,30 +959,16 @@ function StudioLayoutInner() {
       if (typeof window === "undefined") {
         return;
       }
-      const handler = (event: Event) => {
-        const custom = event as CustomEvent<SourceControlOpenDetail>;
-        const previewPath =
-          custom.detail && typeof custom.detail.previewPath === "string" && custom.detail.previewPath.trim().length > 0
-            ? custom.detail.previewPath.trim()
-            : null;
-        const reviewMode =
-          custom.detail?.reviewMode === "all" || custom.detail?.reviewMode === "focused"
-            ? custom.detail.reviewMode
-            : undefined;
+      const handler = () => {
         runStudioNavigation(() => {
-          setSourceControlOpenRequest({ key: Date.now(), previewPath, reviewMode });
           navigateToDestination({ kind: "drawer", workspaceTab: "sourceControl" });
         });
       };
-      window.addEventListener("instafy:open-source-control", handler as EventListener);
+      window.addEventListener("instafy:open-source-control", handler);
       return () => {
-        window.removeEventListener("instafy:open-source-control", handler as EventListener);
+        window.removeEventListener("instafy:open-source-control", handler);
       };
-    }, [
-      navigateToDestination,
-      runStudioNavigation,
-      setSourceControlOpenRequest,
-    ]);
+    }, [navigateToDestination, runStudioNavigation]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -1148,55 +1160,17 @@ function StudioLayoutInner() {
   usePromptBootstrap(handlePromptBootstrapResult);
   useSpaceAutoName();
 
-  const createFreshConversation = useCallback(() => {
+  const prepareNewChat = useCallback(() => {
     requestHistoryPush();
     if (!isLargeScreen) {
       setLeftDrawer(null);
     }
-    const projectId = activeProjectId && isUUID(activeProjectId) ? activeProjectId : null;
-    const conversationIndex = conversations.length + 1;
-    const conversation = createConversation({
-      title: `Conversation ${conversationIndex}`,
-      messages: [
-        {
-          id: `assistant-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-          role: "assistant",
-          content: "How can I help with your space?",
-          timestamp: Date.now(),
-          files: null,
-          messageType: "status",
-          metadata: null
-        }
-      ],
-      select: true
-    });
-    selectConversation(conversation.localId);
-    markConversationRead(conversation.localId);
-    setPendingConversationTabOpenId(conversation.localId);
-    if (!projectId) {
-      return;
-    }
-    void (async () => {
-      const response = await controllerClient.conversations.createBlank({
-        projectId,
-        metadata: { title: `Conversation ${conversationIndex}`, localId: conversation.localId }
-      });
-      if (!response?.conversationId) {
-        return;
-      }
-      setConversationControllerId(conversation.localId, response.conversationId);
-    })();
-  }, [
+  }, [isLargeScreen, requestHistoryPush, setLeftDrawer]);
+  const createFreshConversation = useStartNewChat({
     activeProjectId,
-    conversations,
-    createConversation,
-    isLargeScreen,
-    markConversationRead,
-    requestHistoryPush,
-    selectConversation,
-    setConversationControllerId,
-    setLeftDrawer,
-  ]);
+    beforeOpen: prepareNewChat,
+    openTab: setPendingConversationTabOpenId,
+  });
 
   const handlePrivateConversationCreated = useCallback((conversation: { localId: string }) => {
     requestHistoryPush();
@@ -1367,6 +1341,10 @@ function StudioLayoutInner() {
 
   const handleNewProject = (preferredOrgId?: string | null) => {
     setProjectLauncherPreferredOrgId(preferredOrgId ?? null);
+    // The name the team list shows for that team, so New space reads it at once.
+    setProjectLauncherPreferredOrgName(preferredOrgId
+      ? readCachedControllerOrgs(user?.email).find((org) => org.id === preferredOrgId)?.name ?? null
+      : null);
     setIsProjectLauncherOpen(true);
     showStatus("Start a new space with a prompt or template.", "info", 3500);
   };
@@ -1501,7 +1479,7 @@ function StudioLayoutInner() {
     ? desktopDrawerHeaderTarget : null;
 
   const renderSpaceIndependentPanel = (panel: StudioPanel, organizationId: string | null) => panel === "home" ? (
-    <HomePanel canResumeConversation={projectReadyForWorkspace && !controllerProjectMissing} inboxItems={homeAttentionInboxItems} refreshInbox={refreshHomeAttentionCount} notifications={notificationCenter} supportReports={bugReportController.supportUnreadReports} supportLoading={bugReportController.supportNotificationsLoading} supportError={bugReportController.supportNotificationsError} refreshSupport={() => bugReportController.refreshSupportNotifications(false)} onOpenSupport={bugReportController.onOpenBugReportInbox} />
+    <HomePanel canResumeConversation={projectReadyForWorkspace && !controllerProjectMissing} inboxItems={homeAttentionInboxItems} refreshInbox={refreshHomeAttentionCount} notifications={notificationCenter} supportReports={bugReportController.supportUnreadReports} supportLoading={bugReportController.supportNotificationsLoading} supportError={bugReportController.supportNotificationsError} refreshSupport={() => bugReportController.refreshSupportNotifications()} onOpenSupport={bugReportController.onOpenBugReportInbox} />
   ) : panel === "team" ? (
     <TeamPanel organizationId={navigationScope.orgKey === "personal" ? null : navigationScope.orgKey} />
   ) : panel === "settings" ? (
@@ -1609,7 +1587,7 @@ function StudioLayoutInner() {
       workspaceContentIsLazy = true;
       workspaceContent = (
         <div className="flex h-full flex-col overflow-hidden">
-          <SourceControlDrawer openRequest={sourceControlOpenRequest} title={sourceControlTitle} />
+          <SourceControlDrawer title={sourceControlTitle} />
         </div>
       );
     } else if (activeWorkspaceTab.panel === "projects") {
@@ -1763,6 +1741,10 @@ function StudioLayoutInner() {
     onOpen: () => { if (!isLargeScreen) runAfterSidebarClose(() => {}); },
   });
   closeSearchForNavigation.current = () => { search.closeSearch(false); searchNavigation.cancelPending(); };
+  // Toasts sit over the workspace (or the search that takes its place), never
+  // over the navigation beside it.
+  const workspaceToastArea = useToastAreaRef<HTMLDivElement>(true);
+  const searchToastArea = useToastAreaRef<HTMLDivElement>(true);
   useNativeBackButtonAction(search.open, () => search.closeSearch(), 200);
   const contextHomeActive = navigationScope.page === "home";
   const accountOverview = navigationScope.page === "account";
@@ -1790,6 +1772,7 @@ function StudioLayoutInner() {
     onSettings={navigationScope.orgKey === "personal" ? undefined : () => handleOpenOrgSettings(navigationScope.orgKey)}
     onSwitchTeam={() => openMobileContextDirectory("teams-and-spaces")}
     onBrowseSpaces={() => openMobileContextDirectory("spaces")}
+    onNewSpace={() => runStudioNavigation(() => handleNewProject(navigationScope.orgKey === "personal" ? null : navigationScope.orgKey))}
     onSpace={id => handleActivateProject(id, navigationScope.orgKey)}
   />;
 
@@ -1840,9 +1823,6 @@ function StudioLayoutInner() {
             homeAttentionByOrg,
             onSignOut: handleSignOut,
             activeProjectName,
-            onShowLogs: hasBuildLogs ? handleShowBuildLogs : undefined,
-            hasLogs: hasBuildLogs,
-            buildLogs,
             sidebarCollapsed,
             sidebarOpen: isLargeScreen ? !sidebarCollapsed && !globalNavigationContext : mobileSidebarOpen,
             navigationPage: showMobileLeftDrawerOverlay ? "workspace" : navigationScope.page,
@@ -1962,7 +1942,6 @@ function StudioLayoutInner() {
                 ) : leftDrawer === "sourceControl" ? (
                   <SourceControlDrawer
                     headerPortalTarget={desktopPaneHeaderTarget}
-                    openRequest={sourceControlOpenRequest}
                     title={sourceControlTitle}
                     onRequestClose={() => {
                       requestHistoryPush();
@@ -1989,13 +1968,14 @@ function StudioLayoutInner() {
             </div>
           ) : null}
 
-          {search.open ? <div className="studio-context-search-screen">
+          {search.open ? <div ref={searchToastArea} className="studio-context-search-screen">
             {!isLargeScreen ? <header className="studio-context-search-mobile" aria-label="Search">{search.renderControl()}</header> : null}
             {isLargeScreen ? <StudioHistoryControls history={mobileHistory} className="self-start px-1" />
               : <div className="px-1"><MobileStudioHistoryControls history={mobileHistory} returnToSearch={false} /></div>}
             <main className="flex min-h-0 min-w-0 flex-1" aria-label="Search results" data-testid="studio-search-screen">{search.results}</main>
           </div> : null}
           <div
+            ref={workspaceToastArea}
             className="studio-context-workspace flex flex-1 min-h-0 min-w-0 flex-col"
             hidden={search.open}
             aria-hidden={search.open || showMobileLeftDrawerOverlay || undefined}
@@ -2141,7 +2121,6 @@ function StudioLayoutInner() {
                 ) : leftDrawer === "sourceControl" ? (
                   <SourceControlDrawer
                     actionsPortalTarget={mobileDrawerActionsTarget}
-                    openRequest={sourceControlOpenRequest}
                     title={sourceControlTitle}
                     onRequestClose={() => {
                       requestHistoryPush();
@@ -2192,21 +2171,27 @@ function StudioLayoutInner() {
       <ProjectLauncher
         open={isProjectLauncherOpen}
         preferredOrgId={projectLauncherPreferredOrgId}
+        preferredOrgName={projectLauncherPreferredOrgName}
+        currentUserId={currentUserId}
         onClose={() => {
           setIsProjectLauncherOpen(false);
           setProjectLauncherPreferredOrgId(null);
+          setProjectLauncherPreferredOrgName(null);
         }}
         onCreateBlank={handleCreateBlankProject}
         onCreateFromGithub={handleCreateGithubProject}
       />
-      {isBuildLogOverlayOpen ? (
-        <BuildLogOverlay
-          logs={buildLogs}
-          onClear={handleClearBuildLogs}
-          onClose={handleHideBuildLogs}
-        />
-      ) : null}
       <ProviderBindingApprovalHost />
+      <WaitingBrowserPrompts
+        enabled={controllerClient.core.enabled && canWriteProject && projectReadyForWorkspace && !controllerProjectMissing}
+        userId={currentUserId}
+        projectId={activeProjectId}
+        runs={runs}
+        chats={conversations}
+        chatOnScreen={chatOnScreen}
+        onView={viewChatAwaitingOk}
+        onWaitingChange={setChatsAwaitingOk}
+      />
       <Status />
       <DesktopRuntimeHelpDialog />
     </ControllerNoticeActionsProvider>
@@ -2231,10 +2216,7 @@ function DesktopRuntimeHelpDialog() {
   const serverUrl =
     controllerClient.core.baseUrl || "http://127.0.0.1:8788";
   const cliCommand = `instafy runtime start --space ${activeProjectId ?? "<space-id>"} --server-url ${serverUrl} --supabase-access-token <your-supabase-token>`;
-  const canUseDesktopApp =
-    typeof window !== "undefined" &&
-    typeof window.instafyDesktop?.startDesktopRuntime === "function" &&
-    typeof window.instafyDesktop?.desktopRuntimeStatus === "function";
+  const canUseDesktopApp = canStartSpaceOnThisComputer();
 
   // The dialog otherwise only closes via its (x); Escape must work too.
   useEffect(() => {
@@ -2295,11 +2277,7 @@ function DesktopRuntimeHelpDialog() {
 
   const handleStartDesktopRuntime = async () => {
     if (!activeProjectId) {
-      showStatus("Select a space before starting the desktop runtime.", "error", 4000);
-      return;
-    }
-    if (!canUseDesktopApp || !window.instafyDesktop?.startDesktopRuntime) {
-      showStatus("Desktop runtime launch is only available in the Instafy desktop app.", "warning", 4500);
+      showStatus("Select a space before starting it on this computer.", "error", 4000);
       return;
     }
     if (desktopRuntimeBusy) {
@@ -2308,20 +2286,14 @@ function DesktopRuntimeHelpDialog() {
 
     setDesktopRuntimeBusy(true);
     try {
-      const requestContext = await controllerClient.core.resolveRequestContext(null);
-      if (!requestContext.accessToken) {
-        showStatus("Login required to start the desktop runtime.", "error", 4500);
+      // The same start as a waiting turn's Start (desktopSpaceStart.ts).
+      const outcome = await startSpaceOnThisComputer(activeProjectId);
+      const status = describeDesktopSpaceStartOutcome(outcome);
+      showStatus(status.message, status.intent, status.durationMs);
+      if (outcome.kind !== "started") {
         return;
       }
-      const desktopRuntimeOptions = {
-        projectId: activeProjectId,
-        controllerUrl: requestContext.baseUrl,
-        controllerAccessToken: requestContext.accessToken,
-        controllerCredentialMode: requestContext.credentialSource ?? "fixed",
-        displayName: "Instafy Desktop",
-      } as const;
-      await window.instafyDesktop.startDesktopRuntime(desktopRuntimeOptions);
-      const refreshed = await window.instafyDesktop.desktopRuntimeStatus?.().catch(() => null);
+      const refreshed = outcome.status;
       if (refreshed) {
         setDesktopRuntimeStatus({
           running: Boolean(refreshed.running),
@@ -2330,11 +2302,7 @@ function DesktopRuntimeHelpDialog() {
             typeof refreshed.logFilePath === "string" ? refreshed.logFilePath : undefined,
         });
       }
-      showStatus("Desktop runtime started.", "success", 3200);
       hideDesktopRuntimeHelp();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      showStatus(`Failed to start desktop runtime: ${message}`, "error", 5000);
     } finally {
       setDesktopRuntimeBusy(false);
     }
@@ -2351,10 +2319,11 @@ function DesktopRuntimeHelpDialog() {
     try {
       await window.instafyDesktop.stopDesktopRuntime();
       setDesktopRuntimeStatus({ running: false });
-      showStatus("Desktop runtime stopped.", "success", 3200);
+      // Desktop stops the space it runs here, which need not be this one.
+      showStatus("Stopped the space running on this computer.", "success", 3200);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      showStatus(`Failed to stop desktop runtime: ${message}`, "error", 5000);
+      showStatus(`Couldn't stop the space running on this computer: ${message}`, "error", 5000);
     } finally {
       setDesktopRuntimeBusy(false);
     }
@@ -2373,9 +2342,11 @@ function DesktopRuntimeHelpDialog() {
       >
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <Heading level={2}>Self-host a runtime</Heading>
+            <Heading level={2}>Connect your own machine</Heading>
             <Text variant="body" tone="secondary" className="mt-1 max-w-lg">
-              Run Instafy on your own machine. Pick the easiest path below.
+              {canUseDesktopApp
+                ? "Agents can work on this computer, or on a self-hosted machine you start with the Instafy CLI."
+                : "Agents can work on a self-hosted machine you start with the Instafy CLI."}
             </Text>
           </div>
           <IconButton
@@ -2394,10 +2365,7 @@ function DesktopRuntimeHelpDialog() {
             <div className="rounded-2xl border border-slate-200/70 bg-white p-4 dark:border-[color:var(--color-studio-dark-panel-border)] dark:bg-[var(--color-studio-dark-panel)]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Badge
-                    size="xs"
-                    className="border-primary-200 bg-primary-50 text-primary-700 dark:border-primary-500/30 dark:bg-primary-500/15 dark:text-primary-200"
-                  >
+                  <Badge size="xs" tone="info">
                     Installed
                   </Badge>
                   <Text variant="bodyStrong" tone="primary">
@@ -2422,14 +2390,15 @@ function DesktopRuntimeHelpDialog() {
                     onPress={handleStartDesktopRuntime}
                     isDisabled={desktopRuntimeBusy}
                   >
-                    {desktopRuntimeBusy ? "Starting…" : "Start runtime"}
+                    {desktopRuntimeBusy ? "Starting…" : "Start on this computer"}
                   </Button>
                 )}
               </div>
               <Text variant="caption" tone="muted" className="mt-2">
+                {/* The space Desktop runs here may not be this one. */}
                 {desktopRuntimeStatus?.running
-                  ? `Runtime is running${typeof desktopRuntimeStatus.pid === "number" ? ` (pid ${desktopRuntimeStatus.pid})` : ""}.`
-                  : "Launch a self-hosted runtime connected to this space."}
+                  ? `A space is running on this computer${typeof desktopRuntimeStatus.pid === "number" ? ` (pid ${desktopRuntimeStatus.pid})` : ""}.`
+                  : "Lets agents in this space work on this computer."}
               </Text>
               {desktopRuntimeStatus?.running && desktopRuntimeStatus.logFilePath ? (
                 <Text variant="caption" tone="muted" className="mt-1">

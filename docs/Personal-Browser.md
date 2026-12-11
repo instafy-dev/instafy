@@ -4,8 +4,25 @@
 
 Personal Browser is the desktop-only browser identity for one Instafy user on one device. It renders a native Chromium surface inside the Electron app, keeps that user's browser state locally, and gives an explicitly resumed local agent a narrow, confirmed control channel. It complements rather than replaces the remote Shared Browser.
 
-Browser and sharing tools use floating dialogs. The renderer reports an optional
-`occluded` bounds flag while those dialogs cover the native surface. Main hides
+While the active Personal Browser surface owns the native page, global status
+notifications use a reserved row above that page. The existing notification queue,
+actions, keyboard access and passive copy confirmations move into the row. The
+native page stays live and its bounds follow the available space. Long feedback
+normally scrolls within 40% of the remaining page area. Short panes allow a 64px
+row while reserving 64px for the native page; at least 128px below browser chrome
+is needed to fit both with padding. A 44px action and a 64px live page already need
+108px before padding; arbitrarily shorter panes cannot expose both completely.
+Changing pane size or hiding it preserves the queue and its existing expiration rules.
+Dismissing or expiring the last notice collapses the row.
+Hiding Personal Browser, switching to Shared, or
+replacing its owner returns notifications to their normal floating placement.
+Moving the same portal container preserves notice timers and focused controls.
+
+Browser and sharing tools use floating dialogs. Shared Studio modals, including
+chat image and text attachment viewers in a split workspace, also cover the native
+surface. The renderer reports an optional `occluded` bounds flag while those
+dialogs are mounted. Nested modals keep the page covered until the last one leaves;
+the fullscreen Personal Browser container itself is exempt so its page stays live. Main hides
 the WebContentsView and its input shield without changing the page's dimensions
 or logical visibility. On the transition into occlusion, the existing bounds IPC
 can return a bounded page preview to the same owner renderer. It rechecks owner
@@ -68,7 +85,7 @@ flowchart LR
 
 The Studio renderer selects **This device (Personal Browser)**, opens the Electron browser host, and starts a desktop runtime. The controller assigns a fresh UUID in the signed runtime token, and Personal Browser sends then carry `browserTransport: "desktop-personal"` with that exact returned runtime ID. The controller validates that the runtime is self-hosted, recent and dispatchable, carries a controller-attested Personal Browser capability, and is owned by the authenticated user who submitted the request. Ownership is immutable for that runtime ID, and an existing ordinary runtime cannot be converted into a Personal runtime. Final-target validation runs even if a caller omits the transport label; leasing is bound to the signed token runtime ID even when controller strict mode is off. Agent bindings, runtime-spread metadata, reconnect recovery, cleanup sweeps, and hosted-runtime selection cannot retarget a Personal Browser job.
 
-If the exact desktop runtime is unavailable before enqueue, the send fails closed. Dispatch holds a database lock through enqueue so a concurrent stop cannot strand a newly queued job. If it disconnects after enqueue, including an idempotent or dev-offline stop path, the controller fails the Personal Browser job and run with an explicit disconnect error while preserving the target runtime ID. It must never drift to the Shared Browser or another runtime. The controller also excludes ordinary chat, terminal, and Shared Browser jobs when a Personal Browser runtime requests work, leaving those jobs queued for compatible workers. This applies even to an older job targeting that runtime or carrying spread metadata. The runtime-agent independently rejects Personal Browser metadata when its complete project-matched local capability is absent, and a Personal-capable runtime rejects every ordinary job before heartbeat, secrets, or execution.
+If the exact desktop runtime is unavailable before enqueue, the send fails closed. Dispatch holds a database lock through enqueue so a concurrent stop cannot strand a newly queued job. If it disconnects after enqueue, including an idempotent or dev-offline stop path, the controller fails the Personal Browser job with an explicit disconnect error while preserving the target runtime ID. The run fails with the same error just after that stop commits, in a short write that locks the turn's chat and no runtime, so the stop's own transaction never locks a chat while it holds its runtime; that write also gives back a managed-AI reserve the turn left nothing for. If the write is lost, a step of the 10 s idle sweep fails the run instead, from 60 s to 24 h after the stop. The job must never drift to the Shared Browser or another runtime. The controller also excludes ordinary chat, terminal, and Shared Browser jobs when a Personal Browser runtime requests work, leaving those jobs queued for compatible workers. This applies even to an older job targeting that runtime or carrying spread metadata. The runtime-agent independently rejects Personal Browser metadata when its complete project-matched local capability is absent, and a Personal-capable runtime rejects every ordinary job before heartbeat, secrets, or execution.
 
 Hosted runtimes reach the AI proxy over the private Docker origin
 `http://proxy:8789`. A packaged Personal runtime runs on the user's computer,
@@ -89,7 +106,7 @@ or a new infrastructure service.
 
 ## Local identity and persistence
 
-Electron creates a persistent session partition named from a SHA-256-derived form of a server-attested local profile key. On every open, Electron main reads the top-level Studio frame's current Supabase session, checks that the JWT subject and visible user agree, and sends that bearer directly to the pinned controller `GET /me/session` endpoint. The caller must supply the matching `controllerAccessToken`; main independently resolves the visible session and rejects a missing or mismatched token. It re-reads the visible session after the round trip and derives the partition key only from the controller's authenticated `userId`; the renderer's UI identity scope cannot select a different authenticated profile or controller authority. A missing, changed, mismatched, or unverifiable session destroys the mounted view and revokes its runtime while retaining the correct user's on-disk profile for a later authenticated reopen. Raw user identity is never used as the partition name. Each hook/open also receives a fresh opaque owner binding. Electron serializes ownership-changing operations and conditionally ignores stale owners, so a late completion from an unmounted renderer cannot close, navigate, resume, or reuse a newer binding. Studio pauses/rebinds the view and rotates the runtime capability when the account, project, or renderer owner changes.
+Electron creates a persistent session partition named from a SHA-256-derived form of a server-attested local profile key. On every open, Electron main reads the top-level Studio frame's current Supabase session, checks that the JWT subject and visible user agree, and sends that bearer directly to the pinned controller `GET /me/session` endpoint. The controller answers only for an interactive sign-in, a Supabase user session or a controller session token; scoped runtime, origin, Git and job tokens and service credentials get 401 even when their subject is a user id. The caller must supply the matching `controllerAccessToken`; main independently resolves the visible session and rejects a missing or mismatched token. It re-reads the visible session after the round trip and derives the partition key only from the controller's authenticated `userId`; the renderer's UI identity scope cannot select a different authenticated profile or controller authority. A missing, changed, mismatched, or unverifiable session destroys the mounted view and revokes its runtime while retaining the correct user's on-disk profile for a later authenticated reopen. Raw user identity is never used as the partition name. Each hook/open also receives a fresh opaque owner binding. Electron serializes ownership-changing operations and conditionally ignores stale owners, so a late completion from an unmounted renderer cannot close, navigate, resume, or reuse a newer binding. Studio pauses/rebinds the view and rotates the runtime capability when the account, project, or renderer owner changes.
 
 A transient Studio renderer remount uses a separate owner-scoped **release** operation instead of destructive Close. Release synchronously revokes the broker generation, clears the runtime ID and owner, hides the view, and suspends the local runtime. The exact in-memory `WebContentsView` may then be reclaimed by the same user/project identity for up to ten seconds, preserving its URL, history, and live DOM without reloading or persisting a token-bearing URL separately. A different identity closes it immediately; an unreclaimed release expires destructively. Main-renderer navigation or failure uses the same revocation boundary, and queued mutations carry the originating main-frame generation, so neither an in-flight nor a queued request from a reloaded renderer can regain control. Page loads are bounded and cancelled on release; runtime shutdown is also bounded and escalates from `SIGINT` to `SIGTERM` and `SIGKILL` so cleanup cannot wedge future browser work.
 
@@ -164,13 +181,14 @@ waits for a press unless Studio may open Instafy's browser on the conversation's
 machine by itself (see [Browser Profiles](Browser-Profiles.md)). Existing active control
 keeps its approval mode. Older Desktop hosts without routine-mode support use Ask mode.
 
-When the browser turn that continued Octo's card finishes, Studio hands its findings back
-to the building lane once, as quoted page data and never as the person's words or consent;
+When the browser turn that continued a card Octo builds from finishes and read a page,
+Studio hands its findings back to the building lane once, as quoted page data and never as
+the person's words or consent;
 it waits while a manual step is pending here, and a turn that stopped for one is not handed
 back (see "Hand-back" in [Shared Browser](Shared-Browser.md)).
 
 Desktop reports `approvalPolicyVersion: 2` in its status. On such a host
-"routine" is the owner's tier, the same for a press, Resume, **Let AI continue**
+"routine" is the owner's tier, the same for a press, Resume, **Let Octo continue**
 and a start Studio makes by itself. Electron shows one native confirmation per
 run with three buttons: **Cancel** ends the start, **Ask me each step** starts
 the run in Ask mode, and **Allow** starts routine. When Studio passes the card's
@@ -310,8 +328,18 @@ password field, editable-field count and submit labels, and the enclosing page
 area (dialog, search, navigation, menu, tree, tab list or pagination). An
 element is in a credential context when the nearest heading before it, its
 dialog title, its table column header or its row names a credential. Label
-words in English and German only add risk; verbs match whole words and
-credential nouns also match inside compounds such as Zugangsschlüssel.
+words in English and German only add risk, and so do the words that buy, pay,
+order, send, delete, cancel, confirm and save in French, Spanish, Italian,
+Portuguese and Dutch ("Comprar", "Finalizar compra", "Eliminar conta", "Je
+valide ma commande"); verbs match whole words and credential nouns also match
+inside compounds such as Zugangsschlüssel. A word that is also a headline's
+verb or an English word ("elimina", "paga", "acquista", "commander", "payer")
+counts only where a button puts its verb, first in one of the control's names
+or right after an "and" ("Elimina account", "Paga ora", "Sì, elimina",
+"Prenota e paga", "Payer 49,90 €"), so a news link "Governo elimina
+portagens" or "Commander of the Order of the British Empire" stays
+navigation; Dutch "verzenden" counts last ("Bericht verzenden"), so
+"Verzenden en retourneren" does too.
 Bookkeeping compounds such as Buchungsschlüssel or Steuerschlüssel are not
 credential words.
 
@@ -367,15 +395,19 @@ fingerprint gains only structural fields; whether a menu is open and heading
 text stay out of it, so opening a menu does not cancel a pending approval.
 
 The case table in `packages/desktop-app/test/fixtures/risky-steps/cases.json`
-and the English and German fixture pages beside it hold synthetic values only;
-the canary key is assembled by script at run time.
+and the fixture pages beside it (English and German, and a shop page in each of
+French, Spanish, Italian, Portuguese and Dutch in `shops/`) hold synthetic
+values only; the canary key is assembled by script at run time.
 
 ### Sensitive input is hard-blocked
 
 Agent typing into the following classes of fields is rejected, even after origin approval:
 
 - passwords, passcodes, PINs, and password-manager fields;
-- one-time codes, OTP, 2FA/MFA, and verification/security codes;
+- one-time codes, OTP, 2FA/MFA, and verification/security codes (a field marked
+  `autocomplete="one-time-code"` with a sign of a code, or the only field of its
+  form, as the Shared Browser judges it: the mark alone is put on a planner's
+  stops too, and those are typed into);
 - card numbers, CVV/CVC, expiration values, cardholder fields, and payment-like fields.
 
 Detection checks input type, autocomplete tokens, accessible labels, names, placeholders, IDs, and related descriptors before and after focus. The user may Pause (or press Escape) and complete these steps manually in the visible browser; the agent cannot type them through the RPC.
@@ -399,8 +431,10 @@ title and load error, and Desktop's own log messages.
   masked on a credential page or within about 32 characters of such a word,
   unless they are labelled as an id or commit ("Token id …").
 - **Codes:** six to eight digits, or two groups of three or four, right after a
-  code word such as code, PIN, TAN, OTP or Bestätigungscode are masked. Words
-  that only contain "code", such as Postcode or Steuercode, do not count.
+  code word such as code, PIN, TAN, OTP or Bestätigungscode are masked. The
+  groups may sit apart by a space, or by one line break or tab, as a page's
+  text reads a code drawn in boxes or cells of its own. Words that only
+  contain "code", such as Postcode or Steuercode, do not count.
 - **Addresses** stay navigable. Fragments and ordinary paths are kept; a query
   value on a key such as `token`, `code`, `key` or `state` is masked only when it
   is long and random, and a path segment only after an action word such as
@@ -482,6 +516,23 @@ instafy_personal_browser.list_tabs / open_tab / select_tab / close_tab
 | `select_tab` | Show one open tab; every other tool acts on the tab on screen |
 | `close_tab` | Close a tab the agent opened; the person's own tab cannot be closed |
 
+A snapshot's text keeps the page's line breaks and table cells, as the Shared
+Browser's does, and names what it cannot hold in the same words: a canvas as
+"[picture with no text]" (its label is page text, masked as the rest is) and a
+frame as "[frame not read: <site>]", after the page's text; a frame's page is
+never read. A frame's site is an address, never page text, so it is added only
+after the text is masked and judged, and a random-looking ad server's name
+makes no secret screen. Past 60,000 characters the text ends with "[Text cut
+here: about N more characters.]". A control lists `expanded` for a toggle, and
+`checked` or `selected` only when the page shows it chosen (never on a secret
+screen, and never for the suggestion a field's list highlights as a person
+types). A text area is never named by what it holds. The list holds the
+controls in view; `omittedControls` counts those drawn above or below it,
+which scrolling reaches, and any past 500, never one in view that no click
+reaches or one off to a side scrolling never shows. `leftOut` says how many
+there are for each reason, as the Shared Browser's reading does for its own:
+`outsideView` and `listFull`.
+
 ### Agent tabs
 
 While the person has resumed control, the agent can open up to three tabs of its
@@ -554,22 +605,21 @@ only in the visible browser, so the rules are the ones a person sees:
   belong to no tab and are not checked. A WebSocket reports no connected
   address, so a name that changes its answer between Desktop's lookup and
   Chromium's connection is not caught for a WebSocket.
-- **Never a link-only site.** Sites whose terms or robots.txt bar AI agents
-  (the `no-agents` sites in the `instafy-web-research` skill's
-  `references/link-only-sites.json`: Booking.com, Airbnb, Amazon, Google search
-  and Maps and others; a site with no kind, or an unknown one, counts), and a
-  translator's, cache's or archive's copy of one (the list's `wrappers`), are
-  never read or driven by the agent. Desktop bundles that same file, the one
-  runtime-agent embeds, at build time, and a test fails when the bundled copy
-  differs from the skill's file. The matching is
+- **Optional site policy.** Instafy ships no site denylist. The bundled
+  `instafy-web-research/references/link-only-sites.json` has an empty `sites`
+  array; a valid empty policy permits public sites subject to the other
+  browser permissions and checks. Provider-native research uses the provider's
+  access policy. A self-hosted build may configure `no-agents` rules, which
+  refuse a matching site and configured translator, cache or archive copies;
+  a missing or unknown kind is also restrictive. Desktop bundles that file,
+  the one runtime-agent embeds, at build time. The matching is
   `@instafy/browser-action-policy`'s `linkOnly.js`, shared with the Shared
   Browser and `instafy web read`. Desktop enforces the bundled list: sites a
   space adds to its own copy of the list are enforced by the readers that run in
   the space (`instafy web read`, the Shared Browser), but no Personal Browser
   channel carries a space's files, so Desktop does not read that copy. A
-  `no-reuse` site (its terms bar copying its content, not reading it) is not
-  refused; the web-research skill says how its content may be used.
-  `open_tab` and `navigate` to such a site, a link to one, and
+  `no-reuse` rule permits reads while marking content for restricted reuse.
+  For a `no-agents` rule, `open_tab`, `navigate`, links to the site, and
   every page load or redirect hop of a driven tab, and every frame of a page the
   agent opened, that would land on one are refused with `link_only_site`,
   before any prompt or lookup. A copy nested in another wrapper (a
@@ -586,9 +636,13 @@ only in the visible browser, so the rules are the ones a person sees:
   every tab while the agent is paused, shows nothing of its page, as for any
   other site. A form the agent submits to such a site is refused before it
   asks, like a link. Without a
-  valid list, every agent-driven step on a web page fails closed with
-  `link_only_list_unavailable`. The person opens such a site themselves and may
-  use **Send page to Octo**, which is their own action.
+  valid policy, every agent-driven step on a web page fails closed with
+  `link_only_list_unavailable`; an empty `sites` array is valid. The person
+  opens a restricted site themselves and may
+  use **Send page to Octo**, which is their own action. A refusal of a link-only
+  site ends that address, not the task: it tells the agent to go on with the
+  maker's, venue's or reviewer's own site, and to give the person the plain link
+  only when they asked for that site.
 - **Stopped pages are reported.** A page Desktop stopped in a driven tab leaves
   the browser ready and is reported once, to the agent's next page step in that
   tab, which then does not run and says so: the refusal is the earlier load's,
@@ -603,7 +657,7 @@ only in the visible browser, so the rules are the ones a person sees:
 ### Manual steps and continuation
 
 **Take over** in the surface dialog pauses agent control for a manual step, even
-when the AI has not requested one. After control returns, **Let AI continue**
+when the AI has not requested one. After control returns, **Let Octo continue**
 appears in the existing browser toolbar; no extra takeover header is added.
 Whenever the agent holds control of the Personal Browser, with or without a
 turn of the conversation on screen working, a compact **Octo is reading** row
@@ -624,7 +678,7 @@ finish; revocation alone is not sufficient. Until then, manual input and Resume
 remain blocked. A 15-second drain timeout reports an error but keeps the shield
 locked rather than falsely claiming control has returned.
 
-**Let AI continue** is an explicit new browser turn, not resumption of a suspended
+**Let Octo continue** is an explicit new browser turn, not resumption of a suspended
 tool call. During a manual step, it is the only resume-and-send action: ordinary
 toolbar Resume and Retry agent control are hidden, including after a failed
 continuation. Retrying waits for the fresh runtime's readiness rather than reusing
@@ -635,7 +689,7 @@ control. If startup fails before a fresh runtime can be identified,
 use Pause to return manual control before retrying continuation.
 Continuation clears highlights and creates fresh control authority; the new
 turn observes the page again instead of replaying old indices.
-A handoff keeps the run's approval mode: **Let AI continue** within the
+A handoff keeps the run's approval mode: **Let Octo continue** within the
 request's 10-minute window, for the same project, browser profile and owner,
 and in the same mode, does not show the routine start confirmation again, and
 the card's hosts carry over. A start that names a host the owner has not seen
@@ -645,7 +699,7 @@ once. Turning agent control off, Clear data, closing or releasing the browser,
 or a change of owner or project cancels it (Escape does not apply while the
 handoff has already paused control), and a different mode shows the
 confirmation as usual. Studio passes the handoff's `handoffId` on every enable,
-including toolbar Resume, the status pill and Let AI continue, until the
+including toolbar Resume, the status pill and Let Octo continue, until the
 handoff expires or a newer one replaces it, so Desktop never resumes a
 different handoff. Desktop clears the request from its status on every
 navigation, including a sign-in redirect, but Studio keeps the manual step
@@ -662,7 +716,7 @@ observation can include visible website content; manual entry is not a promise
 that the website will never expose it. Ordinary site behavior and the existing
 profile policy still apply.
 
-The MCP endpoint rejects unauthenticated callers, arbitrary tools, unknown argument fields, oversized request bodies, and stale capability generations. The host applies the same target, URL, key, sensitive-input, origin-approval, and one-shot activation confirmation checks to MCP calls as it does to visible browser operations. The legacy Rust request client remains available for low-level diagnostics, but it is not exposed to the model or its shell.
+The MCP endpoint rejects unauthenticated callers, arbitrary tools, unknown argument fields, oversized request bodies, and stale capability generations. A refused argument and a step that failed answer as a failed tool result (`isError`), never a protocol error: its words are its text and its `structuredContent.error.reason`, beside the host's code (`error.code`, such as `activation_denied`) when it has one. A code cell that prints a step's `r.structuredContent`, as a successful step's text tells it to, then reads why the step failed: a protocol error reaches the agent with no structured content, which read "undefined". A tool the server does not offer is still a protocol error. The host applies the same target, URL, key, sensitive-input, origin-approval, and one-shot activation confirmation checks to MCP calls as it does to visible browser operations. The legacy Rust request client remains available for low-level diagnostics, but it is not exposed to the model or its shell.
 
 The Rust client also disables proxy discovery for this loopback request so `HTTP_PROXY`, `HTTPS_PROXY`, or system proxy configuration cannot receive the bearer or project header.
 
@@ -689,7 +743,7 @@ stay refused, never searched for.
   menu; Desktop keeps the choice on the device (`personalBrowserSearchEngine` in
   its config) and falls back to the list's default.
 - These are the person's own searches in their own browser. Octo never searches
-  through them, and an engine's own pages may be link-only for Octo. The Shared
+  through them, and an explicit site policy may restrict an engine's pages. The Shared
   Browser's address bar does not search.
 - A Desktop that predates search keeps the old address bar: a single word opens
   as a host name.

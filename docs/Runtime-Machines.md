@@ -11,7 +11,7 @@ limit_waits.rs, stop.rs, provider.rs),
 Two user-facing concepts, deliberately no size matrix:
 
 - **Hosted machine** — a small cloud computer per project. Pauses when
-  unused, keeps project files and caches, wakes when you write in the chat.
+  unused, keeps project files and caches, wakes when someone writes in the chat.
 - **Your machine** — the desktop runtime agent; free, unlimited, offered at
   every ceiling (RAM, credits, capacity, repo size).
 
@@ -35,7 +35,13 @@ localStorage) with a picker in the runtime menu; it applies on next start.
 ## Container hardening
 
 Runtime containers started from the runtime compose files and by
-`instafy runtime start` drop the `SYS_PTRACE` and `NET_RAW` capabilities. The
+`instafy runtime start` drop the `SYS_PTRACE` and `NET_RAW` capabilities, and
+run under an init as PID 1 (`init: true`, `docker run --init`), which reaps the
+processes the agent's tools leave behind (git's helpers, the browser's) and
+passes the stop's signal on to the runtime agent. The init reaps only a process
+whose parent has exited, so the browser's window manager starts none of its own:
+its style leaves the screen's background unset, since any background makes fluxbox
+start fbsetbg, which it never waits for. The
 runtime agent reads `RUNTIME_ACCESS_TOKEN`, `ORIGIN_INTERNAL_TOKEN` and the
 launch metadata `RUNTIME_METADATA` into its configuration at startup. It then
 clears those and the other launch credentials (`RUNTIME_TOKEN`,
@@ -53,6 +59,19 @@ configuration that names one of these variables in `env_vars`,
 per-job `CONTROLLER_ACCESS_TOKEN`, the proxy envelope key `CODEX_API_KEY` and
 granted project secrets are still passed through. The exclusion list lives in
 `packages/runtime-agent/src/model_environment.rs`.
+
+A granted project secret never takes one of the proxy route's names
+(`OPENAI_API_KEY`, `CODEX_API_KEY`, `OPENAI_BASE_URL`, `CODEX_API_ENDPOINT`,
+`CODEX_CHATGPT_ENDPOINT`, `CODEX_PROXY_CHATGPT_ENDPOINT` and `PROXY_BASE_URL`,
+listed in `runtime_contracts::proxy_route`). A job's secrets share the agent's
+process environment with the turn's proxy route: the agent sets them before the
+turn starts and again at every refresh (`RUNTIME_SECRETS_REFRESH_INTERVAL_SECONDS`,
+15 by default), and the turn's guard reads `PROXY_BASE_URL` as it sets the
+route. So the agent never sets one of these names from a job's secrets, and the
+controller refuses to save or deliver one. The turn's engine, its direct worker
+lanes and its commands always get the proxy's addresses and the turn's grant
+under these names, and a runtime's own launch `PROXY_BASE_URL` lasts from one
+job to the next.
 
 The browser relay variable `INSTAFY_BROWSER_WEBRTC_ICE_SERVERS_JSON` is
 excluded from model shells but stays in the agent's environment, because the
@@ -134,7 +153,7 @@ time a space becomes the active one the frontend holds its auto-ensure
 (`markRestoredAwaitingIntent`, set in the project-change layout effect of
 `useHostedRuntimeProjectEffects.ts`). The hold lifts on the first intent in
 that space: clicking into or typing in the composer, Send, or an explicit
-Start or Reconnect. Focus reaching the composer on its own does not count.
+Start, Reconnect or Try again. Focus reaching the composer on its own does not count.
 The Machines panel only reads status. One exception remains: the shared
 browser dock still asks for a machine itself when it connects without one. In
 a space the browser-host policy covers, that request is the space's own machine
@@ -142,6 +161,17 @@ through the generic ensure, made only for a press (never for an open restored
 on reload), and the browser then opens on that machine (see
 [Browser on the space's own machine](Shared-Browser.md#how-studio-opens-it)).
 Elsewhere it is a separate browser session runtime, as before.
+
+A space gets one machine however many of these ask at once. On a new space's
+first message the Studio's start and the send's dispatch both ask for the
+space's machine without naming one. Every ensure that names no runtime finds
+or records the space's runtime under a per-space advisory lock
+(`pg_advisory_xact_lock`, held until its transaction ends, across replicas),
+so the second one waits and finds the first one's record instead of adding
+its own. A runtime recorded without a name is the space's own machine, which
+the Studio calls "Hosted Runtime", so the Studio's ensure by that name finds
+it too and names it. Explicit runtime ids (a Desktop machine, a webdev switch,
+a team worker slot) are separate machines, as before.
 
 When Octo asks for Instafy's browser, Studio never opens the hosted browser
 by itself (see [Browser Profiles](Browser-Profiles.md)). It never starts a
@@ -156,7 +186,7 @@ The tab that makes a Stop or Remove holds the space the same way when that
 leaves it no live hosted machine, and a Machines-panel takeover holds the
 blocker's space, the one whose machine it stops. Unlike the hold on opening a
 space, this one survives writing in the composer: it lifts only when someone
-in that tab asks for a machine there with Send, Start or Reconnect. It also
+in that tab asks for a machine there with Send, Start, Reconnect or Try again. It also
 stays when the stop answered a 5xx or nothing at all, either of which can
 follow a stop the controller committed, and a failed stop lifts it only when
 the controller refused the request with a 4xx (see "Cleanup after a failed
@@ -224,7 +254,7 @@ launch was requested after that stop, when the tab heard the stop's own
 `runtime.stopped`, when a hold set since the machine came up already stands
 for it, or while a request for a machine is under way. Each hold lifts as it
 always does: the idle pause on writing in the chat, Send or Start, the Stop on
-Send, Start or Reconnect. A Remove counts only when a status read lands during
+Send, Start, Reconnect or Try again. A Remove counts only when a status read lands during
 its release: once released, the removed runtime leaves the status, and its
 loss is recovered as before. A controller from before the field reports none,
 and every automatic start goes on as before.
@@ -244,7 +274,7 @@ Sweep stops publish `runtime.stopped` with a `reason`, once the stop is
 done. A person's Stop, Remove or takeover publishes it as soon as its
 quarantine commits (see "Starting a machine on intent" above).
 
-- `idle` — pause; explained toast; wakes when you write in the chat.
+- `idle` — pause; explained toast; wakes when someone writes in the chat.
 - `credits_exhausted` — no auto-restart (held like an idle pause); toast
   links to credits. The ensure precheck (402 `insufficient_credits`) prevents
   launching a machine the first billing bucket would kill.
@@ -274,7 +304,10 @@ quarantine commits (see "Starting a machine on intent" above).
   Controllers before this reason was introduced published
   `idle_runtime_limit_reclaim`; the frontend accepts both.
 
-Jobs requeued by any stop are stamped (`payload.requeuedAt`) and expire after
+Jobs requeued by any stop are stamped (`payload.requeuedAt`), and so are
+turns requeued for a rate limit. A later turn of a message that never started
+and still waits for an earlier one is not: it keeps waiting without a stamp
+of its own. Stamped jobs expire after
 15 minutes **only if the project has no live runtime** — an interrupted run
 must not replay days later, but a queued job behind a busy machine is fine.
 The stamp is cleared when a job is leased. In a space that is waiting on the
@@ -315,7 +348,7 @@ keeps it, and a new record removes those older than a week. A lease after the
 first (the job's `lease_attempts` above one) that finds the job's record
 counts the paths whose status changed since then (by the save's publish
 filter) among its turn's files, so a turn that finds the work already done
-saves it rather than failing as a file-modifying request that changed
+saves it rather than taking it for a file-modifying request that changed
 nothing. What the folder held when the job first began there (the person's
 own edits, other turns' unsaved work, the runtime's memory files) is not
 counted, and a lease that finds no record counts only what its turn changes.
@@ -326,7 +359,11 @@ weigh what the turn itself produced.
 When the expiry gives a turn up, its run fails with `run.completed`
 (`outcome` `expired`, `failureCode` `interrupted_run_expired`) and its
 conversation gets a controller error message (`kind`
-`interrupted_run_expired`, `interruptionReason` the stop's reason). The
+`interrupted_run_expired`, `interruptionReason` the stop's reason). The later
+turns of the same message that never started and still waited for it are
+given up with it, each with a `run.completed` and a message of its own; a
+Claude Code agent's waiting turn stays queued
+([Local-engine turns](Local-Engine-Turns.md), 11.22). The
 failure of a turn that a person stopped sends nothing that could start the
 machine they stopped. A person's stop is a Stop or Remove (`user_stop`,
 `user_remove`) or a takeover of the organization's hosted slot from the
@@ -466,14 +503,14 @@ presses Start, so the controller retries for them (`runtime/limit_waits.rs`):
   (failed run, conversation message, refund of an unused managed-AI reserve).
   The conversation gets the refusal's own message only when it is one the
   studio already shows people (out of credits); any other refusal's text is
-  operator detail, so it gets a plain "a cloud runtime could not be started
+  operator detail, so it gets a plain "Instafy couldn't start a hosted machine
   for this space" reason and the refusal goes to the controller log. A
   recorded request that cannot be replayed at all fails its work the same
   way. When that fails the last waiting workers of a multi-agent plan, the
   lead their failure queues fails with the same reason too, since the wait
   that would start it is over. Conflicts, throttling and 5xx keep backing off.
 - Work that has waited on the limit for 30 minutes fails with a reason in
-  the conversation ("every cloud runtime in this team stayed busy for 30
+  the conversation ("all hosted machines for this team stayed in use for 30
   minutes...") and a Try again, its run fails, and the managed-AI reserve of
   a job no runtime ever leased is refunded, so a message that never ran costs
   nothing (a job that was leased may have called the model, so its charge
@@ -783,7 +820,15 @@ loses only work that never reached the remote:
   read-only run, or someone else holds it) refreshes read-only instead: the
   origin fetches with its own `git.read` credential and moves the checkout
   only when it holds nothing unpublished. The outcome is recorded on the turn
-  as an `origin/refresh` artifact; a failure never fails the turn.
+  as an `origin/refresh` artifact; a failure never fails the turn. When the
+  controller refuses the job the lease outright (403: the job may not write
+  the space), its save at the end would be refused too, so a turn that must
+  write files (a hand-back, or a turn whose route or sender requires file
+  changes) ends before its model starts the work (a routing step, when the
+  turn takes one, has only decided that it must write), with "Octo can't
+  save changes in this space right now, so it didn't start making them." and
+  that record (`turn_that_cannot_save`). Any other turn goes on read-only,
+  and a lease someone else holds is no refusal.
 - The files the runtime bundles (`INSTAFY.md`, `AGENTS.md`, `CLAUDE.md`,
   `AGENTS.py` and the `.agents/skills/instafy-*` skills in
   `packages/runtime-agent/assets/instafy`) reach `main` through the
@@ -814,6 +859,30 @@ loses only work that never reached the remote:
   `gitSyncStatus: "partial"`, and the turn's reply ends with one
   `Not saved: <paths> (kept at <ref>)` sentence per group. `instafy git sync`
   prints the same lines and exits 1.
+- A local-engine turn ([Local-engine turns](Local-Engine-Turns.md)) runs on
+  its sender's own computer and saves through the same checkpoint, only when
+  Claude Code finished it without an error: what changed in the folder's
+  `git status` during the turn, minus paths that are never published. Its
+  save also leaves out every path with a `.claude` segment, every
+  `CLAUDE.local.md` and the `.mcp.json` at the folder's root (names compared
+  as a Mac's folder compares them, ignoring letter case, beyond ASCII too),
+  Claude Code's own files, which once saved would carry hooks or MCP servers
+  onto teammates' computers, and every changed file whose name or content
+  holds what looks like a Claude key or token (`sk-ant-` in any letter case,
+  with no letter or digit just before it, followed by at least 20 letters,
+  digits, `_` or `-`; a bare mention of the prefix still saves) or whose
+  content could not be read to check. Those files stay in the folder, and a
+  note of the turn names each one, a key in a name replaced, under the reply
+  instead of in it, for example
+  `Not saved: .claude/settings.json (Claude Code's own files stay on this computer)`.
+  A stopped turn's report leaves the same files out, and only these turns'
+  saves apply this filter. A turn that failed saves nothing and leaves its
+  changes in the folder. When the save of a finished turn fails, nothing is
+  failed: its reply still shows, with the note "Claude Code's changes stayed
+  on this computer and weren't saved to the space." under it, and its files
+  card lists nothing. A folder with neither `.instafy/.git` nor a `.git` of
+  its own takes no such turn: nothing there could say what a turn changed,
+  so the turn ends before Claude Code starts.
 - A save publishes by merging: the checkout's commits reach `main` unchanged,
   as a fast-forward or under one merge commit on the current tip. Files that
   `main` changed too keep `main`'s copy, and the agent's copy goes to a
@@ -821,8 +890,8 @@ loses only work that never reached the remote:
   be pushed at all goes to one as well. See
   [the origin server](../packages/origin-http-server/README.md#publishing-workspace-runtimes-and-desktop).
 - **A stop never publishes dirty files.** Before the controller stops a
-  provider-managed runtime (idle reaper, credit stop, a user's Stop or
-  removal, ensure replacement, the sweeps), and before it fences the runtime,
+  provider-managed runtime (credit stop, a user's Stop or removal, ensure
+  replacement, the sweeps), and before it fences the runtime,
   it calls the hosted origin's `POST /git/flush` and waits at most 25 seconds.
   The flush first stores everything on local recovery refs, with no network
   call: finished local commits that are not on `main` as `unpublished`, and
@@ -900,7 +969,7 @@ loses only work that never reached the remote:
   event adds top-level `durable`, `persistedAt` and, when the save did not
   land, `workingStateError`: whether canonical holds everything the folder
   held, and since when.
-- An idle stop (the idle sweep, the idle reaper, an idle-slot reclaim) can
+- An idle stop (the idle sweep or an idle-slot reclaim) can
   wait up to 25 seconds on its flush. When someone comes back meanwhile (a
   new workspace lease this runtime serves, or a user's activity ping), the
   stop gives way (`workspace_reopened`) and the origin takes saves again. A
@@ -1079,11 +1148,8 @@ chat uploads, build output): such files stay on the runtime's disk only.
 **Checkout lifetime.** The hosted checkout is a bind mount of the node's disk,
 `DOCKER_REPO_HOST/<project>`. It survives container stops and re-provisioning
 on that node and is lost when the node is replaced; correctness does not
-depend on it, because the next start clones `main` again. `DOCKER_REPO_HOST`
-is never the origin gateway's `ORIGIN_WORKSPACE_ROOT`: the gateway moves every
-`<project>` folder of its root aside when it starts, and refuses to start on a
-folder that holds runtime checkouts. The provider service evicts stopped
-checkouts:
+depend on it, because the next start clones `main` again. The provider service
+evicts stopped checkouts:
 
 - after `RUNTIME_CHECKOUT_TTL_DAYS` without a start or stop (default 7, 0
   turns idle eviction off), and, oldest first, while the node's checkouts

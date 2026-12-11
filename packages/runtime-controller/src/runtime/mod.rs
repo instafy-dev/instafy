@@ -15,6 +15,7 @@ mod managed;
 mod pre_stop_flush;
 mod provider;
 mod register;
+mod revocation;
 mod run_interruptions;
 pub(crate) mod sizes;
 mod status;
@@ -51,8 +52,12 @@ pub(crate) use managed::{
     runtime_holds_browser_host_capability, runtime_supports_shared_browser_agent_consent,
 };
 pub(crate) use pre_stop_flush::{authorize_pre_stop_save_grant, PRE_STOP_SAVE_SCOPE};
-pub(crate) use provider::provider_is_self_hosted;
+pub(crate) use provider::{provider_can_start_a_runtime, provider_is_self_hosted};
 pub(crate) use register::{runtime_token_subject_is_controller_service, RuntimeRegisterResponse};
+pub(crate) use revocation::{
+    ensure_self_hosted_owner_may_write, fence_runtimes_of_a_lost_writer, self_hosted_person_owner,
+    share_runtime_owner_lock, MembershipChangeScope,
+};
 pub(crate) use run_interruptions::{announce_requeued_job_run, mark_interrupted_runs};
 pub(crate) use status::{
     load_runtime_status_response, runtime_supports_agent_and_origin,
@@ -65,8 +70,8 @@ pub(crate) use stop::{
     RuntimeStopResponse,
 };
 pub(crate) use sweeps::{
-    prune_expired_runtime_events, refund_managed_ai_reserve_for_expired_job,
-    reset_hosted_runtime_credit_sweep_pool_pressure,
+    conversation_owes_final_lead, prune_expired_runtime_events,
+    refund_managed_ai_reserve_for_expired_job, reset_hosted_runtime_credit_sweep_pool_pressure,
     should_report_hosted_runtime_credit_sweep_error, sweep_hosted_runtime_credit_usage,
     sweep_idle_activity, REQUESTED_RUNTIME_LAUNCH_TIMEOUT_SECONDS,
 };
@@ -78,18 +83,24 @@ pub(crate) use token::{
 };
 
 #[cfg(test)]
-pub(crate) use db::{fetch_runtime_for_update, release_origin_instances_for_runtime};
+pub(crate) use db::fetch_runtime_for_update;
 #[cfg(test)]
 pub(crate) use status::determine_runtime_health;
 #[cfg(test)]
 pub(crate) use stop::{
-    perform_runtime_stop, RuntimeIdentityExpectation, StopOptions,
+    finish_failed_browser_turn, finish_failed_claude_code_turn, perform_runtime_stop,
+    record_failed_browser_turn, record_failed_browser_turn_in, record_failed_claude_code_turn,
+    BrowserTransport, FailedBrowserTurn, FailedClaudeCodeTurn, RecordedBrowserTurnEnd,
+    RecordedClaudeCodeTurnEnd, RuntimeIdentityExpectation, StopOptions,
     PERSONAL_BROWSER_DISCONNECTED_ERROR, SHARED_BROWSER_DISCONNECTED_ERROR,
 };
 #[cfg(test)]
 pub(crate) use sweeps::{
-    recover_deferred_plan_checkpoints, settle_plan_agents_out_of_team_time,
-    STRANDED_PLATFORM_JOB_GRACE_SECONDS, TEAM_TIME_BUDGET_NOT_STARTED_MESSAGE,
+    conversations_owing_a_lost_final_lead, expire_stale_requeued_jobs,
+    recover_deferred_plan_checkpoints, recover_lost_final_plan_checkpoints,
+    recover_lost_final_plan_checkpoints_within, settle_plan_agents_out_of_team_time,
+    REQUEUED_JOB_EXPIRED_MESSAGE, STRANDED_PLATFORM_JOB_GRACE_SECONDS,
+    TEAM_TIME_BUDGET_NOT_STARTED_MESSAGE,
 };
 #[cfg(test)]
 pub(crate) use token::RuntimeTokenResponse;
@@ -108,7 +119,6 @@ pub(crate) fn router() -> Router<AppState> {
             post(token::mint_runtime_access_token),
         )
         .route("/runtime/remove", post(stop::runtime_remove))
-        .route("/runtime/idle-reaper", post(stop::runtime_idle_reaper))
         .route(
             "/projects/:project_id/runtime/activity",
             post(status::runtime_activity),

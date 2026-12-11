@@ -9,6 +9,7 @@ import type { NotificationInboxItem } from "../../../../sdk/instafy";
 import type { ActivityItem } from "../../../../services/runtimeController/activity";
 import type { ProductNotification } from "../../../../notifications/notificationContract";
 import type { HomeNotifications } from "../../../../notifications/useNotificationCenter";
+import { expectHatchling } from "../../../../components/__tests__/octoCoinExpectations";
 import { HomePanel } from "../HomePanel";
 import { PageTitleInNavigationContext } from "../../../../components/PageTitleContext";
 
@@ -251,6 +252,176 @@ describe("HomePanel activity states", () => {
     expect(query("home-continue-working")).toBeNull();
   });
 
+  // Local test, Oct 31: Continue working read "Personal team · My space"
+  // beside Recent activity's "Personal · My space", for the same team.
+  it("names the personal team as every other row does under Continue working", async () => {
+    mocks.organizations.mockResolvedValue([{ id: "team-personal", name: "Personal team", slug: "user-1" }]);
+    mocks.projects = [{ id: "project-personal", name: "My space", orgId: "team-personal", orgName: "Personal team" }];
+    mocks.conversationWorkspace = true;
+    mocks.conversations = [localConversation({ unreadCount: 0, controllerId: "conversation-recent" })];
+    mocks.activeConversationId = "local-unread";
+    mocks.activity.activityItems = [activityItem({ org: { id: "team-personal", name: "Personal team" } })];
+    await render({}, true);
+    const resume = query("home-resume-conversation")!;
+    expect(resume.textContent).toContain("Personal · My space");
+    expect(container.textContent).not.toContain("Personal team");
+  });
+
+  // Local drive, Oct 28: "Conversation 1" was under both Continue working and Unread.
+  it("lists a chat that is unread under Unread only, not again under Continue working", async () => {
+    mocks.conversationWorkspace = true;
+    mocks.conversations = [localConversation()];
+    mocks.activeConversationId = "local-unread";
+    await render({}, true);
+    expect(container.querySelectorAll('[data-testid^="home-attention-"]').length).toBeGreaterThan(0);
+    expect(query("home-attention-section")?.textContent).toContain("Local unread work");
+    expect(query("home-continue-working")).toBeNull();
+    expect(container.textContent?.match(/Local unread work/g)).toHaveLength(1);
+  });
+
+  it("draws a thread's owner that has not written yet with the hollow face, not its handle's", async () => {
+    mocks.conversationWorkspace = true;
+    mocks.conversations = [localConversation({ ownerAgent: { id: null, handle: "ada" } })];
+    mocks.activeConversationId = "local-unread";
+    await render({}, true);
+    const face = query("home-attention-section")?.querySelector('[data-testid="chat-avatar-assistant"]');
+    expect(expectHatchling(face)).toBe("unknown");
+  });
+
+  // A run in a chat listed above Recent activity: its In progress row steps
+  // aside, so the row that lists the chat says it is running.
+  it("says a chat under Continue working is running, without listing it again", async () => {
+    mocks.conversationWorkspace = true;
+    mocks.conversations = [localConversation({ unreadCount: 0, pendingRunIds: ["run-1"] })];
+    mocks.activeConversationId = "local-unread";
+    await render({}, true);
+    expect(query("home-resume-conversation")?.textContent).toContain("Run in progress");
+    expect(container.textContent?.match(/Local unread work/g)).toHaveLength(1);
+  });
+
+  // A local test, Nov 8: a chat stopped in the gap between its message's two
+  // parts read "Continue working: Compare the three latest Framework… /
+  // Personal · My space", with no "Stopped".
+  it("says a chat under Continue working was stopped, without listing it again", async () => {
+    mocks.conversationWorkspace = true;
+    mocks.conversations = [localConversation({ unreadCount: 0, controllerId: "conversation-recent" })];
+    mocks.activeConversationId = "local-unread";
+    mocks.activity.activityItems = [
+      activityItem({ id: "22", kind: "run.stopped", at: "2026-09-06T12:05:00Z", preview: null,
+        run: { id: "run-2", status: "canceled", promptId: null }, data: { outcome: "stopped" } }),
+      activityItem({ id: "21", kind: "run.finished", at: "2026-09-06T12:01:00Z", preview: null,
+        run: { id: "run-1", status: "success", promptId: null } }),
+    ];
+    await render({}, true);
+    expect(query("home-resume-conversation")?.textContent).toContain("Personal · My space · Stopped");
+    expect(container.textContent?.match(/Stopped/g)).toHaveLength(1);
+    expect(container.textContent?.match(/Local unread work/g)).toHaveLength(1);
+  });
+
+  it("says a chat under Recent chats is running, without listing it again", async () => {
+    mocks.recentChatKeys = [JSON.stringify(["project-personal", "conversation-recent"])];
+    mocks.activity.activityItems = [
+      activityItem({ id: "21", kind: "run.started", live: true, at: "2026-09-06T12:05:00Z", preview: null,
+        run: { id: "run-1", status: "running", promptId: null } }),
+      activityItem(),
+    ];
+    await render();
+    expect(query("home-recent-chats")?.textContent).toContain("Recent work");
+    expect(query("home-recent-chats")?.textContent).toContain("Run in progress");
+    expect(container.textContent?.match(/Recent work/g)).toHaveLength(1);
+  });
+
+  // A local test, Nov 2: a chat whose last run the person stopped read "Run
+  // finished", with a check mark: the routing step's run before it had
+  // finished, and nothing ended the stopped one on Home.
+  it("says a chat's stopped run is Stopped, with no check mark", async () => {
+    mocks.activity.activityItems = [
+      activityItem({ id: "22", kind: "run.stopped", at: "2026-09-06T12:05:00Z", preview: null,
+        run: { id: "run-2", status: "canceled", promptId: null }, data: { outcome: "stopped" } }),
+      activityItem({ id: "21", kind: "run.finished", at: "2026-09-06T12:01:00Z", preview: null,
+        run: { id: "run-1", status: "success", promptId: null } }),
+    ];
+    await render();
+    const row = query("home-recent-item-22")!;
+    expect(row.textContent).toContain("Recent work");
+    expect(row.textContent).toContain("Stopped");
+    expect(container.textContent).not.toContain("Run finished");
+    expect(row.querySelector(".text-emerald-600")).toBeNull();
+  });
+
+  // On a phone Unread shows four rows: the chat Continue working gave way to
+  // must not be left behind View all.
+  it("puts the chat Continue working gave way to first under Unread", async () => {
+    mocks.conversationWorkspace = true;
+    mocks.conversations = [localConversation()];
+    mocks.activeConversationId = "local-unread";
+    const newer = [1, 2, 3, 4, 5].map((n) => inboxItem({
+      conversationId: `conversation-newer-${n}`, conversationTitle: `Newer work ${n}`, lastMessageId: `message-newer-${n}`,
+      lastMessageAt: `2026-09-06T12:4${n}:00Z`,
+    }));
+    await render({ inboxItems: newer }, true);
+    expect(query("home-continue-working")).toBeNull();
+    const rows = Array.from(query("home-attention-section")!.querySelectorAll<HTMLElement>('[data-testid^="home-attention-"]'))
+      .filter((row) => row.getAttribute("data-testid") !== "home-attention-section" && row.getAttribute("data-testid") !== "home-attention-show-all");
+    expect(rows[0]?.textContent).toContain("Local unread work");
+  });
+
+  it("does not call a team quiet while Continue working shows its latest chat", async () => {
+    mocks.conversationWorkspace = true;
+    mocks.conversations = [localConversation({ unreadCount: 0, controllerId: "conversation-recent" })];
+    mocks.activeConversationId = "local-unread";
+    mocks.activity.activityItems = [activityItem(), activityItem({
+      id: "19", project: { id: "other-space", name: "Design space" }, org: { id: "team-design", name: "Design review" },
+      conversation: { id: "other-chat", title: "Other work", visibility: "public", threadKind: null }, title: "Other work",
+    })];
+    await render({}, true);
+    await act(async () => query("home-team-chip-personal")!.click());
+    expect(query("home-resume-conversation")?.textContent).toContain("Local unread work");
+    expect(query("home-filter-empty")).toBeNull();
+    expect(container.textContent).not.toMatch(/Quiet in|Quiet so far/);
+  });
+
+  it("leaves an unread chat out of Recent chats", async () => {
+    mocks.projects = [{ id: PROJECT, name: "My space", orgId: null, orgName: "Personal" }];
+    mocks.activeProjectId = PROJECT;
+    mocks.conversationsProjectKey = PROJECT;
+    mocks.recentChatKeys = [JSON.stringify([PROJECT, CONVERSATION])];
+    mocks.activity.activityItems = [activityItem({
+      project: { id: PROJECT, name: "My space" },
+      conversation: { id: CONVERSATION, title: "Recent work", visibility: "public", threadKind: null },
+    })];
+    const reply = notification({ eventName: "conversation.reply", category: "conversations", resourceId: CONVERSATION,
+      url: `/studio?projectId=${PROJECT}&conversationControllerId=${CONVERSATION}` });
+    await render({ notifications: notificationState([reply]) });
+    expect(query("home-attention-section")?.textContent).toContain("Recent work");
+    expect(query("home-recent-chats")).toBeNull();
+    expect(container.textContent?.match(/Recent work/g)).toHaveLength(1);
+  });
+
+  it("leaves the chats listed above it out of Recent activity", async () => {
+    mocks.recentChatKeys = [JSON.stringify(["project-personal", "conversation-recent"])];
+    mocks.activity.activityItems = [activityItem(), activityItem({
+      id: "19", at: "2026-09-06T11:00:00Z", title: "Other work",
+      conversation: { id: "other-chat", title: "Other work", visibility: "public", threadKind: null },
+    })];
+    await render();
+    expect(query("home-recent-chats")?.textContent).toContain("Recent work");
+    expect(query("home-recent-section")?.textContent).toContain("Other work");
+    expect(query("home-recent-item-20")).toBeNull();
+    expect(query("home-recent-item-19")).not.toBeNull();
+    expect(container.textContent?.match(/Recent work/g)).toHaveLength(1);
+  });
+
+  it("drops Recent activity, rather than calling it quiet, when every row is listed above", async () => {
+    mocks.recentChatKeys = [JSON.stringify(["project-personal", "conversation-recent"])];
+    mocks.activity.activityItems = [activityItem()];
+    await render();
+    expect(query("home-recent-chats")?.textContent).toContain("Recent work");
+    expect(query("home-recent-section")).toBeNull();
+    expect(container.textContent).not.toContain("Quiet so far");
+    expect(query("home-filter-empty")).toBeNull();
+  });
+
   it.each(["different-space", "deleted", "missing", "removed-team", "access-blocked"])("omits unsafe or unavailable resume targets (%s)", async state => {
     mocks.conversationWorkspace = true;
     mocks.activeConversationId = "local-unread";
@@ -432,6 +603,48 @@ describe("HomePanel activity states", () => {
     expect(query("home-create")).toBeNull();
   });
 
+  // A local test: Home's Recent activity read "8 updates", "10 updates" and
+  // "21 updates" under three chats, a count nobody acts on.
+  it("never calls a chat's updates new or counts them: one already read is no longer unread", async () => {
+    // A chat read in the chat itself since the last visit to Home: its three
+    // updates are past the visit's cut, and the chat is not under Unread.
+    const chat = { id: "conversation-hi", title: "Say hi in three words", visibility: "public", threadKind: null };
+    mocks.activity.activityItems = [
+      activityItem({ id: "23", kind: "run.finished", conversation: chat, title: chat.title, preview: null }),
+      activityItem({ id: "22", at: "2026-09-06T11:59:00Z", conversation: chat, title: chat.title, preview: "Hi there, friend!" }),
+      activityItem({ id: "21", at: "2026-09-06T11:58:00Z", kind: "conversation.created", conversation: chat, title: chat.title, preview: null,
+        actor: { kind: "user", userId: "viewer", displayName: "Viewer", handle: null, avatarSeed: null } }),
+    ];
+    mocks.activity.serverLastSeenEventId = "15";
+    await render();
+    expect(query("home-attention-section")).toBeNull();
+    const row = query("home-recent-item-23")!;
+    // One row for the chat, its newest state, and no count of what is behind it.
+    expect(container.querySelectorAll('[data-testid^="home-recent-item-"]')).toHaveLength(1);
+    expect(row.textContent).toContain(chat.title);
+    expect(row.textContent).not.toContain("updates");
+    expect(row.textContent).not.toMatch(/new/i);
+    expect(container.textContent).not.toMatch(/\bnew of\b/);
+  });
+
+  it("lists chats that would read exactly the same once", async () => {
+    // Untitled chats in one space, each with the same last update, from an
+    // earlier day: one row, not a column of identical ones.
+    mocks.activity.activityItems = [1, 2, 3, 4, 5].map((n) => activityItem({
+      id: String(10 + n), at: `2026-08-21T12:0${n}:00Z`, title: null, preview: "Follow site is ready to preview.",
+      conversation: { id: `conversation-follow-${n}`, title: null, visibility: "public", threadKind: null },
+    }));
+    await render();
+    const rows = Array.from(query("home-recent-section")!.querySelectorAll('[data-testid^="home-recent-item-"]'));
+    // The newest stands for all five, and says it is five chats: opening it
+    // shows one of them, so "5 updates" would promise what that chat lacks.
+    expect(rows.map((row) => row.getAttribute("data-testid"))).toEqual(["home-recent-item-15"]);
+    expect(rows[0].textContent).toContain("New chat");
+    expect(rows[0].textContent).toContain("5 chats");
+    expect(rows[0].textContent).not.toContain("updates");
+    expect(container.textContent?.match(/Follow site is ready to preview\./g)).toHaveLength(1);
+  });
+
   it("preserves the direct first-chat action without adding another create menu", async () => {
     await render();
     expect(query("home-empty")?.textContent).toContain("Nothing here yet");
@@ -476,7 +689,26 @@ describe("HomePanel activity states", () => {
     expect(query("home-recent-item-20")).toBeNull();
     expect(query("home-recent-item-10")?.textContent).toContain("Design feedback");
     expect(query("home-recent-item-10")?.textContent).not.toContain("Design review");
-    expect(query("home-recent-item-10")?.textContent).not.toContain("Design space");
+    // Not the open space, so it still says which space it is from.
+    expect(query("home-recent-item-10")?.textContent).toContain("Design space");
+  });
+
+  // A local test: "Compare the three latest Roborock robot…" rows from four
+  // spaces read the same under Unread.
+  it("names the space of a row from a space other than the open one", async () => {
+    mocks.organizations.mockResolvedValue([]);
+    mocks.activity.activityItems = [activityItem({
+      project: { id: "project-earlier", name: "Last week's space" },
+      conversation: { id: "conversation-earlier", title: "Compare robot vacuums", visibility: "public", threadKind: null },
+      title: "Compare robot vacuums",
+    })];
+    await render();
+    expect(query("home-team-filters")).toBeNull();
+    expect(query("home-recent-item-20")?.textContent).toContain("Last week's space");
+    // The open space's own rows say nothing more.
+    mocks.activeProjectId = "project-earlier";
+    await render();
+    expect(query("home-recent-item-20")?.textContent).not.toContain("Last week's space");
   });
 
   it("preserves space provenance for distinct same-named spaces inside a selected team", async () => {

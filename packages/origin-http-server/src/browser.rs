@@ -1,5 +1,7 @@
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io::SeekFrom;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
@@ -9,6 +11,7 @@ use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
 use futures_util::{SinkExt, StreamExt};
+use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
@@ -35,7 +38,7 @@ struct BrowserPagesQuery {
     include_placeholder: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub(crate) struct BrowserCdpTargetDescriptor {
     pub(crate) id: String,
     #[serde(rename = "type")]
@@ -56,6 +59,10 @@ struct BrowserPageResponse {
     host: String,
     label: String,
     title: Option<String>,
+    /// The tab is still on its way to `url` (see [`browser_page_loading`]):
+    /// Studio says Octo is opening the site there, not reading it. Always
+    /// listed, so Studio can tell it from a list that does not say.
+    loading: bool,
     is_active: bool,
     can_go_back: bool,
     can_go_forward: bool,
@@ -75,6 +82,10 @@ struct BrowserPageResponse {
     /// number): Octo is not reading it, and Keep tab makes it an ordinary tab.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     leftover: bool,
+    /// The run that left this ordinary tab open as its chat's page: the tab
+    /// of its own Octo read in last. Studio shows it as that chat's page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_by_run: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -108,6 +119,9 @@ struct BrowserRfbCapabilitiesResponse {
     /// Hard ceiling for a remotely requested framebuffer. The client preserves
     /// aspect ratio when it needs to fit a larger local surface under this cap.
     max_framebuffer_pixels: u64,
+    /// `/browser/vnc/view` serves a view-only RFB lane to anyone with
+    /// `browser.view`, so a person who does not drive still sees the page.
+    view_only: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -117,6 +131,20 @@ struct BrowserControlsResponse {
     history: bool,
     reload: bool,
     focus_page: bool,
+    /// `POST /browser/pages/new` opens a blank tab (a chat's own tab).
+    new_page: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowserNewPageResponse {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BrowserCdpVersion {
+    #[serde(rename = "webSocketDebuggerUrl")]
+    websocket_debugger_url: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -186,6 +214,10 @@ struct BrowserHumanInputRequest {
     origin: String,
     created_at_ms: u64,
     expires_at_ms: u64,
+    /// `cookies` on a pause on a cookie notice the browser could not decline,
+    /// whose buttons the person answers; none on a pause on fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
     fields: Vec<BrowserHumanInputField>,
 }
 
@@ -215,6 +247,13 @@ const BROWSER_ACTION_PAGE_ID_MAX_BYTES: usize = 256;
 const BROWSER_CDP_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 const BROWSER_CDP_LIST_BODY_MAX_BYTES: usize = 1024 * 1024;
 const BROWSER_CDP_ACTIVATE_BODY_MAX_BYTES: usize = 64 * 1024;
+const BROWSER_CDP_VERSION_BODY_MAX_BYTES: usize = 64 * 1024;
+/// A new blank tab is refused once the browser has this many: a tab per chat,
+/// and Octo's own few, stay well below it.
+const BROWSER_NEW_PAGE_MAX_PAGES: usize = 24;
+/// `409` codes for a refused new tab, so Studio can say which in plain words.
+const BROWSER_NEW_PAGE_IN_USE_CODE: &str = "browser_in_use";
+const BROWSER_NEW_PAGE_LIMIT_CODE: &str = "browser_tab_limit";
 const BROWSER_CDP_ERROR_PREVIEW_MAX_BYTES: usize = 2048;
 const BROWSER_CDP_TARGET_MAX_COUNT: usize = 128;
 const BROWSER_CDP_TARGET_TITLE_MAX_BYTES: usize = 1024;
@@ -247,6 +286,12 @@ pub fn view_routes() -> Router<AppState> {
             get(crate::browser_host::handle_browser_host),
         )
         .route("/browser/pages", get(handle_browser_pages))
+        // RFB for a person who does not drive: the pixels only, every input
+        // message dropped on the way in (`browser_rfb_view`).
+        .route(
+            "/browser/vnc/view",
+            get(crate::browser_rfb_view::handle_vnc_view_ws),
+        )
         .route("/browser/actions", get(handle_browser_actions))
         .route(
             "/browser/approval/pending",
@@ -281,6 +326,8 @@ pub fn control_routes() -> Router<AppState> {
             "/browser/input",
             get(crate::browser_screencast::handle_browser_input_ws),
         )
+        // A chat's own tab: one blank tab, opened behind the one on screen.
+        .route("/browser/pages/new", post(handle_open_browser_page))
         .route(
             "/browser/pages/:page_id/focus",
             post(handle_focus_browser_page),
@@ -303,6 +350,14 @@ pub fn control_routes() -> Router<AppState> {
             "/browser/pages/:page_id/keep",
             post(crate::browser_approval::handle_keep_agent_tab),
         )
+        // A Stop ended the turn that paused on the person's fields: the
+        // outlines that pause drew come off the page.
+        .route(
+            "/browser/pages/:page_id/end-pause",
+            post(handle_end_browser_human_input).layer(DefaultBodyLimit::max(
+                BROWSER_HUMAN_INPUT_END_BODY_LIMIT_BYTES,
+            )),
+        )
         .route(
             "/browser/approval/decision",
             post(crate::browser_approval::handle_approval_decision).layer(DefaultBodyLimit::max(
@@ -311,11 +366,85 @@ pub fn control_routes() -> Router<AppState> {
         )
 }
 
-/// RFB multiplexes pixels and raw input without a message boundary the origin
-/// can safely filter. Keep it driver-exclusive. CDP screencast and WebRTC are
-/// observation routes; their bounded input is separately lease-gated.
+/// RFB multiplexes pixels and raw input on one stream, so the lane that
+/// passes the client's bytes through stays driver-exclusive. Everyone else
+/// watches on `/browser/vnc/view`, which reads the client's half of the
+/// protocol and drops its input. CDP screencast and WebRTC are observation
+/// routes; their bounded input is separately lease-gated.
 pub fn interactive_transport_routes() -> Router<AppState> {
     Router::new().route("/browser/vnc", get(handle_vnc_ws))
+}
+
+const BROWSER_HUMAN_INPUT_END_BODY_LIMIT_BYTES: usize = 256;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BrowserHumanInputEndRequest {
+    handoff_id: String,
+}
+
+/// Takes a pause's outlines off the page: each highlighted control gets back
+/// the outline it had, unless the page has changed it since. The same steps
+/// as the browser tools' own `clearHumanInputHighlights`
+/// (runtime-agent `assets/shared-browser-cli.js`), which runs them before a
+/// page is next read; a test holds the two together. It reads nothing of the
+/// page and answers nothing.
+const CLEAR_HUMAN_INPUT_HIGHLIGHTS_SCRIPT: &str = r#"(() => {
+    const key = "__instafyHumanInputHighlights";
+    const records = Array.isArray(globalThis[key]) ? globalThis[key].slice(0, 8) : [];
+    for (const record of records) {
+      if (!(record?.element instanceof HTMLElement)) continue;
+      if (record.element.style.outline === record.appliedOutline) record.element.style.outline = typeof record.outline === "string" ? record.outline : "";
+      if (record.element.style.outlineOffset === "3px") record.element.style.outlineOffset = typeof record.offset === "string" ? record.offset : "";
+    }
+    globalThis[key] = [];
+  })()"#;
+
+/// Whether `handoff_id` is the pause this page waits on, and `user_id` the
+/// person it asked: the page's newest pause in the browser's own log, with no
+/// reading of the page or move to another since (either took the outlines
+/// off already, and the page may be a later turn's by then). Never an older
+/// pause, another person's, or another page's.
+fn pause_is_the_pages_latest(
+    actions: &[BrowserActionResponse],
+    page_id: &str,
+    handoff_id: &str,
+    user_id: &str,
+) -> bool {
+    let on_page = |action: &&BrowserActionResponse| action.page_id.as_deref() == Some(page_id);
+    let Some(latest) = actions
+        .iter()
+        .rposition(|action| on_page(&action) && action.action_type == "human_input")
+    else {
+        return false;
+    };
+    let asked = actions[latest]
+        .human_input_request
+        .as_ref()
+        .is_some_and(|request| {
+            request.handoff_id == handoff_id && request.initiator_user_id == user_id
+        });
+    asked
+        && !actions[latest + 1..]
+            .iter()
+            .filter(on_page)
+            .any(|action| matches!(action.action_type.as_str(), "navigate" | "nav_result"))
+}
+
+async fn clear_human_input_highlights(websocket_url: &str) -> Result<(), OriginError> {
+    send_browser_cdp_command(
+        websocket_url,
+        "Runtime.evaluate",
+        serde_json::json!({
+            "expression": CLEAR_HUMAN_INPUT_HIGHLIGHTS_SCRIPT,
+            "silent": true,
+            "returnByValue": false,
+            "awaitPromise": false,
+            "userGesture": false
+        }),
+    )
+    .await
+    .map(|_| ())
 }
 
 fn browser_actions_file_path() -> String {
@@ -416,6 +545,7 @@ fn valid_browser_human_input_request(request: &BrowserHumanInputRequest) -> bool
         && request.expires_at_ms <= 9_007_199_254_740_991
         && request.expires_at_ms > request.created_at_ms
         && request.expires_at_ms - request.created_at_ms <= 600_000
+        && request.kind.as_deref().is_none_or(|kind| kind == "cookies")
         && !request.fields.is_empty()
         && request.fields.len() <= 8
         && request.fields.iter().all(|field| {
@@ -515,7 +645,7 @@ fn normalize_vnc_host(raw: Option<String>) -> String {
     host
 }
 
-fn resolve_vnc_target() -> (String, u16) {
+pub(crate) fn resolve_vnc_target() -> (String, u16) {
     let host = normalize_vnc_host(std::env::var("INSTAFY_VNC_HOST").ok());
     let port = std::env::var("INSTAFY_VNC_PORT")
         .ok()
@@ -621,6 +751,7 @@ fn browser_capabilities(
         rfb: BrowserRfbCapabilitiesResponse {
             render_scale: browser_rfb_render_scale(),
             max_framebuffer_pixels: browser_rfb_max_framebuffer_pixels(),
+            view_only: true,
         },
         webrtc,
         controls: BrowserControlsResponse {
@@ -628,6 +759,7 @@ fn browser_capabilities(
             history: true,
             reload: true,
             focus_page: true,
+            new_page: true,
         },
     }
 }
@@ -676,6 +808,10 @@ async fn handle_browser_capabilities(headers: HeaderMap) -> Response {
         .into_response()
 }
 
+/// A page's title, or None when it names nothing: a bare media type, or a
+/// blank tab's address. While a blank tab loads its first page, DevTools
+/// lists the new address with the blank tab's title ("about:blank") until
+/// the page arrives, so the tab is named by the site it is opening.
 fn normalize_browser_page_title(raw: &str) -> Option<String> {
     let normalized = raw.trim().replace('\n', " ");
     let collapsed = normalized
@@ -685,10 +821,42 @@ fn normalize_browser_page_title(raw: &str) -> Option<String> {
         .trim()
         .trim_matches('.')
         .to_string();
-    if collapsed.is_empty() || is_bare_media_type(&collapsed) {
+    if collapsed.is_empty() || is_bare_media_type(&collapsed) || is_blank_page_address(&collapsed) {
         return None;
     }
     Some(collapsed)
+}
+
+/// A title as the page set it. DevTools' `/json/list` writes each title
+/// escaped for HTML (`&` as `&amp;`, and `<`, `>`, `"` and `'` likewise), and
+/// a title is shown as text, never as markup, so the escapes are read back
+/// once: "Laptops &amp; PCs" is "Laptops & PCs".
+fn devtools_list_title(raw: &str) -> String {
+    const ESCAPES: [(&str, char); 5] = [
+        ("&amp;", '&'),
+        ("&lt;", '<'),
+        ("&gt;", '>'),
+        ("&quot;", '"'),
+        ("&#39;", '\''),
+    ];
+    let mut title = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(at) = rest.find('&') {
+        title.push_str(&rest[..at]);
+        rest = &rest[at..];
+        match ESCAPES.iter().find(|(escape, _)| rest.starts_with(escape)) {
+            Some((escape, character)) => {
+                title.push(*character);
+                rest = &rest[escape.len()..];
+            }
+            None => {
+                title.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    title.push_str(rest);
+    title
 }
 
 /// A title that is only a media type ("image/svg+xml"), as an image or svg
@@ -767,15 +935,31 @@ fn derive_browser_page_label(title: Option<&str>, host: &str, url: &str) -> Stri
     normalized_url.to_string()
 }
 
-fn browser_target_is_placeholder(target: &BrowserCdpTargetDescriptor) -> bool {
-    let normalized_url = target.url.trim().to_ascii_lowercase();
-    if normalized_url.is_empty() || normalized_url == "about:blank" {
-        return true;
-    }
+/// The address of a tab that shows no page yet: a blank or new tab.
+fn is_blank_page_address(address: &str) -> bool {
     matches!(
-        normalized_url.as_str(),
-        "chrome://newtab/" | "chrome://new-tab-page/" | "edge://newtab/"
+        address.trim().to_ascii_lowercase().as_str(),
+        "" | "about:blank" | "chrome://newtab/" | "chrome://new-tab-page/" | "edge://newtab/"
     )
+}
+
+fn browser_target_is_placeholder(target: &BrowserCdpTargetDescriptor) -> bool {
+    is_blank_page_address(&target.url)
+}
+
+/// Whether a tab is still on its way to the address it lists: its listed
+/// title is the page it is leaving (`still_loading`, see
+/// [`pages_still_loading`]), or the blank tab's ("about:blank", or none),
+/// which DevTools keeps until the first page arrives. A page that has arrived
+/// lists a title of its own: its `<title>`, its address when it has none, or
+/// a bare media type when it is an image or svg shown on its own. That last
+/// one names nothing, so the page has no `title`, but it is not loading.
+fn browser_page_loading(
+    target: &BrowserCdpTargetDescriptor,
+    still_loading: &HashSet<String>,
+) -> bool {
+    !browser_target_is_placeholder(target)
+        && (still_loading.contains(&target.id) || is_blank_page_address(&target.title))
 }
 
 fn filter_browser_page_targets(
@@ -805,7 +989,10 @@ fn normalize_browser_cdp_targets(
         .filter(|target| target.target_type == "page")
         .take(BROWSER_CDP_TARGET_MAX_COUNT)
         .map(|mut target| {
-            target.title = truncate_utf8_bytes(&target.title, BROWSER_CDP_TARGET_TITLE_MAX_BYTES);
+            target.title = truncate_utf8_bytes(
+                &devtools_list_title(&target.title),
+                BROWSER_CDP_TARGET_TITLE_MAX_BYTES,
+            );
             target.url = truncate_utf8_bytes(&target.url, BROWSER_CDP_TARGET_URL_MAX_BYTES);
             target
         })
@@ -978,6 +1165,138 @@ fn browser_navigation_state(history: &BrowserNavigationHistory) -> BrowserNaviga
     }
 }
 
+/// The address a tab shows now: its history's current entry. While a tab
+/// loads another address, DevTools lists that one already, with the title of
+/// the page the tab still shows.
+async fn fetch_browser_shown_address(websocket_url: String) -> Option<String> {
+    let result = send_browser_cdp_command(
+        &websocket_url,
+        "Page.getNavigationHistory",
+        serde_json::json!({}),
+    )
+    .await
+    .ok()?;
+    let current = usize::try_from(result.get("currentIndex")?.as_i64()?).ok()?;
+    result
+        .get("entries")?
+        .as_array()?
+        .get(current)?
+        .get("url")?
+        .as_str()
+        .map(|url| url.trim().to_string())
+}
+
+/// What the tab list last said of a page, and whether its title was the
+/// listed address's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ListedTitle {
+    url: String,
+    title: String,
+    own: bool,
+}
+
+/// What `/browser/pages` last listed, by page id (see [`pages_still_loading`]).
+static LISTED_TITLES: Lazy<Mutex<HashMap<String, ListedTitle>>> = Lazy::new(Default::default);
+
+/// The pages whose listed title may be the page they are leaving, so they are
+/// named by their site alone. While a tab loads another address, DevTools
+/// lists that address with the title of the page the tab last showed
+/// (Chromium keeps a tab's title until the new page arrives): "metrodoporto.pt"
+/// next to the bookshop's title, for as long as the slow page takes. A page is
+/// still loading while its listed address is not the one it shows
+/// (`shown_address`, its history's current entry).
+///
+/// A page's history is read only when its address or title changed since the
+/// last list confirmed its title, so a steady list opens no socket. The pages
+/// are read together, each for at most `read_timeout`, so one busy tab does not
+/// use up the time of the others. A page whose history could not be read in
+/// that time keeps no title until a later list confirms it: a busy tab is often
+/// the one still loading, and a title that is not confirmed may be the page it
+/// is leaving. A page with no DevTools socket, or no title of its own to show,
+/// keeps the title it has.
+///
+/// A tab whose new page arrives between the list and the read of its history
+/// was listed with the title of the page it was leaving, and its history
+/// already shows the new address. So once a read confirms a title, the tabs
+/// are listed again (`relist`), and a title is the page's own only when its
+/// tab still lists the same address and title. Otherwise, or when the tabs
+/// cannot be listed again, it keeps no title until a later list confirms it.
+async fn pages_still_loading<F, Fut, L, LFut>(
+    targets: &[BrowserCdpTargetDescriptor],
+    listed: &Mutex<HashMap<String, ListedTitle>>,
+    shown_address: F,
+    relist: L,
+    read_timeout: Duration,
+) -> HashSet<String>
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = Option<String>>,
+    L: FnOnce() -> LFut,
+    LFut: Future<Output = Option<Vec<BrowserCdpTargetDescriptor>>>,
+{
+    let known = listed.lock().map(|known| known.clone()).unwrap_or_default();
+    let mut reads = Vec::new();
+    let mut seen = HashMap::new();
+    for target in targets {
+        let url = target.url.trim().to_string();
+        let title = target.title.clone();
+        let unchanged = known
+            .get(&target.id)
+            .is_some_and(|known| known.own && known.url == url && known.title == title);
+        let websocket_url = target
+            .websocket_debugger_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|websocket_url| !websocket_url.is_empty());
+        match websocket_url {
+            // A page with no title of its own to show has nothing to hide.
+            Some(websocket_url) if !unchanged && normalize_browser_page_title(&title).is_some() => {
+                let shown = shown_address(websocket_url.to_string());
+                reads.push(async move {
+                    let own = timeout(read_timeout, shown)
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some_and(|shown| shown == url);
+                    (target.id.clone(), ListedTitle { url, title, own })
+                });
+            }
+            _ => {
+                seen.insert(
+                    target.id.clone(),
+                    ListedTitle {
+                        url,
+                        title,
+                        own: true,
+                    },
+                );
+            }
+        }
+    }
+    let mut reads = futures_util::future::join_all(reads).await;
+    if reads.iter().any(|(_, read)| read.own) {
+        let now = relist().await;
+        for (id, read) in reads.iter_mut().filter(|(_, read)| read.own) {
+            read.own = now.as_ref().is_some_and(|now| {
+                now.iter().any(|target| {
+                    &target.id == id && target.url.trim() == read.url && target.title == read.title
+                })
+            });
+        }
+    }
+    let mut loading = HashSet::new();
+    for (id, read) in reads {
+        if !read.own {
+            loading.insert(id.clone());
+        }
+        seen.insert(id, read);
+    }
+    if let Ok(mut known) = listed.lock() {
+        *known = seen;
+    }
+    loading
+}
+
 async fn fetch_browser_navigation_history(
     websocket_url: &str,
 ) -> Result<BrowserNavigationHistory, OriginError> {
@@ -1083,10 +1402,26 @@ async fn handle_browser_pages(
         .approval_bridge()
         .agent_tabs()
         .await;
+    // A page still loading another address is named by the site it opens:
+    // its listed title is the page it is leaving. Each page's read is bounded
+    // like the focus scan, and a page not read in time keeps no title.
+    let still_loading = pages_still_loading(
+        &targets,
+        &LISTED_TITLES,
+        fetch_browser_shown_address,
+        || async { fetch_browser_cdp_targets(&state).await.ok() },
+        BROWSER_CDP_COMMAND_TIMEOUT,
+    )
+    .await;
     let pages = targets
         .into_iter()
         .map(|target| {
-            let title = normalize_browser_page_title(&target.title);
+            let title = if still_loading.contains(&target.id) {
+                None
+            } else {
+                normalize_browser_page_title(&target.title)
+            };
+            let loading = browser_page_loading(&target, &still_loading);
             let host = normalize_browser_page_host(&target.url);
             let has_history_state = history_target_id.as_deref() == Some(target.id.as_str());
             BrowserPageResponse {
@@ -1095,6 +1430,7 @@ async fn handle_browser_pages(
                 host: host.clone(),
                 label: derive_browser_page_label(title.as_deref(), &host, &target.url),
                 title,
+                loading,
                 is_active: active_page_id.as_deref() == Some(target.id.as_str()),
                 can_go_back: has_history_state && history_state.can_go_back,
                 can_go_forward: has_history_state && history_state.can_go_forward,
@@ -1102,6 +1438,7 @@ async fn handle_browser_pages(
                 kept: agent_tabs.kept.contains(&target.id),
                 agent_tab_number: agent_tabs.number_of(&target.id),
                 leftover: agent_tabs.is_leftover(&target.id),
+                left_by_run: agent_tabs.left_by_run(&target.id).map(str::to_string),
             }
         })
         .collect();
@@ -1189,6 +1526,191 @@ async fn handle_focus_browser_page(
     .map_err(|_| OriginError::unavailable("browser page focus timed out"))??;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /browser/pages/new`: one blank tab, for a chat whose browser turn has
+/// no tab of its own yet. Instafy's browser is shared by the space's chats, so
+/// Studio gives each chat a tab, and a turn never starts on a page another
+/// chat left there. The tab opens behind the one on screen: whoever watches or
+/// drives keeps their page, and Studio brings the new tab forward itself when
+/// the person's view shows that chat. A blank page shows and sends nothing, so
+/// opening one asks for `browser.control` and no approval. It is refused while
+/// an agent run holds the browser (see [`new_browser_page_refusal`]), and at
+/// the limit it takes the place of the tab used least recently (see
+/// [`open_chat_browser_tab`]).
+async fn handle_open_browser_page(
+    _ready: BrowserHostReady,
+    State(state): State<AppState>,
+) -> Result<(StatusCode, Json<BrowserNewPageResponse>), OriginError> {
+    let approvals = state.browser_collaboration.approval_bridge();
+    if let Some(refusal) = new_browser_page_refusal(&approvals.read_agent_control().await) {
+        return Err(refusal);
+    }
+    let pages = filter_browser_page_targets(fetch_browser_cdp_targets(&state).await?, true);
+    let (active_page_id, agent_tab_ids) = if pages.len() >= BROWSER_NEW_PAGE_MAX_PAGES {
+        (
+            resolve_browser_active_page_id(&pages).await,
+            approvals.agent_tabs().await.tab_ids,
+        )
+    } else {
+        (None, Vec::new())
+    };
+    let id = open_chat_browser_tab(
+        &state.http_client,
+        &resolve_browser_cdp_base_url(),
+        &pages,
+        active_page_id.as_deref(),
+        &agent_tab_ids,
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(BrowserNewPageResponse { id })))
+}
+
+/// Why a new blank tab is refused now, if it is: while an agent run holds the
+/// browser (or its marker cannot be read). The run's step guard takes any page
+/// that appears during a step for a window the step opened: it closes that
+/// page and fails the step. A new tab then would end another chat's step, and
+/// leave this chat's turn bound to a tab that is gone. Studio says the browser
+/// is busy instead.
+fn new_browser_page_refusal(
+    agent_control: &crate::browser_approval::AgentControlMarkerObservation,
+) -> Option<OriginError> {
+    (!matches!(
+        agent_control,
+        crate::browser_approval::AgentControlMarkerObservation::Inactive
+    ))
+    .then(|| {
+        OriginError::with_report(
+            StatusCode::CONFLICT,
+            BROWSER_NEW_PAGE_IN_USE_CODE,
+            "Instafy's browser is busy with another task",
+            serde_json::json!({}),
+        )
+    })
+}
+
+/// The tab used least recently, which makes room for a chat's new tab: the
+/// browser lists its tabs by last use, newest first. Never the tab on screen,
+/// the one used last, or one of Octo's (a kept or leftover one included).
+fn least_recently_used_browser_page(
+    pages: &[BrowserCdpTargetDescriptor],
+    active_page_id: Option<&str>,
+    agent_tab_ids: &[String],
+) -> Option<String> {
+    pages
+        .iter()
+        .skip(1)
+        .rev()
+        .find(|page| Some(page.id.as_str()) != active_page_id && !agent_tab_ids.contains(&page.id))
+        .map(|page| page.id.clone())
+}
+
+/// The browser's own CDP endpoint, as `/json/version` names it, when it is a
+/// plain loopback websocket on the CDP port Instafy's browser listens on.
+fn browser_cdp_websocket_url(raw: &str, cdp_base_url: &str) -> Result<String, OriginError> {
+    let refused = || OriginError::unavailable("browser cdp endpoint is not the local browser");
+    let parsed = reqwest::Url::parse(raw.trim()).map_err(|_| refused())?;
+    let base = reqwest::Url::parse(cdp_base_url).map_err(|_| refused())?;
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    if parsed.scheme() != "ws"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]" | "::1")
+        || parsed.port_or_known_default() != base.port_or_known_default()
+        || !parsed.path().starts_with("/devtools/browser/")
+    {
+        return Err(refused());
+    }
+    Ok(parsed.to_string())
+}
+
+/// A chat's own tab: `about:blank` in a new tab of the browser at
+/// `cdp_base_url`, behind the tab on screen; returns its target id. Once the
+/// browser has [`BROWSER_NEW_PAGE_MAX_PAGES`] tabs, the tab used least
+/// recently closes once the new one is open: each chat keeps a tab, nobody
+/// closes one by hand, and the browser brings its tabs back when it starts
+/// again under new ids no chat knows, so they would otherwise pile up until no
+/// chat could get one. A chat whose tab closed gets a new one next time.
+async fn open_chat_browser_tab(
+    client: &reqwest::Client,
+    cdp_base_url: &str,
+    pages: &[BrowserCdpTargetDescriptor],
+    active_page_id: Option<&str>,
+    agent_tab_ids: &[String],
+) -> Result<String, OriginError> {
+    let make_room = if pages.len() >= BROWSER_NEW_PAGE_MAX_PAGES {
+        Some(
+            least_recently_used_browser_page(pages, active_page_id, agent_tab_ids).ok_or_else(
+                || {
+                    OriginError::with_report(
+                        StatusCode::CONFLICT,
+                        BROWSER_NEW_PAGE_LIMIT_CODE,
+                        "Instafy's browser has too many tabs open to add another",
+                        serde_json::json!({}),
+                    )
+                },
+            )?,
+        )
+    } else {
+        None
+    };
+    let version_url = format!("{cdp_base_url}/json/version");
+    let browser_websocket = timeout(BROWSER_CDP_COMMAND_TIMEOUT, async {
+        let response = client.get(version_url).send().await.map_err(|error| {
+            OriginError::unavailable(format!("browser cdp unavailable: {error}"))
+        })?;
+        let status = response.status();
+        let body = read_bounded_http_body(
+            response,
+            BROWSER_CDP_VERSION_BODY_MAX_BYTES,
+            "browser cdp version",
+        )
+        .await?;
+        if !status.is_success() {
+            return Err(OriginError::unavailable(format!(
+                "browser cdp version unavailable ({status}): {}",
+                bounded_error_preview(&body)
+            )));
+        }
+        serde_json::from_slice::<BrowserCdpVersion>(&body)
+            .map(|version| version.websocket_debugger_url)
+            .map_err(|error| {
+                OriginError::unavailable(format!("invalid browser cdp version: {error}"))
+            })
+    })
+    .await
+    .map_err(|_| OriginError::unavailable("browser cdp version timed out"))??;
+    let browser_websocket = browser_cdp_websocket_url(&browser_websocket, cdp_base_url)?;
+    let created = send_browser_cdp_command(
+        &browser_websocket,
+        "Target.createTarget",
+        serde_json::json!({ "url": "about:blank", "background": true }),
+    )
+    .await?;
+    let id = created
+        .get("targetId")
+        .and_then(JsonValue::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    if !valid_browser_action_page_id(id) {
+        return Err(OriginError::unavailable(
+            "browser cdp opened a tab without a usable id",
+        ));
+    }
+    if let Some(oldest) = make_room {
+        // A tab that does not close leaves one more open, and the next new
+        // tab tries again.
+        if let Err(error) = send_browser_cdp_command(
+            &browser_websocket,
+            "Target.closeTarget",
+            serde_json::json!({ "targetId": oldest }),
+        )
+        .await
+        {
+            warn!(%error, "Shared Browser could not close the tab used least recently");
+        }
+    }
+    Ok(id.to_string())
 }
 
 fn browser_history_destination(
@@ -1291,6 +1813,49 @@ async fn handle_browser_page_command(
         }
     }
 
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /browser/pages/:page_id/end-pause`: a Stop ended the turn that
+/// paused on a person's fields or step, so the outlines that pause drew on
+/// the page come off. The Stop itself went to the controller and stopped the
+/// turn; this only puts the page's own outline styles back, sends it no
+/// input, reads nothing of it and needs no approval. It asks for
+/// `browser.control`, and acts only for the person the pause asked, on the
+/// page's latest pause ([`pause_is_the_pages_latest`]): never another
+/// person's pause, another page's, or one a later pause replaced.
+async fn handle_end_browser_human_input(
+    _ready: BrowserHostReady,
+    State(state): State<AppState>,
+    Extension(claims): Extension<OriginClaims>,
+    Path(params): Path<BrowserTargetPathParams>,
+    Json(request): Json<BrowserHumanInputEndRequest>,
+) -> Result<StatusCode, OriginError> {
+    let page_id = params.page_id.trim();
+    if !valid_browser_action_page_id(page_id) {
+        return Err(OriginError::bad_request("page id is required"));
+    }
+    let actions = read_browser_actions(&browser_actions_file_path(), 0)
+        .await
+        .map(|log| log.actions)
+        .unwrap_or_default();
+    if !pause_is_the_pages_latest(&actions, page_id, request.handoff_id.trim(), &claims.sub) {
+        return Err(OriginError::conflict(
+            "this page waits on no such pause of yours",
+        ));
+    }
+
+    let targets = fetch_browser_cdp_targets(&state).await?;
+    let websocket_url = targets
+        .iter()
+        .find(|target| target.id == page_id)
+        .ok_or_else(|| OriginError::not_found("browser page not found"))?
+        .websocket_debugger_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .ok_or_else(|| OriginError::unavailable("browser page CDP endpoint is unavailable"))?;
+    clear_human_input_highlights(websocket_url).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1498,6 +2063,214 @@ mod tests {
             .expect("request local HTTP server")
     }
 
+    /// A browser's CDP port, as much of it as opening a tab uses: its
+    /// `/json/version` names its own websocket, which answers
+    /// `Target.createTarget`. Each command it receives is sent on `commands`.
+    async fn fake_cdp_browser(
+        target_id: &'static str,
+    ) -> (String, tokio::sync::mpsc::UnboundedReceiver<JsonValue>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind fake CDP");
+        let port = listener.local_addr().expect("fake CDP address").port();
+        let (commands, received) = tokio::sync::mpsc::unbounded_channel::<JsonValue>();
+        let router = Router::new()
+            .route(
+                "/json/version",
+                get(move || async move {
+                    Json(serde_json::json!({
+                        "Browser": "Chrome/140.0.0.0",
+                        "webSocketDebuggerUrl": format!("ws://127.0.0.1:{port}/devtools/browser/fake"),
+                    }))
+                }),
+            )
+            .route(
+                "/devtools/browser/fake",
+                get(move |ws: WebSocketUpgrade| async move {
+                    ws.on_upgrade(move |mut socket| async move {
+                        while let Some(Ok(WsMessage::Text(text))) = socket.next().await {
+                            let command: JsonValue =
+                                serde_json::from_str(&text).expect("CDP command JSON");
+                            let id = command["id"].clone();
+                            let _ = commands.send(command);
+                            let reply = serde_json::json!({ "id": id, "result": { "targetId": target_id } });
+                            if socket.send(WsMessage::Text(reply.to_string())).await.is_err() {
+                                break;
+                            }
+                        }
+                    })
+                }),
+            );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        (format!("http://127.0.0.1:{port}"), received)
+    }
+
+    /// Local drive, Oct 29: a new chat's browser turn started on the page
+    /// another chat had left on screen. A chat's first browser turn now gets a
+    /// blank tab of its own, opened behind the one on screen.
+    #[tokio::test]
+    async fn a_new_tab_opens_blank_behind_the_tab_on_screen() {
+        let (cdp_base_url, mut commands) = fake_cdp_browser("NEW-TAB-1").await;
+        let id = open_chat_browser_tab(&reqwest::Client::new(), &cdp_base_url, &[], None, &[])
+            .await
+            .expect("open a blank tab");
+        assert_eq!(id, "NEW-TAB-1");
+        let command = commands.recv().await.expect("one CDP command");
+        assert_eq!(command["method"], "Target.createTarget");
+        assert_eq!(
+            command["params"],
+            serde_json::json!({ "url": "about:blank", "background": true })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_tab_without_a_usable_id_is_an_error() {
+        let (cdp_base_url, _commands) = fake_cdp_browser("../NOT AN ID").await;
+        assert!(
+            open_chat_browser_tab(&reqwest::Client::new(), &cdp_base_url, &[], None, &[])
+                .await
+                .is_err()
+        );
+    }
+
+    /// While Octo works in another chat's tab, a tab that appears during its
+    /// step is closed as a window the step opened, and the step fails. So a
+    /// new tab is refused then (also when the run's marker cannot be read),
+    /// with a code Studio words plainly.
+    #[tokio::test]
+    async fn a_new_tab_waits_for_an_agent_run_to_let_go_of_the_browser() {
+        use crate::browser_approval::{AgentControlMarker, AgentControlMarkerObservation};
+        async fn refusal_body(refusal: Option<OriginError>) -> (StatusCode, JsonValue) {
+            let response = refusal.expect("a refusal").into_response();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("refusal body");
+            (
+                status,
+                serde_json::from_slice(&bytes).expect("refusal JSON"),
+            )
+        }
+        let marker = AgentControlMarker {
+            version: 2,
+            owner_id: "owner-1".to_string(),
+            run_id: "run-1".to_string(),
+            initiator_user_id: "user-1".to_string(),
+            browser_page_id: "PAGE-OTHER-CHAT".to_string(),
+            display_name: "Octo".to_string(),
+            expires_at_ms: u64::MAX,
+        };
+        for agent_control in [
+            AgentControlMarkerObservation::Active(marker),
+            AgentControlMarkerObservation::Unavailable("unreadable".to_string()),
+        ] {
+            let (status, body) = refusal_body(new_browser_page_refusal(&agent_control)).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(body["code"], "browser_in_use");
+        }
+        assert!(new_browser_page_refusal(&AgentControlMarkerObservation::Inactive).is_none());
+    }
+
+    /// Each chat keeps a tab, and the browser brings its tabs back when it
+    /// starts again, with new ids no chat knows. So at the limit a new chat's
+    /// tab takes the place of the tab used least recently (the browser lists
+    /// its tabs by last use, newest first), never the tab on screen, the one
+    /// used last, or one of Octo's; there is no other way to close one.
+    #[tokio::test]
+    async fn a_new_tab_at_the_limit_takes_the_place_of_the_tab_used_least_recently() {
+        let page = |id: String| BrowserCdpTargetDescriptor {
+            id,
+            target_type: "page".to_string(),
+            title: String::new(),
+            url: "https://example.com/".to_string(),
+            websocket_debugger_url: None,
+        };
+        // Newest first: TAB-0 was used last, TAB-23 longest ago.
+        let pages: Vec<_> = (0..BROWSER_NEW_PAGE_MAX_PAGES)
+            .map(|index| page(format!("TAB-{index}")))
+            .collect();
+        let (cdp_base_url, mut commands) = fake_cdp_browser("NEW-TAB-1").await;
+        let client = reqwest::Client::new();
+        let id = open_chat_browser_tab(&client, &cdp_base_url, &pages, Some("TAB-0"), &[])
+            .await
+            .expect("a tab at the limit");
+        assert_eq!(id, "NEW-TAB-1");
+        let created = commands.recv().await.expect("the new tab");
+        assert_eq!(created["method"], "Target.createTarget");
+        let closed = commands.recv().await.expect("room made");
+        assert_eq!(closed["method"], "Target.closeTarget");
+        assert_eq!(
+            closed["params"],
+            serde_json::json!({ "targetId": "TAB-23" })
+        );
+
+        // Never the tab on screen, the one used last, or one of Octo's.
+        let octo = vec!["TAB-23".to_string(), "TAB-22".to_string()];
+        assert_eq!(
+            least_recently_used_browser_page(&pages, Some("TAB-21"), &octo).as_deref(),
+            Some("TAB-20")
+        );
+        let two = vec![page("TAB-0".to_string()), page("TAB-1".to_string())];
+        assert_eq!(
+            least_recently_used_browser_page(&two, None, &[]).as_deref(),
+            Some("TAB-1")
+        );
+        assert_eq!(
+            least_recently_used_browser_page(&two, Some("TAB-1"), &[]),
+            None
+        );
+
+        // Below the limit, nothing closes.
+        let (cdp_base_url, mut commands) = fake_cdp_browser("NEW-TAB-2").await;
+        open_chat_browser_tab(&client, &cdp_base_url, &pages[1..], None, &[])
+            .await
+            .expect("a tab below the limit");
+        assert_eq!(
+            commands.recv().await.expect("the new tab")["method"],
+            "Target.createTarget"
+        );
+        assert!(commands.try_recv().is_err());
+
+        // A browser with no tab to spare refuses, in a code Studio words.
+        let (cdp_base_url, _commands) = fake_cdp_browser("NEW-TAB-3").await;
+        let ids: Vec<String> = pages.iter().map(|page| page.id.clone()).collect();
+        let refused = open_chat_browser_tab(&client, &cdp_base_url, &pages, Some("TAB-0"), &ids)
+            .await
+            .expect_err("no tab to spare");
+        let response = refused.into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("refusal body");
+        let body: JsonValue = serde_json::from_slice(&bytes).expect("refusal JSON");
+        assert_eq!(body["code"], "browser_tab_limit");
+    }
+
+    #[test]
+    fn only_the_local_browser_endpoint_opens_tabs() {
+        let base = "http://127.0.0.1:9223";
+        assert_eq!(
+            browser_cdp_websocket_url("ws://127.0.0.1:9223/devtools/browser/ABC", base)
+                .expect("the browser's own endpoint"),
+            "ws://127.0.0.1:9223/devtools/browser/ABC"
+        );
+        for refused in [
+            "ws://attacker.test:9223/devtools/browser/ABC",
+            "ws://127.0.0.1:9999/devtools/browser/ABC",
+            "wss://127.0.0.1:9223/devtools/browser/ABC",
+            "ws://user:pass@127.0.0.1:9223/devtools/browser/ABC",
+            "ws://127.0.0.1:9223/devtools/page/ABC",
+            "not a url",
+        ] {
+            assert!(
+                browser_cdp_websocket_url(refused, base).is_err(),
+                "{refused}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn bounded_http_body_rejects_declared_and_streamed_oversize_responses() {
         let declared = local_http_response(b"123456789", true).await;
@@ -1588,12 +2361,134 @@ mod tests {
         })
     }
 
+    /// A local test, Nov 20: a Stop during a sign-in pause stopped the turn at
+    /// once, and the page kept its outlined fields. The pause a Stop ended
+    /// loses its outlines: the page's latest pause, for the person it asked.
+    #[test]
+    fn a_stopped_pause_is_ended_only_as_the_pages_latest_and_only_for_its_person() {
+        const HANDOFF: &str = "00000000-0000-4000-8000-000000000001";
+        const PERSON: &str = "00000000-0000-4000-8000-000000000003";
+        let action =
+            |value: JsonValue| parse_browser_action_line(&value.to_string()).expect("a log line");
+        let step = |kind: &str, page: &str| {
+            action(serde_json::json!({ "seq": 2, "type": kind, "pageId": page }))
+        };
+        let pause = || action(human_input_action_fixture());
+        let later_pause = || {
+            let mut value = human_input_action_fixture();
+            value["humanInputRequest"]["handoffId"] =
+                serde_json::json!("00000000-0000-4000-8000-000000000009");
+            action(value)
+        };
+
+        let log = vec![step("click", "page-1"), pause()];
+        assert!(pause_is_the_pages_latest(&log, "page-1", HANDOFF, PERSON));
+        // What another chat's turn does in its own tab changes nothing here.
+        let log = vec![
+            pause(),
+            step("nav_result", "page-2"),
+            step("click", "page-1"),
+        ];
+        assert!(pause_is_the_pages_latest(&log, "page-1", HANDOFF, PERSON));
+
+        // Never another person's pause, another page's, or one no log holds.
+        let log = vec![pause()];
+        assert!(!pause_is_the_pages_latest(
+            &log,
+            "page-1",
+            HANDOFF,
+            "00000000-0000-4000-8000-000000000004"
+        ));
+        assert!(!pause_is_the_pages_latest(&log, "page-2", HANDOFF, PERSON));
+        assert!(!pause_is_the_pages_latest(&[], "page-1", HANDOFF, PERSON));
+        // A later pause on the page took its place: that one's outlines stay.
+        let log = vec![pause(), later_pause()];
+        assert!(!pause_is_the_pages_latest(&log, "page-1", HANDOFF, PERSON));
+        // The page was read again or moved on: a later turn has it, and the
+        // outlines went with that reading.
+        for moved in ["nav_result", "navigate"] {
+            let log = vec![pause(), step(moved, "page-1")];
+            assert!(
+                !pause_is_the_pages_latest(&log, "page-1", HANDOFF, PERSON),
+                "{moved}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ending_a_pause_sends_the_page_only_the_fixed_outline_script() {
+        let (base, mut commands) = fake_cdp_browser("page-1").await;
+        let socket = format!("{}/devtools/browser/fake", base.replacen("http", "ws", 1));
+        clear_human_input_highlights(&socket)
+            .await
+            .expect("the page answers");
+        let command = commands.recv().await.expect("one command");
+        assert_eq!(command["method"], "Runtime.evaluate");
+        assert_eq!(
+            command["params"]["expression"],
+            CLEAR_HUMAN_INPUT_HIGHLIGHTS_SCRIPT
+        );
+        assert_eq!(command["params"]["returnByValue"], false);
+        assert_eq!(command["params"]["userGesture"], false);
+        assert!(commands.try_recv().is_err(), "nothing else is sent");
+        // It takes nothing in and reads nothing of the page but the outlines
+        // the pause recorded.
+        for word in [
+            "fetch(",
+            "XMLHttpRequest",
+            "document.cookie",
+            ".value",
+            "innerText",
+            "textContent",
+            "return ",
+        ] {
+            assert!(
+                !CLEAR_HUMAN_INPUT_HIGHLIGHTS_SCRIPT.contains(word),
+                "{word}"
+            );
+        }
+    }
+
+    /// The browser tools take a pause's outlines off before a page is next
+    /// read; ending a stopped pause takes the same steps.
+    #[test]
+    fn ending_a_pause_takes_the_browser_tools_own_steps() {
+        let tools = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../runtime-agent/assets/shared-browser-cli.js"
+        ))
+        .expect("the browser tools");
+        let start = tools
+            .find("async function clearHumanInputHighlights(page) {")
+            .expect("the tools' own clearing");
+        let body_start = start
+            + tools[start..]
+                .find("page.evaluate(() => {")
+                .expect("its page step")
+            + "page.evaluate(() => {".len();
+        let body_end = body_start + tools[body_start..].find("\n  });").expect("the step's end");
+        let squeeze = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let ours = CLEAR_HUMAN_INPUT_HIGHLIGHTS_SCRIPT
+            .strip_prefix("(() => {")
+            .and_then(|script| script.strip_suffix("})()"))
+            .expect("one function, called once");
+        assert_eq!(squeeze(ours), squeeze(&tools[body_start..body_end]));
+    }
+
     #[test]
     fn browser_actions_preserve_only_page_bound_human_input_guidance() {
         let mut value = human_input_action_fixture();
         let action = parse_browser_action_line(&value.to_string()).expect("valid handoff");
         let response = serde_json::to_value(action).expect("serialize handoff");
         assert_eq!(response["humanInputRequest"], value["humanInputRequest"]);
+        assert!(response["humanInputRequest"].get("kind").is_none());
+        // A pause on a cookie notice the browser could not decline says so, for
+        // Studio to ask the person to answer it.
+        let mut notice = human_input_action_fixture();
+        notice["humanInputRequest"]["kind"] = serde_json::json!("cookies");
+        let action = parse_browser_action_line(&notice.to_string()).expect("valid notice handoff");
+        let response = serde_json::to_value(action).expect("serialize notice handoff");
+        assert_eq!(response["humanInputRequest"], notice["humanInputRequest"]);
 
         value["pageId"] = serde_json::json!("other-page");
         assert!(parse_browser_action_line(&value.to_string()).is_none());
@@ -1639,6 +2534,9 @@ mod tests {
                 serde_json::json!([{"label": "Field", "value": "must not be forwarded"}]),
             ),
             ("instructions", serde_json::json!("must not be forwarded")),
+            ("kind", serde_json::json!("fields")),
+            ("kind", serde_json::json!("")),
+            ("kind", serde_json::json!(true)),
         ] {
             let mut value = human_input_action_fixture();
             value["humanInputRequest"][key] = invalid;
@@ -1868,13 +2766,15 @@ mod tests {
                 "viewportOnly": true,
                 "rfb": {
                     "renderScale": 1.0,
-                    "maxFramebufferPixels": 8294400
+                    "maxFramebufferPixels": 8294400,
+                    "viewOnly": true
                 },
                 "controls": {
                     "navigate": true,
                     "history": true,
                     "reload": true,
-                    "focusPage": true
+                    "focusPage": true,
+                    "newPage": true
                 }
             })
         );
@@ -1961,6 +2861,7 @@ mod tests {
             host: "example.com".to_string(),
             label: "Example".to_string(),
             title: Some("Example".to_string()),
+            loading: false,
             is_active: true,
             can_go_back: true,
             can_go_forward: false,
@@ -1968,6 +2869,7 @@ mod tests {
             kept: false,
             agent_tab_number: None,
             leftover: false,
+            left_by_run: None,
         };
         let value = serde_json::to_value(page).expect("serialize browser page");
         assert_eq!(
@@ -1979,11 +2881,37 @@ mod tests {
             Some(false)
         );
         assert!(value.get("can_go_back").is_none());
+        // Whether the tab is still on its way is listed when it is not, too.
+        assert_eq!(value.get("loading"), Some(&serde_json::json!(false)));
         // A page that is not one of Octo's tabs carries no badge fields.
         assert!(value.get("openedBy").is_none());
         assert!(value.get("kept").is_none());
         assert!(value.get("agentTabNumber").is_none());
         assert!(value.get("leftover").is_none());
+        assert!(value.get("leftByRun").is_none());
+    }
+
+    #[test]
+    fn a_tab_a_run_left_its_chat_names_that_run_in_the_page_list() {
+        let page = BrowserPageResponse {
+            id: "page-4".to_string(),
+            url: "https://www.trams.example/planner".to_string(),
+            host: "www.trams.example".to_string(),
+            label: "Planner".to_string(),
+            title: None,
+            loading: false,
+            is_active: true,
+            can_go_back: false,
+            can_go_forward: false,
+            opened_by: None,
+            kept: false,
+            agent_tab_number: None,
+            leftover: false,
+            left_by_run: Some("7a1f6f0e-2c4b-4c1e-9a43-0d6c2b1e5f10".to_string()),
+        };
+        let value = serde_json::to_value(page).expect("serialize browser page");
+        assert_eq!(value["leftByRun"], "7a1f6f0e-2c4b-4c1e-9a43-0d6c2b1e5f10");
+        assert!(value.get("openedBy").is_none());
     }
 
     #[test]
@@ -1994,6 +2922,7 @@ mod tests {
             host: "example.com".to_string(),
             label: "Example".to_string(),
             title: None,
+            loading: false,
             is_active: false,
             can_go_back: false,
             can_go_forward: false,
@@ -2001,6 +2930,7 @@ mod tests {
             kept: true,
             agent_tab_number: Some(2),
             leftover: false,
+            left_by_run: None,
         };
         let value = serde_json::to_value(page).expect("serialize browser page");
         assert_eq!(value["openedBy"], "agent");
@@ -2015,6 +2945,7 @@ mod tests {
             host: "example.com".to_string(),
             label: "Example".to_string(),
             title: None,
+            loading: false,
             is_active: false,
             can_go_back: false,
             can_go_forward: false,
@@ -2022,6 +2953,7 @@ mod tests {
             kept: false,
             agent_tab_number: None,
             leftover: true,
+            left_by_run: None,
         };
         let value = serde_json::to_value(earlier).expect("serialize browser page");
         assert_eq!(value["openedBy"], "agent");
@@ -2136,6 +3068,423 @@ mod tests {
                 "{title}"
             );
         }
+    }
+
+    // A local test: Studio's reading row said "Opening visitlisboa.com…" for
+    // as long as Octo read an svg shown on its own. Its tab lists the bare
+    // media type as its title, so the page list gives it no title, as it
+    // gives none to a tab still on its way. Only the second is loading.
+    #[test]
+    fn a_page_is_loading_only_while_its_title_is_the_one_it_is_leaving() {
+        let target = |url: &str, title: &str| BrowserCdpTargetDescriptor {
+            id: "page".to_string(),
+            target_type: "page".to_string(),
+            title: title.to_string(),
+            url: url.to_string(),
+            websocket_debugger_url: None,
+        };
+        let none = HashSet::new();
+        let leaving = HashSet::from(["page".to_string()]);
+        // On its way from the blank tab: the blank tab's title, or none.
+        for title in ["about:blank", "", " "] {
+            assert!(
+                browser_page_loading(&target("https://www.visitporto.travel/", title), &none),
+                "{title:?}"
+            );
+        }
+        // On its way from another page, whose title it still lists.
+        assert!(browser_page_loading(
+            &target("https://www.metrodoporto.pt/", "Livraria Lello & Co"),
+            &leaving
+        ));
+        // Arrived: a title of its own, its address, or a bare media type,
+        // which names nothing and so is no title to show.
+        for title in [
+            "Visit Lisboa",
+            "www.visitlisboa.com/logo.svg",
+            "image/svg+xml",
+        ] {
+            assert!(
+                !browser_page_loading(
+                    &target("https://www.visitlisboa.com/logo.svg", title),
+                    &none
+                ),
+                "{title}"
+            );
+        }
+        assert_eq!(normalize_browser_page_title("image/svg+xml"), None);
+        // A blank tab is on its way nowhere.
+        assert!(!browser_page_loading(
+            &target("about:blank", "about:blank"),
+            &none
+        ));
+        assert!(!browser_page_loading(&target("about:blank", ""), &leaving));
+    }
+
+    // A local test: a tab's title read "Modular Laptops &amp; PCs". DevTools'
+    // tab list escapes every title for HTML.
+    #[test]
+    fn a_title_from_the_tab_list_reads_as_the_page_set_it() {
+        let listed = |title: &str| BrowserCdpTargetDescriptor {
+            id: "page".to_string(),
+            target_type: "page".to_string(),
+            title: title.to_string(),
+            url: "https://frame.example/".to_string(),
+            websocket_debugger_url: None,
+        };
+        let normalized = normalize_browser_cdp_targets(vec![
+            listed("Modular Laptops &amp; PCs"),
+            listed("&lt;b&gt; &quot;Fish&quot; &amp; &#39;Chips&#39;"),
+            // A page whose own title says "&amp;" is listed as "&amp;amp;".
+            listed("AT&amp;amp;T"),
+            // Only the listing's own escapes are read back.
+            listed("Q&A &nbsp; &amp"),
+        ]);
+        let titles: Vec<_> = normalized
+            .iter()
+            .map(|target| target.title.as_str())
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "Modular Laptops & PCs",
+                "<b> \"Fish\" & 'Chips'",
+                "AT&amp;T",
+                "Q&A &nbsp; &amp",
+            ]
+        );
+        let title = normalize_browser_page_title(&normalized[0].title);
+        assert_eq!(title.as_deref(), Some("Modular Laptops & PCs"));
+        assert_eq!(
+            derive_browser_page_label(title.as_deref(), "frame.example", "https://frame.example/"),
+            "Modular Laptops & PCs"
+        );
+    }
+
+    // Checked against Chromium 149 with a local page that answers after 6 s:
+    // while a tab on one page loads another, DevTools lists the new address
+    // with the title of the page it is leaving ("metrodoporto.pt" next to the
+    // bookshop's title), and the tab's history still shows the page it is
+    // leaving, until the new page arrives.
+    #[tokio::test]
+    async fn a_page_still_loading_another_address_has_no_title_of_its_own() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const LELLO: &str = "https://www.livrarialello.pt/";
+        const METRO: &str = "https://www.metrodoporto.pt/";
+        const METRO_LINES: &str = "https://www.metrodoporto.pt/lines";
+        let listed = Mutex::new(HashMap::new());
+        let reads = AtomicUsize::new(0);
+        let shown_now = Mutex::new(Some(LELLO.to_string()));
+        let shown = |_websocket_url: String| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            let shown = shown_now.lock().unwrap().clone();
+            async move { shown }
+        };
+        let page = |url: &str, title: &str| {
+            vec![BrowserCdpTargetDescriptor {
+                id: "page".to_string(),
+                target_type: "page".to_string(),
+                title: title.to_string(),
+                url: url.to_string(),
+                websocket_debugger_url: Some("ws://127.0.0.1:9/devtools/page/page".to_string()),
+            }]
+        };
+        let loading = |targets: Vec<BrowserCdpTargetDescriptor>| {
+            let listed = &listed;
+            let shown = &shown;
+            async move {
+                let again = targets.clone();
+                pages_still_loading(
+                    &targets,
+                    listed,
+                    shown,
+                    || async move { Some(again) },
+                    BROWSER_CDP_COMMAND_TIMEOUT,
+                )
+                .await
+                .contains("page")
+            }
+        };
+
+        // On the bookshop's page: its own title. A steady list reads nothing.
+        assert!(!loading(page(LELLO, "Livraria Lello & Co")).await);
+        assert!(!loading(page(LELLO, "Livraria Lello & Co")).await);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+        // Loading the metro's page: the title is the bookshop's, read again
+        // until the page arrives.
+        assert!(loading(page(METRO, "Livraria Lello & Co")).await);
+        assert!(loading(page(METRO, "Livraria Lello & Co")).await);
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
+        *shown_now.lock().unwrap() = Some(METRO.to_string());
+        assert!(!loading(page(METRO, "Metro do Porto")).await);
+
+        // Another page of the same site with the same title: hidden while it
+        // loads, its own once it arrives.
+        assert!(loading(page(METRO_LINES, "Metro do Porto")).await);
+        *shown_now.lock().unwrap() = Some(METRO_LINES.to_string());
+        assert!(!loading(page(METRO_LINES, "Metro do Porto")).await);
+
+        // A page whose history cannot be read keeps no title, and is read
+        // again on the next list until a read confirms it: the title may be
+        // the page it is leaving.
+        *shown_now.lock().unwrap() = None;
+        assert!(loading(page(LELLO, "Livraria Lello & Co")).await);
+        let before = reads.load(Ordering::SeqCst);
+        assert!(loading(page(LELLO, "Livraria Lello & Co")).await);
+        assert_eq!(reads.load(Ordering::SeqCst), before + 1);
+        *shown_now.lock().unwrap() = Some(LELLO.to_string());
+        assert!(!loading(page(LELLO, "Livraria Lello & Co")).await);
+
+        // One with no title of its own is not read at all.
+        let before = reads.load(Ordering::SeqCst);
+        assert!(!loading(page(METRO, "about:blank")).await);
+        assert!(!loading(page(METRO, "")).await);
+        assert_eq!(reads.load(Ordering::SeqCst), before);
+    }
+
+    // A local test: while a comparison read reviews in several tabs, the
+    // reading row showed PCWorld's title next to tomshardware.com for 2.6 s.
+    // The tab list was read in one 2 s budget for every tab in turn, and when
+    // it ran out, every listed title was shown, the one the tab was leaving
+    // included.
+    #[tokio::test]
+    async fn a_tab_whose_history_does_not_answer_in_time_has_no_title_and_holds_up_no_other() {
+        const TOMS: &str = "https://www.tomshardware.com/laptops/framework-laptop-13-pro-review";
+        const FRAME: &str = "https://frame.work/at/en/laptop13pro";
+        let listed = Mutex::new(HashMap::new());
+        let target = |id: &str, url: &str, title: &str| BrowserCdpTargetDescriptor {
+            id: id.to_string(),
+            target_type: "page".to_string(),
+            title: title.to_string(),
+            url: url.to_string(),
+            websocket_debugger_url: Some(format!("ws://127.0.0.1:9/devtools/page/{id}")),
+        };
+        // The review tab is busy loading Tom's Hardware: its history never
+        // answers. The other tab shows its own page.
+        let shown = |websocket_url: String| async move {
+            if websocket_url.ends_with("/reviews") {
+                std::future::pending::<()>().await;
+            }
+            Some(FRAME.to_string())
+        };
+        let started = std::time::Instant::now();
+        let tabs = [
+            target("reviews", TOMS, "Framework Laptop 13 Pro review | PCWorld"),
+            target("frame", FRAME, "Framework Laptop 13 Pro"),
+        ];
+        let loading = pages_still_loading(
+            &tabs,
+            &listed,
+            shown,
+            || async { Some(tabs.to_vec()) },
+            Duration::from_millis(200),
+        )
+        .await;
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(loading, HashSet::from(["reviews".to_string()]));
+        // The tab that answered is remembered as showing its own title; the
+        // one that did not is read again next time.
+        let known = listed.lock().unwrap().clone();
+        assert!(known["frame"].own);
+        assert!(!known["reviews"].own);
+
+        // A page that was steady before keeps its title when nothing changed.
+        let steady = pages_still_loading(
+            &[target("frame", FRAME, "Framework Laptop 13 Pro")],
+            &listed,
+            |_websocket_url: String| async move {
+                std::future::pending::<()>().await;
+                None
+            },
+            || async { None },
+            Duration::from_millis(200),
+        )
+        .await;
+        assert!(steady.is_empty());
+    }
+
+    // A local test: the reading row showed frame.work's title next to
+    // phoronix.com for 2.2 s. The tab list was read while the tab still showed
+    // frame.work's page, and the tab's history after Phoronix's page arrived:
+    // the title the list gave was the one the tab was leaving, and the history
+    // confirmed the address. Checked against Chromium with a page that answers
+    // 2.5 s late, reading the history 40 ms after the list.
+    #[tokio::test]
+    async fn a_page_that_arrives_between_the_list_and_the_read_keeps_no_title_until_listed_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const FRAME: &str = "https://frame.work/at/en/laptop13pro";
+        const PHORONIX: &str = "https://www.phoronix.com/review/framework-laptop-13-pro";
+        const FRAME_TITLE: &str =
+            "Framework | Framework Laptop 13 Pro: Intel Core Ultra 3 & LPCAMM2";
+        const PHORONIX_TITLE: &str =
+            "Framework Laptop 13 Pro: Aiming To Be One Of The Best Upgradeable Linux Laptops";
+        let listed = Mutex::new(HashMap::new());
+        let relists = AtomicUsize::new(0);
+        let tab = |url: &str, title: &str| BrowserCdpTargetDescriptor {
+            id: "reviews".to_string(),
+            target_type: "page".to_string(),
+            title: title.to_string(),
+            url: url.to_string(),
+            websocket_debugger_url: Some("ws://127.0.0.1:9/devtools/page/reviews".to_string()),
+        };
+        // Steady on frame.work's page.
+        let frame = [tab(FRAME, FRAME_TITLE)];
+        let shown_frame = |_websocket_url: String| async { Some(FRAME.to_string()) };
+        assert!(pages_still_loading(
+            &frame,
+            &listed,
+            shown_frame,
+            || async { Some(frame.to_vec()) },
+            BROWSER_CDP_COMMAND_TIMEOUT
+        )
+        .await
+        .is_empty());
+        // Listed while Phoronix's page was on its way; by the read, it had
+        // arrived, with no title of its own yet. Listed again: its own.
+        let leaving = [tab(PHORONIX, FRAME_TITLE)];
+        let shown_phoronix = |_websocket_url: String| async { Some(PHORONIX.to_string()) };
+        let loading = pages_still_loading(
+            &leaving,
+            &listed,
+            shown_phoronix,
+            || {
+                relists.fetch_add(1, Ordering::SeqCst);
+                async {
+                    Some(vec![tab(
+                        PHORONIX,
+                        "www.phoronix.com/review/framework-laptop-13-pro",
+                    )])
+                }
+            },
+            BROWSER_CDP_COMMAND_TIMEOUT,
+        )
+        .await;
+        assert_eq!(
+            loading,
+            HashSet::from(["reviews".to_string()]),
+            "the title it was leaving is not shown"
+        );
+        assert_eq!(relists.load(Ordering::SeqCst), 1);
+        // The next list names it by its own title, and keeps it.
+        let arrived = [tab(PHORONIX, PHORONIX_TITLE)];
+        assert!(pages_still_loading(
+            &arrived,
+            &listed,
+            shown_phoronix,
+            || async { Some(arrived.to_vec()) },
+            BROWSER_CDP_COMMAND_TIMEOUT
+        )
+        .await
+        .is_empty());
+        // A list that cannot be read again confirms nothing.
+        let elsewhere = [tab(FRAME, FRAME_TITLE)];
+        assert_eq!(
+            pages_still_loading(
+                &elsewhere,
+                &listed,
+                shown_frame,
+                || async { None },
+                BROWSER_CDP_COMMAND_TIMEOUT
+            )
+            .await,
+            HashSet::from(["reviews".to_string()])
+        );
+        // A steady list reads nothing and lists nothing again.
+        let before = relists.load(Ordering::SeqCst);
+        assert!(pages_still_loading(
+            &arrived,
+            &listed,
+            shown_phoronix,
+            || async { Some(arrived.to_vec()) },
+            BROWSER_CDP_COMMAND_TIMEOUT
+        )
+        .await
+        .is_empty());
+        assert!(pages_still_loading(
+            &arrived,
+            &listed,
+            shown_phoronix,
+            || {
+                relists.fetch_add(1, Ordering::SeqCst);
+                async { None }
+            },
+            BROWSER_CDP_COMMAND_TIMEOUT
+        )
+        .await
+        .is_empty());
+        assert_eq!(relists.load(Ordering::SeqCst), before);
+    }
+
+    // The tabs a list no longer has are forgotten, and each page is judged on
+    // its own.
+    #[tokio::test]
+    async fn each_page_of_the_list_is_judged_on_its_own() {
+        let listed = Mutex::new(HashMap::new());
+        let target = |id: &str, url: &str| BrowserCdpTargetDescriptor {
+            id: id.to_string(),
+            target_type: "page".to_string(),
+            title: "Visit Porto".to_string(),
+            url: url.to_string(),
+            websocket_debugger_url: Some(format!("ws://127.0.0.1:9/devtools/page/{id}")),
+        };
+        let shown = |websocket_url: String| async move {
+            // Tab "a" shows its address; tab "b" still shows the page it left.
+            Some(if websocket_url.ends_with("/a") {
+                "https://visitporto.travel/a".to_string()
+            } else {
+                "https://visitporto.travel/".to_string()
+            })
+        };
+        let tabs = [
+            target("a", "https://visitporto.travel/a"),
+            target("b", "https://visitporto.travel/b"),
+        ];
+        let loading = pages_still_loading(
+            &tabs,
+            &listed,
+            shown,
+            || async { Some(tabs.to_vec()) },
+            BROWSER_CDP_COMMAND_TIMEOUT,
+        )
+        .await;
+        assert_eq!(loading, HashSet::from(["b".to_string()]));
+        let tab = [target("a", "https://visitporto.travel/a")];
+        pages_still_loading(
+            &tab,
+            &listed,
+            shown,
+            || async { Some(tab.to_vec()) },
+            BROWSER_CDP_COMMAND_TIMEOUT,
+        )
+        .await;
+        assert_eq!(
+            listed.lock().unwrap().keys().cloned().collect::<Vec<_>>(),
+            vec!["a".to_string()]
+        );
+    }
+
+    // A local test: while a blank tab loaded a slow site, its title read
+    // "about:blank" next to the site's address for 27 s.
+    #[test]
+    fn a_blank_tabs_address_is_no_page_title() {
+        for title in ["about:blank", " About:Blank ", "chrome://newtab/"] {
+            assert_eq!(normalize_browser_page_title(title), None, "{title}");
+        }
+        // The tab is named by the site it is opening.
+        let title = normalize_browser_page_title("about:blank");
+        assert_eq!(
+            derive_browser_page_label(
+                title.as_deref(),
+                "visitporto.travel",
+                "https://www.visitporto.travel/"
+            ),
+            "visitporto.travel"
+        );
+        assert_eq!(
+            normalize_browser_page_title("About blank pages").as_deref(),
+            Some("About blank pages")
+        );
     }
 
     #[test]

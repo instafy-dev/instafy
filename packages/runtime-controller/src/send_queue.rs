@@ -16,6 +16,7 @@ use tokio_postgres::types::Json as PgJson;
 use tracing::warn;
 use uuid::Uuid;
 
+use crate::agent_write_scopes::normalize_agent_handle;
 use crate::auth::{authenticate_request, require_user_session, RequestContext};
 use crate::conversations::{
     build_dispatch_request_from_conversation, ensure_conversation_access,
@@ -25,6 +26,7 @@ use crate::dispatch::{
     ensure_project_prompt_access, normalize_dispatch_request, process_dispatch_prompt,
     DispatchPromptResponse,
 };
+use crate::job_trigger::JobTrigger;
 use crate::state::ControllerEvent;
 use crate::{bad_request, ensure_project_access, internal_error, not_found, ApiError, AppState};
 
@@ -107,28 +109,6 @@ struct SendQueueRestoreBody {
     target_agent_handles: Vec<String>,
     #[serde(default)]
     status: SendQueueRestoreStatus,
-}
-
-fn normalize_agent_handle(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_start_matches('@').trim().to_lowercase();
-    if trimmed.is_empty() || trimmed.len() > 20 {
-        return None;
-    }
-    if !trimmed
-        .chars()
-        .next()
-        .map(|ch| ch.is_ascii_alphanumeric())
-        .unwrap_or(false)
-    {
-        return None;
-    }
-    if !trimmed
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
-    {
-        return None;
-    }
-    Some(trimmed)
 }
 
 fn normalize_handles(handles: &[String]) -> Vec<String> {
@@ -1110,6 +1090,7 @@ pub(crate) async fn dispatch_send_queue_entry_now(
         session_id: access.session_id,
         entry_id,
         user_id: Some(actor_user_id),
+        queued_at: row.get("created_at"),
         message: message.clone(),
         entry: entry_row_to_json(&row),
     };
@@ -1124,6 +1105,7 @@ pub(crate) async fn dispatch_send_queue_entry_now(
         entry_id,
         message,
         true,
+        None,
     )
     .await
     {
@@ -1376,6 +1358,7 @@ async fn dispatch_stored_message(
     queue_entry_id: Uuid,
     message: JsonValue,
     require_lane_idle: bool,
+    queued_at: Option<DateTime<Utc>>,
 ) -> Result<DispatchPromptResponse, (StatusCode, Json<ApiError>)> {
     let mut body: ConversationPromptBody = serde_json::from_value(message)
         .map_err(|error| bad_request(format!("queued message is invalid: {error}")))?;
@@ -1396,6 +1379,15 @@ async fn dispatch_stored_message(
     request.conversation_is_new = false;
     request.expected_lane_idle = require_lane_idle;
     request.dispatch_queue_entry_id = Some(queue_entry_id);
+    // The queue takes entries only from their person's own session. A drain
+    // sends one as received when it was queued (`queued_at`); Send now, which
+    // the person presses, as received now.
+    request.trigger = JobTrigger::of_send(&state.config, context, &request.metadata).map(
+        |trigger| match queued_at {
+            Some(queued_at) => trigger.received_at(queued_at),
+            None => trigger,
+        },
+    );
     if let Some(conversation_id) = request.conversation_id {
         inject_conversation_metadata(&mut request.metadata, &conversation_id);
     }
@@ -1545,6 +1537,7 @@ async fn drain_send_queue_with_reclaim_after(
             claim.entry_id,
             claim.message.clone(),
             true,
+            Some(claim.queued_at),
         )
         .await
         {
@@ -1655,6 +1648,8 @@ struct ClaimedSendQueueEntry {
     session_id: Option<Uuid>,
     entry_id: Uuid,
     user_id: Option<Uuid>,
+    /// When the queue took the entry from its person's own session.
+    queued_at: DateTime<Utc>,
     message: JsonValue,
     entry: JsonValue,
 }
@@ -1669,6 +1664,9 @@ enum QueueClaimAttempt {
 /// Select and reserve one eligible queue entry in a short transaction. The
 /// transaction-scoped lock can safely have many waiters because no connection
 /// is retained while dispatch acquires another pool connection.
+/// The tests' shorthand for [`claim_next_send_queue_entry_with_reclaim_after`]
+/// with the default window; the drain loop passes its own.
+#[cfg(test)]
 async fn claim_next_send_queue_entry(
     state: &AppState,
     conversation_id: Uuid,
@@ -1750,8 +1748,11 @@ async fn claim_next_send_queue_entry_with_reclaim_after(
             internal_error(format!("failed to reclaim stranded dispatches: {error}"))
         })?;
 
-    let (mut lane_blocked, mut has_untargeted_active) =
-        load_active_agent_handles(&transaction, conversation_id).await?;
+    let ActiveAgentHandles {
+        handles: mut lane_blocked,
+        has_untargeted: mut has_untargeted_active,
+        waiting_for_a_computer,
+    } = load_active_agent_handles(&transaction, conversation_id).await?;
     let reservations = transaction
         .query(
             "select request, dispatched_at
@@ -1797,6 +1798,22 @@ async fn claim_next_send_queue_entry_with_reclaim_after(
         for row in &entries {
             let request = row.get::<_, PgJson<JsonValue>>("request").0;
             let targets = canonical_target_handles_from_value(&request).unwrap_or_default();
+            // An entry behind its own person's local-engine turn that still
+            // waits for their computer waits with it, and holds up nobody
+            // else's entries (crate::claude_code_lane). One with no target
+            // goes to @octo.
+            if let Some(person) = row.get::<_, Option<Uuid>>("user_id") {
+                let parked = if targets.is_empty() {
+                    waiting_for_a_computer.contains(&(person, "octo".to_string()))
+                } else {
+                    targets
+                        .iter()
+                        .any(|handle| waiting_for_a_computer.contains(&(person, handle.clone())))
+                };
+                if parked {
+                    continue;
+                }
+            }
             let eligible = if targets.is_empty() {
                 lane_blocked.is_empty()
             } else {
@@ -1864,6 +1881,7 @@ async fn claim_next_send_queue_entry_with_reclaim_after(
         session_id,
         entry_id,
         user_id,
+        queued_at: claimed.get("created_at"),
         message,
         entry: entry_row_to_json(&claimed),
     }))
@@ -1919,37 +1937,74 @@ fn active_agent_handle_from_job_payload(payload: &JsonValue) -> Option<String> {
         .and_then(normalize_agent_handle)
 }
 
-/// Active per-job agent handles for a conversation, plus whether any active
-/// job lacks its authoritative `metadata.agent.handle` (which conservatively
-/// blocks the whole queue).
+/// What keeps a conversation's agents busy for its queue's drain.
+struct ActiveAgentHandles {
+    /// The handles of the conversation's active jobs.
+    handles: HashSet<String>,
+    /// Whether an active job lacks its authoritative `metadata.agent.handle`,
+    /// which conservatively blocks the whole queue.
+    has_untargeted: bool,
+    /// The person and handle of each local-engine turn that still waits for
+    /// its person's own computer (crate::claude_code_lane), possibly for
+    /// days, and of each turn that has not started and still waits for an
+    /// earlier agent's turn of its message (crate::message_turns), which may
+    /// itself wait for that computer. Such a turn keeps only its own person's
+    /// agent busy: it is not in `handles`, and only that person's entries wait
+    /// behind it.
+    waiting_for_a_computer: HashSet<(Uuid, String)>,
+}
+
+/// The conversation's active jobs, as its queue's drain reads them.
 async fn load_active_agent_handles<C>(
     connection: &C,
     conversation_id: Uuid,
-) -> Result<(HashSet<String>, bool), (StatusCode, Json<ApiError>)>
+) -> Result<ActiveAgentHandles, (StatusCode, Json<ApiError>)>
 where
     C: tokio_postgres::GenericClient + Send,
 {
     let rows = connection
         .query(
-            "select payload from agent_jobs
+            concat!(
+                "select payload,
+                    status = 'queued' and lease_attempts = 0
+                      and (engine is not null or ",
+                crate::message_turns::waits_for_an_earlier_turn!("agent_jobs"),
+                ")
+                      as waits_for_a_computer
+             from agent_jobs
              where conversation_id = $1
-               and status in ('queued','leased')",
+               and status in ('queued','leased')"
+            ),
             &[&conversation_id],
         )
         .await
         .map_err(|error| internal_error(format!("failed to load active jobs: {error}")))?;
 
-    let mut handles = HashSet::new();
-    let mut has_untargeted = false;
+    let mut active = ActiveAgentHandles {
+        handles: HashSet::new(),
+        has_untargeted: false,
+        waiting_for_a_computer: HashSet::new(),
+    };
     for row in rows {
         let payload = row.get::<_, PgJson<JsonValue>>("payload").0;
-        if let Some(handle) = active_agent_handle_from_job_payload(&payload) {
-            handles.insert(handle);
+        let handle = active_agent_handle_from_job_payload(&payload);
+        let person = payload
+            .get("user_id")
+            .and_then(JsonValue::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok());
+        if row.get::<_, bool>("waits_for_a_computer") {
+            if let (Some(person), Some(handle)) = (person, handle.clone()) {
+                active.waiting_for_a_computer.insert((person, handle));
+                continue;
+            }
+        }
+        if let Some(handle) = handle {
+            active.handles.insert(handle);
         } else {
-            has_untargeted = true;
+            active.has_untargeted = true;
         }
     }
-    Ok((handles, has_untargeted))
+    Ok(active)
 }
 
 #[cfg(test)]
@@ -2891,6 +2946,7 @@ mod tests {
             claim.entry_id,
             claim.message,
             true,
+            None,
         )
         .await
         .map_err(|(status, Json(error))| {
@@ -3003,6 +3059,7 @@ mod tests {
             claim.entry_id,
             claim.message,
             true,
+            None,
         )
         .await
         .map_err(|(status, Json(error))| {
@@ -3108,6 +3165,7 @@ mod tests {
             entry_id,
             first_claim.message,
             true,
+            None,
         )
         .await
         .map_err(|(status, Json(error))| {
@@ -3149,6 +3207,7 @@ mod tests {
             entry_id,
             second_claim.message,
             true,
+            None,
         )
         .await
         .map_err(|(status, Json(error))| {

@@ -195,8 +195,8 @@ impl<'a> WorkspaceGit<'a> {
         self
     }
 
-    /// The workspace root of a checkout. Only checkout code (publish, stale
-    /// copy repair) asks for it; a bare repository has no workspace, and
+    /// The workspace root of a checkout. Only checkout code (publish and
+    /// working state) asks for it; a bare repository has no workspace, and
     /// asking is a programming error.
     #[track_caller]
     pub(crate) fn root(&self) -> &'a Path {
@@ -205,6 +205,15 @@ impl<'a> WorkspaceGit<'a> {
             Layout::Bare { git_dir } => {
                 panic!("the bare repository {git_dir:?} has no workspace root")
             }
+        }
+    }
+
+    /// The folder whose files the commands read: a checkout's workspace, or
+    /// the work tree a bare repository was given.
+    pub(crate) fn files_root(&self) -> Option<&'a Path> {
+        match self.layout {
+            Layout::Checkout { root } => Some(root),
+            Layout::Bare { .. } => self.work_tree,
         }
     }
 
@@ -870,7 +879,6 @@ impl<'a> WorkspaceGit<'a> {
 
 /// Bare repositories, quarantines and separate work trees: the hosted
 /// gateway's layout.
-#[cfg_attr(not(test), allow(dead_code))]
 impl<'a> WorkspaceGit<'a> {
     /// Git in the bare repository at `git_dir`, an absolute path. The
     /// repository must have been created by the server ([`Self::init_bare`]);
@@ -1099,13 +1107,11 @@ fn create_private_dir(path: &Path) -> std::io::Result<()> {
 /// [`Quarantine::promote`] moves the objects in once the push succeeded;
 /// dropping the quarantine removes it with whatever was not promoted, so a
 /// refused push leaves no object behind.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct Quarantine {
     dir: PathBuf,
     objects: PathBuf,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl Quarantine {
     /// A new quarantine under `parent`: an absolute path to an existing
     /// directory (not a link) on the same filesystem as the repositories it
@@ -1447,6 +1453,37 @@ pub fn blob_oid(content: &[u8]) -> String {
         .collect()
 }
 
+/// Copies a repository's index, or a shared index of it, with its modification time. Git compares
+/// that time with the one the index has for each file, and reads a file again only where the index is
+/// no newer, to the second. So a copy dated now hides an edit of the same size made in the second the
+/// index was written.
+pub fn copy_index(index: &Path, copy: &Path) -> std::io::Result<()> {
+    // Read first: an index written meanwhile then only makes git read more files again.
+    let written = std::fs::metadata(index)?.modified()?;
+    std::fs::copy(index, copy)?;
+    // Opened to read: the copy of an index that nobody may write is one too.
+    let copy = std::fs::File::open(copy)?;
+    if copy.metadata()?.modified()? != written {
+        copy.set_modified(written)?;
+    }
+    Ok(())
+}
+
+/// The index entry, as `git update-index --cacheinfo` takes it, that has git read `folder`, a
+/// repository nested in the work tree, as any other folder. Git takes such a folder for one entry
+/// of its own, or refuses it while it has no commit, unless its index holds something in it. This
+/// entry is for a file that is not there ([`nested_folder_marker`]), so the next `git add -A` that
+/// covers it drops it again.
+pub fn nested_folder_entry(folder: &str) -> String {
+    format!("100644,{},{}", blob_oid(b""), nested_folder_marker(folder))
+}
+
+/// The path of [`nested_folder_entry`]: a reserved name ([`crate::paths::is_reserved_path`]), so
+/// no save ever sends a file of it.
+pub fn nested_folder_marker(folder: &str) -> String {
+    format!("{folder}/.git.instafy-hidden-nested")
+}
+
 /// Largest file whose blob id a directory listing computes. Editors compare
 /// ids of text files; larger files are listed without one.
 pub const MAX_LISTED_BLOB_BYTES: u64 = 2 * 1024 * 1024;
@@ -1473,8 +1510,58 @@ pub fn workspace_file_blob_oid(
     Ok(Some(blob_oid(&content)))
 }
 
+/// What a workspace path holds, as a blob id: `Some` for a regular file,
+/// `None` when nothing is there. A folder, a link, a file larger than a save
+/// may hold ([`crate::publish_policy::MAX_PUBLISH_BLOB_BYTES`], never read
+/// whole into memory) or anything else is an error: no blob id stands for
+/// it. A turn that is stopped records this for each file it changed, and
+/// Undo puts a file back only while it still reads the same (`/git/revert`
+/// with `expected`).
+pub fn workspace_path_blob(
+    workspace: &crate::workspace_fs::WorkspaceDir,
+    relative: &str,
+) -> std::io::Result<Option<String>> {
+    let max_bytes = crate::publish_policy::MAX_PUBLISH_BLOB_BYTES;
+    match workspace.entry_kind(relative) {
+        Ok(WorkspaceEntryKind::File) => workspace_file_blob_oid(workspace, relative, max_bytes)?
+            .map(Some)
+            .ok_or_else(|| std::io::Error::other("larger than a save may hold")),
+        Ok(WorkspaceEntryKind::Directory) => Err(std::io::Error::other("a folder, not a file")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod blob_tests {
+    /// A file's blob id, nothing for a missing path, and no id at all for a
+    /// folder or a file larger than a save may hold, which is never read.
+    #[test]
+    fn a_path_reads_as_its_blob_or_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("site")).unwrap();
+        std::fs::write(dir.path().join("site/app.js"), b"hello\n").unwrap();
+        std::fs::File::create(dir.path().join("site/huge.bin"))
+            .unwrap()
+            .set_len(crate::publish_policy::MAX_PUBLISH_BLOB_BYTES + 1)
+            .unwrap();
+        let workspace = crate::workspace_fs::WorkspaceDir::open(dir.path()).unwrap();
+        assert_eq!(
+            super::workspace_path_blob(&workspace, "site/app.js").unwrap(),
+            Some(super::blob_oid(b"hello\n"))
+        );
+        assert_eq!(
+            super::workspace_path_blob(&workspace, "site/gone.js").unwrap(),
+            None
+        );
+        assert_eq!(
+            super::workspace_path_blob(&workspace, "nowhere/gone.js").unwrap(),
+            None
+        );
+        assert!(super::workspace_path_blob(&workspace, "site").is_err());
+        assert!(super::workspace_path_blob(&workspace, "site/huge.bin").is_err());
+    }
+
     #[test]
     fn blob_ids_match_git() {
         // `printf 'hello\n' | git hash-object --stdin`
@@ -1492,7 +1579,7 @@ mod blob_tests {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::io::{Read as _, Write as _};
+    use std::io::Read as _;
     use std::path::{Path, PathBuf};
 
     use super::*;
@@ -2159,14 +2246,12 @@ mod tests {
 
     /// Plain git in `dir` with the given home, outside the server's handle.
     fn git_output_env(dir: &Path, args: &[&str], home: &Path) -> std::process::Output {
-        std::process::Command::new("git")
+        crate::test_support::plain_git()
             .current_dir(dir)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("XDG_CONFIG_HOME", home)
             .env("HOME", home)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
             .args(args)
             .output()
             .unwrap()

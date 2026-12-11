@@ -1,11 +1,8 @@
 import type { ChatMessage } from "../types";
 import { isRecoverableRuntimeStartAlert, isRuntimeLimitWaitAlert } from "./runtimeAlertPresentation";
+import { isRecord } from "../../../utils/isRecord";
 
 export type ControllerConversationNoticeKind = "runtime_alert" | "run_cancellation";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function normalizeString(value: unknown): string | null {
   if (typeof value !== "string") {
@@ -47,15 +44,39 @@ function extractMessageDetails(
   return resolved;
 }
 
-/// Mirrors `runtime_alert_fallback_message` in
-/// packages/runtime-controller/src/dispatch.rs. Both sides used to say "Use the
+/**
+ * Who reads a controller notice. Every participant sees the same card, but
+ * not everyone can act on it: Machines offers someone who can only view the
+ * space no start (MachinesPanel), RuntimeOperationsProvider refuses them every
+ * machine control, and the controller takes no message from them
+ * (`ensure_project_prompt_access`).
+ */
+export type ControllerConversationNoticeReader = {
+  viewerUserId?: string | null;
+  /**
+   * Whether the reader can change this space. Only false changes the
+   * wording: the notice then says what happened, without an instruction to
+   * start, reconnect or stop a machine. Left out (thread previews and tests
+   * mount no ControllerNoticeActionsProvider), it keeps the wording a person
+   * who can change the space reads.
+   */
+  canChangeSpace?: boolean | null;
+};
+
+/// What a person who can change the space reads is what
+/// `runtime_alert_fallback_message` (and RUNTIME_LIMIT_WAIT_MESSAGE) in
+/// packages/runtime-controller/src/dispatch.rs stores, in the Studio's words
+/// for machines; keep the two in step. Someone who can only view the space
+/// reads it without the instruction, which Machines would refuse them; the
+/// stored copy stays the writer's. Both sides used to say "Use the
 /// Runtime button by the composer"; that button's only renderer lost its last
 /// importer and has since been deleted, so the copy pointed at a control that
 /// does not exist. Machines is where runtimes live now, and
 /// `resolveControllerConversationNoticeAction` puts a button on the card.
 function resolveRuntimeAlertContent(
   metadata: Record<string, unknown> | null,
-  legacyContent?: string | null,
+  legacyContent: string | null | undefined,
+  canChangeSpace: boolean,
 ): string {
   const details = extractMessageDetails(metadata);
   const reason = normalizeString(details?.["reason"] ?? metadata?.["reason"]);
@@ -65,21 +86,36 @@ function resolveRuntimeAlertContent(
       if (isRuntimeLimitWaitAlert(details)) {
         // Count-neutral, because plans allow different numbers of runtimes,
         // and place-neutral, because the busy one can be in this same space.
-        // The controller stores this exact text (RUNTIME_LIMIT_WAIT_MESSAGE).
-        return "Waiting for a free cloud runtime. All of this team’s cloud runtimes are in use; stop one in Machines and this request will send.";
+        // The controller stores its own copy (RUNTIME_LIMIT_WAIT_MESSAGE),
+        // which should say the same.
+        return canChangeSpace
+          ? "Waiting for a free hosted machine. All of this team’s hosted machines are in use; stop one in Machines and this request will send."
+          : "Waiting for a free hosted machine. All of this team’s hosted machines are in use.";
       }
-      return isRecoverableRuntimeStartAlert(details, legacyContent)
-        ? "Starting the workspace. Your queued request will continue automatically."
-        : "Workspace startup failed. Open Machines to reconnect Instafy Cloud.";
+      if (isRecoverableRuntimeStartAlert(details, legacyContent)) {
+        // A viewer sent nothing, so the request is not theirs.
+        return canChangeSpace
+          ? "Starting the workspace. Your queued request will continue automatically."
+          : "Starting the workspace. The queued request will continue automatically.";
+      }
+      return canChangeSpace
+        ? "Workspace startup failed. Open Machines to reconnect this space's machine."
+        : "Workspace startup failed.";
     case "runtime_unavailable":
-      return "No runtime is connected for this space. Open Machines to start Instafy Cloud.";
+      return canChangeSpace
+        ? "No machine is connected to this space. Open Machines to start one."
+        : "No machine is connected to this space.";
     case "runtime_inspection_failed":
-      return "The workspace runtime could not be verified. Open Machines to inspect or reconnect it.";
+      return canChangeSpace
+        ? "Instafy couldn't check this space's machine. Open Machines to inspect or reconnect it."
+        : "Instafy couldn't check this space's machine.";
     case "automation_launch_failed":
       // The controller wrote the actual cause into the message.
       return legacyContent?.trim() || "This scheduled run couldn't start.";
     default:
-      return "The workspace runtime could not be reached. Open Machines to inspect or reconnect it.";
+      return canChangeSpace
+        ? "Instafy couldn't reach this space's machine. Open Machines to inspect or reconnect it."
+        : "Instafy couldn't reach this space's machine.";
   }
 }
 
@@ -143,7 +179,7 @@ const ACTION_BY_FAILURE_CODE: Record<string, ControllerConversationNoticeAction 
  */
 export function resolveControllerConversationNoticeAction(
   message: ChatMessage,
-  viewer?: { viewerUserId?: string | null },
+  viewer?: ControllerConversationNoticeReader | null,
 ): ControllerConversationNoticeAction | null {
   if (getControllerConversationNoticeKind(message) !== "runtime_alert") {
     return null;
@@ -185,6 +221,74 @@ export function resolveControllerConversationNoticeAction(
     return null;
   }
   return { label: "Open Machines", kind: "open_machines" };
+}
+
+/**
+ * What the controller's notice of a Stop records (`conversation_stop.rs`):
+ * whether a person asked for it, who, and the agents, jobs and runs it
+ * stopped.
+ */
+export function readChatRunStopNotice(message: ChatMessage) {
+  const metadata = message.metadata;
+  const details = metadata && typeof metadata === "object" && "details" in metadata
+    && metadata.details && typeof metadata.details === "object" && !Array.isArray(metadata.details)
+    ? metadata.details as Record<string, unknown> : {};
+  const strings = (value: unknown) => Array.isArray(value)
+    ? [...new Set(value.filter((item): item is string => typeof item === "string" && item.trim().length > 0))]
+    : [];
+  return {
+    requested: details.stopRequested === true,
+    actorUserId: typeof details.actorUserId === "string" ? details.actorUserId : null,
+    handles: strings(details.agentHandles).filter((handle) => /^[a-z0-9][a-z0-9_-]*$/i.test(handle)),
+    runIds: strings(details.runIds),
+    jobIds: strings(details.jobIds),
+  };
+}
+
+/**
+ * The runs a person's Stop ended, from the chat's own notices of them, which
+ * every reader of the chat holds, after a reload too. A take-over ends a run
+ * as well and is no Stop: its notice records none.
+ */
+export function runIdsEndedByStop(messages: readonly ChatMessage[]): ReadonlySet<string> {
+  const runs = new Set<string>();
+  for (const message of messages) {
+    if (getControllerConversationNoticeKind(message) !== "run_cancellation") continue;
+    const notice = readChatRunStopNotice(message);
+    if (notice.requested) for (const run of notice.runIds) runs.add(run);
+  }
+  return runs;
+}
+
+/** The prompt metadata naming the Stop whose turn a press of Continue carries on. */
+export const CONTINUED_STOP_METADATA_KEY = "continuedStopMessageId";
+
+/** The Stop a prompt carries on (Continue), from its own or its stored prompt metadata. */
+export function readContinuedStop(message: Pick<ChatMessage, "role" | "metadata">): string | null {
+  if (message.role !== "user" || !isRecord(message.metadata)) return null;
+  const metadata = message.metadata;
+  for (const record of [metadata, metadata["prompt_metadata"], metadata["promptMetadata"]]) {
+    const stop = isRecord(record) ? normalizeString(record[CONTINUED_STOP_METADATA_KEY]) : null;
+    if (stop) return stop;
+  }
+  return null;
+}
+
+/**
+ * The prompts of presses of Continue whose Stop the chat shows: each carries
+ * on the stopped request in its own words, or sends its build again, so the
+ * chat draws no bubble for it, and the new turn's row follows the stopped one.
+ */
+export function continuePromptIds(messages: readonly ChatMessage[]): Set<string> {
+  const stops = new Set(messages
+    .filter((message) => getControllerConversationNoticeKind(message) === "run_cancellation")
+    .map((message) => message.id));
+  return new Set(messages
+    .filter((message) => {
+      const stop = readContinuedStop(message);
+      return stop !== null && stops.has(stop);
+    })
+    .map((message) => message.id));
 }
 
 export function getControllerConversationNoticeKind(
@@ -230,14 +334,22 @@ export function extractControllerConversationNoticeStatus(message: ChatMessage):
   return kind === "run_cancellation" ? "canceled" : "failed";
 }
 
-export function resolveControllerConversationNoticeContent(message: ChatMessage): string {
+/**
+ * The notice's text for `reader`. A runtime alert tells a reader to start,
+ * reconnect or stop a machine in Machines only when they can change the space
+ * (see ControllerConversationNoticeReader).
+ */
+export function resolveControllerConversationNoticeContent(
+  message: ChatMessage,
+  reader?: ControllerConversationNoticeReader | null,
+): string {
   const kind = getControllerConversationNoticeKind(message);
   if (kind !== "runtime_alert") {
     return message.content;
   }
 
   const metadata = message.metadata && isRecord(message.metadata) ? message.metadata : null;
-  return resolveRuntimeAlertContent(metadata, message.content);
+  return resolveRuntimeAlertContent(metadata, message.content, reader?.canChangeSpace !== false);
 }
 
 export function resolveControllerConversationNoticeLabel(message: ChatMessage): string {
@@ -252,7 +364,7 @@ export function resolveControllerConversationNoticeLabel(message: ChatMessage): 
     return "Scheduled run couldn't start";
   }
   if (isRuntimeLimitWaitAlert(details)) {
-    return "Waiting for a runtime";
+    return "Waiting for a machine";
   }
   return isRecoverableRuntimeStartAlert(details, message.content)
     ? "Workspace starting"

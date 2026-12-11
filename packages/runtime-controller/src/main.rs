@@ -7,7 +7,6 @@ use axum::routing::get;
 use axum::Router;
 use reqwest::Client;
 use serde_json::json;
-use tower_http::cors::CorsLayer;
 use tracing::{error, info};
 use uuid::Uuid;
 
@@ -28,13 +27,20 @@ mod browser_profile;
 mod browser_shares;
 mod browser_turn;
 mod bug_reports;
+mod change_undone;
 mod chat_activity;
 mod chat_attachments;
+mod claude_code_lane;
+mod claude_code_logins;
+mod claude_material;
 mod config;
 mod connection_limit;
+mod conversation_goals;
 mod conversation_stop;
 mod conversations;
+mod cors;
 mod credential_keys;
+mod credential_labels;
 mod credential_rotation;
 mod credentials;
 mod credits;
@@ -42,6 +48,7 @@ mod db_pool_headers;
 mod desktop_updates;
 mod dev;
 mod device_auth;
+mod device_grants;
 mod diagnostics;
 mod dispatch;
 mod edge_downloads;
@@ -52,9 +59,12 @@ mod git_events;
 mod group_participation;
 mod imports;
 mod integrations;
+mod job_trigger;
 mod jwks;
+mod managed_web_search;
 mod message_search;
 mod message_stashes;
+mod message_turns;
 mod model_defaults;
 mod multi_agent_plan;
 mod multi_agent_settings;
@@ -79,15 +89,19 @@ mod rate_limit;
 mod recommendations;
 mod redaction;
 mod redis_bus;
+mod research_budget;
+mod research_settings;
 mod runs;
 mod runtime;
 mod secrets;
 mod send_intents;
 mod send_queue;
+mod sign_in_room;
 mod site_intent;
 mod skills_discovery;
 mod speech_proxy;
 mod state;
+mod system_turns;
 mod task_usage;
 mod telemetry;
 #[cfg(test)]
@@ -97,32 +111,57 @@ mod tests_ai_metering_schema;
 #[cfg(test)]
 mod tests_browser_host;
 #[cfg(test)]
+mod tests_browser_view_lane;
+#[cfg(test)]
+mod tests_change_undone;
+#[cfg(test)]
 mod tests_chat_attachment_lease;
 #[cfg(test)]
 mod tests_chat_attachment_policies;
+#[cfg(test)]
+mod tests_claude_code_lane;
 #[cfg(test)]
 mod tests_completion_reply_first;
 #[cfg(test)]
 mod tests_deleted_space_fence;
 #[cfg(test)]
+mod tests_device_grants;
+#[cfg(test)]
 mod tests_hosted_runtime_billing;
 #[cfg(test)]
 mod tests_idle_lease_poll;
 #[cfg(test)]
+mod tests_job_trigger;
+#[cfg(test)]
 mod tests_managed_ai_refund;
+#[cfg(test)]
+mod tests_managed_ai_web_search;
 #[cfg(test)]
 mod tests_managed_credential;
 #[cfg(test)]
 mod tests_personal_org_slug;
 #[cfg(test)]
+mod tests_plan_claims;
+#[cfg(test)]
 mod tests_platform_job_record;
 #[cfg(test)]
 mod tests_presence_beat;
 #[cfg(test)]
+mod tests_provider_request_lifecycle;
+#[cfg(test)]
+mod tests_provider_space;
+#[cfg(test)]
+mod tests_round_trips;
+#[cfg(test)]
 mod tests_runtime_stop_fence;
+#[cfg(test)]
+mod tests_stopped_turn_report;
+#[cfg(test)]
+mod tests_workspace_lease_after_stop;
 mod tokens;
 mod tunnels;
 mod turn_rate_limit_retry;
+mod typed_sql;
 mod upstream_pacing;
 mod user_input_requests;
 mod utils;
@@ -134,9 +173,8 @@ pub(crate) use errors::{
     unauthorized, ApiError,
 };
 pub(crate) use projects::{
-    ensure_project_access, ensure_project_scoped_write_access, ensure_project_write_access,
-    ensure_scoped_claims_allow_requested_scopes, load_project_record, parse_optional_uuid_param,
-    resolve_scope, ProjectRecord, ScopeParams,
+    ensure_project_access, ensure_project_write_access, load_project_record,
+    parse_optional_uuid_param, resolve_scope, ProjectRecord, ScopeParams,
 };
 pub(crate) use state::{
     publish_controller_event, publish_controller_event_with_conversation, AppState,
@@ -185,15 +223,12 @@ async fn main() -> anyhow::Result<()> {
     // A preview domain that overlaps Studio's, the API's or public tunnels'
     // would let any previewed site set cookies they trust.
     previews::check_preview_domain(&config)?;
+    // Runtimes run a model job only on the proxy grant signed here for it.
+    auth::check_proxy_signing_secret(&config)?;
     if let Some(warning) = config.previews.tunnel_domain_warning() {
         tracing::warn!("{warning}");
     }
     let pool = config.build_pool().await?;
-    browser_profile::ensure_browser_profiles_table(&pool)
-        .await
-        .map_err(|error| {
-            anyhow::anyhow!("failed to initialize browser profile storage: {error}")
-        })?;
 
     // Hosted workspaces are git-canonical working copies on an ephemeral node
     // disk; the git remote is the ONLY durable copy. Without it, a controller
@@ -382,6 +417,7 @@ async fn main() -> anyhow::Result<()> {
     workspace::spawn_local_workspace_housekeeping(&state);
     origins::spawn_origin_presence_housekeeping(&state);
     automations::spawn_automation_scheduler(state.clone());
+    conversation_goals::spawn_scheduler(state.clone());
     notification_platform::spawn_worker(state.clone());
     send_queue::spawn_send_queue_recovery_sweep(state.clone());
     // Retries hosted launches the organization runtime limit refused while
@@ -466,7 +502,7 @@ async fn main() -> anyhow::Result<()> {
         .spawn();
     }
 
-    let cors = CorsLayer::permissive();
+    let cors = cors::controller_cors_layer();
 
     let mut app = Router::new()
         .route(
@@ -529,15 +565,20 @@ async fn main() -> anyhow::Result<()> {
         .merge(recommendations::router())
         .merge(projects::router())
         .merge(multi_agent_settings::router())
+        .merge(research_settings::router())
+        .merge(research_budget::router())
+        .merge(managed_web_search::router())
         .merge(browser_shares::router())
         .merge(imports::router())
         .merge(integrations::router())
         .merge(providers::router())
         .merge(provider_devices::router())
+        .merge(device_grants::router())
         .merge(provider_requests::router())
         .merge(agent::router())
         .merge(agent_contexts::router())
         .merge(ai_agents::router())
+        .merge(claude_code_logins::router())
         .merge(origins::router())
         .merge(speech_proxy::router())
         .merge(credits::router())
@@ -548,6 +589,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(skills_discovery::router())
         .merge(device_auth::router())
         .merge(conversations::router())
+        .merge(change_undone::router())
         .merge(message_search::router())
         .merge(message_stashes::router())
         .merge(send_intents::router())

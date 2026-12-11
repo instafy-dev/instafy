@@ -14,6 +14,7 @@ import {
 } from "./logging";
 import { parseRetryAfterMs } from "./originErrors";
 import { reportControllerProjectNotFound } from "./projectNotFound";
+import { isRecord } from "../../utils/isRecord";
 
 const RUN_EVENT_KINDS = [
   "run.queued",
@@ -72,6 +73,7 @@ const PREVIEW_THUMBNAIL_EVENT_KINDS = ["preview.thumbnail_updated"] as const;
 // The stream dropped events (it fell behind, or could not check access for
 // them); the payload is just a reason, and the listener re-reads everything.
 const STREAM_EVENT_KINDS = ["events.resync"] as const;
+const REPLY_DRAFT_EVENT_KINDS = ["run.reply_draft"] as const;
 const FORWARD_EVENT_KINDS = [
   ...RUNTIME_TELEMETRY_EVENT_KINDS,
   ...TELEMETRY_EVENT_KINDS,
@@ -88,6 +90,7 @@ const FORWARD_EVENT_KINDS = [
   ...PREVIEW_FOLLOW_EVENT_KINDS,
   ...PREVIEW_THUMBNAIL_EVENT_KINDS,
   ...STREAM_EVENT_KINDS,
+  ...REPLY_DRAFT_EVENT_KINDS,
 ] as const;
 
 export interface ControllerEventPayload {
@@ -125,11 +128,9 @@ interface RunEventData {
   job_id?: string | null;
   percent?: number | null;
   stage?: string | null;
-  message?: string | null;
   status?: string | null;
   runStatus?: string | null;
   finalStatus?: string | null;
-  previewUrl?: string | null;
 }
 
 export interface ControllerRunResultData extends Record<string, unknown> {}
@@ -188,7 +189,7 @@ export async function fetchRunResultFromController(
         ? (normalizedStatus as ControllerRunResult["status"])
         : "pending";
 
-    const resultData = isPlainObject(payload.result)
+    const resultData = isRecord(payload.result)
       ? (payload.result as ControllerRunResultData)
       : null;
 
@@ -581,6 +582,60 @@ export class ServerSentEventParser {
 export function subscribeToRunsFromController(
   params: SubscribeControllerRunsParams,
 ): () => void {
+  return subscribeToControllerEvents({
+    projectId: params.projectId,
+    sessionId: params.sessionId,
+    runId: params.runId,
+    kinds: [...RUN_EVENT_KINDS, ...FORWARD_EVENT_KINDS],
+    accessToken: params.accessToken,
+    quietErrors: params.quietErrors,
+    onEvent: (event) =>
+      handleControllerEvent(
+        event,
+        params.onRun,
+        params.onRunPatch,
+        params.onEvent,
+      ),
+    onAccessDenied: params.onAccessDenied,
+    onError: params.onError,
+    onRefused: params.onRefused,
+    onOpen: params.onOpen,
+  });
+}
+
+export interface SubscribeControllerEventsParams {
+  /** The space whose events to stream, reported as not found on a 404. */
+  projectId?: string;
+  sessionId?: string | null;
+  runId?: string;
+  /**
+   * The kinds of event to stream (none: every kind). The controller checks
+   * the caller's access to every event before it sends it, and sends
+   * `events.resync`, which says the stream dropped events, only to a stream
+   * that asks for it.
+   */
+  kinds: readonly string[];
+  accessToken?: string | null;
+  quietErrors?: boolean;
+  /** Each event the stream carries, parsed. */
+  onEvent: (event: ControllerEventPayload) => void;
+  onAccessDenied?: (denial: ControllerStreamAccessDenied) => void;
+  onError?: (message: string) => void;
+  /** As `SubscribeControllerRunsParams.onRefused`. */
+  onRefused?: (message: string) => void;
+  onOpen?: () => void;
+}
+
+/**
+ * Opens the controller's event stream with the credential the app's own
+ * consumers use (the signed-in session, or `accessToken`), reconnects after a
+ * dropped stream, waits out a refusal (429) on its backoff, stops for good on
+ * a credential the controller refuses, and hands each event to `onEvent`.
+ * Returns the unsubscribe.
+ */
+export function subscribeToControllerEvents(
+  params: SubscribeControllerEventsParams,
+): () => void {
   if (!runtimeControllerEnabled) {
     return () => {};
   }
@@ -604,11 +659,7 @@ export function subscribeToRunsFromController(
   if (params.runId) {
     baseSearch.set("runId", params.runId);
   }
-  const desiredKinds = new Set<string>([
-    ...RUN_EVENT_KINDS,
-    ...FORWARD_EVENT_KINDS,
-  ]);
-  desiredKinds.forEach((kind) => {
+  params.kinds.forEach((kind) => {
     baseSearch.append("kinds[]", kind);
   });
 
@@ -791,12 +842,7 @@ export function subscribeToRunsFromController(
           }
           try {
             const parsed = JSON.parse(event.data) as ControllerEventPayload;
-            handleControllerEvent(
-              parsed,
-              params.onRun,
-              params.onRunPatch,
-              params.onEvent,
-            );
+            params.onEvent(parsed);
           } catch (parseError) {
             const message =
               parseError instanceof Error
@@ -952,12 +998,6 @@ function handleControllerEvent(
     if (typeof data?.stage === "string" || data?.stage === null) {
       patch.progressStage = data.stage || null;
     }
-    if (typeof data?.previewUrl === "string" || data?.previewUrl === null) {
-      patch.previewUrl = data.previewUrl || null;
-    }
-    if (typeof data?.message === "string" || data?.message === null) {
-      patch.lastMessage = data.message || null;
-    }
     const jobId = getEventJobId(event, data);
     if (jobId) patch.metadata = { jobId };
     onRunPatch(patch);
@@ -970,9 +1010,9 @@ function handleControllerEvent(
       if (typeof event.conversation_id === "string") {
         runRecord.conversationId = event.conversation_id;
       }
-      // A callback may load the already-canceled authoritative snapshot but
-      // still publish its earlier lease/progress envelope. Keep the stop's
-      // fields and database time instead of reviving it with that envelope.
+      // A lease may load the already-canceled authoritative snapshot but
+      // still publish its own in-progress envelope. Keep the stop's fields
+      // and database time instead of reviving it with that envelope.
       const canceledSnapshot = runRecord.status === "canceled";
       if (!canceledSnapshot && typeof data.percent === "number") {
         runRecord.progress = data.percent;
@@ -980,18 +1020,12 @@ function handleControllerEvent(
       if (!canceledSnapshot && typeof data.stage === "string") {
         runRecord.progressStage = data.stage || null;
       }
-      if (!canceledSnapshot && typeof data.message === "string") {
-        runRecord.lastMessage = data.message || null;
-      }
       const statusOverride = data.runStatus ?? data.finalStatus ?? data.status;
       if (
         !canceledSnapshot && typeof statusOverride === "string" &&
         statusOverride.trim().length > 0
       ) {
         runRecord.status = normalizeRunStatus(statusOverride) ?? runRecord.status;
-      }
-      if (typeof data.previewUrl === "string") {
-        runRecord.previewUrl = data.previewUrl;
       }
       if (!canceledSnapshot && event.timestamp && typeof event.timestamp === "string") {
         runRecord.updatedAt = event.timestamp;
@@ -1038,7 +1072,7 @@ function mapRunSnapshotToRecord(
     typeof snapshot.progress === "number"
       ? snapshot.progress
       : Number(snapshot.progress ?? 0) || 0;
-  const metadataValue = isPlainObject(snapshot.metadata)
+  const metadataValue = isRecord(snapshot.metadata)
     ? (snapshot.metadata as Record<string, unknown>)
     : null;
 
@@ -1088,8 +1122,4 @@ function normalizeRunStatus(
     default:
       return undefined;
   }
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

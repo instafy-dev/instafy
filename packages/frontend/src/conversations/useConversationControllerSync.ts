@@ -25,7 +25,6 @@ import {
   extractConversationOwnerAgentFromMetadata,
   extractConversationTitleFromMetadata,
   hasRecommendationOrigin,
-  isPlainObject,
   parseTimestamp,
   resolveConversationVisibility,
   toolSourceOf,
@@ -33,6 +32,7 @@ import {
 import {
   isAttachableConversation,
   isEmptyConversationPlaceholder,
+  NEW_CHAT_TITLE,
   type ConversationState,
   type ConversationsAction,
   type ConversationsState,
@@ -44,6 +44,7 @@ import {
   CONTROLLER_CONVERSATION_LIST_LIMIT,
   controllerConversationHasRemoteMessages,
 } from "./conversationRemoteHistory";
+import { isRecord } from "../utils/isRecord";
 
 const CONTROLLER_CONVERSATION_BACKFILL_INTERVAL_MS = 30_000;
 // A hydration that fails outright (no session token yet, controller hiccup)
@@ -366,14 +367,13 @@ export function useConversationControllerSync({
           (conversation) => conversation.localId === latestState.activeId,
         ) ?? null;
 
-      let fallbackSequence = latestState.sequence;
       remoteConversations.forEach((remote) => {
         const controllerId = typeof remote?.id === "string" ? remote.id : "";
         if (!isUuid(controllerId)) {
           return;
         }
 
-        const metadata = isPlainObject(remote.metadata) ? remote.metadata : {};
+        const metadata = isRecord(remote.metadata) ? remote.metadata : {};
         const hasRemoteMessages = controllerConversationHasRemoteMessages(remote);
         const titleFromMetadata = extractConversationTitleFromMetadata(metadata);
         const localIdFromMetadata = extractConversationLocalIdFromMetadata(metadata);
@@ -425,6 +425,9 @@ export function useConversationControllerSync({
           const toolSource = toolSourceOf(metadata);
           if ((conversation.toolSource ?? null) !== toolSource) {
             dispatch({ type: "SET_TOOL_SOURCE", id: conversation.localId, toolSource });
+          }
+          if ((conversation.startedByOther ?? false) === createdByIsSelf) {
+            dispatch({ type: "SET_STARTED_BY_OTHER", id: conversation.localId, startedByOther: !createdByIsSelf });
           }
           if (conversation.remoteSummaryPending) {
             dispatch({
@@ -561,13 +564,12 @@ export function useConversationControllerSync({
         }
         localIds.add(localId);
 
-        const fallbackTitle = titleFromMetadata ?? `Conversation ${fallbackSequence}`;
-        if (!titleFromMetadata) {
-          fallbackSequence += 1;
-        }
+        // An untitled chat is "New chat" until its first prompt names it, the
+        // same on every sync and in any order: never a number from its place
+        // in the list, which changed whenever the list did.
         const conversation: ConversationState = {
           localId,
-          title: fallbackTitle,
+          title: titleFromMetadata ?? NEW_CHAT_TITLE,
           visibility,
           lifecycleStatus,
           controllerId,
@@ -579,6 +581,7 @@ export function useConversationControllerSync({
           originMessageId: originMessageIdFromMetadata,
           delegatedByAgentId: delegatedByAgentIdFromMetadata,
           toolSource: toolSourceOf(metadata),
+          ...(createdByIsSelf ? {} : { startedByOther: true }),
           messages: [],
           draft: "",
           draftEditorState: null,

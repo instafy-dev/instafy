@@ -15,12 +15,11 @@ use uuid::Uuid;
 
 use crate::auth::{authenticate_request, RequestContext};
 use crate::conversations::{ensure_conversation_access, load_conversation_record};
-use crate::credits::{
-    extract_credit_snapshot, extract_provider_conversation_state, extract_provider_from_metadata,
-};
+use crate::credits::{extract_provider_conversation_state, extract_provider_from_metadata};
+use crate::typed_sql::typed;
 use crate::{
     bad_request, ensure_project_access, internal_error, load_project_record, not_found,
-    publish_controller_event_with_conversation, resolve_scope, ApiError, AppState, ScopeParams,
+    resolve_scope, ApiError, AppState, ScopeParams,
 };
 use anyhow::Context;
 
@@ -390,7 +389,7 @@ where
 {
     let query = format!("{RUN_SELECT_BASE} where id = $1");
     let row = client
-        .query_opt(&query, &[run_id])
+        .query_typed_opt(&query, typed![run_id])
         .await
         .map_err(|error| internal_error(format!("failed to load run snapshot: {error}")))?;
 
@@ -453,7 +452,6 @@ pub(crate) async fn rebuild_run_result_from_db(
     let proxy_metadata = proxy_metadata_json.map(|json| json.0);
     let provider_value = extract_provider_from_metadata(&proxy_metadata);
     let conversation_state = extract_provider_conversation_state(&proxy_metadata);
-    let credit_snapshot_value = extract_credit_snapshot(&proxy_metadata);
 
     let project_id = snapshot.project_id.unwrap_or(job_project_id);
     let resolved_conversation = conversation_id.or(snapshot.conversation_id);
@@ -482,101 +480,7 @@ pub(crate) async fn rebuild_run_result_from_db(
         provider_value.as_deref(),
         conversation_state.as_ref(),
         &artifacts_value,
-        credit_snapshot_value.as_ref(),
     );
 
     Ok(Some(payload))
-}
-
-#[allow(dead_code)]
-pub(crate) async fn update_run_status_after_dispatch(
-    state: &AppState,
-    run_id: &Uuid,
-    status: &str,
-    stage: Option<&str>,
-    message: Option<&str>,
-    workflow_url: Option<&str>,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let mut connection = state
-        .pool
-        .get()
-        .await
-        .map_err(|error| internal_error(format!("failed to get connection: {error}")))?;
-
-    let stage_param = stage.map(|value| value.to_string());
-    let message_param = message.map(|value| value.to_string());
-
-    connection
-        .execute(
-            "update runs
-             set status = $2,
-                 progress = case when $2 = 'failed' then progress else greatest(progress, 5) end,
-                 progress_stage = $3,
-                 last_message = $4,
-                 updated_at = now()
-             where id = $1",
-            &[run_id, &status, &stage_param, &message_param],
-        )
-        .await
-        .map_err(|error| internal_error(format!("failed to update run status: {error}")))?;
-
-    if let Some(url) = workflow_url {
-        connection
-            .execute(
-                "update runs
-                 set metadata = jsonb_set(
-                     coalesce(metadata, '{}'::jsonb),
-                     '{workflow_url}',
-                     to_jsonb($2::text),
-                     true
-                 )
-                 where id = $1",
-                &[run_id, &url],
-            )
-            .await
-            .map_err(|error| internal_error(format!("failed to update run metadata: {error}")))?;
-    }
-
-    let (project_id, session_id, conversation_id, run_payload) = {
-        let client = &mut *connection;
-        match load_run_snapshot(client, run_id).await {
-            Ok(Some(snapshot)) => (
-                snapshot.project_id,
-                snapshot.session_id,
-                snapshot.conversation_id,
-                run_snapshot_to_json(&snapshot),
-            ),
-            Ok(None) => {
-                tracing::warn!(run_id = %run_id, "run snapshot missing after status update");
-                (None, None, None, JsonValue::Null)
-            }
-            Err((status_code, Json(api_error))) => {
-                tracing::warn!(
-                    run_id = %run_id,
-                    status = status_code.as_u16(),
-                    error = %api_error.message,
-                    "failed to load run snapshot after status update"
-                );
-                (None, None, None, JsonValue::Null)
-            }
-        }
-    };
-
-    publish_controller_event_with_conversation(
-        &state.events,
-        "run.progress",
-        project_id,
-        session_id,
-        conversation_id,
-        Some(*run_id),
-        None,
-        json!({
-            "status": status,
-            "stage": stage,
-            "message": message,
-            "workflowUrl": workflow_url,
-            "run": run_payload,
-        }),
-    );
-    Ok(())
 }

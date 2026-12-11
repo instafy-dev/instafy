@@ -109,13 +109,37 @@ describe("Home's durable notifications", () => {
   it("uses read events for Recent and excludes archived events without clearing independent legacy unread", () => {
     const read = notification("read", { readAt: new Date(NOW).toISOString() });
     const archived = notification("archived", { archivedAt: new Date(NOW).toISOString() });
-    const model = build({ notifications: [read, archived] });
+    const local = { localId: "device-conversation", controllerId: CONVERSATION, title: "Release investigation", messages: [] } as unknown as ConversationState;
+    const model = build({ notifications: [read, archived], conversations: [local] });
     expect(model.needs).toEqual([]);
     expect(model.activity.flatMap((day) => day.events)).toMatchObject([
-      { kind: "reply", dismissible: false, notifications: [{ id: "read" }] },
+      { kind: "reply", title: "Release investigation", dismissible: false, notifications: [{ id: "read" }] },
     ]);
     expect(build({ notifications: [archived] }).isEmpty).toBe(true);
     expect(build({ notifications: [read], attentionEntries: [inbox()] }).needs).toHaveLength(1);
+  });
+
+  // A local test: "Run failed · All teams · Run failed" and "New
+  // conversation reply · All teams · 4 chats" sat under Earlier activity, days
+  // old, about chats Home could not name.
+  it("never lists a read notification about a chat it cannot name, on its own", () => {
+    const read = (id: string, overrides: Partial<ProductNotification> = {}) =>
+      notification(id, { readAt: new Date(NOW).toISOString(), ...overrides });
+    const failure = read("failure", { eventName: "run.failed", category: "runs", resourceType: "run", resourceId: RUN });
+    const unnamed = build({ projects: [], notifications: [read("reply"), failure] });
+    expect(unnamed.isEmpty).toBe(true);
+    // A chat named "New chat" names nothing either.
+    const untitled = { localId: "device-conversation", controllerId: CONVERSATION, title: "New chat", messages: [] } as unknown as ConversationState;
+    expect(build({ conversations: [untitled], notifications: [read("reply")] }).isEmpty).toBe(true);
+    // The chat's own row still carries it.
+    const withLedger = build({ activity: [activity()], notifications: [read("reply")] });
+    expect(withLedger.activity.flatMap((day) => day.events)).toMatchObject([
+      { title: "Release investigation", notifications: [{ id: "reply" }] },
+    ]);
+    // An unread one stays: it is the only sign of the new reply.
+    expect(build({ projects: [], notifications: [notification("unread")] }).needs).toMatchObject([
+      { kind: "reply", title: "New conversation reply" },
+    ]);
   });
 
   it("groups support by report and keeps it account-wide, including on a Personal filter", () => {
@@ -215,18 +239,48 @@ describe("Home's durable notifications", () => {
     expect(model.activity.flatMap((day) => day.events)).toMatchObject([{ source: { type: "activity", item: { id: "12" } } }]);
   });
 
-  it("matches a project-scoped failed run by run ID, but not other runs in that project", () => {
+  // A local test: four "Run failed · All teams · Run failed" rows sat under
+  // Unread for days, about runs in no chat.
+  it("never lists a failed run in no chat, and keeps the ledger's own row in Recent activity", () => {
     const runFailure = (id: string, resourceId: string) => notification(id, {
       eventName: "run.failed", category: "runs", resourceType: "run", resourceId,
       url: `/studio?projectId=${PROJECT}`,
     });
+    expect(getHomeNotificationTarget(runFailure("one", RUN))).toBeNull();
+    expect(build({ notifications: [runFailure("one", RUN), runFailure("two", OTHER_RESOURCE)] }).isEmpty).toBe(true);
     const model = build({
       activity: [activity({ kind: "run.failed", conversation: null, run: { id: RUN, status: "failed", promptId: null }, title: "Build broke" })],
       notifications: [runFailure("one", RUN), runFailure("two", OTHER_RESOURCE)],
     });
-    expect(model.needs).toHaveLength(2);
-    expect(model.needs.find((event) => event.title === "Build broke")?.notifications?.map((item) => item.id)).toEqual(["one"]);
-    expect(model.activity).toEqual([]);
+    expect(model.needs).toEqual([]);
+    expect(model.activity.flatMap((day) => day.events)).toMatchObject([{ title: "Build broke", kind: "run_failed" }]);
+    expect(model.activity.flatMap((day) => day.events)[0].notifications).toBeUndefined();
+  });
+
+  // A local test: the comparison chat, read in the chat, stayed under Unread
+  // with its namesakes from earlier spaces, and the rail badge with them:
+  // reading a chat marks its replies read, never its failed runs.
+  it("lets a chat read in the chat leave Unread although a run in it failed, on Home and on the rail alike", () => {
+    const failure = notification("failure", {
+      eventName: "run.failed", category: "runs", resourceType: "run", resourceId: RUN,
+      occurredAt: new Date(NOW - 500).toISOString(),
+    });
+    const readReply = notification("reply", { readAt: new Date(NOW).toISOString(), occurredAt: new Date(NOW - 1000).toISOString() });
+    const ledger = [activity({ kind: "run.failed", run: { id: RUN, status: "failed", promptId: null } })];
+    // Home reads the ledger too; the rail's badge is the same feed without it,
+    // where the chat has no name and so no row of its own.
+    const home = build({ activity: ledger, notifications: [failure, readReply] });
+    const rail = build({ notifications: [failure, readReply] });
+    for (const model of [home, rail]) {
+      expect(model.needs).toEqual([]);
+    }
+    expect(home.activity.flatMap((day) => day.events)).toMatchObject([{ kind: "run_failed" }]);
+    expect(rail.activity).toEqual([]);
+    // While the chat itself is unread, its row is under Unread and says the run failed.
+    const unread = build({ attentionEntries: [inbox()], activity: ledger, notifications: [failure] });
+    expect(unread.needs).toMatchObject([{ kind: "run_failed", statusLabel: "Run failed", notifications: [{ id: "failure" }] }]);
+    // An unread reply still lists it.
+    expect(build({ notifications: [failure, notification("new-reply")] }).needs).toHaveLength(1);
   });
 
   it("resolves a notification's org from inbox and activity metadata if projects are not loaded", () => {
@@ -288,7 +342,7 @@ describe("Home's durable notifications", () => {
       })],
     });
     expect(model.needs[0]).toMatchObject({
-      kind: "automation_failed", title: "Nightly checks", preview: "The runtime was unavailable.", statusLabel: "Runtime unavailable",
+      kind: "automation_failed", title: "Nightly checks", preview: "The runtime was unavailable.", statusLabel: "Machine unavailable",
     });
   });
 

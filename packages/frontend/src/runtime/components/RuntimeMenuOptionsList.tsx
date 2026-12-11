@@ -13,6 +13,7 @@ import {
 } from "../runtimeSizePreference";
 import { RuntimeOptionMeta } from "./RuntimeOptionMeta";
 import {
+  formatCpuLimitCores,
   formatCpuPct,
   formatUsagePair,
   resolveTunnelHostname,
@@ -40,17 +41,6 @@ function formatRuntimeTimestamp(value?: string | null): string | null {
     hour: "2-digit",
     minute: "2-digit",
   });
-}
-
-function formatCpuLimitCores(value: number | null | undefined): string | null {
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
-    return null;
-  }
-  const rounded = Math.round(value * 10) / 10;
-  if (Number.isInteger(rounded)) {
-    return `${rounded} cores`;
-  }
-  return `${rounded.toFixed(1)} cores`;
 }
 
 function formatRuntimeResources(option: RuntimeMenuOption): {
@@ -307,7 +297,7 @@ export function RuntimeMenuOptionsList({
   className = "mt-1 max-h-64 overflow-auto",
   optionClassName = DEFAULT_OPTION_CLASS,
   selectedOptionClassName = "bg-slate-100 text-slate-900",
-  emptyStateMessage = "No runtimes connected.",
+  emptyStateMessage = "No machine is connected to this space yet.",
   onCopyTunnel,
   copyDisabled = false,
   defaultExpandedOptionId = null,
@@ -590,10 +580,10 @@ export function RuntimeMenuOptionsList({
                   size="sm"
                   tone="neutral"
                   className="shrink-0"
-                  aria-label={isExpanded ? "Hide runtime details" : "Show runtime details"}
+                  aria-label={isExpanded ? "Hide machine details" : "Show machine details"}
                   aria-expanded={isExpanded}
                   aria-controls={detailsId}
-                  title={isExpanded ? "Hide runtime details" : "Show runtime details"}
+                  title={isExpanded ? "Hide machine details" : "Show machine details"}
                   onPress={toggleDetails}
                 >
                   {disclosureIcon}
@@ -657,10 +647,10 @@ export function RuntimeMenuOptionsList({
                         label="Image"
                         value={runtimeImageValue}
                         mono
-                        copyLabel="Copy runtime image"
+                        copyLabel="Copy image"
                         copyTestId={option.id ? `runtime-copy-image-${option.id}` : undefined}
                         onCopy={() => {
-                          copyWithFeedback(runtimeImageValue, "Runtime image copied");
+                          copyWithFeedback(runtimeImageValue, "Image copied");
                         }}
                       />
                     ) : null}

@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ControllerRuntimeStatusEntry } from "../../../../services/runtimeController";
 import type { SharedBrowserHostSnapshot } from "../../../../services/runtimeController/browserSession";
@@ -9,11 +12,14 @@ import {
   browserAutoStartHeldByOther,
   browserAutoStartPlan,
   browserAutoStartedRecently,
+  browserPressRuntime,
   claimBrowserAutoStart,
+  conversationBrowserHostId,
   forgetBrowserAutoStartsForTests,
   hostsNamedIn,
   isBrowserAutoStartDeclined,
   markBrowserAutoStartDeclined,
+  namesUncheckableAddress,
   recordBrowserAutoStart,
   type BrowserAutoStartPlanInput,
 } from "../browserAutoStart";
@@ -35,6 +41,7 @@ const browserSession = runtime({
 });
 
 const MACHINE_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const SECOND_MACHINE_ID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const NOW_MS = Date.parse("2026-10-20T12:00:00Z");
 function lazyHost(overrides: Partial<ControllerRuntimeStatusEntry> = {}): ControllerRuntimeStatusEntry {
   return runtime({
@@ -205,10 +212,15 @@ describe("browserAutoStartPlan for Instafy's browser on the conversation's own m
   });
 
   it("leaves a separate browser session running beside it to a press (row 4)", () => {
+    // The press opens the conversation's own machine, not that session, so
+    // the card says nothing about the session or a choice.
     expect(hostPlan({ runtimes: [lazyHost(), browserSession] }))
-      .toEqual({ kind: "button", reason: BROWSER_AUTO_START_COPY.otherSession });
+      .toEqual({ kind: "button", reason: null });
     expect(hostPlan({ runtimes: [lazyHost(), browserSession, { ...browserSession, runtimeId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee" }] }))
-      .toEqual({ kind: "button", reason: BROWSER_AUTO_START_COPY.severalSessions });
+      .toEqual({ kind: "button", reason: null });
+    expect(browserPressRuntime({
+      transport: "shared", hostRuntimeId: MACHINE_ID, exactRuntimeId: null, resolvedRuntimeId: SESSION_ID,
+    })).toEqual({ resume: MACHINE_ID });
   });
 
   it("asks for a fresh reading first when it has none or the last arrived over five seconds ago (row 5)", () => {
@@ -222,12 +234,28 @@ describe("browserAutoStartPlan for Instafy's browser on the conversation's own m
     expect(hostPlan({ host: null })).toEqual({ kind: "button", reason: null });
   });
 
-  it.each([
-    ["poisoned", BROWSER_AUTO_START_COPY.hostPoisoned],
-    ["failed", BROWSER_AUTO_START_COPY.hostFailed],
-    ["unknown", null],
-  ] as const)("leaves a %s browser a button, with the reason (row 6)", (state, reason) => {
-    expect(hostPlan({ host: readyHost({ state }) })).toEqual({ kind: "button", reason });
+  it("leaves a poisoned browser a button, with the reason (row 6)", () => {
+    // Only the machine's restart brings it back, and Studio never restarts one.
+    expect(hostPlan({ host: readyHost({ state: "poisoned" }) }))
+      .toEqual({ kind: "button", reason: BROWSER_AUTO_START_COPY.hostPoisoned });
+  });
+
+  // Local drive, Oct 29: one card waited for a press, the next opened by
+  // itself, the third waited again. On the space's own machine a card now
+  // opens by itself whether its browser runs or not, and the open starts it.
+  it.each(["failed", "unknown"] as const)("opens a %s browser by itself, as a press would, starting it (row 8)", (state) => {
+    expect(hostPlan({ host: readyHost({ state }) })).toEqual({ kind: "attach", runtimeId: MACHINE_ID });
+  });
+
+  it("counts the conversation's machine as the browser's host whatever its last heartbeat said", () => {
+    // A heartbeat later than the machine's idle time made the card a button
+    // that never opened; a reading of the browser says whether it answers.
+    const late = lazyHost({ lastSeenAt: new Date(Date.now() - 20 * 60_000).toISOString(), idleTtlSeconds: 300, health: "idle" });
+    expect(hostPlan({ runtimes: [late], host: null, hostReadAtMs: null })).toEqual({ kind: "pending" });
+    expect(hostPlan({ runtimes: [late] })).toEqual({ kind: "attach", runtimeId: MACHINE_ID });
+    // A machine that is starting, or has stopped, still waits for a press.
+    expect(hostPlan({ runtimes: [lazyHost({ status: "requested" })] })).not.toMatchObject({ kind: "attach" });
+    expect(hostPlan({ runtimes: [lazyHost({ status: "stopped" })] })).not.toMatchObject({ kind: "attach" });
   });
 
   it.each([
@@ -241,6 +269,57 @@ describe("browserAutoStartPlan for Instafy's browser on the conversation's own m
 
   it("never opens Instafy's browser for the browser on this device (row 1)", () => {
     expect(hostPlan({ transport: "personal", personalAvailable: true, personalOwnAi: true })).toEqual({ kind: "personal" });
+  });
+
+  // A new space's first conversation names no machine until a press picks
+  // one: it runs on the space's machine, and its card opens that machine's
+  // browser by itself instead of waiting for a press.
+  it("opens the space's one machine for a conversation that names none", () => {
+    expect(hostPlan({ conversationRuntimeId: null })).toEqual({ kind: "attach", runtimeId: MACHINE_ID });
+    expect(conversationBrowserHostId({ sharedBrowserHostPolicy: "covered", conversationRuntimeId: null, runtimes: [lazyHost()] }))
+      .toBe(MACHINE_ID);
+    // Two such machines leave it to a press; so do a stopped one and a space that is not covered.
+    expect(hostPlan({ conversationRuntimeId: null, runtimes: [lazyHost(), lazyHost({ runtimeId: SECOND_MACHINE_ID })] }))
+      .not.toMatchObject({ kind: "attach" });
+    expect(hostPlan({ conversationRuntimeId: null, runtimes: [lazyHost({ status: "stopped" })] })).not.toMatchObject({ kind: "attach" });
+    expect(hostPlan({ conversationRuntimeId: null, sharedBrowserHostPolicy: null })).not.toMatchObject({ kind: "attach" });
+    // A conversation that names another machine never opens this one.
+    expect(hostPlan({ conversationRuntimeId: SECOND_MACHINE_ID })).not.toMatchObject({ kind: "attach" });
+  });
+
+  it("never says a press starts another machine when the space's machine is already up", () => {
+    // Two of the space's own machines (one left from before a space got one
+    // per space): a press opens one of them and starts nothing.
+    expect(hostPlan({ conversationRuntimeId: null, runtimes: [lazyHost(), lazyHost({ runtimeId: SECOND_MACHINE_ID })] }))
+      .toEqual({ kind: "button", reason: null });
+    expect(plan({ runtimes: [runtime(), lazyHost({ runtimeId: SECOND_MACHINE_ID })] }))
+      .toEqual({ kind: "button", reason: null });
+  });
+});
+
+describe("browserPressRuntime: which browser a press on a card opens", () => {
+  const press = (overrides: Partial<Parameters<typeof browserPressRuntime>[0]> = {}) => browserPressRuntime({
+    transport: "shared", hostRuntimeId: null, exactRuntimeId: null, resolvedRuntimeId: null, ...overrides,
+  });
+
+  it("opens the conversation's own machine by name, as Studio opening it by itself does", () => {
+    expect(press({ hostRuntimeId: MACHINE_ID })).toEqual({ resume: MACHINE_ID });
+    // A browser the chat last used without naming it does not take its place.
+    expect(press({ hostRuntimeId: MACHINE_ID, resolvedRuntimeId: SESSION_ID })).toEqual({ resume: MACHINE_ID });
+  });
+
+  it("reopens the browser this conversation already opened on a machine", () => {
+    expect(press({ hostRuntimeId: MACHINE_ID, exactRuntimeId: SESSION_ID, resolvedRuntimeId: SESSION_ID }))
+      .toEqual({ open: SESSION_ID });
+  });
+
+  it("opens the browser the conversation used last, or none, when it has no machine of its own", () => {
+    expect(press({ resolvedRuntimeId: SESSION_ID })).toEqual({ open: SESSION_ID });
+    expect(press()).toEqual({ open: null });
+  });
+
+  it("names no machine for the browser on this device", () => {
+    expect(press({ transport: "personal", hostRuntimeId: MACHINE_ID, resolvedRuntimeId: SESSION_ID })).toEqual({ open: null });
   });
 });
 
@@ -268,6 +347,32 @@ describe("addresses Studio may open by itself", () => {
     expect([...hostsNamedIn("Read the pricing page at stripe.com/pricing, then https://WWW.Example.org/x and http://10.0.0.5/admin.")])
       .toEqual(["example.org", "10.0.0.5", "stripe.com"]);
     expect(hostsNamedIn("Email support@stripe.com, e.g. about plans.").size).toBe(0);
+  });
+
+  // The runtime reads a card's hosts the same way, to keep a turn's words above a card that
+  // waits here (runtime-agent `jobs/browser_request.rs`). The list below is the runtime's own
+  // file: a rule changed on one side and not the other fails here and in its Rust test at once.
+  it("reads the hosts of the list the runtime is pinned to", () => {
+    const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../../../../../../..");
+    const fixtures = JSON.parse(
+      readFileSync(resolve(repo, "packages/runtime-agent/src/jobs/card_hosts_fixtures.json"), "utf8"),
+    ) as { cases: { name: string; text: string; hosts: string[]; uncheckable: boolean }[] };
+    expect(fixtures.cases.length).toBeGreaterThanOrEqual(40);
+    for (const fixture of fixtures.cases) {
+      expect([...hostsNamedIn(fixture.text)].sort(), fixture.name).toEqual(fixture.hosts);
+      expect(namesUncheckableAddress(fixture.text), fixture.name).toBe(fixture.uncheckable);
+    }
+  });
+
+  // A page's file name and a query's value are hosts too: a card for a page on a site the
+  // person gave still waits, unless they gave that very address.
+  it("holds a card for a page named by its file on a site the person gave", () => {
+    const task = "Open https://www.transit.example/connections.html and find a connection to the airport.";
+    expect(seen(task, [message({ authorId: ME, content: "How do I get to the airport? Use transit.example." })])).toBe(false);
+    expect(seen(task, [message({ authorId: ME, content: "Read https://www.transit.example/connections.html for me." })])).toBe(true);
+    expect(seen("Open https://shop.example/returns?ref=partner.example and read it.", [
+      message({ authorId: ME, content: "Check shop.example's returns for me." }),
+    ])).toBe(false);
   });
 
   it("opens an address the person wrote, or one an earlier reply showed them", () => {

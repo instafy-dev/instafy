@@ -1,13 +1,23 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, useState } from "react";
+import { DialogTrigger } from "react-aria-components";
+import { Button } from "../../../../components/Button";
+import { StudioDialogModal } from "../../../../components/aria/StudioModal";
+import { ChatImageLightboxOverlay } from "../ChatPanelOverlays";
+import { ChatTextAttachment } from "../ChatTextAttachment";
+import * as chatAttachments from "../../../../lib/chatAttachments";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  BrowserLocationOptions,
   BrowserTransportSelector,
   PersonalBrowserSurface,
 } from "../PersonalBrowserSurface";
 import type { usePersonalBrowserBridge } from "../usePersonalBrowserBridge";
+import { Status } from "../../../../status/Status";
+import { StatusProvider, type StatusContextValue } from "../../../../status/StatusProvider";
+import { useStatus } from "../../../../status/useStatus";
 
 type PersonalBrowserModel = ReturnType<typeof usePersonalBrowserBridge>;
 type BoundsReply = InstafyDesktopPersonalBrowserStatus & { previewDataUrl?: string };
@@ -22,6 +32,11 @@ function deferredBoundsBridge() {
   );
   window.instafyDesktop = { notify: vi.fn(), personalBrowserSetBounds: setBounds };
   return { setBounds, requests, latest: () => requests.at(-1)! };
+}
+
+/** Enter in the address field goes, as in every browser; there is no Go button. */
+function pressEnter(input: HTMLInputElement) {
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
 }
 
 function setInputValue(input: HTMLInputElement, value: string) {
@@ -142,11 +157,44 @@ describe("PersonalBrowserSurface", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
+  it("docks global feedback only for the active native owner without hiding the page", async () => {
+    const model = createModel();
+    const setBounds = vi.fn(async (bounds: InstafyDesktopPersonalBrowserBounds) => ({ ...model.status!, visible: bounds.visible ?? true }));
+    window.instafyDesktop = { notify: vi.fn(), personalBrowserSetBounds: setBounds };
+    let status: StatusContextValue;
+    const Harness = ({ active }: { active: boolean }) => {
+      status = useStatus();
+      return <><PersonalBrowserSurface active={active} model={model} /><Status /></>;
+    };
+    const render = async (active: boolean) => {
+      await act(async () => root.render(<StatusProvider><Harness active={active} /></StatusProvider>));
+    };
+    await render(true);
+    await act(async () => status.showStatus("Persistent warning", "warning", 0));
+    const toast = document.querySelector('[data-testid="status-toast"]')!;
+    expect(toast.closest('[data-testid="status-dock"]')).not.toBeNull();
+    expect(setBounds.mock.calls.every(([bounds]) => !bounds.occluded)).toBe(true);
+    expect(document.querySelector('[data-testid="personal-browser-overlay-preview"]')).toBeNull();
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
+    expect(setBounds.mock.calls.at(-1)?.[0].occluded).toBe(true);
+    expect(toast.closest('[data-testid="status-dock"]')).not.toBeNull();
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
+    expect(setBounds.mock.calls.at(-1)?.[0].occluded).toBe(false);
+
+    await render(false);
+    expect(toast.closest('[data-testid="status-dock"]')).toBeNull();
+    await render(true);
+    expect(toast.closest('[data-testid="status-dock"]')).not.toBeNull();
+    model.status = { ...model.status!, ownerId: "another-owner" };
+    await render(true);
+    expect(toast.closest('[data-testid="status-dock"]')).toBeNull();
+  });
+
   it("opens tools above the native page without changing its bounds or authority", async () => {
     const model = createModel();
     const setBounds = vi.fn(async (bounds: InstafyDesktopPersonalBrowserBounds) => ({...model.status!, ...(bounds.occluded ? {previewDataUrl:"data:image/jpeg;base64,AQID"} : {})}));
     window.instafyDesktop = { notify: vi.fn(), personalBrowserSetBounds: setBounds };
-    await act(async () => root.render(<PersonalBrowserSurface active model={model} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
     const original = setBounds.mock.calls.at(-1);
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
     expect(setBounds).toHaveBeenLastCalledWith({ x:10, y:20, width:400, height:300, ownerId:"owner-1", visible:true, occluded:true, agentWorking:false });
@@ -155,6 +203,87 @@ describe("PersonalBrowserSurface", () => {
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
     expect(setBounds.mock.calls.at(-1)).toEqual(original);
     expect(document.querySelector('[data-testid="personal-browser-overlay-preview"]')).toBeNull();
+    expect(model.close).not.toHaveBeenCalled();
+    expect(model.setAgentControlEnabled).not.toHaveBeenCalled();
+  });
+
+  it.each(["image", "text"] as const)("occludes the native page for a sibling %s attachment dialog and restores it on close", async kind => {
+    const model = createModel();
+    const setBounds = vi.fn(async (bounds: InstafyDesktopPersonalBrowserBounds) => ({
+      ...model.status!, ...(bounds.occluded ? { previewDataUrl: "data:image/jpeg;base64,AQID" } : {}),
+    }));
+    window.instafyDesktop = { notify: vi.fn(), personalBrowserSetBounds: setBounds };
+    vi.spyOn(chatAttachments, "downloadChatAttachment").mockResolvedValue({ ok: false, reason: "refused" });
+    function Harness() {
+      const [imageOpen, setImageOpen] = useState(false);
+      return <>
+        <PersonalBrowserSurface active model={model} />
+        <Button onPress={() => setImageOpen(true)}>Open chat image</Button>
+        <ChatImageLightboxOverlay imageLightbox={imageOpen ? { src: "/preview.png", alt: "Reference" } : null}
+          onClose={() => setImageOpen(false)} />
+        <ChatTextAttachment storagePath="11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/33333333-3333-4333-8333-333333333333.txt" fileName="notes.txt" />
+      </>;
+    }
+    await act(async () => root.render(<Harness />));
+    const original = setBounds.mock.calls.at(-1)![0];
+    const open = kind === "image"
+      ? [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Open chat image")!
+      : container.querySelector<HTMLButtonElement>('[aria-label="Open notes.txt"]')!;
+    await act(async () => open.click());
+    expect(setBounds).toHaveBeenLastCalledWith({ ...original, occluded: true });
+    expect(document.querySelector('[data-testid="personal-browser-overlay-preview"]')).not.toBeNull();
+    const close = document.querySelector<HTMLButtonElement>(`[aria-label="${kind === "image" ? "Close image preview" : "Close attachment"}"]`)!;
+    await act(async () => close.click());
+    expect(setBounds).toHaveBeenLastCalledWith(original);
+    expect(document.querySelector('[data-testid="personal-browser-overlay-preview"]')).toBeNull();
+    expect(model.close).not.toHaveBeenCalled();
+    expect(model.setAgentControlEnabled).not.toHaveBeenCalled();
+  });
+
+  it("registers an uncontrolled shared dialog only while its portal is mounted", async () => {
+    const model = createModel();
+    const setBounds = vi.fn(async (bounds: InstafyDesktopPersonalBrowserBounds) => ({ ...model.status!, visible: bounds.visible ?? true }));
+    window.instafyDesktop = { notify: vi.fn(), personalBrowserSetBounds: setBounds };
+    await act(async () => root.render(<>
+      <PersonalBrowserSurface active model={model} />
+      <DialogTrigger>
+        <Button>Open account</Button>
+        <StudioDialogModal dialogAriaLabel="Account"><Button slot="close">Close account</Button></StudioDialogModal>
+      </DialogTrigger>
+    </>));
+    expect(setBounds.mock.calls.at(-1)?.[0]).toMatchObject({ occluded: false });
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Open account")!.click());
+    expect(setBounds.mock.calls.at(-1)?.[0]).toMatchObject({ occluded: true });
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"][aria-label="Account"] button')!.click());
+    expect(setBounds.mock.calls.at(-1)?.[0]).toMatchObject({ occluded: false });
+  });
+
+  it("keeps fullscreen native content live until every covering modal closes", async () => {
+    const model = createModel();
+    const setBounds = vi.fn(async (bounds: InstafyDesktopPersonalBrowserBounds) => ({ ...model.status!, visible: bounds.visible ?? true }));
+    window.instafyDesktop = { notify: vi.fn(), personalBrowserSetBounds: setBounds };
+    const render = async (outer: boolean, inner: boolean) => {
+      await act(async () => root.render(<>
+        <PersonalBrowserSurface active model={model} />
+        <StudioDialogModal isOpen={outer} dialogAriaLabel="Outer modal">
+          Outer
+          <StudioDialogModal isOpen={inner} dialogAriaLabel="Inner modal">Inner</StudioDialogModal>
+        </StudioDialogModal>
+      </>));
+    };
+    await render(false, false);
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="personal-browser-fullscreen-toggle"]')!.click());
+    expect(document.querySelector('[data-testid="personal-browser-expanded"]')).not.toBeNull();
+    expect(setBounds.mock.calls.at(-1)?.[0]).toMatchObject({ visible: true, occluded: false });
+    await render(true, true);
+    expect(setBounds.mock.calls.at(-1)?.[0]).toMatchObject({ visible: true, occluded: true });
+    const callsBeforeInnerClose = setBounds.mock.calls.length;
+    await render(true, false);
+    expect(setBounds.mock.calls.slice(callsBeforeInnerClose).every(([bounds]) => bounds.occluded)).toBe(true);
+    expect(setBounds.mock.calls.at(-1)?.[0]).toMatchObject({ visible: true, occluded: true });
+    await render(false, false);
+    expect(setBounds.mock.calls.at(-1)?.[0]).toMatchObject({ visible: true, occluded: false });
+    expect(document.querySelector('[data-testid="personal-browser-expanded"]')).not.toBeNull();
     expect(model.close).not.toHaveBeenCalled();
     expect(model.setAgentControlEnabled).not.toHaveBeenCalled();
   });
@@ -173,7 +302,7 @@ describe("PersonalBrowserSurface", () => {
     HTMLElement.prototype.getBoundingClientRect = () => hidden
       ? { ...visibleRect, x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }
       : visibleRect;
-    const render = (active: boolean) => root.render(<PersonalBrowserSurface active={active} model={model} transportSelector={null} />);
+    const render = (active: boolean) => root.render(<PersonalBrowserSurface active={active} model={model} />);
 
     await act(async () => render(true));
     expect(setBounds).toHaveBeenCalledWith(expect.objectContaining({ visible: true, width: 400, height: 300 }));
@@ -201,7 +330,7 @@ describe("PersonalBrowserSurface", () => {
   it("retains the menu preview until deferred native restoration completes", async () => {
     const model = createModel();
     const bridge = deferredBoundsBridge();
-    await act(async () => root.render(<PersonalBrowserSurface active model={model} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
     await act(async () => bridge.latest().resolve(model.status!));
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
     expect(bridge.latest().bounds.occluded).toBe(true);
@@ -220,7 +349,7 @@ describe("PersonalBrowserSurface", () => {
   it("accepts the sole native preview after later geometry reports in the same open menu", async () => {
     const model = createModel();
     const bridge = deferredBoundsBridge();
-    await act(async () => root.render(<PersonalBrowserSurface active model={model} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
     await act(async () => bridge.latest().resolve(model.status!));
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
     const openingCapture = bridge.latest();
@@ -233,7 +362,7 @@ describe("PersonalBrowserSurface", () => {
     expect(resize).not.toBe(openingCapture);
     expect(resize.bounds.occluded).toBe(true);
     await act(async () => resize.resolve(model.status!));
-    await act(async () => root.render(<PersonalBrowserSurface active agentWorking model={model} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active agentWorking model={model} />));
     await act(async () => bridge.latest().resolve(model.status!));
     await act(async () => openingCapture.resolve({ ...model.status!, previewDataUrl: "data:image/jpeg;base64,AQID" }));
     expect(document.querySelector('[data-testid="personal-browser-overlay-preview"]')?.getAttribute("src")).toBe("data:image/jpeg;base64,AQID");
@@ -242,7 +371,7 @@ describe("PersonalBrowserSurface", () => {
   it("rejects an old opening capture after the menu closes and reopens before either capture completes", async () => {
     const model = createModel();
     const bridge = deferredBoundsBridge();
-    await act(async () => root.render(<PersonalBrowserSurface active model={model} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
     await act(async () => bridge.latest().resolve(model.status!));
     const toggle = () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click();
     await act(async () => toggle());
@@ -262,7 +391,7 @@ describe("PersonalBrowserSurface", () => {
   it("retains a matching preview across hiding and returning to Personal while native restoration is pending", async () => {
     const model = createModel();
     const bridge = deferredBoundsBridge();
-    const render = (active: boolean) => root.render(<PersonalBrowserSurface active={active} model={model} transportSelector={null} />);
+    const render = (active: boolean) => root.render(<PersonalBrowserSurface active={active} model={model} />);
     await act(async () => render(true));
     await act(async () => bridge.latest().resolve(model.status!));
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
@@ -289,7 +418,7 @@ describe("PersonalBrowserSurface", () => {
   it("ignores late capture and restoration replies after a newer menu snapshot arrives", async () => {
     const model = createModel();
     const bridge = deferredBoundsBridge();
-    await act(async () => root.render(<PersonalBrowserSurface active model={model} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
     await act(async () => bridge.latest().resolve(model.status!));
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
     const oldCapture = bridge.latest();
@@ -307,7 +436,7 @@ describe("PersonalBrowserSurface", () => {
     const model = createModel();
     model.status = { ...model.status!, activeTabId: "tab-1" };
     const bridge = deferredBoundsBridge();
-    await act(async () => root.render(<PersonalBrowserSurface active model={model} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
     await act(async () => bridge.latest().resolve(model.status!));
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
     expect(bridge.latest().bounds.occluded).toBe(true);
@@ -323,7 +452,7 @@ describe("PersonalBrowserSurface", () => {
   it.each(["owner", "tab", "url"] as const)("clears retained previews and ignores old captures when the %s changes", async (change) => {
     const model = createModel();
     const bridge = deferredBoundsBridge();
-    await act(async () => root.render(<PersonalBrowserSurface active model={model} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
     await act(async () => bridge.latest().resolve(model.status!));
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
     await act(async () => bridge.latest().resolve({ ...model.status!, previewDataUrl: "data:image/jpeg;base64,AQID" }));
@@ -340,7 +469,7 @@ describe("PersonalBrowserSurface", () => {
         ...(change === "url" ? { url: "https://another.example/" } : {}),
       },
     };
-    await act(async () => root.render(<PersonalBrowserSurface active model={next} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active model={next} />));
     expect(document.querySelector('[data-testid="personal-browser-overlay-preview"]')).toBeNull();
     await act(async () => oldCapture.resolve({ ...model.status!, previewDataUrl: "data:image/jpeg;base64,BAUG" }));
     expect(document.querySelector('[data-testid="personal-browser-overlay-preview"]')).toBeNull();
@@ -356,7 +485,7 @@ describe("PersonalBrowserSurface", () => {
     // browser (another conversation's turn, or resumed between turns): the
     // row and its Take over are there all the same.
     const onPauseAgentControl = vi.fn();
-    await act(async () => root.render(<PersonalBrowserSurface active model={model} onPauseAgentControl={onPauseAgentControl} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} onPauseAgentControl={onPauseAgentControl} />));
     const row = document.querySelector('[data-testid="browser-reading-row"]')!;
     expect([...row.querySelectorAll('[data-testid="browser-reading-page"]')].map((item) => item.textContent))
       .toEqual(["example.com· Example Domain"]);
@@ -369,12 +498,12 @@ describe("PersonalBrowserSurface", () => {
     expect(onPauseAgentControl).toHaveBeenCalledTimes(1);
 
     // The same row while a turn of this conversation works.
-    await act(async () => root.render(<PersonalBrowserSurface active agentWorking model={{ ...model }} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active agentWorking model={{ ...model }} />));
     expect(document.querySelectorAll('[data-testid="browser-reading-row"]')).toHaveLength(1);
 
     // Once control is off, the row is gone, also while a turn works.
     model.status = { ...model.status!, agentControlEnabled: false, humanControlReady: true };
-    await act(async () => root.render(<PersonalBrowserSurface active agentWorking model={{ ...model }} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active agentWorking model={{ ...model }} />));
     expect(document.querySelector('[data-testid="browser-reading-row"]')).toBeNull();
   });
 
@@ -390,12 +519,12 @@ describe("PersonalBrowserSurface", () => {
       ],
     };
     window.instafyDesktop = { notify: vi.fn(), personalBrowserSetBounds: vi.fn(async () => model.status!) };
-    await act(async () => root.render(<PersonalBrowserSurface active agentWorking model={model} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active agentWorking model={model} />));
     expect([...document.querySelectorAll('[data-testid="browser-reading-page"]')].map((item) => item.textContent))
       .toEqual(["opened.example· Opened", "current.example· Current"]);
 
     const foreign = { ...model, status: { ...model.status!, ownerId: "another-owner" } };
-    await act(async () => root.render(<PersonalBrowserSurface active agentWorking model={foreign} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active agentWorking model={foreign} />));
     expect(document.querySelector('[data-testid="browser-reading-row"]')).toBeNull();
   });
 
@@ -411,7 +540,7 @@ describe("PersonalBrowserSurface", () => {
       maxAgentTabs: 3,
     };
     window.instafyDesktop = { notify: vi.fn(), personalBrowserSetBounds: vi.fn(async () => model.status!) };
-    await act(async () => root.render(<PersonalBrowserSurface active model={model} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
     const tabs = [...document.querySelectorAll<HTMLElement>('[data-testid="personal-browser-tab"]')];
     expect(tabs.map((tab) => [tab.dataset.openedBy, tab.dataset.active])).toEqual([["person", "false"], ["agent", "true"]]);
     expect(tabs[1]!.textContent).toContain("Octo");
@@ -424,7 +553,7 @@ describe("PersonalBrowserSurface", () => {
     expect(document.querySelector<HTMLButtonElement>('[aria-label="Close Guide"]')!.disabled).toBe(true);
 
     model.status = { ...model.status!, agentControlEnabled: false, humanControlReady: true };
-    await act(async () => root.render(<PersonalBrowserSurface active model={{ ...model }} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active model={{ ...model }} />));
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="My page"]')!.click());
     expect(model.selectTab).toHaveBeenCalledWith("tab-1");
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Close Guide"]')!.click());
@@ -435,7 +564,7 @@ describe("PersonalBrowserSurface", () => {
     const model = createModel();
     model.status = { ...model.status!, tabs: [{ id: "tab-1", openedBy: "person", active: true, url: "https://example.com/" }], activeTabId: "tab-1" };
     window.instafyDesktop = { notify: vi.fn(), personalBrowserSetBounds: vi.fn(async () => model.status!) };
-    await act(async () => root.render(<PersonalBrowserSurface active model={model} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
     expect(document.querySelector('[data-testid="personal-browser-tabs"]')).toBeNull();
   });
 
@@ -443,7 +572,7 @@ describe("PersonalBrowserSurface", () => {
     const model = createModel();
     window.instafyDesktop = { notify: vi.fn(), personalBrowserSetBounds: vi.fn(async () => model.status!) };
     const onSendPage = vi.fn();
-    await act(async () => root.render(<PersonalBrowserSurface active model={model} transportSelector={null} onSendPage={onSendPage} />));
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} onSendPage={onSendPage} />));
     const button = document.querySelector<HTMLButtonElement>('[data-testid="browser-send-page"]')!;
     expect(button.getAttribute("aria-label")).toBe("Send page to Octo");
     expect(onSendPage).not.toHaveBeenCalled();
@@ -455,9 +584,9 @@ describe("PersonalBrowserSurface", () => {
     // A tab with no web page has nothing to send; without the callback there is no button.
     const blank = createModel();
     blank.status = { ...blank.status!, url: "about:blank" };
-    await act(async () => root.render(<PersonalBrowserSurface active model={blank} transportSelector={null} onSendPage={onSendPage} />));
+    await act(async () => root.render(<PersonalBrowserSurface active model={blank} onSendPage={onSendPage} />));
     expect(document.querySelector<HTMLButtonElement>('[data-testid="browser-send-page"]')!.disabled).toBe(true);
-    await act(async () => root.render(<PersonalBrowserSurface active model={model} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
     expect(document.querySelector('[data-testid="browser-send-page"]')).toBeNull();
   });
 
@@ -473,11 +602,12 @@ describe("PersonalBrowserSurface", () => {
       personalBrowserSetBounds: setBounds,
     };
     const model = createModel();
-    const transportSelector = (
-      <BrowserTransportSelector
+    const onModeChange = vi.fn();
+    const locationOptions = (
+      <BrowserLocationOptions
         checked
         mode="personal"
-        onModeChange={vi.fn()}
+        onModeChange={onModeChange}
         personalAvailable
       />
     );
@@ -487,7 +617,7 @@ describe("PersonalBrowserSurface", () => {
         <PersonalBrowserSurface
           active
           model={model}
-          transportSelector={transportSelector}
+          locationOptions={locationOptions}
           sharingControls={<div data-testid="sharing-controls">Share this tab</div>}
         />,
       );
@@ -501,7 +631,8 @@ describe("PersonalBrowserSurface", () => {
       occluded: false, agentWorking: false,
       ownerId: "owner-1",
     });
-    expect(document.querySelector('[data-testid="browser-location-menu"]')?.getAttribute("aria-label")).toBe("Browser location: This device");
+    // Where the browser runs is a setting: it is in Options, not the toolbar.
+    expect(document.querySelector('[data-testid="browser-location-menu"]')).toBeNull();
     expect(document.querySelector('[data-testid="browser-transport-personal"]')).toBeNull();
     expect(container.textContent).toContain("Ready");
     const chrome = document.querySelector('[data-testid="personal-browser-chrome"]')!;
@@ -513,7 +644,8 @@ describe("PersonalBrowserSurface", () => {
     const readingRow = document.querySelector('[data-testid="browser-reading-row"]');
     expect(readingRow).not.toBeNull();
     expect(chrome.parentElement?.nextElementSibling).toBe(readingRow);
-    expect(readingRow?.nextElementSibling).toBe(viewport);
+    expect(readingRow?.nextElementSibling).toBe(viewport.parentElement);
+    expect(viewport.previousElementSibling?.getAttribute("data-testid")).toBe("status-dock");
     expect(
       container
         .querySelector('[data-testid="personal-browser-agent-status"]')
@@ -525,7 +657,7 @@ describe("PersonalBrowserSurface", () => {
         <PersonalBrowserSurface
           active={false}
           model={model}
-          transportSelector={transportSelector}
+          locationOptions={locationOptions}
         />,
       );
     });
@@ -533,6 +665,34 @@ describe("PersonalBrowserSurface", () => {
     expect(hiddenBounds?.visible).toBe(false);
     expect(hiddenBounds?.width).toBeGreaterThanOrEqual(1);
     expect(hiddenBounds?.height).toBeGreaterThanOrEqual(1);
+  });
+
+  it("offers where the browser runs in its Options menu and closes that menu when it switches away", async () => {
+    const model = createModel();
+    window.instafyDesktop = { notify: vi.fn(), personalBrowserSetBounds: vi.fn(async () => model.status!) };
+    const onModeChange = vi.fn();
+    const surface = (active: boolean) => (
+      <PersonalBrowserSurface
+        active={active}
+        model={model}
+        locationOptions={<BrowserLocationOptions checked mode="personal" onModeChange={onModeChange} personalAvailable />}
+      />
+    );
+    await act(async () => root.render(surface(true)));
+    expect(document.querySelector('[data-testid="browser-location-menu"]')).toBeNull();
+    expect(document.querySelector('[data-testid="browser-transport-shared"]')).toBeNull();
+
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Browser settings"]')!.click());
+    const settings = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Browser settings"]')!;
+    expect(settings.querySelector('[role="group"][aria-label="Browser location"]')).not.toBeNull();
+    expect(settings.textContent).toContain("Run browser on");
+    expect(settings.querySelector('[data-testid="browser-transport-personal"]')?.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => settings.querySelector<HTMLButtonElement>('[data-testid="browser-transport-shared"]')!.click());
+    expect(onModeChange).toHaveBeenCalledExactlyOnceWith("shared");
+
+    // The workspace browser takes over: this surface hides, and its menu with it.
+    await act(async () => root.render(surface(false)));
+    expect(document.querySelector('[role="dialog"][aria-label="Browser settings"]')).toBeNull();
   });
 
   it("keeps Personal disabled when the desktop bridge is unavailable", async () => {
@@ -547,7 +707,10 @@ describe("PersonalBrowserSurface", () => {
         />,
       );
     });
+    // The space's browser is named as everywhere else: this space, and the people in it.
+    expect(document.querySelector('[data-testid="browser-location-menu"]')?.getAttribute("aria-label")).toBe("Browser location: This space");
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="browser-location-menu"]')!.click());
+    expect(document.querySelector('[data-testid="browser-location-options"]')?.textContent).not.toMatch(/Workspace|Project members|Shared Browser/);
     const personal = document.querySelector<HTMLButtonElement>(
       '[data-testid="browser-transport-personal"]',
     );
@@ -556,13 +719,13 @@ describe("PersonalBrowserSurface", () => {
     );
     expect(personal?.disabled).toBe(true);
     expect(personal?.getAttribute("aria-label")).toBe("This device");
-    expect(shared?.getAttribute("aria-label")).toBe("Workspace browser");
+    expect(shared?.getAttribute("aria-label")).toBe("This space");
     expect(
       document.getElementById(personal?.getAttribute("aria-describedby") ?? "")?.textContent,
     ).toContain("stay on this device");
     expect(
       document.getElementById(shared?.getAttribute("aria-describedby") ?? "")?.textContent,
-    ).toContain("Project members see the same remote browser");
+    ).toContain("People in this space see the same remote browser");
     await act(async () => shared?.click());
     expect(onModeChange).toHaveBeenCalledWith("shared");
     expect(document.querySelector('[role="dialog"][aria-label="Browser location"]')).toBeNull();
@@ -571,7 +734,7 @@ describe("PersonalBrowserSurface", () => {
   it("expands compact Personal browsing without closing or pausing its native page", async () => {
     const model = createModel();
     await act(async () => root.render(
-      <PersonalBrowserSurface active compactChrome model={model} transportSelector={null} />,
+      <PersonalBrowserSurface active compactChrome model={model} />,
     ));
     expect(container.querySelector('[aria-label="Back"]')).toBeNull();
     expect(container.querySelector('[aria-label="Forward"]')).toBeNull();
@@ -599,7 +762,7 @@ describe("PersonalBrowserSurface", () => {
       ...(bounds.occluded ? { previewDataUrl: "data:image/jpeg;base64,AQID" } : {}),
     }));
     window.instafyDesktop = { notify: vi.fn(), personalBrowserSetBounds: setBounds };
-    await act(async () => root.render(<PersonalBrowserSurface active compactChrome model={model} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active compactChrome model={model} />));
     expect(container.querySelector('[aria-label="Back"]')).toBeNull();
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
     const history = document.querySelector('[role="group"][aria-label="Page history"]')!;
@@ -624,7 +787,7 @@ describe("PersonalBrowserSurface", () => {
   ])("disables compact history during %s", async (_label, status) => {
     const model = createModel();
     model.status = { ...model.status!, agentControlEnabled: false, canGoForward: true, ...status };
-    await act(async () => root.render(<PersonalBrowserSurface active compactChrome model={model} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active compactChrome model={model} />));
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
     const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Page history"] button'));
     expect(buttons).toHaveLength(2);
@@ -638,7 +801,7 @@ describe("PersonalBrowserSurface", () => {
     const model = createModel();
     model.status = { ...model.status!, agentControlEnabled: false, approvalMode: "ask", approvalModes: ["ask", "routine"] };
     await act(async () => root.render(
-      <PersonalBrowserSurface active model={model} transportSelector={null} />,
+      <PersonalBrowserSurface active model={model} />,
     ));
     const resume = document.querySelector<HTMLButtonElement>('[data-testid="personal-browser-agent-status"]');
     expect(resume?.tagName).toBe("BUTTON");
@@ -652,12 +815,12 @@ describe("PersonalBrowserSurface", () => {
     await act(async () => checkbox?.click());
     expect(model.setPreferredApprovalMode).toHaveBeenCalledWith("ask");
     model.preferredApprovalMode = "ask";
-    await act(async () => root.render(<PersonalBrowserSurface active model={model} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Resume agent control"]')?.click());
     expect(model.setAgentControlEnabled).toHaveBeenLastCalledWith(true, "ask");
     const legacyModel = createModel();
     await act(async () => root.render(
-      <PersonalBrowserSurface active model={legacyModel} transportSelector={null} />,
+      <PersonalBrowserSurface active model={legacyModel} />,
     ));
     expect(document.querySelector('[data-testid="personal-browser-routine-approval"]')).toBeNull();
   });
@@ -669,7 +832,7 @@ describe("PersonalBrowserSurface", () => {
     const model = createModel();
     model.status = { ...model.status!, agentControlEnabled: false, approvalMode: "ask", approvalModes: ["ask", "routine"],
       ...(policy ? { approvalPolicyVersion: policy } : {}) };
-    await act(async () => root.render(<PersonalBrowserSurface active model={model} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
     const checkbox = document.querySelector<HTMLInputElement>('[data-testid="personal-browser-routine-approval"]');
     const row = checkbox?.closest('[data-browser-session-safe-zone="true"]');
@@ -696,14 +859,14 @@ describe("PersonalBrowserSurface", () => {
     const personal = document.querySelector<HTMLButtonElement>('[data-testid="browser-transport-personal"]')!;
     const shared = document.querySelector<HTMLButtonElement>('[data-testid="browser-transport-shared"]')!;
     expect(personal.textContent).toContain("This device");
-    expect(shared.textContent).toContain("Workspace");
+    expect(shared.textContent).toContain("This space");
     expect(personal.getAttribute("aria-label")).toBe("This device");
     expect(personal.getAttribute("aria-pressed")).toBe("true");
-    expect(shared.getAttribute("aria-label")).toBe("Workspace browser");
+    expect(shared.getAttribute("aria-label")).toBe("This space");
     expect(shared.getAttribute("aria-pressed")).toBe("false");
     const personalDescription = document.getElementById(personal.getAttribute("aria-describedby")!)?.textContent;
-    expect(personalDescription).toContain("follow you across projects");
-    expect(personalDescription).toContain("not copied to Shared Browser or your other devices");
+    expect(personalDescription).toContain("follow you across spaces");
+    expect(personalDescription).toContain("not copied to this space's browser or your other devices");
   });
 
   it("explains that clearing Personal data affects all projects on this device and respects cancellation", async () => {
@@ -711,7 +874,7 @@ describe("PersonalBrowserSurface", () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     await act(async () => {
       root.render(
-        <PersonalBrowserSurface active model={model} transportSelector={<span>Personal</span>} />,
+        <PersonalBrowserSurface active model={model} locationOptions={<span>Personal</span>} />,
       );
     });
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
@@ -735,7 +898,7 @@ describe("PersonalBrowserSurface", () => {
         <PersonalBrowserSurface
           active
           model={model}
-          transportSelector={<span data-testid="transport">Personal</span>}
+          locationOptions={<span data-testid="transport">Personal</span>}
         />,
       );
     });
@@ -752,7 +915,59 @@ describe("PersonalBrowserSurface", () => {
     expect(alert?.textContent).toContain("blocks privileged address types");
   });
 
-  it("navigates from the in-field Go button", async () => {
+  it("shows an empty address field for a fresh native tab", async () => {
+    const model = createModel();
+    model.status = { ...model.status!, agentControlEnabled: false, activeTabId: "blank-tab", url: "about:blank" };
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
+    const input = container.querySelector<HTMLInputElement>('[data-testid="personal-browser-address"]')!;
+    expect(input.value).toBe("");
+    expect(input.placeholder).toBe("Enter an address");
+    await act(async () => { input.focus(); setInputValue(input, "example.com"); });
+    await act(async () => pressEnter(input));
+    expect(model.navigate).toHaveBeenCalledExactlyOnceWith("example.com");
+  });
+
+  it("keeps a blank native address empty after navigating to about:blank again", async () => {
+    const model = createModel();
+    model.status = { ...model.status!, agentControlEnabled: false, activeTabId: "blank-tab", url: "about:blank" };
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
+    const input = container.querySelector<HTMLInputElement>('[data-testid="personal-browser-address"]')!;
+    await act(async () => { input.focus(); setInputValue(input, "about:blank"); });
+    await act(async () => pressEnter(input));
+    expect(model.navigate).toHaveBeenCalledExactlyOnceWith("about:blank");
+    expect(input.value).toBe("");
+  });
+
+  it.each(["https://second.example/", "https://example.com/"])("does not carry a focused address draft to another native tab at %s", async (url) => {
+    const model = createModel();
+    model.status = { ...model.status!, agentControlEnabled: false, activeTabId: "tab-1" };
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
+    const input = container.querySelector<HTMLInputElement>('[data-testid="personal-browser-address"]')!;
+    await act(async () => { input.focus(); setInputValue(input, "draft.example"); });
+    const changed = { ...model, status: { ...model.status!, activeTabId: "tab-2", url } };
+    await act(async () => root.render(<PersonalBrowserSurface active model={changed} />));
+    expect(input.value).toBe(url);
+    expect(model.navigate).not.toHaveBeenCalled();
+    await act(async () => pressEnter(input));
+    expect(model.navigate).toHaveBeenCalledExactlyOnceWith(url);
+  });
+
+  it("keeps typing during a same-tab redirect, but not an owner change", async () => {
+    const model = createModel();
+    model.status = { ...model.status!, agentControlEnabled: false, activeTabId: "tab-1" };
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
+    const input = container.querySelector<HTMLInputElement>('[data-testid="personal-browser-address"]')!;
+    await act(async () => { input.focus(); setInputValue(input, "draft.example"); });
+    const redirected = { ...model, status: { ...model.status!, url: "https://redirect.example/" } };
+    await act(async () => root.render(<PersonalBrowserSurface active model={redirected} />));
+    expect(input.value).toBe("draft.example");
+    const newOwner = { ...redirected, ownerId: "owner-2", status: { ...redirected.status, ownerId: "owner-2" } };
+    await act(async () => root.render(<PersonalBrowserSurface active model={newOwner} />));
+    expect(input.value).toBe("https://redirect.example/");
+    expect(model.navigate).not.toHaveBeenCalled();
+  });
+
+  it("navigates on Enter, with no Go button beside the address", async () => {
     const model = createModel();
     model.status = { ...model.status!, agentControlEnabled: false };
     await act(async () => {
@@ -760,27 +975,22 @@ describe("PersonalBrowserSurface", () => {
         <PersonalBrowserSurface
           active
           model={model}
-          transportSelector={<span>Personal</span>}
+          locationOptions={<span>Personal</span>}
         />,
       );
     });
     const address = document.querySelector<HTMLInputElement>(
       '[data-testid="personal-browser-address"]',
     )!;
-    const go = document.querySelector<HTMLButtonElement>(
-      '[data-testid="personal-browser-go"]',
-    )!;
     expect(container.querySelectorAll('[data-testid="personal-browser-address"]')).toHaveLength(1);
     expect(container.querySelectorAll('[data-testid="personal-browser-address-form"]')).toHaveLength(1);
-    expect(go.classList.contains("pointer-coarse:min-h-11")).toBe(true);
-    expect(go.classList.contains("pointer-coarse:min-w-11")).toBe(true);
+    expect(document.querySelector('[data-testid="personal-browser-go"]')).toBeNull();
 
     await act(async () => {
       address.focus();
       setInputValue(address, "https://instafy.dev/docs");
-      go.focus();
     });
-    await act(async () => go.click());
+    await act(async () => pressEnter(address));
 
     expect(model.navigate).toHaveBeenCalledWith("https://instafy.dev/docs");
     expect(address.value).toBe("https://instafy.dev/docs");
@@ -795,17 +1005,15 @@ describe("PersonalBrowserSurface", () => {
       selected: "duckduckgo",
     };
     await act(async () => {
-      root.render(<PersonalBrowserSurface active model={model} transportSelector={null} />);
+      root.render(<PersonalBrowserSurface active model={model} />);
     });
     const address = container.querySelector<HTMLInputElement>('[data-testid="personal-browser-address"]')!;
-    const go = container.querySelector<HTMLButtonElement>('[data-testid="personal-browser-go"]')!;
     expect(address.placeholder).toBe("Search or enter an address");
     await act(async () => {
       address.focus();
       setInputValue(address, "best ramen tokyo");
-      go.focus();
     });
-    await act(async () => go.click());
+    await act(async () => pressEnter(address));
     expect(model.navigate).toHaveBeenCalledWith("best ramen tokyo");
     expect(document.activeElement).not.toBe(address);
 
@@ -820,7 +1028,7 @@ describe("PersonalBrowserSurface", () => {
     const model = createModel();
     model.status = { ...model.status!, agentControlEnabled: false };
     await act(async () => {
-      root.render(<PersonalBrowserSurface active model={model} transportSelector={null} />);
+      root.render(<PersonalBrowserSurface active model={model} />);
     });
     const address = container.querySelector<HTMLInputElement>('[data-testid="personal-browser-address"]')!;
     expect(address.placeholder).toBe("Enter an address");
@@ -836,7 +1044,7 @@ describe("PersonalBrowserSurface", () => {
     const model = createModel();
     model.status = { ...model.status!, agentControlEnabled: false };
     await act(async () => root.render(
-      <PersonalBrowserSurface active historyUserId="reader" model={model} transportSelector={null} />,
+      <PersonalBrowserSurface active historyUserId="reader" model={model} />,
     ));
     const input = container.querySelector<HTMLInputElement>('[data-testid="personal-browser-address"]')!;
     await act(async () => {
@@ -855,7 +1063,7 @@ describe("PersonalBrowserSurface", () => {
     const model = createModel();
     model.status = { ...model.status!, agentControlEnabled: false, title: "Example page" };
     const render = (active: boolean) => root.render(
-      <PersonalBrowserSurface active={active} historyUserId="reader" model={model} transportSelector={null} />,
+      <PersonalBrowserSurface active={active} historyUserId="reader" model={model} />,
     );
     await act(async () => render(false));
     expect(localStorage.getItem(historyKey)).toBeNull();
@@ -888,7 +1096,7 @@ describe("PersonalBrowserSurface", () => {
     const model = createModel();
     model.status = { ...model.status!, ...status };
     await act(async () => root.render(
-      <PersonalBrowserSurface active={active} model={model} transportSelector={null} />,
+      <PersonalBrowserSurface active={active} model={model} />,
     ));
     await act(async () => {
       container.querySelector<HTMLFormElement>('[data-testid="personal-browser-address-form"]')!
@@ -904,7 +1112,7 @@ describe("PersonalBrowserSurface", () => {
         <PersonalBrowserSurface
           active
           model={model}
-          transportSelector={<span>Personal</span>}
+          locationOptions={<span>Personal</span>}
         />,
       );
     });
@@ -912,16 +1120,51 @@ describe("PersonalBrowserSurface", () => {
     const address = document.querySelector<HTMLInputElement>(
       '[data-testid="personal-browser-address"]',
     );
-    const go = document.querySelector<HTMLButtonElement>(
-      '[data-testid="personal-browser-go"]',
-    );
     expect(address?.disabled).toBe(true);
     expect(address?.placeholder).toBe("Pause agent control to navigate");
-    expect(go?.disabled).toBe(true);
     expect(document.querySelector<HTMLButtonElement>('[aria-label="Back"]')?.disabled).toBe(true);
     expect(document.querySelector<HTMLButtonElement>('[aria-label="Reload"]')?.disabled).toBe(true);
     expect(document.querySelector<HTMLButtonElement>('[aria-label="Pause agent control"]')).toBeTruthy();
     expect(model.navigate).not.toHaveBeenCalled();
+  });
+
+  it("announces opening once and preserves retry focus while recovery is pending", async () => {
+    const model = createModel();
+    model.status = { ...model.status!, state: "opening", visible: false };
+    const renderStatus = async () => {
+      await act(async () => root.render(<PersonalBrowserSurface active model={model} locationOptions={<span>Personal</span>} />));
+      return document.querySelector<HTMLElement>('[data-testid="personal-browser-state-card"]')!;
+    };
+    const opening = await renderStatus();
+    expect(opening.querySelector('[role="status"]')?.textContent).toContain("Opening Personal Browser");
+    expect(opening.querySelector('[role="alert"]')).toBeNull();
+    const openingToolbarStatus = document.querySelector('[data-testid="personal-browser-agent-status"]')!;
+    expect(openingToolbarStatus.getAttribute("aria-label")).toBe("Starting…");
+    expect(openingToolbarStatus.querySelector("svg")).toBeNull();
+
+    model.status = { ...model.status, state: "error", error: "Browser process exited" };
+    const error = await renderStatus();
+    const retry = error.querySelector<HTMLButtonElement>('button')!;
+    await act(async () => { retry.focus(); retry.click(); });
+    expect(model.retryOpen).toHaveBeenCalledTimes(1);
+    model.recovering = true;
+    model.available = false;
+    const recovering = await renderStatus();
+    expect(recovering.querySelector('[role="status"]')?.textContent).toContain("Reopening Personal Browser");
+    expect(recovering.querySelector('[role="alert"]')?.textContent).toContain("Browser process exited");
+    expect(recovering.querySelector<HTMLButtonElement>('button')).toBe(retry);
+    expect(retry.disabled).toBe(false);
+    expect(retry.getAttribute("aria-disabled")).toBe("true");
+    expect(retry.hasAttribute("data-pending")).toBe(true);
+    expect(document.activeElement).toBe(retry);
+    expect(retry.textContent).toContain("Retry Personal Browser");
+    await act(async () => retry.click());
+    expect(model.retryOpen).toHaveBeenCalledTimes(1);
+
+    model.recovering = false;
+    const unavailable = await renderStatus();
+    expect(unavailable.querySelector<HTMLButtonElement>('button')?.disabled).toBe(true);
+    expect(unavailable.querySelector('[role="status"]')).toBeNull();
   });
 
   it("offers recovery actions and keeps Pause reachable while native control is still enabled", async () => {
@@ -940,7 +1183,7 @@ describe("PersonalBrowserSurface", () => {
         <PersonalBrowserSurface
           active
           model={errorModel}
-          transportSelector={<span>Personal</span>}
+          locationOptions={<span>Personal</span>}
         />,
       );
     });
@@ -948,6 +1191,13 @@ describe("PersonalBrowserSurface", () => {
       (button) => button.textContent?.includes("Retry Personal Browser"),
     );
     expect(browserRetry).toBeTruthy();
+    const errorCard = document.querySelector('[data-testid="personal-browser-state-card"]')!;
+    expect(errorCard.querySelector('[role="alert"]')?.textContent).toContain("Browser process exited");
+    expect(errorCard.textContent?.match(/Browser process exited/g)).toHaveLength(1);
+    const toolbarStatus = document.querySelector('[data-testid="personal-browser-agent-status"]')!;
+    expect(toolbarStatus.getAttribute("aria-label")).toBe("Unavailable");
+    expect(toolbarStatus.getAttribute("title")).toBe("Unavailable");
+    expect(Array.from(document.querySelectorAll('[role="alert"]')).filter((alert) => alert.textContent?.includes("Browser process exited"))).toHaveLength(1);
     await act(async () => browserRetry?.click());
     expect(retryOpen).toHaveBeenCalledTimes(1);
     const errorPause = document.querySelector<HTMLButtonElement>('[aria-label="Pause agent control"]');
@@ -970,7 +1220,7 @@ describe("PersonalBrowserSurface", () => {
         <PersonalBrowserSurface
           active
           model={agentErrorModel}
-          transportSelector={<span>Personal</span>}
+          locationOptions={<span>Personal</span>}
         />,
       );
     });
@@ -1000,7 +1250,7 @@ describe("PersonalBrowserSurface", () => {
         <PersonalBrowserSurface
           active
           model={model}
-          transportSelector={<span data-testid="transport">Personal</span>}
+          locationOptions={<span data-testid="transport">Personal</span>}
         />,
       );
     });
@@ -1019,7 +1269,7 @@ describe("PersonalBrowserSurface", () => {
         <PersonalBrowserSurface
           active
           model={model}
-          transportSelector={<span>Personal</span>}
+          locationOptions={<span>Personal</span>}
         />,
       );
     });
@@ -1041,7 +1291,7 @@ describe("PersonalBrowserSurface", () => {
         <PersonalBrowserSurface
           active
           model={model}
-          transportSelector={<span>Personal</span>}
+          locationOptions={<span>Personal</span>}
         />,
       );
     });
@@ -1051,7 +1301,7 @@ describe("PersonalBrowserSurface", () => {
         <PersonalBrowserSurface
           active
           model={model}
-          transportSelector={<span>Personal</span>}
+          locationOptions={<span>Personal</span>}
         />,
       );
     });
@@ -1065,7 +1315,7 @@ describe("PersonalBrowserSurface", () => {
     window.instafyDesktop = { personalBrowserSetBounds: setBounds } as unknown as typeof window.instafyDesktop;
     const onContinue = vi.fn(async () => true);
     const render = async () => act(async () => root.render(
-      <PersonalBrowserSurface active agentWorking model={model} transportSelector={null}
+      <PersonalBrowserSurface active agentWorking model={model}
         humanInputIdentityKey="conversation-a" onContinueAfterHumanInput={onContinue} />,
     ));
     await render();
@@ -1093,22 +1343,22 @@ describe("PersonalBrowserSurface", () => {
       humanInputRequest: { version: 1, handoffId: "previous-conversation", origin: "https://example.com", createdAtMs: Date.now(), expiresAtMs: Date.now() + 600_000, fields: [{ label: "Highlighted field 1" }] } };
     const onContinue = vi.fn(async () => true);
     const render = async () => act(async () => root.render(
-      <PersonalBrowserSurface active model={model} transportSelector={null} humanInputIdentityKey="conversation-b" onContinueAfterHumanInput={onContinue} />,
+      <PersonalBrowserSurface active model={model} humanInputIdentityKey="conversation-b" onContinueAfterHumanInput={onContinue} />,
     ));
     await render();
-    expect(container.textContent).not.toContain("Let AI continue");
+    expect(container.textContent).not.toContain("Let Octo continue");
     expect(container.textContent).not.toContain("highlighted field");
     model.ownerId = "replacement-owner";
     model.status = { ...model.status!, ownerId: "replacement-owner", humanInputRequest: undefined };
     await render();
-    expect(container.textContent).not.toContain("Let AI continue");
+    expect(container.textContent).not.toContain("Let Octo continue");
     expect(onContinue).not.toHaveBeenCalled();
   });
 
   it("describes participant control without claiming an agent operation is still stopping", async () => {
     const model = createModel();
     model.status = { ...model.status!, agentControlEnabled: false, humanControlReady: false, tabControlActive: true };
-    await act(async () => root.render(<PersonalBrowserSurface active model={model} transportSelector={null} />));
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
     const status = document.querySelector('[data-testid="personal-browser-agent-status"]');
     expect(status?.getAttribute("title")).toContain("participant controls this tab");
     expect(status?.textContent).toBe("Resume");
@@ -1121,19 +1371,19 @@ describe("PersonalBrowserSurface", () => {
     model.setAgentControlEnabled = vi.fn(async () => ({ ...model.status!, agentControlEnabled: false, humanControlReady: true }));
     const onContinue = vi.fn(async () => true);
     const render = async () => act(async () => root.render(
-      <PersonalBrowserSurface active model={model} transportSelector={null} humanInputIdentityKey="conversation-a" onContinueAfterHumanInput={onContinue} />,
+      <PersonalBrowserSurface active model={model} humanInputIdentityKey="conversation-a" onContinueAfterHumanInput={onContinue} />,
     ));
     await render();
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="browser-human-input-request"]')!.click());
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="browser-human-input-takeover"]')!.click());
     model.status = { ...model.status!, agentControlEnabled: false, humanControlReady: true };
     await render();
-    expect(container.textContent).toContain("Let AI continue");
+    expect(container.textContent).toContain("Let Octo continue");
 
     model.status = { ...model.status!, humanControlReady: false, tabControlActive: true };
     await render();
-    expect(container.textContent).not.toContain("Let AI continue");
-    expect(container.textContent).not.toContain("Stopping AI");
+    expect(container.textContent).not.toContain("Let Octo continue");
+    expect(container.textContent).not.toContain("Stopping Octo");
     expect(container.textContent).not.toContain("Waiting for agent control to stop");
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
     expect(document.body.textContent).toContain("Take back control before continuing the AI task.");
@@ -1142,7 +1392,7 @@ describe("PersonalBrowserSurface", () => {
 
     model.status = { ...model.status!, humanControlReady: true, tabControlActive: false };
     await render();
-    expect(container.textContent).toContain("Let AI continue");
+    expect(container.textContent).toContain("Let Octo continue");
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="browser-human-input-continue"]')!.click());
     expect(onContinue).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Take a fresh snapshot"), "routine");
   });
@@ -1154,7 +1404,7 @@ describe("PersonalBrowserSurface", () => {
     model.setAgentControlEnabled = vi.fn(async () => ({ ...model.status!, agentControlEnabled: false, humanControlReady: true }));
     const onContinue = vi.fn(async () => true);
     const render = async () => act(async () => root.render(
-      <PersonalBrowserSurface active model={model} transportSelector={null} humanInputIdentityKey="conversation-a" onContinueAfterHumanInput={onContinue} />,
+      <PersonalBrowserSurface active model={model} humanInputIdentityKey="conversation-a" onContinueAfterHumanInput={onContinue} />,
     ));
     await render();
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="browser-human-input-request"]')?.click());
@@ -1165,7 +1415,7 @@ describe("PersonalBrowserSurface", () => {
     expect(document.querySelector('[aria-label="Resume agent control"]')).toBeNull();
     expect(document.querySelector('[aria-label="Retry agent control"]')).toBeNull();
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
-    expect(document.body.textContent).toContain("choose Let AI continue in the browser toolbar");
+    expect(document.body.textContent).toContain("choose Let Octo continue in the browser toolbar");
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
     expect(container.textContent).not.toContain("Choose before Resume");
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="browser-human-input-continue"]')?.click());
@@ -1182,7 +1432,7 @@ describe("PersonalBrowserSurface", () => {
     let finish!: (sent: boolean) => void;
     const onContinue = vi.fn().mockResolvedValueOnce(false).mockImplementationOnce(() => new Promise<boolean>((resolve) => { finish = resolve; }));
     const render = async () => act(async () => root.render(
-      <PersonalBrowserSurface active model={model} transportSelector={null} humanInputIdentityKey="conversation-a" onContinueAfterHumanInput={onContinue} />,
+      <PersonalBrowserSurface active model={model} humanInputIdentityKey="conversation-a" onContinueAfterHumanInput={onContinue} />,
     ));
     await render();
     expect(document.querySelector('[aria-label="Resume agent control"]')).toBeNull();

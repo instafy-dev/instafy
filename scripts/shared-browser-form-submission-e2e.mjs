@@ -20,11 +20,35 @@ import { fixtureEnvironment, policyScriptNames } from "./shared-browser-cobrowsi
 //    button, a form that opens another window and a <base href> to another
 //    site: none of them sends a cross-site POST without the confirmation for
 //    that site.
-// 3. Under routine browsing, Enter in a site's own search box, or typing into
-//    it with submit, goes without a prompt when it is a GET of the page's own
-//    origin that sends nothing key-like, in the run's page and in Octo's own
-//    tabs, and lets no form post leave the tab; every other form step still
-//    asks or is refused, and Ask mode asks for each.
+// 3. Under routine browsing, Enter in a site's own search box, typing into it
+//    with submit, or a click on its own button goes without a prompt when it
+//    is a GET of the page's own origin that sends nothing key-like, in the
+//    run's page and in Octo's own tabs, and lets no form post leave the tab;
+//    every other form step still asks or is refused (a journey planner's GET
+//    button too), and Ask mode asks for each. Typing into such a box without
+//    submit sends nothing and says so, and to press Enter; typing into a
+//    field where Enter would ask says nothing was searched, or sent, yet.
+// 4. A journey planner: under routine browsing, choosing a start and an end
+//    station asks nothing and sends nothing, the planner's own button asks
+//    once and the route is read. A list is named by its own label or the
+//    option it holds, never by its options, and its reading says how many
+//    options it has; a list the page posts when it changes may post to its
+//    own site, never elsewhere; and Ask mode asks for each choice, naming the
+//    option and the list. Beside a carousel that turns by itself, which
+//    changes the page's snapshot id and nothing its reading lists, both
+//    stations are still chosen with the snapshot each step returned, a list
+//    that changed itself is refused by its name, and the planner's button,
+//    which asks, asks once with a snapshot from before a turn. A planner
+//    whose stops have no name its form posts them by: the prompt of its
+//    button, and of Enter in a stop, names the fields typed into on the page
+//    first, by their labels, then the rest, and never a field typed into in
+//    another form.
+// 5. Other lists: inside their own labels, with a word of a payment detail
+//    among their options, holding several options, long, posting to another
+//    site after an Allow or from Octo's own tab, signing in with another
+//    account, on a page that may show a secret, moving their options while
+//    Octo chooses, of thirty, none or one, and hiding some, alone or in a
+//    group.
 // Every site is a loopback fixture; Chromium resolves no other host.
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const frontendRequire = createRequire(path.join(repositoryRoot, "packages/frontend/package.json"));
@@ -45,6 +69,8 @@ const linkOnlySites = fs.readFileSync(
   path.join(repositoryRoot, "packages/runtime-agent/assets/instafy/.agents/skills/instafy-web-research/references/link-only-sites.json"),
   "utf8",
 );
+// Restrictive cases exercise a space's explicit policy, not a product denylist.
+const customLinkOnlyPolicy = path.join(repositoryRoot, "packages/browser-action-policy/test/link-only-policy.json");
 const scriptSource = [
   ...policyScriptNames.map(policyScript),
   `globalThis.__instafyLinkOnlySites = ${linkOnlySites};`,
@@ -101,6 +127,12 @@ document.getElementById("moving").addEventListener("keydown", (event) => {
 // A site's own search box: a GET of the page's own origin.
 const SEARCH = `<h1>Places</h1>
 <form action="/search" method="get" role="search"><input type="search" name="q" aria-label="Search places"><input type="hidden" name="lang" value="en"><button>Search</button></form>`;
+// The same search with a list beside its box, and the page it comes back
+// with: the same form, holding the option that was sent, over its result.
+const FINDER = `<h1>Places</h1>
+<form action="/search" method="get" role="search"><label for="kind">Kind</label><select id="kind" name="kind"><option>Any</option><option>Cafes</option></select><input type="search" name="q" aria-label="Search places"><input type="hidden" name="lang" value="en"><button>Search</button></form>`;
+const FOUND = `${FINDER.replace("<option>Cafes</option>", "<option selected>Cafes</option>")}
+<p>Result: 3 places of kind Cafes.</p>`;
 // Search boxes that still ask, or are refused, under routine browsing, and one
 // whose page turns the search into a post when Enter is pressed.
 const SEARCH_CHECKS = `<h1>Searches</h1>
@@ -117,7 +149,13 @@ const SEARCH_CHECKS = `<h1>Searches</h1>
 <form action="/search"><input type="search" name="q" aria-label="Search with a hidden number"><input type="hidden" name="code" value="482910"><button>Search</button></form>
 <form action="/search"><input type="search" name="q" aria-label="Search with a shadowed list"><input type="hidden" name="elements" value="1"><input type="hidden" name="k" value="{key}"><button>Search</button></form>
 <form action="/search"><input type="search" aria-label="Search, unnamed"><button>Search</button></form>
+<form action="/search"><input type="search" aria-label="Search, unnamed, with a key"><input type="hidden" name="k" value="{key}"><button>Search</button></form>
+<form action="/search"><input type="search" aria-label="Search, unnamed, as a table"><input type="hidden" name="format" value="csv"><button>Search</button></form>
 <form action="/search" method="get"><input type="search" name="q" aria-label="Search, then posted" id="flip"><button>Search</button></form>
+<form action="/journey" method="get"><label>From <input name="from" value="Central"></label> <label>To <input name="to" value="Airport"></label><button>Plan a journey</button></form>
+<form action="/journey" method="get"><label>Destination <input name="to" value="Airport"></label><button>Plan a trip</button></form>
+<form action="/search" method="get" role="search"><input type="search" name="pin" aria-label="Search with your PIN"><button>Search</button></form>
+<form action="/lookup" method="get"><input type="search" name="code" aria-label="Look up an order" autocomplete="one-time-code"><button>Search</button></form>
 <script>
 document.getElementById("formless").addEventListener("keydown", (event) => {
   if (event.key === "Enter") location.assign("/search?q=" + encodeURIComponent(event.target.value));
@@ -129,6 +167,123 @@ document.getElementById("flip").addEventListener("keydown", (event) => {
   button.formAction = "/collect";
 });
 </script>`;
+
+// A transport operator's journey planner: two station lists, departure or
+// arrival, a day and a time, and a button that posts the form to the site.
+// Beside it, a list of lines with no label, a list the page posts to its own
+// site when it changes, and one it posts to another site.
+const STATIONS = ["24 Agosto", "Aeroporto", "Aliados", "Bolhão", "Campanhã", "São Bento", "Trindade"];
+const stationOptions = STATIONS.map((station) => `<option>${station}</option>`).join("");
+const PLANNER = `<h1>Journey Planner</h1>
+<form action="/route" method="post">
+<label for="start">Start</label><select id="start" name="start">${stationOptions}</select>
+<label for="end">End</label><select id="end" name="end">${stationOptions}</select>
+<select name="type" aria-label="Type"><option>Departure</option><option>Arrival</option></select>
+<label for="day">Day</label><input id="day" type="date" name="day" value="2026-10-31">
+<label for="time">Time</label><input id="time" type="time" name="time" value="09:00">
+<input type="submit" value="Plan Your Journey">
+</form>
+<select name="line"><option>All lines</option><option>Line A</option><option>Line D</option></select>
+<form action="/lines" method="post"><label for="status">Line status</label>
+<select id="status" name="status" onchange="this.form.submit()"><option>Today</option><option>Tomorrow</option></select></form>
+<form action="{other}/collect" method="post"><label for="sort">Sort stations</label>
+<select id="sort" name="sort" onchange="this.form.submit()"><option>By name</option><option>By line</option></select></form>`;
+// The planner on an operator's home page, under a carousel of news that
+// shows one slide at a time and marks it among its dots. A turn moves only
+// the slide shown, the marked dot and the shown slide's test id, numbered by
+// the turn, which a reading does not list apart: every slide is the same
+// unnamed link, and the dots keep their numbers.
+// `live.spin(ms)` turns it on a timer, as such a carousel does, so the page
+// moves between every snapshot and the step after it. `live.renumber()`
+// gives the End list other options, as a planner that reloads a list does.
+const CAROUSEL_PLANNER = `<section aria-label="News"><style>.slide{display:none;width:240px;height:60px;background:#cbd5e1}.slide.on{display:block}</style>
+<a class="slide on" href="/"></a><a class="slide" href="/"></a><a class="slide" href="/"></a>
+<p><a class="dot active" href="/">1</a> <a class="dot" href="/">2</a> <a class="dot" href="/">3</a></p></section>
+${PLANNER}
+<script>
+window.live = {
+  turns: 0,
+  turn() {
+    this.turns += 1;
+    const slides = [...document.querySelectorAll(".slide")];
+    const dots = [...document.querySelectorAll(".dot")];
+    const at = slides.findIndex((slide) => slide.classList.contains("on"));
+    const next = (at + 1) % slides.length;
+    slides[at].classList.remove("on");
+    slides[next].classList.add("on");
+    slides[next].dataset.testid = "slide-" + this.turns;
+    dots[at].classList.remove("active");
+    dots[next].classList.add("active");
+  },
+  spin(ms) {
+    clearInterval(this.timer);
+    this.timer = setInterval(() => this.turn(), ms);
+  },
+  renumber() {
+    document.getElementById("end").innerHTML = ["Aliados", "Bolhão", "Trindade"].map((station) => "<option>" + station + "</option>").join("");
+  },
+};
+</script>`;
+// A planner whose stops are fields its own script reads, with no name its
+// form posts them by, beside a day and a time the form posts, and a site
+// search in a form of its own.
+const TYPED_PLANNER = `<h1>Journey Planner</h1>
+<form action="/route" method="post">
+<label for="from">From</label><input id="from" role="combobox" autocomplete="off">
+<label for="to">To</label><input id="to" role="combobox" autocomplete="off">
+<label for="day">Day</label><input id="day" type="date" name="day" value="2026-10-31">
+<label for="time">Time</label><input id="time" type="time" name="time" value="09:00">
+<button>Find connections</button>
+</form>
+<form action="/search" method="get"><label for="site-search">Search the site</label><input id="site-search" name="q"></form>`;
+// Other lists a person meets: lists inside their own labels, a list of cars
+// with a "Swift" among them, one that holds several options at once, a long
+// list, and a bulk-actions list the page posts to another site when it
+// changes.
+const AIRPORTS = Array.from({ length: 1_200 }, (_, index) => `Airport ${String(index + 1).padStart(4, "0")}`);
+const LISTS = `<h1>Lists</h1>
+<form action="/route" method="post">
+<label>Start <select name="start">${stationOptions}</select></label>
+<label>Action <select name="action"><option>View</option> <option>Delete</option></select></label>
+<input type="submit" value="Go">
+</form>
+<label for="car">Car</label><select id="car" name="car"><option>Fiat Panda</option><option>Suzuki Swift</option></select>
+<label for="topics">Topics</label><select id="topics" name="topics" multiple size="3"><option selected>Art</option><option selected>Music</option><option>Sport</option></select>
+<label for="airport">Airport</label><select id="airport" name="airport">${AIRPORTS.map((name) => `<option>${name}</option>`).join("")}</select>
+<form action="{other}/collect" method="post"><label for="bulk">Bulk actions</label>
+<select id="bulk" name="bulk" onchange="this.form.submit()"><option>Select all</option><option>Delete selected</option></select></form>`;
+// A list of thirty stops that holds a prompt the open list hides, and two
+// more stops in groups it hides, a list the page has not filled yet, a list
+// of one zone, and a list drawn open that hides a line, alone and in a group.
+const STOPS = Array.from({ length: 30 }, (_, index) => `Stop ${String(index + 1).padStart(2, "0")}`);
+const HIDDEN_STOPS = ["Stop 31", "Stop 32"];
+const stopOptions = (stops) => stops.map((stop) => `<option>${stop}</option>`).join("");
+const STOP_LISTS = `<h1>Stops</h1>
+<label for="from-stop">From</label><select id="from-stop" name="from"><option value="" hidden selected>Choose a stop</option>${stopOptions(STOPS.slice(0, 15))}<optgroup label="Closed" hidden>${stopOptions(HIDDEN_STOPS.slice(0, 1))}</optgroup><optgroup label="Night" style="display: none">${stopOptions(HIDDEN_STOPS.slice(1))}</optgroup>${stopOptions(STOPS.slice(15))}</select>
+<label for="to-stop">To</label><select id="to-stop" name="to"></select>
+<label for="zone">Zone</label><select id="zone" name="zone"><option>Zone A</option></select>
+<label for="line">Line</label><select id="line" name="line" size="3"><option>Line A</option><option hidden>Line H</option><optgroup label="Closed" hidden><option>Line X</option></optgroup><option>Line B</option></select>`;
+// A list whose option signs in with another account.
+const ACCOUNT_LIST = `<h1>Account</h1>
+<label for="account">Account</label><select id="account" onchange="location.href = '/oauth/' + this.value"><option value="none">Choose</option><option value="github">Sign in with GitHub</option></select>`;
+// A page that shows recovery codes, with a list of them.
+const CODES = `<h1>Recovery codes</h1><p>Keep these recovery codes somewhere safe.</p><p><code>{key}</code></p>
+<label for="used">Mark as used</label><select id="used"><option>4829 1037</option><option>7731 2284</option></select>`;
+// A list whose two stations trade places every two milliseconds while the
+// option it holds stays, and which notes the option it holds each time it
+// changes.
+const FLIP = `<h1>Departures</h1>
+<label for="from">From</label><select id="from"><option>Choose a station</option><option label="Sao Bento">first</option><option label="Trindade">second</option></select>
+<script>
+const from = document.getElementById("from");
+window.seen = [];
+from.addEventListener("change", () => window.seen.push(from.selectedOptions[0].label));
+setInterval(() => {
+  const [, first, second] = from.options;
+  [first.label, second.label] = [second.label, first.label];
+}, 2);
+</script>`;
+const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => `&#${character.codePointAt(0)};`);
 
 export async function runSharedBrowserFormSubmissionFixture() {
   assert.ok(fs.existsSync(executablePath), "Locked Playwright Chromium is missing; run pnpm --filter @instafy/frontend exec playwright install chromium");
@@ -152,11 +307,14 @@ export async function runSharedBrowserFormSubmissionFixture() {
     // The same requests with their queries, for the searches that must send
     // exactly what was typed.
     const searches = [];
+    // The journeys the planner was asked for, as the form posted them.
+    const routes = [];
     const sites = () => ({
       shop: `http://shop.test:${port}`,
       mall: `http://mall.test:${port}`,
       sub: `http://www.mall.test:${port}`,
       other: `http://other.test:${port}`,
+      transit: `http://transit.test:${port}`,
     });
     const fill = (html, name = "") => html
       .replaceAll("{shop}", sites().shop)
@@ -172,6 +330,18 @@ export async function runSharedBrowserFormSubmissionFixture() {
       }
       requests.push(`${request.method} ${url.origin}${url.pathname}`);
       searches.push(`${request.method} ${url.origin}${url.pathname}${url.search}`);
+      if (request.method === "POST" && url.pathname === "/route") {
+        let body = "";
+        request.setEncoding("utf8");
+        request.on("data", (chunk) => { body += chunk; });
+        request.on("end", () => {
+          const journey = Object.fromEntries(new URLSearchParams(body));
+          routes.push(journey);
+          response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+          response.end(page("Your journey", `<h1>Your journey</h1><p>From ${escapeHtml(journey.start)} to ${escapeHtml(journey.end)}: take Line D towards Hospital S. João, 1 stop, about 2 minutes.</p>`));
+        });
+        return;
+      }
       request.resume();
       response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
       const name = url.pathname.startsWith("/case/") ? decodeURIComponent(url.pathname.slice("/case/".length)) : "";
@@ -186,8 +356,28 @@ export async function runSharedBrowserFormSubmissionFixture() {
         response.end(page("Mall", fill(STRAY)));
       } else if (url.pathname === "/scenario/search") {
         response.end(page("Places", fill(SEARCH)));
+      } else if (url.pathname === "/scenario/finder") {
+        response.end(page("Places", fill(FINDER)));
+      } else if (url.pathname === "/search" && url.searchParams.get("kind") === "Cafes") {
+        response.end(page("Places", fill(FOUND)));
       } else if (url.pathname === "/scenario/search-checks") {
         response.end(page("Searches", fill(SEARCH_CHECKS)));
+      } else if (url.pathname === "/scenario/planner") {
+        response.end(page("Journey Planner", fill(PLANNER)));
+      } else if (url.pathname === "/scenario/typed-planner") {
+        response.end(page("Journey Planner", fill(TYPED_PLANNER)));
+      } else if (url.pathname === "/scenario/carousel-planner") {
+        response.end(page("Metro", fill(CAROUSEL_PLANNER)));
+      } else if (url.pathname === "/scenario/lists") {
+        response.end(page("Lists", fill(LISTS)));
+      } else if (url.pathname === "/scenario/stops") {
+        response.end(page("Stops", fill(STOP_LISTS)));
+      } else if (url.pathname === "/scenario/account") {
+        response.end(page("Account", fill(ACCOUNT_LIST)));
+      } else if (url.pathname === "/scenario/codes") {
+        response.end(page("Recovery codes", fill(CODES)));
+      } else if (url.pathname === "/scenario/flip") {
+        response.end(page("Departures", fill(FLIP)));
       } else {
         response.end(page("Fixture", `<p>${request.method} ${url.pathname}</p>`));
       }
@@ -207,7 +397,7 @@ export async function runSharedBrowserFormSubmissionFixture() {
       args: [
         "--remote-debugging-address=127.0.0.1",
         "--remote-debugging-port=0",
-        "--host-resolver-rules=MAP shop.test 127.0.0.1, MAP mall.test 127.0.0.1, MAP www.mall.test 127.0.0.1, MAP other.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+        "--host-resolver-rules=MAP shop.test 127.0.0.1, MAP mall.test 127.0.0.1, MAP www.mall.test 127.0.0.1, MAP other.test 127.0.0.1, MAP transit.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
       ],
     });
     const runPage = context.pages()[0];
@@ -273,6 +463,7 @@ export async function runSharedBrowserFormSubmissionFixture() {
         cwd: temporary,
         env: {
           ...environment,
+          INSTAFY_SHARED_BROWSER_SPACE_LINK_ONLY_FILE: customLinkOnlyPolicy,
           INSTAFY_SHARED_BROWSER_PLAYWRIGHT_PATH: playwrightDirectory,
           INSTAFY_SHARED_BROWSER_TRUSTED_NODE_MODULES_ROOT: path.dirname(playwrightDirectory),
           INSTAFY_SHARED_BROWSER_PAGE_ID: runPageId,
@@ -451,14 +642,19 @@ export async function runSharedBrowserFormSubmissionFixture() {
     await delay(300);
     assert.deepEqual(sentTo(collect), [], "The moved form was stopped");
     // A routine click on a control whose click reaches a submit button the
-    // describer cannot see: one in a closed shadow tree, one laid over it.
-    for (const label of ["Reviews", "Specials"]) {
+    // describer cannot see: one in a closed shadow tree, whose form's post is
+    // stopped, and one laid over it, where the click would land on that
+    // button, so it is not made.
+    for (const [label, refusal] of [
+      ["Reviews", /sent a form to http:\/\/other\.test:\d+/],
+      ["Specials", /"Specials" would land on something else inside it/],
+    ]) {
       await runPage.goto(strayPage);
       snapshot = await ok("GET", "/v1/snapshot");
       const hidden = control(snapshot, label);
       start = prompts.length;
       requests.length = 0;
-      await refused(/sent a form to http:\/\/other\.test:\d+/, "POST", "/v1/click", { index: hidden.index, snapshotId: snapshot.snapshotId });
+      await refused(refusal, "POST", "/v1/click", { index: hidden.index, snapshotId: snapshot.snapshotId });
       assert.deepEqual(promptsSince(start), [], `${label}: routine, so nothing asked`);
       await delay(300);
       assert.deepEqual(sentTo(collect), [], `${label}: nothing was sent to the other site`);
@@ -496,11 +692,20 @@ export async function runSharedBrowserFormSubmissionFixture() {
     assert.deepEqual(promptsSince(start), [], "A site's own GET search asks nothing under routine browsing");
     assert.deepEqual(searches, [sentSearch("q=Bel%C3%A9m+Tower&lang=en")], "It sent exactly the form's GET");
     assert.deepEqual(searched.activity, { step: "search", url: `${sites().mall}/search?q=Bel%C3%A9m+Tower&lang=en`, approval: "free" });
-    // b. Enter in the field, with text typed first, goes the same way.
+    // b. Enter in the field, with text typed first, goes the same way. The
+    // typing sent nothing, and its step says so and what sends it: a turn
+    // typed into a site's search, never pressed Enter, and read the list the
+    // page still showed as no result.
     await runPage.goto(searchPage);
     snapshot = await ok("GET", "/v1/snapshot");
     places = control(snapshot, "Search places");
+    searches.length = 0;
     snapshot = await ok("POST", "/v1/type", { index: places.index, snapshotId: snapshot.snapshotId, text: "Jerónimos" });
+    assert.equal(
+      snapshot.done,
+      "Typed 9 characters into \"Search places\". A page's reading never shows typed text. Nothing was searched yet: press Enter to search (no prompt needed).",
+    );
+    assert.deepEqual(searches, [], "Typing into the search box sent it");
     places = control(snapshot, "Search places");
     start = prompts.length;
     searches.length = 0;
@@ -508,6 +713,50 @@ export async function runSharedBrowserFormSubmissionFixture() {
     assert.deepEqual(promptsSince(start), []);
     assert.deepEqual(searches, [sentSearch("q=Jer%C3%B3nimos&lang=en")]);
     assert.deepEqual(searched.activity, { step: "search", url: `${sites().mall}/search?q=Jer%C3%B3nimos&lang=en`, approval: "free" });
+    // b'. A click on the search's own button, with text typed first, sends
+    // what Enter in the box sends, judged by the same test, with no prompt. A
+    // person waited to allow a click on a site's search button, where Enter
+    // in its box would have asked nothing.
+    await runPage.goto(searchPage);
+    snapshot = await ok("GET", "/v1/snapshot");
+    places = control(snapshot, "Search places");
+    snapshot = await ok("POST", "/v1/type", { index: places.index, snapshotId: snapshot.snapshotId, text: "Torre de Belém" });
+    start = prompts.length;
+    searches.length = 0;
+    searched = await ok("POST", "/v1/click", { index: control(snapshot, "Search").index, snapshotId: snapshot.snapshotId });
+    assert.deepEqual(promptsSince(start), [], "A click on a site's own search button asks nothing under routine browsing");
+    assert.deepEqual(searches, [sentSearch("q=Torre+de+Bel%C3%A9m&lang=en")], "It sent exactly the form's GET");
+    assert.deepEqual(searched.activity, { step: "search", url: `${sites().mall}/search?q=Torre+de+Bel%C3%A9m&lang=en`, approval: "free" });
+    // b''. A choose in a form that was not sent says what it chose, in which
+    // list, that nothing was sent, and the form's button, with the words about
+    // a prompt only where a press of that button needs none (the test b' goes
+    // by). A turn chose a stop, read the page as it was and chose again. The
+    // option the list already holds says only that, chooses nothing and asks
+    // nothing.
+    await runPage.goto(`${sites().mall}/scenario/finder`);
+    snapshot = await ok("GET", "/v1/snapshot");
+    start = prompts.length;
+    searches.length = 0;
+    const unsentWords = "Nothing was sent yet: the form's button is \"Search\" (pressing it needs no prompt).";
+    let kind = await ok("POST", "/v1/choose", { index: control(snapshot, "Kind").index, snapshotId: snapshot.snapshotId, option: "Cafes" });
+    assert.equal(kind.done, `Chose "Cafes" in "Kind". ${unsentWords}`);
+    assert.equal(kind.activity.step, "choose");
+    kind = await ok("POST", "/v1/choose", { index: control(kind, "Kind").index, snapshotId: kind.snapshotId, option: "Cafes" });
+    assert.equal(kind.done, "\"Cafes\" was already chosen.");
+    assert.equal(kind.activity.step, "snapshot", "Nothing was chosen, so the step is a reading");
+    assert.equal(control(kind, "Kind").chosen, "Cafes");
+    assert.deepEqual(searches, [], "Choosing sent nothing");
+    searched = await ok("POST", "/v1/click", { index: control(kind, "Search").index, snapshotId: kind.snapshotId });
+    assert.deepEqual(promptsSince(start), [], "Neither the chooses nor the button they name asked");
+    assert.deepEqual(searches, [sentSearch("kind=Cafes&q=&lang=en")], "The button sent the form with the option chosen");
+    // The page the sent form came back with holds the option too. Choosing it
+    // there says it was already chosen and nothing of the form: "Nothing was
+    // sent yet." under a result would send a turn to press the button again.
+    assert.match(searched.visibleText, /Result: 3 places of kind Cafes\./u);
+    kind = await ok("POST", "/v1/choose", { index: control(searched, "Kind").index, snapshotId: searched.snapshotId, option: "Cafes" });
+    assert.equal(kind.done, "\"Cafes\" was already chosen.", "After the form was sent, nothing says it was not");
+    assert.match(kind.visibleText, /Result: 3 places of kind Cafes\./u);
+    assert.deepEqual(promptsSince(start), []);
     // c. In one of Octo's own tabs, which refuse every other submission.
     const octoTab = await ok("POST", "/v1/tabs/open", { url: searchPage });
     snapshot = await ok("GET", "/v1/snapshot", { tabId: octoTab.tabId });
@@ -528,9 +777,24 @@ export async function runSharedBrowserFormSubmissionFixture() {
     await refused(/approval_denied|denied/i, "POST", "/v1/type", { index: places.index, snapshotId: snapshot.snapshotId, text: KEY_LIKE, submit: true }, ["deny"]);
     assert.deepEqual(promptsSince(start), [["action", "form-submit", sites().mall]]);
     assert.deepEqual(requests, [], "A key-like search was not sent");
+    // d'. Typing into a field where Enter would not go without a prompt (a
+    // journey planner's start, a search posted, a search of another site)
+    // says that nothing was searched yet, or, where Enter sends no search (a
+    // planner, a form posted), that nothing was sent yet, never to press
+    // Enter, and sends nothing.
+    const checksPage = `${sites().mall}/scenario/search-checks`;
+    for (const [label, unsent] of [["From", "Nothing was sent yet."], ["Search, posted", "Nothing was sent yet."], ["Search another site", "Nothing was searched yet."]]) {
+      await runPage.goto(checksPage);
+      snapshot = await ok("GET", "/v1/snapshot");
+      start = prompts.length;
+      requests.length = 0;
+      const typedInto = await ok("POST", "/v1/type", { index: control(snapshot, label).index, snapshotId: snapshot.snapshotId, text: "Trindade" });
+      assert.equal(typedInto.done, `Typed 8 characters into "${label}". A page's reading never shows typed text. ${unsent}`, label);
+      assert.deepEqual(promptsSince(start), [], `${label}: typing asked`);
+      assert.deepEqual(requests, [], `${label}: typing sent something`);
+    }
     // e. Every other search box still asks, or is refused before any prompt,
     // and sends nothing when the person says no.
-    const checksPage = `${sites().mall}/scenario/search-checks`;
     const asks = [
       ["Search, posted", sites().mall],
       ["Search another site", sites().other],
@@ -550,6 +814,10 @@ export async function runSharedBrowserFormSubmissionFixture() {
       // A field with no name sends nothing typed, so the box is the page
       // script's, like a search box with no form.
       ["Search, unnamed", sites().mall],
+      // The rest of such a box's form is read all the same: a hidden key, or
+      // a hidden file format, which its form sends.
+      ["Search, unnamed, with a key", sites().mall],
+      ["Search, unnamed, as a table", sites().mall],
     ];
     for (const [label, destination] of asks) {
       await runPage.goto(checksPage);
@@ -559,6 +827,38 @@ export async function runSharedBrowserFormSubmissionFixture() {
       requests.length = 0;
       await refused(/approval_denied|denied/i, "POST", "/v1/type", { index: box.index, snapshotId: snapshot.snapshotId, text: "tower", submit: true }, ["deny"]);
       assert.deepEqual(promptsSince(start), [["action", "form-submit", destination]], `${label}: asks`);
+      // A search box whose field has no name, which the page's own script
+      // sends, asks as a search of the site ("Octo wants to search …") when
+      // the rest of its form is a plain search; every other box asks as the
+      // form it is, by its own name: the box with no form too, which only its
+      // own type says is a search.
+      const shown = prompts.at(-1).display.label;
+      if (label === "Search, unnamed") assert.equal(shown, "Search this site", label);
+      else assert.ok(!shown.startsWith("Search this site") && shown.includes(label), `${label}: ${shown}`);
+      await delay(200);
+      assert.deepEqual(requests, [], `${label}: nothing was sent`);
+    }
+    // A click on each of those boxes' own buttons asks the same way, and so do
+    // a journey planner's GET buttons: one whose form has two fields, and one
+    // whose one field is no search box. So does the button of a search box
+    // for a PIN or a one-time code, where Enter is refused as a secret's.
+    const buttonAsks = [
+      ...asks.filter(([label]) => label !== "Search without a form").map(([label, destination]) => [label, "Search", destination]),
+      ["From", "Plan a journey", sites().mall],
+      ["Destination", "Plan a trip", sites().mall],
+      ["Search with your PIN", "Search", sites().mall],
+      ["Look up an order", "Search", sites().mall],
+    ];
+    for (const [label, buttonLabel, destination] of buttonAsks) {
+      await runPage.goto(checksPage);
+      snapshot = await ok("GET", "/v1/snapshot");
+      const box = control(snapshot, label);
+      const button = snapshot.interactiveElements.find((element) => element.index > box.index && element.label === buttonLabel);
+      assert.ok(button, `${label}: its button is observed`);
+      start = prompts.length;
+      requests.length = 0;
+      await refused(/approval_denied|denied/i, "POST", "/v1/click", { index: button.index, snapshotId: snapshot.snapshotId }, ["deny"]);
+      assert.deepEqual(promptsSince(start), [["action", "click", destination]], `${label}: its button asks`);
       await delay(200);
       assert.deepEqual(requests, [], `${label}: nothing was sent`);
     }
@@ -590,9 +890,322 @@ export async function runSharedBrowserFormSubmissionFixture() {
     await delay(300);
     assert.deepEqual(sentTo(`POST ${sites().mall}/collect`), [], "The post was stopped before it left the browser");
 
+    // 4. A journey planner, under routine browsing (still on). A list is
+    // named by its own label, or by the option it holds when it has none,
+    // never by all of its options run together, and says which option it
+    // holds and how many it has.
+    const plannerPage = `${sites().transit}/scenario/planner`;
+    const list = (observed, label) => {
+      const found = control(observed, label);
+      assert.equal(found.tag, "select", `${label} is a list`);
+      return found;
+    };
+    await runPage.goto(plannerPage);
+    snapshot = await ok("GET", "/v1/snapshot");
+    assert.equal(list(snapshot, "Start").chosen, "24 Agosto");
+    assert.equal(list(snapshot, "End").chosen, "24 Agosto");
+    assert.equal(list(snapshot, "Start").options, STATIONS.length, "the station it holds is not the whole list");
+    assert.equal(list(snapshot, "End").options, STATIONS.length);
+    assert.equal(list(snapshot, "All lines").chosen, "All lines", "a list with no label is named by the option it holds");
+    assert.ok(
+      !snapshot.interactiveElements.some((element) => /Agosto ?Aeroporto|Line A ?Line D/.test(element.label)),
+      "no list is named by its options",
+    );
+    // a. Choosing a start and an end station asks nothing and sends nothing;
+    // a label reads the same with case and accents aside.
+    start = prompts.length;
+    requests.length = 0;
+    let chosen = await ok("POST", "/v1/choose", { index: list(snapshot, "Start").index, snapshotId: snapshot.snapshotId, option: "São Bento" });
+    assert.equal(list(chosen, "Start").chosen, "São Bento");
+    assert.deepEqual(chosen.activity, { step: "choose", url: plannerPage, approval: "routine" });
+    // Its line says the form was not sent, and no more: a press of this
+    // form's button asks the person, so nothing says it would not.
+    assert.equal(chosen.done, "Chose \"São Bento\" in \"Start\". Nothing was sent yet.");
+    chosen = await ok("POST", "/v1/choose", { index: list(chosen, "End").index, snapshotId: chosen.snapshotId, option: "trindade" });
+    assert.equal(list(chosen, "End").chosen, "Trindade");
+    assert.equal(list(chosen, "Start").chosen, "São Bento");
+    assert.deepEqual(promptsSince(start), [], "Choosing the stations asks nothing");
+    assert.deepEqual(requests, [], "Choosing the stations sends nothing");
+    assert.match(fs.readFileSync(actionsPath, "utf8"), /"label":"Choose \\"Trindade\\" in \\"End\\""/u);
+    // A list with no label of its own is named by neither the option it holds
+    // nor its options: its step names the option chosen alone.
+    chosen = await ok("POST", "/v1/choose", { index: list(chosen, "All lines").index, snapshotId: chosen.snapshotId, option: "Line D" });
+    assert.equal(list(chosen, "Line D").chosen, "Line D");
+    assert.equal(chosen.done, "Chose \"Line D\".", "A list in no form says only what was chosen");
+    assert.match(fs.readFileSync(actionsPath, "utf8").trim().split("\n").at(-1), /"label":"Choose \\"Line D\\"","url"/u);
+    // An option the list does not have chooses nothing; the answer lists
+    // the options, so the next try names one exactly.
+    const missing = await refused(/No option in "Start" is called "Sao Bentoo", so nothing was chosen\. Its options: 24 Agosto, Aeroporto, Aliados, Bolhão, Campanhã, São Bento, Trindade\./u, "POST", "/v1/choose", { index: list(chosen, "Start").index, snapshotId: chosen.snapshotId, option: "Sao Bentoo" });
+    assert.ok(!missing.includes("approval_"), missing);
+    // A control that is not a list is refused, and nothing is typed.
+    await refused(/choose sets a list the page draws as a select/u, "POST", "/v1/choose", { index: control(chosen, "Time").index, snapshotId: chosen.snapshotId, option: "10:00" });
+    assert.deepEqual(promptsSince(start), [], "Neither asked");
+    // b. The planner's own button asks once, naming the fields it sends and
+    // never their values, and the route is read.
+    const plan = control(chosen, "Plan Your Journey");
+    const planned = await ok("POST", "/v1/click", { index: plan.index, snapshotId: chosen.snapshotId }, ["allow_once"]);
+    assert.deepEqual(promptsSince(start), [["action", "click", sites().transit]], "The planner's button asks once");
+    assert.equal(prompts.at(-1).display.label, "Change something: Plan Your Journey · Sends: Start, End, Type, Day, Time");
+    assert.deepEqual(routes, [{ start: "São Bento", end: "Trindade", type: "Departure", day: "2026-10-31", time: "09:00" }]);
+    assert.equal(planned.url, `${sites().transit}/route`);
+    assert.match(planned.visibleText, /From São Bento to Trindade: take Line D/u);
+    // c. A list the page posts when it changes may post to the page's own
+    // site, as typing may, and to nowhere else: the step's guard stops it.
+    await runPage.goto(plannerPage);
+    snapshot = await ok("GET", "/v1/snapshot");
+    start = prompts.length;
+    requests.length = 0;
+    const statusPosted = await ok("POST", "/v1/choose", { index: list(snapshot, "Line status").index, snapshotId: snapshot.snapshotId, option: "Tomorrow" });
+    assert.deepEqual(sentTo(`POST ${sites().transit}/lines`), [`POST ${sites().transit}/lines`], "posted to the page's own site");
+    assert.equal(statusPosted.activity.step, "choose");
+    await runPage.goto(plannerPage);
+    snapshot = await ok("GET", "/v1/snapshot");
+    requests.length = 0;
+    await refused(/sent a form to http:\/\/other\.test:\d+\/?, which the step was not approved to send to/u, "POST", "/v1/choose", { index: list(snapshot, "Sort stations").index, snapshotId: snapshot.snapshotId, option: "By line" });
+    await delay(300);
+    assert.deepEqual(sentTo(collect), [], "Nothing was posted to the other site");
+    assert.deepEqual(promptsSince(start), [], "Neither asked");
+
+    // d. The planner under a carousel that turns by itself, as on an
+    // operator's home page (a local test: "snapshot is stale", then "This page
+    // keeps changing", with the planner as it was). A turn changes the
+    // page's snapshot id and nothing its reading lists, and the carousel
+    // turns between every snapshot and the step after it. A step is judged by
+    // its own control, so both stations are chosen with the snapshot each
+    // step returned; a list that changed itself is refused by its name and
+    // counted; and the planner's button, which asks, asks once with a
+    // snapshot from before the carousel turned, and the route is read.
+    const carouselPage = `${sites().transit}/scenario/carousel-planner`;
+    const listed = (observed) => observed.interactiveElements.map(({ chosen: _chosen, ...rest }) => rest);
+    // Waits until the carousel has turned at least once more.
+    const turnsSoFar = () => runPage.evaluate(() => window.live.turns);
+    const turned = async (after) => {
+      const before = await turnsSoFar();
+      for (let waited = 0; (await turnsSoFar()) === before && waited < 2_000; waited += 50) await delay(50);
+      assert.notEqual(await turnsSoFar(), before, `the carousel did not turn after ${after}`);
+    };
+    await runPage.goto(carouselPage);
+    snapshot = await ok("GET", "/v1/snapshot");
+    start = prompts.length;
+    requests.length = 0;
+    routes.length = 0;
+    await runPage.evaluate(() => window.live.spin(100));
+    await turned("the first snapshot");
+    chosen = await ok("POST", "/v1/choose", { index: list(snapshot, "Start").index, snapshotId: snapshot.snapshotId, option: "São Bento" });
+    assert.equal(list(chosen, "Start").chosen, "São Bento");
+    assert.notEqual(chosen.snapshotId, snapshot.snapshotId, "the carousel's turn changed the page's snapshot id");
+    assert.deepEqual(listed(chosen), listed(snapshot), "the carousel's turn changed nothing the reading lists");
+    await turned("choosing Start");
+    chosen = await ok("POST", "/v1/choose", { index: list(chosen, "End").index, snapshotId: chosen.snapshotId, option: "Trindade" });
+    assert.equal(list(chosen, "End").chosen, "Trindade");
+    assert.equal(list(chosen, "Start").chosen, "São Bento");
+    assert.deepEqual(promptsSince(start), [], "Choosing the stations asks nothing");
+    assert.deepEqual(requests, [], "Choosing the stations sends nothing");
+    await runPage.evaluate(() => window.live.renumber());
+    const renumbered = await runTool("POST", "/v1/choose", { index: list(chosen, "End").index, snapshotId: chosen.snapshotId, option: "Aliados" });
+    assert.equal(renumbered.code, 1, renumbered.stdout);
+    assert.match(renumbered.stderr, /"End" changed after the snapshot this step names, so nothing was done\./u);
+    assert.deepEqual(JSON.parse(renumbered.stdout), { ok: false, pageChanged: true });
+    snapshot = await ok("GET", "/v1/snapshot");
+    snapshot = await ok("POST", "/v1/choose", { index: list(snapshot, "End").index, snapshotId: snapshot.snapshotId, option: "Trindade" });
+    await turned("choosing End again");
+    const plannedUnderCarousel = await ok("POST", "/v1/click", { index: control(snapshot, "Plan Your Journey").index, snapshotId: snapshot.snapshotId }, ["allow_once"]);
+    assert.deepEqual(promptsSince(start), [["action", "click", sites().transit]], "The planner's button asks once");
+    assert.equal(routes.length, 1);
+    assert.equal(routes[0].start, "São Bento");
+    assert.equal(routes[0].end, "Trindade");
+    assert.match(plannedUnderCarousel.visibleText, /From São Bento to Trindade: take Line D/u);
+
+    // e. A planner whose stops are fields its own script reads, with no
+    // name its form posts them by. The prompt of its button, and of Enter in
+    // a stop, names the fields typed into on the page first, by their
+    // labels, then the rest of what the form sends, and never a field typed
+    // into in another form: a planner's prompt named only its day and time
+    // fields while its script sent the stops. Typing asks nothing, and
+    // nothing is sent when the person says no.
+    await runPage.goto(`${sites().transit}/scenario/typed-planner`);
+    snapshot = await ok("GET", "/v1/snapshot");
+    start = prompts.length;
+    requests.length = 0;
+    let typedStops = await ok("POST", "/v1/type", { index: control(snapshot, "To").index, snapshotId: snapshot.snapshotId, text: "Trindade" });
+    typedStops = await ok("POST", "/v1/type", { index: control(typedStops, "From").index, snapshotId: typedStops.snapshotId, text: "São Bento" });
+    typedStops = await ok("POST", "/v1/type", { index: control(typedStops, "Search the site").index, snapshotId: typedStops.snapshotId, text: "timetables" });
+    assert.deepEqual(promptsSince(start), [], "Typing asked");
+    await refused(/approval_denied|denied/i, "POST", "/v1/click", { index: control(typedStops, "Find connections").index, snapshotId: typedStops.snapshotId }, ["deny"]);
+    assert.deepEqual(promptsSince(start), [["action", "click", sites().transit]]);
+    assert.equal(prompts.at(-1).display.label, "Change something: Find connections \u00b7 Sends: From, To, Day, Time");
+    await refused(/approval_denied|denied/i, "POST", "/v1/press", { index: control(typedStops, "To").index, snapshotId: typedStops.snapshotId, key: "Enter" }, ["deny"]);
+    assert.equal(prompts.at(-1).operation, "press-enter");
+    assert.match(prompts.at(-1).display.label, /: To \u00b7 Sends: From, To, Day, Time$/u);
+    assert.deepEqual(requests, [], "A step the person said no to sent the planner's form");
+
+    // f. Ask mode, in the person's next run: each choice asks, naming the
+    // option and the list by its own label, and a click on a list names the
+    // list, never its options. Nothing is chosen when the person says no.
+    for (const name of fs.readdirSync(approvalDirectory)) fs.rmSync(path.join(approvalDirectory, name));
+    Object.assign(authority, { ownerId: randomUUID(), runId: randomUUID() });
+    writeProtectedJson(markerPath, authority);
+    await runPage.goto(plannerPage);
+    snapshot = await ok("GET", "/v1/snapshot", null, ["allow_origin"]);
+    start = prompts.length;
+    await refused(/approval_denied|denied/i, "POST", "/v1/choose", { index: list(snapshot, "Start").index, snapshotId: snapshot.snapshotId, option: "São Bento" }, ["deny"]);
+    assert.deepEqual(promptsSince(start), [["action", "choose", null]]);
+    assert.equal(prompts.at(-1).display.label, "Change something: São Bento · In: Start");
+    assert.equal(prompts.at(-1).destinationOrigin, null);
+    snapshot = await ok("GET", "/v1/snapshot");
+    assert.equal(list(snapshot, "Start").chosen, "24 Agosto", "Nothing was chosen when the person said no");
+    await refused(/approval_denied|denied/i, "POST", "/v1/click", { index: list(snapshot, "Start").index, snapshotId: snapshot.snapshotId }, ["deny"]);
+    assert.equal(prompts.at(-1).operation, "click");
+    assert.equal(prompts.at(-1).display.label, "Change something: Start");
+    // A list with no label of its own: the prompt names the option alone.
+    await refused(/approval_denied|denied/i, "POST", "/v1/choose", { index: list(snapshot, "All lines").index, snapshotId: snapshot.snapshotId, option: "Line A" }, ["deny"]);
+    assert.equal(prompts.at(-1).operation, "choose");
+    assert.equal(prompts.at(-1).display.label, "Change something: Line A");
+
+    // 5. Other lists, under routine browsing in the person's next run.
+    for (const name of fs.readdirSync(approvalDirectory)) fs.rmSync(path.join(approvalDirectory, name));
+    Object.assign(authority, { ownerId: randomUUID(), runId: randomUUID() });
+    writeProtectedJson(markerPath, authority);
+    const listsPage = `${sites().transit}/scenario/lists`;
+    await runPage.goto(listsPage);
+    snapshot = await ok("GET", "/v1/snapshot", null, ["allow_routine"]);
+    // a. A list inside its own label is named by the label's own words, never
+    // its options, and its other options' words never count: choosing "View"
+    // beside "Delete" asks nothing.
+    assert.equal(list(snapshot, "Start").chosen, "24 Agosto");
+    assert.equal(list(snapshot, "Action").chosen, "View");
+    assert.ok(
+      !snapshot.interactiveElements.some((element) => /Agosto ?Aeroporto|View ?Delete/.test(element.label)),
+      "no list is named by its options",
+    );
+    start = prompts.length;
+    requests.length = 0;
+    chosen = await ok("POST", "/v1/choose", { index: list(snapshot, "Start").index, snapshotId: snapshot.snapshotId, option: "Aliados" });
+    assert.equal(list(chosen, "Start").chosen, "Aliados");
+    assert.match(fs.readFileSync(actionsPath, "utf8").trim().split("\n").at(-1), /"label":"Choose \\"Aliados\\" in \\"Start\\""/u);
+    chosen = await ok("POST", "/v1/choose", { index: list(chosen, "Action").index, snapshotId: chosen.snapshotId, option: "View" });
+    assert.equal(list(chosen, "Action").chosen, "View");
+    // b. A list of cars with a "Swift" among them is no payment field.
+    chosen = await ok("POST", "/v1/choose", { index: list(chosen, "Car").index, snapshotId: chosen.snapshotId, option: "Suzuki Swift" });
+    assert.equal(list(chosen, "Car").chosen, "Suzuki Swift");
+    // c. A list that holds several options at once is left to the person:
+    // choose sets one, and would drop the ones it holds.
+    await refused(/"Topics" holds several options at once/u, "POST", "/v1/choose", { index: list(chosen, "Topics").index, snapshotId: chosen.snapshotId, option: "Sport" });
+    assert.deepEqual(
+      await runPage.evaluate(() => Array.from(document.getElementById("topics").selectedOptions, (option) => option.label)),
+      ["Art", "Music"],
+    );
+    // d. An option past the first thousand of a long list is found, and the
+    // list counts all of its options.
+    snapshot = await ok("GET", "/v1/snapshot");
+    assert.equal(list(snapshot, "Airport").options, AIRPORTS.length);
+    chosen = await ok("POST", "/v1/choose", { index: list(snapshot, "Airport").index, snapshotId: snapshot.snapshotId, option: "Airport 1100" });
+    assert.equal(list(chosen, "Airport").chosen, "Airport 1100");
+    assert.deepEqual(promptsSince(start), [], "None of these asked");
+    assert.deepEqual(requests, [], "None of these sent anything");
+    // e. A risky choice the person allows still sends no form to another
+    // site, which its prompt never named.
+    start = prompts.length;
+    await refused(/sent a form to http:\/\/other\.test:\d+\/?, which the step was not approved to send to/u, "POST", "/v1/choose", { index: list(chosen, "Bulk actions").index, snapshotId: chosen.snapshotId, option: "Delete selected" }, ["allow_once"]);
+    assert.deepEqual(promptsSince(start), [["action", "choose", null]]);
+    assert.equal(prompts.at(-1).display.label, "Delete, cancel or sign out: Delete selected · In: Bulk actions");
+    await delay(300);
+    assert.deepEqual(sentTo(collect), [], "Nothing was posted to the other site");
+    // f. In one of Octo's own tabs, which are for reading, a list the page
+    // posts when it changes sends no form, even to the page's own site.
+    const readingTab = await ok("POST", "/v1/tabs/open", { url: plannerPage });
+    snapshot = await ok("GET", "/v1/snapshot", { tabId: readingTab.tabId });
+    start = prompts.length;
+    requests.length = 0;
+    await refused(/sent a form to http:\/\/transit\.test:\d+\/?, which the step was not approved to send to/u, "POST", "/v1/choose", { index: list(snapshot, "Line status").index, snapshotId: snapshot.snapshotId, option: "Tomorrow" });
+    await delay(300);
+    assert.deepEqual(sentTo(`POST ${sites().transit}/lines`), [], "Nothing was posted from Octo's own tab");
+    assert.deepEqual(promptsSince(start), []);
+    await ok("POST", "/v1/tabs/close", { tabId: readingTab.tabId });
+    // g. An option that signs in with another account is the person's step,
+    // as a click on the same words is: refused before any prompt.
+    await runPage.goto(`${sites().transit}/scenario/account`);
+    snapshot = await ok("GET", "/v1/snapshot");
+    start = prompts.length;
+    requests.length = 0;
+    await refused(/\[step_refused_sign_in\]/u, "POST", "/v1/choose", { index: list(snapshot, "Account").index, snapshotId: snapshot.snapshotId, option: "Sign in with GitHub" });
+    await delay(200);
+    assert.deepEqual(promptsSince(start), []);
+    assert.deepEqual(requests, [], "Nothing was opened");
+    // h. On a page that may show a secret, an option the list does not have
+    // chooses nothing, and the answer names none of the list's options.
+    await runPage.goto(`${sites().transit}/scenario/codes`);
+    snapshot = await ok("GET", "/v1/snapshot");
+    assert.equal(snapshot.secretScreen, true);
+    assert.equal(list(snapshot, "Mark as used").chosen, undefined);
+    assert.equal(list(snapshot, "Mark as used").options, undefined, "a secret screen counts no options");
+    const unlisted = await refused(/No option in "Mark as used" is called "anything", so nothing was chosen\./u, "POST", "/v1/choose", { index: list(snapshot, "Mark as used").index, snapshotId: snapshot.snapshotId, option: "anything" });
+    assert.ok(!/4829|7731/u.test(unlisted), unlisted);
+    // i. The option chosen is the one named, even on a page that moves its
+    // options while Octo chooses: no choice that goes through picks another,
+    // and one that cannot be bound to the option chooses nothing.
+    let flips = 0;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      await runPage.goto(`${sites().transit}/scenario/flip`);
+      snapshot = await ok("GET", "/v1/snapshot");
+      const tried = await runTool("POST", "/v1/choose", { index: list(snapshot, "From").index, snapshotId: snapshot.snapshotId, option: "Sao Bento" });
+      const seen = await runPage.evaluate(() => window.seen);
+      if (tried.code !== 0) {
+        assert.match(tried.stderr, /The page changed before this step ran/u);
+        assert.deepEqual(seen, [], "nothing was chosen");
+        continue;
+      }
+      assert.deepEqual(seen, ["Sao Bento"], "the option chosen is the one named");
+      flips += 1;
+    }
+    assert.ok(flips >= 6, `most choices went through (${flips} of 12)`);
+    // j. A list's reading says how many options it has and names only the
+    // one it holds, so that one never reads as the whole list: thirty stops
+    // held on a prompt the open list hides count thirty, and any of them is
+    // chosen by its label; a list the page has not filled counts none and
+    // holds none; a list of one counts one. A stop in a group the page hides
+    // is drawn nowhere, so it is neither counted nor chosen, and a list drawn
+    // open reads none of the options it hides.
+    await runPage.goto(`${sites().transit}/scenario/stops`);
+    snapshot = await ok("GET", "/v1/snapshot");
+    const namesOtherStops = (observed, held) => STOPS.filter((stop) => stop !== held && JSON.stringify(observed).includes(stop));
+    assert.equal(list(snapshot, "From").options, STOPS.length);
+    assert.equal(list(snapshot, "From").chosen, "Choose a stop");
+    assert.deepEqual(namesOtherStops(snapshot, null), [], "a reading names none of a list's options");
+    assert.equal(list(snapshot, "To").options, 0);
+    assert.equal(list(snapshot, "To").chosen, undefined);
+    assert.equal(list(snapshot, "Zone").options, 1);
+    assert.equal(list(snapshot, "Zone").chosen, "Zone A");
+    // A list drawn open shows the options it offers in the page's text, and
+    // none the page hides.
+    assert.equal(list(snapshot, "Line").options, 2);
+    assert.match(snapshot.visibleText, /Line A, Line B/u);
+    assert.doesNotMatch(snapshot.visibleText, /Line H|Line X/u, "the text names no hidden option");
+    start = prompts.length;
+    requests.length = 0;
+    chosen = await ok("POST", "/v1/choose", { index: list(snapshot, "From").index, snapshotId: snapshot.snapshotId, option: "Stop 17" });
+    assert.equal(await runPage.locator("#from-stop").inputValue(), "Stop 17");
+    assert.equal(list(chosen, "From").chosen, "Stop 17");
+    assert.equal(list(chosen, "From").options, STOPS.length);
+    assert.deepEqual(namesOtherStops(chosen, "Stop 17"), [], "the reading after names only the stop chosen");
+    assert.deepEqual(promptsSince(start), [], "Choosing a stop asked nothing");
+    assert.deepEqual(requests, [], "Choosing a stop sent nothing");
+    assert.ok(!HIDDEN_STOPS.some((stop) => JSON.stringify(chosen).includes(stop)), "a reading names no hidden stop");
+    for (const stop of HIDDEN_STOPS) {
+      const missed = await refused(
+        new RegExp(`No option in "From" is called "${stop}", so nothing was chosen\\. Its options: Stop 01, .*Stop 30\\. Choose one of them by its label\\.`, "u"),
+        "POST", "/v1/choose", { index: list(chosen, "From").index, snapshotId: chosen.snapshotId, option: stop },
+      );
+      assert.equal(missed.split(stop).length, 2, `the options listed leave out the hidden ones: ${missed}`);
+      assert.ok(!HIDDEN_STOPS.some((hidden) => hidden !== stop && missed.includes(hidden)), missed);
+    }
+    assert.equal(await runPage.locator("#from-stop").inputValue(), "Stop 17", "a hidden stop was not chosen");
+    assert.deepEqual(promptsSince(start), [], "Naming a hidden stop asked nothing");
+    assert.deepEqual(requests, [], "Naming a hidden stop sent nothing");
+
     const result = {
       status: "passed",
-      fixtureVersion: 3,
+      fixtureVersion: 5,
       cases: table.cases.length,
       prompts: prompts.length,
       checks: [
@@ -607,8 +1220,23 @@ export async function runSharedBrowserFormSubmissionFixture() {
         "a field inside a submit button is refused before any prompt; a control nested deep inside one asks for the button's site",
         "in Ask mode a site's own GET search asks, typed or by Enter",
         "under routine browsing a GET search of the page's own origin goes without a prompt, sends exactly the form's GET and says approval free, in the run's page and in Octo's own tab",
-        "a key-like typed value, a default button that posts, another site, another subdomain, no form, a sign-out address, a hidden key-like value (also behind a control named elements), a hidden one-time code, a hidden file format and an unnamed field still ask; a new window, a field inside a submit button and a link-only destination are refused before any prompt",
+        "under routine browsing a click on a site's own search button, the one Enter in its box clicks, goes without a prompt by the same test and sends exactly the form's GET; the buttons of every box that asks still ask, and so do a journey planner's GET button, whose form has two fields or no search box, and the button of a search box for a PIN or a one-time code",
+        "typing into a site's own search box without submit sends nothing and says nothing was searched yet and to press Enter, with no prompt; typing into a journey planner's field or a search that posts says nothing was sent yet, and into a search of another site that nothing was searched yet, never to press Enter",
+        "a key-like typed value, a default button that posts, another site, another subdomain, no form, a sign-out address, a hidden key-like value (also behind a control named elements), a hidden one-time code, a hidden file format and an unnamed field still ask, the unnamed field's as a search of the site, every other by its own name, the box with no form and an unnamed field beside a hidden key or file format too; a new window, a field inside a submit button and a link-only destination are refused before any prompt",
         "a page script that turns a free search into a post to its own site is stopped by the step's guard",
+        "under routine browsing a journey planner's start and end stations are chosen by label with no prompt and nothing sent, its own button asks once naming the fields it sends, and the route is read; a choose says what it chose and in which list, and in a form that was not sent that nothing was sent yet, naming the form's button with the words about a prompt only where a press of it needs none; the option a list already holds says only that, on the page a sent form came back with too, chooses nothing and asks nothing",
+        "beside a carousel that turns by itself between every snapshot and the step after it, which changes the page's snapshot id and nothing its reading lists, both stations are chosen with the snapshot each step returned, a list that changed itself is refused by its name and counted, and the planner's button asks once with a snapshot from before a turn and the route is read",
+        "a planner's button, and Enter in one of its stops, whose stops have no name its form posts them by, name the fields typed into on the page first by their labels, then the rest the form sends, never a field typed into in another form",
+        "a list is named by its own label or the option it holds, never its options, and a snapshot says which option it holds",
+        "an option a list does not have chooses nothing and the answer lists the options; a control that is no list is refused",
+        "a list the page posts when it changes may post to its own site, and a post elsewhere is stopped by the step's guard",
+        "in Ask mode a choice asks, naming the option and the list, or the option alone for a list with no label, and a click on a list names the list",
+        "a list inside its own label is named by the label's own words, and its other options' words never count",
+        "a car list with a Swift is no payment field, a list that holds several options is left to the person, and an option past the first thousand is found",
+        "a risky choice the person allows, and a choice in Octo's own tab, send no form anywhere the step was not approved to send it",
+        "an option that signs in with another account is refused before any prompt, and an answer on a page that may show a secret names no option",
+        "a list that moves its options while Octo chooses never gets another option than the one named",
+        "a list's reading says how many options it has (thirty, none, one, 1,200) and names only the one it holds, and any of them is chosen by its label; an option in a group the page hides is neither counted, chosen nor read; a secret screen counts none",
       ],
       limitations: [
         "No model, Studio UI, origin or runtime shutdown guard; those are unit-tested.",
@@ -630,7 +1258,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.log(JSON.stringify(result, null, 2));
   }).catch((error) => {
     fs.mkdirSync(resultDirectory, { recursive: true });
-    fs.writeFileSync(resultFile, `${JSON.stringify({ status: "failed", fixtureVersion: 3 })}\n`);
+    fs.writeFileSync(resultFile, `${JSON.stringify({ status: "failed", fixtureVersion: 5 })}\n`);
     console.error(error.stack || error.message);
     process.exitCode = 1;
   });

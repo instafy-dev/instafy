@@ -11,9 +11,15 @@ import { ControllerNoticeActionsProvider } from "../ControllerNoticeActions";
 import { collapseLifecycleMessages, shouldDisplayChatMessage, synthesizeAgentJobThreadMessages } from "../chatMessagePresentation";
 import {
   CHAT_SPEAKER_MARKER_SELECTOR,
-  readStickyChatSpeakerMarker,
-  type StickyChatSpeaker,
 } from "../chatSpeakerMarker";
+import {
+  BrowserRequestHostContext,
+  browserRequestContinuedKeys,
+  newestBrowserRequestKey,
+  type BrowserRequestCardState,
+  type BrowserRequestHost,
+} from "../browserRequest";
+import { routedBrowserWaitingKeys } from "../routedBrowserFold";
 
 const workspaceTabsMocks = vi.hoisted(() => ({
   openConversationTab: vi.fn(),
@@ -109,11 +115,16 @@ function findTextNode(root: Node, value: string): Text {
   throw new Error(`Text node not found: ${value}`);
 }
 
-function resolveReachedStickySpeaker(markers: Element[]): StickyChatSpeaker | null {
-  return markers.reduce<StickyChatSpeaker | null>(
-    (_speaker, marker) => readStickyChatSpeakerMarker(marker),
-    null,
-  );
+/** The speaker a row's marker names, from its data attributes. */
+function readSpeakerMarker(marker: Element | null) {
+  if (!(marker instanceof HTMLElement)) return null;
+  if (marker.dataset.chatSpeakerKind === "assistant") {
+    return { kind: "assistant", handle: marker.dataset.agentHandle, avatarSeed: marker.dataset.agentAvatarSeed };
+  }
+  if (marker.dataset.chatSpeakerKind === "human") {
+    return { kind: "human", label: marker.dataset.humanLabel, avatarSeed: marker.dataset.humanAvatarSeed ?? null };
+  }
+  return null;
 }
 
 describe("ConversationMessageRows", () => {
@@ -146,10 +157,11 @@ describe("ConversationMessageRows", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  async function renderSpeakerBoundaryMessages(messages: ChatMessage[], target?: string, highlight: string | undefined = target) {
+  async function renderSpeakerBoundaryMessages(messages: ChatMessage[], target?: string, highlight: string | undefined = target, identityLayout: "solo" | "participants" = "participants") {
     await act(async () => {
       root.render(
         <ConversationMessageRows
+          identityLayout={identityLayout}
           messages={messages}
           targetedMessageId={target}
           highlightedMessageId={highlight}
@@ -174,6 +186,68 @@ describe("ConversationMessageRows", () => {
     });
   }
 
+  it("omits repeated solo reply headings while preserving speaker semantics and message actions", async () => {
+    const message = createMessage({ content: "The route is ready.", timestamp: Date.UTC(2026, 10, 2, 10), metadata: { agent: { handle: "octo" } } });
+    await renderSpeakerBoundaryMessages([message], undefined, undefined, "solo");
+    expect(container.querySelector('[data-testid="chat-speaker-inline"]')).toBeNull();
+    expect(container.querySelector('.chat-message-row time')).toBeNull();
+    expect(container.querySelector('[role="article"][aria-label="Octo"]')?.textContent).toContain("The route is ready.");
+    expect(container.querySelector('[aria-label="Message actions"]')).not.toBeNull();
+    await renderSpeakerBoundaryMessages([message], undefined, undefined, "participants");
+    expect(container.querySelector('[data-testid="chat-speaker-name"]')?.textContent).toBe("Octo");
+    expect(container.querySelector('.chat-message-row time')).not.toBeNull();
+  });
+
+  it("places day and hour-gap landmarks outside message content and cached rows", async () => {
+    const stamp = (day: number, hour: number, minute: number) => new Date(2026, 10, day, hour, minute).getTime();
+    const messages = [
+      createMessage({ id: "yesterday", content: "The garden closes at six.", timestamp: stamp(1, 18, 10) }),
+      createMessage({ id: "yesterday-reply", role: "user", authorId: "user-1", content: "Thanks.", timestamp: stamp(1, 18, 11) }),
+      createMessage({ id: "today", role: "user", authorId: "user-1", content: "Let's continue.", timestamp: stamp(2, 9, 0) }),
+      createMessage({ id: "today-reply", content: "The route is ready.", timestamp: stamp(2, 9, 1) }),
+      createMessage({ id: "later", content: "Here are the updated hours.", timestamp: stamp(2, 10, 1) }),
+    ];
+    await renderSpeakerBoundaryMessages(messages, undefined, undefined, "solo");
+    const dividers = Array.from(container.querySelectorAll('[data-testid="chat-time-divider"]'));
+    expect(dividers.map(divider => divider.getAttribute("data-before-message-id"))).toEqual(["yesterday", "today", "later"]);
+    for (const divider of dividers) {
+      expect(divider.nextElementSibling?.getAttribute("data-chat-scroll-message-id")).toBe(divider.getAttribute("data-before-message-id"));
+      expect(divider.closest('[data-chat-scroll-message-id], [data-chat-message-copy-root]')).toBeNull();
+      expect(divider.querySelector("time")?.getAttribute("datetime")).toBe(new Date(messages.find(message => message.id === divider.getAttribute("data-before-message-id"))!.timestamp).toISOString());
+    }
+    expect(container.querySelectorAll('.chat-message-row time')).toHaveLength(0);
+    expect(container.querySelectorAll('[data-chat-scroll-message-id]')).toHaveLength(messages.length);
+  });
+
+  it("moves the initial landmark when earlier same-session messages load without remounting the existing row", async () => {
+    const timestamp = new Date(2026, 10, 2, 10).getTime();
+    const current = createMessage({ id: "current", content: "A current reply.", timestamp });
+    await renderSpeakerBoundaryMessages([current]);
+    const row = container.querySelector('[data-chat-scroll-message-id="current"]');
+    await renderSpeakerBoundaryMessages([createMessage({ id: "earlier", content: "An earlier reply.", timestamp: timestamp - 5 * 60_000 }), current]);
+    expect(container.querySelector('[data-chat-scroll-message-id="current"]')).toBe(row);
+    expect(Array.from(container.querySelectorAll('[data-testid="chat-time-divider"]')).map(divider => divider.getAttribute("data-before-message-id"))).toEqual(["earlier"]);
+  });
+
+  it("restores participant attribution at the beginning of a later session", async () => {
+    const timestamp = new Date(2026, 10, 2, 9).getTime();
+    const messages = [0, 5, 65].map((minute, index) => createMessage({ id: `reply-${index}`, content: `Reply ${index}`, timestamp: timestamp + minute * 60_000, metadata: { agent: { handle: "octo" } } }));
+    await renderSpeakerBoundaryMessages(messages);
+    expect(container.querySelector('[data-chat-scroll-message-id="reply-0"] [data-testid="chat-speaker-name"]')).not.toBeNull();
+    expect(container.querySelector('[data-chat-scroll-message-id="reply-1"] [data-testid="chat-speaker-name"]')).toBeNull();
+    expect(container.querySelector('[data-chat-scroll-message-id="reply-2"] [data-testid="chat-speaker-name"]')).not.toBeNull();
+  });
+
+  it("keeps solo search attribution and explicit in-progress or failed reply headings", async () => {
+    const message = createMessage({ content: "The route is ready.", timestamp: Date.UTC(2026, 10, 2, 10), metadata: { agent: { handle: "octo" } } });
+    await renderSpeakerBoundaryMessages([message], message.id, message.id, "solo");
+    expect(container.querySelector('.chat-message-row time')).not.toBeNull();
+    for (const status of ["in_progress", "failed"]) {
+      await renderSpeakerBoundaryMessages([{ ...message, metadata: { ...message.metadata, status } }], undefined, undefined, "solo");
+      expect(container.querySelector('[data-testid="chat-speaker-inline"]')).not.toBeNull();
+    }
+  });
+
   it("reveals a matched runtime event's canonical text with attribution and a target marker", async () => {
     const target = createMessage({ id: "matched-event", content: "Recovered the missing report", messageType: "status", timestamp: Date.UTC(2026, 8, 10, 12, 30),
       metadata: { messageType: "status", agent: { handle: "octo" } } });
@@ -181,7 +255,7 @@ describe("ConversationMessageRows", () => {
     expect(container.querySelector('[data-testid="chat-matched-message-content"]')?.textContent).toContain("Recovered the missing report");
     expect(container.querySelector('[data-chat-message-target="true"]')?.getAttribute("data-chat-scroll-message-id")).toBe(target.id);
     expect(container.querySelector(CHAT_SPEAKER_MARKER_SELECTOR)).not.toBeNull();
-    expect(container.querySelector("time")).not.toBeNull();
+    expect(container.querySelector('.chat-message-row time')).not.toBeNull();
   });
 
   it("keeps the search destination focusable after its temporary highlight clears", async () => {
@@ -260,6 +334,7 @@ describe("ConversationMessageRows", () => {
       onOpenCredits: () => void;
       onRunAutomation?: (automationId: string) => void;
       viewerUserId?: string | null;
+      canChangeSpace?: boolean;
     },
   ) {
     await act(async () => {
@@ -268,6 +343,7 @@ describe("ConversationMessageRows", () => {
           value={{
             onRunAutomation: vi.fn(),
             viewerUserId: null,
+            canChangeSpace: true,
             ...actions,
           }}
         >
@@ -331,6 +407,29 @@ describe("ConversationMessageRows", () => {
     });
     expect(onShowSelfHostHelp).toHaveBeenCalledTimes(1);
     expect(onOpenMachines).not.toHaveBeenCalled();
+  });
+
+  it("tells only someone who can change the space to start a machine in Machines", async () => {
+    // Machines offers a viewer no start, so the card a viewer reads says what
+    // happened and keeps the same way in, without the instruction.
+    const notice = createMessage({
+      id: "runtime-unavailable",
+      role: "assistant",
+      authorId: null,
+      content: "Runtime is unavailable.",
+      metadata: { source: "controller", kind: "runtime_alert", details: { reason: "runtime_unavailable" } },
+    });
+    const noticeText = () =>
+      container.querySelector('[data-testid="chat-controller-notice"]')?.textContent ?? "";
+    const handlers = { onOpenMachines: vi.fn(), onShowSelfHostHelp: vi.fn(), onOpenCredits: vi.fn() };
+
+    await renderWithNoticeActions([notice], { ...handlers, canChangeSpace: true });
+    expect(noticeText()).toContain("No machine is connected to this space. Open Machines to start one.");
+
+    await renderWithNoticeActions([notice], { ...handlers, canChangeSpace: false });
+    expect(noticeText()).toContain("No machine is connected to this space.");
+    expect(noticeText()).not.toContain("to start one");
+    expect(container.querySelector('[data-testid="chat-controller-notice-action"]')).not.toBeNull();
   });
 
   it("routes an out-of-credits failure to credits rather than Machines", async () => {
@@ -517,7 +616,6 @@ describe("ConversationMessageRows", () => {
     expect(userBubbles[1]?.querySelector('[data-testid="chat-message-start-notch"]')).toBeNull();
     expect(userBubbles[1]?.querySelector('[data-testid="chat-message-tail-notch"]')).toBeNull();
     expect(userBubbles[1]?.className).toContain("rounded-2xl");
-    expect(userBubbles[1]?.className).toContain("rounded-br-none");
     expect(container.querySelector('[data-testid="chat-message-start-notch"]')).toBeNull();
     expect(container.querySelector('[data-testid="chat-message-tail-notch"]')).toBeNull();
   });
@@ -574,7 +672,49 @@ describe("ConversationMessageRows", () => {
     expect(speakerIdentityNodes).toEqual(["chat-speaker-marker", "chat-speaker-inline"]);
   });
 
-  it("hands the sticky speaker to the human author at an assistant-to-human boundary", async () => {
+  it("marks the row's speaker with its agent id and its seed as stamped", async () => {
+    const message = createMessage({
+      id: "assistant-pia",
+      role: "assistant",
+      content: "Here is the summary.",
+      timestamp: 1,
+      metadata: { agent: { handle: "pia", id: "own-pia", avatarSeed: "hatchling:2" } },
+    });
+    await act(async () => {
+      root.render(
+        <ConversationMessageRows
+          messages={[message]}
+          currentUserId="user-1"
+          chatClientSessionId="session-1"
+          projectId="project-1"
+          runtimeId={null}
+          conversationLocalId="conversation-local"
+          conversationControllerId="conversation-controller"
+          firstPlanMessageId={null}
+          humanLabelByUserId={new Map()}
+          runAgentIdentityByRunId={new Map()}
+          runAgentHandleByRunId={new Map()}
+          renderAssistantAvatar={() => <span data-testid="assistant-avatar" />}
+          assistantAvatarPlaceholder={<span aria-hidden="true" className="h-8 w-8" />}
+          onRequestActions={vi.fn()}
+          onRequestActionsAtPoint={vi.fn()}
+          onCancelTerminalCommand={null}
+          onMessageContextMenu={vi.fn()}
+        />,
+      );
+    });
+    // The marker names the exact agent the row was written as, not only its
+    // handle, and carries its seed as stamped.
+    const marker = container.querySelector('[data-testid="chat-speaker-marker"]');
+    expect(marker?.getAttribute("data-agent-id")).toBe("own-pia");
+    expect(readSpeakerMarker(marker)).toEqual({
+      kind: "assistant",
+      handle: "pia",
+      avatarSeed: "hatchling:2",
+    });
+  });
+
+  it("names the human author at an assistant-to-human boundary", async () => {
     const assistantMessage = createMessage({
       id: "assistant-response",
       role: "assistant",
@@ -600,19 +740,19 @@ describe("ConversationMessageRows", () => {
       "human",
     ]);
     expect(markers[1]?.getAttribute("data-testid")).toBe("chat-speaker-human-marker");
-    expect(readStickyChatSpeakerMarker(markers[0] ?? null)).toEqual({
+    expect(readSpeakerMarker(markers[0] ?? null)).toEqual({
       kind: "assistant",
       handle: "octo",
       avatarSeed: "octo-seed",
     });
-    expect(resolveReachedStickySpeaker(markers)).toEqual({
+    expect(readSpeakerMarker(markers[1] ?? null)).toEqual({
       kind: "human",
       label: "Teammate",
       avatarSeed: "user-2",
     });
   });
 
-  it("renders a sticky human speaker marker for a user-authored long message", async () => {
+  it("renders a human speaker marker for a user-authored long message", async () => {
     const ownerPrompt = createMessage({
       id: "owner-runbook-prompt",
       role: "user",
@@ -654,14 +794,14 @@ describe("ConversationMessageRows", () => {
     expect(marker?.getAttribute("data-chat-speaker-kind")).toBe("human");
     expect(marker?.getAttribute("data-human-label")).toBe("Owner");
     expect(marker?.getAttribute("data-human-avatar-seed")).toBe("user-2");
-    expect(readStickyChatSpeakerMarker(marker)).toEqual({
+    expect(readSpeakerMarker(marker)).toEqual({
       kind: "human",
       label: "Owner",
       avatarSeed: "user-2",
     });
   });
 
-  it("clears the sticky speaker at the current user's own message: the right side already says who", async () => {
+  it("names no one at the current user's own message: the right side already says who", async () => {
     const ownPrompt = createMessage({
       id: "own-long-prompt",
       role: "user",
@@ -699,10 +839,10 @@ describe("ConversationMessageRows", () => {
     const marker = container.querySelector('[data-testid="chat-speaker-boundary"]');
     expect(marker).toBeInstanceOf(HTMLElement);
     expect(marker?.getAttribute("data-chat-speaker-kind")).toBe("boundary");
-    expect(readStickyChatSpeakerMarker(marker)).toBeNull();
+    expect(readSpeakerMarker(marker)).toBeNull();
   });
 
-  it("clears the sticky assistant speaker at an assistant-to-controller boundary", async () => {
+  it("names no one at an assistant-to-controller boundary", async () => {
     const assistantMessage = createMessage({
       id: "assistant-response",
       role: "assistant",
@@ -739,9 +879,9 @@ describe("ConversationMessageRows", () => {
     expect(notice?.textContent).toContain("Open Machines");
     const inlineSpeakers = Array.from(container.querySelectorAll('[data-testid="chat-speaker-inline"]'));
     expect(inlineSpeakers).toHaveLength(2);
-    expect(inlineSpeakers[1]?.textContent).toContain("octo");
+    expect(inlineSpeakers[1]?.textContent).toContain("Octo");
     expect(inlineSpeakers[1]?.querySelector('[data-testid="chat-avatar-assistant"]')).not.toBeNull();
-    expect(resolveReachedStickySpeaker(markers)).toBeNull();
+    expect(readSpeakerMarker(markers[1] ?? null)).toBeNull();
   });
 
   it("attributes a terminal runtime notice to its verified custom agent", async () => {
@@ -985,16 +1125,20 @@ describe("ConversationMessageRows", () => {
     });
 
     const speaker = container.querySelector('[data-testid="chat-speaker-inline"]');
-    expect(speaker?.textContent).toContain("octo");
-    expect(container.textContent).toContain("Upstream 400 rejected the AI request.");
+    expect(speaker?.textContent).toContain("Octo");
+    // A reason that names the plumbing stays behind Details.
+    expect(container.querySelector('[data-testid="run-failure-body"] p')?.textContent).toBe(
+      "Something went wrong, so this turn stopped.",
+    );
+    expect(container.textContent).not.toContain("Upstream 400 rejected the AI request.");
     expect(container.querySelector('[data-testid="agent-thread-preview-header"]')).toBeNull();
     expect(container.querySelector('[data-testid="agent-thread-owner-badge"]')).toBeNull();
     expect(container.querySelector('[data-testid="agent-job-thread-avatar"]')).toBeNull();
-    // Run status folds into the speaker header beside author and timestamp,
-    // and the preview drops its duplicate content-level caption (#145).
-    const runStatus = speaker?.querySelector('[data-testid="chat-speaker-run-status"]');
-    expect(runStatus?.textContent).toBe("Run failed");
+    // The failure block is the turn's one status: no "Run failed" beside the
+    // author, and no content-level caption (#145).
+    expect(speaker?.querySelector('[data-testid="chat-speaker-run-status"]')).toBeNull();
     expect(container.querySelector('[data-testid="agent-thread-terminal-status"]')).toBeNull();
+    expect(container.textContent).not.toContain("Run failed");
   });
 
   it("shows a controller-written run failure under its speaker row", async () => {
@@ -1061,13 +1205,55 @@ describe("ConversationMessageRows", () => {
     });
 
     const speaker = container.querySelector('[data-testid="chat-speaker-inline"]');
-    expect(speaker?.textContent).toContain("octo");
-    expect(
-      speaker?.querySelector('[data-testid="chat-speaker-run-status"]')?.textContent,
-    ).toBe("Run failed");
+    expect(speaker?.textContent).toContain("Octo");
+    expect(speaker?.querySelector('[data-testid="chat-speaker-run-status"]')).toBeNull();
     expect(container.querySelector('[data-testid="run-failure-body"] p')?.textContent).toBe(
       "This turn was stopped and didn't pick up again in time. Try again to continue.",
     );
+  });
+
+  it("shows a proxy refusal in an error bubble through the same failure block", async () => {
+    const refused =
+      "unexpected status 424 Failed Dependency: Upstream credentials could not be refreshed., url: http://proxy:8789/v1/responses";
+    const message = createMessage({
+      id: "proxy-error",
+      role: "assistant",
+      content: refused,
+      timestamp: 1,
+      messageType: "error",
+      metadata: { messageType: "error", source: "agent", outcome: "failed", aiAccessMode: "managed" },
+    });
+
+    await act(async () => {
+      root.render(
+        <ConversationMessageRows
+          messages={[message]}
+          currentUserId="user-1"
+          chatClientSessionId="session-1"
+          projectId="project-1"
+          runtimeId={null}
+          conversationLocalId="conversation-local"
+          conversationControllerId="conversation-controller"
+          firstPlanMessageId={null}
+          humanLabelByUserId={new Map()}
+          runAgentIdentityByRunId={new Map()}
+          runAgentHandleByRunId={new Map()}
+          renderAssistantAvatar={() => <span data-testid="assistant-avatar" />}
+          assistantAvatarPlaceholder={<span aria-hidden="true" className="h-8 w-8" />}
+          onRequestActions={vi.fn()}
+          onRequestActionsAtPoint={vi.fn()}
+          onCancelTerminalCommand={null}
+          onMessageContextMenu={vi.fn()}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="run-failure-body"] p')?.textContent).toBe(
+      "Instafy AI isn't answering right now.",
+    );
+    expect(container.querySelector('[data-testid="run-failure-details-toggle"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="chat-message-proxy-error-guidance"]')).toBeNull();
+    expect(container.textContent).not.toContain("Upstream credentials");
   });
 
   it("animates only the active job thread speaker avatar", async () => {
@@ -1205,7 +1391,7 @@ describe("ConversationMessageRows", () => {
     expect(container.querySelectorAll('[data-testid="chat-avatar-human"]')).toHaveLength(4);
     for (const label of labels) {
       const labelAvatarWrapper = label.querySelector('[data-testid="chat-avatar-human"]')?.parentElement;
-      expect(labelAvatarWrapper?.className).toContain("sm:hidden");
+      expect(labelAvatarWrapper?.className).toContain("chat-speaker-inline-avatar--narrow");
     }
   });
 
@@ -1270,6 +1456,74 @@ describe("ConversationMessageRows", () => {
     expect(
       inlineSpeakers.map((node) => node.querySelector("[data-agent-handle]")?.getAttribute("data-agent-handle")),
     ).toEqual(["octo", "reviewer"]);
+  });
+
+  it("gives two AIs that share a handle each its own face, and keeps one AI's rows under one", async () => {
+    const reply = (id: string, agent: Record<string, unknown>, multiAgentPlan?: Record<string, unknown>) =>
+      createMessage({ id, role: "assistant", content: `Answer ${id}.`, timestamp: 1, metadata: { agent, ...(multiAgentPlan ? { multiAgentPlan } : {}) } });
+    const renderRows = async (messages: ChatMessage[]) => {
+      await act(async () => {
+        root.render(
+          <ConversationMessageRows
+            messages={messages}
+            currentUserId="user-1"
+            chatClientSessionId="session-1"
+            projectId="project-1"
+            runtimeId={null}
+            conversationLocalId="conversation-local"
+            conversationControllerId="conversation-controller"
+            firstPlanMessageId={null}
+            humanLabelByUserId={new Map()}
+            runAgentIdentityByRunId={new Map()}
+            runAgentHandleByRunId={new Map()}
+            renderAssistantAvatar={(_metadata, identity) => (
+              <span data-testid="assistant-avatar" data-agent-id={identity?.id} data-seed={identity?.avatarSeed} />
+            )}
+            assistantAvatarPlaceholder={<span aria-hidden="true" className="h-8 w-8" />}
+            onRequestActions={vi.fn()}
+            onRequestActionsAtPoint={vi.fn()}
+            onCancelTerminalCommand={null}
+            onMessageContextMenu={vi.fn()}
+          />,
+        );
+      });
+      return Array.from(container.querySelectorAll('[data-testid="assistant-avatar"]'));
+    };
+
+    // Two members' @pia, back to back: two speakers, two faces.
+    const members = await renderRows([
+      reply("own", { handle: "pia", id: "own-pia", avatarSeed: "hatchling:2" }),
+      reply("peer", { handle: "pia", id: "peer-pia", avatarSeed: "hatchling:5" }),
+      reply("peer-again", { handle: "pia", id: "peer-pia", avatarSeed: "hatchling:5" }),
+    ]);
+    expect(members.map((face) => face.getAttribute("data-agent-id"))).toEqual(["own-pia", "peer-pia"]);
+    expect(container.querySelectorAll('[data-testid="chat-speaker-inline"]')).toHaveLength(2);
+    // Two members' Octos (each member's own Octo profile) are two speakers too.
+    const octos = await renderRows([
+      reply("octo-a", { handle: "octo", id: "octo-of-member-a", avatarSeed: "octo" }),
+      reply("octo-b", { handle: "octo", id: "octo-of-member-b", avatarSeed: "octo" }),
+    ]);
+    expect(octos.map((face) => face.getAttribute("data-agent-id"))).toEqual(["octo-of-member-a", "octo-of-member-b"]);
+    // Two plans' @reviewer, stamped apart.
+    const helpers = await renderRows([
+      reply("a", { handle: "reviewer", avatarSeed: "hatchling:2" }),
+      reply("b", { handle: "reviewer", avatarSeed: "hatchling:5" }),
+    ]);
+    expect(helpers.map((face) => face.getAttribute("data-seed"))).toEqual(["hatchling:2", "hatchling:5"]);
+    // The same two as a plan's helper rows draw them: on the avatar rail.
+    const railHelpers = await renderRows([
+      reply("rail-a", { handle: "reviewer", avatarSeed: "hatchling:2" }, { groupId: "group-1", role: "worker" }),
+      reply("rail-b", { handle: "reviewer", avatarSeed: "hatchling:5" }, { groupId: "group-2", role: "worker" }),
+    ]);
+    expect(railHelpers.map((face) => face.getAttribute("data-seed"))).toEqual(["hatchling:2", "hatchling:5"]);
+    // One saved agent whose face was picked again between its rows, and one
+    // row that names it without its id, are still one speaker.
+    const oneAgent = await renderRows([
+      reply("before", { handle: "pia", id: "own-pia", avatarSeed: "hatchling:2" }),
+      reply("after", { handle: "pia", id: "own-pia", avatarSeed: "hatchling:7" }),
+      reply("no-id", { handle: "pia" }),
+    ]);
+    expect(oneAgent).toHaveLength(1);
   });
 
   it("restores visible speaker identity for agent job thread rows after a short user turn", async () => {
@@ -1427,11 +1681,12 @@ describe("ConversationMessageRows", () => {
       "reviewer",
       "octo",
     ]);
-    // The label's own avatar only serves narrow layouts where the gutter
-    // collapses; desktop shows the gutter face instead.
+    // The label's own avatar follows the pane's compact layout. The name
+    // remains a profile target when the avatar is hidden.
     for (const inlineSpeaker of inlineSpeakers) {
       const profileDoor = inlineSpeaker.querySelector('[data-testid="chat-speaker-agent-profile"]');
-      expect(profileDoor?.className).toContain("sm:hidden");
+      expect(profileDoor?.querySelector(".chat-speaker-inline-avatar--narrow")).not.toBeNull();
+      expect(profileDoor?.querySelector('[data-testid="chat-speaker-name"]')).not.toBeNull();
     }
   });
 
@@ -1723,12 +1978,15 @@ describe("ConversationMessageRows", () => {
     const evidenceRow = container.querySelector<HTMLButtonElement>('[data-testid="multi-agent-evidence-row"]');
     expect(evidenceRow).not.toBeNull();
     const teamChip = container.querySelector<HTMLElement>('[data-testid="multi-agent-team-chip"]');
-    expect(teamChip?.getAttribute("aria-label")).toContain("1 runtime for 1 leased lane");
+    expect(teamChip?.getAttribute("aria-label")).toContain("1 workstream on 1 machine");
     expect(container.querySelector('[data-testid="multi-agent-open-run"]')).toBeNull();
     expect(container.querySelector('[data-testid="multi-agent-runtime-metrics"]')).toBeNull();
     expect(evidenceRow?.getAttribute("aria-label")).toBe("Open run trace for Runtime/tool boundaries (@runtime); status done");
     expect(evidenceRow?.getAttribute("aria-expanded")).toBeNull();
-    expect(evidenceRow?.getAttribute("title")).toContain("Runtime: 11111111-1111-4111-8111-111111111111");
+    expect(evidenceRow?.getAttribute("title")).toContain("Machine: 11111111-1111-4111-8111-111111111111");
+    expect(evidenceRow?.getAttribute("title")).toContain("Started: 2026-05-12T10:00:02.250Z");
+    expect(evidenceRow?.getAttribute("title")).toContain("Attempts: 2");
+    expect(evidenceRow?.getAttribute("title")).not.toMatch(/lease/i);
     expect(evidenceRow?.getAttribute("title")).toContain("Tool updates: 1");
     expect(container.textContent).not.toContain("Copy metrics");
 
@@ -1765,7 +2023,7 @@ describe("ConversationMessageRows", () => {
       "Worker evidence.",
     );
     expect(container.querySelector('[data-testid="multi-agent-runtime-metrics"]')?.textContent).toBe(
-      "runtime 11111111 · wait 2.3s · ran 4.3s · try 2 · 1 tool update",
+      "machine 11111111 · wait 2.3s · ran 4.3s · try 2 · 1 tool update",
     );
 
     await act(async () => {
@@ -1875,11 +2133,144 @@ describe("ConversationMessageRows", () => {
     });
 
     expect(container.querySelector('[data-testid="multi-agent-runtime-metrics"]')?.textContent).toBe(
-      "runtime 11111111 · wait 2.3s · ran 4.3s · 3 tool updates",
+      "machine 11111111 · wait 2.3s · ran 4.3s · 3 tool updates",
     );
   });
 
-  it("summarizes runtime spread on the workstreams chip without adding visible metric badges", async () => {
+  describe("a touch long-press in a plan message", () => {
+    // A one-lane plan in the real message bubble, whose own touch long-press
+    // opens the message's actions.
+    const onRequestActionsAtPoint = vi.fn();
+    const onMessageContextMenu = vi.fn();
+    const lane = () => container.querySelector<HTMLButtonElement>('[data-testid="multi-agent-evidence-row"]')!;
+    const text = () => findTextNode(container, "I'm splitting this into workstreams.").parentElement!;
+    const pointer = (target: Element, type: string, pointerType = "touch", pointerId = 3) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: 30, clientY: 20 });
+      Object.defineProperties(event, { pointerType: { value: pointerType }, pointerId: { value: pointerId } });
+      return target.dispatchEvent(event);
+    };
+    const hold = async (target: Element) => {
+      await act(async () => {
+        pointer(target, "pointerdown");
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(600);
+      });
+    };
+    const tap = (target: HTMLElement, pointerType = "touch") =>
+      act(async () => {
+        pointer(target, "pointerdown", pointerType, 5);
+        pointer(target, "pointerup", pointerType, 5);
+        target.click();
+      });
+
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onRequestActionsAtPoint.mockReset();
+      onMessageContextMenu.mockReset();
+      const planMessage = createMessage({
+        id: "plan-message",
+        content: "I'm splitting this into workstreams.",
+        messageType: "multi_agent_plan",
+        metadata: {
+          messageType: "multi_agent_plan",
+          jobId: "plan-job-1",
+          details: {
+            mode: "read_only",
+            agents: [{ handle: "runtime", label: "Runtime/tool boundaries", writeScope: { mode: "read_only" } }],
+            lead: { leadHandle: "octo", expectedReportFormat: "Final report." },
+          },
+        },
+      });
+      const workerMessage = createMessage({
+        id: "worker-message",
+        content: "Worker evidence.",
+        metadata: {
+          jobId: "worker-job-1",
+          agent: { handle: "runtime" },
+          outcome: "succeeded",
+          multiAgentPlan: { role: "worker", parentJobId: "plan-job-1", groupId: "group-1" },
+        },
+      });
+      await act(async () => {
+        root.render(
+          <ConversationMessageRows
+            messages={[planMessage]}
+            allConversationMessages={[planMessage, workerMessage]}
+            currentUserId={null}
+            chatClientSessionId="session-1"
+            projectId="project-1"
+            runtimeId={null}
+            conversationLocalId="conversation-local"
+            conversationControllerId="conversation-controller"
+            firstPlanMessageId={null}
+            humanLabelByUserId={new Map()}
+            runAgentIdentityByRunId={new Map()}
+            runAgentHandleByRunId={new Map()}
+            renderAssistantAvatar={() => <span data-testid="assistant-avatar" />}
+            assistantAvatarPlaceholder={<span aria-hidden="true" className="h-8 w-8" />}
+            onRequestActions={vi.fn()}
+            onRequestActionsAtPoint={onRequestActionsAtPoint}
+            onCancelTerminalCommand={null}
+            onMessageContextMenu={onMessageContextMenu}
+          />,
+        );
+      });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("opens a plan lane's menu on a touch long-press without the message's own actions or the lane's run trace", async () => {
+      // Touch has no hover, so a lane's "…" never shows there; the long-press
+      // that opens a message's actions opens the lane's menu instead.
+      await hold(lane());
+      const menu = document.body.querySelector('[data-testid="multi-agent-chip-menu"]');
+      expect(menu?.textContent).toContain("Copy reference");
+      expect(onRequestActionsAtPoint).not.toHaveBeenCalled();
+      // Nor does Android's long-press contextmenu open the message's menu,
+      // whether it lands on the chip or, once the menu is open, on the menu
+      // (as a right-click there does too).
+      for (const target of [lane(), menu!.querySelector('[role="menuitem"]')!, menu!]) {
+        expect(target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))).toBe(false);
+      }
+      expect(onMessageContextMenu).not.toHaveBeenCalled();
+      // Nor the click that ends the gesture the run trace.
+      await act(async () => {
+        pointer(lane(), "pointerup");
+        lane().click();
+      });
+      expect(workspaceTabsMocks.openJobThreadTab).not.toHaveBeenCalled();
+
+      // Anywhere else in the message, the long-press still opens its actions.
+      await hold(text());
+      expect(onRequestActionsAtPoint).toHaveBeenCalledExactlyOnceWith("plan-message", 30, 20);
+    });
+
+    it("lets the next tap or click on a lane through after a long-press on the message", async () => {
+      // The message's menu takes the click that ends its long-press (it lands
+      // on the menu's backdrop, outside the bubble), and Android sends none.
+      // The lane stops its own touch presses, yet the bubble's latch must not
+      // swallow the next one.
+      const opened = { jobId: "worker-job-1", conversationId: "conversation-local", title: "Runtime/tool boundaries run" };
+      await hold(text());
+      await act(async () => {
+        pointer(text(), "pointerup");
+      });
+      expect(onRequestActionsAtPoint).toHaveBeenCalledTimes(1);
+      await tap(lane());
+      expect(workspaceTabsMocks.openJobThreadTab).toHaveBeenCalledExactlyOnceWith(opened);
+
+      await hold(text());
+      await act(async () => {
+        pointer(text(), "pointerup");
+      });
+      await tap(lane(), "mouse");
+      expect(workspaceTabsMocks.openJobThreadTab).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("summarizes the workstreams' machines on their chip without adding visible metric badges", async () => {
     const planMessage = createMessage({
       id: "plan-message",
       content: "I'm splitting this into workstreams.",
@@ -1961,10 +2352,10 @@ describe("ConversationMessageRows", () => {
 
     const status = container.querySelector('[data-testid="multi-agent-inline-status"]');
     const teamChip = container.querySelector<HTMLElement>('[data-testid="multi-agent-team-chip"]');
-    expect(status?.getAttribute("aria-label")).toContain("2 runtimes across 2 leased lanes");
+    expect(status?.getAttribute("aria-label")).toContain("2 workstreams on 2 machines");
     expect(teamChip?.tagName).toBe("BUTTON");
-    expect(teamChip?.getAttribute("aria-label")).toContain("2 runtimes across 2 leased lanes");
-    expect(container.textContent).not.toContain("2 runtimes across 2 leased lanes");
+    expect(teamChip?.getAttribute("aria-label")).toContain("2 workstreams on 2 machines");
+    expect(container.textContent).not.toContain("2 workstreams on 2 machines");
 
     await act(async () => {
       teamChip?.click();
@@ -1972,11 +2363,12 @@ describe("ConversationMessageRows", () => {
 
     const teamMenu = document.body.querySelector('[data-testid="multi-agent-team-menu"]');
     const teamRuntimeSummary = document.body.querySelector('[data-testid="multi-agent-team-runtime-summary"]');
-    expect(teamRuntimeSummary?.textContent).toContain("2 runtimes across 2 leased lanes");
-    expect(teamRuntimeSummary?.textContent).not.toContain("Runtime spread:");
-    expect(teamRuntimeSummary?.textContent).toContain("Alpha · runtime aaaaaaaa · wait 100ms · ran 4.3s");
-    expect(teamRuntimeSummary?.textContent).toContain("Beta · runtime bbbbbbbb · wait 1.4s · ran 980ms");
-    expect(teamMenu?.textContent).toContain("Copy runtime summary");
+    // The heading once, above one line per workstream, and no runtime wording.
+    expect(teamRuntimeSummary?.textContent?.split("2 workstreams on 2 machines")).toHaveLength(2);
+    expect(teamRuntimeSummary?.textContent).not.toMatch(/runtime|lane/i);
+    expect(teamRuntimeSummary?.textContent).toContain("Alpha · machine aaaaaaaa · wait 100ms · ran 4.3s");
+    expect(teamRuntimeSummary?.textContent).toContain("Beta · machine bbbbbbbb · wait 1.4s · ran 980ms");
+    expect(teamMenu?.textContent).toContain("Copy summary");
   });
 
   it("does not draw a nested run spine through an attached workflow continuation", async () => {
@@ -2128,7 +2520,7 @@ describe("ConversationMessageRows", () => {
     });
 
     expect(container.textContent).toContain(
-      "The reply didn't come through — this is usually a temporary provider hiccup.",
+      "The reply didn't come through. This is usually temporary.",
     );
     expect(container.textContent).not.toContain(rawFailure);
     expect(container.querySelector('[data-testid="run-failure-details"]')).toBeNull();
@@ -2207,15 +2599,169 @@ describe("ConversationMessageRows", () => {
       );
     });
 
-    // Calm auto state: friendly sentence + quiet "trying again automatically",
-    // Details still available, no manual "Try again" button.
-    expect(container.textContent).toContain(
-      "The reply didn't come through — this is usually a temporary provider hiccup.",
+    // While Instafy tries the turn again by itself it is one quiet line: no
+    // failure sentence, no status, no actions.
+    expect(container.querySelector('[data-testid="run-failure-auto-retrying"]')?.textContent).toContain(
+      "Trying again…",
     );
-    expect(container.querySelector('[data-testid="run-failure-auto-retrying"]')?.textContent).toBe(
-      "Trying again automatically…",
-    );
+    expect(container.textContent).not.toContain("The reply didn't come through.");
+    expect(container.textContent).not.toContain("Run failed");
     expect(container.querySelector('[data-testid="run-failure-retry"]')).toBeNull();
-    expect(container.querySelector('[data-testid="run-failure-details-toggle"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="run-failure-details-toggle"]')).toBeNull();
   });
+
+  // A local test, Nov 2: a map turn ended asking for Instafy's browser, and
+  // Studio opened it by itself. Under the map's card the chat kept a full card
+  // titled "Continue in Instafy's browser" that only said "Opened", and
+  // "Octo opened Instafy's browser" under the turn said it again.
+  describe("a browser card a building turn posted", () => {
+    const TASK = "Find a first-visit Seville itinerary on https://www.visitasevilla.es and verify the key places.";
+    const MAP_JOB = "77777777-7777-4777-8777-777777777777";
+    const MAP_RUN = "88888888-8888-4888-8888-888888888888";
+    const LOOKUP_JOB = "99999999-9999-4999-8999-999999999999";
+    const LOOKUP_RUN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const LATER_JOB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const CARD_KEY = `job:${MAP_JOB}`;
+
+    const ask = createMessage({ id: "ask", role: "user", authorId: "user-1", content: "Plan 3 days in Seville.",
+      timestamp: 1, metadata: { runId: MAP_RUN } });
+    const step = (jobId: string, id: string, timestamp: number) => createMessage({ id, content: "uw add-point",
+      timestamp, messageType: "command_execution", metadata: { jobId, runId: MAP_RUN, source: "agent", kind: "update",
+        outcome: "in_progress", messageType: "command_execution", details: { status: "completed" } } });
+    // The card the runtime sends for request_browser (browser_request.rs).
+    const card = (jobId: string, id: string, timestamp: number) => createMessage({ id,
+      content: "Continue this task in Instafy's browser.", timestamp, messageType: "action_request",
+      metadata: { messageType: "action_request", jobId, runId: MAP_RUN, source: "agent", kind: "update",
+        details: { testId: "browser-request-card", title: "Continue in Instafy's browser",
+          browserRequest: { task: TASK, location: "auto", continueBuilding: true },
+          actions: [{ id: "continue-browser", label: "Open browser and continue", variant: "primary",
+            event: "instafy:request-browser", busyLabel: "Opening browser…", testId: "browser-request-continue" }] } } });
+    const reply = (jobId: string, id: string, timestamp: number) => createMessage({ id,
+      content: "I made the Seville map and asked for a check of the sights.", timestamp,
+      metadata: { jobId, runId: MAP_RUN, source: "agent", outcome: "succeeded" } });
+    const mapTurn = [ask, step(MAP_JOB, "map-step", 2), card(MAP_JOB, "map-card", 3), reply(MAP_JOB, "map-reply", 4)];
+    const lookup = (by: "studio" | "press" | "reload") => {
+      const prompt = { browserRequestOf: CARD_KEY, browserTransport: "shared", browserHandsBack: true,
+        ...(by === "press" ? { browserCardSites: ["www.visitasevilla.es"] } : { browserAutoStarted: true }) };
+      return createMessage({ id: "lookup", role: "user", authorId: "user-1", timestamp: 5,
+        content: `${by === "press" ? "Opened" : "Octo opened"} Instafy's browser for www.visitasevilla.es`,
+        metadata: by === "reload" ? { runId: LOOKUP_RUN, prompt_metadata: prompt } : { runId: LOOKUP_RUN, ...prompt } });
+    };
+    const lookupReply = createMessage({ id: "lookup-reply", content: "The official site lists the Cathedral and the Alcázar.",
+      timestamp: 7, metadata: { jobId: LOOKUP_JOB, runId: LOOKUP_RUN, source: "agent", outcome: "succeeded" } });
+    const lookupTurn = [createMessage({ id: "lookup-step", content: "Opened visitasevilla.es", timestamp: 6,
+      messageType: "mcp_tool_call", metadata: { jobId: LOOKUP_JOB, runId: LOOKUP_RUN, source: "agent", kind: "update",
+        outcome: "in_progress", messageType: "mcp_tool_call", details: { tool: "navigate", status: "completed" } } }), lookupReply];
+
+    /** The chat as ChatPanel draws it: its rows, and the card's host. */
+    async function renderChat(messages: ChatMessage[], cardStates: ReadonlyMap<string, BrowserRequestCardState> = new Map()) {
+      const all = collapseLifecycleMessages(messages);
+      const host: BrowserRequestHost = {
+        transport: "shared",
+        personalAvailable: false,
+        sharedUnavailable: false,
+        cardStates,
+        continuedKeys: browserRequestContinuedKeys(messages),
+        routedWaitingKeys: routedBrowserWaitingKeys(messages),
+        newestCardKey: newestBrowserRequestKey(messages),
+      };
+      await act(async () => {
+        root.render(
+          <BrowserRequestHostContext.Provider value={host}>
+            <ConversationMessageRows
+              messages={synthesizeAgentJobThreadMessages(all, all.filter(shouldDisplayChatMessage))}
+              allConversationMessages={all}
+              currentUserId="user-1"
+              chatClientSessionId="session-1"
+              projectId="project-1"
+              runtimeId={null}
+              conversationLocalId="conversation-local"
+              conversationControllerId="conversation-controller"
+              firstPlanMessageId={null}
+              humanLabelByUserId={new Map()}
+              runAgentIdentityByRunId={new Map()}
+              runAgentHandleByRunId={new Map()}
+              renderAssistantAvatar={() => <span data-testid="assistant-avatar" />}
+              assistantAvatarPlaceholder={<span aria-hidden="true" className="h-8 w-8" />}
+              onRequestActions={vi.fn()}
+              onRequestActionsAtPoint={vi.fn()}
+              onCancelTerminalCommand={null}
+              onMessageContextMenu={vi.fn()}
+            />
+          </BrowserRequestHostContext.Provider>,
+        );
+      });
+      const cards = [...container.querySelectorAll('[data-testid="browser-request-card"]')];
+      return {
+        cards: cards.length,
+        button: container.querySelector<HTMLButtonElement>('[data-testid="browser-request-continue"]'),
+        site: container.querySelector('[data-testid="browser-request-destination"]')?.textContent ?? null,
+        reason: container.querySelector('[data-testid="browser-request-reason"]')?.textContent ?? null,
+        line: container.querySelector('[data-testid="browser-request-opening"]')?.textContent ?? null,
+        notices: [...container.querySelectorAll('[data-testid="chat-browser-request-notice"]')].map((row) => row.textContent?.trim()),
+        text: container.textContent ?? "",
+      };
+    }
+
+    it("shows the card, with its button, site and reason, only until the person's press opened the browser", async () => {
+      let chat = await renderChat(mapTurn, new Map([[CARD_KEY, { kind: "button", reason: "Someone else is using Instafy's browser right now." }]]));
+      expect(chat.cards).toBe(1);
+      expect(chat.button?.disabled).toBe(false);
+      expect(chat.site).toBe("For www.visitasevilla.es");
+      expect(chat.reason).toBe("Someone else is using Instafy's browser right now.");
+      expect(chat.notices).toEqual([]);
+      // The press went out: its one line is the record, and then the browser turn.
+      chat = await renderChat([...mapTurn, lookup("press"), ...lookupTurn], new Map([[CARD_KEY, { kind: "opened" }]]));
+      expect(chat.cards).toBe(0);
+      expect(chat.button).toBeNull();
+      expect(chat.notices).toEqual(["Opened Instafy's browser for www.visitasevilla.es"]);
+      expect(chat.text).toContain(lookupReply.content);
+    });
+
+    it("reads as one line, with no card, while Studio opens the browser by itself", async () => {
+      const chat = await renderChat(mapTurn, new Map([[CARD_KEY, { kind: "opening", note: null }]]));
+      expect(chat.cards).toBe(0);
+      expect(chat.button).toBeNull();
+      expect(chat.line).toBe("Opening Instafy's browser…");
+    });
+
+    it("leaves the chat once Studio opened the browser for it: one line, then the browser turn", async () => {
+      for (const messages of [[...mapTurn, lookup("studio")], [...mapTurn, lookup("studio"), ...lookupTurn]]) {
+        const chat = await renderChat(messages, new Map([[CARD_KEY, { kind: "opened" }]]));
+        expect(chat.cards).toBe(0);
+        expect(chat.line).toBeNull();
+        expect(chat.notices).toEqual(["Octo opened Instafy's browser for www.visitasevilla.es"]);
+        expect(chat.text).not.toContain("Continue in Instafy's browser");
+      }
+      expect((await renderChat([...mapTurn, lookup("studio"), ...lookupTurn])).text).toContain(lookupReply.content);
+    });
+
+    it("stays gone after a reload, and is never offered again", async () => {
+      const chat = await renderChat([...mapTurn, lookup("reload"), ...lookupTurn]);
+      expect(chat.cards).toBe(0);
+      expect(chat.button).toBeNull();
+      expect(chat.notices).toEqual(["Octo opened Instafy's browser for www.visitasevilla.es"]);
+    });
+
+    it("leaves the chat once a newer card followed it", async () => {
+      const chat = await renderChat([...mapTurn, step(LATER_JOB, "later-step", 8), card(LATER_JOB, "later-card", 9),
+        reply(LATER_JOB, "later-reply", 10)]);
+      expect(chat.cards).toBe(1);
+      expect(container.querySelector('[data-testid="browser-request-card"]')?.closest("[data-chat-message-ids]")
+        ?.getAttribute("data-chat-message-ids")).toContain("later-reply");
+      expect(chat.text).not.toContain("Not opened");
+    });
+  });
+
+  it("renders a growing reply as provisional prose without stored-message actions", async () => {
+    await renderSpeakerBoundaryMessages([createMessage({
+      id: "reply-draft:job-1", role: "assistant", content: "The report is growing", timestamp: 1,
+      metadata: { source: "agent", replyDraft: true, jobId: "job-1", runId: "run-1" },
+    })]);
+    const draft = container.querySelector('[data-testid="chat-reply-draft"]');
+    expect(draft?.textContent).toContain("The report is growing");
+    expect(draft?.querySelector('[aria-busy="true"]')).not.toBeNull();
+    expect(draft?.querySelector("button")).toBeNull();
+  });
+
 });

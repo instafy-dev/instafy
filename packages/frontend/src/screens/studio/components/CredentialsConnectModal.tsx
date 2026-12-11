@@ -12,7 +12,6 @@ import { Button, IconButton } from "../../../components/Button";
 import { Field } from "../../../components/Field";
 import { Input } from "../../../components/Input";
 import { InlineNotice } from "../../../components/InlineNotice";
-import { LoadingStatus } from "../../../components/LoadingStatus";
 import { Surface } from "../../../components/Surface";
 import { Text } from "../../../components/Text";
 import {
@@ -28,6 +27,7 @@ import { openExternalUrl } from "../../../utils/openExternalUrl";
 import { CredentialsConnectionChoices, getCodexConnectionChoice } from "./CredentialsConnectionChoices";
 import { ChatGptDeviceCodeDisabledNotice } from "./ChatGptDeviceCodeDisabledNotice";
 import { ChatGptDeviceCodePrerequisite } from "./ChatGptDeviceCodePrerequisite";
+import { ChatGptDeviceLoginCard } from "./device-auth/ChatGptDeviceLoginCard";
 import { CodexAdvancedConnectionOptions } from "./CodexAdvancedConnectionOptions";
 import {
   isLikelyDesktopDevice,
@@ -80,6 +80,13 @@ export type CredentialsConnectModalProps = {
   desktopCodexAuthJsonStatus: InstafyDesktopCodexAuthJsonStatus | null;
   connectModalOpen: boolean;
   connectModalStep: CredentialsConnectModalStep;
+  /**
+   * The name of the ChatGPT sign-in Sign in again replaces. While it is set,
+   * the ChatGPT step offers only the device sign-in, which the controller
+   * turns into the replacement; Desktop's import and an auth.json upload,
+   * which replace nothing, stay off that step.
+   */
+  signInAgainOf?: string | null;
   connectPending: boolean;
   deviceAuthBusy: boolean;
   deviceAuthCompleting: boolean;
@@ -125,6 +132,7 @@ export function CredentialsConnectModal({
   desktopCodexAuthJsonStatus,
   connectModalOpen,
   connectModalStep,
+  signInAgainOf = null,
   connectPending,
   deviceAuthBusy,
   deviceAuthCompleting,
@@ -164,9 +172,6 @@ export function CredentialsConnectModal({
   onConnectApiKey,
 }: CredentialsConnectModalProps) {
   const isDesktop = useBreakpoint("sm", { freeze: connectModalOpen });
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const [copiedDeviceCode, setCopiedDeviceCode] = useState(false);
-  const [copyDeviceCodeFailed, setCopyDeviceCodeFailed] = useState(false);
   const [showDesktopDeviceCodePrerequisite, setShowDesktopDeviceCodePrerequisite] =
     useState(false);
   const canMaskWithTextSecurity = useMemo(() => {
@@ -206,70 +211,20 @@ export function CredentialsConnectModal({
   const codexDeviceCodeLoginDisabled =
     isChatGptDeviceCodeLoginDisabledError(codexDeviceAuthSession?.error) ||
     isChatGptDeviceCodeLoginDisabledError(deviceAuthError);
-  const allowAuthJsonImport = canUseDesktopConnect || isLikelyDesktopDevice();
+  // Sign in again offers only the device sign-in.
+  const signingInAgain = signInAgainOf !== null;
+  const offerDesktopConnect = canUseDesktopConnect && !signingInAgain;
+  const allowAuthJsonImport = !signingInAgain && (canUseDesktopConnect || isLikelyDesktopDevice());
   const modalBusy =
     connectPending || deviceAuthBusy || deviceAuthCompleting || apiKeyPendingProvider !== null;
   const { title: codexChoiceTitle } = getCodexConnectionChoice({
-    canUseDesktopConnect,
+    canUseDesktopConnect: offerDesktopConnect,
     desktopCodexAuthJsonStatus,
   });
 
   useEffect(() => {
-    setCopiedDeviceCode(false);
-    setCopyDeviceCodeFailed(false);
-  }, [codexDeviceAuthSession?.sessionId]);
-
-  useEffect(() => {
     setShowDesktopDeviceCodePrerequisite(false);
   }, [connectModalOpen, connectModalStep]);
-
-  useEffect(() => {
-    if (!codexDeviceAuthSession || codexDeviceAuthSession.status !== "pending") {
-      return;
-    }
-    setNowMs(Date.now());
-    const intervalId = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(intervalId);
-  }, [codexDeviceAuthSession]);
-
-  const deviceCodeExpiresIn = useMemo(() => {
-    if (!codexDeviceAuthSession?.expiresAt) {
-      return null;
-    }
-    const expiresAtMs = Date.parse(codexDeviceAuthSession.expiresAt);
-    if (!Number.isFinite(expiresAtMs)) {
-      return null;
-    }
-    const seconds = Math.max(0, Math.ceil((expiresAtMs - nowMs) / 1000));
-    const minutesPart = Math.floor(seconds / 60);
-    const secondsPart = String(seconds % 60).padStart(2, "0");
-    return `${minutesPart}:${secondsPart}`;
-  }, [codexDeviceAuthSession?.expiresAt, nowMs]);
-
-  const deviceLoginHost = useMemo(() => {
-    if (!codexDeviceAuthSession?.verificationUrl) {
-      return "auth.openai.com";
-    }
-    try {
-      return new URL(codexDeviceAuthSession.verificationUrl).hostname;
-    } catch (_error) {
-      return "auth.openai.com";
-    }
-  }, [codexDeviceAuthSession?.verificationUrl]);
-
-  const handleCopyText = async (value: string) => {
-    setCopiedDeviceCode(false);
-    setCopyDeviceCodeFailed(false);
-    try {
-      if (!navigator.clipboard?.writeText) {
-        throw new Error("Clipboard is unavailable");
-      }
-      await navigator.clipboard.writeText(value);
-      setCopiedDeviceCode(true);
-    } catch (_error) {
-      setCopyDeviceCodeFailed(true);
-    }
-  };
 
   const handleConnectApiKeyAndClose = async (provider: CredentialsConnectApiKeyProvider) => {
     if (modalBusy || !canManageAiConnections) return;
@@ -319,7 +274,7 @@ export function CredentialsConnectModal({
             <Text variant="bodyStrong" tone="secondary">
               {codexChoiceTitle}
             </Text>
-            {canUseDesktopConnect ? (
+            {offerDesktopConnect ? (
               <Button
                 onPress={shouldPromptForAuthJsonUpload ? onTriggerUpload : onConnectCodex}
                 isDisabled={
@@ -337,6 +292,14 @@ export function CredentialsConnectModal({
             ) : null}
           </div>
 
+          {signingInAgain ? (
+            <Text variant="caption" tone="muted" data-testid="credentials-sign-in-again-note">
+              Sign in to the same ChatGPT account to replace {signInAgainOf}. It keeps its name,
+              its agents and whether it is the default. Another account is added as a new
+              connection.
+            </Text>
+          ) : null}
+
           {codexDeviceCodeLoginDisabled ? (
             <ChatGptDeviceCodeDisabledNotice
               busy={modalBusy || !canManageAiConnections}
@@ -345,96 +308,15 @@ export function CredentialsConnectModal({
               testId="credentials-chatgpt-device-code-disabled"
             />
           ) : codexDeviceAuthSession ? (
-            <Surface tone="muted" radius="xl" shadow="none" className="p-3">
-              <Text variant="bodyStrong">Device login</Text>
-              <Text variant="caption" tone="muted" className="mt-1">Open the OpenAI login page and enter this one-time code:</Text>
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <code className="min-w-0 break-all rounded-lg bg-white px-3 py-2 text-base font-semibold tracking-widest text-slate-800 ring-1 ring-slate-200 dark:bg-slate-950 dark:text-slate-100 dark:ring-slate-700">
-                  {codexDeviceAuthSession.userCode}
-                </code>
-                <Button
-                  onPress={() => void handleCopyText(codexDeviceAuthSession.userCode)}
-                  variant="outline"
-                  size="sm"
-                  radius="full"
-                  isDisabled={modalBusy}
-                  aria-label="Copy device code"
-                >
-                  {copiedDeviceCode ? "Copied" : "Copy"}
-                </Button>
-              </div>
-              {copyDeviceCodeFailed ? (
-                <Text variant="caption" tone="danger" className="mt-2" role="alert">
-                  Copy was blocked. Press and hold the code to copy it manually.
-                </Text>
-              ) : null}
-              <div className="mt-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
-                <Button
-                  onPress={() => void openExternalUrl(codexDeviceAuthSession.verificationUrl)}
-                  variant="primary"
-                  size="sm"
-                  radius="full"
-                  isDisabled={modalBusy}
-                  fullWidth
-                >
-                  Open {deviceLoginHost}
-                </Button>
-                <Button
-                  onPress={onCancelDeviceAuthSession}
-                  variant="ghost"
-                  size="sm"
-                  radius="full"
-                  isDisabled={modalBusy}
-                >
-                  Cancel
-                </Button>
-              </div>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                {codexDeviceAuthSession.status === "pending" ? (
-                  <>
-                    <LoadingStatus size="xs">
-                      {deviceAuthCompleting
-                        ? "Login complete — checking the connection…"
-                        : "Waiting for login…"}
-                    </LoadingStatus>
-                    {!deviceAuthCompleting && deviceCodeExpiresIn ? (
-                      <Text as="span" variant="caption" tone="muted">Code expires in {deviceCodeExpiresIn}</Text>
-                    ) : null}
-                  </>
-                ) : codexDeviceAuthSession.status === "failed" ? (
-                  <Text variant="caption" tone="danger" role="alert">
-                    {codexDeviceAuthSession.error ?? "Device login failed."}
-                  </Text>
-                ) : null}
-              </div>
-              <Text variant="caption" tone="muted" className="mt-2">
-                Only enter this code at <Text as="span" variant="captionStrong" tone="inherit">{deviceLoginHost}</Text>. Instafy will
-                never ask you to paste your ChatGPT password here.
-              </Text>
-              {codexDeviceAuthSession.status === "failed" ? (
-                <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <Button
-                    onPress={() => onBeginDeviceAuth("codex")}
-                    variant="primary"
-                    size="xs"
-                    radius="full"
-                    isDisabled={modalBusy}
-                  >
-                    Try again
-                  </Button>
-                  <Button
-                    onPress={onCancelDeviceAuthSession}
-                    variant="ghost"
-                    size="xs"
-                    radius="full"
-                    isDisabled={modalBusy}
-                  >
-                    Back
-                  </Button>
-                </div>
-              ) : null}
-            </Surface>
-          ) : canUseDesktopConnect ? (
+            <ChatGptDeviceLoginCard
+              key={codexDeviceAuthSession.sessionId}
+              session={codexDeviceAuthSession}
+              busy={modalBusy}
+              completing={deviceAuthCompleting}
+              onCancel={onCancelDeviceAuthSession}
+              onTryAgain={() => onBeginDeviceAuth("codex")}
+            />
+          ) : offerDesktopConnect ? (
             <Surface tone="muted" radius="xl" shadow="none" className="p-3">
               {desktopCodexAuthJsonStatus?.exists ? (
                 <>
@@ -478,7 +360,7 @@ export function CredentialsConnectModal({
             />
           )}
 
-          {canUseDesktopConnect && !codexDeviceAuthSession && !codexDeviceCodeLoginDisabled ? (
+          {offerDesktopConnect && !codexDeviceAuthSession && !codexDeviceCodeLoginDisabled ? (
             <div className="space-y-2">
               <div className="flex justify-end">
                 <Button
@@ -511,17 +393,20 @@ export function CredentialsConnectModal({
             </div>
           ) : null}
 
-          <CodexAdvancedConnectionOptions
-            allowAuthJsonImport={allowAuthJsonImport}
-            expanded={showAdvanced}
-            label={labelDraft}
-            onExpandedChange={onShowAdvancedChange}
-            onLabelChange={onLabelDraftChange}
-            onChooseAuthJson={onTriggerUpload}
-            canDevSeed={canDevSeedCodex}
-            busy={modalBusy}
-            onDevSeed={onDevSeedCodex}
-          />
+          {/* A device sign-in takes no typed name: it is named by the controller. */}
+          {signingInAgain ? null : (
+            <CodexAdvancedConnectionOptions
+              allowAuthJsonImport={allowAuthJsonImport}
+              expanded={showAdvanced}
+              label={labelDraft}
+              onExpandedChange={onShowAdvancedChange}
+              onLabelChange={onLabelDraftChange}
+              onChooseAuthJson={onTriggerUpload}
+              canDevSeed={canDevSeedCodex}
+              busy={modalBusy}
+              onDevSeed={onDevSeedCodex}
+            />
+          )}
 
           {allowAuthJsonImport ? (
             <input

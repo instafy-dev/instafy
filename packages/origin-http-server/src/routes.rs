@@ -90,7 +90,25 @@ pub struct AppState {
     /// What reads a page a person sends to the chat (see
     /// [`crate::browser_page_capture`]). `None` answers that route with 404.
     pub browser_page_capture_script: Option<crate::browser_page_capture::BrowserPageCaptureScript>,
+    /// Told what a person's `/git/revert` put back or removed, once it did,
+    /// when the process hosting the origin wants to act on it (see
+    /// [`FilesReverted`]). `None` tells nobody.
+    pub files_reverted: Option<FilesRevertedHook>,
 }
+
+/// The files a person's revert put back as `HEAD` has them, or removed, in
+/// this origin's checkout. The process hosting the origin may act on them:
+/// a runtime sends the sites they belong to their reload, so the views open
+/// on them load them again, and pictures their open previews again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilesReverted {
+    pub project_id: Uuid,
+    pub workspace_root: PathBuf,
+    pub paths: Vec<String>,
+}
+
+/// See [`AppState::files_reverted`].
+pub type FilesRevertedHook = Arc<dyn Fn(FilesReverted) + Send + Sync>;
 
 /// How long the fence a pre-stop flush raises holds without a refresh or a
 /// resume: longer than the controller's flush and provider release, so it
@@ -174,6 +192,7 @@ impl AppState {
             browser_host: None,
             boot_browser: None,
             browser_page_capture_script: None,
+            files_reverted: None,
         })
     }
 
@@ -240,11 +259,19 @@ enum WorkspaceSyncBehavior {
     RefreshInBackground,
 }
 
+/// How long a browser may reuse a preflight answer, as the controller's own
+/// CORS policy says. Studio calls an origin it reaches directly (one the
+/// controller does not proxy) with an `Authorization` header, and reads the
+/// browser approval prompt every 400 ms while one is shown: without this every
+/// read costs an OPTIONS first.
+const CORS_PREFLIGHT_MAX_AGE: Duration = Duration::from_secs(600);
+
 pub fn router(state: AppState) -> Router {
     let cors_layer = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
-        .allow_headers(Any);
+        .allow_headers(Any)
+        .max_age(CORS_PREFLIGHT_MAX_AGE);
 
     let health_routes = Router::new().route("/healthz", get(|| async { "ok" }));
 
@@ -1154,13 +1181,9 @@ async fn handle_git_status(
     };
 
     let canonical_root = Arc::new(workspace_root);
-    let status_config = state.config.clone();
     let dirty = tokio::task::spawn_blocking(move || {
         let _workspace_guard = try_acquire_workspace_apply_lock(canonical_root.as_path())?
             .ok_or_else(|| OriginError::conflict("workspace is already mutating"))?;
-        // Count changes only after copies an older sync left behind have
-        // been put right.
-        publish::repair_stale_checkout(&status_config, canonical_root.as_path())?;
         git::list_dirty_files(canonical_root.as_path(), None)
     })
     .await
@@ -2386,6 +2409,33 @@ struct WorkspacePersistRequest {
 #[serde(rename_all = "camelCase")]
 struct GitRevertRequest {
     paths: Vec<String>,
+    /// Keep what the revert undoes: the paths' work-tree copies that differ
+    /// from `HEAD` go to an `undone` recovery ref first, which the next
+    /// publish, refresh or stop pushes, so History lists it under Unsaved
+    /// work to restore. Studio sends it when Undo puts back a change no
+    /// save took (a turn's edits a Stop left unsaved). A path a save never
+    /// keeps (a secret file, build output) is refused (422 `excluded_path`),
+    /// never put back unkept.
+    #[serde(default)]
+    keep: bool,
+    /// Put back only work these paths still hold as a stopped turn left it:
+    /// each path's blob id, or null for nothing there, as the turn's report
+    /// recorded it. It names every path of `paths`. A path changed since
+    /// refuses the revert (409 `head_moved`); one that reads as `HEAD` has
+    /// it is left alone.
+    #[serde(default)]
+    expected: Option<std::collections::BTreeMap<String, Option<String>>>,
+    /// Undo of a saved change: the new saved version that undid it on
+    /// canonical `main`. This checkout then follows `main` as a refresh
+    /// with read access does: it moves only when it holds nothing
+    /// unpublished and no local edit is in the way, so it never takes back
+    /// anyone's work, and pushes nothing. `paths` are the change's files;
+    /// the answer says which of them the move put back or removed, and
+    /// `moved` whether it moved. Studio sends it after the saved revert,
+    /// so the page this machine serves loses the change at once instead of
+    /// at the next turn. Not with `keep` or `expected`.
+    #[serde(default)]
+    saved: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2532,6 +2582,36 @@ async fn handle_git_revert_commit(
     publish_response(&state, &claims, project_id, origin_id, report, false)
 }
 
+/// A revert's `expected`, by the same normalized paths as its `paths`: it
+/// names each of them, and only them, with a blob id or null.
+fn revert_expectations(
+    paths: &[String],
+    expected: std::collections::BTreeMap<String, Option<String>>,
+) -> Result<std::collections::BTreeMap<String, Option<String>>, OriginError> {
+    let mut normalized = std::collections::BTreeMap::new();
+    for (path, oid) in expected {
+        let path = normalize_relative_path(&path)
+            .ok_or_else(|| OriginError::bad_request("invalid path in expected"))?;
+        let oid = match oid.map(|oid| oid.trim().to_ascii_lowercase()) {
+            Some(oid) if git::is_safe_git_rev(&oid) => Some(oid),
+            Some(_) => {
+                return Err(OriginError::bad_request(
+                    "expected blob ids must be hexadecimal",
+                ))
+            }
+            None => None,
+        };
+        normalized.insert(path, oid);
+    }
+    let named: std::collections::BTreeSet<&String> = paths.iter().collect();
+    if normalized.len() != named.len() || !normalized.keys().all(|path| named.contains(path)) {
+        return Err(OriginError::bad_request(
+            "expected names each path of the revert, and only those",
+        ));
+    }
+    Ok(normalized)
+}
+
 async fn handle_git_revert(
     State(state): State<AppState>,
     Extension(claims): Extension<OriginClaims>,
@@ -2557,6 +2637,51 @@ async fn handle_git_revert(
             return Err(OriginError::not_found("path not found"));
         }
         paths.push(normalized_path);
+    }
+    if let Some(saved) = payload.saved {
+        if payload.keep || payload.expected.is_some() {
+            return Err(OriginError::bad_request(
+                "saved cannot be combined with keep or expected",
+            ));
+        }
+        let saved = saved.trim().to_ascii_lowercase();
+        if !git::is_safe_git_rev(&saved) {
+            return Err(OriginError::bad_request("saved must be a version id"));
+        }
+        return follow_saved_revert(
+            &state,
+            project_id,
+            workspace_root,
+            remote_url,
+            &access_token,
+            paths,
+            saved,
+        )
+        .await;
+    }
+    let expected = payload
+        .expected
+        .map(|expected| revert_expectations(&paths, expected))
+        .transpose()?;
+    if payload.keep {
+        // What a save never keeps is never put back here either: it would
+        // be gone for good.
+        let refused: Vec<String> = paths
+            .iter()
+            .filter(|path| {
+                crate::publish_policy::is_unpublishable(path)
+                    || crate::publish_policy::is_unsafe_path(path)
+            })
+            .cloned()
+            .collect();
+        if !refused.is_empty() {
+            return Err(OriginError::with_report(
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                "excluded_path",
+                "these files are never saved, so Undo cannot keep what it would take back",
+                serde_json::json!({ "paths": refused }),
+            ));
+        }
     }
 
     let apply_lock = project_apply_lock(&state, project_id).await;
@@ -2584,24 +2709,173 @@ async fn handle_git_revert(
     config_clone.git_remote_url = Some(remote_url);
 
     let canonical_root = Arc::new(workspace_root);
+    let revert_root = canonical_root.clone();
     let revert_paths = paths.clone();
+    let keep = payload.keep;
     let revert_result = tokio::task::spawn_blocking(move || {
         let _apply_guard = apply_guard;
         let _workspace_apply_guard = workspace_apply_guard;
         git::ensure_git_checkout(&config_clone, token.as_deref())?;
-        git::revert_paths(canonical_root.as_path(), &revert_paths)
+        // Checked here, under the locks, right before anything moves.
+        let revert_paths = match expected.as_ref() {
+            Some(expected) => git::paths_still_as_expected(revert_root.as_path(), expected)?,
+            None => revert_paths,
+        };
+        if revert_paths.is_empty() {
+            let nothing = git::GitRevertSummary {
+                reverted: Vec::new(),
+                removed: Vec::new(),
+            };
+            return Ok::<_, OriginError>((nothing, None));
+        }
+        let kept = if keep {
+            git::keep_worktree_copies(&config_clone, revert_root.as_path(), &revert_paths)?
+        } else {
+            None
+        };
+        let summary = git::revert_paths(revert_root.as_path(), &revert_paths)?;
+        Ok::<_, OriginError>((summary, kept))
     })
     .await
     .map_err(|error| OriginError::internal(format!("git revert task failed: {error}")))?;
 
-    match revert_result {
-        Ok(summary) => Ok(Json(serde_json::json!({
-            "ok": true,
-            "reverted": summary.reverted,
-            "removed": summary.removed,
-        }))),
-        Err(error) => Err(error),
+    let (summary, kept) = revert_result?;
+    if let Some(hook) = state.files_reverted.as_ref() {
+        let mut changed = summary.reverted.clone();
+        changed.extend(summary.removed.iter().cloned());
+        if !changed.is_empty() {
+            hook(FilesReverted {
+                project_id,
+                workspace_root: canonical_root.as_ref().clone(),
+                paths: changed,
+            });
+        }
     }
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "reverted": summary.reverted,
+        "removed": summary.removed,
+        "kept": kept.map(|report| serde_json::json!({
+            "ref": report.reference,
+            "rev": report.rev,
+            "paths": report.paths,
+        })),
+    })))
+}
+
+/// Undo of a saved change, on this checkout (`saved` in `/git/revert`): the
+/// new saved version undid the change on canonical `main`, and the checkout
+/// follows `main` as a refresh with read access does (`publish::refresh`
+/// without write access). It moves only when it holds nothing unpublished,
+/// and `reset --keep` keeps every local edit, refusing the move when one is
+/// in the way, so it never takes back anyone's work; nothing is pushed. The
+/// files the move changed go to the process hosting the origin, as a path
+/// revert's do, so the previews of their sites are pictured again.
+async fn follow_saved_revert(
+    state: &AppState,
+    project_id: Uuid,
+    workspace_root: PathBuf,
+    remote_url: String,
+    access_token: &OriginAccessToken,
+    paths: Vec<String>,
+    saved: String,
+) -> Result<Json<serde_json::Value>, OriginError> {
+    if state.stopping.is_up() {
+        // A stop has kept this checkout's work: it follows `main` when it
+        // starts again, with the refresh before its next turn.
+        return Err(OriginError::with_report(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            WORKSPACE_STOPPING_CODE,
+            "the workspace is stopping; it follows the saved version when it restarts",
+            serde_json::json!({ "retryable": true }),
+        ));
+    }
+    let apply_lock = project_apply_lock(state, project_id).await;
+    let apply_guard = apply_lock.lock_owned().await;
+    let lock_workspace = workspace_root.clone();
+    let workspace_apply_guard =
+        tokio::task::spawn_blocking(move || try_acquire_workspace_apply_lock(&lock_workspace))
+            .await
+            .map_err(|error| {
+                OriginError::internal(format!("workspace lock task failed: {error}"))
+            })??
+            .ok_or_else(|| OriginError::conflict("workspace is already mutating"))?;
+    let token = git_tokens::mint_git_access_token(
+        &state.http_client,
+        state.config.as_ref(),
+        project_id,
+        &["git.read"],
+        (!access_token.token.trim().is_empty()).then_some(access_token.token.as_str()),
+    )
+    .await?
+    .map(|minted| minted.token);
+    let mut config = (*state.config).clone();
+    config.workspace_root = workspace_root.clone();
+    config.git_remote_url = Some(remote_url);
+
+    let root = workspace_root.clone();
+    let followed = tokio::task::spawn_blocking(move || {
+        let _apply_guard = apply_guard;
+        let _workspace_apply_guard = workspace_apply_guard;
+        let internal = |error: anyhow::Error| OriginError::internal(format!("{error:#}"));
+        let git = WorkspaceGit::new(&root, None);
+        // Before the checkout is made sure of, which already follows `main`
+        // when no tracked file is changed.
+        let before = git.commit_id("HEAD").ok().flatten();
+        ensure_checkout_for_publish(&config, token.as_deref())?;
+        publish::refresh(&PublishContext {
+            config: &config,
+            workspace_root: root.as_path(),
+            token: token.as_deref(),
+            can_write: false,
+        })?;
+        let after = git.commit_id("HEAD").map_err(internal)?;
+        let holds_saved = match after.as_deref() {
+            Some(head) => git
+                .run(&["merge-base", "--is-ancestor", &saved, head])
+                .map_err(internal)?
+                .status
+                .success(),
+            None => false,
+        };
+        let changed = match (before.as_deref(), after.as_deref()) {
+            (Some(before), Some(after)) if before != after => {
+                crate::tree_merge::changed_paths(&git, before, after).map_err(internal)?
+            }
+            _ => Vec::new(),
+        };
+        let undone: Vec<String> = paths
+            .into_iter()
+            .filter(|path| changed.contains(path))
+            .collect();
+        let present = match after.as_deref() {
+            Some(head) => git.tree_entries(head, &undone).map_err(internal)?,
+            None => Default::default(),
+        };
+        let (reverted, removed): (Vec<String>, Vec<String>) = undone
+            .into_iter()
+            .partition(|path| present.contains_key(path));
+        Ok::<_, OriginError>((holds_saved, changed, reverted, removed))
+    })
+    .await
+    .map_err(|error| OriginError::internal(format!("git revert task failed: {error}")))?;
+
+    let (moved, changed, reverted, removed) = followed?;
+    if let Some(hook) = state.files_reverted.as_ref() {
+        if !changed.is_empty() {
+            hook(FilesReverted {
+                project_id,
+                workspace_root,
+                paths: changed,
+            });
+        }
+    }
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "moved": moved,
+        "reverted": reverted,
+        "removed": removed,
+    })))
 }
 
 /// The code of a save refused because a stop has already kept the
@@ -3558,6 +3832,287 @@ pub(crate) async fn refresh_checkout_read_only(
     .map_err(|error| OriginError::internal(format!("git refresh task failed: {error}")))?
 }
 
+/// A stopped turn's unsaved change, put back by the process hosting this
+/// single-tenant origin before the chat's next turn changes anything: what a
+/// person's Undo of it does (`/git/revert` with `keep` and `expected`), in
+/// process, under the same locks. `expected` names what the turn left in
+/// each file (see [`git::put_back_kept`]). A path a save never keeps is left
+/// as it is, as that Undo refuses it. A folder something else is writing
+/// refuses it (409), and nothing moves. The process is told which files
+/// changed, as after a person's Undo, so their sites are pictured again.
+pub(crate) async fn put_back_unsaved(
+    state: &AppState,
+    expected: std::collections::BTreeMap<String, Option<String>>,
+) -> Result<git::GitRevertSummary, OriginError> {
+    let project_id = state.config.project_id;
+    let mut wanted = std::collections::BTreeMap::new();
+    for (path, oid) in expected {
+        let Some(path) = normalize_relative_path(&path) else {
+            continue;
+        };
+        if path == ".instafy"
+            || path.starts_with(".instafy/")
+            || is_reserved_path(&path)
+            || crate::publish_policy::is_unpublishable(&path)
+            || crate::publish_policy::is_unsafe_path(&path)
+        {
+            continue;
+        }
+        let oid = match oid.map(|oid| oid.trim().to_ascii_lowercase()) {
+            Some(oid) if git::is_safe_git_rev(&oid) => Some(oid),
+            Some(_) => {
+                return Err(OriginError::bad_request(
+                    "expected blob ids must be hexadecimal",
+                ))
+            }
+            None => None,
+        };
+        wanted.insert(path, oid);
+    }
+    if wanted.is_empty() {
+        return Ok(git::GitRevertSummary {
+            reverted: Vec::new(),
+            removed: Vec::new(),
+        });
+    }
+    let apply_lock = project_apply_lock(state, project_id).await;
+    let apply_guard = apply_lock.lock_owned().await;
+    let workspace_root = checkout_root(state);
+    let config = state.config.clone();
+    let root = workspace_root.clone();
+    let summary = tokio::task::spawn_blocking(move || {
+        let _apply_guard = apply_guard;
+        let _workspace_apply_guard = try_acquire_workspace_apply_lock(&root)?
+            .ok_or_else(|| OriginError::conflict("workspace is already mutating"))?;
+        git::put_back_kept(
+            root.as_path(),
+            &wanted,
+            crate::workspace_git::GitIdentity::new(
+                &config.git_author_name,
+                &config.git_author_email,
+            ),
+            config.origin_id,
+        )
+    })
+    .await
+    .map_err(|error| OriginError::internal(format!("put back task failed: {error}")))??;
+    if let Some(hook) = state.files_reverted.as_ref() {
+        let mut changed = summary.reverted.clone();
+        changed.extend(summary.removed.iter().cloned());
+        if !changed.is_empty() {
+            hook(FilesReverted {
+                project_id,
+                workspace_root,
+                paths: changed,
+            });
+        }
+    }
+    Ok(summary)
+}
+
+/// Whether a path a turn folder names may reach the working folder or a
+/// recovery ref at all: never the origin's own `.instafy/`, nor a reserved,
+/// unpublishable or unsafe path, as a put-back leaves them out.
+fn turn_folder_path(path: &str) -> Option<String> {
+    let path = normalize_relative_path(path)?;
+    if path == ".instafy"
+        || path.starts_with(".instafy/")
+        || is_reserved_path(&path)
+        || crate::publish_policy::is_unpublishable(&path)
+        || crate::publish_policy::is_unsafe_path(&path)
+    {
+        return None;
+    }
+    Some(path)
+}
+
+/// A Claude Code turn's folder of its own (docs/Local-Engine-Turns.md
+/// 11.23): its copies of `paths`, which the working folder changed meanwhile
+/// and could not take, kept on a `conflict` recovery ref of this origin's
+/// repository, as a publish keeps the version that conflicted with `main`.
+/// The ref's tree is HEAD's with those copies, a path gone from the turn
+/// folder kept as removed, so History lists them. The working folder, its
+/// index and HEAD are not touched. `None` when there is nothing to keep: the
+/// copies are HEAD's, or a person dismissed the same ones before. A repository
+/// with no commit yet takes no ref, which is an error, as no repository is.
+pub(crate) async fn keep_turn_folder_copies(
+    state: &AppState,
+    turn_folder: PathBuf,
+    paths: Vec<String>,
+) -> Result<Option<crate::recovery::RecoveryRefReport>, OriginError> {
+    let mut kept: Vec<String> = paths
+        .iter()
+        .filter_map(|path| turn_folder_path(path))
+        .collect();
+    kept.sort();
+    kept.dedup();
+    if kept.is_empty() || !turn_folder.is_absolute() {
+        return Ok(None);
+    }
+    let apply_lock = project_apply_lock(state, state.config.project_id).await;
+    let apply_guard = apply_lock.lock_owned().await;
+    let git_dir = checkout_root(state).join(".instafy").join(".git");
+    let config = state.config.clone();
+    tokio::task::spawn_blocking(move || {
+        let _apply_guard = apply_guard;
+        let git = WorkspaceGit::bare(&git_dir, None).with_work_tree(&turn_folder);
+        let internal = |error: anyhow::Error| OriginError::internal(format!("{error:#}"));
+        let Some(head) = git.commit_id("HEAD").map_err(internal)? else {
+            return Err(OriginError::not_found("the repository has no commit yet"));
+        };
+        crate::recovery::park_worktree_paths(
+            &git,
+            &head,
+            &kept,
+            crate::recovery::RecoveryKind::Conflict,
+            GitIdentity::new(&config.git_author_name, &config.git_author_email),
+            config.origin_id,
+        )
+        .map_err(internal)
+    })
+    .await
+    .map_err(|error| OriginError::internal(format!("keep task failed: {error}")))?
+}
+
+/// What [`put_turn_changes_unsaved`] did: the paths it put into the working
+/// folder, and those the folder changed since the turn began, which it left
+/// as they are.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TurnChangesPut {
+    pub put: Vec<String>,
+    pub changed: Vec<String>,
+}
+
+/// Puts a Claude Code turn's changes from its folder of its own into the
+/// working folder, unsaved, as a turn that ran in the working folder leaves
+/// them (docs/Local-Engine-Turns.md 11.23): each of `files`, its bytes or
+/// `None` to remove it, only while the working folder still holds
+/// `expected[path]` there (its blob id, or `None` for nothing), under the
+/// locks an apply takes. Nothing is committed. A path the folder changed
+/// since is left alone and named in [`TurnChangesPut::changed`].
+pub(crate) async fn put_turn_changes_unsaved(
+    state: &AppState,
+    files: Vec<(String, Option<Vec<u8>>)>,
+    expected: std::collections::BTreeMap<String, Option<String>>,
+) -> Result<TurnChangesPut, OriginError> {
+    let mut wanted: Vec<(String, Option<Vec<u8>>, Option<String>)> = Vec::new();
+    for (path, bytes) in files {
+        let Some(path) = turn_folder_path(&path) else {
+            continue;
+        };
+        let oid = match expected
+            .get(&path)
+            .cloned()
+            .flatten()
+            .map(|oid| oid.trim().to_ascii_lowercase())
+        {
+            Some(oid) if git::is_safe_git_rev(&oid) => Some(oid),
+            Some(_) => {
+                return Err(OriginError::bad_request(
+                    "expected blob ids must be hexadecimal",
+                ))
+            }
+            None => None,
+        };
+        wanted.push((path, bytes, oid));
+    }
+    if wanted.is_empty() {
+        return Ok(TurnChangesPut::default());
+    }
+    let apply_lock = project_apply_lock(state, state.config.project_id).await;
+    let apply_guard = apply_lock.lock_owned().await;
+    let root = checkout_root(state);
+    let config = state.config.clone();
+    tokio::task::spawn_blocking(move || {
+        let _apply_guard = apply_guard;
+        // Another process's apply holds the folder for a moment: wait for it, as `/apply` does.
+        let _workspace_apply_guard =
+            acquire_workspace_apply_lock_within(&root, std::time::Duration::from_secs(30))?
+                .ok_or_else(|| OriginError::conflict("workspace is already mutating"))?;
+        let workspace = WorkspaceDir::open(&root)
+            .map_err(|error| OriginError::internal(format!("failed to open workspace: {error}")))?;
+        let mut done = TurnChangesPut::default();
+        let mut writes: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut deletes: Vec<String> = Vec::new();
+        for (path, bytes, oid) in wanted {
+            let current = match workspace.entry_kind(&path) {
+                Ok(WorkspaceEntryKind::Directory) => Some("directory".to_string()),
+                _ => workspace_file_blob_oid(&workspace, &path, u64::MAX)
+                    .unwrap_or_else(|_| Some("unreadable".to_string())),
+            };
+            if current != oid {
+                done.changed.push(path);
+                continue;
+            }
+            match bytes {
+                Some(bytes) => writes.push((path.clone(), bytes)),
+                None => deletes.push(path.clone()),
+            }
+            done.put.push(path);
+        }
+        if writes.is_empty() && deletes.is_empty() {
+            return Ok(done);
+        }
+        let archive = turn_changes_archive(&writes)?;
+        let manifest = ApplyManifest {
+            project_id: Some(config.project_id.to_string()),
+            lease_id: None,
+            files: writes
+                .iter()
+                .map(|(path, bytes)| crate::apply::ManifestFileEntry {
+                    path: path.clone(),
+                    size: Some(bytes.len() as u64),
+                    encoding: Some(
+                        if std::str::from_utf8(bytes).is_ok() {
+                            "utf8"
+                        } else {
+                            "binary"
+                        }
+                        .to_string(),
+                    ),
+                })
+                .collect(),
+            deletes,
+            generated_at: None,
+            source_device_id: None,
+            auto_commit_after_apply: false,
+            commit_message: None,
+            idempotency_key: None,
+            request_fingerprint: None,
+            expected: None,
+            base_rev: None,
+        };
+        let (_summary, transaction) =
+            apply_changes_transactional(&config, root.as_path(), manifest, &archive)?;
+        transaction.finish();
+        Ok(done)
+    })
+    .await
+    .map_err(|error| OriginError::internal(format!("put task failed: {error}")))?
+}
+
+/// A zip archive of `files` for an apply in this process.
+fn turn_changes_archive(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, OriginError> {
+    use std::io::Write as _;
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut cursor);
+        let options = zip::write::FileOptions::<()>::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (path, bytes) in files {
+            zip.start_file(path.as_str(), options)
+                .and_then(|()| zip.write_all(bytes).map_err(Into::into))
+                .map_err(|error| {
+                    OriginError::internal(format!("failed to package {path}: {error}"))
+                })?;
+        }
+        zip.finish().map_err(|error| {
+            OriginError::internal(format!("failed to package changes: {error}"))
+        })?;
+    }
+    Ok(cursor.into_inner())
+}
+
 async fn post_commit_receipt(
     client: reqwest::Client,
     url: reqwest::Url,
@@ -3608,7 +4163,7 @@ fn has_git_checkout(state: &AppState) -> bool {
         .is_ok_and(|kind| kind == WorkspaceEntryKind::Directory)
 }
 
-async fn project_apply_lock(state: &AppState, project_id: Uuid) -> Arc<Mutex<()>> {
+pub(crate) async fn project_apply_lock(state: &AppState, project_id: Uuid) -> Arc<Mutex<()>> {
     let mut locks = state.apply_locks.lock().await;
     locks
         .entry(project_id)
@@ -3967,7 +4522,6 @@ mod tests {
     use std::io::{Cursor, Write};
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
-    use std::process::Command;
     use std::sync::Arc;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -3998,7 +4552,7 @@ mod tests {
     use crate::config::ServerConfig;
 
     fn run_test_git(workspace: &std::path::Path, args: &[&str]) -> std::process::Output {
-        let output = Command::new("git")
+        let output = crate::test_support::plain_git()
             .current_dir(workspace)
             .args(args)
             .output()
@@ -4013,7 +4567,7 @@ mod tests {
     }
 
     fn run_test_instafy_git(workspace: &std::path::Path, args: &[&str]) -> std::process::Output {
-        let mut command = Command::new("git");
+        let mut command = crate::test_support::plain_git();
         command
             .current_dir(workspace)
             .arg("--git-dir")
@@ -4512,6 +5066,55 @@ mod tests {
             None,
         )
         .expect("open workspace root")
+    }
+
+    /// Studio reads the browser approval prompt with an `Authorization`
+    /// header every 400 ms while one is shown. An origin it reaches directly
+    /// (not through the controller) must let the browser cache the preflight,
+    /// as the controller does, or every read costs an OPTIONS first.
+    #[tokio::test]
+    async fn a_preflight_for_the_approval_read_is_cached_for_ten_minutes() {
+        let workspace = TempDir::new().expect("workspace");
+        let state = test_app_state(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            &workspace,
+            "http://127.0.0.1:1".parse().expect("controller url"),
+            false,
+        );
+        let app = super::router(state);
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind origin");
+        let address = listener.local_addr().expect("origin address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve origin");
+        });
+        let response = reqwest::Client::new()
+            .request(
+                reqwest::Method::OPTIONS,
+                format!("http://{address}/browser/approval/pending?runtimeId=r&browserPageId=p"),
+            )
+            .header("origin", "http://localhost:5174")
+            .header("access-control-request-method", "GET")
+            .header("access-control-request-headers", "authorization")
+            .send()
+            .await
+            .expect("preflight");
+        server.abort();
+        assert_eq!(response.status(), StatusCode::OK);
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string)
+        };
+        assert_eq!(header("access-control-max-age").as_deref(), Some("600"));
+        // The policy is otherwise the same: any origin, these methods.
+        assert_eq!(header("access-control-allow-origin").as_deref(), Some("*"));
+        assert_eq!(
+            header("access-control-allow-methods").as_deref(),
+            Some("GET,POST,OPTIONS")
+        );
     }
 
     const HELLO_BLOB: &str = "ce013625030ba8dba906f756967f9e9ca394464a";
@@ -5366,6 +5969,29 @@ mod tests {
                 .send()
                 .await
                 .expect("view-only keep tab request")
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        // Ending a stopped pause changes the page's outlines, so it needs control.
+        assert_eq!(
+            client
+                .post(format!("{base}/browser/pages/TAB-A/end-pause"))
+                .bearer_auth(&view)
+                .json(&json!({ "handoffId": "00000000-0000-4000-8000-000000000001" }))
+                .send()
+                .await
+                .expect("view-only end pause request")
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        // A chat's new tab changes the browser too, so it needs control.
+        assert_eq!(
+            client
+                .post(format!("{base}/browser/pages/new"))
+                .bearer_auth(&view)
+                .send()
+                .await
+                .expect("view-only new tab request")
                 .status(),
             StatusCode::UNAUTHORIZED
         );

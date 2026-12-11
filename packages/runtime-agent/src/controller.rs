@@ -21,6 +21,12 @@ use crate::resources::ResourceSampler;
 use runtime_contracts::ProxyEnvelopePayload;
 use runtime_contracts::multi_agent::AgentRuntimeSettings;
 
+#[path = "controller/job_proxy.rs"]
+mod job_proxy;
+pub use job_proxy::JobProxyTokenError;
+#[cfg(test)]
+pub(crate) use job_proxy::tests::proxy_test_client;
+
 const REQUIRED_AGENT_SCOPES: &[&str] = &[
     "agent.lease",
     "agent.heartbeat",
@@ -32,7 +38,10 @@ const REQUIRED_AGENT_SCOPES: &[&str] = &[
 const MAX_AGENT_MESSAGE_CONTENT_CHARS: usize = 32_000;
 const MAX_AGENT_SUMMARY_CHARS: usize = 32_000;
 const MAX_AGENT_METADATA_STRING_CHARS: usize = 8_000;
-const MAX_AGENT_METADATA_ARRAY_ITEMS: usize = 80;
+/// Every list in a payload sent to the controller keeps at most this many
+/// entries, its first ones. A run log keeps its end within it (see
+/// `jobs::CODEX_RUN_LOG_TAIL_EVENTS`), since its last event carries the turn's usage.
+pub(crate) const MAX_AGENT_METADATA_ARRAY_ITEMS: usize = 80;
 const MAX_AGENT_METADATA_DEPTH: usize = 8;
 
 pub struct ControllerClient {
@@ -48,7 +57,6 @@ pub struct ControllerClient {
     lease_wait: Duration,
     lease_max_jobs: u32,
     lease_seconds: u32,
-    #[allow(dead_code)]
     heartbeat_seconds: u32,
     agent_tokens: AgentTokenVerifier,
     resources: Mutex<ResourceSampler>,
@@ -110,7 +118,6 @@ struct BrowserProfileManifest {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct Registration {
     pub runtime_id: Uuid,
     pub agent_token: String,
@@ -198,6 +205,26 @@ pub struct LeaseJob {
     /// included.
     #[serde(default, rename = "lease_attempts")]
     pub lease_attempts: i32,
+    /// The device grants the job holds; empty for every other job. Such a job runs only as a
+    /// granted turn (`provider_mcp`), and once: the controller leases it once, so what it did
+    /// must not happen again.
+    #[serde(default)]
+    pub grants: Vec<LeasedGrant>,
+    /// The token the granted turn's broker alone makes its device calls with.
+    #[serde(default)]
+    pub grant_token: Option<GrantToken>,
+    /// What runs the job's turn when it is not the embedded engine (the controller's
+    /// `agent_jobs.engine`): `"claude-code"` for a local-engine turn, which the person's own
+    /// Claude Code on this computer carries out (`claude_code`, docs/Local-Engine-Turns.md). Absent
+    /// for every other job. A value this runtime does not know never runs as anything else.
+    #[serde(default)]
+    pub engine: Option<String>,
+    /// The Claude Code login a local-engine turn's lease took (the controller's
+    /// `agent_jobs.claude_code_login_id`, docs/Local-Engine-Turns.md 11.19): the turn runs with
+    /// that login's folder of this computer's grant, and a turn whose login the grant does not
+    /// have runs nothing (`claude_code::job`). Absent for every other job.
+    #[serde(default, rename = "claude_code_login_id")]
+    pub claude_code_login_id: Option<Uuid>,
 }
 
 impl LeaseJob {
@@ -205,6 +232,33 @@ impl LeaseJob {
     /// lease that expired) requeued it mid-turn, and this lease resumes it.
     pub fn resumes_an_interrupted_attempt(&self) -> bool {
         self.lease_attempts > 1
+    }
+}
+
+/// A device grant a leased job holds (the controller's `device_grants.rs`): the tools its person
+/// granted, as the device published them in MCP `tools/list` shape. One the turn may no longer
+/// use comes with only why.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeasedGrant {
+    pub provider_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    #[serde(default)]
+    pub tools: Vec<JsonValue>,
+    /// Why, in words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+}
+
+/// A granted job's broker-only token, which `Debug` never prints.
+#[derive(Clone, Deserialize)]
+#[serde(transparent)]
+pub struct GrantToken(pub String);
+
+impl std::fmt::Debug for GrantToken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("<redacted>")
     }
 }
 
@@ -284,12 +338,14 @@ struct AgentSecretInventoryItemResponse {
     description: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct AgentSecretsResponse {
     env: Option<JsonValue>,
     inventory: Option<Vec<AgentSecretInventoryItemResponse>>,
     #[serde(default, rename = "runtimeSettings")]
     runtime_settings: AgentRuntimeSettings,
+    #[serde(default, rename = "researchBudgetToken")]
+    research_budget_token: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -306,6 +362,7 @@ pub struct JobSecrets {
     pub inventory_complete: bool,
     /// Controller-owned policy, separate from granted project secrets.
     pub runtime_settings: AgentRuntimeSettings,
+    pub research_budget: crate::research_budget::ResearchBudgetAccess,
 }
 
 /// The code the controller's refusals carry once the runtime's space was
@@ -317,6 +374,18 @@ const SPACE_DELETED_CODE: &str = "space_deleted";
 #[derive(Debug, thiserror::Error)]
 #[error("the controller refused the runtime: its space was deleted")]
 pub struct SpaceDeleted;
+
+/// The controller's answer that a job is not this runtime's to run any more: its secrets
+/// request came back 400 (the job is not leased: a Stop cancelled it), 401 (its lease ended, or
+/// is another runtime's, once a renewed agent token was tried) or 404 (no such job). Its words
+/// say the lease was lost, which is how the job loop reads an error
+/// (`agent_executor::is_lease_lost`).
+#[derive(Debug, thiserror::Error)]
+#[error("job lease lost: agent secrets request failed: status={status} body={body}")]
+pub struct JobNoLongerLeased {
+    pub status: StatusCode,
+    pub body: String,
+}
 
 #[derive(Deserialize)]
 struct RefusalCode {
@@ -1018,7 +1087,6 @@ impl ControllerClient {
         self.lease_wait
     }
 
-    #[allow(dead_code)]
     pub fn heartbeat_seconds(&self) -> u32 {
         self.heartbeat_seconds
     }
@@ -1075,10 +1143,7 @@ impl ControllerClient {
         proxy_metadata: Option<JsonValue>,
     ) -> Result<()> {
         let url = self.base_url.join("/agent/complete")?;
-        let compact_artifacts = artifacts
-            .iter()
-            .map(|artifact| compact_agent_payload_json(artifact, 0))
-            .collect::<Vec<_>>();
+        let compact_artifacts = compact_completion_artifacts(artifacts);
         let mut payload = json!({
             "job_id": job_id,
             "outcome": "succeeded",
@@ -1114,10 +1179,7 @@ impl ControllerClient {
         proxy_metadata: Option<JsonValue>,
     ) -> Result<()> {
         let url = self.base_url.join("/agent/complete")?;
-        let compact_artifacts = artifacts
-            .iter()
-            .map(|artifact| compact_agent_payload_json(artifact, 0))
-            .collect::<Vec<_>>();
+        let compact_artifacts = compact_completion_artifacts(artifacts);
         let mut payload = json!({
             "job_id": job_id,
             "outcome": "failed",
@@ -1131,6 +1193,73 @@ impl ControllerClient {
 
         self.post_agent(url, &self.bearer_for_agent(registration), payload)
             .await
+    }
+
+    /// The one end report of a job whose turn was stopped: the step that
+    /// names what the turn changed before it learned of the stop, and the
+    /// files themselves, as a finished turn's reply lists them. The controller
+    /// records them on the stopped turn, and nothing else; it turns down a job
+    /// it did not cancel.
+    pub async fn report_stopped_turn(
+        &self,
+        registration: &Registration,
+        job_id: Uuid,
+        content: &str,
+        message_type: &str,
+        metadata: &JsonValue,
+        artifacts: &[JsonValue],
+    ) -> Result<()> {
+        let url = self.base_url.join("/agent/stopped")?;
+        let payload = json!({
+            "job_id": job_id,
+            "content": truncate_agent_payload_text(content, MAX_AGENT_MESSAGE_CONTENT_CHARS),
+            "message_type": message_type,
+            "metadata": compact_agent_payload_json(metadata, 0),
+            "artifacts": compact_completion_artifacts(artifacts),
+        });
+        self.post_agent(url, &self.bearer_for_agent(registration), payload)
+            .await
+    }
+
+    /// Tells the controller that job `job_id`'s turn put back, before it
+    /// changed anything, the unsaved change the stopped turn's report
+    /// `message_id` shows: `paths` are the files put back or removed. The
+    /// controller records the line an Undo leaves, in its words for this, and
+    /// answers with it as the chat's history carries it. `None` when it
+    /// refuses (asking again would be refused too); an error when the report
+    /// never reached it or failed there.
+    pub(crate) async fn record_stopped_change_put_back(
+        &self,
+        registration: &Registration,
+        job_id: Uuid,
+        message_id: &str,
+        paths: &[String],
+    ) -> Result<Option<JsonValue>> {
+        let url = self.base_url.join("/agent/stopped/put-back")?;
+        let response = self
+            .http
+            .post(url)
+            .bearer_auth(self.bearer_for_agent(registration))
+            .json(&json!({
+                "job_id": job_id,
+                "message_id": message_id,
+                "paths": &paths[..paths.len().min(MAX_AGENT_METADATA_ARRAY_ITEMS)],
+            }))
+            .send()
+            .await
+            .context("the put-back report failed")?;
+        let status = response.status();
+        if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(anyhow!("the put-back report failed: status={status}"));
+        }
+        if !status.is_success() {
+            return Ok(None);
+        }
+        let body: JsonValue = response
+            .json()
+            .await
+            .context("invalid put-back report answer")?;
+        Ok(body.get("line").filter(|line| line.is_object()).cloned())
     }
 
     fn absolute_url(&self, path: &str) -> Result<Url> {
@@ -1167,6 +1296,28 @@ impl ControllerClient {
 
         self.post_agent(url, &self.bearer_for_agent(registration), payload)
             .await
+    }
+
+    /// Best-effort display only. False means this route/job no longer takes drafts.
+    pub async fn post_reply_draft(
+        &self,
+        registration: &Registration,
+        job_id: Uuid,
+        lease_attempt: i32,
+        seq: u64,
+        draft: &crate::jobs::ReplyDraft,
+    ) -> Result<bool> {
+        let response = self.http.post(self.base_url.join("/agent/reply-draft")?)
+            .bearer_auth(self.bearer_for_agent(registration))
+            .timeout(Duration::from_secs(3))
+            .json(&json!({ "job_id": job_id, "lease_attempt": lease_attempt, "segment": draft.segment, "seq": seq, "text": draft.text }))
+            .send().await?;
+        let status = response.status();
+        if status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS {
+            return Ok(false);
+        }
+        response.error_for_status()?;
+        Ok(true)
     }
 
     pub async fn fetch_job_secrets(
@@ -1224,6 +1375,12 @@ impl ControllerClient {
             }
         }
 
+        if matches!(
+            status,
+            StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND
+        ) {
+            return Err(JobNoLongerLeased { status, body: text }.into());
+        }
         if !status.is_success() {
             return Err(anyhow!(
                 "agent secrets request failed: status={} body={}",
@@ -1271,10 +1428,17 @@ impl ControllerClient {
             }
         }
 
+        let research_budget = crate::research_budget::ResearchBudgetAccess::from_controller(
+            parsed.runtime_settings.research_budget.is_some(),
+            self.base_url.as_str(),
+            parsed.research_budget_token,
+        );
+        research_budget.validate(self.base_url.as_str())?;
         Ok(JobSecrets {
             env,
             inventory,
             inventory_complete,
+            research_budget,
             runtime_settings: parsed.runtime_settings,
         })
     }
@@ -1443,6 +1607,138 @@ impl ControllerClient {
         Ok(())
     }
 
+    /// Sends a picture of a preview this runtime serves to the preview's card
+    /// (`PUT /projects/:id/previews/:previewId/thumbnail`), with this
+    /// runtime's own credential: the controller takes a preview's picture from
+    /// the runtime and lease that serve it only, and this credential still
+    /// works after the turn that changed the site has ended. A JPEG from
+    /// `instafy preview check`; the controller checks its bytes again and
+    /// removes any metadata. The controller keeps the picture sent last, so
+    /// one tried again after a credential renewal is sent only while
+    /// `still_newest` says no newer picture was taken meanwhile.
+    pub async fn upload_preview_picture(
+        &self,
+        project_id: Uuid,
+        preview_id: &str,
+        image: &[u8],
+        description: Option<&str>,
+        still_newest: crate::jobs::preview_pictures::StillNewest<'_>,
+    ) -> Result<()> {
+        use base64::Engine as _;
+        if !crate::jobs::preview_pictures::is_preview_id(preview_id) {
+            return Err(anyhow!("not a preview id"));
+        }
+        if !image.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            return Err(anyhow!("a preview's picture from a check is a JPEG"));
+        }
+        let url = self.base_url.join(&format!(
+            "/projects/{project_id}/previews/{preview_id}/thumbnail"
+        ))?;
+        let mut body = json!({
+            "image": base64::engine::general_purpose::STANDARD.encode(image),
+            "contentType": "image/jpeg",
+            "source": "capture",
+        });
+        if let Some(description) = description {
+            body["description"] = JsonValue::String(description.to_string());
+        }
+        let send = |token: String| {
+            self.http
+                .put(url.clone())
+                .bearer_auth(token)
+                .header("content-type", "application/json")
+                .json(&body)
+                .send()
+        };
+        let token = self.read_runtime_access_token().ok_or_else(|| {
+            anyhow!("this runtime has no credential to send a preview's picture with")
+        })?;
+        let mut response = send(token)
+            .await
+            .context("preview picture request failed")?;
+        // A renewal may have landed since: one retry with the fresh
+        // credential, never a loop, and none once a newer picture was taken
+        // while it waited.
+        if matches!(
+            response.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ) && self.refresh_credentials_once().await
+            && let Some(token) = self.read_runtime_access_token()
+        {
+            if !still_newest() {
+                return Err(anyhow!(
+                    "a newer picture of the preview was taken while this one waited to be sent again"
+                ));
+            }
+            response = send(token)
+                .await
+                .context("preview picture retry request failed")?;
+        }
+        let status = response.status();
+        if !status.is_success() {
+            let text = response.text().await.unwrap_or_default();
+            return Err(anyhow!(
+                "preview picture request failed: status={} body={}",
+                status,
+                text.chars().take(300).collect::<String>()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Drops the picture on the card of a preview this runtime serves, and
+    /// the page description that came with it (`DELETE
+    /// /projects/:id/previews/:previewId/thumbnail`), when a check of its
+    /// changed site kept no new picture: the card then shows the site's title
+    /// alone. With this runtime's own credential, as a picture is sent, and
+    /// tried again after a credential renewal only while `still_newest` says
+    /// no newer picture was taken meanwhile.
+    pub async fn clear_preview_picture(
+        &self,
+        project_id: Uuid,
+        preview_id: &str,
+        still_newest: crate::jobs::preview_pictures::StillNewest<'_>,
+    ) -> Result<()> {
+        if !crate::jobs::preview_pictures::is_preview_id(preview_id) {
+            return Err(anyhow!("not a preview id"));
+        }
+        let url = self.base_url.join(&format!(
+            "/projects/{project_id}/previews/{preview_id}/thumbnail"
+        ))?;
+        let send = |token: String| self.http.delete(url.clone()).bearer_auth(token).send();
+        let token = self.read_runtime_access_token().ok_or_else(|| {
+            anyhow!("this runtime has no credential to drop a preview's picture with")
+        })?;
+        let mut response = send(token)
+            .await
+            .context("preview picture drop request failed")?;
+        if matches!(
+            response.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ) && self.refresh_credentials_once().await
+            && let Some(token) = self.read_runtime_access_token()
+        {
+            if !still_newest() {
+                return Err(anyhow!(
+                    "a newer picture of the preview was taken while its old one waited to be dropped"
+                ));
+            }
+            response = send(token)
+                .await
+                .context("preview picture drop retry request failed")?;
+        }
+        let status = response.status();
+        if !status.is_success() {
+            let text = response.text().await.unwrap_or_default();
+            return Err(anyhow!(
+                "preview picture drop request failed: status={} body={}",
+                status,
+                text.chars().take(300).collect::<String>()
+            ));
+        }
+        Ok(())
+    }
+
     /// Claim this runtime's preview restarts (see `preview_restarts`).
     /// `Ok(None)` when the controller does not offer them (an older one, or
     /// one without previews).
@@ -1528,6 +1824,15 @@ impl ControllerClient {
     }
 }
 
+/// A completion's artifacts as they are sent: every list cut to its first
+/// [`MAX_AGENT_METADATA_ARRAY_ITEMS`] entries and every string bounded.
+pub(crate) fn compact_completion_artifacts(artifacts: &[JsonValue]) -> Vec<JsonValue> {
+    artifacts
+        .iter()
+        .map(|artifact| compact_agent_payload_json(artifact, 0))
+        .collect()
+}
+
 fn compact_agent_payload_json(value: &JsonValue, depth: usize) -> JsonValue {
     if depth >= MAX_AGENT_METADATA_DEPTH {
         return json!({
@@ -1580,6 +1885,43 @@ fn truncate_agent_payload_text(value: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn research_budget_is_advertised_only_by_the_typed_controller_response() {
+        let legacy: AgentSecretsResponse = serde_json::from_value(json!({
+            "env": {
+                "INSTAFY_RESEARCH_SHARED": "1",
+                "INSTAFY_RESEARCH_ACCESS_TOKEN": "granted-token"
+            },
+            "metadata": {"researchBudget": {"maxPageLoads": 200, "maxPageLoadsPerSite": 200}}
+        }))
+        .unwrap();
+        assert!(legacy.runtime_settings.research_budget.is_none());
+        assert!(legacy.research_budget_token.is_none());
+        let current: AgentSecretsResponse = serde_json::from_value(json!({
+            "runtimeSettings": {"researchBudget": {"maxPageLoads": 24, "maxPageLoadsPerSite": 8}},
+            "researchBudgetToken": "research-only-token"
+        }))
+        .unwrap();
+        assert!(current.runtime_settings.research_budget.is_some());
+        assert_eq!(
+            current.research_budget_token.as_deref(),
+            Some("research-only-token")
+        );
+        let missing_token: AgentSecretsResponse = serde_json::from_value(json!({
+            "runtimeSettings": {"researchBudget": {"maxPageLoads": 24, "maxPageLoadsPerSite": 8}}
+        }))
+        .unwrap();
+        let mut environment = HashMap::new();
+        crate::research_budget::ResearchBudgetAccess::from_controller(
+            missing_token.runtime_settings.research_budget.is_some(),
+            "http://127.0.0.1:8787",
+            missing_token.research_budget_token,
+        )
+        .apply(&mut environment);
+        assert_eq!(environment["INSTAFY_RESEARCH_SHARED"], "1");
+        assert!(!environment.contains_key("INSTAFY_RESEARCH_ACCESS_TOKEN"));
+    }
 
     #[test]
     fn native_subagent_limit_comes_only_from_validated_controller_settings() {
@@ -1736,5 +2078,259 @@ mod tests {
             items.last().and_then(|item| item.get("kind")),
             Some(&json!("runtime/payload-array-truncated"))
         );
+    }
+
+    /// A stand-in controller for previews' pictures: it keeps each request it
+    /// gets (method, path, credential and body) and answers each with the next
+    /// of its statuses, then 200.
+    #[derive(Clone, Default)]
+    struct PictureStandIn {
+        requests: std::sync::Arc<std::sync::Mutex<Vec<(String, String, String, JsonValue)>>>,
+        statuses: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<u16>>>,
+    }
+
+    async fn picture_stand_in(
+        axum::extract::State(stand_in): axum::extract::State<PictureStandIn>,
+        method: axum::http::Method,
+        uri: axum::http::Uri,
+        headers: axum::http::HeaderMap,
+        body: axum::body::Bytes,
+    ) -> (axum::http::StatusCode, String) {
+        let bearer = headers
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let body = serde_json::from_slice(&body).unwrap_or(JsonValue::Null);
+        stand_in.requests.lock().unwrap().push((
+            method.to_string(),
+            uri.path().to_string(),
+            bearer,
+            body,
+        ));
+        let status = stand_in.statuses.lock().unwrap().pop_front().unwrap_or(200);
+        (
+            axum::http::StatusCode::from_u16(status).unwrap(),
+            r#"{"version":"0123456789abcdef","width":640,"height":400}"#.to_string(),
+        )
+    }
+
+    async fn picture_client(
+        stand_in: &PictureStandIn,
+    ) -> (
+        ControllerClient,
+        tokio::task::JoinHandle<()>,
+        tempfile::TempDir,
+    ) {
+        let app = axum::Router::new()
+            .fallback(picture_stand_in)
+            .with_state(stand_in.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url: Url = format!("http://{}", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let workspace = tempfile::tempdir().unwrap();
+        let config = Config {
+            controller_base_url: base_url.clone(),
+            controller_jwks_url: base_url.join("/.well-known/jwks.json").unwrap(),
+            project_id: Uuid::new_v4(),
+            runtime_id: None,
+            runtime_lease_id: None,
+            provider: "test-runtime".into(),
+            runtime_version: "0.0.1".into(),
+            capabilities: json!({}),
+            metadata: json!({}),
+            lease_scope: None,
+            workspace_manifest: None,
+            tenant_projects: Vec::new(),
+            parent_lease_id: None,
+            poll_interval: Duration::from_millis(10),
+            lease_wait: Duration::ZERO,
+            lease_max_jobs: 1,
+            lease_seconds: 120,
+            heartbeat_seconds: 60,
+            workspace_root: workspace.path().to_path_buf(),
+            project_workspace_override: None,
+            strict_mode: false,
+            dev_isolation_mode: true,
+            display_name: None,
+            origin: None,
+            codex_bin: None,
+            require_codex_bin: false,
+            runtime_access_token: Some("runtime-token".into()),
+            parent_dispositions_runtime_on_shutdown: false,
+        };
+        (ControllerClient::new(&config).unwrap(), server, workspace)
+    }
+
+    // A turn's end sends an open preview's new picture with this runtime's own
+    // credential, after the turn's reply, when the turn's own no longer
+    // works: to the preview's picture, as the JPEG a check took, with the
+    // page's description. A picture that is not a JPEG, or a preview id that
+    // is not plain, goes nowhere. A credential the controller refuses is
+    // renewed and the picture sent again once, never more, and not at all
+    // when a newer picture was taken while it waited.
+    #[tokio::test]
+    async fn a_preview_picture_goes_to_its_card_with_the_runtimes_own_credential() {
+        use base64::Engine as _;
+        let stand_in = PictureStandIn::default();
+        let (client, server, _workspace) = picture_client(&stand_in).await;
+        let project = Uuid::new_v4();
+        let jpeg = b"\xFF\xD8\xFF\xE0card".to_vec();
+        let newest = || true;
+        let requests = || std::mem::take(&mut *stand_in.requests.lock().unwrap());
+        let refuse_next = |statuses: &[u16]| stand_in.statuses.lock().unwrap().extend(statuses);
+        // Publishes a renewed credential once the client asks for one.
+        let renew = |token: &'static str| {
+            let store = client.runtime_token_handle();
+            tokio::spawn(async move {
+                store.refresh_requested().await;
+                store.store(token.to_string());
+            })
+        };
+
+        client
+            .upload_preview_picture(project, "tun_01-map", &jpeg, Some("Trip · 3 days"), &newest)
+            .await
+            .unwrap();
+        assert_eq!(
+            requests(),
+            vec![(
+                "PUT".to_string(),
+                format!("/projects/{project}/previews/tun_01-map/thumbnail"),
+                "Bearer runtime-token".to_string(),
+                json!({
+                    "image": base64::engine::general_purpose::STANDARD.encode(&jpeg),
+                    "contentType": "image/jpeg",
+                    "source": "capture",
+                    "description": "Trip · 3 days",
+                }),
+            )]
+        );
+
+        for (preview, image) in [
+            ("tun_01-map", b"\x89PNG\r\n\x1a\ncard".to_vec()),
+            ("../agent/complete", jpeg.clone()),
+        ] {
+            assert!(
+                client
+                    .upload_preview_picture(project, preview, &image, None, &newest)
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(requests().is_empty());
+
+        // Refused, renewed, sent again once with the renewed credential.
+        refuse_next(&[401]);
+        let renewal = renew("renewed-token");
+        client
+            .upload_preview_picture(project, "tun_01-map", &jpeg, None, &newest)
+            .await
+            .unwrap();
+        renewal.await.unwrap();
+        let bearers: Vec<String> = requests().into_iter().map(|request| request.2).collect();
+        assert_eq!(
+            bearers,
+            vec!["Bearer runtime-token", "Bearer renewed-token"]
+        );
+
+        // Refused again after the renewal: no loop.
+        refuse_next(&[403, 401]);
+        let renewal = renew("third-token");
+        assert!(
+            client
+                .upload_preview_picture(project, "tun_01-map", &jpeg, None, &newest)
+                .await
+                .is_err()
+        );
+        renewal.await.unwrap();
+        assert_eq!(requests().len(), 2);
+
+        // A newer picture was taken while it waited for the renewal: not sent
+        // again over it.
+        refuse_next(&[401]);
+        let renewal = renew("fourth-token");
+        let newer_since = || false;
+        assert!(
+            client
+                .upload_preview_picture(project, "tun_01-map", &jpeg, None, &newer_since)
+                .await
+                .is_err()
+        );
+        renewal.await.unwrap();
+        assert_eq!(requests().len(), 1);
+        server.abort();
+    }
+
+    // A check of a changed site kept no picture: the card's old one is dropped
+    // with this runtime's own credential, as a picture is sent. A preview id
+    // that is not plain goes nowhere; a refused credential is renewed and the
+    // drop asked again once, and not at all when a newer picture was taken
+    // while it waited.
+    #[tokio::test]
+    async fn a_preview_picture_is_dropped_with_the_runtimes_own_credential() {
+        let stand_in = PictureStandIn::default();
+        let (client, server, _workspace) = picture_client(&stand_in).await;
+        let project = Uuid::new_v4();
+        let newest = || true;
+        let requests = || std::mem::take(&mut *stand_in.requests.lock().unwrap());
+        let refuse_next = |statuses: &[u16]| stand_in.statuses.lock().unwrap().extend(statuses);
+        let renew = |token: &'static str| {
+            let store = client.runtime_token_handle();
+            tokio::spawn(async move {
+                store.refresh_requested().await;
+                store.store(token.to_string());
+            })
+        };
+
+        client
+            .clear_preview_picture(project, "tun_01-map", &newest)
+            .await
+            .unwrap();
+        assert_eq!(
+            requests(),
+            vec![(
+                "DELETE".to_string(),
+                format!("/projects/{project}/previews/tun_01-map/thumbnail"),
+                "Bearer runtime-token".to_string(),
+                JsonValue::Null,
+            )]
+        );
+
+        assert!(
+            client
+                .clear_preview_picture(project, "../agent/complete", &newest)
+                .await
+                .is_err()
+        );
+        assert!(requests().is_empty());
+
+        refuse_next(&[401]);
+        let renewal = renew("renewed-token");
+        client
+            .clear_preview_picture(project, "tun_01-map", &newest)
+            .await
+            .unwrap();
+        renewal.await.unwrap();
+        let bearers: Vec<String> = requests().into_iter().map(|request| request.2).collect();
+        assert_eq!(
+            bearers,
+            vec!["Bearer runtime-token", "Bearer renewed-token"]
+        );
+
+        refuse_next(&[401]);
+        let renewal = renew("third-token");
+        let newer_since = || false;
+        assert!(
+            client
+                .clear_preview_picture(project, "tun_01-map", &newer_since)
+                .await
+                .is_err()
+        );
+        renewal.await.unwrap();
+        assert_eq!(requests().len(), 1);
+        server.abort();
     }
 }

@@ -1,15 +1,18 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { CompressLines } from "iconoir-react";
-import { OCTO_AVATAR_SRC, resolveAgentAvatarImageSrc } from "../../../utils/agentAvatar";
+import { AI_TILE_SHAPE_CLASS } from "../../../components/OctoCoin";
+import { aiFaceKey, resolveAiFace, stackAiFaces, type AiFaceIdentity } from "../../../utils/aiFace";
 import { ChatActivityBubble } from "./ChatActivityBubble";
 import { ChatBubbleRow } from "./ChatBubbleRow";
 import { ChatMessageAvatar } from "./ChatMessageAvatar";
+import { AssistantSpeakerIdentityLabel } from "./AssistantSpeakerIdentityPill";
 import type {
   AssistantAgentIdentity,
   AssistantAvatarRenderOptions,
   AssistantTypingAgent,
 } from "./chatAssistantIdentity";
 import type { TypingIndicatorPhase, TypingIndicatorState } from "./typingIndicatorState";
+import { useSteadyActivityLabel } from "./useSteadyActivityLabel";
 
 type AssistantTypingStatusSnapshot = {
   phase: TypingIndicatorPhase | null;
@@ -23,6 +26,15 @@ type AssistantTypingStatusSnapshot = {
 
 const ASSISTANT_STATUS_LINGER_MS = 12_000;
 
+/** How many faces the multi-agent stack draws; the label counts every lane. */
+const TYPING_STACK_FACES = 2;
+
+function typingAgentFaceIdentity(agent: AssistantTypingAgent): AiFaceIdentity {
+  return { handle: agent.handle, avatarSeed: agent.avatarSeed, agentId: agent.id };
+}
+
+// Only Octo's face moves (docs/Brand.md, "Octo's hatchlings"), so only Octo
+// has the phone-only thinking face; Octo wearing a picture of its own has none.
 function usesCanonicalOctoAvatar({
   handle,
   avatarSeed,
@@ -30,7 +42,7 @@ function usesCanonicalOctoAvatar({
   handle: string;
   avatarSeed: string;
 }): boolean {
-  return resolveAgentAvatarImageSrc({ handle, avatarSeed }) === OCTO_AVATAR_SRC;
+  return resolveAiFace({ handle, avatarSeed }).kind === "octo";
 }
 
 function AssistantTypingStatusLine({
@@ -43,6 +55,19 @@ function AssistantTypingStatusLine({
   onToggleThinkingLabel: () => void;
 }) {
   const isFinalizing = snapshot.phase === "finalizing";
+  // The same steady label as the turn's own line, which takes over from this
+  // row: a turn opens with one "Starting…", not three labels in a second.
+  // The runtime-busy notice (the one label that wraps) asks the person to
+  // act, so it never waits behind the label before it.
+  const label = useSteadyActivityLabel(snapshot.label, !hidden, snapshot.wraps);
+  // A screen reader hears the label on screen: the words that came with it,
+  // not those of a newer label the row still holds back.
+  const ariaLabels = useRef(new Map<string, string>());
+  ariaLabels.current.set(snapshot.label, snapshot.ariaLabel);
+  for (const key of [...ariaLabels.current.keys()]) {
+    if (key !== label && key !== snapshot.label) ariaLabels.current.delete(key);
+  }
+  const ariaLabel = ariaLabels.current.get(label) ?? snapshot.ariaLabel;
   // One line in a fixed box, whatever the label: a multi-agent count or a
   // fallback that wrapped at phone width changed the row's height each time
   // the runs changed. Only the runtime-busy notice, a sentence to read, wraps.
@@ -73,21 +98,22 @@ function AssistantTypingStatusLine({
         }
       }}
     >
-      {!hidden ? <span className="sr-only">{snapshot.ariaLabel}</span> : null}
+      {!hidden ? <span className="sr-only">{ariaLabel}</span> : null}
       {!hidden ? snapshot.indicator : null}
       <span
         className={["instafy-status-sweep min-w-0 max-w-full text-xs", labelClassName].join(" ")}
-        data-sweep-text={snapshot.label}
-        title={snapshot.wraps ? undefined : snapshot.label}
+        data-sweep-text={label}
+        title={snapshot.wraps ? undefined : label}
         aria-hidden="true"
       >
-        {snapshot.label}
+        {label}
       </span>
     </div>
   );
 }
 
 export function ChatTypingRows({
+  identityLayout = "participants",
   peerTypingLabel,
   isAssistantTyping,
   isAssistantTypingCoveredByJobThreadPreview,
@@ -95,6 +121,7 @@ export function ChatTypingRows({
   hasMultipleTypingAgents,
   typingAgentHandle,
   typingAgentAvatarSeed,
+  typingAgentId,
   typingIndicatorState,
   typingStatusLabel,
   typingStatusAriaLabel,
@@ -104,8 +131,10 @@ export function ChatTypingRows({
   latestDisplayedMessageId,
   latestDisplayedMessageEndsActiveTurn = false,
   typingStatusWraps = false,
+  typingStatusNote = null,
   renderAssistantAvatar,
 }: {
+  identityLayout?: "solo" | "participants";
   peerTypingLabel: string | null;
   isAssistantTyping: boolean;
   isAssistantTypingCoveredByJobThreadPreview: boolean;
@@ -113,6 +142,8 @@ export function ChatTypingRows({
   hasMultipleTypingAgents: boolean;
   typingAgentHandle: string;
   typingAgentAvatarSeed: string;
+  /** The single typing agent's id, as its run is stamped. */
+  typingAgentId?: string;
   typingIndicatorState: TypingIndicatorState | null;
   typingStatusLabel: string;
   typingStatusAriaLabel: string;
@@ -124,18 +155,29 @@ export function ChatTypingRows({
   latestDisplayedMessageEndsActiveTurn?: boolean;
   /** The label is the runtime-busy notice, which wraps instead of truncating. */
   typingStatusWraps?: boolean;
+  /**
+   * Under the label while the row shows: what the person can do for the turn
+   * it waits on, such as a turn engine's note on a turn that waits for their
+   * computer (docs/Local-Engine-Turns.md 11.14).
+   */
+  typingStatusNote?: ReactNode;
   renderAssistantAvatar: (
     metadata?: Record<string, unknown> | null,
     messageAgentIdentity?: AssistantAgentIdentity | null,
     options?: AssistantAvatarRenderOptions,
   ) => JSX.Element;
 }) {
-  const showAssistantStatus =
-    isAssistantTyping && !isAssistantTypingCoveredByJobThreadPreview && !suppressAssistantStatus;
+  // The newest row already says what the turn is doing (its own line, or a
+  // routed card's "Thinking…"): it holds the place, so this
+  // row shows nothing, not even the spacer below, which would be a second
+  // face with no words under that row.
+  const coveredByNewestRow = isAssistantTyping && isAssistantTypingCoveredByJobThreadPreview;
+  const showAssistantStatus = isAssistantTyping && !coveredByNewestRow && !suppressAssistantStatus;
   const usesCanonicalOcto = usesCanonicalOctoAvatar({
     handle: typingAgentHandle,
     avatarSeed: typingAgentAvatarSeed,
   });
+  const showSoloOctoStatus = identityLayout === "solo" && !hasMultipleTypingAgents && usesCanonicalOcto;
   const compactThinkingOcto = hasMultipleTypingAgents
     ? typingAgents.find((agent) => agent.isThinking && usesCanonicalOctoAvatar(agent)) ?? null
     : usesCanonicalOcto && typingIndicatorState?.phase === "thinking"
@@ -147,13 +189,14 @@ export function ChatTypingRows({
   const assistantStatusSnapshot = useMemo<AssistantTypingStatusSnapshot>(
     () => ({
       phase: typingIndicatorState?.phase ?? null,
-      label:
-        typingIndicatorState?.label && !hasMultipleTypingAgents
-          ? typingIndicatorState.label
-          : typingStatusLabel,
+      // The words are the panel's: one "Starting…" until the turn's first step.
+      label: typingStatusLabel,
       ariaLabel: typingStatusAriaLabel,
       expanded: isThinkingLabelExpanded,
-      clickable: Boolean(typingIndicatorState?.label && !hasMultipleTypingAgents),
+      // Only the run's own words (a run held for an approval) can run long enough to expand.
+      clickable: Boolean(
+        typingIndicatorState?.label && !hasMultipleTypingAgents && typingStatusLabel === typingIndicatorState.label,
+      ),
       wraps: typingStatusWraps,
       indicator:
         !hasMultipleTypingAgents && typingIndicatorState?.phase === "compacting" ? (
@@ -161,19 +204,18 @@ export function ChatTypingRows({
             className="h-3.5 w-3.5 flex-shrink-0 text-slate-500 dark:text-slate-300"
             aria-hidden="true"
           />
-        ) : compactThinkingOctoHandle !== null ? (
-          // Phones hide the avatar gutter, so this is the row's only face. It
-          // is the same chat face as the gutter and the posted reply header,
-          // at the header's inline size, so Octo keeps its coin (OctoCoin,
-          // docs/Brand.md) instead of turning into the bare logo mark.
-          <span className="flex flex-shrink-0 sm:hidden">
+        ) : showSoloOctoStatus || compactThinkingOctoHandle !== null ? (
+          // Solo Octo stays beside its status in one row. Participant panes use
+          // their named header; standalone compact rows retain this same coin.
+          <span className="chat-typing-status-face chat-speaker-inline-avatar chat-speaker-inline-avatar--narrow flex-shrink-0">
             <ChatMessageAvatar
               kind="assistant"
               agent={{
-                handle: compactThinkingOctoHandle,
-                avatarSeed: compactThinkingOctoAvatarSeed,
+                handle: showSoloOctoStatus ? typingAgentHandle : compactThinkingOctoHandle!,
+                avatarSeed: showSoloOctoStatus ? typingAgentAvatarSeed : compactThinkingOctoAvatarSeed,
+                ...(showSoloOctoStatus && typingAgentId ? { id: typingAgentId } : {}),
               }}
-              motion="thinking"
+              motion={showSoloOctoStatus && typingIndicatorState?.phase !== "thinking" ? "idle" : "thinking"}
               scrollReactive
               size="xs"
               testId="assistant-thinking-octo-compact"
@@ -186,6 +228,10 @@ export function ChatTypingRows({
       compactThinkingOctoHandle,
       hasMultipleTypingAgents,
       isThinkingLabelExpanded,
+      showSoloOctoStatus,
+      typingAgentAvatarSeed,
+      typingAgentHandle,
+      typingAgentId,
       typingIndicatorState?.label,
       typingIndicatorState?.phase,
       typingStatusAriaLabel,
@@ -230,7 +276,8 @@ export function ChatTypingRows({
     }
     if (
       (latestDisplayedMessageId ?? null) !== statusAnchorMessageIdRef.current ||
-      statusAnchorEndsTurnRef.current
+      statusAnchorEndsTurnRef.current ||
+      coveredByNewestRow
     ) {
       setLingeringAssistantStatus(null);
       return;
@@ -243,6 +290,7 @@ export function ChatTypingRows({
     return () => window.clearTimeout(timeoutId);
   }, [
     assistantStatusSnapshot,
+    coveredByNewestRow,
     latestDisplayedMessageEndsActiveTurn,
     latestDisplayedMessageId,
     lingeringAssistantStatus,
@@ -266,9 +314,14 @@ export function ChatTypingRows({
 
   const assistantStatusToRender = showAssistantStatus
     ? assistantStatusSnapshot
-    : lingeringAssistantStatus;
+    : coveredByNewestRow ? null : lingeringAssistantStatus;
   const assistantAvatarMotion =
     showAssistantStatus && assistantStatusToRender?.phase === "thinking" ? "thinking" : "idle";
+  // Two lanes that wear the same face (one persona in two plans) draw it
+  // once; the label's count still names every lane.
+  const stackedTypingAgents = hasMultipleTypingAgents
+    ? stackAiFaces(typingAgents, typingAgentFaceIdentity, TYPING_STACK_FACES).shown
+    : [];
 
   return (
     <>
@@ -298,6 +351,23 @@ export function ChatTypingRows({
         <ChatBubbleRow
           align="left"
           collapseAvatarOnNarrow
+          narrowSpeakerIdentity={showSoloOctoStatus ? null : (
+            <div className="chat-typing-speaker-header flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1">
+              {(hasMultipleTypingAgents ? typingAgents : [{
+                handle: typingAgentHandle,
+                avatarSeed: typingAgentAvatarSeed,
+                id: typingAgentId,
+                isThinking: assistantAvatarMotion === "thinking",
+              }]).map((agent, index) => (
+                <AssistantSpeakerIdentityLabel
+                  key={`${agent.id ?? agent.handle}-${index}`}
+                  handle={agent.handle}
+                  agentIdentity={{ handle: agent.handle, avatarSeed: agent.avatarSeed, ...(agent.id ? { id: agent.id } : {}) }}
+                  motion={showAssistantStatus && agent.isThinking ? "thinking" : "idle"}
+                />
+              ))}
+            </div>
+          )}
           speakerMarker={
             hasMultipleTypingAgents
               ? { kind: "boundary" }
@@ -305,24 +375,28 @@ export function ChatTypingRows({
                   kind: "assistant",
                   handle: typingAgentHandle,
                   avatarSeed: typingAgentAvatarSeed || typingAgentHandle,
+                  ...(typingAgentId ? { agentId: typingAgentId } : {}),
                 }
           }
-          avatar={(
+          avatar={showSoloOctoStatus ? null : (
             <div className="self-center">
               {hasMultipleTypingAgents ? (
-                <span aria-hidden="true" className="flex h-8 shrink-0 -space-x-4">
-                  {typingAgents.slice(0, 2).map((agent) => (
+                // The next face covers a quarter of the one before, as in the
+                // roster: half of a one-ink face is a fragment no one reads.
+                <span aria-hidden="true" className="flex h-8 shrink-0 -space-x-2">
+                  {stackedTypingAgents.map((agent) => (
                     <span
-                      key={`typing-agent-${agent.handle}`}
+                      key={`typing-agent-${agent.key ?? aiFaceKey(typingAgentFaceIdentity(agent))}`}
                       data-testid="assistant-typing-stack-face"
                       // The same separator the conversation roster paints on
                       // each face: a thin ring in the chat surface's own
-                      // background keeps the overlapping coins apart.
-                      className="shrink-0 rounded-full *:ring-1 *:ring-white dark:*:ring-[var(--color-studio-dark-panel)]"
+                      // background keeps the overlapping tiles apart and
+                      // follows their corners.
+                      className={`shrink-0 ${AI_TILE_SHAPE_CLASS} *:ring-1 *:ring-white dark:*:ring-[var(--color-studio-dark-panel)]`}
                     >
                       <ChatMessageAvatar
                         kind="assistant"
-                        agent={{ handle: agent.handle, avatarSeed: agent.avatarSeed }}
+                        agent={{ handle: agent.handle, avatarSeed: agent.avatarSeed, id: agent.id }}
                         motion={showAssistantStatus && agent.isThinking ? "thinking" : "idle"}
                         scrollReactive
                       />
@@ -332,7 +406,11 @@ export function ChatTypingRows({
               ) : (
                 renderAssistantAvatar(
                   null,
-                  { handle: typingAgentHandle, avatarSeed: typingAgentAvatarSeed },
+                  {
+                    handle: typingAgentHandle,
+                    avatarSeed: typingAgentAvatarSeed,
+                    ...(typingAgentId ? { id: typingAgentId } : {}),
+                  },
                   { motion: assistantAvatarMotion, scrollReactive: true },
                 )
               )}
@@ -344,6 +422,11 @@ export function ChatTypingRows({
             hidden={!showAssistantStatus}
             onToggleThinkingLabel={onToggleThinkingLabel}
           />
+          {showAssistantStatus && typingStatusNote ? (
+            <div className="min-w-0 px-1 pb-1" data-testid="assistant-typing-note">
+              {typingStatusNote}
+            </div>
+          ) : null}
         </ChatBubbleRow>
       ) : null}
     </>

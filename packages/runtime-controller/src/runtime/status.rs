@@ -130,6 +130,30 @@ pub(crate) struct RuntimeStatusEntry {
     /// skills, although their files are never saved with the space. Absent when it named none.
     #[serde(skip_serializing_if = "Option::is_none")]
     skill_packs: Option<Vec<RuntimeSkillPack>>,
+    /// This runtime's own Claude Code, as registration attested it
+    /// (docs/Local-Engine-Turns.md 2.10, 11.19), in the capability's own
+    /// version 2 shape ([`claude_code_status_from_capabilities`]). Present
+    /// only on the viewer's own private runtime, and only while local-engine
+    /// turns are on for them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    claude_code: Option<JsonValue>,
+}
+
+/// `claudeCode` on a runtime status entry, the shape registration attests
+/// (docs/Local-Engine-Turns.md 11.19): the program's `version` (2), `ready`,
+/// `reason` while not ready, `cli`, `verified` and `partialMessages`, and
+/// `logins`, each Claude Code login of the runtime's grant by its id, with
+/// its `ready`, its `reason` while not ready, `resetsAt` while a Claude
+/// plan's limit holds it (11.11), `planSignIn` and `signedIn`. A field the
+/// runtime did not report is absent. Read from the stored capability as
+/// registration reads a report ([`super::register::ClaudeCodeCapability`]),
+/// so nothing it would drop shows; none when absent or malformed, as a
+/// version 1 capability is.
+fn claude_code_status_from_capabilities(capabilities: &JsonValue) -> Option<JsonValue> {
+    super::register::ClaudeCodeCapability::from_reported(
+        capabilities.get(super::register::CLAUDE_CODE_CAPABILITY)?,
+    )
+    .map(|capability| capability.to_json())
 }
 
 /// One entry of `skillPacks` on a runtime status entry.
@@ -239,6 +263,12 @@ pub(crate) struct RuntimeStatusResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     preferred_runtime_id: Option<String>,
     shared_browser_host_policy: &'static str,
+    /// `true` when local-engine turns are on for the viewer
+    /// (`CLAUDE_CODE_LANE_USER_IDS`, docs/Local-Engine-Turns.md 2.10), and
+    /// absent otherwise. Studio needs it to offer their setup: until then no
+    /// runtime has `claudeCode`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    claude_code_lane: bool,
 }
 
 /// Whether a status row shows `sharedBrowserHost`: its active lease is live
@@ -471,30 +501,14 @@ fn origin_info_from_status_row(row: &tokio_postgres::Row) -> Option<RuntimeEnsur
     })
 }
 
+/// The image a launch asked for: its top-level `runtimeAgentImage`. An image named only in
+/// `metadata.env` is not one, since neither the Docker nor the Hetzner allocator starts it.
 fn extract_runtime_image_from_metadata(metadata: Option<&JsonValue>) -> Option<String> {
-    let value = metadata?;
-    let object = value.as_object()?;
-
-    let direct = object
+    let object = metadata?.as_object()?;
+    object
         .get("runtimeAgentImage")
         .or_else(|| object.get("runtime_agent_image"))
         .or_else(|| object.get("runtime-agent-image"))
-        .and_then(JsonValue::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    if direct.is_some() {
-        return direct;
-    }
-
-    object
-        .get("env")
-        .and_then(JsonValue::as_object)
-        .and_then(|env| {
-            env.get("RUNTIME_AGENT_IMAGE")
-                .or_else(|| env.get("runtime_agent_image"))
-                .or_else(|| env.get("runtimeAgentImage"))
-        })
         .and_then(JsonValue::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -779,12 +793,19 @@ pub(crate) async fn runtime_status(
     };
     ensure_project_access(&transaction, &project, &auth_context, session_id).await?;
 
+    // Local-engine turns are shown only to a person's own session that the
+    // switch covers: never to the service role or a scoped token
+    // (docs/Local-Engine-Turns.md 2.10).
+    let claude_code_viewer = crate::auth::require_user_session(&auth_context)
+        .ok()
+        .filter(|viewer| state.config.claude_code_lane.allow(*viewer));
     let response = load_runtime_status_response_for_viewer(
         &state,
         &transaction,
         &project_id,
         auth_context.user_id,
         auth_context.is_service_role,
+        claude_code_viewer,
     )
     .await?;
 
@@ -803,12 +824,15 @@ pub(crate) async fn runtime_status(
     Ok(Json(response))
 }
 
+/// Every runtime of the space, private ones included, for a caller with no
+/// viewer, such as the operator support snapshot. It shows no runtime's
+/// `claudeCode`, which only its owner sees.
 pub(crate) async fn load_runtime_status_response(
     state: &AppState,
     transaction: &tokio_postgres::Transaction<'_>,
     project_id: &Uuid,
 ) -> Result<RuntimeStatusResponse, (StatusCode, Json<ApiError>)> {
-    load_runtime_status_response_for_viewer(state, transaction, project_id, None, true).await
+    load_runtime_status_response_for_viewer(state, transaction, project_id, None, true, None).await
 }
 
 /// Fence a user-owned desktop runtime from taking another lease while allowing
@@ -1014,12 +1038,18 @@ async fn deleted_space_drain_state(
     }))
 }
 
+/// The space's runtimes as `viewer_user_id` may see them: another person's
+/// private runtime only with `include_all_private_runtimes`.
+/// `claude_code_viewer` is the person whose own private runtimes show their
+/// `claudeCode`, set only for a person's own session that local-engine turns
+/// are on for; it also sets `claudeCodeLane`.
 async fn load_runtime_status_response_for_viewer(
     state: &AppState,
     transaction: &tokio_postgres::Transaction<'_>,
     project_id: &Uuid,
     viewer_user_id: Option<Uuid>,
     include_all_private_runtimes: bool,
+    claude_code_viewer: Option<Uuid>,
 ) -> Result<RuntimeStatusResponse, (StatusCode, Json<ApiError>)> {
     let rows = transaction
         .query(
@@ -1201,6 +1231,14 @@ async fn load_runtime_status_response_for_viewer(
             row.get("lease_status"),
             row.get("lease_released_at"),
         );
+        // Checked here rather than left to the private-row filter above,
+        // which the service role and the operator snapshot skip.
+        let claude_code = claude_code_viewer
+            .filter(|viewer| {
+                is_private_self_hosted
+                    && super::access::self_hosted_owner_user_id(&capabilities) == Some(*viewer)
+            })
+            .and_then(|_| claude_code_status_from_capabilities(&capabilities));
 
         entries.push(RuntimeStatusEntry {
             runtime_id: runtime_id.to_string(),
@@ -1229,6 +1267,7 @@ async fn load_runtime_status_response_for_viewer(
             runtime_image,
             shared_browser_host,
             skill_packs: skill_packs_from_capabilities(&capabilities),
+            claude_code,
         });
         // Apply the public response cap only after private-runtime ownership
         // filtering. Otherwise another user's private rows can consume the SQL
@@ -1252,6 +1291,7 @@ async fn load_runtime_status_response_for_viewer(
         } else {
             SHARED_BROWSER_HOST_POLICY_OFF
         },
+        claude_code_lane: claude_code_viewer.is_some(),
     })
 }
 
@@ -1917,6 +1957,25 @@ mod tests {
     use chrono::Duration as ChronoDuration;
 
     #[test]
+    fn the_runtime_image_is_the_one_a_launch_asked_for_at_the_top_level() {
+        assert_eq!(
+            extract_runtime_image_from_metadata(Some(&json!({
+                "runtimeAgentImage": " ghcr.io/acme/runtime:top ",
+                "env": { "RUNTIME_AGENT_IMAGE": "ghcr.io/acme/runtime:env" }
+            }))),
+            Some("ghcr.io/acme/runtime:top".to_string())
+        );
+        // No allocator starts an image named only in metadata.env.
+        assert_eq!(
+            extract_runtime_image_from_metadata(Some(&json!({
+                "env": { "RUNTIME_AGENT_IMAGE": "ghcr.io/acme/runtime:env" }
+            }))),
+            None
+        );
+        assert_eq!(extract_runtime_image_from_metadata(None), None);
+    }
+
+    #[test]
     fn skill_packs_show_only_well_formed_bounded_entries() {
         let capabilities = json!({
             "skillPacks": { "version": 1, "packs": [
@@ -1967,6 +2026,75 @@ mod tests {
         }
         let entry = serde_json::to_value(&packs[1]).unwrap();
         assert_eq!(entry, json!({ "name": "plain", "version": "2.0.0" }));
+    }
+
+    /// The status shape of `claudeCode` (docs/Local-Engine-Turns.md 2.10,
+    /// 11.19): the version 2 capability registration attests, its logins
+    /// included, from a well-formed stored capability, and nothing from a
+    /// malformed one or one of version 1.
+    #[test]
+    fn claude_code_status_shows_only_the_known_fields() {
+        let (work, home) = (
+            "6f1c2a43-7b7e-4c51-9a0e-2d4b1f6a8c01",
+            "0b8e5d27-91a4-4f6c-b3d2-5e7a9c1f4e02",
+        );
+        let status = |claude_code: JsonValue| {
+            claude_code_status_from_capabilities(
+                &json!({ "agent": true, "claudeCode": claude_code }),
+            )
+        };
+        let ready = json!({
+            "version": 2,
+            "ready": true,
+            "cli": "2.1.314",
+            "verified": true,
+            "partialMessages": true,
+            "logins": {
+                work: { "ready": true, "planSignIn": true, "signedIn": true },
+                home: { "ready": false, "reason": "binary_unsafe", "signedIn": false },
+            },
+        });
+        assert_eq!(status(ready.clone()), Some(ready));
+        assert_eq!(
+            status(
+                json!({ "version": 2, "ready": false, "reason": "binary_missing", "logins": {} })
+            ),
+            Some(json!({ "version": 2, "ready": false, "reason": "binary_missing", "logins": {} }))
+        );
+        // A stored value is read as registration attests one: unknown fields
+        // and ill-formed values never show.
+        assert_eq!(
+            status(json!({
+                "version": 2,
+                "ready": true,
+                "reason": "bare_default",
+                "cli": "/home/someone/.local/bin/claude",
+                "verified": "true",
+                "planSignIn": true,
+                "resetsAt": "2026-11-22T18:00:00Z",
+                "path": "/home/someone/.local/bin/claude",
+                "logins": {
+                    work: { "ready": true, "planSignIn": "yes", "folder": "/home/someone" },
+                    "not-a-login": { "ready": true },
+                },
+            })),
+            Some(json!({ "version": 2, "ready": true, "logins": { work: { "ready": true } } }))
+        );
+        for malformed in [
+            json!({ "version": 1, "ready": true, "planSignIn": true }),
+            json!({ "version": 2, "ready": "true" }),
+            json!({ "ready": true }),
+            json!(null),
+        ] {
+            assert_eq!(status(malformed.clone()), None, "{malformed}");
+        }
+        assert_eq!(claude_code_status_from_capabilities(&json!({})), None);
+        assert_eq!(
+            claude_code_status_from_capabilities(
+                &json!({ "claude_code": { "version": 2, "ready": true } })
+            ),
+            None
+        );
     }
 
     #[test]

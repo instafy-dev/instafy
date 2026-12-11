@@ -6,8 +6,8 @@ import {
 
 export type { ControllerAgentProfile } from "@instafy/sdk/agents";
 import {
-  type ControllerAgentProfile, type CreateMyAgentInput, type UpdateMyAgentInput,
-  type ControllerPublicAgentProfile, getProjectAgentProfile,
+  type AgentBackupAi, type ControllerAgentProfile, type CreateMyAgentInput, type UpdateMyAgentInput,
+  type ControllerPublicAgentProfile, AGENT_BACKUP_AIS_MAX, getProjectAgentProfile, readAgentSignIn,
 } from "@instafy/sdk/agents";
 
 export async function getPublicAgentProfile(projectId: string, agentId: string, params?: { accessToken?: string | null; signal?: AbortSignal }) {
@@ -36,6 +36,8 @@ export async function getPublicAgentProfile(projectId: string, agentId: string, 
   }
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export interface ListMyAgentsResult {
   success: boolean;
   agents: ControllerAgentProfile[];
@@ -46,17 +48,48 @@ export interface CreateMyAgentResult {
   success: boolean;
   agent?: ControllerAgentProfile;
   error?: string;
+  /** The controller's error code, when it refused with one. */
+  code?: string | null;
+  /** The controller's error details, when it refused with any. */
+  details?: unknown;
 }
 
 export interface UpdateMyAgentResult {
   success: boolean;
   agent?: ControllerAgentProfile;
   error?: string;
+  /** The controller's error code, when it refused with one. */
+  code?: string | null;
+  /** The controller's error details, when it refused with any. */
+  details?: unknown;
 }
 
 export interface DeleteMyAgentResult {
   success: boolean;
   error?: string;
+}
+
+/**
+ * An agent's backups as the agents list returns them (docs/Local-Engine-Turns.md
+ * 11.20), in order: each one of its owner's sign-ins by exactly one key, as a
+ * UUID, and each once. Anything else is left out, and so is the whole list
+ * from a controller that sends none.
+ */
+function readBackupAis(value: unknown): AgentBackupAi[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const entries: AgentBackupAi[] = [];
+  for (const candidate of value) {
+    const entry = readAgentSignIn(candidate);
+    const key = entry ? JSON.stringify(entry) : "";
+    if (entry && !seen.has(key) && entries.length < AGENT_BACKUP_AIS_MAX) {
+      seen.add(key);
+      entries.push(entry);
+    }
+  }
+  return entries;
 }
 
 function mapAgentPayload(payload: Record<string, unknown>): ControllerAgentProfile | null {
@@ -79,6 +112,13 @@ function mapAgentPayload(payload: Record<string, unknown>): ControllerAgentProfi
     model: typeof payload.model === "string" ? payload.model : null,
     reasoningEffort: typeof payload.reasoningEffort === "string" ? payload.reasoningEffort : null,
     credentialId: typeof payload.credentialId === "string" ? payload.credentialId : null,
+    // The Claude Code login an agent names (docs/Local-Engine-Turns.md
+    // 11.19), only as a UUID; null for none, which runs on the first login.
+    claudeCodeLoginId:
+      typeof payload.claudeCodeLoginId === "string" && UUID_PATTERN.test(payload.claudeCodeLoginId)
+        ? payload.claudeCodeLoginId.toLowerCase()
+        : null,
+    backupAis: readBackupAis(payload.backupAis),
     runtimeId: typeof payload.runtimeId === "string" ? payload.runtimeId : null,
     createdAt: typeof payload.createdAt === "string" ? payload.createdAt : "",
     updatedAt: typeof payload.updatedAt === "string" ? payload.updatedAt : "",
@@ -126,7 +166,7 @@ export async function createMyAgent(
   });
 
   if (!response.success) {
-    return { success: false, error: response.error };
+    return { success: false, error: response.error, code: response.code ?? null, details: response.details ?? null };
   }
 
   const agent = mapAgentPayload(response.value);
@@ -156,7 +196,7 @@ export async function updateMyAgent(
   });
 
   if (!response.success) {
-    return { success: false, error: response.error };
+    return { success: false, error: response.error, code: response.code ?? null, details: response.details ?? null };
   }
 
   const agent = mapAgentPayload(response.value);

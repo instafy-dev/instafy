@@ -312,6 +312,7 @@ async fn run_case(case: Case) -> Result<()> {
             Some(JobProgress {
                 sender,
                 status: Arc::new(AtomicBool::new(true)),
+                reply_draft: None,
             }),
             None,
             None,
@@ -452,6 +453,7 @@ async fn continued_write(
             Some(JobProgress {
                 sender,
                 status: Arc::new(AtomicBool::new(true)),
+                reply_draft: None,
             }),
             None,
             None,
@@ -484,6 +486,7 @@ async fn continued_write(
             Some(JobProgress {
                 sender,
                 status: Arc::new(AtomicBool::new(true)),
+                reply_draft: None,
             }),
             None,
             None,
@@ -536,5 +539,9 @@ fn team_job(project_id: Uuid) -> LeaseJob {
         workspace_token_scopes: None,
         workspace_token_expires_at: None,
         lease_attempts: 1,
+        grants: Vec::new(),
+        grant_token: None,
+        engine: None,
+        claude_code_login_id: None,
     }
 }

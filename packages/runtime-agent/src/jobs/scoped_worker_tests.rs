@@ -142,6 +142,7 @@ async fn scoped_worker_compact_request_transmits_selected_effort_and_records_it(
         build_scoped_worker_path_observation(temp.path(), &read_only_worker(&["source.txt"]))
             .unwrap();
     let config = DirectWorkerProxyConfig {
+        run_timeout: None,
         chat_completions_endpoint: format!("http://{address}/v1/chat/completions"),
         api_key: "inert-scoped-test-token".into(),
         model: "saved-worker-model".into(),
@@ -182,6 +183,7 @@ async fn direct_workers_defer_questions_without_forcing_files_or_tool_calls() {
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let config = DirectWorkerProxyConfig {
+        run_timeout: None,
         chat_completions_endpoint: format!("http://{address}/v1/chat/completions"),
         api_key: "inert-scoped-test-token".into(),
         model: "test-model".into(),
@@ -202,6 +204,7 @@ async fn direct_workers_defer_questions_without_forcing_files_or_tool_calls() {
         &scopes,
         Uuid::new_v4(),
         &config,
+        &mut space_pages::HeldPages::default(),
     )
     .await
     .unwrap();
@@ -245,7 +248,8 @@ async fn direct_workers_defer_questions_without_forcing_files_or_tool_calls() {
             &JsonValue::Null,
             &scopes,
             Uuid::new_v4(),
-            &config
+            &config,
+            &mut space_pages::HeldPages::default(),
         )
         .await
         .is_err()
@@ -259,11 +263,270 @@ async fn direct_workers_defer_questions_without_forcing_files_or_tool_calls() {
             &JsonValue::Null,
             &scopes,
             Uuid::new_v4(),
-            &config
+            &config,
+            &mut space_pages::HeldPages::default(),
         )
         .await
         .is_err(),
         "ordinary completion still requires writes"
     );
     server.abort();
+}
+
+#[tokio::test]
+async fn tool_required_owned_workers_fail_before_tool_free_execution_or_workspace_reads() {
+    let temp = tempfile::tempdir().unwrap();
+    let processor = test_job_processor(temp.path());
+    let registration = super::tests::test_registration_with_proxy();
+    for requirement in [json!(true), json!("invalid but must not downgrade")] {
+        let job = test_lease_job(
+            Some("feature"),
+            json!({"metadata": {
+                "multiAgentPlan":{"role":"worker", "requiresTools":requirement},
+                "writeScope":{"mode":"owned", "ownedPaths":["findings.json"]}
+            }}),
+        );
+        assert!(!processor.can_run_parallel_direct_write_scoped_worker(&registration, &job));
+        for result in [
+            processor
+                .run_apply_job(&registration, &job, true, None, None, None)
+                .await,
+            processor
+                .run_parallel_direct_write_scoped_worker_job(
+                    &registration,
+                    &job,
+                    None,
+                    None,
+                    Default::default(),
+                )
+                .await,
+        ] {
+            assert!(result.err().unwrap().to_string().contains("requires tools"));
+        }
+    }
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn tool_requirement_preserves_read_only_worker_tools_even_with_complete_file_preview() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("source.txt"), "complete cached source").unwrap();
+    let processor = test_job_processor(temp.path());
+    let mut job = read_only_worker(&["source.txt"]);
+    job.payload["metadata"]["multiAgentPlan"]["requiresTools"] = json!(true);
+    let observation = build_scoped_worker_path_observation(temp.path(), &job).unwrap();
+    assert!(observation.complete);
+    let (prompt, _, metrics) = processor
+        .build_prompt_with_text(
+            &Uuid::new_v4(),
+            &job,
+            temp.path(),
+            "Verify the current source online.",
+            true,
+            None,
+            &[],
+            Some(&observation),
+            None,
+        )
+        .unwrap();
+    assert_ne!(metrics["promptMode"], "scoped_worker_preobserved");
+    assert!(!prompt.contains("produce the lane report from the evidence below"));
+    assert!(metadata_requests_read_only_workspace(
+        job.payload.get("metadata")
+    ));
+}
+
+#[test]
+fn plan_normalization_retains_tool_requirements_and_legacy_workers_keep_file_generation() {
+    let payload = json!({"type":"multi_agent_plan", "mode":"write_scoped", "agents":[
+        {"handle":"research", "prompt":"Read a live source.", "requiresTools":true},
+        {"handle":"format", "prompt":"Format supplied facts."},
+        {"handle":"invalid", "prompt":"Invalid requirement.", "requiresTools":"yes"}
+    ], "lead":{"leadHandle":"octo", "continuationPrompt":"Combine."}});
+    let (plan, _) = parse_codex_multi_agent_plan_action(payload.as_object().unwrap()).unwrap();
+    assert_eq!(plan["agents"][0]["requiresTools"], true);
+    assert!(plan["agents"][1].get("requiresTools").is_none());
+    assert_eq!(plan["agents"][2]["requiresTools"], "yes");
+    let mut job = read_only_worker(&["source.txt"]);
+    assert!(!scoped_worker_requires_tools(&job));
+    for field in ["commandExecution", "genericMcpToolExecution"] {
+        job.payload["metadata"]["runtimeExpectations"] = json!({field:true});
+        assert!(scoped_worker_requires_tools(&job));
+    }
+}
+
+#[test]
+fn required_worker_tool_evidence_accepts_commands_or_mcp_and_retains_failed_attempts() {
+    let mut job = read_only_worker(&["source.txt"]);
+    job.payload["metadata"]["multiAgentPlan"]["requiresTools"] = json!(true);
+    let completed =
+        extract_codex_outcome(&json!({"summary":"Current facts verified", "files":[]})).unwrap();
+    for attempts in [1, 2] {
+        let expected = (1..=attempts)
+            .map(|attempt| json!({"kind":"codex/run-log", "metadata":{"attempt":attempt}}))
+            .collect::<Vec<_>>();
+        let mut artifacts = expected.clone();
+        let error = ensure_worker_tool_evidence(&job, &completed, false, false, &mut artifacts)
+            .unwrap_err();
+        assert!(error.to_string().contains("requires tools"));
+        assert_eq!(
+            error
+                .downcast_ref::<JobFailureWithArtifacts>()
+                .unwrap()
+                .artifacts,
+            expected
+        );
+    }
+    for (command, mcp) in [(true, false), (false, true)] {
+        let mut artifacts = vec![json!({"kind":"codex/run-log"})];
+        ensure_worker_tool_evidence(&job, &completed, command, mcp, &mut artifacts).unwrap();
+        assert_eq!(artifacts.len(), 1);
+    }
+    let deferred = extract_codex_outcome(&json!({"actions":[{
+        "type":"request_user_input",
+        "questions":[{"id":"date", "header":"Date", "question":"Which date should I verify?"}],
+        "continuationNote":"Wait for the date before reading the source."
+    }]}))
+    .unwrap();
+    ensure_worker_tool_evidence(&job, &deferred, false, false, &mut vec![]).unwrap();
+    let browser = extract_codex_outcome(&json!({"actions":[{
+        "type":"request_browser", "task":"Read the sources on https://example.com/sources"
+    }]}))
+    .unwrap();
+    assert!(ensure_worker_tool_evidence(&job, &browser, false, false, &mut vec![]).is_err());
+
+    job.payload["metadata"]["multiAgentPlan"]["requiresTools"] = json!(false);
+    ensure_worker_tool_evidence(&job, &completed, false, false, &mut vec![]).unwrap();
+    job.payload["metadata"]["runtimeExpectations"] = json!({"commandExecution":true});
+    assert!(ensure_worker_tool_evidence(&job, &completed, false, false, &mut vec![]).is_err());
+    job.payload["metadata"]
+        .as_object_mut()
+        .unwrap()
+        .remove("multiAgentPlan");
+    ensure_worker_tool_evidence(&job, &completed, false, false, &mut vec![]).unwrap();
+}
+
+/// A team plan's worker owns the paths its lead's plan names, and a plan can name a page another
+/// chat made. The file the worker returns there is never written, its own file is, and its reply
+/// says which page it didn't change.
+#[tokio::test]
+async fn a_worker_never_writes_a_page_another_chat_made() {
+    use axum::{extract::State, routing::post};
+    async fn completion(State(output): State<Arc<Mutex<JsonValue>>>) -> axum::Json<JsonValue> {
+        axum::Json(json!({"choices":[{"message":{"content":output.lock().to_string()}}]}))
+    }
+    let output = Arc::new(Mutex::new(json!({
+        "summary": "I updated both pages.",
+        "files": [
+            {"path": "sites/compare/data.json", "content": "{\"items\":[\n+]\n"},
+            {"path": "sites/mine/index.html", "content": "<h1>Mine</h1>\n"},
+        ],
+        "actions": [],
+    })));
+    let router = axum::Router::new()
+        .route("/v1/chat/completions", post(completion))
+        .with_state(output.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let config = DirectWorkerProxyConfig {
+        run_timeout: None,
+        chat_completions_endpoint: format!("http://{address}/v1/chat/completions"),
+        api_key: "inert-scoped-test-token".into(),
+        model: "test-model".into(),
+        reasoning_effort: ReasoningEffort::Low,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    for (path, text) in [
+        ("sites/compare/data.json", "{\"items\":[]}\n"),
+        ("sites/mine/index.html", "<h1>Draft</h1>\n"),
+    ] {
+        fs::create_dir_all(temp.path().join(path).parent().unwrap()).unwrap();
+        fs::write(temp.path().join(path), text).unwrap();
+    }
+    let (this, other) = (Uuid::new_v4(), Uuid::new_v4());
+    fs::create_dir_all(temp.path().join(".instafy/pages")).unwrap();
+    fs::write(
+        temp.path().join(space_pages::PAGES_RECORD),
+        json!({"version": 1, "pages": [{
+            "folder": "sites/compare", "title": "Compare", "conversationId": other.to_string(),
+            "server": ["instafy", "bind"], "openedAt": "2026-11-08T00:00:00.000Z",
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let job = test_lease_job(
+        Some("feature"),
+        json!({"metadata":{
+        "multiAgentPlan":{"role":"worker", "groupId":"test"},
+        "writeScope":{"mode":"owned", "ownedPaths":["sites/compare/data.json", "sites/mine/index.html"]}}}),
+    );
+    let scopes = direct_owned_write_scopes(temp.path(), &job).unwrap();
+    let (execution, written) = execute_write_scoped_worker_direct(
+        temp.path(),
+        "Update the pages.",
+        &JsonValue::Null,
+        &scopes,
+        Uuid::new_v4(),
+        &config,
+        &mut space_pages::HeldPages::of_turn(temp.path(), Some(&this), &[], None),
+    )
+    .await
+    .unwrap();
+    server.abort();
+    assert_eq!(
+        fs::read_to_string(temp.path().join("sites/compare/data.json")).unwrap(),
+        "{\"items\":[]}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(temp.path().join("sites/mine/index.html")).unwrap(),
+        "<h1>Mine</h1>\n"
+    );
+    let written: Vec<&str> = written.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(written, ["sites/mine/index.html"]);
+    assert_eq!(
+        execution.summary,
+        "I updated both pages.\n\nI didn't change “Compare”: it was made in another chat."
+    );
+    assert!(
+        execution
+            .artifacts
+            .iter()
+            .any(|artifact| artifact["kind"] == "write-scope/read-only-blocked")
+    );
+}
+
+/// A sequential direct lane presents the job's own grant and nothing else: without one it fails,
+/// whatever keys or model address the runtime's own environment holds.
+#[tokio::test]
+async fn direct_worker_lanes_present_only_the_jobs_grant() {
+    // The lock every job's process environment is set under.
+    let _env = JOB_PROCESS_ENV_LOCK.lock().await;
+    let _runtime_environment = [
+        EnvOverride::apply("OPENAI_API_KEY", "inert-runtime-key"),
+        EnvOverride::apply("CODEX_API_KEY", "inert-runtime-key"),
+        EnvOverride::apply("OPENAI_BASE_URL", "https://model.example.invalid/v1"),
+        EnvOverride::remove("PROXY_BASE_URL"),
+    ];
+    let refusal = |grant: Option<&ProxyEnvelopePayload>| {
+        direct_worker_proxy_config(grant, "test-model".into(), None)
+            .err()
+            .expect("no grant to present")
+            .to_string()
+    };
+    assert_eq!(refusal(None), crate::job_proxy_auth::MISSING_GRANT);
+    let mut grant = ProxyEnvelopePayload {
+        url: "https://proxy.example.invalid/v1".into(),
+        token: " ".into(),
+        expires_at: None,
+    };
+    assert_eq!(refusal(Some(&grant)), crate::job_proxy_auth::MISSING_GRANT);
+
+    grant.token = "inert-job-grant".into();
+    let config = direct_worker_proxy_config(Some(&grant), "test-model".into(), None).unwrap();
+    assert_eq!(config.api_key, "inert-job-grant");
+    assert_eq!(
+        config.chat_completions_endpoint,
+        "https://proxy.example.invalid/v1/chat/completions"
+    );
 }

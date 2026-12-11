@@ -2086,7 +2086,7 @@ fn push_dated(
         .unwrap()
         .as_secs()
         - days_ago * 86_400;
-    let output = std::process::Command::new("git")
+    let output = crate::test_support::plain_git()
         .current_dir(&sc.work)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -2756,7 +2756,7 @@ async fn reverts_merge_the_inverse_onto_main() {
     assert_eq!(show(&sc, &reverted, "keep.md").unwrap(), b"k2\n");
     assert_eq!(
         canonical(&sc, &["log", "-1", "--format=%B", &reverted]),
-        format!("Revert \"instafy: publish 1 commit\"\n\nThis reverts commit {merge}.")
+        format!("Undid \"instafy: publish 1 commit\"\n\nThis reverts commit {merge}.")
     );
 
     // Reverting again changes nothing.

@@ -105,7 +105,6 @@ impl ProviderRegistry {
         guard.configs.values().cloned().collect()
     }
 
-    #[allow(dead_code)]
     pub(crate) fn default_provider_id(&self) -> String {
         let guard = self.inner.read().expect("provider registry poisoned");
         guard.default_provider_id.clone()
@@ -169,17 +168,6 @@ impl RuntimeActivityTracker {
             idle_ttl_seconds: self.default_idle_ttl_seconds,
         });
         entry.last_active = Utc::now();
-    }
-
-    /// Most recent activity mark for a project, if the tracker has one.
-    /// Absent entries mean "no activity seen since controller start" — treat
-    /// as idle only in combination with durable (DB) signals.
-    pub(crate) async fn last_activity_for(
-        &self,
-        project_id: &Uuid,
-    ) -> Option<RuntimeActivityEntry> {
-        let guard = self.inner.read().await;
-        guard.get(project_id).copied()
     }
 
     pub(crate) async fn idle_candidates(&self) -> Vec<(Uuid, RuntimeActivityEntry)> {
@@ -273,20 +261,6 @@ impl LocalWorkspaceRegistry {
         None
     }
 
-    pub(crate) async fn set_preferred_runtime(
-        &self,
-        project_id: &Uuid,
-        owner_user_id: &Uuid,
-        runtime_id: Uuid,
-    ) -> Option<LocalWorkspaceEntry> {
-        let mut guard = self.inner.write().await;
-        if let Some(existing) = guard.get_mut(&(*project_id, *owner_user_id)) {
-            existing.preferred_runtime_id = Some(runtime_id);
-            return Some(existing.clone());
-        }
-        None
-    }
-
     pub(crate) async fn get_active(
         &self,
         project_id: &Uuid,
@@ -366,6 +340,23 @@ pub(crate) struct RuntimePreferenceEntry {
     pub(crate) updated_at: DateTime<Utc>,
     #[serde(skip_serializing_if = "Option::is_none", rename = "displayName")]
     pub(crate) display_name: Option<String>,
+}
+
+/// `source` of a machine the controller selected because it was the one it
+/// found when a computer connected.
+pub(crate) const RUNTIME_PREFERENCE_AUTO: &str = "auto";
+/// `source` of a machine that named itself when its computer connected.
+pub(crate) const RUNTIME_PREFERENCE_WORKSPACE: &str = "workspace";
+
+impl RuntimePreferenceEntry {
+    /// Whether a person chose this machine, rather than its computer having
+    /// connected, which selects it with no word from anyone.
+    pub(crate) fn chosen_by_a_person(&self) -> bool {
+        !matches!(
+            self.source.as_deref(),
+            Some(RUNTIME_PREFERENCE_AUTO | RUNTIME_PREFERENCE_WORKSPACE)
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -614,7 +605,7 @@ impl EventHub {
     /// broadcast. The bus still carries them: other nodes apply the same check
     /// to their own streams in `publish_local`.
     fn send_local(&self, event: ControllerEvent) {
-        if event.kind.starts_with("run.") {
+        if event.kind.starts_with("run.") && event.kind != REPLY_DRAFT_EVENT {
             if let Some(waker) = event.project_id.and_then(|project_id| {
                 lock_unpoisoned(&self.lease_wakers)
                     .get(&project_id)
@@ -633,6 +624,8 @@ impl EventHub {
         let _ = self.sender.send(event);
     }
 }
+
+pub(crate) const REPLY_DRAFT_EVENT: &str = "run.reply_draft";
 
 /// The kinds `publish_project_signal` fans out per project.
 const PROJECT_SIGNAL_KINDS: [&str; 2] = [
@@ -981,6 +974,28 @@ fn conversation_channel(conversation_id: Option<Uuid>) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// A computer that only connected was chosen by nobody. A pick in
+    /// Machines was made by a person, and so, for all the controller knows,
+    /// was a selection from anywhere else.
+    #[test]
+    fn a_computer_that_only_connected_was_chosen_by_nobody() {
+        for (source, chosen) in [
+            (Some("auto"), false),
+            (Some("workspace"), false),
+            (Some("user"), true),
+            (Some("project"), true),
+            (None, true),
+        ] {
+            let entry = RuntimePreferenceEntry {
+                runtime_id: Some(Uuid::new_v4()),
+                source: source.map(str::to_string),
+                updated_at: Utc::now(),
+                display_name: None,
+            };
+            assert_eq!(entry.chosen_by_a_person(), chosen, "{source:?}");
+        }
+    }
+
     /// A held lease poll wakes for a run event of its own project, whether
     /// published here or arriving over the bus, and for nothing else.
     #[tokio::test]
@@ -1007,6 +1022,15 @@ mod tests {
             publish_controller_event(
                 &hub,
                 "conversation.updated",
+                Some(project_id),
+                None,
+                None,
+                None,
+                JsonValue::Null,
+            );
+            publish_controller_event(
+                &hub,
+                REPLY_DRAFT_EVENT,
                 Some(project_id),
                 None,
                 None,

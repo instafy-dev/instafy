@@ -58,6 +58,20 @@ export interface ChatMessageFileChange {
   rawChange?: unknown;
   // Set when the run's save left this file out of the saved history.
   notSaved?: ChatMessageFileNotSaved | null;
+  // A stopped turn's file no save took: what the turn left in it, for an
+  // Undo that puts it back with no turn (see ChatMessageFolderUndo).
+  folderUndo?: ChatMessageFolderUndo | null;
+}
+
+// What a turn the person stopped before its save left in one file, from its
+// report (`apply/files` metadata `undo`): Undo puts the file back as the
+// saved version has it, in the folder of the machine that ran the turn, only
+// while it still holds what the turn left (`leftAs`: its blob id, or null for
+// a file the turn removed), and only when the turn found it as saved.
+export interface ChatMessageFolderUndo {
+  leftAs: string | null;
+  changedBefore: boolean;
+  runtimeId: string | null;
 }
 
 // Where a commit range came from: "git" is the canonical pair the save
@@ -76,15 +90,24 @@ export interface ChatMessageCommitRange {
   // "git" ranges only: every path the turn's save selected, which includes
   // files the turn changed without listing them (installs, generators).
   savedPaths?: string[];
+  // "git" ranges only: the origin the turn's save went through, which is the
+  // folder of the machine that ran the turn. An Undo of the saved version
+  // brings that folder to the version that undoes it.
+  originId?: string;
 }
 
 // Why the run that produced a message's file changes left them out of the
 // space's saved history, from the runtime's origin/apply artifact:
 // "save_failed" when the save ran and failed, "auto_save_off" when saving
-// was off so no save ran. Absent when the save worked (a partial save is
-// reported per file instead), was never attempted, or the files went into a
-// Desktop folder on the user's own disk.
-export type ChatMessageUnsavedReason = "save_failed" | "auto_save_off";
+// was off so no save ran; from its origin/apply-error artifact,
+// "save_not_started" when the save failed before the space took the files
+// (its lease was refused or held by someone else), so they are on the
+// machine alone and no later turn saves them; and "stopped_before_save" when
+// the person stopped the turn before its save, from the stopped turn's
+// report. Absent when the save worked (a partial save is reported per file
+// instead), was never attempted, or the files went into a Desktop folder on
+// the user's own disk.
+export type ChatMessageUnsavedReason = "save_failed" | "save_not_started" | "auto_save_off" | "stopped_before_save";
 
 export interface ChatMessage {
   id: string;

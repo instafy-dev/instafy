@@ -167,13 +167,20 @@ impl JobProcessor {
             job_id: job.id,
             conversation_id: job.conversation_id,
             proxy_base_url: proxy_base,
-            proxy_token: proxy.token.clone(),
+            // The bounded child gets only a fresh job capability. Its parent
+            // keeps the machine bearer and renewal authority.
+            proxy_token: match crate::job_proxy_auth::current() {
+                Some(auth) => auth.fresh_token().await?,
+                None => proxy.token.clone(),
+            },
             controller_base_url: self.config.controller_base_url.to_string(),
-            // This lane has no controller/MCP tools. Publication authority stays here.
+            // No general controller/MCP tools. Research accounting uses its own
+            // narrow capability; publication authority stays here.
             controller_token: None,
             controller_token_scopes: Vec::new(),
             controller_token_expires_at: None,
             job_environment: worker_config.environment,
+            research_budget: worker_config.research_budget,
             model,
             reasoning_effort: Some(reasoning_effort),
             // the project's skill-pack folder, shared with its other turns on this runtime
@@ -270,10 +277,9 @@ impl JobProcessor {
             );
             let mut execution = JobExecution {
                 summary: outcome.summary,
-                suggested_replies: outcome.suggested_replies,
+                suggested_replies: Vec::new(),
                 provider: "codex-embedded".into(),
                 artifacts: execution_artifacts,
-                credit_snapshot: None,
                 provider_conversation_state: None,
                 messages,
                 messages_streamed: progress
@@ -298,6 +304,7 @@ impl JobProcessor {
                 auto_sync_after_apply_override: None,
                 progress_sender: progress.as_ref().map(|progress| progress.sender.clone()),
                 local_origin: self.local_origin_sync(),
+                title: workspace_commit::version_title(job),
             };
             let apply_workspace = workspace_dir.clone();
             let publication = workspace_commit::checkpoint_isolated_scope(
@@ -344,7 +351,9 @@ pub(super) fn validate_worker_evidence(
         .iter()
         .any(|action| matches!(action, CodexAction::RequestUserInput(_)));
     anyhow::ensure!(
-        !requirements.command_execution || deferred_for_input || observed_command,
+        !(requirements.command_execution || scoped_worker_requires_tools(job))
+            || deferred_for_input
+            || observed_command,
         "isolated worker did not execute the required native command"
     );
     anyhow::ensure!(

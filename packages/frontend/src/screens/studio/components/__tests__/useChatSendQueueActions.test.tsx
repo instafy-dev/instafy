@@ -16,7 +16,7 @@ function hydratedPickerItem() {
   const composer = queuedMentionComposer();
   const browserPageTarget = { id: "page-1", url: "https://example.test/", host: "example.test", label: "Example" };
   const body = buildServerSendQueuePromptBody({
-    message: queuedComposerDispatchMessage({ message: composer.message, browserPageTarget, browserLaunchMode: null }),
+    message: queuedComposerDispatchMessage({ message: composer.message, browserLaunchMode: null }),
     composerMessage: composer.message, editorState: composer.editorState, browserPageTarget,
     targetAgentHandles: ["octo"], metadata: { mentionedUserIds: [QUEUED_MENTION_USER_ID] },
   });
@@ -630,7 +630,7 @@ describe("useChatSendQueueActions", () => {
     // once it gives that turn up; send now takes a failed entry.
     const unsent = createServerItem({
       status: "failed",
-      errorMessage: "Not sent because the runtime was stopped. Send it now if you still need it, or remove it.",
+      errorMessage: "Not sent because the machine was stopped. Send it now if you still need it, or remove it.",
     });
     const options = createOptions({ runtimeReady: true, serverSendQueueItems: [unsent] });
     // A machine that is ready, or comes back, does not send it.
@@ -663,6 +663,22 @@ describe("useChatSendQueueActions", () => {
       expect.objectContaining({ message: "Queued locally" }),
       { allowWhileBusy: true },
     );
+  });
+
+  it("drains a local fallback entry as no new typed message", async () => {
+    const options = createOptions({
+      chatSendQueue: [
+        createLocalItem({ metadata: { input: { kind: "person" }, mentionedUserIds: ["user-1"] } }),
+      ],
+    });
+    await renderHook(options);
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const payload = vi.mocked(options.submitMessage).mock.calls[0][0];
+    expect(payload?.metadata).toEqual({ input: null, mentionedUserIds: ["user-1"] });
   });
 
   it("keeps local fallback entries behind the visible server queue", async () => {

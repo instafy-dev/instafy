@@ -3,12 +3,21 @@ import { resolveRetryingStatusPresentation } from "../../../conversations/runFai
 import type { ChatMessage } from "../types";
 import type { RunRecord } from "../../../types";
 import { extractRunIdFromMetadata } from "./chatAssistantIdentity";
-import { extractAgentJobId, runMatchesThreadJobId } from "./chatMessagePresentation";
+import {
+  extractAgentJobId,
+  newestTurnMessages,
+  readPendingHandBack,
+  readTurnJobIds,
+  runMatchesThreadJobId,
+} from "./chatMessagePresentation";
 import {
   isCompactionStatusText,
   resolveAssistantStatusHeadline,
 } from "./assistantStatusHeuristics";
 import { getMessageType } from "./chatMessageMetadata";
+import { isAutomaticRetryPending } from "./automaticRetryFold";
+import { browserRequestFromMessage, browserRequestKey } from "./browserRequest";
+import { routedBrowserWaitingKeys } from "./routedBrowserFold";
 import {
   coerceThreadMessages,
   isFinalAgentOutcomeMessage,
@@ -35,6 +44,31 @@ export function resolveMultiAgentTypingStatus(
       `${entries.map(agent => agent.displayName).join(", ")} ${entries.length === 1 ? "is" : "are"} ${label}`,
     ).join("; "),
   };
+}
+
+/**
+ * What the typing row says for one agent, from the send until the turn's own
+ * line takes over at its first step: one word however long that takes,
+ * "Thinking…", or "Starting…" while the space's machine has to start first.
+ * The model reasoning or drafting, or the runtime retrying its request, is the
+ * turn still on that word. Only a run held for an approval (its own words) and
+ * a long context rewrite say something else. `waiting` is the waiting copy
+ * (`resolveAgentWaitingActivityCopy`): that word, or the runtime-busy notice.
+ */
+export function resolveSingleAgentTypingStatus(input: {
+  state: TypingIndicatorState | null;
+  runStatus: RunRecord["status"] | null;
+  agentName: string;
+  waiting: { label: string; ariaLabel: string };
+}): { label: string; ariaLabel: string } {
+  const { state, waiting } = input;
+  if (input.runStatus === "awaiting_approval" && state?.label) {
+    return { label: state.label, ariaLabel: `${input.agentName} status: ${state.label}` };
+  }
+  if (state?.phase === "compacting") {
+    return { label: COMPACTION_STATUS_LABEL, ariaLabel: `${input.agentName} is reorganizing context` };
+  }
+  return { label: waiting.label, ariaLabel: waiting.ariaLabel };
 }
 
 export function resolveTypingIndicatorState(
@@ -134,6 +168,11 @@ function isJobThreadRow(message: ChatMessage): boolean {
   return (getMessageType(message) ?? "").trim().toLowerCase() === "agent_job_thread";
 }
 
+/** Where a turn's row stands: its newest turn's run, as the row shows it (newestTurnMessages). */
+function readJobThreadRunPhase(row: ChatMessage, threadMessages: ChatMessage[]) {
+  return resolveThreadRunStatusFromMessages(newestTurnMessages(threadMessages, readTurnJobIds(row))).phase;
+}
+
 /**
  * The runs the typing row speaks for: the same set isAssistantTyping counts,
  * which leaves out a silent skill-mode evaluation until it says something.
@@ -146,17 +185,27 @@ function resolveTypingRuns(activeRuns: readonly RunRecord[], messages: readonly 
 }
 
 /**
+ * A card the routing step posted for a message Octo sent straight to the
+ * browser (`browserRequest.routed`). Its job runs no model turn: the card is
+ * all that turn says (routedBrowserFold.ts).
+ */
+function isRoutedBrowserCard(message: ChatMessage): boolean {
+  return message.role === "assistant" && browserRequestFromMessage(message)?.routed === true;
+}
+
+/**
  * The job and run ids of the reply that ended a turn, when the newest row is
- * one: a job thread that already holds its reply, or a plain reply (a turn
- * with no tool use posts no thread). Null for anything else.
+ * one: a job thread that already holds its reply, a plain reply (a turn with
+ * no tool use posts no thread), or a routed card, the whole of its routing
+ * turn. Null for anything else.
  */
 function resolveTurnOutcomeIds(latestDisplayedMessage: ChatMessage): string[] | null {
   if (isJobThreadRow(latestDisplayedMessage)) {
     const threadMessages = readJobThreadMessages(latestDisplayedMessage);
-    if (threadMessages.length === 0 || resolveThreadRunStatusFromMessages(threadMessages).phase !== "completed") {
+    if (threadMessages.length === 0 || readJobThreadRunPhase(latestDisplayedMessage, threadMessages) !== "completed") {
       return null;
     }
-  } else if (!isFinalAgentOutcomeMessage(latestDisplayedMessage)) {
+  } else if (!isFinalAgentOutcomeMessage(latestDisplayedMessage) && !isRoutedBrowserCard(latestDisplayedMessage)) {
     return null;
   }
   const ids = [
@@ -171,15 +220,35 @@ function outcomeNamesRun(outcomeIds: readonly string[], run: RunRecord): boolean
 }
 
 /**
+ * Whether the newest row is a routed card that stands for its browser turn:
+ * Studio sent the person's words on by itself, and that turn, or the
+ * building turn it handed them to, has shown nothing yet (the fold's waiting
+ * cards, routedBrowserFold.ts).
+ */
+function isRoutedCardStandingIn(card: ChatMessage, messages: readonly ChatMessage[]): boolean {
+  // Read only while the typing row shows, so a turn of the chat is on its way.
+  return isRoutedBrowserCard(card) && routedBrowserWaitingKeys(messages, true).has(browserRequestKey(card));
+}
+
+/**
  * How the newest transcript row covers the assistant typing row.
  *
  * - `live`: the row is a job thread still running. It shows the run's state
  *   itself (rail and caption), so a typing row under it would say it twice.
- * - `answered`: the row is the turn's reply (inside its job thread, or a plain
- *   reply when the turn used no tools), and every run still marked active is
- *   that turn's own run, whose record has not caught up yet. A typing row here
- *   would say "Thinking…" (or the turn's last reasoning title) under the
- *   finished answer, and then drop out seconds later.
+ *   So is a failed turn Instafy is trying again by itself whose retry has
+ *   shown nothing yet: it reads "Trying again…". So is a browser turn whose
+ *   hand-back has shown nothing yet: that hand-back's turn is the same row's
+ *   (routedBrowserFold.ts), never a "Starting…" under it. So is a routed card whose
+ *   browser turn is on its way: it is that turn's one line, "Thinking…", until
+ *   the turn shows something, or until the building turn it handed the
+ *   message to does (routedBrowserFold.ts), and covers the typing row as that
+ *   turn's own row then does, whatever else runs; a "Starting…" under it was
+ *   a second Octo for the same turn.
+ * - `answered`: the row is the turn's reply (inside its job thread, a plain
+ *   reply when the turn used no tools, or a routed card), and every run still
+ *   marked active is that turn's own run, whose record has not caught up yet.
+ *   A typing row here would say "Thinking…" (or the turn's last reasoning
+ *   title) under the finished answer, and then drop out seconds later.
  * - `none`: anything else, including a different run starting after the reply.
  *
  * `activeRuns` may hold silent skill-mode evaluations; they are left out here
@@ -196,13 +265,19 @@ export function resolveJobThreadTypingCoverage(
     return "none";
   }
   if (isJobThreadRow(latestDisplayedMessage)) {
+    if (isAutomaticRetryPending(latestDisplayedMessage) || readPendingHandBack(latestDisplayedMessage)) {
+      return "live";
+    }
     const threadMessages = readJobThreadMessages(latestDisplayedMessage);
     if (threadMessages.length === 0) {
       return "none";
     }
-    if (resolveThreadRunStatusFromMessages(threadMessages).phase !== "completed") {
+    if (readJobThreadRunPhase(latestDisplayedMessage, threadMessages) !== "completed") {
       return "live";
     }
+  }
+  if (isRoutedCardStandingIn(latestDisplayedMessage, messages)) {
+    return "live";
   }
   const outcomeIds = resolveTurnOutcomeIds(latestDisplayedMessage);
   const typingRuns = resolveTypingRuns(activeRuns, messages);

@@ -6,7 +6,7 @@ import { useRuntime } from "../runtime/useRuntime";
 import type { ChatMessage } from "../screens/studio/types";
 import { useAuth } from "../providers/AuthProvider";
 import { controllerClient } from "../sdk/instafy";
-import { isAwaitingLeaseRunStale, isRunActivelyProgressing } from "./runLiveness";
+import { hasDispatchingSend, isAwaitingLeaseRunStale, isRunActivelyProgressing } from "./runLiveness";
 import { useConversationHistoryState } from "./useConversationHistoryState";
 import {
   buildConversationAgentHandles,
@@ -18,18 +18,13 @@ import {
   getStructuredConversationTitle,
   isDefaultConversationTitle,
 } from "./conversationAutoTitle";
-import { useConversationGoalContinuationEffects } from "./useConversationGoalContinuationEffects";
 import {
   hasVisibleAssistantMessageForRun,
   shouldSuppressAgentEvaluationRunPresence,
   type ConversationGroupParticipationPreflightInput,
   type ConversationGroupParticipationPreflightResult,
 } from "./groupParticipation";
-import {
-  hasNonRecoverableErrorForRun,
-  resolveNonRecoverableGoalErrorRunId,
-  settleGoalAfterNonRecoverableRunError,
-} from "./conversationGoals";
+import { hasNonRecoverableErrorForRun } from "./conversationGoals";
 export type { SubmitConversationOptions, SubmitConversationRuntimeOverride } from "./useConversationSubmitFlow";
 
 const { updateMetadata: updateControllerConversationMetadata } = controllerClient.conversations;
@@ -48,6 +43,12 @@ interface UseConversationResult {
   onAddAgentHandle: (conversationId: string | null, handle: string) => void;
   onRemoveAgentHandle: (conversationId: string | null, handle: string) => void;
   isAssistantTyping: boolean;
+  /**
+   * A send of this chat that starts the agent is still on its way to the
+   * controller, before any run of it exists. The typing row shows from then;
+   * everything else that waits on a running turn still reads isAssistantTyping.
+   */
+  isAssistantDispatching: boolean;
   isWorkspaceSettingUp: boolean;
   hasMoreHistory: boolean;
   hasResolvedHistory: boolean;
@@ -88,13 +89,15 @@ export function useConversation(): UseConversationResult {
     removeConversationAgentHandle,
     appendMessages,
     replaceMessages,
+    removeUnsentMessage,
     updateMessage,
     markConversationRead,
     setConversationControllerId,
     setConversationTitle,
     setConversationGoal,
     linkRunToConversation,
-    unlinkRunFromConversation,
+    beginConversationDispatch,
+    endConversationDispatch,
   } = useConversations();
   const { showStatus } = useStatus();
   const { activeProjectId } = useProject();
@@ -134,7 +137,6 @@ export function useConversation(): UseConversationResult {
     maybeAutoTitleConversation,
     resolveGroupParticipationBeforeSubmit,
     handleSubmit,
-    sendPromptToController,
     stickyMentionedAgentByConversationRef,
     pendingAgentEvaluationRunIdsRef,
   } = useConversationSubmitFlow({
@@ -155,18 +157,11 @@ export function useConversation(): UseConversationResult {
     setConversationTitle,
     setConversationGoal,
     appendMessages,
+    removeUnsentMessage,
     updateMessage,
     linkRunToConversation,
-  });
-
-  useConversationGoalContinuationEffects({
-    conversations,
-    runs,
-    currentUserId,
-    setConversationGoal,
-    appendMessages,
-    sendPromptToController,
-    updateControllerConversationMetadata,
+    beginConversationDispatch,
+    endConversationDispatch,
   });
 
   useEffect(() => {
@@ -221,39 +216,6 @@ export function useConversation(): UseConversationResult {
     maybeAutoTitleConversation,
     messages,
     setConversationTitle,
-  ]);
-
-  useEffect(() => {
-    if (!activeConversation?.activeGoal || messages.length === 0) {
-      return;
-    }
-    for (const message of messages) {
-      const result = settleGoalAfterNonRecoverableRunError(
-        activeConversation.activeGoal,
-        messages,
-        message,
-        currentUserId,
-      );
-      if (result.changed) {
-        const failedRunId = resolveNonRecoverableGoalErrorRunId(
-          activeConversation.activeGoal,
-          messages,
-          message,
-        );
-        setConversationGoal(activeConversation.localId, result.goal);
-        if (failedRunId) {
-          unlinkRunFromConversation(failedRunId);
-        }
-        break;
-      }
-    }
-  }, [
-    activeConversation?.activeGoal,
-    activeConversation?.localId,
-    currentUserId,
-    messages,
-    setConversationGoal,
-    unlinkRunFromConversation,
   ]);
 
   const handleSelectConversation = useCallback(
@@ -394,6 +356,11 @@ export function useConversation(): UseConversationResult {
     runs,
   ]);
 
+  const isAssistantDispatching = useMemo(
+    () => hasDispatchingSend(activeConversation?.dispatchingSince),
+    [activeConversation?.dispatchingSince],
+  );
+
   const isWorkspaceSettingUp = useMemo(() => {
     const nowMs = Date.now();
     const awaitingLeaseRunIds = activeConversation?.awaitingLeaseRunIds ?? [];
@@ -430,6 +397,7 @@ export function useConversation(): UseConversationResult {
     onAddAgentHandle,
     onRemoveAgentHandle,
     isAssistantTyping,
+    isAssistantDispatching,
     isWorkspaceSettingUp,
     hasMoreHistory,
     hasResolvedHistory,

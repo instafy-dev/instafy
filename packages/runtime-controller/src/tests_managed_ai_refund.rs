@@ -8,8 +8,8 @@ use crate::config::{AppConfig, PgPool};
 use crate::credits::ManagedAiRefundOutcome;
 use crate::dispatch::{self, DispatchPromptRequest};
 use crate::tests::{
-    build_app_config, build_test_state, ensure_test_user, setup_origin_test_pool,
-    test_origin_private_key, test_origin_public_key,
+    build_app_config, build_test_state, ensure_test_user, lease_job_to_space_runtime,
+    setup_origin_test_pool, test_origin_private_key, test_origin_public_key,
 };
 use crate::tokens::{mint_scoped_token, ScopedTokenRequest};
 use crate::{agent, AppState};
@@ -371,25 +371,17 @@ pub(crate) async fn daily_prompts_used(pool: &PgPool, user_id: &Uuid) -> anyhow:
     Ok(count)
 }
 
-fn mint_agent_token(config: &AppConfig, project_id: &Uuid, scope: &str) -> anyhow::Result<String> {
-    let minted = mint_scoped_token(
-        config,
-        ScopedTokenRequest {
-            audience: project_id.to_string(),
-            subject: "agent:managed-ai-refund-test".to_string(),
-            project_id: project_id.to_string(),
-            origin_id: None,
-            runtime_id: None,
-            protocol: None,
-            scopes: vec![scope.to_string()],
-            lease_id: None,
-            run_id: None,
-            prefer_runtime: None,
-            ttl_seconds: Some(300),
-        },
+/// Leases the fixture's job to its space's runtime, as the runtime that
+/// leased a job is the only one that posts to it or ends it, and gives that
+/// runtime's agent token.
+async fn lease_to_space_runtime(fixture: &ReservedManagedAiPrompt) -> anyhow::Result<String> {
+    lease_job_to_space_runtime(
+        &fixture.pool,
+        &fixture.config,
+        &fixture.project_id,
+        &fixture.job_id,
     )
-    .map_err(|error| controller_error("mint agent token", error))?;
-    Ok(minted.token)
+    .await
 }
 
 /// Leases the fixture's job and builds its `/agent/complete` request.
@@ -397,16 +389,7 @@ pub(crate) async fn agent_complete_request(
     fixture: &ReservedManagedAiPrompt,
     body: serde_json::Value,
 ) -> anyhow::Result<Request<Body>> {
-    {
-        let connection = fixture.pool.get().await?;
-        connection
-            .execute(
-                "update agent_jobs set status = 'leased' where id = $1",
-                &[&fixture.job_id],
-            )
-            .await?;
-    }
-    let token = mint_agent_token(&fixture.config, &fixture.project_id, "agent.complete")?;
+    let token = lease_to_space_runtime(fixture).await?;
     Ok(Request::builder()
         .method("POST")
         .uri("/agent/complete")
@@ -417,20 +400,11 @@ pub(crate) async fn agent_complete_request(
 
 /// Posts one of the leased job's progress messages, as the runtime streams
 /// them, through `/agent/message`.
-async fn post_agent_message(
+pub(crate) async fn post_agent_message(
     fixture: &ReservedManagedAiPrompt,
     body: serde_json::Value,
 ) -> anyhow::Result<StatusCode> {
-    {
-        let connection = fixture.pool.get().await?;
-        connection
-            .execute(
-                "update agent_jobs set status = 'leased' where id = $1",
-                &[&fixture.job_id],
-            )
-            .await?;
-    }
-    let token = mint_agent_token(&fixture.config, &fixture.project_id, "agent.message")?;
+    let token = lease_to_space_runtime(fixture).await?;
     let request = Request::builder()
         .method("POST")
         .uri("/agent/message")
@@ -457,6 +431,14 @@ async fn post_agent_complete(
 }
 
 const PROXY_401_ERROR: &str = "unexpected status 401 Unauthorized: proxy token missing credential_id for BYOC request, url: http://proxy:8789/v1/responses";
+
+/// An artifact saying the turn wrote a file. A failed turn that left the
+/// person nothing costs nothing whatever ended it (crate::system_turns), so a
+/// test of what a refusal refunds gives its turn something it left: then only
+/// the refusal rule can give the reserve back.
+fn wrote_a_file() -> serde_json::Value {
+    json!({ "kind": "apply/files", "files": [{ "path": "notes.md", "changeType": "changed" }] })
+}
 
 #[tokio::test]
 async fn managed_ai_prompt_refunds_when_completion_fails_before_upstream() -> anyhow::Result<()> {
@@ -555,6 +537,119 @@ async fn managed_ai_prompt_refunds_when_completion_fails_before_upstream() -> an
         json!(fixture.burn_amount)
     );
     fixture.cleanup().await
+}
+
+/// What Codex stores when the proxy cannot renew the managed sign-in: its 424
+/// and the envelope's fixed sentence, without the JSON code.
+const PROXY_REFRESH_FAILED_ERROR: &str = "unexpected status 424 Failed Dependency: Upstream credentials could not be refreshed., url: http://proxy:8789/v1/responses";
+
+/// The provider's 400 as the proxy passes it on: refused as sent.
+const PROVIDER_400_ERROR: &str = "unexpected status 400 Bad Request: The upstream provider rejected the request., url: http://proxy:8789/v1/responses";
+
+/// The proxy's 424 for a sign-in it could not renew, and a request the AI
+/// refused as sent, are decided before any model call, so the reserve and the
+/// daily slot come back, once: the same completion delivered again writes no
+/// second refund. A usage receipt that shows an answered call keeps the
+/// charge, and so does one whose failed call had a response complete first.
+#[tokio::test]
+async fn managed_ai_prompt_refunds_a_sign_in_the_proxy_could_not_renew() -> anyhow::Result<()> {
+    let answered_call = crate::task_usage::tests::receipt_fixture();
+    let mut answered_then_failed = crate::task_usage::tests::receipt_fixture();
+    answered_then_failed["calls"][0]["outcome"] = json!("error");
+    answered_then_failed["calls"][0]["usageStatus"] = json!("partial");
+    for (label, error_message, artifacts, refund_reason) in [
+        (
+            "refund-on-424",
+            PROXY_REFRESH_FAILED_ERROR,
+            json!([]),
+            Some("proxy_auth_rejected"),
+        ),
+        (
+            "refund-on-400",
+            PROVIDER_400_ERROR,
+            json!([]),
+            Some("request_rejected"),
+        ),
+        (
+            "keep-after-an-answered-call",
+            PROXY_REFRESH_FAILED_ERROR,
+            json!([answered_call]),
+            None,
+        ),
+        (
+            "keep-after-an-answer-in-a-failed-call",
+            PROXY_REFRESH_FAILED_ERROR,
+            json!([answered_then_failed]),
+            None,
+        ),
+    ] {
+        let Some(fixture) = seed_reserved_managed_ai_prompt(label).await? else {
+            eprintln!("skipping managed AI 424 refund test: TEST_DATABASE_URL not set");
+            return Ok(());
+        };
+        let mut artifacts = artifacts;
+        artifacts.as_array_mut().unwrap().push(wrote_a_file());
+        let completion = json!({
+            "job_id": fixture.job_id,
+            "outcome": "failed",
+            "error_message": error_message,
+            "artifacts": artifacts,
+        });
+        for delivery in 1..=2 {
+            let status = post_agent_complete(&fixture, completion.clone()).await?;
+            assert_eq!(status, StatusCode::OK, "{label}: delivery {delivery}");
+
+            let rows = ledger_rows(&fixture.pool, &fixture.project_id).await?;
+            let refunds: Vec<_> = rows
+                .iter()
+                .filter(|(reason, _, _)| reason == "managed_ai_refund")
+                .collect();
+            let prompt = prompt_metadata(&fixture.pool, &fixture.prompt_id).await?;
+            if let Some(refund_reason) = refund_reason {
+                assert_eq!(
+                    refunds,
+                    vec![&(
+                        "managed_ai_refund".to_string(),
+                        fixture.burn_amount,
+                        Some(format!("managed-ai-refund:{}", fixture.prompt_id))
+                    )],
+                    "{label}: delivery {delivery} got {rows:?}"
+                );
+                assert_eq!(
+                    credit_balance(&fixture.pool, &fixture.org_id).await?,
+                    fixture.reserved_balance + fixture.burn_amount,
+                    "{label}: delivery {delivery}"
+                );
+                let reserve_metadata = ledger_metadata_by_key(
+                    &fixture.pool,
+                    &fixture.project_id,
+                    &format!("managed-ai-prompt:{}", fixture.prompt_id),
+                )
+                .await?;
+                assert_eq!(
+                    reserve_metadata["refundReason"],
+                    json!(refund_reason),
+                    "{label}"
+                );
+                assert_eq!(prompt["managedAiUsed"], json!(false), "{label}");
+                assert_eq!(
+                    daily_prompts_used(&fixture.pool, &fixture.owner_user_id).await?,
+                    0,
+                    "{label}: the daily prompt slot is released"
+                );
+            } else {
+                assert!(refunds.is_empty(), "{label}: got {rows:?}");
+                assert_eq!(
+                    credit_balance(&fixture.pool, &fixture.org_id).await?,
+                    fixture.reserved_balance,
+                    "{label}"
+                );
+                assert_eq!(prompt["managedAiUsed"], json!(true), "{label}");
+            }
+        }
+        fixture.cleanup().await?;
+    }
+    Ok(())
 }
 
 /// A command execution as the runtime streams it. The routing
@@ -735,7 +830,7 @@ async fn managed_ai_prompt_refunds_when_the_provider_refused_a_spent_limit() -> 
                 "job_id": fixture.job_id,
                 "outcome": "failed",
                 "error_message": case.error_message,
-                "artifacts": [case.receipt],
+                "artifacts": [case.receipt, wrote_a_file()],
             }),
         )
         .await?;
@@ -898,6 +993,7 @@ async fn managed_ai_prompt_keeps_charge_when_failure_may_have_reached_upstream(
         }
         let mut artifacts = case.artifacts;
         artifacts.as_array_mut().unwrap().push(receipt.clone());
+        artifacts.as_array_mut().unwrap().push(wrote_a_file());
 
         let status = post_agent_complete(
             &fixture,
@@ -996,7 +1092,8 @@ async fn managed_ai_usage_adjustment_signals_credits_after_the_completion_commit
                             }
                         }
                     ]
-                }
+                },
+                wrote_a_file()
             ],
         }),
     )
@@ -1063,6 +1160,7 @@ async fn managed_ai_refund_is_idempotent_across_sinks() -> anyhow::Result<()> {
             &fixture.org_id,
             None,
             &fixture.prompt_id,
+            &fixture.job_id,
             "runtime_not_ready",
         )
         .await
@@ -1084,5 +1182,169 @@ async fn managed_ai_refund_is_idempotent_across_sinks() -> anyhow::Result<()> {
             .count(),
         1
     );
-    Ok(())
+    fixture.cleanup().await
+}
+
+/// `token` posts `body` to the agent route `path`; the answer's status.
+async fn post_as(
+    fixture: &ReservedManagedAiPrompt,
+    token: &str,
+    path: &str,
+    body: &serde_json::Value,
+) -> anyhow::Result<StatusCode> {
+    let response = agent::router()
+        .with_state(fixture.state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(path)
+                .header(axum::http::header::CONTENT_TYPE, "application/json")
+                .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(body.to_string()))?,
+        )
+        .await?;
+    Ok(response.status())
+}
+
+/// Only the runtime that leased a job ends it, so a completion from anywhere
+/// else neither gives a managed turn's reserve back nor bills its usage: a
+/// token that names no runtime is refused outright, another runtime of the
+/// space finds no job, and the ledger, the balance, the prompt's managed-AI
+/// mark, the daily prompt slot and the run stay as they were. The leasing
+/// runtime's own failed completion then gives the reserve back.
+#[tokio::test]
+async fn a_completion_from_another_runtime_refunds_and_bills_nothing() -> anyhow::Result<()> {
+    use futures_util::FutureExt;
+
+    let Some(fixture) = seed_reserved_managed_ai_prompt("refused-completion").await? else {
+        eprintln!("skipping refused completion billing test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    // The fixture's org goes however the body ends, a failed assertion
+    // included: its space holds a ready runtime, which a later test's sweep
+    // would otherwise meet.
+    let outcome = std::panic::AssertUnwindSafe(async {
+        let leasing = lease_to_space_runtime(&fixture).await?;
+        let other_runtime = Uuid::new_v4();
+        fixture
+            .pool
+            .get()
+            .await?
+            .execute(
+                "insert into runtimes (
+                     id, project_id, provider, status, idle_ttl_seconds, last_seen_at,
+                     capabilities
+                 ) values ($1, $2, 'instafy-cloud', 'ready', 600, now(),
+                           '{\"agent\": true, \"origin\": true}'::jsonb)",
+                &[&other_runtime, &fixture.project_id],
+            )
+            .await?;
+        let other = crate::auth::issue_agent_token(
+            &fixture.config,
+            &fixture.project_id,
+            &other_runtime,
+            None,
+            None,
+        )
+        .map_err(|error| controller_error("another runtime's agent token", error))?
+        .token;
+        let no_runtime = mint_scoped_token(
+            &fixture.config,
+            ScopedTokenRequest {
+                audience: fixture.project_id.to_string(),
+                subject: fixture.other_user_id.to_string(),
+                project_id: fixture.project_id.to_string(),
+                origin_id: None,
+                runtime_id: None,
+                protocol: None,
+                scopes: vec!["agent.complete".to_string()],
+                lease_id: None,
+                run_id: None,
+                prefer_runtime: None,
+                ttl_seconds: Some(300),
+            },
+        )
+        .map_err(|error| controller_error("a token with no runtime", error))?
+        .token;
+
+        // A refusal before any model answered gives the reserve back; 3,000
+        // output tokens would cost two credits against the one-credit reserve.
+        let refund = json!({
+            "job_id": fixture.job_id,
+            "outcome": "failed",
+            "error_message": PROXY_401_ERROR,
+            "artifacts": [],
+        });
+        let usage = json!({
+            "job_id": fixture.job_id,
+            "outcome": "succeeded",
+            "summary": "Someone else's answer.",
+            "artifacts": [{
+                "kind": "codex/run-log",
+                "events": [{ "type": "turn.completed", "usage": {
+                    "input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 3000
+                } }],
+            }],
+        });
+        let billing = || async {
+            anyhow::Ok((
+                ledger_rows(&fixture.pool, &fixture.project_id).await?,
+                credit_balance(&fixture.pool, &fixture.org_id).await?,
+                prompt_metadata(&fixture.pool, &fixture.prompt_id).await?["managedAiUsed"].clone(),
+                daily_prompts_used(&fixture.pool, &fixture.owner_user_id).await?,
+                run_row(&fixture.pool, &fixture.run_id).await?,
+            ))
+        };
+        let before = billing().await?;
+        for (who, token, refusal) in [
+            ("no runtime", &no_runtime, StatusCode::UNAUTHORIZED),
+            ("another runtime", &other, StatusCode::NOT_FOUND),
+        ] {
+            for body in [&refund, &usage] {
+                assert_eq!(
+                    post_as(&fixture, token, "/agent/complete", body).await?,
+                    refusal,
+                    "{who}: {body}"
+                );
+            }
+        }
+        assert_eq!(
+            billing().await?,
+            before,
+            "a refused completion bills nothing"
+        );
+
+        assert_eq!(
+            post_as(&fixture, &leasing, "/agent/complete", &refund).await?,
+            StatusCode::OK
+        );
+        let rows = ledger_rows(&fixture.pool, &fixture.project_id).await?;
+        assert_eq!(
+            rows.iter()
+                .filter(|(reason, _, _)| reason == "managed_ai_refund")
+                .map(|(_, delta, _)| *delta)
+                .collect::<Vec<_>>(),
+            vec![fixture.burn_amount],
+            "the leasing runtime's refusal gives the reserve back, got {rows:?}"
+        );
+        assert_eq!(
+            credit_balance(&fixture.pool, &fixture.org_id).await?,
+            fixture.reserved_balance + fixture.burn_amount
+        );
+        anyhow::Ok(())
+    })
+    .catch_unwind()
+    .await;
+    let cleanup = fixture.cleanup().await;
+    match outcome {
+        Ok(result) => result.and(cleanup),
+        Err(panic) => {
+            if let Err(error) = cleanup {
+                eprintln!(
+                    "[runtime-controller tests] fixture cleanup failed after a panic: {error:#}"
+                );
+            }
+            std::panic::resume_unwind(panic)
+        }
+    }
 }

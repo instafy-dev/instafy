@@ -59,6 +59,9 @@ use crate::{
 mod follow;
 #[cfg(test)]
 mod follow_tests;
+mod pages;
+#[cfg(test)]
+mod pages_tests;
 mod serve;
 mod sessions;
 #[cfg(test)]
@@ -71,6 +74,7 @@ mod thumbnail_tests;
 mod wake;
 
 pub(crate) use follow::{FollowBusMessage, FollowEnvelope, FollowHub};
+pub(crate) use pages::{add_space_pages, LeasedPages};
 use serve::PreviewServe;
 use sessions::PreviewOrigin;
 pub(crate) use sessions::{
@@ -162,6 +166,7 @@ pub(crate) fn router() -> Router<AppState> {
             "/projects/:project_id/previews/:preview_id/thumbnail",
             put(thumbnail::put_preview_thumbnail)
                 .get(thumbnail::get_preview_thumbnail)
+                .delete(thumbnail::delete_preview_thumbnail)
                 .layer(DefaultBodyLimit::max(
                     thumbnail::THUMBNAIL_UPLOAD_MAX_BODY_BYTES,
                 )),
@@ -271,6 +276,16 @@ struct CreatePreviewBody {
     /// be woken after the runtime sleeps; without it, it cannot.
     #[serde(default)]
     serve: Option<JsonValue>,
+    /// Show this site on the port even when the port's live preview shows
+    /// another site (`instafy preview open --replace`). Without it such an
+    /// open is refused (`409 port_in_use`): see [`ensure_port_shows_this_site`].
+    #[serde(default)]
+    replace: bool,
+    /// What the opener says of the folder the site is served from: `new` when its turn made the
+    /// folder, `existing` when the folder was there before that turn began. Only a `new` folder's
+    /// page is given to the chat its card goes to (see `pages`). An older CLI says neither.
+    #[serde(default, alias = "page_folder")]
+    page_folder: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -298,6 +313,11 @@ struct CreatePreviewResponse {
 struct PreviewReadyResponse {
     message_id: Uuid,
     health: Option<TunnelProbe>,
+    /// The page this card shows, as the space's record of its pages holds it: its folder and the
+    /// chat that made it, when the record says. Absent for a preview that records no folder (the
+    /// person's own site, or no start command) and when the record could not be written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page: Option<pages::OpenedPage>,
 }
 
 #[derive(Debug, Serialize)]
@@ -927,6 +947,7 @@ async fn post_preview(
         .map(PreviewServe::from_json)
         .transpose()
         .map_err(bad_request)?;
+    let page_folder = pages::PageFolder::parse(body.page_folder.as_deref()).map_err(bad_request)?;
     let requested_runtime_id = optional_uuid(body.runtime_id.as_ref(), "runtimeId")?;
     let requested_lease_id = optional_uuid(body.runtime_lease_id.as_ref(), "runtimeLeaseId")?;
     let conversation_id = optional_uuid(body.conversation_id.as_ref(), "conversationId")?;
@@ -1008,6 +1029,17 @@ async fn post_preview(
     // runtime's next lease.
     let tunnel_key = preview_tunnel_key(&runtime_id, port);
     ensure_preview_capacity(&state, &project_id, &runtime_id, &tunnel_key).await?;
+    if !body.replace {
+        ensure_port_shows_this_site(
+            &state.pool,
+            &project_id,
+            &tunnel_key,
+            port,
+            &title,
+            serve.as_ref(),
+        )
+        .await?;
+    }
 
     // What the preview routes trust lives in one controller-owned object
     // the generic tunnel routes can neither set nor drop.
@@ -1030,6 +1062,14 @@ async fn post_preview(
     let restartable = serve.is_some();
     if let Some(serve) = serve {
         preview.insert("serve".to_string(), serve.to_json());
+        // What the opener said of that folder, for the card's row in the space's record of its
+        // pages. Controller-owned too: the card is posted by another call.
+        if let Some(page_folder) = page_folder {
+            preview.insert(
+                pages::PAGE_FOLDER_KEY.to_string(),
+                json!(page_folder.as_str()),
+            );
+        }
     }
     let mut metadata = JsonMap::new();
     metadata.insert("localPort".to_string(), json!(port));
@@ -1146,6 +1186,74 @@ fn preview_tunnel_key(runtime_id: &Uuid, port: u16) -> String {
     format!("preview:{runtime_id}:{port}")
 }
 
+/// Refuse an open that would show another site on a port whose preview is
+/// live. A preview is keyed by its machine and port, so such an open would
+/// take that preview over: its card would show this site, and the card of
+/// the site it showed would stop. Another site is another title, or another
+/// folder its site was started from (when both record one). The error names
+/// the site that holds the port. An open that says it replaces that site
+/// (`replace`) does not come here.
+async fn ensure_port_shows_this_site(
+    pool: &PgPool,
+    project_id: &Uuid,
+    tunnel_key: &str,
+    port: u16,
+    title: &str,
+    serve: Option<&PreviewServe>,
+) -> ApiResult<()> {
+    let connection = pool
+        .get()
+        .await
+        .map_err(|error| internal_error(format!("failed to acquire connection: {error}")))?;
+    let row = connection
+        .query_opt(
+            "select * from runtime_tunnel_grants
+             where project_id = $1
+               and jsonb_typeof(metadata->'_instafyPreview') = 'object'
+               and metadata->'_instafyPreview'->>'tunnelKey' = $2
+               and not (metadata->'_instafyPreview' ? 'closedAt')
+               and lower(btrim(status)) not in ('revoked', 'expired', 'failed')
+               and expires_at > now()
+             order by created_at desc
+             limit 1",
+            &[project_id, &tunnel_key],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to load the port's preview: {error}")))?;
+    match row.as_ref().map(PreviewGrant::from_row) {
+        Some(held) => match port_held_by_another_site(&held, title, serve) {
+            Some(holder) => Err(port_in_use(port, &holder)),
+            None => Ok(()),
+        },
+        None => Ok(()),
+    }
+}
+
+/// The title of the live preview `held` when it shows another site than one
+/// titled `title` and started from `serve`'s folder, else None.
+fn port_held_by_another_site(
+    held: &PreviewGrant,
+    title: &str,
+    serve: Option<&PreviewServe>,
+) -> Option<String> {
+    let other_folder = match (held.serve(), serve) {
+        (Some(held), Some(serve)) => held.cwd != serve.cwd,
+        _ => false,
+    };
+    (held.title() != title || other_folder).then(|| held.title())
+}
+
+fn port_in_use(port: u16, holder: &str) -> (StatusCode, Json<ApiError>) {
+    (
+        StatusCode::CONFLICT,
+        Json(ApiError::with_details(
+            format!("Port {port} already shows '{holder}'."),
+            "port_in_use",
+            json!({ "port": port, "title": holder }),
+        )),
+    )
+}
+
 fn preview_tunnel_overrides(idempotency_key: String) -> TunnelRequestOverrides {
     TunnelRequestOverrides {
         idempotency_key: Some(idempotency_key),
@@ -1215,12 +1323,12 @@ async fn post_preview_ready(
         .get()
         .await
         .map_err(|error| internal_error(format!("failed to acquire connection: {error}")))?;
-    let transaction = connection
+    let mut transaction = connection
         .transaction()
         .await
         .map_err(|error| internal_error(format!("failed to start preview card: {error}")))?;
 
-    let target = match &caller {
+    let (target, conversation) = match &caller {
         PreviewCaller::Job { context, .. } => {
             let active_job = authorize_active_job_if_scoped(
                 &transaction,
@@ -1255,7 +1363,7 @@ async fn post_preview_ready(
                     .and_then(JsonValue::as_str)
                     .and_then(|value| Uuid::parse_str(value.trim()).ok())
             };
-            PreviewCardTarget {
+            let target = PreviewCardTarget {
                 conversation_id: active_job.conversation_id,
                 session_id: row
                     .get::<_, Option<Uuid>>("session_id")
@@ -1265,7 +1373,8 @@ async fn post_preview_ready(
                     .or_else(|| payload_uuid("prompt_id")),
                 run_id: row.get("run_id"),
                 job_id: Some(active_job.job_id),
-            }
+            };
+            (target, conversation)
         }
         PreviewCaller::Machine { .. } | PreviewCaller::Human(_) => {
             let conversation_id = grant
@@ -1280,15 +1389,22 @@ async fn post_preview_ready(
                 caller.conversation_context().as_ref(),
             )
             .await?;
-            PreviewCardTarget {
+            let target = PreviewCardTarget {
                 conversation_id,
                 session_id: conversation.session_id,
                 prompt_id: None,
                 run_id: None,
                 job_id: None,
-            }
+            };
+            (target, conversation)
         }
     };
+    // The page this card shows, for the space's record of its pages: the folder its site is
+    // served from, and what the opener said of that folder.
+    let page_serve = grant.serve();
+    let page_folder = pages::PageFolder::parse(grant.preview_str(pages::PAGE_FOLDER_KEY))
+        .ok()
+        .flatten();
 
     // One card per (preview, run): the row lock serializes concurrent calls.
     let locked = transaction
@@ -1311,11 +1427,16 @@ async fn post_preview_ready(
         .and_then(JsonValue::as_str)
         .and_then(|value| Uuid::parse_str(value).ok());
     if let Some(message_id) = existing {
+        let page = pages::opened_page(&mut transaction, &project_id, page_serve.as_ref()).await;
         transaction
             .commit()
             .await
             .map_err(|error| internal_error(format!("failed to finish preview card: {error}")))?;
-        return Ok(Json(PreviewReadyResponse { message_id, health }));
+        return Ok(Json(PreviewReadyResponse {
+            message_id,
+            health,
+            page,
+        }));
     }
 
     let title = grant.title();
@@ -1361,6 +1482,17 @@ async fn post_preview_ready(
         )
         .await
         .map_err(|error| internal_error(format!("failed to record preview card: {error}")))?;
+    // The page's row in the space's record of its pages: this card's chat made the page when its
+    // turn made the folder, and otherwise the chat the row holds stays.
+    let page = pages::record_opened_page(
+        &mut transaction,
+        &project_id,
+        page_serve.as_ref(),
+        &title,
+        &conversation,
+        page_folder,
+    )
+    .await;
     transaction
         .commit()
         .await
@@ -1370,6 +1502,7 @@ async fn post_preview_ready(
     Ok(Json(PreviewReadyResponse {
         message_id: message.id,
         health,
+        page,
     }))
 }
 
@@ -1687,6 +1820,24 @@ async fn get_preview(
     Ok(Json(response))
 }
 
+/// A preview closed on purpose shows no picture while it is closed (`GET`
+/// and the picture route both leave it out). One whose card can start it
+/// again keeps the picture and its page description for that: once a wake
+/// brings the same site back, its card shows them again, as it did before
+/// the stop, instead of a bare title until the next `instafy preview open`.
+/// A preview that cannot come back forgets them now.
+async fn forget_closed_preview_picture(state: &AppState, project_id: &Uuid, grant: &PreviewGrant) {
+    if grant.restartable() {
+        return;
+    }
+    thumbnail::delete_preview_thumbnails(
+        &state.pool,
+        project_id,
+        std::slice::from_ref(&grant.record.tunnel_id),
+    )
+    .await;
+}
+
 #[instrument(skip(state, headers))]
 async fn post_preview_close(
     State(state): State<AppState>,
@@ -1728,12 +1879,7 @@ async fn post_preview_close(
         // and that nobody still presents it.
         revoke_preview_sessions_for_tunnel(&state.pool, &grant.record.tunnel_id).await;
         mark_preview_closed(&state.pool, &grant.record.id).await?;
-        thumbnail::delete_preview_thumbnails(
-            &state.pool,
-            &project_id,
-            std::slice::from_ref(&grant.record.tunnel_id),
-        )
-        .await;
+        forget_closed_preview_picture(&state, &project_id, &grant).await;
         state
             .follow
             .end_preview(&grant.record.tunnel_id, follow::EndReason::Closed);
@@ -1745,12 +1891,7 @@ async fn post_preview_close(
             .ok_or_else(|| not_found("preview not found"))?;
     revoke_tunnel_record(&state, record, None).await?;
     mark_preview_closed(&state.pool, &grant.record.id).await?;
-    thumbnail::delete_preview_thumbnails(
-        &state.pool,
-        &project_id,
-        std::slice::from_ref(&grant.record.tunnel_id),
-    )
-    .await;
+    forget_closed_preview_picture(&state, &project_id, &grant).await;
     // A closed preview has nothing left to present.
     state
         .follow
@@ -1887,11 +2028,16 @@ async fn retire_superseded_previews(
     })?;
     drop(connection);
 
-    let retired_tunnels: Vec<String> = retired
-        .iter()
-        .map(|grant| grant.tunnel_id.clone())
-        .collect();
-    thumbnail::delete_preview_thumbnails(&state.pool, project_id, &retired_tunnels).await;
+    // The grants closed just now, and earlier ones closed before the broker
+    // replaced their tunnel, which kept their pictures for a wake that can no
+    // longer bring them back.
+    thumbnail::delete_replaced_preview_thumbnails(
+        &state.pool,
+        project_id,
+        tunnel_key,
+        successor_tunnel_id,
+    )
+    .await;
     for grant in &retired {
         tracing::info!(
             %project_id,

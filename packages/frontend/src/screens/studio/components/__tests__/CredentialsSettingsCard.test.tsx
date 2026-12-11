@@ -29,11 +29,18 @@ const mocks = vi.hoisted(() => ({
   getCredentialRequirements: vi.fn(),
   listAgents: vi.fn(),
   listCredentials: vi.fn(),
+  renameCredential: vi.fn(),
   revokeCredential: vi.fn(),
   setDefaultCredential: vi.fn(),
   showStatus: vi.fn(),
   testCredential: vi.fn(),
   updateAgent: vi.fn(),
+  openPanelTab: vi.fn(),
+  requestUrlPush: vi.fn(),
+}));
+
+vi.mock("../../../../workspace/WorkspaceTabsProvider", () => ({
+  useWorkspaceTabs: () => ({ openPanelTab: mocks.openPanelTab, requestUrlPush: mocks.requestUrlPush }),
 }));
 
 vi.mock("../../../../providers/AuthProvider", () => ({
@@ -66,6 +73,7 @@ vi.mock("../../../../sdk/instafy", () => ({
       createCodex: mocks.createCodexCredential,
       getRequirements: mocks.getCredentialRequirements,
       list: mocks.listCredentials,
+      rename: mocks.renameCredential,
       revoke: mocks.revokeCredential,
       setDefault: mocks.setDefaultCredential,
       test: mocks.testCredential,
@@ -159,11 +167,14 @@ describe("CredentialsSettingsCard", () => {
     mocks.getCredentialRequirements.mockReset();
     mocks.listAgents.mockReset();
     mocks.listCredentials.mockReset();
+    mocks.renameCredential.mockReset();
     mocks.revokeCredential.mockReset();
     mocks.setDefaultCredential.mockReset();
     mocks.showStatus.mockReset();
     mocks.testCredential.mockReset();
     mocks.updateAgent.mockReset();
+    mocks.openPanelTab.mockReset();
+    mocks.requestUrlPush.mockReset();
 
     mocks.listCredentials.mockResolvedValue({
       success: true,
@@ -364,6 +375,33 @@ describe("CredentialsSettingsCard", () => {
     expect(saved.compareDocumentPosition(choice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it.each([
+    ["can't reach it", "proxy request failed: connection refused", "Instafy can't reach its AI service right now."],
+    ["gives no reason", " ", "Instafy couldn't check its AI service right now."],
+  ])("calls the AI service a service, not a runtime, when the check %s", async (_case, error, detail) => {
+    mocks.getCredentialRequirements.mockResolvedValue({ ...managedRequirements, success: false, managedAi: null, error });
+    await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+    const summary = container.querySelector('[data-testid="credentials-ai-mode-summary"]');
+    expect(summary?.textContent).toContain("Could not check the default connection.");
+    expect(summary?.textContent).toContain(detail);
+    expect(summary?.textContent).not.toMatch(/runtime/i);
+  });
+
+  it("points keys for agents' commands to Secrets, after the providers, and opens Secrets", async () => {
+    await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+    const pointer = container.querySelector('[data-testid="credentials-secrets-pointer"]')!;
+    expect(pointer.textContent).toBe("Keys and tokens your agents' commands need, like GITHUB_TOKEN, go in Secrets.");
+    const lastProvider = container.querySelector('[data-testid="credentials-provider-choice-gemini"]')!;
+    expect(lastProvider.compareDocumentPosition(pointer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(pointer.closest('[aria-label="Available AI connections"]')).toBeNull();
+    await act(async () => pointer.querySelector<HTMLButtonElement>('[data-testid="credentials-secrets-pointer-link"]')!.click());
+    expect(mocks.requestUrlPush).toHaveBeenCalledOnce();
+    expect(mocks.openPanelTab).toHaveBeenCalledExactlyOnceWith("secrets", { activate: true });
+
+    await act(async () => { root.render(<CredentialsSettingsCard section="agents" />); await flush(); });
+    expect(container.querySelector('[data-testid="credentials-secrets-pointer"]')).toBeNull();
+  });
+
   it("does not label managed AI unavailable while requirements are still loading", async () => {
     mocks.getCredentialRequirements.mockReturnValue(new Promise(() => {}));
     await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
@@ -494,12 +532,93 @@ describe("CredentialsSettingsCard", () => {
     expect(mocks.updateAgent).toHaveBeenCalledOnce();
   });
 
-  it("restores the bot fallback when removing an existing picture", async () => {
+  it("gives a bot whose picture is removed the default face, never its id", async () => {
     await renderAgent({ ...inheritedAgent, avatarSeed: "https://storage.example/old.png" }); await openAgent();
+    // Behind the picture waits the face the owner's picture-less bots wear
+    // least, counting down from 8: here no other bot wears one.
+    expect(mocks.agentProfileProps?.face).toBe(8);
+    await act(async () => mocks.agentProfileProps!.onAvatarImageUrlChange(""));
+    await saveProfile();
+    expect(mocks.updateAgent.mock.lastCall?.[1]).toMatchObject({ avatarSeed: "hatchling:8" });
+    expect(mocks.uploadPicture).not.toHaveBeenCalled();
+    // Or the face picked once the picture is gone.
+    await openAgent();
+    await act(async () => {
+      mocks.agentProfileProps!.onAvatarImageUrlChange("");
+      mocks.agentProfileProps!.onFaceChange!(2);
+    });
+    await saveProfile();
+    expect(mocks.updateAgent.mock.lastCall?.[1]).toMatchObject({ avatarSeed: "hatchling:2" });
+  });
+
+  it("keeps Octo on its own tile: no faces to pick, and its picture removed resets its seed to its id", async () => {
+    await renderAgent({ ...inheritedAgent, handle: "octo", avatarSeed: "https://storage.example/octo.png" });
+    await openAgent("octo");
+    expect(mocks.agentProfileProps?.face).toBeNull();
     await act(async () => mocks.agentProfileProps!.onAvatarImageUrlChange(""));
     await saveProfile();
     expect(mocks.updateAgent.mock.lastCall?.[1]).toMatchObject({ avatarSeed: inheritedAgent.id });
-    expect(mocks.uploadPicture).not.toHaveBeenCalled();
+  });
+
+  it("saves the face picked for a bot, and leaves the seed of a bot whose face nobody touched", async () => {
+    await renderAgent(); await openAgent();
+    // An older bot wears its seed's face (helper is 6) until one is picked.
+    expect(mocks.agentProfileProps?.face).toBe(6);
+    await act(async () => mocks.agentProfileProps!.onBioChange!("Only the about changes."));
+    await saveProfile();
+    expect(mocks.updateAgent.mock.lastCall?.[1].avatarSeed).toBeUndefined();
+    await openAgent();
+    await act(async () => mocks.agentProfileProps!.onFaceChange!(6));
+    expect(mocks.agentProfileProps?.dirty).toBe(false);
+    await act(async () => mocks.agentProfileProps!.onFaceChange!(3));
+    expect(mocks.agentProfileProps?.dirty).toBe(true);
+    await saveProfile();
+    expect(mocks.updateAgent.mock.lastCall?.[1]).toMatchObject({ avatarSeed: "hatchling:3" });
+  });
+
+  it("starts a new bot on the face its owner's bots wear least, counting down from 8, and saves the one picked", async () => {
+    mocks.listAgents.mockResolvedValue({ success: true, agents: [
+      { ...inheritedAgent, id: "octo-id", handle: "octo", avatarSeed: "octo" },
+      { ...inheritedAgent, id: "bot-8", handle: "eight", avatarSeed: "hatchling:8" },
+      { ...inheritedAgent, id: "bot-7", handle: "seven", avatarSeed: "hatchling:7" },
+      { ...inheritedAgent, id: "bot-pic", handle: "pic", avatarSeed: "https://storage.example/pic.png" },
+    ] });
+    mocks.createAgent.mockImplementation(async (body: { avatarSeed?: string }) => ({
+      success: true, agent: { ...inheritedAgent, id: "new-bot", handle: "writer", avatarSeed: body.avatarSeed ?? "new-bot" },
+    }));
+    await act(async () => { root.render(<CredentialsSettingsCard section="agents" />); await flush(); });
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="bots-create"]')!.click());
+    // Octo and a picture wear no hatchling, and 8 and 7 are taken: 6.
+    expect(mocks.agentProfileProps?.face).toBe(6);
+    await act(async () => {
+      mocks.agentProfileProps!.onHandleChange("@writer");
+      mocks.agentProfileProps!.onFaceChange!(2);
+    });
+    expect(mocks.agentProfileProps?.face).toBe(2);
+    await saveProfile();
+    expect(mocks.createAgent.mock.lastCall?.[0]).toMatchObject({ handle: "writer", avatarSeed: "hatchling:2" });
+    // The controller kept the face, so nothing follows the create.
+    expect(mocks.updateAgent).not.toHaveBeenCalled();
+    expect(mocks.showStatus).toHaveBeenCalledWith("Agent created: @writer", "success", 3000);
+  });
+
+  it("asks before discarding a new bot whose only change is its face", async () => {
+    mocks.listAgents.mockResolvedValue({ success: true, agents: [inheritedAgent] });
+    const router = createMemoryRouter([{ path: "*", element: <StudioDraftsProvider><StudioDraftNavigationGuard>
+      <CredentialsSettingsCard section="agents" />
+    </StudioDraftNavigationGuard></StudioDraftsProvider> }], { initialEntries: ["/studio?panel=ai"] });
+    await act(async () => { root.render(<RouterProvider router={router} />); await flush(); });
+    const create = async () => act(async () => container.querySelector<HTMLButtonElement>('[data-testid="bots-create"]')!.click());
+    // The default face alone is no draft.
+    await create();
+    await act(async () => mocks.agentProfileProps!.onClose());
+    expect(mocks.agentProfileProps?.isOpen).toBe(false);
+    await create();
+    await act(async () => mocks.agentProfileProps!.onFaceChange!(1));
+    await act(async () => mocks.agentProfileProps!.onClose());
+    expect(mocks.agentProfileProps?.isOpen).toBe(true);
+    expect(document.querySelector('[role="dialog"][aria-label="Unfinished work"]')).not.toBeNull();
+    router.dispose();
   });
 
   it("does not carry a pending photo save into another account", async () => {
@@ -652,8 +771,21 @@ describe("CredentialsSettingsCard", () => {
     expect(mocks.agentProfileProps!.mode).toBe("create");
     const model = mocks.agentProfileProps!.modelId;
     await saveProfile();
-    expect(mocks.createAgent.mock.lastCall?.[0]).toMatchObject({ credentialId: oldCredential.id, model });
-    expect(mocks.updateAgent).not.toHaveBeenCalled();
+    expect(mocks.createAgent.mock.lastCall?.[0]).toMatchObject({ credentialId: oldCredential.id, model, avatarSeed: "hatchling:8" });
+    // Without a handle the controller names the bot after its connection and
+    // seeds it with its own id, so the face the editor showed follows in a
+    // save of its own, which pins no credential or model.
+    expect(mocks.updateAgent).toHaveBeenCalledExactlyOnceWith(inheritedAgent.id, { avatarSeed: "hatchling:8" });
+  });
+
+  it("says so when a new bot's face does not save after it", async () => {
+    mocks.createAgent.mockResolvedValue({ success: true, agent: inheritedAgent });
+    await renderAgent();
+    mocks.updateAgent.mockResolvedValue({ success: false, error: "Try again" });
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="bots-create"]')!.click());
+    await saveProfile();
+    expect(mocks.showStatus).toHaveBeenLastCalledWith("Agent created: @helper, but its picture or face did not save.", "error", 4500);
+    expect(mocks.agentProfileProps?.isOpen).toBe(false);
   });
 
   it("shows failed auth.json test feedback and an explicit reconnect action", async () => {
@@ -720,11 +852,14 @@ describe("CredentialsSettingsCard", () => {
     await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
     const trigger = container.querySelector<HTMLButtonElement>('[data-testid="credentials-connection-menu-cred-old"]')!;
     await act(async () => { trigger.focus(); trigger.click(); });
-    expect(Array.from(document.querySelectorAll('[role="menuitem"]')).map(item => item.textContent)).toEqual(["Test", "Replace…", "Remove…"]);
+    expect(Array.from(document.querySelectorAll('[role="menuitem"]')).map(item => item.textContent)).toEqual(["Test", "Rename…", "Replace…", "Remove…"]);
     const replace = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(item => item.textContent === "Replace…")!;
     expect(replace).toBeDefined();
     await act(async () => replace.click());
-    expect(mocks.openConnectModalToReplace).toHaveBeenCalledExactlyOnceWith({ id: "cred-old", label: "Review API key" }, provider);
+    expect(mocks.openConnectModalToReplace).toHaveBeenCalledExactlyOnceWith(
+      { id: "cred-old", label: "Review API key", savedLabel: "Review API key" },
+      provider,
+    );
     expect(document.querySelector('[role="menu"]')).toBeNull();
   });
 
@@ -739,12 +874,12 @@ describe("CredentialsSettingsCard", () => {
     await act(async () => { trigger.focus(); trigger.click(); });
     const menuItem = (name: string) => Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(item => item.textContent === name)!;
     const actionLabels = () => Array.from(document.querySelectorAll('[role="menuitem"]')).map(item => item.textContent);
-    expect(actionLabels()).toEqual(["Make default", "Test", "Replace…", "Remove…"]);
+    expect(actionLabels()).toEqual(["Make default", "Test", "Rename…", "Replace…", "Remove…"]);
     await act(async () => { menuItem("Test").focus(); menuItem("Test").click(); });
     expect(document.querySelector('[role="menu"]')).toBeNull();
     expect(container.querySelector('[data-testid="credentials-connection-row-cred-old"] [role="status"]')?.textContent).toBe("Testing…");
     await act(async () => trigger.click());
-    expect(actionLabels()).toEqual(["Make default", "Test", "Replace…", "Remove…"]);
+    expect(actionLabels()).toEqual(["Make default", "Test", "Rename…", "Replace…", "Remove…"]);
     expect(menuItem("Test").getAttribute("aria-disabled")).toBe("true");
     expect(menuItem("Replace…").getAttribute("aria-disabled")).toBe("true");
     await act(async () => { menuItem("Test").click(); menuItem("Replace…").click(); });
@@ -753,7 +888,7 @@ describe("CredentialsSettingsCard", () => {
     const guidance = "This key could not be verified. Check the account and enter a replacement key before retrying.";
     await act(async () => { finishTest({ success: false, error: guidance }); await flush(); });
     expect(container.querySelector('[data-testid="credentials-connection-row-cred-old"] [role="status"]')?.textContent).toContain(guidance);
-    expect(actionLabels()).toEqual(["Make default", "Test", "Replace…", "Remove…"]);
+    expect(actionLabels()).toEqual(["Make default", "Test", "Rename…", "Replace…", "Remove…"]);
     expect(document.querySelector('[role="menu"]')?.textContent).not.toContain(guidance);
     expect(menuItem("Test").hasAttribute("aria-disabled")).toBe(false);
     expect(menuItem("Replace…").hasAttribute("aria-disabled")).toBe(false);
@@ -765,7 +900,253 @@ describe("CredentialsSettingsCard", () => {
     await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
     await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="credentials-connection-menu-cred-old"]')!.click());
     const labels = Array.from(document.querySelectorAll('[role="menuitem"]')).map(item => item.textContent);
-    expect(labels).toEqual(["Test", "Reconnect auth.json…", "Remove…"]);
+    expect(labels).toEqual(["Test", "Rename…", "Reconnect auth.json…", "Remove…"]);
+  });
+
+  describe("Rename", () => {
+    const field = () =>
+      container.querySelector<HTMLInputElement>('[data-testid="credentials-connection-name-field-cred-old-input"]');
+    const row = () => container.querySelector('[data-testid="credentials-connection-row-cred-old"]');
+    const renameButton = () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="credentials-connection-rename-cred-old"]');
+
+    /** Past the field's focus, which waits a frame, and every answer already given. */
+    const settle = () =>
+      new Promise<void>((resolve) => window.requestAnimationFrame(() => window.setTimeout(resolve, 0)));
+
+    async function typeName(value: string) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field(), value);
+        field()?.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+
+    async function press(key: string) {
+      await act(async () => {
+        field()?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        await settle();
+      });
+    }
+
+    async function clickInField(control: "save" | "cancel") {
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(`[data-testid="credentials-connection-name-field-cred-old-${control}"]`)!
+          .click();
+        await settle();
+      });
+    }
+
+    async function startRename() {
+      await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+      await act(async () => { renameButton()!.click(); await settle(); });
+    }
+
+    it("turns the name into a labelled field that saves on Enter and reloads the list", async () => {
+      await startRename();
+      const input = field()!;
+      expect(input.value).toBe("Browser upload");
+      expect(input.getAttribute("aria-label")).toBe("New name for Browser upload");
+      expect(document.activeElement).toBe(input);
+      // The row's other actions wait until the name is saved or the edit is cancelled.
+      expect(container.querySelector('[data-testid="credentials-connection-test-cred-old"]')).toBeNull();
+
+      const renamed = { ...oldCredential, label: "Work plan" };
+      mocks.renameCredential.mockResolvedValue({ success: true, credential: renamed });
+      mocks.listCredentials.mockResolvedValue({ success: true, credentials: [renamed] });
+      const listsBefore = mocks.listCredentials.mock.calls.length;
+      await typeName("  Work plan ");
+      await press("Enter");
+
+      expect(mocks.renameCredential).toHaveBeenCalledExactlyOnceWith("cred-old", "Work plan");
+      expect(field()).toBeNull();
+      expect(row()?.textContent).toContain("Work plan");
+      expect(mocks.listCredentials.mock.calls.length).toBe(listsBefore + 1);
+      expect(document.activeElement).toBe(renameButton());
+    });
+
+    it("shows a refusal under the field in plain words and keeps the draft", async () => {
+      await startRename();
+      const refusal = "Leave the email address out of the name. Teammates see it on this connection's agent.";
+      mocks.renameCredential.mockResolvedValue({
+        success: false,
+        error: refusal,
+        code: "credential_label_has_email",
+        status: 400,
+      });
+      await typeName("ann@example.com");
+      await clickInField("save");
+
+      const alert = row()?.querySelector('[role="alert"]');
+      expect(alert?.textContent).toBe(refusal);
+      expect(field()?.value).toBe("ann@example.com");
+      expect(field()?.getAttribute("aria-invalid")).toBe("true");
+      expect(field()?.getAttribute("aria-describedby")).toBe(alert?.id);
+      // Editing the name clears what was refused.
+      await typeName("Work plan");
+      expect(row()?.querySelector('[role="alert"]')).toBeNull();
+
+      // A refusal the controller does not word for people reads simply.
+      mocks.renameCredential.mockResolvedValue({ success: false, error: "credential not found", status: 404 });
+      await press("Enter");
+      expect(row()?.querySelector('[role="alert"]')?.textContent).toBe(
+        "This connection was removed, so it can't be renamed.",
+      );
+    });
+
+    it("cancels on Escape, and saves nothing for a name that reads as before", async () => {
+      await startRename();
+      await typeName("Something else");
+      await press("Escape");
+      expect(field()).toBeNull();
+      expect(row()?.textContent).toContain("Browser upload");
+      expect(document.activeElement).toBe(renameButton());
+
+      await act(async () => { renameButton()!.click(); await settle(); });
+      await typeName(" Browser upload ");
+      await press("Enter");
+      expect(field()).toBeNull();
+      expect(mocks.renameCredential).not.toHaveBeenCalled();
+    });
+
+    it("opens from the narrow-screen menu and gives focus back to it", async () => {
+      await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+      const trigger = container.querySelector<HTMLButtonElement>('[data-testid="credentials-connection-menu-cred-old"]')!;
+      await act(async () => { trigger.focus(); trigger.click(); });
+      const rename = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+        (item) => item.textContent === "Rename…",
+      )!;
+      await act(async () => { rename.click(); await settle(); });
+      expect(document.querySelector('[role="menu"]')).toBeNull();
+      expect(field()?.value).toBe("Browser upload");
+      expect(document.activeElement).toBe(field());
+      await clickInField("cancel");
+      expect(field()).toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector('[data-testid="credentials-connection-menu-cred-old"]'),
+      );
+    });
+
+    it("is not offered on Instafy AI's row", async () => {
+      mocks.getCredentialRequirements.mockResolvedValue({ ...managedRequirements, hasDefaultCredential: true });
+      await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+      const managed = container.querySelector('[data-testid="credentials-connection-row-managed-ai"]');
+      expect(managed).not.toBeNull();
+      expect(managed?.querySelector('[aria-label^="Rename"]')).toBeNull();
+      expect(renameButton()).not.toBeNull();
+    });
+
+    it("does not send a name the controller would refuse", async () => {
+      await startRename();
+      await typeName("ann@example.com");
+      await press("Enter");
+      expect(mocks.renameCredential).not.toHaveBeenCalled();
+      expect(row()?.querySelector('[role="alert"]')?.textContent).toBe(
+        "Leave the email address out of the name. Teammates see it on this connection's agent.",
+      );
+      await typeName("Chat\u200BGPT");
+      await press("Enter");
+      expect(mocks.renameCredential).not.toHaveBeenCalled();
+      expect(row()?.querySelector('[role="alert"]')?.textContent).toBe(
+        "Use a name of 1 to 60 characters on one line.",
+      );
+    });
+
+    it("keeps the field to 60 characters counted as code points, so 60 emoji fit", async () => {
+      await startRename();
+      await typeName("😀".repeat(61));
+      expect(field()?.value).toBe("😀".repeat(60));
+      expect(field()?.hasAttribute("maxlength")).toBe(false);
+    });
+
+    it("leaves Enter and Escape to an input method that is composing", async () => {
+      await startRename();
+      await typeName("Work plan");
+      for (const key of ["Enter", "Escape"]) {
+        await act(async () => {
+          const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+          Object.defineProperty(event, "isComposing", { value: true });
+          field()?.dispatchEvent(event);
+          await settle();
+        });
+        expect(field()?.value).toBe("Work plan");
+      }
+      expect(mocks.renameCredential).not.toHaveBeenCalled();
+    });
+
+    it("a save that ends late leaves another row's field open", async () => {
+      const second = { ...oldCredential, id: "cred-second", label: "Second", isDefault: false };
+      mocks.listCredentials.mockResolvedValue({ success: true, credentials: [oldCredential, second] });
+      let finishSave!: (result: unknown) => void;
+      mocks.renameCredential.mockReturnValue(new Promise((resolve) => { finishSave = resolve; }));
+      await startRename();
+      await typeName("Work plan");
+      await press("Enter");
+      expect(mocks.renameCredential).toHaveBeenCalledOnce();
+
+      // The first save is still on its way when the person renames the second row.
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('[data-testid="credentials-connection-rename-cred-second"]')!.click();
+        await settle();
+      });
+      const secondField = () =>
+        container.querySelector<HTMLInputElement>('[data-testid="credentials-connection-name-field-cred-second-input"]');
+      expect(secondField()?.value).toBe("Second");
+
+      const renamed = { ...oldCredential, label: "Work plan" };
+      mocks.listCredentials.mockResolvedValue({ success: true, credentials: [renamed, second] });
+      await act(async () => {
+        finishSave({ success: true, credential: renamed });
+        await settle();
+      });
+      expect(row()?.textContent).toContain("Work plan");
+      expect(secondField()?.value).toBe("Second");
+    });
+  });
+
+  describe("Sign in again", () => {
+    const deviceSignIn = {
+      ...oldCredential,
+      id: "cred-chatgpt",
+      label: "ChatGPT",
+      metadata: { source: "device_code", account_id: "acct_9876543210" },
+    };
+
+    it("replaces a ChatGPT device sign-in from the ChatGPT step, keeping it as the target", async () => {
+      mocks.listCredentials.mockResolvedValue({ success: true, credentials: [deviceSignIn] });
+      await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+      const button = container.querySelector<HTMLButtonElement>(
+        '[data-testid="credentials-connection-sign-in-again-cred-chatgpt"]',
+      )!;
+      expect(button.textContent).toBe("Sign in again");
+      // The auth.json reconnect stays beside it.
+      expect(container.querySelector('[data-testid="credentials-connection-reconnect-cred-chatgpt"]')).not.toBeNull();
+      await act(async () => button.click());
+      expect(mocks.openConnectModalToReplace).toHaveBeenCalledExactlyOnceWith(
+        { id: "cred-chatgpt", label: "ChatGPT", savedLabel: "ChatGPT" },
+        "codex",
+      );
+
+      const trigger = container.querySelector<HTMLButtonElement>('[data-testid="credentials-connection-menu-cred-chatgpt"]')!;
+      await act(async () => { trigger.focus(); trigger.click(); });
+      const labels = Array.from(document.querySelectorAll('[role="menuitem"]')).map((item) => item.textContent);
+      expect(labels).toEqual(["Test", "Rename…", "Sign in again…", "Reconnect auth.json…", "Remove…"]);
+      const item = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+        (entry) => entry.textContent === "Sign in again…",
+      )!;
+      await act(async () => item.click());
+      expect(mocks.openConnectModalToReplace).toHaveBeenCalledTimes(2);
+      expect(mocks.openConnectModalToReplace).toHaveBeenLastCalledWith(
+        { id: "cred-chatgpt", label: "ChatGPT", savedLabel: "ChatGPT" },
+        "codex",
+      );
+    });
+
+    it("is not offered on an uploaded auth.json, which reconnects in place", async () => {
+      await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+      expect(container.querySelector('[data-testid="credentials-connection-sign-in-again-cred-old"]')).toBeNull();
+      expect(container.querySelector('[data-testid="credentials-connection-reconnect-cred-old"]')).not.toBeNull();
+    });
   });
 
   it("shows needs-reconnect feedback for structured expired ChatGPT credentials", async () => {
@@ -844,5 +1225,29 @@ describe("CredentialsSettingsCard", () => {
     });
     expect(mocks.revokeCredential).toHaveBeenCalledWith("cred-old");
     expect(mocks.showStatus).toHaveBeenCalledWith("Credential reconnected.", "success", 3000);
+  });
+
+  it.each([
+    ["Work plan", "Work plan"],
+    // Saved before the rules: reconnecting must not be refused for its name.
+    ["ann@example.com", "Browser upload"],
+    [null, "Browser upload"],
+  ])("reconnects auth.json named %j as %j", async (saved, sent) => {
+    mocks.listCredentials.mockResolvedValue({ success: true, credentials: [{ ...oldCredential, label: saved }] });
+    mocks.createCodexCredential.mockResolvedValue({ success: true, credentialId: "cred-new" });
+    mocks.revokeCredential.mockResolvedValue({ success: true });
+    await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="credentials-connection-reconnect-cred-old"]')!.click();
+      await flush();
+    });
+    const input = container.querySelector<HTMLInputElement>('[data-testid="credentials-reconnect-auth-json-input"]')!;
+    const file = { text: vi.fn().mockResolvedValue(JSON.stringify({ tokens: { access_token: "new-token" } })) };
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await act(async () => {
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      await flush();
+    });
+    expect(mocks.createCodexCredential.mock.lastCall?.[0]).toMatchObject({ label: sent });
   });
 });

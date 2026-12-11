@@ -123,6 +123,48 @@ describe("RunFailureMessageBody", () => {
     expect(details?.className.split(/\s+/)).toContain("bg-transparent");
   });
 
+  // A local test: a browser turn's failure block read "Octo couldn't open a page
+  // in the browser, so this turn stopped.", and its Details opened that same
+  // sentence again above the steps.
+  it("never repeats its own sentence in Details", async () => {
+    const SENTENCE = "Octo didn't open a page in the browser, so this turn stopped.";
+    const plain = createMessage({ ...FAILURE, id: "plain", content: SENTENCE });
+    expect(presentationFor(plain).friendlyText).toBe(SENTENCE);
+    const steps = <div data-testid="turn-steps">Tried opening roborock.com</div>;
+    await act(async () => {
+      root.render(
+        <RunFailureRetryProvider value={contextValue()}>
+          <RunFailureMessageBody message={plain} presentation={presentationFor(plain)} steps={steps} />
+        </RunFailureRetryProvider>,
+      );
+    });
+    await act(async () => {
+      query("run-failure-details-toggle")?.click();
+    });
+    expect(query("run-failure-details")).toBeNull();
+    expect(container.querySelector('[data-testid="turn-steps"]')).not.toBeNull();
+    expect(container.textContent?.split(SENTENCE)).toHaveLength(2);
+
+    const remount = async () => {
+      await act(async () => {
+        root.unmount();
+      });
+      root = createRoot(container);
+    };
+    // With nothing else to show, there is no Details to open.
+    await remount();
+    await render(contextValue(), plain);
+    expect(query("run-failure-details-toggle")).toBeNull();
+
+    // A raw text that says more than the sentence is still there.
+    await remount();
+    await render(contextValue());
+    await act(async () => {
+      query("run-failure-details-toggle")?.click();
+    });
+    expect(query("run-failure-details")?.textContent).toBe(PROVIDER_RATE_LIMITED);
+  });
+
   it("gives Connect AI the same hit area on a missing credential", async () => {
     const onConnectAi = vi.fn();
     const needsAi = createMessage({ ...FAILURE, content: "credential not found" });
@@ -158,13 +200,42 @@ describe("RunFailureMessageBody", () => {
       metadata: { ...FAILURE.metadata, aiAccessMode: "byoc" },
     });
     await render(contextValue({ onConnectAi }), own);
-    expect(container.textContent).toContain("Your AI provider account has reached its usage limit");
+    expect(container.textContent).toContain("Your AI account has reached its usage limit");
     expect(container.textContent).toContain("Oct 23rd, 2026 8:40 AM");
     expect(query("run-failure-retry")).toBeNull();
     await act(async () => {
       query("run-failure-manage-ai")?.click();
     });
     expect(onConnectAi).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Manage AI beside Try again when the person's own AI refused the sign-in", async () => {
+    const onConnectAi = vi.fn();
+    const refused =
+      "unexpected status 424 Failed Dependency: Upstream credentials could not be refreshed., url: http://proxy:8789/v1/responses";
+    const own = createMessage({
+      ...FAILURE,
+      content: refused,
+      metadata: { ...FAILURE.metadata, aiAccessMode: "byoc" },
+    });
+    await render(contextValue({ onConnectAi }), own);
+    expect(container.querySelector("p")?.textContent).toBe("Your AI connection needs you to sign in again.");
+    expect(query("run-failure-retry")?.textContent).toBe("Try again");
+    expect(query("run-failure-manage-ai")?.className.split(/\s+/)).toContain("pointer-coarse:min-h-11");
+    await act(async () => {
+      query("run-failure-manage-ai")?.click();
+    });
+    expect(onConnectAi).toHaveBeenCalledTimes(1);
+
+    const managed = createMessage({
+      ...FAILURE,
+      content: refused,
+      metadata: { ...FAILURE.metadata, aiAccessMode: "managed" },
+    });
+    await render(contextValue({ onConnectAi }), managed);
+    expect(container.querySelector("p")?.textContent).toBe("Instafy AI isn't answering right now.");
+    expect(query("run-failure-retry")?.textContent).toBe("Try again");
+    expect(query("run-failure-manage-ai")).toBeNull();
   });
 
   it("shows a pending spinner on Try again while its resend is in flight", async () => {
@@ -200,6 +271,17 @@ describe("RunFailureMessageBody", () => {
 
     expect(query("run-failure-retry")).toBeNull();
     expect(query("run-failure-retried")?.textContent).toBe("Retried");
+    expect(query("run-failure-details-toggle")).not.toBeNull();
+  });
+
+  // A resend that cannot go out from this card (a hand-back the controller
+  // refused) withdraws Try again: nothing was sent, so it never reads
+  // Retried, and Details stays.
+  it("shows neither Try again nor Retried once Try again is withdrawn", async () => {
+    await render(contextValue({ isRetryWithdrawn: () => true }));
+
+    expect(query("run-failure-retry")).toBeNull();
+    expect(query("run-failure-retried")).toBeNull();
     expect(query("run-failure-details-toggle")).not.toBeNull();
   });
 
@@ -254,6 +336,54 @@ describe("RunFailureMessageBody", () => {
     focus.mockRestore();
   });
 
+  // A failure whose Details would only repeat its sentence has none: focus
+  // goes to "Retried" itself, never to the page.
+  it("moves focus from a pressed Try again to Retried when there is no Details", async () => {
+    const plain = createMessage({
+      ...FAILURE,
+      id: "plain",
+      content: "Octo didn't open a page in the browser, so this turn stopped.",
+    });
+    const requestRetry = vi.fn();
+    await render(contextValue({ requestRetry }), plain);
+    expect(query("run-failure-details-toggle")).toBeNull();
+    const retry = query("run-failure-retry");
+    retry?.focus();
+    await act(async () => {
+      retry?.click();
+    });
+    await render(contextValue({ requestRetry, pendingRetryKey: "plain" }), plain);
+    await render(contextValue({ requestRetry, isRetrySuperseded: () => true }), plain);
+    expect(query("run-failure-retry")).toBeNull();
+    expect(query("run-failure-retried")?.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(query("run-failure-retried"));
+  });
+
+  // The chat folds the person's resend like Instafy's own: once it went out,
+  // the turn is the quiet "Trying again…" line, with no Details or Retried to
+  // take focus. Focus must not drop to the page.
+  it("moves focus from a pressed Try again to the Trying again line when the resend goes out", async () => {
+    const requestRetry = vi.fn();
+    await render(contextValue({ requestRetry }));
+    const retry = query("run-failure-retry");
+    retry?.focus();
+    await act(async () => {
+      retry?.click();
+    });
+    await render(contextValue({ requestRetry, pendingRetryKey: "failure-1" }));
+    await act(async () => {
+      root.render(
+        <RunFailureRetryProvider value={contextValue({ requestRetry, isRetrySuperseded: () => true })}>
+          <RunFailureMessageBody message={FAILURE} presentation={presentationFor(FAILURE)} autoRetryPending />
+        </RunFailureRetryProvider>,
+      );
+    });
+
+    expect(query("run-failure-retry")).toBeNull();
+    expect(query("run-failure-auto-retrying")?.textContent).toContain("Trying again…");
+    expect(document.activeElement).toBe(query("run-failure-auto-retrying"));
+  });
+
   it("never moves focus later when the press left Try again in place", async () => {
     // The resend was refused, so Try again stayed. Minutes later another
     // update retires the card while focus sits on the page: nothing here was
@@ -274,6 +404,33 @@ describe("RunFailureMessageBody", () => {
     await render(contextValue({ requestRetry, isRetrySuperseded: () => true }));
     expect(query("run-failure-retried")).not.toBeNull();
     expect(document.activeElement).toBe(document.body);
+  });
+
+  it("is one quiet line while Instafy tries the turn again by itself", async () => {
+    // Even once the resend counts as a retry of this failure, no "Retried".
+    await render(contextValue({ autoRetryingKey: "failure-1", isRetrySuperseded: () => true }));
+
+    expect(query("run-failure-auto-retrying")?.textContent).toContain("Trying again…");
+    expect(query("run-failure-body")).toBeNull();
+    expect(query("run-failure-retry")).toBeNull();
+    expect(query("run-failure-retried")).toBeNull();
+    expect(query("run-failure-details-toggle")).toBeNull();
+    expect(container.textContent).not.toContain("The AI is busy right now");
+  });
+
+  it("stays one quiet line once the transcript shows the resend went out", async () => {
+    // After a reload nothing in memory knows the retry: the transcript does.
+    await act(async () => {
+      root.render(
+        <RunFailureRetryProvider value={contextValue({ isRetrySuperseded: () => true })}>
+          <RunFailureMessageBody message={FAILURE} presentation={presentationFor(FAILURE)} autoRetryPending />
+        </RunFailureRetryProvider>,
+      );
+    });
+
+    expect(query("run-failure-auto-retrying")?.textContent).toContain("Trying again…");
+    expect(query("run-failure-retried")).toBeNull();
+    expect(query("run-failure-body")).toBeNull();
   });
 
   describe("automatic retry countdown", () => {
@@ -309,8 +466,12 @@ describe("RunFailureMessageBody", () => {
       expect(query("run-failure-auto-retry-countdown-text")?.textContent).toBe(
         "Trying again in 20 s",
       );
+      // While it counts down the turn is one quiet line: no failure
+      // sentence, no Try again, no Details.
       expect(query("run-failure-retry")).toBeNull();
-      expect(query("run-failure-details-toggle")).not.toBeNull();
+      expect(query("run-failure-details-toggle")).toBeNull();
+      expect(query("run-failure-body")).toBeNull();
+      expect(container.textContent).not.toContain("The AI is busy right now");
       // The countdown appearing never takes focus.
       expect(document.activeElement).toBe(outside);
 
@@ -362,7 +523,7 @@ describe("RunFailureMessageBody", () => {
       expect(document.activeElement).toBe(query("run-failure-retry"));
     });
 
-    it("moves focus from Cancel to Details when the countdown ends on its own", async () => {
+    it("moves focus from Cancel to the Trying again line when the countdown ends on its own", async () => {
       // A keyboard user resting on Cancel when the resend goes out: Cancel
       // goes away, and focus must not drop to the page.
       const cancelAutoRetry = vi.fn();
@@ -380,11 +541,28 @@ describe("RunFailureMessageBody", () => {
       await render(contextValue({ scheduledAutoRetry: null, autoRetryingKey: "failure-1", cancelAutoRetry }));
 
       expect(query("run-failure-auto-retry-cancel")).toBeNull();
-      expect(query("run-failure-auto-retrying")).not.toBeNull();
-      expect(document.activeElement).toBe(query("run-failure-details-toggle"));
+      expect(query("run-failure-auto-retrying")?.textContent).toContain("Trying again…");
+      expect(query("run-failure-auto-retrying")?.getAttribute("tabindex")).toBe("-1");
+      expect(document.activeElement).toBe(query("run-failure-auto-retrying"));
       expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
       focusSpy.mockRestore();
       expect(cancelAutoRetry).not.toHaveBeenCalled();
+    });
+
+    it("moves focus from Cancel to Try again when the countdown is dropped and there is no Details", async () => {
+      const plain = createMessage({
+        ...FAILURE,
+        id: "plain",
+        content: "Octo didn't open a page in the browser, so this turn stopped.",
+      });
+      await render(
+        contextValue({ scheduledAutoRetry: { key: "plain", dueAt: Date.now() + 20_000 }, cancelAutoRetry: vi.fn() }),
+        plain,
+      );
+      query("run-failure-auto-retry-cancel")?.focus();
+      await render(contextValue({ scheduledAutoRetry: null }), plain);
+      expect(query("run-failure-details-toggle")).toBeNull();
+      expect(document.activeElement).toBe(query("run-failure-retry"));
     });
 
     it("leaves focus alone when the countdown ends while Cancel does not hold it", async () => {

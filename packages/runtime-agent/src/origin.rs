@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
@@ -130,10 +131,42 @@ impl PartialEq for WorkingStateProbe {
 
 impl Eq for WorkingStateProbe {}
 
+type UnsavedPutBackFuture = Pin<Box<dyn Future<Output = Result<Vec<String>>> + Send>>;
+
+/// Puts a stopped turn's unsaved change back in the folder of the origin
+/// hosted by this process, with what the files held kept as unsaved work: what
+/// a person's Undo of it does (see `origin_http_server::routes`). Given what
+/// the turn left in each file (its blob id, or `None` for nothing there), it
+/// resolves to the files it put back or removed, none when no file holds the
+/// change any more. It fails, leaving every file as it is, when one of them
+/// changed since or the folder is being written.
+#[derive(Clone)]
+pub struct UnsavedPutBack(
+    Arc<dyn Fn(BTreeMap<String, Option<String>>) -> UnsavedPutBackFuture + Send + Sync>,
+);
+
+impl UnsavedPutBack {
+    pub fn new<F, Fut>(put_back: F) -> Self
+    where
+        F: Fn(BTreeMap<String, Option<String>>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Vec<String>>> + Send + 'static,
+    {
+        Self(Arc::new(move |expected| Box::pin(put_back(expected))))
+    }
+
+    pub async fn run(&self, expected: BTreeMap<String, Option<String>>) -> Result<Vec<String>> {
+        (self.0)(expected).await
+    }
+}
+
 pub struct OriginService {
     server: Option<OriginHttpServer>,
     presence_metadata: Option<Arc<RwLock<Value>>>,
     local_sync: Option<LocalOriginSync>,
+    unsaved_put_back: Option<UnsavedPutBack>,
+    /// Brings a Claude Code turn's folder of its own into this origin's folder
+    /// (docs/Local-Engine-Turns.md 11.23).
+    turn_folders: Option<origin_http_server::server::TurnFolders>,
 }
 
 impl OriginService {
@@ -205,6 +238,23 @@ impl OriginService {
             hosted_checkout: matches!(settings.mode.as_str(), "efs" | "hosted"),
         };
 
+        // A Desktop folder seeded before this space had a git remote holds only the bundled
+        // Instafy files, and the checkout refuses any folder with files in it: clear it first, so
+        // this runtime can register (see `clear_scaffold_only_folder`).
+        if server_config.git_remote_url.is_some() && !server_config.hosted_checkout {
+            match crate::jobs::clear_scaffold_only_folder(&server_config.workspace_root) {
+                Ok(true) => info!(
+                    folder = %server_config.workspace_root.display(),
+                    "cleared the bundled Instafy files this space's folder held from before it had a git remote, so the space can be checked out there"
+                ),
+                Ok(false) => {}
+                Err(error) => warn!(
+                    %error,
+                    "could not check whether this space's folder holds only the bundled Instafy files"
+                ),
+            }
+        }
+
         let register_token_source = server_config.controller_token_source.clone();
         let mut server = OriginHttpServer::new(server_config)?;
         // The process's lazy browser host, which outlives this origin across
@@ -222,6 +272,12 @@ impl OriginService {
         server.set_browser_page_capture_script(
             crate::shared_browser::sent_page_capture_script().into(),
         );
+        // A person's Undo puts files back here (`/git/revert`): the open
+        // views of their sites are sent the sites' reload, and their previews
+        // are pictured again, as after a turn that changed them.
+        if let Some(hook) = crate::jobs::preview_pictures::files_reverted_hook() {
+            server.set_files_reverted_hook(hook);
+        }
         // The origin is registered below, after the server is up. A beat that
         // reached the controller first was refused with 401 and had this agent
         // renew its registration, which restarted the origin and its tunnel on
@@ -264,6 +320,25 @@ impl OriginService {
                 }
             })
         });
+
+        let unsaved_put_back = server.unsaved_put_back().map(|origin| {
+            UnsavedPutBack::new(move |expected| {
+                let origin = origin.clone();
+                async move {
+                    let summary = origin
+                        .put_back(expected)
+                        .await
+                        .map_err(|error| anyhow!("the change was not put back: {error}"))?;
+                    Ok(summary
+                        .reverted
+                        .into_iter()
+                        .chain(summary.removed)
+                        .collect())
+                }
+            })
+        });
+
+        let turn_folders = server.turn_folders();
 
         let endpoint = settings
             .tunnel_url
@@ -347,7 +422,21 @@ impl OriginService {
                 read_only_refresh,
                 working_state,
             }),
+            unsaved_put_back,
+            turn_folders,
         }))
+    }
+
+    /// The locally hosted origin's [`origin_http_server::server::TurnFolders`], or None once the
+    /// server has been shut down.
+    pub fn turn_folders(&self) -> Option<origin_http_server::server::TurnFolders> {
+        self.turn_folders.clone()
+    }
+
+    /// The locally hosted origin's put-back of a stopped turn's unsaved
+    /// change, or None once the server has been shut down.
+    pub fn unsaved_put_back(&self) -> Option<UnsavedPutBack> {
+        self.unsaved_put_back.clone()
     }
 
     /// The locally listening origin's identity and loopback endpoint, or None
@@ -384,6 +473,8 @@ impl OriginService {
         self.server = None;
         self.presence_metadata = None;
         self.local_sync = None;
+        self.unsaved_put_back = None;
+        self.turn_folders = None;
     }
 
     pub fn presence_metadata_handle(&self) -> Option<Arc<RwLock<Value>>> {

@@ -171,11 +171,14 @@ test("runtime image inputs reject the vulnerable Chromium and Go crypto baseline
   );
 
   const webrtcSenderModule = read("packages/browser-webrtc-sender/go.mod");
-  assert.match(webrtcSenderModule, /^\s*golang\.org\/x\/crypto v0\.57\.0 \/\/ indirect$/mu);
-  assert.match(webrtcSenderModule, /^\s*golang\.org\/x\/net v0\.60\.0 \/\/ indirect$/mu);
+  assert.match(webrtcSenderModule, /^\s*golang\.org\/x\/crypto v0\.58\.0 \/\/ indirect$/mu);
+  // x/net 0.62.0 fixes CVE-2026-78661 in the sender's HTML parser dependency.
+  assert.match(webrtcSenderModule, /^\s*golang\.org\/x\/net v0\.62\.0 \/\/ indirect$/mu);
+  // pion/dtls 3.1.14 fixes CVE-2026-135388, CVE-2026-135389, CVE-2026-135390 and CVE-2026-135392.
+  assert.match(webrtcSenderModule, /^\s*github\.com\/pion\/dtls\/v3 v3\.1\.14 \/\/ indirect$/mu);
 });
 
-test("base runtime explicitly refreshes inherited gzip, PCRE2 and SQLite and rejects obsolete versions", () => {
+test("base runtime explicitly refreshes inherited gzip, PCRE2, SQLite, apt, zstd and glibc and rejects obsolete versions", () => {
   const source = read("docker/runtime/Dockerfile");
   const defaults = argumentDefaults(source);
   const runtime = dockerfileStage(source, "runtime");
@@ -183,6 +186,12 @@ test("base runtime explicitly refreshes inherited gzip, PCRE2 and SQLite and rej
     ["gzip", "GZIP_MIN_VERSION", "1.13-1+deb13u1"],
     ["libpcre2-8-0", "PCRE2_MIN_VERSION", "10.46-1~deb13u2"],
     ["libsqlite3-0", "SQLITE3_MIN_VERSION", "3.46.1-7+deb13u2"],
+    ["apt", "APT_MIN_VERSION", "3.0.4"],
+    ["libapt-pkg7.0", "APT_MIN_VERSION", "3.0.4"],
+    ["libzstd1", "ZSTD_MIN_VERSION", "1.5.7+dfsg-1+deb13u1"],
+    // glibc 2.41-12+deb13u6 fixes CVE-2026-136270.
+    ["libc-bin", "GLIBC_MIN_VERSION", "2.41-12+deb13u6"],
+    ["libc6", "GLIBC_MIN_VERSION", "2.41-12+deb13u6"],
   ];
   for (const [name, argument, minimum] of packages) {
     assert.equal(defaults.get(argument), minimum);
@@ -198,12 +207,39 @@ test("every published Debian service refreshes inherited packages at its release
   const bookwormPackages = [
     ["libpcre2-8-0", "PCRE2_MIN_VERSION", "10.42-1+deb12u1"],
     ["perl-base", "PERL_BASE_MIN_VERSION", "5.36.0-7+deb12u4"],
+    ["apt", "APT_MIN_VERSION", "2.6.2"],
+    ["libapt-pkg6.0", "APT_MIN_VERSION", "2.6.2"],
+    ["libpam-modules", "PAM_MIN_VERSION", "1.5.2-6+deb12u3"],
+    ["libpam-modules-bin", "PAM_MIN_VERSION", "1.5.2-6+deb12u3"],
+    ["libpam-runtime", "PAM_MIN_VERSION", "1.5.2-6+deb12u3"],
+    ["libpam0g", "PAM_MIN_VERSION", "1.5.2-6+deb12u3"],
+    ["libzstd1", "ZSTD_MIN_VERSION", "1.5.4+dfsg2-5+deb12u1"],
+    ["zlib1g", "ZLIB_MIN_VERSION", "1:1.2.13.dfsg-1+deb12u1"],
+    // util-linux 2.38.1-5+deb12u4 fixes CVE-2026-53613; bsdutils carries epoch 1.
+    ["bsdutils", "BSDUTILS_MIN_VERSION", "1:2.38.1-5+deb12u4"],
+    ["libblkid1", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    ["libmount1", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    ["libsmartcols1", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    ["libuuid1", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    ["mount", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    ["util-linux", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    ["util-linux-extra", "UTIL_LINUX_MIN_VERSION", "2.38.1-5+deb12u4"],
+    // glibc 2.36-9+deb12u15 fixes CVE-2026-136270.
+    ["libc-bin", "GLIBC_MIN_VERSION", "2.36-9+deb12u15"],
+    ["libc6", "GLIBC_MIN_VERSION", "2.36-9+deb12u15"],
   ];
   const trixiePackages = [
     ["gzip", "GZIP_MIN_VERSION", "1.13-1+deb13u1"],
     ["libpcre2-8-0", "PCRE2_MIN_VERSION", "10.46-1~deb13u2"],
     ["libsqlite3-0", "SQLITE3_MIN_VERSION", "3.46.1-7+deb13u2"],
     ["perl-base", "PERL_BASE_MIN_VERSION", "5.40.1-6+deb13u1"],
+    ["apt", "APT_MIN_VERSION", "3.0.4"],
+    ["libapt-pkg7.0", "APT_MIN_VERSION", "3.0.4"],
+    ["zlib1g", "ZLIB_MIN_VERSION", "1:1.3.dfsg+really1.3.1-1+deb13u1"],
+    ["libzstd1", "ZSTD_MIN_VERSION", "1.5.7+dfsg-1+deb13u1"],
+    // glibc 2.41-12+deb13u6 fixes CVE-2026-136270.
+    ["libc-bin", "GLIBC_MIN_VERSION", "2.41-12+deb13u6"],
+    ["libc6", "GLIBC_MIN_VERSION", "2.41-12+deb13u6"],
   ];
   const expected = new Map([
     ["packages/runtime-controller/Dockerfile", ["bookworm", bookwormPackages]],
@@ -277,7 +313,57 @@ test("affected runtime images refresh every util-linux security binary", () => {
   }
 });
 
-test("provider service pins the complete Docker CLI toolchain", () => {
+// Alpine drops a package's previous -rN build from its index when it rebuilds
+// the package, so an exact "name=version" pin in apk add stops resolving and
+// fails every publish until someone bumps it (OpenSSL 3.5.8-r0 in #448, zlib in
+// #1006, OpenSSL 3.5.9-r0 in #1241). The provider image therefore installs each
+// package at a floor: "name>=${*_MIN_VERSION}", with the floor held at the last
+// version known to fix its CVEs or to have passed the publishers' scan. The
+// digest-pinned alpine:3.23 base keeps apk on that stable branch.
+const providerServiceFloors = [
+  ["musl", "MUSL_MIN_VERSION", "1.2.5-r24"],
+  ["musl-utils", "MUSL_MIN_VERSION", "1.2.5-r24"],
+  ["zlib", "ZLIB_MIN_VERSION", "1.3.2-r1"],
+  ["busybox", "BUSYBOX_MIN_VERSION", "1.37.0-r31"],
+  ["busybox-binsh", "BUSYBOX_MIN_VERSION", "1.37.0-r31"],
+  ["ssl_client", "BUSYBOX_MIN_VERSION", "1.37.0-r31"],
+  ["libcrypto3", "OPENSSL_MIN_VERSION", "3.5.9-r1"],
+  ["libssl3", "OPENSSL_MIN_VERSION", "3.5.9-r1"],
+  ["docker-cli", "DOCKER_CLI_MIN_VERSION", "29.5.2-r0"],
+  ["docker-cli-buildx", "DOCKER_BUILDX_MIN_VERSION", "0.30.1-r6"],
+  ["docker-cli-compose", "DOCKER_COMPOSE_MIN_VERSION", "2.40.3-r6"],
+];
+
+// Every package the final stage's apk add installs, as written.
+function finalStageApkPackages(source) {
+  const finalStage = source.slice([...source.matchAll(/^FROM /gmu)].at(-1).index)
+    .replace(/\\\n/gu, " ");
+  return [...finalStage.matchAll(/^RUN apk add (.*)$/gmu)]
+    .flatMap((match) => match[1].trim().split(/\s+/u))
+    .filter((word) => !word.startsWith("--"))
+    .map((word) => word.replace(/^"(.*)"$/u, "$1"));
+}
+
+function assertProviderServiceFloors(source, relativePath) {
+  const finalStage = source.slice([...source.matchAll(/^FROM /gmu)].at(-1).index);
+  for (const [, argument, minimum] of providerServiceFloors) {
+    assert.equal(argumentDefaults(source).get(argument), minimum,
+      `${relativePath}: ${argument} must stay at the last known-fixed version`);
+    assert.ok(finalStage.includes(`ARG ${argument}=${minimum}\n`),
+      `${relativePath}: ${argument} must be declared in the final stage`);
+  }
+  const packages = finalStageApkPackages(source);
+  for (const entry of packages) {
+    assert.match(entry, /^[a-z0-9][a-z0-9.+_-]*>=\$\{[A-Z0-9_]+_MIN_VERSION\}$/u,
+      `${relativePath}: apk add ${entry} must be a floor ("name>=\${*_MIN_VERSION}"), ` +
+        "not an exact pin Alpine's next rebuild stops serving");
+  }
+  assert.deepEqual(packages,
+    providerServiceFloors.map(([name, argument]) => `${name}>=\${${argument}}`),
+    `${relativePath} installs an unreviewed package set`);
+}
+
+test("provider service installs the complete Docker CLI toolchain and patched base libraries at floors", () => {
   const relativePath = "docker/provider-service/Dockerfile";
   const source = read(relativePath);
 
@@ -285,20 +371,23 @@ test("provider service pins the complete Docker CLI toolchain", () => {
     source,
     /^FROM alpine:3\.23@sha256:fd791d74b68913cbb027c6546007b3f0d3bc45125f797758156952bc2d6daf40$/mu,
   );
-  assert.equal(argumentDefaults(source).get("OPENSSL_VERSION"), "3.5.9-r0");
-  assert.equal(argumentDefaults(source).get("DOCKER_CLI_VERSION"), "29.5.2-r0");
-  assert.equal(argumentDefaults(source).get("DOCKER_BUILDX_VERSION"), "0.30.1-r6");
-  assert.equal(argumentDefaults(source).get("DOCKER_COMPOSE_VERSION"), "2.40.3-r6");
-  assertOrdered(
-    source,
-    relativePath,
-    '"libcrypto3=${OPENSSL_VERSION}"',
-    '"libssl3=${OPENSSL_VERSION}"',
-    '"docker-cli=${DOCKER_CLI_VERSION}"',
-    '"docker-cli-buildx=${DOCKER_BUILDX_VERSION}"',
-    '"docker-cli-compose=${DOCKER_COMPOSE_VERSION}"',
-  );
+  assertProviderServiceFloors(source, relativePath);
   assert.doesNotMatch(source, /^FROM docker:/mu);
+
+  const rejected = [
+    ["an exact pin", source.replace('"libcrypto3>=${', '"libcrypto3=${')],
+    ["a fuzzy pin", source.replace('"docker-cli>=${', '"docker-cli~${')],
+    ["a floor below the last known-fixed version",
+      source.replace("ARG OPENSSL_MIN_VERSION=3.5.9-r1\n", "ARG OPENSSL_MIN_VERSION=3.5.8-r0\n")],
+    ["an unbounded package", source.replace('"zlib>=${ZLIB_MIN_VERSION}"', "zlib")],
+    ["a dropped package", source.replace('    "docker-cli-compose>=${DOCKER_COMPOSE_MIN_VERSION}"', "")
+      .replace('"docker-cli-buildx>=${DOCKER_BUILDX_MIN_VERSION}" \\', '"docker-cli-buildx>=${DOCKER_BUILDX_MIN_VERSION}"')],
+  ];
+  for (const [label, mutated] of rejected) {
+    assert.notEqual(mutated, source, `the ${label} fixture must change the Dockerfile`);
+    assert.throws(() => assertProviderServiceFloors(mutated, relativePath),
+      assert.AssertionError, `the provider floor check must reject ${label}`);
+  }
 });
 
 test("runtime downloads verify architecture-bound checksums before extraction", () => {
@@ -443,6 +532,41 @@ test("runtime downloads verify architecture-bound checksums before extraction", 
       new RegExp(`dpkg-query -W -f='\\$\\{Version\\}' ${pkg}\\)" ge "\\$\\{WEBDEV_OPENSSL_MIN_VERSION\\}"`, "u"),
       `webdev must verify ${pkg} reaches the fixed OpenSSL build`,
     );
+  }
+  // The Playwright base's libbrotli1 must be upgraded to the build that fixes CVE-2026-111497.
+  assert.equal(argumentDefaults(source).get("WEBDEV_BROTLI_MIN_VERSION"), "1.1.0-2ubuntu0.1");
+  assert.match(
+    webdevStage,
+    /dpkg-query -W -f='\$\{Version\}' libbrotli1\)" ge "\$\{WEBDEV_BROTLI_MIN_VERSION\}"/u,
+    "webdev must verify libbrotli1 reaches the fixed build",
+  );
+  // The Playwright base's apt must be upgraded to the build that fixes CVE-2026-109518.
+  assert.equal(argumentDefaults(source).get("WEBDEV_APT_MIN_VERSION"), "2.8.4ubuntu0.1");
+  for (const pkg of ["apt", "libapt-pkg6.0t64"]) {
+    assert.match(
+      webdevStage,
+      new RegExp(`dpkg-query -W -f='\\$\\{Version\\}' ${pkg.replaceAll(".", "\\.")}\\)" ge "\\$\\{WEBDEV_APT_MIN_VERSION\\}"`, "u"),
+      `webdev must verify ${pkg} reaches the fixed apt build`,
+    );
+  }
+  // The Playwright base's glibc must be upgraded to the build that fixes CVE-2026-136270,
+  // and its dbus to the build that fixes CVE-2026-143951.
+  for (const [argument, minimum, packages] of [
+    ["WEBDEV_GLIBC_MIN_VERSION", "2.39-0ubuntu8.13", ["libc6", "libc-bin"]],
+    ["WEBDEV_DBUS_MIN_VERSION", "1.14.10-4ubuntu4.2", [
+      "dbus", "dbus-bin", "dbus-daemon", "dbus-session-bus-common", "dbus-system-bus-common",
+      "dbus-user-session", "libdbus-1-3",
+    ]],
+  ]) {
+    assert.equal(argumentDefaults(source).get(argument), minimum);
+    assert.ok(webdevStage.includes(`ARG ${argument}\n`), `webdev must declare ${argument}`);
+    for (const pkg of packages) {
+      assertOrdered(webdevStage, `webdev ${pkg}`,
+        "apt-get update", "apt-get install -y --no-install-recommends",
+        `      ${pkg} \\\n`,
+        `dpkg --compare-versions "$(dpkg-query -W -f='\${Version}' ${pkg})" ge "\${${argument}}"`,
+        "rm -rf /var/lib/apt/lists/*");
+    }
   }
   // Each flavor fails the build if any vendored copy is left unpatched.
   assert.equal(
@@ -787,6 +911,14 @@ test("runtime publication scans each native architecture before registry login",
     assert.match(beforeLogin, /--scanners vuln,secret/u);
     assert.match(beforeLogin, /--severity HIGH,CRITICAL/u);
     assert.match(beforeLogin, /--exit-code 1/u);
+    // The gate's only ignore file is the dated exception list checked in at
+    // the commit being published. An empty file, a file from anywhere else or
+    // a second ignore file would change what the gate lets through.
+    const scan = workflowStep(source, "Scan audit image");
+    assert.deepEqual([...scan.matchAll(/^ +scan_exceptions=(.*)$/gmu)].map((match) => match[1]),
+      ['"docker/image-scan-exceptions.yaml"']);
+    assert.deepEqual([...scan.matchAll(/--ignorefile (.*) \\$/gmu)].map((match) => match[1]), ['"$scan_exceptions"']);
+    assert.doesNotMatch(source, /empty[-_]ignore|\.trivyignore|--ignore-policy/u);
     // Trivy pinning must be enforced, not just declared as matrix data:
     // download -> checksum verification -> extraction -> version equality.
     assert.match(beforeLogin, /TRIVY_VERSION: "0\.72\.0"/u);

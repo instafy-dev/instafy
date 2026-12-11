@@ -1,4 +1,6 @@
-import { useEffect, type JSX, type MouseEvent as ReactMouseEvent } from "react";
+import { isReplyDraftMessage } from "../../../conversations/replyDrafts";
+import { showsTurnEngineSpeakerLine } from "../../../conversations/runFailurePresentation";
+import { useEffect, useMemo, type JSX, type MouseEvent as ReactMouseEvent } from "react";
 import type { ChatMessage } from "../types";
 import { isCurrentUserChatMessage } from "./chatMessageDetailHelpers";
 import { getMessageType } from "./chatMessageMetadata";
@@ -6,6 +8,7 @@ import {
   type AssistantAgentIdentity,
   type AssistantAvatarMotion,
   type AssistantAvatarRenderOptions,
+  areDistinctAgents,
   extractAgentIdentityFromMetadata,
   extractRunIdFromMetadata,
   resolveAssistantHandleForMessage,
@@ -14,9 +17,12 @@ import {
 } from "./chatAssistantIdentity";
 import { shouldAssistantMessagesShareVisualGroup } from "./assistantMessageGrouping";
 import { ChatBubbleRow } from "./ChatBubbleRow";
+import { ChatSiteContext, ChatSiteSettledProvider, ChatSiteSoFarContext, conversationSite, useKnownChatSite } from "./chatSiteContext";
+import { ChatLaterChangesContext, conversationLaterChanges } from "./chatLaterChanges";
 import type { ChatSpeakerMarker } from "./chatSpeakerMarker";
 import {
   AssistantMessageEntry,
+  NotchedMessageShell,
   BrowserRequestNoticeRow,
   extractChatAttachments,
   UserMessageBubble,
@@ -24,13 +30,15 @@ import {
 import { isBrowserNoticePrompt, isUnsentBrowserNoticePrompt } from "./browserHandBack";
 import {
   AssistantSpeakerIdentityLabel,
+  TurnEngineSpeakerLine,
   type SpeakerStatusMarker,
 } from "./AssistantSpeakerIdentityPill";
+import { useReplySignInLineGate } from "./RunFailureNotice";
 import { normalizeAssistantHandleLabel } from "./assistantSpeakerIdentity";
 import { ChatMessageAvatar } from "./ChatMessageAvatar";
 import { HumanProfilePopover } from "../../../profile/HumanProfilePopover";
 import { extractAgentJobId } from "./chatMessagePresentation";
-import { resolveThreadRunStatusFromMessages } from "./threadPreviewHelpers";
+import { extractThreadRunStatus, resolveThreadRunStatusFromMessages } from "./threadPreviewHelpers";
 import { resolveSpineToneFromStatus } from "./ThreadSpine";
 import {
   HumanSpeakerIdentityLabel,
@@ -41,10 +49,11 @@ import { sanitizeChatMessageCopyEvent } from "./chatSelectionCopy";
 import { DeferredChatMessageRow, DeferredChatRows } from "./DeferredChatMessageRow";
 import { getConversationScrollAnchorMessageId } from "./useChatScrollOrchestration";
 import { MessageContent } from "./ChatMessageContent";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+import { getBuiltInAssistantDisplayName, getDefaultAssistantHandle } from "../../../assistants/localBuiltInAssistantCatalog";
+import { ChatTimeDivider } from "./ChatTimeDivider";
+import { buildChatTimeDividers } from "./chatTimeDividers";
+import { useChatTimelineClock } from "./useChatTimelineClock";
+import { isRecord } from "../../../utils/isRecord";
 
 function stringField(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -69,9 +78,11 @@ function extractThreadMessages(message: ChatMessage): ChatMessage[] {
   return Array.isArray(threadMessages) ? (threadMessages as ChatMessage[]) : [];
 }
 
-// Terminal run state belongs to the entry header — beside author and
-// timestamp — not to a content-level chip (#145). Derived from the same
-// thread messages the preview layout reads, so header and body agree.
+// A turn that needs attention says so in the entry header, beside author and
+// timestamp, not in a content-level chip (#145). Derived from the same thread
+// messages the preview layout reads, so header and body agree. A failed turn
+// reads its outcome once, in its failure block (the preview's own caption when
+// it has none), so its header carries no second status.
 function resolveThreadTerminalStatusMarker(message: ChatMessage): SpeakerStatusMarker | null {
   if ((getMessageType(message) ?? "").trim().toLowerCase() !== "agent_job_thread") {
     return null;
@@ -80,14 +91,9 @@ function resolveThreadTerminalStatusMarker(message: ChatMessage): SpeakerStatusM
   if (runStatus.phase !== "completed") {
     return null;
   }
-  const tone = resolveSpineToneFromStatus(runStatus.status);
-  if (tone !== "danger" && tone !== "warning") {
-    return null;
-  }
-  return {
-    label: tone === "danger" ? "Run failed" : "Run needs attention",
-    tone,
-  };
+  return resolveSpineToneFromStatus(runStatus.status) === "warning"
+    ? { label: "Run needs attention", tone: "warning" }
+    : null;
 }
 
 function shouldShowSpeakerIdentityForMessage(message: ChatMessage): boolean {
@@ -112,16 +118,22 @@ function resolveAssistantDisplayHandleForMessage(
   return handle ? normalizeAssistantHandleLabel(handle) : null;
 }
 
-function resolvePreviousVisibleAssistantDisplayHandle(
-  messages: ChatMessage[],
-  index: number,
-  runAgentHandleByRunId: Map<string, string>,
-): string | null {
+function resolvePreviousVisibleAssistantMessage(messages: ChatMessage[], index: number): ChatMessage | null {
   const previous = messages[index - 1];
-  if (!previous || !shouldShowSpeakerIdentityForMessage(previous)) {
-    return null;
-  }
-  return resolveAssistantDisplayHandleForMessage(previous, runAgentHandleByRunId);
+  return previous && shouldShowSpeakerIdentityForMessage(previous) ? previous : null;
+}
+
+/** The agent a row was written as: the one stamped on it, else on its run. */
+function resolveRowAgentIdentity(
+  message: ChatMessage,
+  runAgentIdentityByRunId: Map<string, AssistantAgentIdentity>,
+): AssistantAgentIdentity | null {
+  const metadata =
+    message.metadata && isRecord(message.metadata)
+      ? (message.metadata as Record<string, unknown>)
+      : null;
+  const runId = extractRunIdFromMetadata(metadata);
+  return extractAgentIdentityFromMetadata(metadata) ?? (runId ? runAgentIdentityByRunId.get(runId) ?? null : null);
 }
 
 function buildMultiAgentGroupByParentJob(messages: ChatMessage[]): Map<string, string> {
@@ -174,12 +186,14 @@ function resolveMessageWorkflowSpineKey(
 export function ConversationMessageRows({
   messages,
   allConversationMessages,
+  historyReady = true,
   timedSyntheticRows,
   currentUserId,
   chatClientSessionId,
   projectId,
   runtimeId,
   conversationLocalId,
+  identityLayout = "participants",
   scrollSnapshotKey = null,
   targetedMessageId = null,
   highlightedMessageId = null,
@@ -200,12 +214,19 @@ export function ConversationMessageRows({
 }: {
   messages: ChatMessage[];
   allConversationMessages?: ChatMessage[] | null;
+  /**
+   * The chat's history has come in (chatHistoryIn). Until then a card may yet
+   * arrive, so a turn's files row, which names its page or site by the chat's
+   * cards, waits (useKnownChatSite) rather than read one way, then another.
+   */
+  historyReady?: boolean;
   timedSyntheticRows?: Array<{ key: string; timestamp: number; element: JSX.Element }>;
   currentUserId: string | null;
   chatClientSessionId: string;
   projectId: string | null;
   runtimeId: string | null;
   conversationLocalId: string | null;
+  identityLayout?: "solo" | "participants";
   scrollSnapshotKey?: string | null;
   targetedMessageId?: string | null;
   highlightedMessageId?: string | null;
@@ -231,12 +252,30 @@ export function ConversationMessageRows({
   onCancelTerminalCommand?: (() => void | Promise<void>) | null;
   onMessageContextMenu: (event: ReactMouseEvent<HTMLDivElement>, messageId: string) => void;
 }) {
+  const timelineNow = useChatTimelineClock();
+  // Visibility of failed browser continuations can change independently of
+  // the message array. Derive landmarks from the current rendered sequence.
+  const timeDividers = buildChatTimeDividers(messages);
   useEffect(() => {
     document.addEventListener("copy", sanitizeChatMessageCopyEvent);
     return () => {
       document.removeEventListener("copy", sanitizeChatMessageCopyEvent);
     };
   }, []);
+  // A site's card anywhere in the chat makes the changes under its replies the site's.
+  const site = useMemo(
+    () => conversationSite(allConversationMessages ?? messages),
+    [allConversationMessages, messages],
+  );
+  const knownSite = useKnownChatSite(site, historyReady, conversationLocalId);
+  // What later turns changed, for an Undo that puts a turn's files back.
+  const laterChanges = useMemo(
+    () => conversationLaterChanges(allConversationMessages ?? messages),
+    [allConversationMessages, messages],
+  );
+  // Which replies name, for the viewer alone, the sign-in they ran on
+  // (docs/Local-Engine-Turns.md 11.20).
+  const showsSignInLine = useReplySignInLineGate(messages);
 
   const rows: JSX.Element[] = [];
   const anchorMessageId = targetedMessageId ?? getConversationScrollAnchorMessageId(scrollSnapshotKey);
@@ -263,10 +302,17 @@ export function ConversationMessageRows({
   let lastAssistantHandle: string | null = null;
   for (const [messageIndex, message] of messages.entries()) {
         flushTimedRowsBefore(message.timestamp);
-        // A continuation sent to Instafy's browser for a card, or a hand-back
-        // of what the browser found, reads as a one-line notice, not as a
-        // message the person wrote. One whose dispatch failed shows nothing;
-        // a card keeps its button with the error.
+        const dividerTimestamp = timeDividers.get(message.id);
+        const startsTimePeriod = dividerTimestamp !== undefined;
+        if (startsTimePeriod) {
+          lastAssistantHandle = null;
+          rows.push(<ChatTimeDivider key={`time-divider:${message.id}`} timestamp={dividerTimestamp} now={timelineNow} messageId={message.id} />);
+        }
+        // A continuation sent to Instafy's browser for a card reads as a
+        // one-line notice, not as a message the person wrote. One whose
+        // dispatch failed shows nothing; a card keeps its button with the
+        // error. A hand-back of what the browser found never comes here: its
+        // turn is part of the browser turn's row (routedBrowserFold.ts).
         if (message.role === "user" && isBrowserNoticePrompt(message)) {
           if (!isUnsentBrowserNoticePrompt(message)) {
             rows.push(<BrowserRequestNoticeRow key={message.id} message={message} />);
@@ -280,21 +326,16 @@ export function ConversationMessageRows({
           message.metadata && isRecord(message.metadata)
             ? (message.metadata as Record<string, unknown>)
             : null;
-        const messageAgentIdentityFromMetadata = extractAgentIdentityFromMetadata(messageMetadata);
-        const messageRunId = extractRunIdFromMetadata(messageMetadata);
-        const messageAgentIdentityFromRun =
-          messageRunId ? runAgentIdentityByRunId.get(messageRunId) ?? null : null;
-        const messageAgentIdentity = messageAgentIdentityFromMetadata ?? messageAgentIdentityFromRun;
+        const messageAgentIdentity = resolveRowAgentIdentity(message, runAgentIdentityByRunId);
         // Keep the last attributable assistant across human/controller rows
         // without rescanning the full preceding transcript for each message.
         const previousAssistantHandle = lastAssistantHandle;
         const currentAssistantHandle = resolveAssistantHandleForMessage(message, runAgentHandleByRunId);
         if (currentAssistantHandle) lastAssistantHandle = currentAssistantHandle;
-        const previousVisibleAssistantHandle = resolvePreviousVisibleAssistantDisplayHandle(
-          messages,
-          messageIndex,
-          runAgentHandleByRunId,
-        );
+        const previousVisibleAssistantMessage = startsTimePeriod ? null : resolvePreviousVisibleAssistantMessage(messages, messageIndex);
+        const previousVisibleAssistantHandle = previousVisibleAssistantMessage
+          ? resolveAssistantDisplayHandleForMessage(previousVisibleAssistantMessage, runAgentHandleByRunId)
+          : null;
         const isOwnUserMessage = isCurrentUserChatMessage(
           message,
           normalizedCurrentUserId,
@@ -318,7 +359,7 @@ export function ConversationMessageRows({
               ? "user:self"
               : humanIdentity?.groupIdentity ?? "user:teammate";
         const groupKey = `${isLeftAligned ? "left" : "right"}:${groupIdentity}`;
-        const previousMessage = messages[messageIndex - 1] ?? null;
+        const previousMessage = startsTimePeriod ? null : messages[messageIndex - 1] ?? null;
         const previousIsOwnUserMessage = previousMessage
           ? isCurrentUserChatMessage(previousMessage, normalizedCurrentUserId, chatClientSessionId)
           : false;
@@ -348,7 +389,7 @@ export function ConversationMessageRows({
         const isGroupHead = !(previousIsSameOwnUserGroup || previousIsSameLeftHumanGroup);
         let isGroupTail = true;
         const nextMessage = messages[messageIndex + 1] ?? null;
-        if (nextMessage) {
+        if (nextMessage && !timeDividers.has(nextMessage.id)) {
           const nextIsOwnUserMessage = isCurrentUserChatMessage(
             nextMessage,
             normalizedCurrentUserId,
@@ -358,14 +399,7 @@ export function ConversationMessageRows({
             nextMessage.role === "user" ? resolveHumanChatIdentity(nextMessage, humanLabelByUserId) : null;
           const nextIsLeftAligned =
             nextMessage.role === "assistant" || (nextMessage.role === "user" && !nextIsOwnUserMessage);
-          const nextMessageMetadata =
-            nextMessage.metadata && isRecord(nextMessage.metadata)
-              ? (nextMessage.metadata as Record<string, unknown>)
-              : null;
-          const nextAgentIdentityFromMetadata = extractAgentIdentityFromMetadata(nextMessageMetadata);
-          const nextRunId = extractRunIdFromMetadata(nextMessageMetadata);
-          const nextAgentIdentityFromRun = nextRunId ? runAgentIdentityByRunId.get(nextRunId) ?? null : null;
-          const nextAgentIdentity = nextAgentIdentityFromMetadata ?? nextAgentIdentityFromRun;
+          const nextAgentIdentity = resolveRowAgentIdentity(nextMessage, runAgentIdentityByRunId);
           const nextGroupIdentity =
             nextMessage.role === "assistant"
               ? `assistant:${(nextAgentIdentity?.handle ?? "").trim() || "assistant"}`
@@ -375,6 +409,7 @@ export function ConversationMessageRows({
           const nextGroupKey = `${nextIsLeftAligned ? "left" : "right"}:${nextGroupIdentity}`;
           if (
             nextGroupKey === groupKey &&
+            !(message.role === "assistant" && areDistinctAgents(messageAgentIdentity, nextAgentIdentity)) &&
             shouldAssistantMessagesShareVisualGroup(
               getMessageType(message),
               getMessageType(nextMessage),
@@ -385,7 +420,8 @@ export function ConversationMessageRows({
         }
 
         const normalizedMessageType = (getMessageType(message) ?? "").trim().toLowerCase();
-        const messageAssistantAvatarMotion: AssistantAvatarMotion =
+        const isReplyDraft = isReplyDraftMessage(message);
+        const messageAssistantAvatarMotion: AssistantAvatarMotion = isReplyDraft ? "thinking" :
           activeAssistantAvatarMotion?.messageId === message.id
             ? activeAssistantAvatarMotion.motion
             : "idle";
@@ -393,8 +429,8 @@ export function ConversationMessageRows({
         const workflowSpineKey = workflowSpineKeys[messageIndex] ?? null;
         const previousWorkflowSpineKey = messageIndex > 0 ? workflowSpineKeys[messageIndex - 1] ?? null : null;
         const nextWorkflowSpineKey = workflowSpineKeys[messageIndex + 1] ?? null;
-        const spineBridgeBefore = Boolean(workflowSpineKey && workflowSpineKey === previousWorkflowSpineKey);
-        const spineBridgeAfter = Boolean(workflowSpineKey && workflowSpineKey === nextWorkflowSpineKey);
+        const spineBridgeBefore = !startsTimePeriod && Boolean(workflowSpineKey && workflowSpineKey === previousWorkflowSpineKey);
+        const spineBridgeAfter = !timeDividers.has(nextMessage?.id ?? "") && Boolean(workflowSpineKey && workflowSpineKey === nextWorkflowSpineKey);
         const isWorkflowSpineContinuation = message.role === "assistant" && spineBridgeBefore;
         const suppressOuterAssistantAvatar =
           message.role === "assistant" &&
@@ -408,10 +444,20 @@ export function ConversationMessageRows({
         const normalizedPreviousAssistantHandle = previousVisibleAssistantHandle
           ? normalizeAssistantHandleLabel(previousVisibleAssistantHandle)
           : null;
+        // Two AIs that share a handle (two members' @pia) are two speakers,
+        // each with its own face.
+        const isSameSpeakerAsPrevious =
+          assistantHandleForMessage === normalizedPreviousAssistantHandle &&
+          !areDistinctAgents(
+            messageAgentIdentity,
+            previousVisibleAssistantMessage
+              ? resolveRowAgentIdentity(previousVisibleAssistantMessage, runAgentIdentityByRunId)
+              : null,
+          );
         const isRepeatedAssistantSpeaker =
           message.role === "assistant" &&
           assistantHandleForMessage.length > 0 &&
-          assistantHandleForMessage === normalizedPreviousAssistantHandle;
+          isSameSpeakerAsPrevious;
         const suppressDesktopAssistantAvatar = suppressOuterAssistantAvatar || isRepeatedAssistantSpeaker;
         const usesAssistantAvatarRail = message.role === "assistant" && Boolean(workflowSpineKey) && message.id !== targetedMessageId;
         const showSpeakerIdentity = message.id === targetedMessageId || shouldShowSpeakerIdentityForMessage(message);
@@ -419,10 +465,18 @@ export function ConversationMessageRows({
           message.role === "assistant" &&
           normalizedMessageType === "runtime_alert" &&
           assistantHandleForMessage.length > 0;
+        // The participant rail establishes the sole speaker. Ordinary replies
+        // need no repeated heading; activity, failures and search destinations
+        // still keep their own attribution/status context.
+        const messageRunStatus = extractThreadRunStatus(message);
+        const quietSoloReply = identityLayout === "solo" && message.role === "assistant" &&
+          ["", "message", "text", "assistant_message"].includes(normalizedMessageType) &&
+          (messageRunStatus === null || ["completed", "success", "succeeded"].includes(messageRunStatus)) &&
+          message.id !== targetedMessageId && activeAssistantAvatarMotion?.messageId !== message.id;
         const showInlineNarrowSpeakerIdentity =
           (message.role === "assistant" && message.id === targetedMessageId) ||
           showRuntimeNoticeIdentity ||
-          (showSpeakerIdentity && assistantHandleForMessage !== normalizedPreviousAssistantHandle);
+          (showSpeakerIdentity && !isSameSpeakerAsPrevious);
         const threadTerminalStatusMarker = showInlineNarrowSpeakerIdentity
           ? resolveThreadTerminalStatusMarker(message)
           : null;
@@ -450,6 +504,12 @@ export function ConversationMessageRows({
               onOpenImage={onOpenImage}
               mentionableAgentHandles={mentionableAgentHandles}
             />
+          ) : isReplyDraft ? (
+            <NotchedMessageShell align="left" messageId={message.id} testId="chat-reply-draft" showNotch={showNotch} className="pr-2">
+              <div className="min-w-0" aria-busy="true">
+                <MessageContent content={message.content} metadata={null} projectId={projectId} mentionableAgentHandles={mentionableAgentHandles} />
+              </div>
+            </NotchedMessageShell>
           ) : message.id === targetedMessageId ? (
             <div className="min-w-0 py-2" data-testid="chat-matched-message-content">
               <MessageContent content={message.content} metadata={message.metadata} projectId={projectId} mentionableAgentHandles={mentionableAgentHandles} />
@@ -519,7 +579,7 @@ export function ConversationMessageRows({
               avatarVisibility="narrow"
             />
           ) : null;
-        const inlineSpeakerIdentity = showInlineNarrowSpeakerIdentity ? (
+        const inlineSpeakerIdentity = showInlineNarrowSpeakerIdentity && !quietSoloReply ? (
           <AssistantSpeakerIdentityLabel
             handle={assistantHandleForMessage}
             timestamp={message.timestamp}
@@ -530,8 +590,26 @@ export function ConversationMessageRows({
             statusMarker={threadTerminalStatusMarker}
           />
         ) : null;
+        // A reply a turn engine ran says so in one line under its header
+        // (docs/Local-Engine-Turns.md 5.7), and so does the one the viewer's
+        // own sign-in ran, once they have more than one (11.20). Where the
+        // header is not shown (a quiet reply in a chat of one, the same
+        // speaker again) the line still is, on its own. A turn's row shows
+        // its own.
+        const turnEngineSpeakerLine =
+          message.role === "assistant" &&
+          inlineSpeakerIdentity === null &&
+          !isAgentJobThreadMessage &&
+          !isReplyDraft &&
+          (showsTurnEngineSpeakerLine(messageMetadata) || showsSignInLine(messageMetadata)) ? (
+            <TurnEngineSpeakerLine message={message} />
+          ) : null;
         const speakerIdentity =
-          message.role === "user" ? humanSpeakerIdentity : usesAssistantAvatarRail ? null : inlineSpeakerIdentity;
+          message.role === "user"
+            ? humanSpeakerIdentity
+            : usesAssistantAvatarRail
+              ? turnEngineSpeakerLine
+              : inlineSpeakerIdentity ?? turnEngineSpeakerLine;
         const narrowSpeakerIdentity = usesAssistantAvatarRail ? inlineSpeakerIdentity : null;
         const speakerMarker: ChatSpeakerMarker =
           showSpeakerIdentity
@@ -539,6 +617,7 @@ export function ConversationMessageRows({
                 kind: "assistant",
                 handle: assistantHandleForMessage,
                 avatarSeed: messageAgentIdentity?.avatarSeed ?? assistantHandleForMessage,
+                ...(messageAgentIdentity?.id ? { agentId: messageAgentIdentity.id } : {}),
               }
             : message.role === "user" && humanIdentity && !isOwnUserMessage
               ? {
@@ -547,8 +626,7 @@ export function ConversationMessageRows({
                   avatarSeed: humanIdentity.avatarSeed,
                 }
               : // One's own messages sit on the right, which already says who
-                // wrote them, so they clear the pill rather than naming the
-                // reader to themselves.
+                // wrote them: they name no one.
                 { kind: "boundary" };
 
         rows.push(
@@ -557,7 +635,7 @@ export function ConversationMessageRows({
             message={message}
             targeted={message.id === targetedMessageId}
             highlighted={message.id === highlightedMessageId}
-            layoutKey={`${isLeftAligned}:${Boolean(speakerIdentity)}:${Boolean(narrowSpeakerIdentity)}`}
+            layoutKey={`${identityLayout}:${isLeftAligned}:${Boolean(speakerIdentity)}:${Boolean(narrowSpeakerIdentity)}`}
             eager={anchorIndex >= 0 ? Math.abs(messageIndex - anchorIndex) <= 10 : messageIndex >= messages.length - 20}
             eligible={
               ["", "message", "text", "assistant_message", "user_message"].includes(normalizedMessageType) &&
@@ -565,6 +643,7 @@ export function ConversationMessageRows({
             }
           >
           <ChatBubbleRow
+            accessibleSpeakerLabel={quietSoloReply ? getBuiltInAssistantDisplayName(assistantHandleForMessage || getDefaultAssistantHandle()) ?? assistantHandleForMessage : undefined}
             align={isLeftAligned ? "left" : "right"}
             avatar={avatar}
             collapseAvatarOnNarrow={avatar !== null}
@@ -572,7 +651,7 @@ export function ConversationMessageRows({
             narrowSpeakerIdentity={narrowSpeakerIdentity}
             speakerMarker={speakerMarker}
             onContextMenu={
-              message.role === "assistant" ? (event) => onMessageContextMenu(event, message.id) : undefined
+              message.role === "assistant" && !isReplyDraft ? (event) => onMessageContextMenu(event, message.id) : undefined
             }
             workflowSpineActive={Boolean(workflowSpineKey)}
             workflowSpineContinuesBefore={spineBridgeBefore}
@@ -589,5 +668,15 @@ export function ConversationMessageRows({
     timedSyntheticRowIndex += 1;
   }
 
-  return <DeferredChatRows key={conversationLocalId} messageCount={messages.length}>{rows}</DeferredChatRows>;
+  return (
+    <ChatSiteContext.Provider value={knownSite}>
+      <ChatSiteSoFarContext.Provider value={site}>
+        <ChatSiteSettledProvider historyReady={historyReady} chatKey={conversationLocalId}>
+          <ChatLaterChangesContext.Provider value={laterChanges}>
+            <DeferredChatRows key={conversationLocalId} messageCount={messages.length}>{rows}</DeferredChatRows>
+          </ChatLaterChangesContext.Provider>
+        </ChatSiteSettledProvider>
+      </ChatSiteSoFarContext.Provider>
+    </ChatSiteContext.Provider>
+  );
 }

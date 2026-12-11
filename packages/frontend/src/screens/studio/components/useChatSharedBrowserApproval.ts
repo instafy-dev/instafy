@@ -21,18 +21,21 @@ const GRANT_FALLBACK_LIFETIME_MS = 8 * 60 * 1_000;
 type Grant = { key: string; endpoint: string; accessToken: string };
 
 /**
- * The approval lane's own `browser.view` + `browser.control` grant for the
- * run's machine, separate from the browser view's, so a view that is
- * reconnecting, failed or never opened in this tab does not take it away.
- * Minting `browser.control` needs builder access, as the browser view's does.
+ * An approval lane's own grant for the run's machine, separate from the
+ * browser view's, so a view that is reconnecting, failed or never opened in
+ * this tab does not take it away: `browser.view` + `browser.control` for a
+ * lane that answers prompts (minting `browser.control` needs builder access,
+ * as the browser view's does), `browser.view` alone for one that only reads
+ * them.
  */
-function useApprovalGrant(params: {
+export function useApprovalGrant(params: {
   projectId: string | null;
   runtimeId: string | null;
   browserSessionId: string;
+  answers?: boolean;
 }): Grant | null {
-  const { projectId, runtimeId, browserSessionId } = params;
-  const key = projectId && runtimeId ? `${projectId}\n${runtimeId}\n${browserSessionId}` : null;
+  const { projectId, runtimeId, browserSessionId, answers = true } = params;
+  const key = projectId && runtimeId ? `${projectId}\n${runtimeId}\n${browserSessionId}\n${answers}` : null;
   const [grant, setGrant] = useState<Grant | null>(null);
   useEffect(() => {
     if (!key || !projectId || !runtimeId) {
@@ -51,7 +54,7 @@ function useApprovalGrant(params: {
         const token = await controllerClient.workspace.origin.requestAccessToken({
           projectId,
           protocol: "http",
-          scopes: ["browser.view", "browser.control"],
+          scopes: answers ? ["browser.view", "browser.control"] : ["browser.view"],
           preferRuntime: runtimeId,
           browserSessionId,
           forceRefresh,
@@ -76,7 +79,7 @@ function useApprovalGrant(params: {
       abort.abort();
       if (timer !== null) window.clearTimeout(timer);
     };
-    // The key names the project, machine and session.
+    // The key names the project, machine, session and scopes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   return grant?.key === key ? grant : null;
@@ -120,8 +123,7 @@ export function useChatSharedBrowserApproval(params: {
   });
   // The origin already answers only the person who started the run; this
   // also keeps another run's prompt out of this conversation. The lane
-  // applies it to its latest poll when a press is answered, as well as to
-  // what is shown here.
+  // holds, shows and answers only the prompts it accepts.
   const forThisRun = useCallback(
     (request: RuntimeSharedBrowserApprovalRequest) =>
       target !== null && request.runId === target.runId && request.initiatorUserId === userId,
@@ -137,7 +139,7 @@ export function useChatSharedBrowserApproval(params: {
     originAccessToken: grant?.accessToken ?? null,
     acceptsRequest: forThisRun,
   });
-  const pending = lane.pending && forThisRun(lane.pending.request) ? lane.pending : null;
+  const pending = lane.pending;
   const decide = lane.decide;
   const approval = useMemo<SharedBrowserApprovalState>(() => ({
     pending,
@@ -148,4 +150,24 @@ export function useChatSharedBrowserApproval(params: {
     decide,
   }), [decide, lane.error, lane.lastDecision, lane.routineApprovedRunId, lane.submitting, pending]);
   return { target, approval };
+}
+
+/**
+ * Whether the chat's browser view shows a prompt, as the view says through
+ * `onApprovalPendingChange`, kept with the chat (`scope`) it said so for. One
+ * view serves every chat and says so only after it draws, so a chat the
+ * person just went to would otherwise read, for that draw, the prompt of the
+ * chat they left, and its Browser tab would say Approve.
+ */
+export function useChatViewApprovalPending(scope: string | null): {
+  pending: boolean;
+  onApprovalPendingChange: (pending: boolean) => void;
+} {
+  const [said, setSaid] = useState<{ scope: string | null; pending: boolean }>({ scope: null, pending: false });
+  const onApprovalPendingChange = useCallback(
+    (pending: boolean) =>
+      setSaid((current) => (current.scope === scope && current.pending === pending ? current : { scope, pending })),
+    [scope],
+  );
+  return { pending: said.pending && said.scope === scope, onApprovalPendingChange };
 }

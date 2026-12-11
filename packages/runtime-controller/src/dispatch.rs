@@ -8,8 +8,6 @@ use axum::routing::post;
 use axum::Json;
 use axum::Router;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use jsonwebtoken::errors::ErrorKind as JwtErrorKind;
-use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
 use tokio_postgres::types::Json as PgJson;
@@ -25,8 +23,10 @@ use crate::ai_metering::job_record::{insert_platform_job_record, PlatformJobReco
 use crate::auth::{authenticate_request, RequestContext};
 use crate::bug_reports::{record_system_bug_report, SystemBugReportInput};
 use crate::credentials;
+use crate::job_trigger::JobTrigger;
 use crate::model_defaults::DEFAULT_MANAGED_AI_PROVIDER_ID;
 use crate::state::publish_controller_event_to_user;
+use crate::typed_sql::typed;
 use crate::{
     agent, bad_request, coerce_idle_ttl, conversations, credits, forbidden, internal_error,
     projects::ensure_project_org, publish_controller_event,
@@ -34,13 +34,16 @@ use crate::{
     workspace, ApiError, AppConfig, AppState, ProjectRecord,
 };
 
+#[path = "dispatch_agent_faces.rs"]
+mod agent_faces;
+
 pub(crate) const DEFAULT_PROMPT_INTENT: &str = "feature";
 const DEFAULT_PROMPT_PRIORITY: i32 = 100;
-const EXECUTION_MODE_APPLY: &str = "apply";
+pub(crate) const EXECUTION_MODE_APPLY: &str = "apply";
 const EXECUTION_MODE_APPROVAL: &str = "approval_required";
 const EXECUTION_MODE_PLAN_ONLY: &str = "plan_only";
-const WORKSPACE_MODE_SHARED_READ: &str = "shared_read";
-const WORKSPACE_MODE_SHARED_WRITE: &str = "shared_write";
+pub(crate) const WORKSPACE_MODE_SHARED_READ: &str = "shared_read";
+pub(crate) const WORKSPACE_MODE_SHARED_WRITE: &str = "shared_write";
 const WORKSPACE_MODE_ISOLATED_WRITE: &str = "isolated_write";
 const SHARED_BROWSER_CONSENT_VERSION: u64 = 1;
 /// Same bound as the runtime agent's Shared Browser `MAX_PAGE_ID_BYTES`.
@@ -50,11 +53,14 @@ const SHARED_BROWSER_PAGE_REQUIRED_CODE: &str = "shared_browser_page_required";
 /// A dispatch sends work straight to a ready runtime only when its last
 /// heartbeat is at most this old.
 const DISPATCHABLE_RUNTIME_HEARTBEAT_MAX_AGE_SECONDS: i64 = 90;
+/// The job metadata that says who can read the chat a job runs in
+/// ([`conversations::effective_visibility`]): the runtime titles a version in
+/// History, which the whole space reads, with the person's words only when it
+/// says `"public"`.
+pub(crate) const CONVERSATION_VISIBILITY_KEY: &str = "conversationVisibility";
 
 pub(crate) fn router() -> Router<AppState> {
-    Router::new()
-        .route("/dispatch-prompt", post(dispatch_prompt))
-        .route("/progress-callback", post(progress_callback))
+    Router::new().route("/dispatch-prompt", post(dispatch_prompt))
 }
 
 pub(crate) async fn ensure_project_prompt_access(
@@ -171,6 +177,50 @@ pub(crate) fn server_timing_value(phases: &[(&str, Option<Duration>)]) -> String
         .join(", ")
 }
 
+/// A send's phases as its runs keep them (`metadata.dispatchTimings`), in milliseconds, with the
+/// controller's clock at COMMIT. A run's `queued_at` is the dispatch transaction's BEGIN and its
+/// job is invisible until `committedAt`, so its queue wait splits into `txMs` and the hand-off to
+/// the runtime that leased it after `committedAt`.
+fn dispatch_timings_json(timings: &DispatchPhaseTimings, committed_at: DateTime<Utc>) -> JsonValue {
+    let ms = |phase: Option<Duration>| {
+        phase.map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+    };
+    json!({
+        "preMs": ms(timings.pre),
+        "txMs": ms(timings.transaction),
+        "proxyMs": ms(timings.proxy),
+        "postMs": ms(timings.post),
+        "committedAt": committed_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    })
+}
+
+/// Keeps a send's phases on its runs ([`dispatch_timings_json`]). Written once its jobs are
+/// visible and their runtimes woken, so it delays no lease; a failure is logged and never fails
+/// the send.
+async fn record_dispatch_timings(
+    client: &tokio_postgres::Client,
+    run_ids: &[Uuid],
+    timings: &DispatchPhaseTimings,
+    committed_at: DateTime<Utc>,
+) {
+    if run_ids.is_empty() {
+        return;
+    }
+    let value = dispatch_timings_json(timings, committed_at);
+    if let Err(error) = client
+        .execute_typed(
+            "update runs
+             set metadata = coalesce(metadata, '{}'::jsonb)
+                 || jsonb_build_object('dispatchTimings', $2::jsonb)
+             where id = any($1)",
+            typed![&run_ids, &PgJson(&value)],
+        )
+        .await
+    {
+        warn!(%error, "failed to keep the send's timings on its runs");
+    }
+}
+
 #[derive(Debug, Clone)]
 struct AgentTarget {
     handle: String,
@@ -180,6 +230,38 @@ struct AgentTarget {
     display_name: Option<String>,
     description: Option<String>,
     avatar_seed: Option<String>,
+    /// This turn runs on its owner's own Claude Code (crate::claude_code_lane):
+    /// the AI dispatch chose for it is one of their Claude Code logins, a
+    /// Claude Code agent's or one of any agent's backups
+    /// (crate::sign_in_room). It runs on their own computer, with no
+    /// credential and no runtime pin, and is never Instafy AI. Every rule
+    /// that reads whether a target is a Claude Code agent reads this.
+    claude_code: bool,
+    /// The Claude Code logins a lane turn may run on, in order
+    /// (`agent_jobs.claude_code_login_ids`, docs/Local-Engine-Turns.md 11.19,
+    /// 11.20): the stretch of consecutive logins of the agent's AIs that
+    /// holds the one chosen, which its lease picks among by room. Empty for
+    /// every other target.
+    claude_code_login_ids: Vec<Uuid>,
+    /// The login chosen for a lane turn, one of
+    /// [`Self::claude_code_login_ids`]: the login its stamps name, its
+    /// session is looked for on, and its job takes while it has room. None
+    /// for every other target, and for a Claude Code agent whose person has
+    /// no login.
+    claude_code_login: Option<Uuid>,
+    /// The sign-in of its person's this turn runs on, as its run's `aiSignIn`
+    /// names it (crate::sign_in_room): a connection, or the login chosen.
+    /// None for Instafy AI, and for a turn that runs no AI.
+    sign_in: Option<crate::sign_in_room::Chosen>,
+}
+
+impl AgentTarget {
+    /// The login a Claude Code target's stamps name, its session is looked
+    /// for on, and its job takes while it has room
+    /// ([`Self::claude_code_login`]).
+    fn first_claude_code_login(&self) -> Option<Uuid> {
+        self.claude_code_login
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -217,10 +299,29 @@ pub(crate) struct DispatchPromptNormalized {
     /// Controller-private queue reservation ignored by that entry's own lane
     /// admission check. Browser payloads can never set this field.
     pub(crate) dispatch_queue_entry_id: Option<Uuid>,
+    /// Controller-owned wakeup and claim; never accepted from a request body.
+    pub(crate) goal_wakeup: Option<(Uuid, Uuid)>,
+    /// Trusted final team checkpoint inherits its planning job's goal revision.
+    pub(crate) goal_parent_job_id: Option<Uuid>,
+    /// Authenticated job that delegated this send. Kept across routes that use
+    /// its human subject for access checks; never accepted from a request body.
+    pub(crate) delegating_job_id: Option<Uuid>,
     /// Trusted internal opt-in set only by the automation scheduler. This is
     /// deliberately absent from the public dispatch request shape.
     pub(crate) allow_silent_automation_decline: bool,
     pub(crate) allow_internal_review: bool,
+    /// What started the jobs this dispatch queues. Set only by the code that
+    /// authenticated the cause, never from a request body
+    /// ([`crate::job_trigger`]).
+    pub(crate) trigger: Option<JobTrigger>,
+    /// The device grants its one job holds. Set only by dispatch itself
+    /// ([`crate::device_grants::grants_for_dispatch`]).
+    pub(crate) grant_ids: Vec<Uuid>,
+    /// Its job runs on its person's own Claude Code (`agent_jobs.engine`).
+    /// Set only by dispatch itself, never from a request body: on a target's
+    /// own copy when that target is a Claude Code agent, and on the dispatch's
+    /// request when every target is one ([`crate::claude_code_lane`]).
+    pub(crate) claude_code_lane: Option<crate::claude_code_lane::LaneAdmission>,
 }
 
 fn normalize_agent_handle(raw: &str) -> Option<String> {
@@ -309,16 +410,16 @@ fn strip_leading_agent_mentions(input: &str) -> String {
     rest.trim().to_string()
 }
 
-fn build_prompt_segments_by_handle(
-    prompt: &str,
-    explicit_handles: &[String],
-) -> HashMap<String, String> {
+/// The first mention of each of `explicit_handles` in `prompt`, in order, with
+/// where it starts and ends; none unless the message starts with a mention, as
+/// only such a message is split into each agent's part.
+fn agent_mentions_in(prompt: &str, explicit_handles: &[String]) -> Vec<(String, usize, usize)> {
     let allowed_handles = explicit_handles
         .iter()
         .filter_map(|handle| normalize_agent_handle(handle))
         .collect::<HashSet<_>>();
     if allowed_handles.is_empty() {
-        return HashMap::new();
+        return Vec::new();
     }
 
     let leading_text_start = prompt
@@ -328,12 +429,12 @@ fn build_prompt_segments_by_handle(
         .unwrap_or(prompt.len());
     let mut first_any_mention_start: Option<usize> = None;
     let mut seen = HashSet::<String>::new();
-    let mut mentions: Vec<(String, usize)> = Vec::new();
+    let mut mentions: Vec<(String, usize, usize)> = Vec::new();
     for (index, ch) in prompt.char_indices() {
         if ch != '@' {
             continue;
         }
-        let Some((handle, _end)) = parse_agent_mention_at(prompt, index) else {
+        let Some((handle, end)) = parse_agent_mention_at(prompt, index) else {
             continue;
         };
         first_any_mention_start.get_or_insert(index);
@@ -341,7 +442,7 @@ fn build_prompt_segments_by_handle(
             continue;
         }
         if seen.insert(handle.clone()) {
-            mentions.push((handle, index));
+            mentions.push((handle, index, end));
         }
     }
 
@@ -349,17 +450,34 @@ fn build_prompt_segments_by_handle(
         .map(|start| start != leading_text_start)
         .unwrap_or(false)
     {
-        return HashMap::new();
+        return Vec::new();
     }
+    mentions
+}
 
+fn build_prompt_segments_by_handle(
+    prompt: &str,
+    explicit_handles: &[String],
+) -> HashMap<String, String> {
+    let mentions = agent_mentions_in(prompt, explicit_handles);
     let mut segments = HashMap::new();
     for index in 0..mentions.len() {
-        let (handle, start) = &mentions[index];
+        let (handle, start, _end) = &mentions[index];
         let next_start = mentions
             .get(index + 1)
-            .map(|(_handle, next_start)| *next_start)
+            .map(|(_handle, next_start, _end)| *next_start)
             .unwrap_or(prompt.len());
         let raw_segment = prompt[*start..next_start].trim();
+        // A "then" that ends the part is the next agent's (11.23, D58), and
+        // the comma or semicolon before the next agent's mention is neither's:
+        // an agent handed "do x," asks what else was meant.
+        let raw_segment = if index + 1 < mentions.len() {
+            crate::message_turns::without_follow_on_ending(raw_segment)
+                .trim_end_matches([',', ';'])
+                .trim_end()
+        } else {
+            raw_segment
+        };
         if raw_segment.is_empty() {
             continue;
         }
@@ -376,6 +494,35 @@ fn build_prompt_segments_by_handle(
     }
 
     segments
+}
+
+/// Whether `handle`'s turn is one the person asked for after the earlier
+/// agents' ([`follow_on_handles`]).
+fn follows_on_earlier(follow_on: &HashSet<String>, handle: &str) -> bool {
+    normalize_agent_handle(handle).is_some_and(|handle| follow_on.contains(&handle))
+}
+
+/// The agents of a message split into parts whose turns the person asked for
+/// after the earlier agents' ("@alpha write a poem, then @beta translate it",
+/// `message_turns::follows_on`, 11.23, D58), by handle.
+fn follow_on_handles(prompt: &str, explicit_handles: &[String]) -> HashSet<String> {
+    let mentions = agent_mentions_in(prompt, explicit_handles);
+    let mut follow_on = HashSet::new();
+    for index in 1..mentions.len() {
+        let (_, earlier_start, _) = &mentions[index - 1];
+        let (handle, start, end) = &mentions[index];
+        let next_start = mentions
+            .get(index + 1)
+            .map(|(_handle, next_start, _end)| *next_start)
+            .unwrap_or(prompt.len());
+        if crate::message_turns::follows_on(
+            &prompt[*earlier_start..*start],
+            &prompt[*end..next_start],
+        ) {
+            follow_on.insert(handle.clone());
+        }
+    }
+    follow_on
 }
 
 fn extract_agent_selection_prompt_segments(
@@ -450,6 +597,7 @@ fn apply_agent_prompt_segment(
     request: &mut DispatchPromptNormalized,
     prompt_segments: &HashMap<String, String>,
     target: &AgentTarget,
+    message_handles: &[String],
 ) {
     if let Some(segment) = prompt_segments
         .get(&target.handle)
@@ -457,6 +605,57 @@ fn apply_agent_prompt_segment(
         .filter(|value| !value.is_empty())
     {
         request.prompt_text = segment.to_string();
+    }
+    if target.claude_code {
+        request.prompt_text = claude_code_words(&request.prompt_text, message_handles).to_string();
+    }
+}
+
+/// The words a Claude Code agent's turn gets: its text after the mentions of
+/// the message's own agents (`message_handles`) it opens with, and the commas
+/// or colons after them, as in "@claude, fix the build"
+/// (docs/Local-Engine-Turns.md 11.22). Claude Code reads a leading `@name` as
+/// another agent to hand the work to, and looks for one among its person's
+/// own sessions before it starts. Any other leading `@word`, such as a Java
+/// annotation or a person's name, stays, and so does everything after it. The
+/// text stays whole when nothing would remain, when what remains would start
+/// with `/`, which Claude Code would run as its own command, and when the
+/// first mention runs into other text, such as "@claude's".
+fn claude_code_words<'a>(text: &'a str, message_handles: &[String]) -> &'a str {
+    let ours: HashSet<String> = message_handles
+        .iter()
+        .filter_map(|handle| normalize_agent_handle(handle))
+        .collect();
+    let separator = |ch: char| ch.is_whitespace() || ch == ',' || ch == ':';
+    let mut rest = text.trim_start();
+    let mut cut = false;
+    loop {
+        let candidate = if cut {
+            rest.trim_start_matches(separator)
+        } else {
+            rest
+        };
+        let Some((handle, end)) = candidate
+            .starts_with('@')
+            .then(|| parse_agent_mention_at(candidate, 0))
+            .flatten()
+        else {
+            rest = candidate;
+            break;
+        };
+        let after = candidate.get(end..).unwrap_or_default();
+        if !ours.contains(&handle) || !(after.is_empty() || after.starts_with(separator)) {
+            rest = candidate;
+            break;
+        }
+        rest = after;
+        cut = true;
+    }
+    let rest = rest.trim();
+    if !cut || rest.is_empty() || rest.starts_with('/') {
+        text
+    } else {
+        rest
     }
 }
 
@@ -476,6 +675,12 @@ fn has_explicit_agent_mentions(metadata: &JsonValue) -> bool {
                 .is_some()
         })
         .unwrap_or(false)
+}
+
+/// The handles a dispatch with `metadata` reaches, as it resolves them: its
+/// mentions, else its active agents, else @octo.
+pub(crate) fn agent_selection_handles(metadata: &JsonValue) -> Vec<String> {
+    extract_agent_selection_handles(metadata)
 }
 
 fn extract_agent_selection_handles(metadata: &JsonValue) -> Vec<String> {
@@ -521,18 +726,70 @@ fn extract_agent_selection_handles(metadata: &JsonValue) -> Vec<String> {
     out
 }
 
+/// Whether every agent a dispatch with `metadata` reaches, for `user_id`, is
+/// a Claude Code agent (crate::claude_code_lane): its handles as dispatch
+/// resolves them, against that person's own saved agents. An automation asks
+/// before it picks a runtime, which such a run never needs (11.7).
+pub(crate) async fn selects_only_claude_code_agents(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    user_id: Uuid,
+    metadata: &JsonValue,
+) -> Result<bool, tokio_postgres::Error> {
+    let handles = extract_agent_selection_handles(metadata);
+    let row = client
+        .query_one(
+            "select count(*) filter (where provider = $3 and credential_id is null),
+                    count(*)
+               from user_agents
+              where user_id = $1
+                and lower(handle) = any($2::text[])
+                and deleted_at is null",
+            &[&user_id, &handles, &crate::claude_code_lane::PROVIDER],
+        )
+        .await?;
+    let (claude_code, saved): (i64, i64) = (row.get(0), row.get(1));
+    Ok(saved == handles.len() as i64 && claude_code == saved)
+}
+
+/// The agents a dispatch's handles reach, for `user_id`, its person, each
+/// with the AI its turn runs on (docs/Local-Engine-Turns.md 11.20): for a
+/// turn that runs an AI (`ai_turn`), the agent's first AI and its backups are
+/// walked in order, passing over any that is not one of its owner's live
+/// sign-ins, and the first with room is taken, else the one whose limit
+/// resets first (crate::sign_in_room::target_ai). A connection taken makes
+/// the turn a job on that credential; a login taken makes it a lane turn on
+/// the stretch of logins that holds it (`claude_code`), which then passes
+/// L1-L3 as any Claude Code agent's does. `login_uses` says, by handle, how
+/// the turn may use the agent's logins: one the lane would refuse the turn on
+/// is passed over unless it is the agent's first AI with room, and a turn
+/// that may not run on Claude Code takes another AI with room, or is refused
+/// (`claude_code_lane::not_from_an_agents_job`). With none usable, and for a
+/// turn that runs no AI, the target keeps what it had before backups: its own
+/// usable connection, else the person's default, else Instafy AI, and a
+/// Claude Code agent its first login, or none.
 async fn resolve_agent_targets(
     transaction: &Transaction<'_>,
     project_id: &Uuid,
     user_id: Option<Uuid>,
     handles: Vec<String>,
     default_credential_id: Option<Uuid>,
+    ai_turn: bool,
+    login_uses: &HashMap<String, crate::sign_in_room::LoginUse>,
 ) -> Result<Vec<AgentTarget>, (StatusCode, Json<ApiError>)> {
     let mut targets = Vec::new();
+    // The person's own sign-ins and their room, read once for every agent of
+    // theirs the dispatch reaches.
+    let owner_sign_ins = match user_id {
+        Some(user_uuid) => {
+            Some(crate::sign_in_room::OwnerSignIns::load(transaction, &user_uuid).await?)
+        }
+        None => None,
+    };
+    let default_credential_id = credentials::usable_user_credential_id(default_credential_id);
 
     for handle in handles {
         let mut agent_id: Option<Uuid> = None;
-        let mut credential_id: Option<Uuid> = None;
+        let mut agent_ai: Option<crate::sign_in_room::AgentAiRow> = None;
         let mut runtime_id: Option<Uuid> = None;
         let mut display_name: Option<String> = None;
         let mut description: Option<String> = None;
@@ -540,18 +797,17 @@ async fn resolve_agent_targets(
 
         if let Some(user_uuid) = user_id {
             let row = transaction
-                .query_opt(
-                    "select ua.id as agent_id,
-                            uc.id as credential_id,
+                .query_typed_opt(
+                    concat!(
+                        "select ua.id as agent_id,
                             uaps.runtime_id as runtime_id,
                             ua.display_name as display_name,
                             ua.description as description,
-                            ua.avatar_seed as avatar_seed
+                            ua.avatar_seed as avatar_seed,
+                            ",
+                        crate::sign_in_room::agent_ai_columns!("ua"),
+                        "
                      from user_agents ua
-                     left join user_credentials uc
-                       on uc.id = ua.credential_id
-                      and uc.user_id = ua.user_id
-                      and uc.revoked_at is null
                      left join user_agent_project_settings uaps
                        on uaps.user_id = ua.user_id
                       and uaps.agent_id = ua.id
@@ -559,8 +815,9 @@ async fn resolve_agent_targets(
                      where ua.user_id = $1
                        and lower(ua.handle) = lower($2)
                        and ua.deleted_at is null
-                     limit 1",
-                    &[&user_uuid, &handle, project_id],
+                     limit 1"
+                    ),
+                    typed![&user_uuid, &handle, project_id],
                 )
                 .await
                 .map_err(|error| {
@@ -568,11 +825,11 @@ async fn resolve_agent_targets(
                 })?;
             if let Some(row) = row {
                 agent_id = row.get("agent_id");
-                credential_id = credentials::usable_user_credential_id(row.get("credential_id"));
                 runtime_id = row.get("runtime_id");
                 display_name = row.get("display_name");
                 description = row.get("description");
                 avatar_seed = Some(row.get("avatar_seed"));
+                agent_ai = Some(crate::sign_in_room::AgentAiRow::of(&row));
             }
         }
 
@@ -591,16 +848,50 @@ async fn resolve_agent_targets(
             avatar_seed = Some("octo".to_string());
         }
 
-        let resolved_credential_id =
-            credentials::usable_user_credential_id(credential_id.or(default_credential_id));
+        let login_use = login_uses.get(&handle).copied().unwrap_or_default();
+        let (target_ai, chosen) = match (agent_ai.as_ref(), owner_sign_ins.as_ref()) {
+            (Some(agent_ai), Some(owner)) => {
+                crate::sign_in_room::target_ai(agent_ai, owner, ai_turn, login_use)
+            }
+            _ => (crate::sign_in_room::TargetAi::Fallback, None),
+        };
+        // A turn on Claude Code takes no credential, not even the person's
+        // default one, and no runtime pin (crate::claude_code_lane).
+        let (credential_id, runtime_id, claude_code, claude_code_login_ids, claude_code_login) =
+            match target_ai {
+                crate::sign_in_room::TargetAi::Credential(credential_id) => {
+                    (Some(credential_id), runtime_id, false, Vec::new(), None)
+                }
+                crate::sign_in_room::TargetAi::ClaudeCode { login_ids, login } => {
+                    (None, None, true, login_ids, login)
+                }
+                crate::sign_in_room::TargetAi::Fallback => {
+                    (default_credential_id, runtime_id, false, Vec::new(), None)
+                }
+                crate::sign_in_room::TargetAi::NotOnClaudeCode => {
+                    return Err(crate::claude_code_lane::not_from_an_agents_job());
+                }
+            };
+        // Only a turn that runs an AI names the sign-in it runs on.
+        let sign_in = chosen
+            .or_else(|| {
+                credential_id
+                    .filter(|_| !claude_code)
+                    .map(crate::sign_in_room::Chosen::default_connection)
+            })
+            .filter(|_| ai_turn);
         targets.push(AgentTarget {
             handle,
             agent_id,
-            credential_id: resolved_credential_id,
+            credential_id,
             runtime_id,
             display_name,
             description,
             avatar_seed,
+            claude_code,
+            claude_code_login_ids,
+            claude_code_login,
+            sign_in,
         });
     }
 
@@ -616,15 +907,50 @@ async fn resolve_agent_targets(
         targets.push(AgentTarget {
             handle: "octo".to_string(),
             agent_id,
-            credential_id: credentials::usable_user_credential_id(default_credential_id),
+            credential_id: default_credential_id,
             runtime_id: None,
             display_name,
             description,
             avatar_seed: Some("octo".to_string()),
+            claude_code: false,
+            claude_code_login_ids: Vec::new(),
+            claude_code_login: None,
+            sign_in: default_credential_id
+                .filter(|_| ai_turn)
+                .map(crate::sign_in_room::Chosen::default_connection),
         });
     }
 
     Ok(targets)
+}
+
+/// The seed every row of `target` carries (`metadata.agent.avatarSeed`): its
+/// own, else its saved agent's id, else its handle. Dispatch first stamps a face
+/// on each AI without a profile (`agent_faces`); one it gives none, Octo's alias
+/// `ai`, keeps its handle.
+fn effective_avatar_seed(target: &AgentTarget) -> String {
+    target
+        .avatar_seed
+        .as_ref()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_string())
+        .or_else(|| target.agent_id.map(|value| value.to_string()))
+        .unwrap_or_else(|| target.handle.clone())
+}
+
+/// `target` as a notice it speaks (a runtime alert) names it: with its saved
+/// agent's id, as its runs carry it, so a client draws the agent's profile.
+fn notice_agent_identity(target: &AgentTarget) -> JsonValue {
+    let mut identity = json!({
+        "handle": target.handle,
+        "displayName": target.display_name,
+        "avatarSeed": effective_avatar_seed(target),
+    });
+    if let Some(agent_id) = target.agent_id {
+        identity["id"] = json!(agent_id.to_string());
+    }
+    identity
 }
 
 fn inject_agent_target_metadata(metadata: &mut JsonValue, target: &AgentTarget) {
@@ -649,15 +975,10 @@ fn inject_agent_target_metadata(metadata: &mut JsonValue, target: &AgentTarget) 
             JsonValue::String(description.clone()),
         );
     }
-    let avatar_seed = target
-        .avatar_seed
-        .as_ref()
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-        .map(|value| value.to_string())
-        .or_else(|| target.agent_id.map(|value| value.to_string()))
-        .unwrap_or_else(|| target.handle.clone());
-    agent_map.insert("avatarSeed".to_string(), JsonValue::String(avatar_seed));
+    agent_map.insert(
+        "avatarSeed".to_string(),
+        JsonValue::String(effective_avatar_seed(target)),
+    );
     map.insert("agent".to_string(), JsonValue::Object(agent_map));
 }
 
@@ -734,6 +1055,13 @@ pub(crate) const MANAGED_AI_SELF_HOSTED_RUNTIME_MESSAGE: &str =
 pub(crate) const MANAGED_AI_HOSTED_RUNTIME_REQUIRED_CODE: &str =
     "managed_ai_hosted_runtime_required";
 
+/// `runtime_source` of a runtime an automation named for its run.
+pub(crate) const AUTOMATION_RUNTIME_SOURCE: &str = "automation";
+
+/// In that refusal's details, when the same run on a hosted runtime would not
+/// be refused: an automation that was free to take any machine takes one.
+const HOSTED_RUNTIME_WOULD_TAKE_KEY: &str = "hostedRuntimeWouldTake";
+
 /// The refusal of a dispatch whose platform runs `private_runs` (run and
 /// runtime, see [`platform_runs_on_private_self_hosted_runtimes`]) would have
 /// only private runtimes to run on.
@@ -756,10 +1084,32 @@ fn managed_ai_hosted_runtime_refusal(
     )
 }
 
+/// The refusal of an automation's run over the private runtime it named and
+/// over nothing else: a hosted one would take it.
+fn hosted_runtime_would_take_refusal(named_runtime_id: Uuid) -> (StatusCode, Json<ApiError>) {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(ApiError::with_details(
+            MANAGED_AI_SELF_HOSTED_RUNTIME_MESSAGE,
+            MANAGED_AI_HOSTED_RUNTIME_REQUIRED_CODE,
+            json!({
+                "runtimeIds": [named_runtime_id],
+                HOSTED_RUNTIME_WOULD_TAKE_KEY: true,
+            }),
+        )),
+    )
+}
+
 /// Whether `error` is the refusal of a platform AI dispatch to a private
 /// self-hosted runtime.
 pub(crate) fn is_managed_ai_hosted_runtime_refusal(error: &(StatusCode, Json<ApiError>)) -> bool {
     error.1 .0.code.as_deref() == Some(MANAGED_AI_HOSTED_RUNTIME_REQUIRED_CODE)
+}
+
+/// Whether `error` is a [`hosted_runtime_would_take_refusal`].
+pub(crate) fn a_hosted_runtime_would_take(error: &(StatusCode, Json<ApiError>)) -> bool {
+    let details = error.1 .0.details.as_ref();
+    details.is_some_and(|details| details.get(HOSTED_RUNTIME_WOULD_TAKE_KEY).is_some())
 }
 
 /// Why a managed participant of an ambient evaluation was not dispatched.
@@ -788,7 +1138,7 @@ impl ManagedAiSkipReason {
 /// a skill-authored plan. Such a worker is not pinned, but
 /// `lease_next_agent_job` lets only that runtime, or a runtime leased for the
 /// plan's group, take it.
-fn spread_plan_parent_runtime_id(metadata: &JsonValue) -> Option<Uuid> {
+pub(crate) fn spread_plan_parent_runtime_id(metadata: &JsonValue) -> Option<Uuid> {
     if metadata_uses_personal_browser(metadata)
         || metadata_uses_shared_browser(metadata)
         || !metadata_allows_runtime_spread(metadata)
@@ -829,7 +1179,9 @@ async fn platform_runs_on_private_self_hosted_runtimes(
     let mut privacy_by_runtime: HashMap<Uuid, (bool, bool)> = HashMap::new();
     let mut private_runs = Vec::new();
     for (run_id, target) in agent_runs {
-        if target.credential_id.is_some() {
+        // A Claude Code agent's run is no platform run: it waits for its
+        // person's own computer (crate::claude_code_lane).
+        if target.credential_id.is_some() || target.claude_code {
             continue;
         }
         let (runtime_id, spread_plan_parent) =
@@ -879,6 +1231,167 @@ async fn platform_runs_on_private_self_hosted_runtimes(
     Ok(private_runs)
 }
 
+/// Whether one of this dispatch's turns runs on Instafy AI and would be refused
+/// on the runtime the dispatch has come to, a private self-hosted one on
+/// `provider`, when a hosted one could take it.
+///
+/// No for a dispatch that follows its runtime for a reason of its own: a
+/// browser's turn, a spread plan's, a send an agent's job makes from that
+/// runtime, and a service-role dispatch.
+fn instafy_ai_could_run_elsewhere(
+    state: &AppState,
+    context: &RequestContext,
+    request: &DispatchPromptNormalized,
+    agent_runs: &[(Uuid, AgentTarget)],
+    provider: &str,
+) -> bool {
+    // With managed AI off the credential-less lane is not Instafy AI, and its
+    // own gate refuses the turn wherever it would run.
+    let instafy_ai_runs_on_it = state.config.managed_ai_enabled
+        && dispatch_requires_ai_access(&request.intent)
+        && agent_runs.iter().any(|(_, target)| {
+            target.credential_id.is_none() && !target.claude_code && target.runtime_id.is_none()
+        });
+    // With no hosted provider to go to, an unpinned job would wait forever.
+    let hosted_provider = request
+        .runtime_type
+        .clone()
+        .unwrap_or_else(|| state.provider_registry.default_provider_id());
+    instafy_ai_runs_on_it
+        && runtime::provider_is_private_self_hosted_or_quarantined(state, provider)
+        && !runtime::provider_is_private_self_hosted_or_quarantined(state, &hosted_provider)
+        && !context.is_service_role
+        && request.delegating_job_id.is_none()
+        && !metadata_uses_personal_browser(&request.metadata)
+        && !metadata_uses_shared_browser(&request.metadata)
+        && !metadata_allows_runtime_spread(&request.metadata)
+}
+
+/// Whether nobody chose `runtime_id`, the private runtime this dispatch has
+/// come to.
+///
+/// A desktop is selected for its owner the moment it connects, Studio names
+/// whichever machine it finds ready, and a chat keeps asking for the machine
+/// it was last on. Refusing a turn on Instafy AI over a runtime it came to in
+/// one of those ways leaves Instafy AI stuck for as long as the person's
+/// computer is connected.
+///
+/// The person's pick in Machines (`stored`) is a choice, and so is a runtime
+/// the request names (`named_runtime_id`) that its chat has not been on: the
+/// turn is refused there, with a message that says why.
+async fn nobody_chose_this_runtime(
+    transaction: &Transaction<'_>,
+    request: &DispatchPromptNormalized,
+    conversation_id: &Uuid,
+    stored: Option<&crate::state::RuntimePreferenceEntry>,
+    named_runtime_id: Option<Uuid>,
+    runtime_id: Uuid,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    if let Some(stored) = stored.filter(|stored| stored.runtime_id == Some(runtime_id)) {
+        return Ok(!stored.chosen_by_a_person());
+    }
+    if named_runtime_id != Some(runtime_id) || !request.prefer_runtime {
+        return Ok(true);
+    }
+    // Studio asks for the machine its chat was last on in the same words as a
+    // caller that means one, so the chat's own messages tell the two apart.
+    let runtime_id = runtime_id.to_string();
+    let row = transaction
+        .query_typed_one(
+            "select exists (
+                 select 1 from conversation_messages
+                 where conversation_id = $1
+                   and metadata #>> '{runtimePreference,runtimeId}' = $2
+             )",
+            typed![conversation_id, &runtime_id],
+        )
+        .await
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to read the machines a conversation was on: {error}"
+            ))
+        })?;
+    Ok(row.get(0))
+}
+
+/// The hosted runtime selected for everyone in the space, if one is, and its
+/// provider. For a person whose own computer is selected, that computer stands
+/// before it.
+async fn hosted_runtime_selected_for_the_space(
+    state: &AppState,
+    transaction: &Transaction<'_>,
+    project_id: &Uuid,
+) -> Result<Option<(crate::state::RuntimePreferenceEntry, String)>, (StatusCode, Json<ApiError>)> {
+    let Some(selected) = state.runtime_preferences.get(project_id).await else {
+        return Ok(None);
+    };
+    let Some(runtime_id) = selected.runtime_id else {
+        return Ok(None);
+    };
+    let runtime =
+        workspace::fetch_runtime_candidate_with_client(transaction, project_id, &runtime_id)
+            .await?;
+    Ok(runtime
+        .filter(|runtime| {
+            !runtime::runtime_is_private_self_hosted(
+                state,
+                &runtime.provider,
+                &runtime.capabilities,
+            )
+        })
+        .map(|runtime| (selected, runtime.provider)))
+}
+
+/// Whether a hosted runtime could take a turn that leaves a private one: the
+/// one selected for the space can be started, or with none selected the space's
+/// own, or any of the space's is up. Otherwise its job would wait forever, and
+/// its prompt would be charged all the same.
+async fn a_hosted_runtime_could_take(
+    state: &AppState,
+    transaction: &Transaction<'_>,
+    project: &ProjectRecord,
+    request: &DispatchPromptNormalized,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    let selected = hosted_runtime_selected_for_the_space(state, transaction, &project.id).await?;
+    let provider = request
+        .runtime_type
+        .clone()
+        .or(selected.map(|(_, provider)| provider))
+        .unwrap_or_else(|| state.provider_registry.default_provider_id());
+    if runtime::provider_can_start_a_runtime(state, &provider, project.org_id) {
+        return Ok(true);
+    }
+    ready_hosted_runtime_id(state, transaction, &project.id)
+        .await
+        .map(|runtime_id| runtime_id.is_some())
+        .map_err(|error| internal_error(format!("failed to look for a hosted runtime: {error}")))
+}
+
+/// The newest of the space's hosted runtimes that can run a queued job now.
+pub(crate) async fn ready_hosted_runtime_id(
+    state: &AppState,
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    project_id: &Uuid,
+) -> Result<Option<Uuid>, tokio_postgres::Error> {
+    let rows = client
+        .query(
+            "select id, provider, status, last_seen_at, capabilities
+             from runtimes
+             where project_id = $1
+               and status in ('ready', 'running')
+             order by updated_at desc",
+            &[project_id],
+        )
+        .await?;
+    Ok(rows.into_iter().find_map(|row| {
+        let provider: String = row.get("provider");
+        let capabilities: JsonValue = row.get("capabilities");
+        (!runtime::runtime_is_private_self_hosted(state, &provider, &capabilities)
+            && runtime_is_dispatch_ready(row.get("status"), row.get("last_seen_at"), &capabilities))
+        .then(|| row.get("id"))
+    }))
+}
+
 /// Close the already-inserted run of a managed ambient participant that is
 /// not dispatched. It gets no job and, as for every ambient turn, nothing is
 /// written to the conversation on the agent's behalf: the reason stays on the
@@ -922,6 +1435,55 @@ async fn skip_managed_ai_ambient_participant(
     Ok(())
 }
 
+/// What a skipped Claude Code participant's run says (11.7).
+const CLAUDE_CODE_COMPUTER_AWAY_MESSAGE: &str =
+    "None of this person's computers could run Claude Code for this message, so their agent \
+     sat it out.";
+
+/// Close the already-inserted run of an ambient participant that is a Claude
+/// Code agent none of whose person's computers could take the evaluation now
+/// (crate::claude_code_lane, 11.7). It gets no job, and nothing is written to
+/// the conversation on the agent's behalf: the reason stays on the run.
+async fn skip_claude_code_ambient_participant(
+    transaction: &Transaction<'_>,
+    project_id: &Uuid,
+    run_id: &Uuid,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    let updated = transaction
+        .execute(
+            "update runs
+             set status = 'canceled',
+                 progress_stage = null,
+                 last_message = $3,
+                 metadata =
+                     (case
+                        when jsonb_typeof(metadata) = 'object' then metadata
+                        else '{}'::jsonb
+                      end)
+                     || $4::jsonb,
+                 updated_at = now()
+             where id = $1
+               and project_id = $2
+               and status = 'queued'",
+            &[
+                run_id,
+                project_id,
+                &CLAUDE_CODE_COMPUTER_AWAY_MESSAGE,
+                &crate::claude_code_lane::skipped_run_metadata(),
+            ],
+        )
+        .await
+        .map_err(|error| {
+            internal_error(format!("failed to close skipped Claude Code run: {error}"))
+        })?;
+    if updated != 1 {
+        return Err(internal_error(
+            "skipped Claude Code participant has no queued run",
+        ));
+    }
+    Ok(())
+}
+
 #[instrument(skip(state, headers, payload))]
 async fn dispatch_prompt(
     State(state): State<AppState>,
@@ -930,6 +1492,7 @@ async fn dispatch_prompt(
 ) -> Result<Json<DispatchPromptResponse>, (StatusCode, Json<ApiError>)> {
     let context = authenticate_request(&state.config, &headers).await?;
     let mut request = normalize_dispatch_request(payload)?;
+    request.trigger = JobTrigger::of_send(&state.config, &context, &request.metadata);
 
     if !state.config.dev_mode && !context.is_service_role {
         if let Some(user_id) = context.user_id {
@@ -987,16 +1550,32 @@ pub(crate) async fn process_dispatch_prompt_timed(
     timings: &mut DispatchPhaseTimings,
 ) -> Result<DispatchPromptResponse, (StatusCode, Json<ApiError>)> {
     let started = Instant::now();
+    crate::conversation_goals::strip_job_claims(&mut request.metadata);
+    if request.goal_wakeup.is_none()
+        && crate::conversation_goals::is_legacy_automatic_continuation(&request.metadata)
+    {
+        return Err(crate::conversation_goals::conflict(
+            "Goal continuation is now managed by the controller. Refresh this client.",
+        ));
+    }
     crate::task_usage::strip_authoring_claims(&mut request.metadata);
     crate::user_input_requests::routing::strip_claims(&mut request.metadata);
     // Only a runtime's step carries an activity label (crate::chat_activity).
     crate::chat_activity::strip_activity_claims(&mut request.metadata);
+    // A pressed browser card's site is its person's OK, so only their own
+    // message may name one.
+    strip_browser_card_sites_unless_person(&mut request.metadata, context);
     // "Via a site" is the controller's to say: a client's claim is checked
     // against the previews this sender can see below, and refused otherwise.
     let site_intent_claim = crate::site_intent::take_site_intent_claim(&mut request.metadata);
     // "This continues a browser turn" is the controller's to say too: the
     // claim is checked below, under the conversation's dispatch fence.
     let hand_back_claim = crate::browser_hand_back::take_hand_back_claim(&mut request.metadata);
+    // So are "Instafy sent this again by itself" and "this carries on Octo's
+    // card", which decide what the turn costs (crate::system_turns): only the
+    // checks below stamp them.
+    crate::system_turns::strip_system_turn_stamps(&mut request.metadata);
+    let automatic_retry_claim = crate::system_turns::automatic_retry_claim(&request.metadata);
     conversations::normalize_human_mention_metadata(&mut request.metadata)?;
     // Parity with the record path: untrusted callers must not persist a forged
     // controller participation marker through gate-bypassing dispatches (e.g.
@@ -1004,7 +1583,27 @@ pub(crate) async fn process_dispatch_prompt_timed(
     // turns further down.
     if !context.is_service_role {
         conversations::strip_client_group_participation_claims(&mut request.metadata);
+        // Who an AI is, and so the face it wears, is the controller's to stamp
+        // (`inject_agent_target_metadata`). A caller's own `agent` would only
+        // ride onto the person's message as an AI's identity.
+        if let Some(map) = request.metadata.as_object_mut() {
+            map.remove("agent");
+        }
+        // Only the controller says a turn belongs to a team's plan, as on the
+        // record path: a job's `multiAgentPlan` fills its `parent_job_id`,
+        // `plan_group_id` and `agent_role`, which the team's checkpoints and its
+        // lost lead's recovery trust. A runtime posts its plan as a message and
+        // the controller dispatches the team itself, as the service role.
+        conversations::strip_client_plan_claims(&mut request.metadata);
     }
+    // Only the controller stamps a turn as run on its person's own Claude
+    // Code, writes its failure code and marks a skipped one
+    // (crate::claude_code_lane): no caller's copy survives, the service
+    // role's included.
+    crate::claude_code_lane::strip_client_marks(&mut request.metadata);
+    // Only dispatch makes a run wait for another agent's turn
+    // (crate::message_turns).
+    crate::message_turns::strip_client_marks(&mut request.metadata);
     // Browser control is bound to the runtime that owns the visible page.
     // Capture the caller's explicit runtime before project/conversation
     // preferences are considered so these requests can never drift to an
@@ -1018,6 +1617,8 @@ pub(crate) async fn process_dispatch_prompt_timed(
     }
     let strict_browser_runtime_id =
         strict_personal_browser_runtime_id.or(strict_shared_browser_runtime_id);
+    // The conversation's own last machine fills this in below.
+    let named_runtime_id = request.runtime_id;
 
     let mut connection = state
         .pool
@@ -1061,7 +1662,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
         );
     }
 
-    let (selected_runtime_preference, runtime_preference_target_user) =
+    let (selected_runtime_preference, mut runtime_preference_target_user) =
         if let Some(user_id) = context.user_id {
             if let Some(preference) = state
                 .runtime_preferences
@@ -1075,7 +1676,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
         } else {
             (state.runtime_preferences.get(&project.id).await, None)
         };
-    let project_runtime_preference = if let Some(preference) = selected_runtime_preference {
+    let mut project_runtime_preference = if let Some(preference) = selected_runtime_preference {
         let accessible = if let Some(runtime_id) = preference.runtime_id {
             workspace::fetch_runtime_candidate_with_client(&*connection, &project.id, &runtime_id)
                 .await?
@@ -1158,6 +1759,11 @@ pub(crate) async fn process_dispatch_prompt_timed(
     if request.allow_internal_review {
         request.metadata["internalPurpose"] = json!("space_review");
     }
+    // Who can read this chat, for what its jobs put where the whole space
+    // reads it: a version's title in History (runtime-agent
+    // `workspace_commit::version_title`).
+    let conversation_visibility =
+        conversations::effective_visibility(&transaction, &conversation.id).await?;
 
     // Every dispatch that can create an agent job crosses this fence. Most
     // internal callers intentionally retain their existing overlap policy,
@@ -1166,9 +1772,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
     // closes the stale-client/drain race across controller processes.
     let dispatch_fence_key = format!("conversation-dispatch:{}", conversation.id);
     transaction
-        .query_one(
+        .query_typed_one(
             "select pg_advisory_xact_lock(hashtextextended($1, 0))",
-            &[&dispatch_fence_key],
+            typed![&dispatch_fence_key],
         )
         .await
         .map_err(|error| {
@@ -1187,7 +1793,10 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 &client_message_id,
             );
             transaction
-                .query_one("select pg_advisory_xact_lock($1)", &[&advisory_lock_key])
+                .query_typed_one(
+                    "select pg_advisory_xact_lock($1)",
+                    typed![&advisory_lock_key],
+                )
                 .await
                 .map_err(|error| {
                     internal_error(format!(
@@ -1209,6 +1818,12 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     &request.prompt_text,
                 )?;
                 if let Some(existing_run_id) = existing.run_id {
+                    crate::conversation_goals::record_dispatch(
+                        &transaction,
+                        request.goal_wakeup,
+                        existing_run_id,
+                    )
+                    .await?;
                     transaction.commit().await.map_err(|error| {
                         internal_error(format!(
                             "failed to finalize duplicate dispatch lookup: {error}"
@@ -1237,17 +1852,97 @@ pub(crate) async fn process_dispatch_prompt_timed(
         }
     }
 
+    // In a conversation a device grant names, only the grant's person's own
+    // messages start agent turns. Anyone else's is recorded and starts
+    // nothing, so their words never become a turn there.
+    if !crate::device_grants::starts_agent_turns(
+        &state.config,
+        &transaction,
+        &conversation.id,
+        context,
+        request.trigger.as_ref(),
+    )
+    .await?
+    {
+        let user_message = if existing_recorded_message.is_some()
+            || should_suppress_dispatch_user_message(&request.metadata)
+        {
+            None
+        } else {
+            Some(
+                conversations::record_conversation_message_without_dispatch(
+                    &transaction,
+                    &project,
+                    &conversation,
+                    &request,
+                    context,
+                )
+                .await?,
+            )
+        };
+        transaction.commit().await.map_err(|error| {
+            internal_error(format!(
+                "failed to record a message that starts no turn: {error}"
+            ))
+        })?;
+        if let Some(message) = user_message.as_ref() {
+            conversations::publish_conversation_message_event(&state.events, message);
+        }
+        return Ok(recorded_dispatch_response(conversation.id));
+    }
+
+    // A send an agent's job makes with its token never starts a Claude Code
+    // turn (crate::claude_code_lane, 11.5): refused here, before the busy
+    // chat's check could turn it into a queue entry that drains as the
+    // person's own.
+    if request.delegating_job_id.is_some() && dispatch_requires_ai_access(&request.intent) {
+        if let Some(person) = context.user_id {
+            if crate::claude_code_lane::selects_a_claude_code_agent(
+                &transaction,
+                person,
+                &request.metadata,
+            )
+            .await?
+            {
+                return Err(crate::claude_code_lane::not_from_an_agents_job());
+            }
+        }
+    }
+
     // Idempotent retries must win before the optimistic lane comparison. A
     // retry of a successfully admitted message naturally finds its own active
     // job and must return that run, never enqueue a duplicate follow-up.
     if request.expected_lane_idle {
         let requested_handles = extract_agent_selection_handles(&request.metadata);
+        // A teammate's local-engine turn that still waits for their own
+        // computer, possibly for days, keeps nobody else's agent busy: its
+        // handle names their agent, not this person's
+        // (crate::claude_code_lane, docs/Local-Engine-Turns.md 11.7). Nor does
+        // a teammate's turn that has not started and still waits for an
+        // earlier agent's turn of its message (crate::message_turns, 11.22),
+        // which may itself wait for their computer.
         let rows = transaction
             .query(
-                "select payload from agent_jobs
+                concat!(
+                    "select payload from agent_jobs
                  where conversation_id = $1
-                   and status in ('queued','leased')",
-                &[&conversation.id],
+                   and status in ('queued','leased')
+                   and not (
+                       status = 'queued'
+                       and lease_attempts = 0
+                       and (payload ->> 'user_id') is distinct from $2
+                       and (
+                           engine is not null
+                           or ",
+                    crate::message_turns::waits_for_an_earlier_turn!("agent_jobs"),
+                    "
+                       )
+                   )"
+                ),
+                &[
+                    &conversation.id,
+                    &context.user_id.map(|user_id| user_id.to_string()),
+                ],
             )
             .await
             .map_err(|error| {
@@ -1273,6 +1968,8 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 has_unknown_active_lane = true;
             }
         }
+        // A teammate's entry that waits behind their own local-engine turn,
+        // itself waiting for their computer, holds up nobody else either.
         let reservation_rows = transaction
             .query(
                 "select request
@@ -1285,9 +1982,27 @@ pub(crate) async fn process_dispatch_prompt_timed(
                        and dispatched_at >= now() - interval '10 minutes'
                        and ($2::uuid is null or id <> $2)
                      )
-                     or ($2::uuid is null and status = 'queued')
+                     or (
+                       $2::uuid is null
+                       and status = 'queued'
+                       and not (
+                         user_id is distinct from $3
+                         and exists (
+                             select 1 from agent_jobs waiting
+                              where waiting.conversation_id = conversation_send_queue.conversation_id
+                                and waiting.engine is not null
+                                and waiting.status = 'queued'
+                                and waiting.lease_attempts = 0
+                                and (waiting.payload ->> 'user_id') = conversation_send_queue.user_id::text
+                         )
+                       )
+                     )
                    )",
-                &[&conversation.id, &request.dispatch_queue_entry_id],
+                &[
+                    &conversation.id,
+                    &request.dispatch_queue_entry_id,
+                    &context.user_id,
+                ],
             )
             .await
             .map_err(|error| {
@@ -1323,9 +2038,11 @@ pub(crate) async fn process_dispatch_prompt_timed(
     }
 
     // A hand-back resumes the building turn with what a browser turn found,
-    // once per browser turn and one hop only (crate::browser_hand_back).
+    // once per browser turn and one hop only (crate::browser_hand_back): in
+    // the lane of the turn whose card it carries on, with no more than that
+    // turn could write.
     if let Some(claim) = hand_back_claim.as_ref() {
-        let record = crate::browser_hand_back::require_hand_back(
+        let checked = crate::browser_hand_back::require_hand_back(
             &transaction,
             &conversation.id,
             context,
@@ -1333,9 +2050,56 @@ pub(crate) async fn process_dispatch_prompt_timed(
             &request.metadata,
         )
         .await?;
-        ensure_object(&mut request.metadata)
-            .insert(crate::browser_hand_back::HAND_BACK_KEY.to_string(), record);
+        let metadata = ensure_object(&mut request.metadata);
+        checked.continues.bind(metadata);
+        metadata.insert(
+            crate::browser_hand_back::HAND_BACK_KEY.to_string(),
+            checked.record,
+        );
+        // It asks only what Studio asks: it costs nothing unless it ends with
+        // a reply (crate::system_turns), so no request of the sender's rides
+        // on it.
+        request.prompt_text = crate::browser_hand_back::HAND_BACK_PROMPT.to_string();
     }
+    // An automatic retry costs nothing unless it ends with a reply: stamped
+    // only after its failure checks out, and otherwise an ordinary turn.
+    if let Some(failure_message_id) = automatic_retry_claim.as_ref() {
+        if let Some(record) = crate::system_turns::verify_automatic_retry(
+            &transaction,
+            &conversation.id,
+            context,
+            failure_message_id,
+            &request.prompt_text,
+            &request.metadata,
+        )
+        .await?
+        {
+            ensure_object(&mut request.metadata)
+                .insert(crate::system_turns::AUTOMATIC_RETRY_KEY.to_string(), record);
+        }
+    }
+    // A card's browser turn costs nothing unless it does something in the
+    // browser: stamped only when it asks the card's own task, once per card,
+    // and otherwise the sender's own turn.
+    if let Some(record) = crate::system_turns::verify_browser_card_turn(
+        &transaction,
+        &conversation.id,
+        context,
+        &request.prompt_text,
+        &request.metadata,
+    )
+    .await?
+    {
+        ensure_object(&mut request.metadata).insert(
+            crate::system_turns::BROWSER_CARD_TURN_KEY.to_string(),
+            record,
+        );
+    }
+
+    // Goal authority depends on authenticated ingress and verified system-turn
+    // provenance, not just the person whose access an internal send uses.
+    crate::conversation_goals::bind_dispatch(&transaction, context, &conversation, &mut request)
+        .await?;
 
     // An ambient multi-human turn dispatches to the default agent stamped with
     // the agent_evaluation marker; the agent's participation skill decides
@@ -1404,20 +2168,23 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 coverage => coverage,
             };
             let mut canceled_arithmetic_coverage = None;
+            let mut covered_refund_org_id = None;
             let mut canceled_job_input_state_updates = Vec::new();
             let mut participation = match arithmetic_coverage {
                 Some(coverage)
                     if coverage.action
                         == crate::group_participation::ArithmeticCoverageAction::CancelActiveOcto =>
                 {
-                    if crate::group_participation::cancel_covered_default_octo_job(
-                        &transaction,
-                        &project.id,
-                        &conversation.id,
-                        coverage,
-                    )
-                    .await?
+                    if let Some(canceled) =
+                        crate::group_participation::cancel_covered_default_octo_job(
+                            &transaction,
+                            &project.id,
+                            &conversation.id,
+                            coverage,
+                        )
+                        .await?
                     {
+                        covered_refund_org_id = canceled.refunded_org_id;
                         canceled_job_input_state_updates.extend(
                             crate::send_intents::reject_unacknowledged_inputs_for_job(
                                 &transaction,
@@ -1453,9 +2220,26 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 {
                     true
                 } else {
+                    // With managed AI off, an evaluation needs an AI of the
+                    // sender's own: their default connection, or agents that
+                    // all run on their own Claude Code (crate::claude_code_lane).
                     credentials::load_default_credential_id(&transaction, context.user_id)
                         .await?
                         .is_some()
+                        || match context.user_id {
+                            Some(user_id) => selects_only_claude_code_agents(
+                                &transaction,
+                                user_id,
+                                &request.metadata,
+                            )
+                            .await
+                            .map_err(|error| {
+                                internal_error(format!(
+                                    "failed to read the sender's Claude Code agents: {error}"
+                                ))
+                            })?,
+                            None => false,
+                        }
                 }
             } else {
                 false
@@ -1518,10 +2302,6 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 );
                 if let Some(message) = user_message.as_ref() {
                     conversations::publish_conversation_message_event(&state.events, message);
-                    crate::notifications::enqueue_message_push_notifications(
-                        state.clone(),
-                        message.clone(),
-                    );
                 }
                 if let Some(message) = silenced_existing_message.as_ref() {
                     // Clients already hold this row from the record path and
@@ -1542,6 +2322,13 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     .await;
                     crate::send_queue::spawn_send_queue_drain(state.clone(), conversation.id);
                 }
+                if let Some(org_id) = covered_refund_org_id {
+                    crate::credits::spawn_credits_updated(
+                        state,
+                        org_id,
+                        crate::credits::CREDITS_UPDATED_LEDGER,
+                    );
+                }
                 return Ok(recorded_dispatch_response(conversation.id));
             }
         }
@@ -1551,11 +2338,12 @@ pub(crate) async fn process_dispatch_prompt_timed(
     // NO_RESPONSE decline protocol as ambient evaluations. Keep this outside
     // the ambient gate: automations are ordinary billed runs and must not gain
     // ambient roster or deferred-billing semantics.
-    if should_mark_silent_automation_decline(
+    let automation_evaluation = should_mark_silent_automation_decline(
         request.allow_silent_automation_decline,
         request.thread_kind.as_deref(),
         conversation.thread_kind.as_deref(),
-    ) {
+    );
+    if automation_evaluation {
         crate::group_participation::inject_automation_agent_evaluation_metadata(
             &mut request.metadata,
         );
@@ -1583,20 +2371,203 @@ pub(crate) async fn process_dispatch_prompt_timed(
     }
     let mut prompt_segments =
         extract_agent_selection_prompt_segments(&request.metadata, &agent_handles);
+    // The agents whose turns the person asked for after the earlier agents'
+    // ("…, then @beta …"), which wait for them whatever their AI (11.23).
+    let mut follow_on = HashSet::new();
     if has_explicit_agent_mentions(&request.metadata) {
         prompt_segments.extend(build_prompt_segments_by_handle(
             &request.prompt_text,
             &agent_handles,
         ));
+        follow_on = follow_on_handles(&request.prompt_text, &agent_handles);
     }
-    let agent_targets = resolve_agent_targets(
+    // A person's own message that names its agents, which no team plan,
+    // evaluation or agent's job made: when it names several and may change
+    // files, with no write scope for any of them, each agent's turn gets the
+    // whole space and the turns run one after another, in the order it names
+    // them (crate::message_turns, docs/Local-Engine-Turns.md 11.22).
+    let may_take_turns = context.user_id.is_some()
+        && !context.is_service_role
+        && has_explicit_agent_mentions(&request.metadata)
+        && !skill_mode_ambient_evaluation
+        && !automation_evaluation
+        && request.delegating_job_id.is_none()
+        && request.plan_seed.is_none()
+        && request.intent != "multi_agent_plan"
+        && request.metadata.get("multiAgentPlan").is_none()
+        && request.metadata.get("multi_agent_plan").is_none();
+    // How each target's turn may use its agent's Claude Code logins
+    // (crate::sign_in_room::LoginUse, docs/Local-Engine-Turns.md 11.20): one
+    // the lane's gates would refuse this turn on (L1-L3, or a write scope it
+    // cannot be held to) is passed over where the turn reaches it only as a
+    // backup; and a goal's next step that may not run on Claude Code (11.5:
+    // it would quote another's words) never takes one.
+    let ai_turn = dispatch_requires_ai_access(&request.intent);
+    let mut login_uses: HashMap<String, crate::sign_in_room::LoginUse> = HashMap::new();
+    if ai_turn {
+        let step_may_use_claude_code = match (request.goal_wakeup, context.user_id) {
+            (Some((source_job_id, _)), Some(owner)) => {
+                crate::conversation_goals::step_may_run_on_claude_code(
+                    &transaction,
+                    conversation.id,
+                    source_job_id,
+                    owner,
+                )
+                .await?
+            }
+            (Some(_), None) => false,
+            (None, _) => true,
+        };
+        let uses_browser = strict_browser_runtime_id.is_some()
+            || metadata_uses_personal_browser(&request.metadata)
+            || metadata_uses_shared_browser(&request.metadata);
+        let scopes = build_agent_write_scope_plan(
+            &request.metadata,
+            &request.prompt_text,
+            &agent_handles,
+            &prompt_segments,
+            may_take_turns,
+        );
+        for handle in &agent_handles {
+            // The words a turn on Claude Code would get, as
+            // `apply_agent_prompt_segment` gives them.
+            let prompt_text = claude_code_words(
+                prompt_segments
+                    .get(handle)
+                    .map(|segment| segment.trim())
+                    .filter(|segment| !segment.is_empty())
+                    .unwrap_or(request.prompt_text.as_str()),
+                &agent_handles,
+            );
+            let refused = crate::claude_code_lane::refuses_turn(
+                &state.config,
+                context,
+                &request,
+                uses_browser,
+                prompt_text,
+            ) || scopes
+                .get(handle)
+                .is_some_and(|scope| !scope.is_unscoped_or_read_only());
+            login_uses.insert(
+                handle.clone(),
+                crate::sign_in_room::LoginUse {
+                    refused,
+                    forbidden: !step_may_use_claude_code,
+                },
+            );
+        }
+    }
+    // The agents the message names, whose leading mentions a Claude Code
+    // agent's words leave out (`claude_code_words`).
+    let message_handles = agent_handles.clone();
+    let mut agent_targets = resolve_agent_targets(
         &transaction,
         &project.id,
         context.user_id,
         agent_handles,
         default_credential_id,
+        ai_turn,
+        &login_uses,
     )
     .await?;
+    // Before anything is stamped with them: each AI without a profile wears
+    // its face of this chat, a rerun the face its lane already wears.
+    agent_faces::stamp_faces(
+        &mut transaction,
+        context,
+        project.id,
+        &conversation,
+        &request.metadata,
+        &mut agent_targets,
+    )
+    .await?;
+    // A plain one-agent turn that its person's own message started may hold
+    // their device grants. It is then delivered once, and only soon.
+    let plain_turn = strict_browser_runtime_id.is_none()
+        && !metadata_uses_personal_browser(&request.metadata)
+        && !metadata_uses_shared_browser(&request.metadata)
+        && !metadata_allows_runtime_spread(&request.metadata)
+        && !skill_mode_ambient_evaluation
+        && request.plan_seed.is_none();
+    // Each target that is a Claude Code agent passes L1-L3 here
+    // (crate::claude_code_lane, docs/Local-Engine-Turns.md 11.6), before
+    // anything is written: a target that cannot take this turn refuses the
+    // whole send, which never runs on another engine. A terminal command is
+    // no AI turn, and runs as it would for any agent.
+    if dispatch_requires_ai_access(&request.intent) {
+        let uses_browser = strict_browser_runtime_id.is_some()
+            || metadata_uses_personal_browser(&request.metadata)
+            || metadata_uses_shared_browser(&request.metadata);
+        for target in agent_targets.iter().filter(|target| target.claude_code) {
+            // The words its job will get: its own part of a message to several
+            // agents, or the whole, after the mentions it opens with, as
+            // `apply_agent_prompt_segment` gives them.
+            let prompt_text = claude_code_words(
+                prompt_segments
+                    .get(&target.handle)
+                    .map(|segment| segment.trim())
+                    .filter(|segment| !segment.is_empty())
+                    .unwrap_or(request.prompt_text.as_str()),
+                &message_handles,
+            );
+            crate::claude_code_lane::check_target(
+                &state.config,
+                context,
+                &request,
+                crate::claude_code_lane::Target {
+                    agent_id: target.agent_id,
+                    uses_browser,
+                    prompt_text,
+                },
+            )?;
+        }
+    } else {
+        for target in agent_targets.iter_mut() {
+            target.claude_code = false;
+            target.claude_code_login_ids.clear();
+            target.claude_code_login = None;
+            target.sign_in = None;
+        }
+    }
+    // A send whose every target is a Claude Code agent needs no runtime of
+    // the space's: its jobs wait for their person's own computer (11.7). It
+    // neither names nor prefers one, and the person's message and prompt
+    // carry the lane's stamps, with the first login every target shares
+    // (11.19), and none when their first logins differ.
+    let all_claude_code =
+        !agent_targets.is_empty() && agent_targets.iter().all(|target| target.claude_code);
+    if all_claude_code {
+        let first_login = agent_targets
+            .first()
+            .and_then(AgentTarget::first_claude_code_login)
+            .filter(|login| {
+                agent_targets
+                    .iter()
+                    .all(|target| target.first_claude_code_login() == Some(*login))
+            });
+        request.runtime_id = None;
+        request.prefer_runtime = false;
+        crate::claude_code_lane::stamp(ensure_object(&mut request.metadata), first_login);
+        request.claude_code_lane = Some(crate::claude_code_lane::LaneAdmission {
+            login_id: first_login,
+        });
+    }
+    let strict_runtime_record = strict_browser_runtime_record;
+    request.grant_ids = match agent_targets.as_slice() {
+        [target] if plain_turn && !target.claude_code => {
+            crate::device_grants::grants_for_dispatch(
+                &state.config,
+                &transaction,
+                context,
+                request.trigger.as_ref(),
+                project.id,
+                conversation.id,
+                target.agent_id,
+            )
+            .await?
+        }
+        _ => Vec::new(),
+    };
 
     let mut runtime_id = request.runtime_id;
     let mut runtime_source = request.runtime_source.clone();
@@ -1604,7 +2575,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
     let mut runtime_display_name = request.runtime_display_name.clone();
 
     let allow_runtime_spread = metadata_allows_runtime_spread(&request.metadata);
-    if runtime_id.is_none() && !allow_runtime_spread {
+    if runtime_id.is_none() && !allow_runtime_spread && !all_claude_code {
         if let Some(entry) = project_runtime_preference.as_ref() {
             if let Some(preference_id) = entry.runtime_id {
                 runtime_id = Some(preference_id);
@@ -1617,7 +2588,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
         }
     }
 
-    let selected_runtime_provider = ensure_runtime_target_owner(
+    let mut selected_runtime_provider = ensure_runtime_target_owner(
         &state,
         &transaction,
         &project.id,
@@ -1629,10 +2600,115 @@ pub(crate) async fn process_dispatch_prompt_timed(
     .await?;
 
     let prompt_id = Uuid::new_v4();
-    let agent_runs: Vec<(Uuid, AgentTarget)> = agent_targets
+    let mut agent_runs: Vec<(Uuid, AgentTarget)> = agent_targets
         .into_iter()
         .map(|target| (Uuid::new_v4(), target))
         .collect();
+
+    // Instafy AI never runs on a private runtime. One nobody chose is left, and
+    // the dispatch goes as if no computer were connected: to the hosted runtime
+    // selected for the space, or else with its jobs queued unpinned for the
+    // space's hosted machine, started first when it is off.
+    //
+    // An ambient evaluation keeps its runtime and skips the participant
+    // (below): no machine is started to ask an agent whether it has anything
+    // to say.
+    let mut left_by_its_automation: Option<Uuid> = None;
+    if let (Some(given_runtime_id), Some(provider), false) = (
+        runtime_id,
+        selected_runtime_provider.as_deref(),
+        skill_mode_ambient_evaluation,
+    ) {
+        // Whether an automation's settings ask for the runtime it named is for
+        // the automation to say (crate::automations).
+        let named_by_its_automation = named_runtime_id.is_some()
+            && request.runtime_source.as_deref() == Some(AUTOMATION_RUNTIME_SOURCE);
+        let leaves = instafy_ai_could_run_elsewhere(state, context, &request, &agent_runs, provider)
+            && (named_by_its_automation
+                || nobody_chose_this_runtime(
+                    &transaction,
+                    &request,
+                    &conversation.id,
+                    project_runtime_preference.as_ref(),
+                    named_runtime_id,
+                    given_runtime_id,
+                )
+                .await?)
+            // Not when an agent's own private runtime is refused all the same.
+            && platform_runs_on_private_self_hosted_runtimes(
+                state,
+                &transaction,
+                &project.id,
+                &request.metadata,
+                &agent_runs,
+                None,
+                None,
+            )
+            .await?
+            .is_empty()
+            && (named_by_its_automation
+                || a_hosted_runtime_could_take(state, &transaction, &project, &request).await?);
+        if leaves && named_by_its_automation {
+            // Refused below, once Instafy AI would take the run: no machine is
+            // started for one over the person's daily limit. The automation
+            // then names the hosted runtime too, so that one that cannot start
+            // is told on the automation and nothing is queued behind it.
+            left_by_its_automation = Some(given_runtime_id);
+        } else if leaves {
+            info!(
+                project_id = %project.id,
+                runtime_id = %given_runtime_id,
+                "dispatch prompt leaves a private runtime nobody chose, for Instafy AI"
+            );
+            let selected = hosted_runtime_selected_for_the_space(state, &transaction, &project.id)
+                .await?
+                .map(|(selected, _)| selected);
+            runtime_id = selected.as_ref().and_then(|entry| entry.runtime_id);
+            runtime_source = selected.as_ref().and_then(|entry| entry.source.clone());
+            runtime_updated_at = selected.as_ref().map(|entry| entry.updated_at);
+            runtime_display_name = selected
+                .as_ref()
+                .and_then(|entry| entry.display_name.clone());
+            selected_runtime_provider = ensure_runtime_target_owner(
+                &state,
+                &transaction,
+                &project.id,
+                runtime_id,
+                context.user_id,
+                context.is_service_role,
+                false,
+            )
+            .await?;
+            project_runtime_preference = selected;
+            runtime_preference_target_user = None;
+            // The person's message does not name the one it left, from which
+            // the app reads the machine its chat is on, and neither do its jobs.
+            request.runtime_id = None;
+            request.runtime_source = None;
+            request.runtime_updated_at = None;
+            request.runtime_display_name = None;
+            request.prefer_runtime = false;
+            ensure_object(&mut request.metadata).remove("runtimePreference");
+            // Its agents on the person's own AI stay on the computer while it
+            // is up, as those that are set to run there do.
+            let left = workspace::fetch_runtime_candidate_with_client(
+                &transaction,
+                &project.id,
+                &given_runtime_id,
+            )
+            .await?;
+            if left.is_some_and(|left| {
+                runtime_is_dispatch_ready(&left.status, left.last_seen_at, &left.capabilities)
+            }) {
+                for (_, target) in &mut agent_runs {
+                    if target.credential_id.is_some() && !target.claude_code {
+                        target.runtime_id.get_or_insert(given_runtime_id);
+                    }
+                }
+            }
+        }
+    }
+
     let agent_handles_for_scope: Vec<String> = agent_runs
         .iter()
         .map(|(_, target)| target.handle.clone())
@@ -1642,25 +2718,85 @@ pub(crate) async fn process_dispatch_prompt_timed(
         &request.prompt_text,
         &agent_handles_for_scope,
         &prompt_segments,
+        may_take_turns,
     );
+    // Whether the agents take turns: each turn after the first waits for the
+    // one before it (crate::message_turns).
+    let takes_turns = write_scope_plan
+        .values()
+        .any(AgentWriteScopeAssignment::takes_turns);
+    // A Claude Code agent's turn can be held to the whole space or to none of
+    // it: it runs read-only under a read-only scope (11.12), and takes its
+    // turn with the whole space when a message's agents take turns (11.22).
+    // One that would own part of the space, or must coordinate its writes with
+    // other agents writing at once, is refused before anything is written
+    // (crate::claude_code_lane).
+    for (_, target) in agent_runs.iter().filter(|(_, target)| target.claude_code) {
+        if write_scope_plan
+            .get(&target.handle)
+            .is_some_and(|scope| !scope.is_unscoped_or_read_only())
+        {
+            return Err(crate::claude_code_lane::cannot_share_a_write_scope());
+        }
+    }
     let primary_run_id = agent_runs
         .first()
         .map(|(run_id, _)| *run_id)
         .unwrap_or_else(Uuid::new_v4);
-    let primary_agent_metadata = agent_runs.first().map(|(_, target)| {
-        json!({
-            "handle": target.handle,
-            "displayName": target.display_name,
-            "avatarSeed": target.avatar_seed,
-        })
-    });
+    // A plan helper's own notices speak as the AI that made the plan, not as its first lane.
+    let primary_agent_metadata = match agent_faces::plan_lead_agent(
+        &mut transaction,
+        context,
+        project.id,
+        &request.metadata,
+    )
+    .await?
+    {
+        Some(lead) => Some(lead),
+        None => agent_runs
+            .first()
+            .map(|(_, target)| notice_agent_identity(target)),
+    };
 
     insert_prompt_record(&transaction, &project, context, &request, &prompt_id).await?;
 
+    // The runs of the agents named before each, and whether each is a Claude
+    // Code turn, while the agents take turns: a Claude Code agent's waits only
+    // for the agents on other AIs (crate::message_turns::waited_for, 11.23).
+    let mut earlier_turn_runs: Vec<((Uuid, &str), bool)> = Vec::new();
     for (run_id, target) in agent_runs.iter() {
         let mut run_request = request.clone();
-        apply_agent_prompt_segment(&mut run_request, &prompt_segments, target);
+        apply_agent_prompt_segment(&mut run_request, &prompt_segments, target, &message_handles);
         inject_agent_target_metadata(&mut run_request.metadata, target);
+        if takes_turns {
+            let waited_for = crate::message_turns::waited_for(
+                &earlier_turn_runs,
+                target.claude_code && !follows_on_earlier(&follow_on, &target.handle),
+            );
+            if !waited_for.is_empty() {
+                crate::message_turns::stamp_run(
+                    ensure_object(&mut run_request.metadata),
+                    &waited_for,
+                );
+            }
+            earlier_turn_runs.push(((*run_id, target.handle.as_str()), target.claude_code));
+        }
+        if target.claude_code {
+            crate::claude_code_lane::stamp(
+                ensure_object(&mut run_request.metadata),
+                target.first_claude_code_login(),
+            );
+        }
+        // The sign-in of its person's the turn runs on, and whether it is one
+        // of its agent's backups (crate::sign_in_room, 11.20): ids only, on
+        // the run alone. A turn that runs no AI names none.
+        if let Some(chosen) = target.sign_in {
+            crate::sign_in_room::stamp(
+                ensure_object(&mut run_request.metadata),
+                chosen.sign_in,
+                chosen.backup,
+            );
+        }
         apply_agent_write_scope_metadata(
             &mut run_request.metadata,
             write_scope_plan.get(&target.handle),
@@ -1668,7 +2804,6 @@ pub(crate) async fn process_dispatch_prompt_timed(
         insert_run_record(&transaction, &project, &run_request, run_id, &prompt_id).await?;
     }
 
-    let user_message_was_previously_recorded = existing_recorded_message.is_some();
     let user_message = if should_suppress_dispatch_user_message(&request.metadata) {
         None
     } else if let Some(existing) = existing_recorded_message.as_ref() {
@@ -1699,13 +2834,16 @@ pub(crate) async fn process_dispatch_prompt_timed(
 
     // A natural reply can resolve pending worker questions only for one ordinary
     // human turn. Never race several independently routed agents or reinterpret
-    // an explicitly addressed, browser, automation or controller-owned turn.
+    // an explicitly addressed, browser, automation or controller-owned turn, or
+    // one a Claude Code agent takes, whose words go to its person's own Claude
+    // Code alone.
     if should_route_worker_input(
         &request,
         context,
         conversation.thread_kind.as_deref(),
         agent_runs.len(),
-        strict_browser_runtime_id.is_some(),
+        strict_browser_runtime_id.is_some()
+            || agent_runs.iter().any(|(_, target)| target.claude_code),
     ) {
         if let Some(message) = user_message.as_ref() {
             if let Some(snapshot) = crate::user_input_requests::routing::snapshot(
@@ -1774,11 +2912,16 @@ pub(crate) async fn process_dispatch_prompt_timed(
         .or(selected_runtime_provider.as_deref())
         .unwrap_or(default_provider_id.as_str());
 
-    let runtime_record = if let Some(record) = strict_browser_runtime_record {
-        // Exact browser targets were already validated under this transaction.
-        // Re-ensuring them with the project's default provider can both mutate
-        // the record and misclassify a valid self-hosted Personal runtime as an
-        // unavailable Instafy Cloud runtime.
+    let runtime_record = if all_claude_code {
+        // Its jobs wait for their person's own computer: no runtime of the
+        // space is ensured, started or launched for them.
+        None
+    } else if let Some(record) = strict_runtime_record {
+        // Exact browser targets were already validated under this
+        // transaction. Re-ensuring them with the
+        // project's default provider can both mutate the record and
+        // misclassify a valid self-hosted Personal runtime as an unavailable
+        // Instafy Cloud runtime.
         Some(record)
     } else {
         // The dispatch goes on without the record when ensuring it fails, so the attempt runs in
@@ -1877,11 +3020,14 @@ pub(crate) async fn process_dispatch_prompt_timed(
     // Terminal commands are executed directly by the selected runtime before
     // the Codex/provider lane is entered. They must remain usable when the
     // assistant is disabled or the user has not connected an AI credential,
-    // and must not consume an included-AI prompt or credit.
+    // and must not consume an included-AI prompt or credit. A Claude Code
+    // agent's target has no credential and is not Instafy AI either: it has
+    // no unpin, no private runtime refusal, no managed gate, reserve or daily
+    // count.
     let platform_lane_ai_dispatch = dispatch_requires_ai_access(&request.intent)
         && agent_runs
             .iter()
-            .any(|(_, target)| target.credential_id.is_none());
+            .any(|(_, target)| target.credential_id.is_none() && !target.claude_code);
     let uses_managed_ai = platform_lane_ai_dispatch && !context.is_service_role;
 
     // The runtime alert below unpins this dispatch's queued jobs from its
@@ -1918,9 +3064,11 @@ pub(crate) async fn process_dispatch_prompt_timed(
     // their callers record the failure. A user's dispatch with managed AI off
     // gets the gate's own "unavailable" refusal below instead, since the
     // credential-less lane is then not Instafy AI. Ambient participants are
-    // skipped rather than refused (below), by the same rule.
+    // skipped rather than refused (below), by the same rule. A run whose
+    // automation may name a hosted runtime instead is refused after the reserve.
     if platform_lane_ai_dispatch
         && !skill_mode_ambient_evaluation
+        && left_by_its_automation.is_none()
         && (context.is_service_role || state.config.managed_ai_enabled)
     {
         let private_runs = platform_runs_on_private_self_hosted_runtimes(
@@ -2092,7 +3240,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
             "managedAiProvider": DEFAULT_MANAGED_AI_PROVIDER_ID,
             "managedAiModelLabel": state.config.managed_ai_model_label,
         });
-        let credit_snapshot = credits::process_credit_burn(
+        credits::process_credit_burn(
             &transaction,
             &project.id,
             &org_id,
@@ -2103,6 +3251,11 @@ pub(crate) async fn process_dispatch_prompt_timed(
             &mut credit_burn_metadata,
         )
         .await?;
+        if let Some(runtime_id) = left_by_its_automation {
+            // Instafy AI would take the run. This try keeps nothing: the reserve
+            // goes with its transaction.
+            return Err(hosted_runtime_would_take_refusal(runtime_id));
+        }
         if credits::credit_ledger_row_written(&credit_burn_metadata) {
             managed_ai_credit_org_id = Some(org_id);
         }
@@ -2168,22 +3321,18 @@ pub(crate) async fn process_dispatch_prompt_timed(
             JsonValue::from(daily_prompts_used),
         );
         map.insert(
-            "creditSnapshot".to_string(),
-            json!({
-                "balance": credit_snapshot.balance,
-                "creditLimit": credit_snapshot.credit_limit,
-                "lastBurnAt": credit_snapshot.last_burn_at.map(|value| value.to_rfc3339()),
-                "lastRefillAt": credit_snapshot.last_refill_at.map(|value| value.to_rfc3339()),
-            }),
-        );
-        map.insert(
             "managedAiCredit".to_string(),
             managed_ai_credit_trace.clone(),
         );
-        let run_ids: Vec<Uuid> = agent_runs.iter().map(|(run_id, _)| *run_id).collect();
-        if let Err((status, Json(api_error))) =
-            persist_run_managed_ai_credit_metadata(&transaction, &run_ids, &managed_ai_credit_trace)
-                .await
+        // The reserve is the managed targets' alone: a target with its own
+        // credential is billed by that credential's account.
+        let (managed_run_ids, _) = split_run_ids_by_credential(&agent_runs);
+        if let Err((status, Json(api_error))) = persist_run_managed_ai_credit_metadata(
+            &transaction,
+            &managed_run_ids,
+            &managed_ai_credit_trace,
+        )
+        .await
         {
             warn!(
                 project_id = %project.id,
@@ -2193,6 +3342,11 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 "failed to persist managed AI credit trace onto queued runs"
             );
         }
+    } else if all_claude_code {
+        crate::claude_code_lane::stamp(
+            ensure_object(&mut request.metadata),
+            request.claude_code_lane.and_then(|lane| lane.login_id),
+        );
     } else {
         let map = ensure_object(&mut request.metadata);
         map.insert(
@@ -2206,25 +3360,108 @@ pub(crate) async fn process_dispatch_prompt_timed(
     // failed allocation still has a durable run to report. Persist the
     // authoritative access decision after selection as a separate step; do not
     // trust similarly named client metadata for billing or audit assertions.
-    let run_ids: Vec<Uuid> = agent_runs.iter().map(|(run_id, _)| *run_id).collect();
+    // The prompt holds the dispatch's one reserve and daily prompt slot, so
+    // it is managed when any target is. A run whose target has its own
+    // credential is billed by that credential's account, so it is `byoc`
+    // whatever its siblings answer on.
+    let (access_mode_run_ids, own_credential_run_ids) = if uses_managed_ai {
+        split_run_ids_by_credential(&agent_runs)
+    } else {
+        (
+            agent_runs
+                .iter()
+                .filter(|(_, target)| !target.claude_code)
+                .map(|(run_id, _)| *run_id)
+                .collect(),
+            Vec::new(),
+        )
+    };
+    // A Claude Code agent's run answers on its person's own Claude Code,
+    // whatever its siblings answer on.
+    let claude_code_run_ids: Vec<Uuid> = agent_runs
+        .iter()
+        .filter(|(_, target)| target.claude_code)
+        .map(|(run_id, _)| *run_id)
+        .collect();
     // Deferred skill-mode evaluations audit as managed access without a usage
     // mark: managedAiUsed flips to true (and the burn lands) only when the
     // run's first visible assistant message persists.
     let managed_ai_used_at_dispatch = uses_managed_ai && !skill_mode_ambient_evaluation;
-    persist_prompt_ai_access_metadata(
+    let access_mode = if all_claude_code {
+        crate::claude_code_lane::AI_ACCESS_MODE
+    } else {
+        ai_access_mode(uses_managed_ai)
+    };
+    persist_prompt_ai_access_mode(
         &transaction,
         &prompt_id,
-        uses_managed_ai,
+        access_mode,
         managed_ai_used_at_dispatch,
     )
     .await?;
-    persist_run_ai_access_metadata(
+    persist_run_ai_access_mode(
         &transaction,
-        &run_ids,
-        uses_managed_ai,
+        &access_mode_run_ids,
+        access_mode,
         managed_ai_used_at_dispatch,
     )
     .await?;
+    persist_run_ai_access_mode(
+        &transaction,
+        &own_credential_run_ids,
+        ai_access_mode(false),
+        false,
+    )
+    .await?;
+    persist_run_ai_access_mode(
+        &transaction,
+        &claude_code_run_ids,
+        crate::claude_code_lane::AI_ACCESS_MODE,
+        false,
+    )
+    .await?;
+
+    // An ambient evaluation asks an agent whether to join in now. A Claude
+    // Code agent none of whose person's computers could take it now, on the
+    // login its job would take, sits the message out: its run is closed, and
+    // it gets no job that would wait (crate::claude_code_lane,
+    // docs/Local-Engine-Turns.md 11.7, 11.19). Nor would a lease take it on a
+    // login with no room, chosen only because none of the agent's AIs has
+    // room (crate::sign_in_room, 11.20).
+    let mut claude_code_skipped_runs: Vec<Uuid> = Vec::new();
+    if skill_mode_ambient_evaluation {
+        if let Some(person) = context.user_id {
+            let mut ready_on: Vec<(Option<Uuid>, bool)> = Vec::new();
+            for (run_id, target) in agent_runs.iter().filter(|(_, target)| target.claude_code) {
+                let login = target.first_claude_code_login();
+                let known = ready_on
+                    .iter()
+                    .find(|(on, _)| *on == login)
+                    .map(|(_, ready)| *ready);
+                let room = target.sign_in.is_none_or(|chosen| chosen.room);
+                let ready = match known {
+                    _ if !room => false,
+                    Some(ready) => ready,
+                    None => {
+                        let ready = crate::claude_code_lane::a_computer_is_ready(
+                            state,
+                            &transaction,
+                            &project.id,
+                            person,
+                            login,
+                        )
+                        .await?;
+                        ready_on.push((login, ready));
+                        ready
+                    }
+                };
+                if !ready {
+                    skip_claude_code_ambient_participant(&transaction, &project.id, run_id).await?;
+                    claude_code_skipped_runs.push(*run_id);
+                }
+            }
+        }
+    }
 
     let supports_provider_state = runtime_record
         .as_ref()
@@ -2246,55 +3483,92 @@ pub(crate) async fn process_dispatch_prompt_timed(
     // agent's delivered turn can name the peers that are also evaluating it
     // (the wrapper excludes the agent itself). Job-payload-only: the persisted
     // human message keeps only the server-authored participation marker.
-    let is_managed_ai_skipped = |run_id: &Uuid| {
+    let is_skipped = |run_id: &Uuid| {
         managed_ai_skipped_runs
             .iter()
             .any(|(skipped, _)| skipped == run_id)
+            || claude_code_skipped_runs.contains(run_id)
     };
     let ambient_ai_participants = skill_mode_ambient_evaluation
         .then(|| {
             let evaluating_runs: Vec<(Uuid, AgentTarget)> = agent_runs
                 .iter()
-                .filter(|(run_id, _)| !is_managed_ai_skipped(run_id))
+                .filter(|(run_id, _)| !is_skipped(run_id))
                 .cloned()
                 .collect();
             build_ambient_ai_participants(&evaluating_runs)
         })
         .filter(|value| value.as_array().is_some_and(|list| !list.is_empty()));
 
+    let mut research_dispatch_parent = None;
+    // The jobs of the agents named before each, and whether each is a Claude
+    // Code turn, while the agents take turns.
+    let mut earlier_turn_jobs: Vec<(Uuid, bool)> = Vec::new();
     for (run_id, target) in agent_runs.iter() {
-        if is_managed_ai_skipped(run_id) {
+        if is_skipped(run_id) {
             continue;
         }
         let mut agent_request = request.clone();
-        apply_agent_prompt_segment(&mut agent_request, &prompt_segments, target);
+        apply_agent_prompt_segment(
+            &mut agent_request,
+            &prompt_segments,
+            target,
+            &message_handles,
+        );
         inject_agent_target_metadata(&mut agent_request.metadata, target);
+        // Only this target's own copy says whether its job runs on its
+        // person's own Claude Code.
+        agent_request.claude_code_lane =
+            target
+                .claude_code
+                .then_some(crate::claude_code_lane::LaneAdmission {
+                    login_id: target.first_claude_code_login(),
+                });
+        // Job-payload-only, and never the sender's word for it.
+        ensure_object(&mut agent_request.metadata).insert(
+            CONVERSATION_VISIBILITY_KEY.to_string(),
+            json!(conversation_visibility),
+        );
+        // A job on a connection records the sign-in it runs on, as its run
+        // does, so its secrets can tell a backup of another provider from its
+        // agent's first AI (crate::sign_in_room, `secrets::agent_secrets`). A
+        // lane job's payload keeps none: its login is its lease's.
+        if let Some(chosen) = target.sign_in.filter(|_| !target.claude_code) {
+            crate::sign_in_room::stamp(
+                ensure_object(&mut agent_request.metadata),
+                chosen.sign_in,
+                chosen.backup,
+            );
+        }
+        crate::multi_agent_plan::apply_worker_tool_requirement(
+            &mut agent_request.metadata,
+            &target.handle,
+        )?;
         apply_agent_write_scope_metadata(
             &mut agent_request.metadata,
             write_scope_plan.get(&target.handle),
         );
         if skill_mode_ambient_evaluation {
-            let map = ensure_object(&mut agent_request.metadata);
             if let Some(participants) = ambient_ai_participants.as_ref() {
-                map.insert("groupAiParticipants".to_string(), participants.clone());
+                ensure_object(&mut agent_request.metadata)
+                    .insert("groupAiParticipants".to_string(), participants.clone());
             }
-            // A BYOC evaluation job has no flat managed-AI burn to defer: its
-            // upstream usage bills to the user's own credential. The deferral
-            // markers were stamped on the shared dispatch metadata for the
-            // managed participants, so override them per credentialed job or
-            // a custom agent's first visible message would burn a managed
-            // prompt it never used.
-            if target.credential_id.is_some() {
-                map.insert(
-                    "aiAccessMode".to_string(),
-                    JsonValue::String("byoc".to_string()),
-                );
-                map.insert("managedAiUsed".to_string(), JsonValue::Bool(false));
-                map.insert(
-                    "managedAiBillingDeferred".to_string(),
-                    JsonValue::Bool(false),
-                );
-            }
+        }
+        // A job on its own credential bills its upstream usage to that
+        // credential's account. The managed markers (and an ambient
+        // evaluation's deferral of the flat burn) were stamped on the shared
+        // dispatch metadata for the managed targets, and completion
+        // reconciliation, the failed-turn refunds and the expiry sweep read
+        // them per job. Override them per credentialed job, or its completion
+        // would settle the prompt's managed reserve from its own tokens, its
+        // failure would give that reserve and the daily slot back, and a
+        // custom agent's first visible message would burn a managed prompt it
+        // never used.
+        if target.credential_id.is_some() && (uses_managed_ai || skill_mode_ambient_evaluation) {
+            stamp_own_credential_job_metadata(
+                &mut agent_request.metadata,
+                skill_mode_ambient_evaluation,
+            );
         }
         if let Some(scope) = write_scope_plan.get(&target.handle) {
             if scope.is_coordination_required() {
@@ -2307,7 +3581,11 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 );
             }
         }
-        let input_source_job =
+        // A Claude Code agent's turn continues no worker and resumes no Codex
+        // thread: each engine resumes only its own state.
+        let input_source_job = if target.claude_code {
+            None
+        } else {
             crate::multi_agent_plan::user_input::continuation_source_for_dispatch(
                 &transaction,
                 context,
@@ -2318,8 +3596,35 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 target.credential_id,
                 &target.handle,
             )
-            .await?;
-        let provider_conversation_state = if supports_provider_state {
+            .await?
+        };
+        // A granted turn resumes no provider thread. The conversation's holds
+        // other people's words, and a thread of its own would replay every
+        // earlier granted turn's tool calls and results, which nothing here
+        // can cap. So each granted turn starts afresh from the history its
+        // lease carries: its person's words and the granted turns' replies.
+        let resumes_provider_thread =
+            !target.claude_code && supports_provider_state && agent_request.grant_ids.is_empty();
+        // A Claude Code agent's turn resumes only its own engine's session:
+        // its person's, with this agent, in this conversation, on the login
+        // its job expects, on whichever of their computers holds it
+        // (docs/Local-Engine-Turns.md 11.9, 11.19).
+        let provider_conversation_state = if target.claude_code {
+            match (context.user_id, request.conversation_id) {
+                (Some(person), Some(conversation_id)) => {
+                    crate::claude_code_lane::load_session(
+                        &transaction,
+                        &project.id,
+                        &conversation_id,
+                        &person,
+                        target.agent_id.as_ref(),
+                        target.first_claude_code_login().as_ref(),
+                    )
+                    .await?
+                }
+                _ => None,
+            }
+        } else if resumes_provider_thread {
             if let Some(conversation_id) = request.conversation_id {
                 load_provider_conversation_state_for_job(
                     &transaction,
@@ -2337,8 +3642,15 @@ pub(crate) async fn process_dispatch_prompt_timed(
         } else {
             None
         };
-        let target_runtime_id =
-            target_runtime_for_agent_job(&agent_request.metadata, target.runtime_id, runtime_id);
+        // A Claude Code agent's job has no pin: it waits for one of its
+        // person's own computers in this space with Claude Code ready, and
+        // neither the agent's own per-project runtime nor spread metadata can
+        // move it (docs/Local-Engine-Turns.md 11.7).
+        let target_runtime_id = if target.claude_code {
+            None
+        } else {
+            target_runtime_for_agent_job(&agent_request.metadata, target.runtime_id, runtime_id)
+        };
         ensure_runtime_target_owner(
             &state,
             &transaction,
@@ -2349,8 +3661,24 @@ pub(crate) async fn process_dispatch_prompt_timed(
             metadata_uses_personal_browser(&agent_request.metadata),
         )
         .await?;
-        let queued_runtime_id =
-            queued_job_runtime_id(target_runtime_id, target.credential_id, unpinned_runtime_id);
+        let queued_runtime_id = if target.claude_code {
+            None
+        } else {
+            queued_job_runtime_id(target_runtime_id, target.credential_id, unpinned_runtime_id)
+        };
+        let research_parent_job_id = match agent_request.delegating_job_id {
+            Some(parent) => Some(parent),
+            None => {
+                crate::research_budget::dispatch_parent(
+                    &transaction,
+                    state,
+                    context,
+                    &agent_request.metadata,
+                )
+                .await?
+            }
+        }
+        .or(research_dispatch_parent);
         let job_id = agent::enqueue_agent_job_record(
             &transaction,
             &project,
@@ -2360,10 +3688,33 @@ pub(crate) async fn process_dispatch_prompt_timed(
             &prompt_id,
             queued_runtime_id,
             target.credential_id,
+            &target.claude_code_login_ids,
             provider_conversation_state.as_ref(),
+            research_parent_job_id,
         )
         .await?;
         if let Some(job_uuid) = job_id {
+            // Each agent's turn after the first waits, queued, until the turns
+            // of every agent named before it have ended, and a Claude Code
+            // agent's until those of the agents on other AIs have
+            // (crate::message_turns).
+            if takes_turns {
+                let waited_for = crate::message_turns::waited_for(
+                    &earlier_turn_jobs,
+                    target.claude_code && !follows_on_earlier(&follow_on, &target.handle),
+                );
+                if !waited_for.is_empty() {
+                    crate::message_turns::wait_for(
+                        &transaction,
+                        &project.id,
+                        &job_uuid,
+                        &waited_for,
+                    )
+                    .await?;
+                }
+                earlier_turn_jobs.push((job_uuid, target.claude_code));
+            }
+            research_dispatch_parent.get_or_insert(job_uuid);
             // The run is the frontend's authoritative live-activity record,
             // while the job is the controller's exact steer CAS target. Keep
             // that one-to-one identity durable in the same transaction as the
@@ -2372,9 +3723,11 @@ pub(crate) async fn process_dispatch_prompt_timed(
             // A credential-less AI job runs on the platform key, service-role
             // dispatches included, so it gets its platform job record here.
             // The waiver follows this dispatch's own ambient decision, never
-            // the job payload.
+            // the job payload. A Claude Code agent's job runs on no Instafy key.
             let platform_org_id = project.org_id.filter(|_| {
-                dispatch_requires_ai_access(&request.intent) && target.credential_id.is_none()
+                !target.claude_code
+                    && dispatch_requires_ai_access(&request.intent)
+                    && target.credential_id.is_none()
             });
             if let Some(org_id) = platform_org_id {
                 let decline_waiver_units = if skill_mode_ambient_evaluation {
@@ -2419,24 +3772,20 @@ pub(crate) async fn process_dispatch_prompt_timed(
         }
     }
 
+    crate::conversation_goals::record_dispatch(&transaction, request.goal_wakeup, primary_run_id)
+        .await?;
     transaction
         .commit()
         .await
         .map_err(|error| internal_error(format!("failed to commit dispatch prompt: {error}")))?;
     let committed = Instant::now();
+    let committed_at = Utc::now();
     timings.transaction = Some(committed.duration_since(transaction_started));
 
     if let Some(user_message) = user_message.as_ref() {
+        // A reused record-then-dispatch row is published again so clients
+        // upsert the run linkage by message id.
         conversations::publish_conversation_message_event(&state.events, user_message);
-        // A reused record-then-dispatch row already sent push notifications
-        // when it was first recorded; republishing the event alone lets
-        // clients upsert the run linkage by message id.
-        if !user_message_was_previously_recorded {
-            crate::notifications::enqueue_message_push_notifications(
-                state.clone(),
-                user_message.clone(),
-            );
-        }
     }
 
     let mut primary_event_session = request.session_id;
@@ -2529,6 +3878,45 @@ pub(crate) async fn process_dispatch_prompt_timed(
             }),
         );
     }
+    for run_id in claude_code_skipped_runs.iter() {
+        let (event_session, run_payload) =
+            match runs::load_run_snapshot(&mut *connection, run_id).await {
+                Ok(Some(snapshot)) => (
+                    snapshot.session_id.or(request.session_id),
+                    runs::run_snapshot_to_json(&snapshot),
+                ),
+                Ok(None) => (request.session_id, JsonValue::Null),
+                Err((status, Json(api_error))) => {
+                    warn!(
+                        run_id = %run_id,
+                        status = status.as_u16(),
+                        error = %api_error.message,
+                        "failed to load skipped Claude Code run snapshot"
+                    );
+                    (request.session_id, JsonValue::Null)
+                }
+            };
+        publish_controller_event_with_conversation(
+            &state.events,
+            "run.completed",
+            Some(project.id),
+            event_session,
+            request.conversation_id,
+            Some(*run_id),
+            None,
+            json!({
+                "outcome": "canceled",
+                "finalStatus": "canceled",
+                "runStatus": "canceled",
+                "summary": CLAUDE_CODE_COMPUTER_AWAY_MESSAGE,
+                "errorMessage": null,
+                crate::claude_code_lane::SKIPPED_KEY: {
+                    "reason": crate::claude_code_lane::COMPUTER_AWAY,
+                },
+                "run": run_payload,
+            }),
+        );
+    }
 
     if request.conversation_is_new {
         let conversation_metadata = conversation
@@ -2550,7 +3938,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 "projectId": project.id,
                 "sessionId": conversation.session_id,
                 "createdBy": conversation.created_by,
-                "metadata": conversation_metadata,
+                "metadata": conversations::public_conversation_metadata(Some(conversation_metadata)),
                 "visibility": conversation.visibility,
                 "parentConversationId": conversation.parent_conversation_id,
                 "rootConversationId": conversation.root_conversation_id,
@@ -2579,7 +3967,10 @@ pub(crate) async fn process_dispatch_prompt_timed(
     let mut runtime_alert_reason: Option<&'static str> = None;
     let mut runtime_alert_detail: Option<String> = None;
 
-    if let Some(record) = runtime_record.as_ref() {
+    if all_claude_code {
+        // Its jobs need no runtime of the space's: they wait for their
+        // person's own computer, which Studio words on each turn's row.
+    } else if let Some(record) = runtime_record.as_ref() {
         match workspace::fetch_runtime_candidate_with_client(&*connection, &project.id, &record.id)
             .await
         {
@@ -2620,6 +4011,10 @@ pub(crate) async fn process_dispatch_prompt_timed(
         let mut retargeted_job_ids: Vec<Uuid> = unpinned_job_ids.clone();
         let mut cleared_runtime_preference = false;
         let mut reconnect_metadata: Option<JsonValue> = None;
+        // A strict browser job stays on its runtime: it is never unpinned, the
+        // preference is never cleared, and nothing is reconnected or launched
+        // for it. A Claude Code agent's job has no pin to move (the update
+        // below also leaves out every job with an engine).
         if should_retarget_unavailable_runtime(reason, strict_browser_runtime_id) {
             if let Some(target_runtime_id) = runtime_id {
                 for job_id in &job_ids {
@@ -2632,6 +4027,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
                                and project_id = $2
                                and status = 'queued'
                                and target_runtime_id = $3
+                               and engine is null
                              returning id",
                             &[job_id, &project.id, &target_runtime_id],
                         )
@@ -2804,7 +4200,13 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 map.insert("reconnect".to_string(), reconnect);
             }
         }
-        let queued_run_ids: Vec<Uuid> = agent_runs.iter().map(|(run_id, _)| *run_id).collect();
+        // A Claude Code agent's run never used this runtime: its alert is not
+        // that run's.
+        let queued_run_ids: Vec<Uuid> = agent_runs
+            .iter()
+            .filter(|(_, target)| !target.claude_code)
+            .map(|(run_id, _)| *run_id)
+            .collect();
         if let Err(error) = persist_run_runtime_alert_metadata(
             &mut connection,
             &project.id,
@@ -2936,16 +4338,14 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 };
                 if let Some(message_row) = controller_message.as_ref() {
                     conversations::publish_conversation_message_event(&state.events, message_row);
-                    crate::notifications::enqueue_message_push_notifications(
-                        state.clone(),
-                        message_row.clone(),
-                    );
                 }
             }
         }
     }
 
     timings.post = Some(committed.elapsed());
+    let dispatched_run_ids: Vec<Uuid> = dispatches.iter().map(|(run_id, ..)| *run_id).collect();
+    record_dispatch_timings(&connection, &dispatched_run_ids, timings, committed_at).await;
     info!(
         run_id = %primary_run_id,
         project_id = %project.id,
@@ -3113,8 +4513,14 @@ pub(crate) fn normalize_dispatch_request(
         prefer_runtime,
         expected_lane_idle: false,
         dispatch_queue_entry_id: None,
+        goal_wakeup: None,
+        goal_parent_job_id: None,
+        delegating_job_id: None,
         allow_silent_automation_decline: false,
         allow_internal_review: false,
+        trigger: None,
+        grant_ids: Vec::new(),
+        claude_code_lane: None,
     })
 }
 
@@ -3129,7 +4535,7 @@ async fn insert_prompt_record(
     let metadata_param = PgJson(&request.metadata);
 
     transaction
-        .execute(
+        .execute_typed(
             "insert into prompts (
                  id,
                  project_id,
@@ -3141,7 +4547,7 @@ async fn insert_prompt_record(
                  plan_seed,
                  metadata
              ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)",
-            &[
+            typed![
                 prompt_id,
                 &project.id,
                 &request.session_id,
@@ -3171,7 +4577,7 @@ async fn insert_run_record(
     let status = "queued";
     let progress_stage = "agent:queued";
     transaction
-        .execute(
+        .execute_typed(
             "insert into runs (
                  id,
                  project_id,
@@ -3184,7 +4590,7 @@ async fn insert_run_record(
                  progress_stage,
                  metadata
              ) values ($1, $2, $3, $4, $5, $6, $7, 0, $8, $9::jsonb)",
-            &[
+            typed![
                 &run_id,
                 &project.id,
                 &request.session_id,
@@ -3217,7 +4623,6 @@ pub(crate) fn build_run_result_payload(
     provider: Option<&str>,
     conversation_state: Option<&JsonValue>,
     artifacts: &JsonValue,
-    credit_snapshot: Option<&JsonValue>,
 ) -> JsonValue {
     let mut map = JsonMap::new();
     map.insert("jobId".to_string(), JsonValue::String(job_id.to_string()));
@@ -3269,9 +4674,6 @@ pub(crate) fn build_run_result_payload(
         map.insert("conversationState".to_string(), state.clone());
     }
     map.insert("artifacts".to_string(), artifacts.clone());
-    if let Some(snapshot) = credit_snapshot {
-        map.insert("creditSnapshot".to_string(), snapshot.clone());
-    }
     map.insert(
         "timestamp".to_string(),
         JsonValue::String(Utc::now().to_rfc3339()),
@@ -3917,6 +5319,24 @@ fn shared_browser_runtime_id(
     Ok(Some(explicit_runtime_id))
 }
 
+/// `browserCardSites` names the sites of the browser cards a person pressed
+/// in the chat (Studio reads them from the chat's own continuations). The
+/// runtime starts a Shared Browser run with each one approved on the
+/// person's page, as an answered site prompt would leave it, so only that
+/// person's own signed-in message may carry it: a service, a runtime or an
+/// agent's scoped token never does.
+pub(crate) const BROWSER_CARD_SITES_METADATA_KEY: &str = "browserCardSites";
+
+fn strip_browser_card_sites_unless_person(metadata: &mut JsonValue, context: &RequestContext) {
+    let person =
+        context.user_id.is_some() && !context.is_service_role && context.scoped_claims.is_none();
+    if !person {
+        if let Some(metadata) = metadata.as_object_mut() {
+            metadata.remove(BROWSER_CARD_SITES_METADATA_KEY);
+        }
+    }
+}
+
 fn canonicalize_shared_browser_request(
     request: &mut DispatchPromptNormalized,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
@@ -4268,7 +5688,7 @@ fn should_retarget_unavailable_runtime(
 /// its status is ready or running, its last heartbeat (`candidate`, its row)
 /// is at most [`DISPATCHABLE_RUNTIME_HEARTBEAT_MAX_AGE_SECONDS`] old, and it
 /// has the agent and origin capabilities.
-fn runtime_not_dispatch_ready_detail(
+pub(crate) fn runtime_not_dispatch_ready_detail(
     record: &runtime::RuntimeRecord,
     candidate: Option<&workspace::RuntimeCandidate>,
     now: DateTime<Utc>,
@@ -4556,36 +5976,42 @@ fn runtime_alert_message(
     runtime_alert_fallback_message(reason, terminal_alert)
 }
 
-/// Mirrors the Studio's wording in `controllerConversationNotice.ts`. It does
-/// not name a count: plans allow different numbers of runtimes, and the
-/// refusal's counts are only in its prose, so a number here would be wrong
-/// for every plan but one. Nor does it say where the busy runtimes are: the
-/// one holding the slot can be in this same space, such as its standard
-/// runtime while its Webdev runtime waits to start.
-const RUNTIME_LIMIT_WAIT_MESSAGE: &str = "Waiting for a free cloud runtime. All of this team\u{2019}s cloud runtimes are in use; stop one in Machines and this request will send.";
+/// Word for word what the Studio shows for it (`controllerConversationNotice.ts`).
+/// It does not name a count: plans allow different numbers of hosted
+/// machines, and the refusal's counts are only in its prose, so a number here
+/// would be wrong for every plan but one. Nor does it say where the busy
+/// machines are: the one holding the slot can be in this same space, such as
+/// its standard runtime while its Webdev runtime waits to start.
+const RUNTIME_LIMIT_WAIT_MESSAGE: &str = "Waiting for a free hosted machine. All of this team\u{2019}s hosted machines are in use; stop one in Machines and this request will send.";
 
 /// These sentences name the surface the reader can actually reach. They used to
 /// say "the Runtime button by the composer"; that button's only renderer lost
 /// its last importer and has since been deleted, so the copy was pointing at a
 /// control that no longer exists. Machines is where runtimes live now.
-/// The frontend mirrors these in `controllerConversationNotice.ts` and renders
-/// an "Open Machines" action beside them.
+/// The Studio rewords these notices from their metadata in
+/// `controllerConversationNotice.ts` and renders an "Open Machines" action
+/// beside them, but the CLI and the conversation history show the text stored
+/// here, so each says word for word what the Studio shows; keep the two in
+/// step. The Studio still reads a notice's stored text when its metadata has no
+/// status (`isRecoverableRuntimeStartAlert`), and takes "connecting", "is
+/// starting", "still starting" or "has not connected yet" there for a start in
+/// progress, so a terminal sentence must not use them.
 fn runtime_alert_fallback_message(reason: &str, terminal_alert: bool) -> &'static str {
     match reason {
         "runtime_not_ready" if terminal_alert => {
-            "Workspace startup failed. Open Machines to reconnect Instafy Cloud."
+            "Workspace startup failed. Open Machines to reconnect this space's machine."
         }
         "runtime_not_ready" => {
             "Starting the workspace. Your queued request will continue automatically."
         }
         "runtime_unavailable" => {
-            "No runtime is connected for this space. Open Machines to start Instafy Cloud."
+            "No machine is connected to this space. Open Machines to start one."
         }
         "runtime_inspection_failed" => {
-            "The workspace runtime could not be verified. Open Machines to inspect or reconnect it."
+            "Instafy couldn't check this space's machine. Open Machines to inspect or reconnect it."
         }
         _ => {
-            "The workspace runtime could not be reached. Open Machines to inspect or reconnect it."
+            "Instafy couldn't reach this space's machine. Open Machines to inspect or reconnect it."
         }
     }
 }
@@ -4602,7 +6028,9 @@ pub(crate) fn build_runtime_alert_conversation_metadata(
     })
 }
 
-fn shared_browser_runtime_is_dispatchable(
+/// Whether a runtime's row says that it can run a queued job now, by the rule
+/// of [`runtime_not_dispatch_ready_detail`].
+fn runtime_is_dispatch_ready(
     status: &str,
     last_seen_at: Option<DateTime<Utc>>,
     capabilities: &JsonValue,
@@ -4616,6 +6044,14 @@ fn shared_browser_runtime_is_dispatchable(
     matches!(status, "ready" | "running")
         && seen_recently
         && runtime::runtime_supports_agent_and_origin(capabilities)
+}
+
+fn shared_browser_runtime_is_dispatchable(
+    status: &str,
+    last_seen_at: Option<DateTime<Utc>>,
+    capabilities: &JsonValue,
+) -> bool {
+    runtime_is_dispatch_ready(status, last_seen_at, capabilities)
         && runtime::runtime_supports_shared_browser_agent_consent(capabilities)
 }
 
@@ -4641,13 +6077,13 @@ async fn ensure_shared_browser_runtime_dispatchable(
     runtime_id: &Uuid,
 ) -> Result<runtime::RuntimeRecord, (StatusCode, Json<ApiError>)> {
     let row = transaction
-        .query_opt(
+        .query_typed_opt(
             "select id, project_id, provider, status, idle_ttl_seconds,
                     last_seen_at, capabilities, display_name, active_lease_id
              from runtimes
              where project_id = $1 and id = $2
              for share",
-            &[project_id, runtime_id],
+            typed![project_id, runtime_id],
         )
         .await
         .map_err(|error| {
@@ -4718,13 +6154,13 @@ async fn ensure_personal_browser_runtime_dispatchable(
     let requesting_user_id = requesting_user_id
         .ok_or_else(|| unauthorized("Personal Browser requests require an authenticated user"))?;
     let row = transaction
-        .query_opt(
+        .query_typed_opt(
             "select id, project_id, provider, status, idle_ttl_seconds,
                     last_seen_at, capabilities, display_name, active_lease_id
              from runtimes
              where project_id = $1 and id = $2
              for share",
-            &[project_id, runtime_id],
+            typed![project_id, runtime_id],
         )
         .await
         .map_err(|error| {
@@ -4832,12 +6268,12 @@ pub(crate) async fn ensure_runtime_target_owner(
         return Ok(None);
     };
     let row = transaction
-        .query_opt(
+        .query_typed_opt(
             "select provider, capabilities
              from runtimes
              where project_id = $1 and id = $2
              for share",
-            &[project_id, &runtime_id],
+            typed![project_id, &runtime_id],
         )
         .await
         .map_err(|error| {
@@ -4920,7 +6356,7 @@ pub(crate) async fn persist_run_job_identity(
     job_id: &Uuid,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
     let updated = transaction
-        .execute(
+        .execute_typed(
             "update runs
              set metadata =
                  (case
@@ -4930,7 +6366,7 @@ pub(crate) async fn persist_run_job_identity(
                  || jsonb_build_object('jobId', $3::uuid)
              where id = $1
                and project_id = $2",
-            &[run_id, project_id, job_id],
+            typed![run_id, project_id, job_id],
         )
         .await
         .map_err(|error| {
@@ -4959,11 +6395,12 @@ pub(crate) async fn persist_run_managed_ai_credit_metadata(
 
     for run_id in run_ids {
         let row = transaction
-            .query_opt(
+            .query_typed_opt(
                 "select metadata from runs where id = $1 for update",
-                &[run_id],
+                typed![run_id],
             )
             .await
+            .inspect_err(crate::errors::note_sql_state)
             .map_err(|error| {
                 internal_error(format!(
                     "failed to load run metadata for managed AI credit trace: {error}"
@@ -4980,11 +6417,12 @@ pub(crate) async fn persist_run_managed_ai_credit_metadata(
         let merged = merge_run_managed_ai_credit_metadata(existing.as_ref(), managed_ai_credit);
         let merged_param = PgJson(&merged);
         transaction
-            .execute(
+            .execute_typed(
                 "update runs set metadata = $2::jsonb where id = $1",
-                &[run_id, &merged_param],
+                typed![run_id, &merged_param],
             )
             .await
+            .inspect_err(crate::errors::note_sql_state)
             .map_err(|error| {
                 internal_error(format!(
                     "failed to persist managed AI credit trace onto run: {error}"
@@ -5018,10 +6456,95 @@ fn merge_run_managed_ai_credit_metadata(
     JsonValue::Object(root)
 }
 
+/// The `aiAccessMode` of a dispatch that is not a lane turn: `managed` for
+/// Instafy AI, `byoc` for the person's own credential.
+fn ai_access_mode(managed_ai_access: bool) -> &'static str {
+    if managed_ai_access {
+        "managed"
+    } else {
+        "byoc"
+    }
+}
+
+/// The run ids of `agent_runs` whose target has no credential of its own
+/// (the platform lane), then those whose target has one.
+fn split_run_ids_by_credential(agent_runs: &[(Uuid, AgentTarget)]) -> (Vec<Uuid>, Vec<Uuid>) {
+    let mut platform_run_ids = Vec::new();
+    let mut own_credential_run_ids = Vec::new();
+    for (run_id, target) in agent_runs {
+        // A Claude Code agent's run is neither: it bills nothing of Instafy's
+        // or of a credential's account (crate::claude_code_lane).
+        if target.claude_code {
+            continue;
+        }
+        if target.credential_id.is_none() {
+            platform_run_ids.push(*run_id);
+        } else {
+            own_credential_run_ids.push(*run_id);
+        }
+    }
+    (platform_run_ids, own_credential_run_ids)
+}
+
+/// What dispatch stamps on its shared metadata for its managed targets once
+/// any target answers on Instafy AI: the reserve's labels, amounts and ledger
+/// trace, and an ambient evaluation's deferral of the flat burn. A dispatch
+/// with no managed target stamps none of them.
+const MANAGED_AI_TARGET_METADATA_KEYS: [&str; 8] = [
+    "managedAiLabel",
+    "managedAiProvider",
+    "managedAiModelLabel",
+    "managedAiCreditBurnAmount",
+    "managedAiDailyPromptLimit",
+    "managedAiDailyPromptsUsedBeforeBurn",
+    "managedAiBillingDeferred",
+    "managedAiCredit",
+];
+
+/// Stamps the job of a target that answers on its own credential, whatever
+/// its dispatch's other targets answer on: `byoc`, unused, and none of the
+/// managed targets' markers, as a dispatch with no managed target leaves it.
+/// An ambient evaluation's job keeps the deferral flag, cleared: it has no
+/// flat managed burn to defer.
+fn stamp_own_credential_job_metadata(metadata: &mut JsonValue, ambient_evaluation: bool) {
+    let map = ensure_object(metadata);
+    for key in MANAGED_AI_TARGET_METADATA_KEYS {
+        map.remove(key);
+    }
+    map.insert(
+        "aiAccessMode".to_string(),
+        JsonValue::String(ai_access_mode(false).to_string()),
+    );
+    map.insert("managedAiUsed".to_string(), JsonValue::Bool(false));
+    if ambient_evaluation {
+        map.insert(
+            "managedAiBillingDeferred".to_string(),
+            JsonValue::Bool(false),
+        );
+    }
+}
+
 pub(crate) async fn persist_run_ai_access_metadata(
     transaction: &Transaction<'_>,
     run_ids: &[Uuid],
     managed_ai_access: bool,
+    managed_ai_used: bool,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    persist_run_ai_access_mode(
+        transaction,
+        run_ids,
+        ai_access_mode(managed_ai_access),
+        managed_ai_used,
+    )
+    .await
+}
+
+/// Records `mode` as the authoritative `aiAccessMode` of `run_ids`
+/// (`managed`, `byoc` or `claude-code`), with `managed_ai_used`.
+pub(crate) async fn persist_run_ai_access_mode(
+    transaction: &Transaction<'_>,
+    run_ids: &[Uuid],
+    mode: &str,
     managed_ai_used: bool,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
     if run_ids.is_empty() {
@@ -5030,11 +6553,12 @@ pub(crate) async fn persist_run_ai_access_metadata(
 
     for run_id in run_ids {
         let row = transaction
-            .query_opt(
+            .query_typed_opt(
                 "select metadata from runs where id = $1 for update",
-                &[run_id],
+                typed![run_id],
             )
             .await
+            .inspect_err(crate::errors::note_sql_state)
             .map_err(|error| {
                 internal_error(format!(
                     "failed to load run metadata for AI access audit: {error}"
@@ -5047,15 +6571,15 @@ pub(crate) async fn persist_run_ai_access_metadata(
         let existing = row
             .get::<_, Option<PgJson<JsonValue>>>("metadata")
             .map(|json| json.0);
-        let merged =
-            merge_ai_access_metadata(existing.as_ref(), managed_ai_access, managed_ai_used);
+        let merged = merge_ai_access_metadata(existing.as_ref(), mode, managed_ai_used);
         let merged_param = PgJson(&merged);
         transaction
-            .execute(
+            .execute_typed(
                 "update runs set metadata = $2::jsonb where id = $1",
-                &[run_id, &merged_param],
+                typed![run_id, &merged_param],
             )
             .await
+            .inspect_err(crate::errors::note_sql_state)
             .map_err(|error| {
                 internal_error(format!("failed to persist run AI access audit: {error}"))
             })?;
@@ -5070,12 +6594,30 @@ pub(crate) async fn persist_prompt_ai_access_metadata(
     managed_ai_access: bool,
     managed_ai_used: bool,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
+    persist_prompt_ai_access_mode(
+        transaction,
+        prompt_id,
+        ai_access_mode(managed_ai_access),
+        managed_ai_used,
+    )
+    .await
+}
+
+/// Records `mode` as the authoritative `aiAccessMode` of `prompt_id`
+/// (`managed`, `byoc` or `claude-code`), with `managed_ai_used`.
+pub(crate) async fn persist_prompt_ai_access_mode(
+    transaction: &Transaction<'_>,
+    prompt_id: &Uuid,
+    mode: &str,
+    managed_ai_used: bool,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
     let row = transaction
-        .query_opt(
+        .query_typed_opt(
             "select metadata from prompts where id = $1 for update",
-            &[prompt_id],
+            typed![prompt_id],
         )
         .await
+        .inspect_err(crate::errors::note_sql_state)
         .map_err(|error| {
             internal_error(format!(
                 "failed to load prompt metadata for AI access audit: {error}"
@@ -5088,14 +6630,15 @@ pub(crate) async fn persist_prompt_ai_access_metadata(
     let existing = row
         .get::<_, Option<PgJson<JsonValue>>>("metadata")
         .map(|json| json.0);
-    let merged = merge_ai_access_metadata(existing.as_ref(), managed_ai_access, managed_ai_used);
+    let merged = merge_ai_access_metadata(existing.as_ref(), mode, managed_ai_used);
     let merged_param = PgJson(&merged);
     transaction
-        .execute(
+        .execute_typed(
             "update prompts set metadata = $2::jsonb where id = $1",
-            &[prompt_id, &merged_param],
+            typed![prompt_id, &merged_param],
         )
         .await
+        .inspect_err(crate::errors::note_sql_state)
         .map_err(|error| {
             internal_error(format!("failed to persist prompt AI access audit: {error}"))
         })?;
@@ -5105,7 +6648,7 @@ pub(crate) async fn persist_prompt_ai_access_metadata(
 
 fn merge_ai_access_metadata(
     existing: Option<&JsonValue>,
-    managed_ai_access: bool,
+    mode: &str,
     managed_ai_used: bool,
 ) -> JsonValue {
     let mut root = match existing.cloned() {
@@ -5114,7 +6657,7 @@ fn merge_ai_access_metadata(
     };
     root.insert(
         "aiAccessMode".to_string(),
-        JsonValue::String(if managed_ai_access { "managed" } else { "byoc" }.to_string()),
+        JsonValue::String(mode.to_string()),
     );
     root.insert(
         "managedAiUsed".to_string(),
@@ -5195,6 +6738,9 @@ fn merge_run_runtime_alert_metadata(existing: Option<&JsonValue>, alert: &JsonVa
 /// connection. `provider.id` names the engine (for example `codex-embedded`),
 /// not the credential's upstream provider (`openai`, `gemini`, ...).
 /// Agent targets have already passed credential ownership checks at dispatch.
+/// The tests' shorthand for [`load_provider_conversation_state_for_job`] with no
+/// source job.
+#[cfg(test)]
 pub(crate) async fn load_previous_provider_conversation_state(
     transaction: &Transaction<'_>,
     project_id: &Uuid,
@@ -5243,6 +6789,9 @@ pub(crate) async fn load_provider_conversation_state_for_job(
                and j.conversation_id = r.conversation_id
              where r.project_id = $1 and r.conversation_id = $2
                and ($6::uuid is null or j.id=$6)
+               -- Each engine resumes only its own state: a local-engine
+               -- turn's is claude_code_lane::load_session's.
+               and j.engine is null
                and j.proxy_metadata->'conversation' is not null
                and j.proxy_metadata->'conversation' <> 'null'::jsonb
                and (r.metadata->>'jobId' is null
@@ -5318,9 +6867,9 @@ async fn ensure_project_record_for_dispatch(
     context: &RequestContext,
 ) -> Result<ProjectRecord, (StatusCode, Json<ApiError>)> {
     let existing = transaction
-        .query_opt(
+        .query_typed_opt(
             "select id, org_id, name, sandbox_session_id, project_type, owner_user_id, status from projects where id = $1",
-            &[&request.project_id],
+            typed![&request.project_id],
         )
         .await
         .map_err(|error| internal_error(format!("failed to load project: {error}")))?;
@@ -5401,196 +6950,75 @@ fn map_project_row(row: &tokio_postgres::Row) -> ProjectRecord {
     }
 }
 
-#[allow(dead_code)]
-fn build_progress_callback_url(config: &AppConfig) -> Option<String> {
-    let base = config._controller_external_url.as_ref()?;
-    Some(format!("{}/progress-callback", base.trim_end_matches('/')))
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-struct ProgressCallbackRequest {
-    run_id: String,
-    stage: Option<String>,
-    percent: Option<f64>,
-    message: Option<String>,
-    #[serde(rename = "preview_url", alias = "previewUrl")]
-    preview_url: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct ProgressCallbackResponse {
-    ok: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct ProgressClaims {
-    run_id: Option<String>,
-    #[serde(rename = "exp")]
-    _exp: Option<i64>,
-}
-
-fn verify_progress_callback_token(
-    config: &AppConfig,
-    headers: &HeaderMap,
-    expected_run_id: &str,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let secret = config
-        .progress_callback_secret
-        .as_ref()
-        .ok_or_else(|| unauthorized("progress callback secret not configured"))?;
-
-    let auth_header = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| unauthorized("missing authorization header"))?;
-
-    if !auth_header.starts_with("Bearer ") {
-        return Err(unauthorized("authorization header must be Bearer token"));
-    }
-    let token = auth_header.trim_start_matches("Bearer ").trim();
-    if token.is_empty() {
-        return Err(unauthorized("authorization token is empty"));
-    }
-
-    let mut validation = Validation::new(Algorithm::HS256);
-    validation.validate_aud = false;
-    let token_data = decode::<ProgressClaims>(
-        token,
-        &DecodingKey::from_secret(secret.as_bytes()),
-        &validation,
-    )
-    .map_err(|error| match error.kind() {
-        JwtErrorKind::ExpiredSignature => unauthorized("progress token expired"),
-        _ => unauthorized("invalid progress token"),
-    })?;
-
-    if let Some(run_id_claim) = token_data.claims.run_id {
-        if run_id_claim != expected_run_id {
-            return Err(unauthorized("progress token run_id mismatch"));
-        }
-    }
-
-    Ok(())
-}
-
-#[allow(dead_code)]
-fn issue_progress_callback_token(config: &AppConfig, run_id: &Uuid) -> Option<String> {
-    let secret = config.progress_callback_secret.as_ref()?;
-    let expires_at = Utc::now() + ChronoDuration::minutes(30);
-    #[derive(Serialize)]
-    struct ProgressTokenClaims<'a> {
-        run_id: &'a str,
-        exp: i64,
-    }
-    let run_id_string = run_id.to_string();
-    let claims = ProgressTokenClaims {
-        run_id: run_id_string.as_str(),
-        exp: expires_at.timestamp(),
-    };
-    encode(
-        &Header::new(Algorithm::HS256),
-        &claims,
-        &EncodingKey::from_secret(secret.as_bytes()),
-    )
-    .ok()
-}
-
-fn normalize_progress_percent(input: Option<f64>) -> Option<i32> {
-    input.and_then(|value| {
-        if !value.is_finite() {
-            return None;
-        }
-        let clamped = value.clamp(0.0, 100.0);
-        Some(clamped.round() as i32)
-    })
-}
-
-#[instrument(skip(state, headers, payload))]
-async fn progress_callback(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(payload): Json<ProgressCallbackRequest>,
-) -> Result<Json<ProgressCallbackResponse>, (StatusCode, Json<ApiError>)> {
-    let run_id_raw = payload.run_id.trim();
-    if run_id_raw.is_empty() {
-        return Err(bad_request("run_id is required"));
-    }
-
-    verify_progress_callback_token(&state.config, &headers, run_id_raw)?;
-
-    let run_id =
-        Uuid::from_str(run_id_raw).map_err(|_| bad_request("run_id must be a valid UUID"))?;
-
-    let percent = normalize_progress_percent(payload.percent);
-    let status_update = percent.and_then(|value| {
-        if value >= 100 {
-            Some("success")
-        } else if value > 0 {
-            Some("in_progress")
-        } else {
-            None
-        }
-    });
-
-    let (project_id, session_id, conversation_id, run_payload) = {
-        let client = &mut *state
-            .pool
-            .get()
-            .await
-            .map_err(|error| internal_error(format!("failed to get connection: {error}")))?;
-        match runs::load_run_snapshot(client, &run_id).await {
-            Ok(Some(snapshot)) => {
-                // A callback can outlive its job's lease. Once Stop is
-                // committed, percent-derived progress must not revive it.
-                if snapshot.status == "canceled" {
-                    return Ok(Json(ProgressCallbackResponse { ok: true }));
-                }
-                (
-                    snapshot.project_id,
-                    snapshot.session_id,
-                    snapshot.conversation_id,
-                    runs::run_snapshot_to_json(&snapshot),
-                )
-            }
-            Ok(None) => (None, None, None, JsonValue::Null),
-            Err(error) => return Err(error),
-        }
-    };
-
-    if let Some(stage) = payload.stage.as_deref() {
-        publish_controller_event_with_conversation(
-            &state.events,
-            "run.progress",
-            project_id,
-            session_id,
-            conversation_id,
-            Some(run_id),
-            None,
-            json!({
-                "status": status_update,
-                "stage": stage,
-                "percent": percent,
-                "message": payload.message,
-                "previewUrl": payload.preview_url,
-                "run": run_payload,
-            }),
-        );
-    }
-
-    Ok(Json(ProgressCallbackResponse { ok: true }))
-}
-
 #[cfg(test)]
 #[path = "dispatch_security_tests.rs"]
 mod security_tests;
 
 #[cfg(test)]
+mod browser_card_sites_tests {
+    use super::*;
+
+    fn metadata() -> JsonValue {
+        json!({ "browserCardSites": ["www.example.com"], "browserTransport": "shared" })
+    }
+
+    #[test]
+    fn only_a_persons_own_message_names_pressed_card_sites() {
+        let person = RequestContext {
+            user_id: Some(Uuid::new_v4()),
+            is_service_role: false,
+            scoped_claims: None,
+        };
+        let mut kept = metadata();
+        strip_browser_card_sites_unless_person(&mut kept, &person);
+        assert_eq!(kept["browserCardSites"], json!(["www.example.com"]));
+
+        let service = RequestContext {
+            user_id: Some(Uuid::new_v4()),
+            is_service_role: true,
+            scoped_claims: None,
+        };
+        let anonymous = RequestContext {
+            user_id: None,
+            is_service_role: false,
+            scoped_claims: None,
+        };
+        for context in [service, anonymous] {
+            let mut stripped = metadata();
+            strip_browser_card_sites_unless_person(&mut stripped, &context);
+            assert!(stripped.get("browserCardSites").is_none());
+            assert_eq!(stripped["browserTransport"], "shared");
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{json, Value as JsonValue};
+
+    #[test]
+    fn a_sends_runs_keep_its_phases_in_milliseconds_and_its_commit_time() {
+        let committed_at = DateTime::parse_from_rfc3339("2026-11-17T10:19:57.123456Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let timings = DispatchPhaseTimings {
+            pre: Some(Duration::from_micros(412_600)),
+            proxy: Some(Duration::from_micros(3_900)),
+            transaction: Some(Duration::from_micros(5_930_400)),
+            post: None,
+        };
+        assert_eq!(
+            dispatch_timings_json(&timings, committed_at),
+            json!({
+                "preMs": 412,
+                "txMs": 5930,
+                "proxyMs": 3,
+                "postMs": null,
+                "committedAt": "2026-11-17T10:19:57.123Z",
+            })
+        );
+    }
 
     #[test]
     fn natural_worker_replies_only_attach_to_one_ordinary_human_turn() {
@@ -6411,6 +7839,68 @@ mod tests {
     }
 
     #[test]
+    fn a_stamped_face_rides_on_the_ais_rows_and_notices() {
+        let helper = AgentTarget {
+            handle: "reading_list".to_string(),
+            agent_id: None,
+            credential_id: None,
+            runtime_id: None,
+            display_name: None,
+            description: None,
+            avatar_seed: Some("hatchling:3".to_string()),
+            claude_code: false,
+            claude_code_login_ids: Vec::new(),
+            claude_code_login: None,
+            sign_in: None,
+        };
+        // The controller's stamp replaces whatever `agent` the request carried.
+        let mut metadata =
+            json!({"agent": {"handle": "reading_list", "avatarSeed": "hatchling:8"}});
+        inject_agent_target_metadata(&mut metadata, &helper);
+        assert_eq!(
+            metadata["agent"],
+            json!({"handle": "reading_list", "avatarSeed": "hatchling:3"})
+        );
+        let alert = build_runtime_alert_conversation_metadata(
+            json!({"reason": "runtime_unavailable"}),
+            Some(notice_agent_identity(&helper)),
+        );
+        assert_eq!(
+            alert["agent"],
+            json!({"handle": "reading_list", "displayName": null, "avatarSeed": "hatchling:3"})
+        );
+
+        // Octo's alias gets no face and keeps its handle as its seed, on its rows and notices.
+        let alias = AgentTarget {
+            handle: "ai".to_string(),
+            avatar_seed: None,
+            ..helper.clone()
+        };
+        inject_agent_target_metadata(&mut metadata, &alias);
+        assert_eq!(metadata["agent"]["avatarSeed"], "ai");
+        assert_eq!(notice_agent_identity(&alias)["avatarSeed"], "ai");
+        // A saved agent's notices name it by id, and one with no seed of its own is seeded with
+        // its id.
+        let agent_id = Uuid::new_v4();
+        let saved = AgentTarget {
+            handle: "pia".to_string(),
+            agent_id: Some(agent_id),
+            display_name: Some("Pia".to_string()),
+            avatar_seed: Some("  ".to_string()),
+            ..helper
+        };
+        assert_eq!(
+            notice_agent_identity(&saved),
+            json!({
+                "handle": "pia",
+                "id": agent_id.to_string(),
+                "displayName": "Pia",
+                "avatarSeed": agent_id.to_string(),
+            })
+        );
+    }
+
+    #[test]
     fn a_runtime_limit_reconnect_is_stored_as_a_wait_not_a_failed_startup() {
         let limit = json!({
             "status": "failed",
@@ -6421,12 +7911,14 @@ mod tests {
         // Word for word what the Studio shows for it, apostrophe included.
         assert_eq!(
             message,
-            "Waiting for a free cloud runtime. All of this team\u{2019}s cloud runtimes are in use; stop one in Machines and this request will send."
+            "Waiting for a free hosted machine. All of this team\u{2019}s hosted machines are in use; stop one in Machines and this request will send."
         );
-        // A plan with more than one runtime reads the same text, so it must
-        // not claim the team has exactly one.
-        assert!(!message.contains("one runtime"), "{message}");
-        // The runtime holding the slot can be in this same space, so the text
+        // A plan with more than one hosted machine reads the same text, so it
+        // must not claim the team has exactly one.
+        for one in ["one machine", "one hosted machine", "one runtime"] {
+            assert!(!message.contains(one), "{message}");
+        }
+        // The machine holding the slot can be in this same space, so the text
         // must not place it in another one.
         assert!(!message.contains("space"), "{message}");
 
@@ -6434,17 +7926,53 @@ mod tests {
         let other = json!({ "status": "failed", "code": "provider_launch_failed" });
         assert_eq!(
             runtime_alert_message("runtime_not_ready", true, Some(&other)),
-            "Workspace startup failed. Open Machines to reconnect Instafy Cloud."
+            "Workspace startup failed. Open Machines to reconnect this space's machine."
         );
         assert_eq!(
             runtime_alert_message("runtime_not_ready", true, None),
-            "Workspace startup failed. Open Machines to reconnect Instafy Cloud."
+            "Workspace startup failed. Open Machines to reconnect this space's machine."
         );
         // The limit code only rewords a not-ready runtime.
         assert_eq!(
             runtime_alert_message("runtime_unavailable", true, Some(&limit)),
             runtime_alert_fallback_message("runtime_unavailable", true)
         );
+    }
+
+    /// The CLI and the conversation history show the stored text, so it says
+    /// what the Studio says: a machine (docs/Runtime-Machines.md, "The model"),
+    /// never a runtime or Instafy Cloud. The Studio reads the stored text of a
+    /// notice without a status for a start in progress, so a terminal notice
+    /// must not use the words it looks for (`isRecoverableRuntimeStartAlert`).
+    #[test]
+    fn stored_runtime_alerts_say_machine_and_terminal_ones_never_read_as_starting() {
+        let limit = json!({ "status": "failed", "code": "runtime_limit_reached" });
+        let terminal = [
+            runtime_alert_message("runtime_not_ready", true, Some(&limit)),
+            runtime_alert_fallback_message("runtime_not_ready", true),
+            runtime_alert_fallback_message("runtime_unavailable", true),
+            runtime_alert_fallback_message("runtime_inspection_failed", true),
+            runtime_alert_fallback_message("unexpected_runtime_error", true),
+        ];
+        for message in terminal {
+            let lower = message.to_lowercase();
+            for word in [
+                "connecting",
+                "is starting",
+                "still starting",
+                "has not connected yet",
+            ] {
+                assert!(!lower.contains(word), "{message} reads as starting");
+            }
+        }
+        for message in terminal
+            .into_iter()
+            .chain([runtime_alert_fallback_message("runtime_not_ready", false)])
+        {
+            let lower = message.to_lowercase();
+            assert!(!lower.contains("runtime"), "{message}");
+            assert!(!lower.contains("instafy cloud"), "{message}");
+        }
     }
 
     #[test]
@@ -7099,15 +8627,6 @@ mod tests {
     }
 
     #[test]
-    fn normalize_progress_percent_clamps_and_rounds() {
-        assert_eq!(normalize_progress_percent(Some(-10.0)), Some(0));
-        assert_eq!(normalize_progress_percent(Some(12.4)), Some(12));
-        assert_eq!(normalize_progress_percent(Some(12.6)), Some(13));
-        assert_eq!(normalize_progress_percent(Some(150.0)), Some(100));
-        assert_eq!(normalize_progress_percent(Some(f64::NAN)), None);
-    }
-
-    #[test]
     fn extract_agent_selection_handles_prefers_mentions_and_dedupes() {
         let metadata = serde_json::json!({
             "agentSelection": {
@@ -7249,6 +8768,52 @@ mod tests {
     }
 
     #[test]
+    fn a_claude_code_turn_gets_its_words_after_the_mentions_they_open_with() {
+        let ours = ["alpha".to_string(), "beta".to_string()];
+        for (text, words) in [
+            (
+                "@alpha create notes.txt containing only alpha,",
+                "create notes.txt containing only alpha,",
+            ),
+            ("  @alpha, fix the build", "fix the build"),
+            ("@alpha: fix the build", "fix the build"),
+            ("@ALPHA fix the build", "fix the build"),
+            ("@alpha @beta, review the docs", "review the docs"),
+            ("@alpha,@beta fix it", "fix it"),
+            // Only the message's own agents: a person's name, an annotation
+            // or any other @word stays, with everything after it.
+            (
+                "@alpha @sam asked for dark mode, add it",
+                "@sam asked for dark mode, add it",
+            ),
+            (
+                "@Override annotations are missing in Foo.java",
+                "@Override annotations are missing in Foo.java",
+            ),
+            ("@types/node is out of date", "@types/node is out of date"),
+            // Nothing to cut: no leading mention.
+            (
+                "Fix the build, then ask @alpha",
+                "Fix the build, then ask @alpha",
+            ),
+            (
+                "me@example.com is my address",
+                "me@example.com is my address",
+            ),
+            // Kept whole: nothing would remain, a command would remain, or the
+            // first mention runs into other text.
+            ("@alpha", "@alpha"),
+            ("@alpha, @beta", "@alpha, @beta"),
+            ("@alpha /review", "@alpha /review"),
+            ("@alpha's notes need a fix", "@alpha's notes need a fix"),
+            ("@alpha.fix the build", "@alpha.fix the build"),
+        ] {
+            assert_eq!(claude_code_words(text, &ours), words, "{text:?}");
+        }
+        assert_eq!(claude_code_words("@alpha fix it", &[]), "@alpha fix it");
+    }
+
+    #[test]
     fn build_prompt_segments_by_handle_falls_back_when_segment_has_only_mentions() {
         let handles = vec!["ben".to_string(), "octo".to_string()];
         let prompt = "@ben @octo";
@@ -7293,9 +8858,13 @@ mod tests {
             display_name: None,
             description: None,
             avatar_seed: None,
+            claude_code: false,
+            claude_code_login_ids: Vec::new(),
+            claude_code_login: None,
+            sign_in: None,
         };
 
-        apply_agent_prompt_segment(&mut normalized, &segments, &target);
+        apply_agent_prompt_segment(&mut normalized, &segments, &target, &handles);
 
         assert_eq!(
             normalized.prompt_text,
@@ -7311,7 +8880,7 @@ mod tests {
             "managedAiUsed": true,
         });
 
-        let merged = merge_ai_access_metadata(Some(&existing), false, false);
+        let merged = merge_ai_access_metadata(Some(&existing), ai_access_mode(false), false);
 
         assert_eq!(merged["custom"], json!(true));
         assert_eq!(merged["aiAccessMode"], json!("byoc"));
@@ -7319,8 +8888,77 @@ mod tests {
     }
 
     #[test]
+    fn own_credential_job_keeps_none_of_the_managed_targets_markers() {
+        let shared = json!({
+            "agent": { "handle": "helper" },
+            "aiAccessMode": "managed",
+            "managedAiUsed": true,
+            "managedAiLabel": "Instafy AI",
+            "managedAiProvider": "openai",
+            "managedAiModelLabel": "GPT-6 Luna",
+            "managedAiCreditBurnAmount": 1,
+            "managedAiDailyPromptLimit": 20,
+            "managedAiDailyPromptsUsedBeforeBurn": 3,
+            "managedAiBillingDeferred": true,
+            "managedAiCredit": { "promptId": "prompt" },
+        });
+
+        let mut direct = shared.clone();
+        stamp_own_credential_job_metadata(&mut direct, false);
+        assert_eq!(
+            direct,
+            json!({
+                "agent": { "handle": "helper" },
+                "aiAccessMode": "byoc",
+                "managedAiUsed": false,
+            })
+        );
+
+        // An ambient evaluation's job keeps the deferral flag, cleared.
+        let mut ambient = shared;
+        stamp_own_credential_job_metadata(&mut ambient, true);
+        assert_eq!(
+            ambient,
+            json!({
+                "agent": { "handle": "helper" },
+                "aiAccessMode": "byoc",
+                "managedAiUsed": false,
+                "managedAiBillingDeferred": false,
+            })
+        );
+    }
+
+    #[test]
+    fn mixed_runs_split_by_whether_their_target_has_a_credential() {
+        let target = |credential_id: Option<Uuid>| AgentTarget {
+            handle: "agent".to_string(),
+            agent_id: None,
+            credential_id,
+            runtime_id: None,
+            display_name: None,
+            description: None,
+            avatar_seed: None,
+            claude_code: false,
+            claude_code_login_ids: Vec::new(),
+            claude_code_login: None,
+            sign_in: None,
+        };
+        let (managed, own_key, other_managed) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let runs = vec![
+            (managed, target(None)),
+            (own_key, target(Some(Uuid::new_v4()))),
+            (other_managed, target(None)),
+        ];
+
+        assert_eq!(
+            split_run_ids_by_credential(&runs),
+            (vec![managed, other_managed], vec![own_key])
+        );
+    }
+
+    #[test]
     fn run_ai_access_metadata_records_deferred_managed_access_without_usage() {
-        let merged = merge_ai_access_metadata(None, true, false);
+        let merged = merge_ai_access_metadata(None, ai_access_mode(true), false);
 
         assert_eq!(merged["aiAccessMode"], json!("managed"));
         assert_eq!(merged["managedAiUsed"], json!(false));
@@ -7333,10 +8971,29 @@ mod tests {
             "managedAiUsed": false,
         });
 
-        let merged = merge_ai_access_metadata(Some(&existing), true, true);
+        let merged = merge_ai_access_metadata(Some(&existing), ai_access_mode(true), true);
 
         assert_eq!(merged["aiAccessMode"], json!("managed"));
         assert_eq!(merged["managedAiUsed"], json!(true));
+    }
+
+    #[test]
+    fn run_ai_access_metadata_records_a_lane_turn_as_claude_code() {
+        let existing = json!({
+            "claudeCode": { "version": 1 },
+            "aiAccessMode": "byoc",
+            "managedAiUsed": true,
+        });
+
+        let merged = merge_ai_access_metadata(
+            Some(&existing),
+            crate::claude_code_lane::AI_ACCESS_MODE,
+            false,
+        );
+
+        assert_eq!(merged["claudeCode"], json!({ "version": 1 }));
+        assert_eq!(merged["aiAccessMode"], json!("claude-code"));
+        assert_eq!(merged["managedAiUsed"], json!(false));
     }
 
     #[test]

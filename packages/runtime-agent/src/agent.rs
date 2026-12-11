@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use runtime_contracts::multi_agent::{AgentRuntimeSettings, NativeSubagentLimit};
+use runtime_contracts::proxy_route::is_proxy_route_env_key;
 use serde_json::json;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::{Notify, watch};
@@ -21,13 +22,14 @@ use crate::active_turn_input::{
     ActiveTurnInputCancellation, ActiveTurnInputOutcome, ActiveTurnInputReceiver,
     ActiveTurnInputSender, active_turn_input_channel,
 };
-use crate::agent_executor::{AgentExecutor, TurnEnd};
+use crate::agent_executor::{AgentExecutor, TurnEnd, is_lease_lost};
 use crate::config::Config;
 use crate::controller::{
     AgentSecretInventoryItem, ControllerClient, JobSecrets, LeaseError, LeaseJob, Registration,
     SpaceDeleted,
 };
 use crate::job_cancel::JobCancelSignal;
+use crate::jobs::stopped_turn::StoppedTurnChanges;
 use crate::jobs::{JobExecution, JobFailureWithArtifacts, JobProcessor};
 use crate::origin::{OriginLaunchOverrides, OriginService};
 use crate::personal_browser::validate_personal_browser_job_capability;
@@ -36,7 +38,9 @@ use crate::tunnels::{TunnelLifecycle, request_tunnel_assignment};
 static JOB_PROCESS_ENV_LOCK: Lazy<AsyncMutex<()>> = Lazy::new(|| AsyncMutex::new(()));
 
 fn runtime_reuse_is_safe() -> bool {
-    crate::isolated_tool_worker::runtime_reuse_is_safe() && crate::codex::runtime_reuse_is_safe()
+    crate::isolated_tool_worker::runtime_reuse_is_safe()
+        && crate::codex::runtime_reuse_is_safe()
+        && crate::claude_code::runtime_reuse_is_safe()
 }
 
 /// The exit status of a runtime-agent process that stopped because its space
@@ -113,6 +117,12 @@ impl ShutdownSignal {
     }
 }
 
+/// How often a running job heartbeats: every second, whatever the job. A job learns of a Stop (the
+/// controller cancelled it) only from its next heartbeat or from a report the controller refuses,
+/// so this is about how long a stopped turn can go on before it knows. Each heartbeat is one
+/// request to the controller and one short transaction there (`agent_heartbeat`).
+const JOB_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
+
 struct HeartbeatTask {
     stop_signal: ShutdownSignal,
     handle: JoinHandle<()>,
@@ -123,18 +133,15 @@ impl HeartbeatTask {
         client: Arc<ControllerClient>,
         registration: Registration,
         job_id: Uuid,
-        interval_seconds: u64,
         lease_lost_signal: Option<JobCancelSignal>,
     ) -> Self {
         let stop_signal = ShutdownSignal::new();
         let stop_listener = stop_signal.clone();
         let lease_lost_signal = lease_lost_signal.clone();
         let handle = tokio::spawn(async move {
-            // `interval_seconds` is already derived from the controller heartbeat lease (clamped in
-            // the caller). Keep heartbeats frequent enough to detect lease loss promptly and keep
-            // the controller-side runtime `last_seen_at` fresh (important for stale-runtime sweeps).
-            let interval_duration = Duration::from_secs(interval_seconds.max(5));
-            let mut ticker = interval(interval_duration);
+            // Frequent enough to learn of a Stop within about a second, and to keep the
+            // controller-side runtime `last_seen_at` fresh (stale-runtime sweeps read it).
+            let mut ticker = interval(JOB_HEARTBEAT_INTERVAL);
             ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
             let mut skip_first = true;
@@ -158,7 +165,8 @@ impl HeartbeatTask {
                         if let Err(error) = heartbeat {
                             let message = error.to_string();
                             if message.contains("heartbeat lease lost") {
-                                warn!(job_id = %job_id, %message, "job lease lost during heartbeat; stopping job");
+                                // How a Stop reaches a running job, most often: no fault.
+                                info!(job_id = %job_id, %message, "job lease lost during heartbeat; stopping job");
                                 if let Some(signal) = lease_lost_signal.as_ref() {
                                     signal.cancel();
                                 }
@@ -203,6 +211,14 @@ mod turn_tests;
 #[cfg(test)]
 #[path = "agent_origin_cycle_tests.rs"]
 mod origin_cycle_tests;
+
+#[cfg(all(test, unix))]
+#[path = "agent_claude_code_tests.rs"]
+mod claude_code_tests;
+
+#[cfg(test)]
+#[path = "agent_proxy_route_tests.rs"]
+mod proxy_route_tests;
 
 struct JobInputTask {
     stop_signal: ShutdownSignal,
@@ -513,17 +529,94 @@ struct RegistrationRenewalTask {
     handle: JoinHandle<()>,
 }
 
+/// The configuration a registration sends: the local-engine lane's `claudeCode` capability as the
+/// lane last published it, since a per-turn probe that disagrees with it, or a timed probe while it
+/// says not ready, changes it after startup (docs/Local-Engine-Turns.md 3.2).
+fn registration_config<'a>(
+    config: &'a Config,
+    lane: Option<&crate::claude_code::Lane>,
+) -> std::borrow::Cow<'a, Config> {
+    match lane {
+        Some(lane) => {
+            let mut config = config.clone();
+            config.capabilities =
+                crate::claude_code::with_published_capability(&config.capabilities, lane);
+            std::borrow::Cow::Owned(config)
+        }
+        None => std::borrow::Cow::Borrowed(config),
+    }
+}
+
+/// The `claudeCode` capability a registration with `config` carries.
+fn sent_claude_code(config: &Config) -> Option<serde_json::Value> {
+    config
+        .capabilities
+        .get(crate::claude_code::CAPABILITY_KEY)
+        .cloned()
+}
+
+/// A registration and the `claudeCode` capability it carried. The renewal task that starts from it
+/// registers again at once when the lane published another value since: a probe can publish one
+/// after the registration read the capability and before the task subscribed, and the subscription
+/// would count that value as seen (docs/Local-Engine-Turns.md 3.2).
+#[derive(Clone, Debug)]
+struct Registered {
+    registration: Registration,
+    claude_code: Option<serde_json::Value>,
+}
+
+impl Registered {
+    /// Registers with the configuration [`registration_config`] builds, and keeps the `claudeCode`
+    /// capability it sent.
+    async fn register(
+        client: &ControllerClient,
+        config: &Config,
+        lane: Option<&crate::claude_code::Lane>,
+    ) -> Result<Self> {
+        let sent = registration_config(config, lane);
+        let registration = client.register_runtime(&sent).await?;
+        Ok(Self {
+            registration,
+            claude_code: sent_claude_code(&sent),
+        })
+    }
+}
+
+/// Resolves once the lane's capability changes; never without a lane.
+async fn lane_capability_changed(
+    capability: &mut Option<watch::Receiver<Option<serde_json::Value>>>,
+) {
+    match capability {
+        Some(receiver) => {
+            if receiver.changed().await.is_err() {
+                pending::<()>().await;
+            }
+        }
+        None => pending::<()>().await,
+    }
+}
+
 impl RegistrationRenewalTask {
     fn spawn(
         config: Arc<Config>,
         client: Arc<ControllerClient>,
-        registration: Registration,
+        registered: Registered,
         shutdown: ShutdownSignal,
-        renewed: watch::Sender<Option<Registration>>,
+        renewed: watch::Sender<Option<Registered>>,
+        lane: Option<&'static crate::claude_code::Lane>,
     ) -> Self {
         let token_store = client.runtime_token_handle();
+        // The capability is fixed for each registration; a change registers again at once. The
+        // subscription counts the value published now as seen, so one that differs from what
+        // `registered` carried is a change too.
+        let mut lane_capability = lane.map(crate::claude_code::Lane::subscribe);
+        if let Some(receiver) = lane_capability.as_mut()
+            && sent_claude_code(&registration_config(&config, lane)) != registered.claude_code
+        {
+            receiver.mark_changed();
+        }
         let handle = tokio::spawn(async move {
-            let mut current = registration;
+            let mut current = registered.registration;
             let mut last_attempt_failed = false;
             let mut last_on_demand_renewal: Option<Instant> = None;
             loop {
@@ -576,17 +669,25 @@ impl RegistrationRenewalTask {
                             "controller credential rejected by a consumer; re-registering on demand"
                         );
                     }
+                    // A probe changed the local-engine lane's capability: the controller attests
+                    // only what a registration carries, so it gates sends on the new value.
+                    _ = lane_capability_changed(&mut lane_capability) => {
+                        info!(
+                            runtime_id = %current.runtime_id,
+                            "the Claude Code capability changed; re-registering"
+                        );
+                    }
                 }
 
-                match client.register_runtime(&config).await {
+                match Registered::register(&client, &config, lane).await {
                     Ok(renewed_registration) => {
                         info!(
-                            runtime_id = %renewed_registration.runtime_id,
-                            agent_token_expires_at = renewed_registration.agent_token_expires_at.as_deref(),
+                            runtime_id = %renewed_registration.registration.runtime_id,
+                            agent_token_expires_at = renewed_registration.registration.agent_token_expires_at.as_deref(),
                             "renewed runtime registration before agent token expiry"
                         );
                         last_attempt_failed = false;
-                        current = renewed_registration.clone();
+                        current = renewed_registration.registration.clone();
                         if renewed.send(Some(renewed_registration)).is_err() {
                             // The lease loop is gone; nothing left to hand the renewal to.
                             return;
@@ -666,7 +767,7 @@ enum RegistrationOutcome {
     /// renewal). Carries the already-renewed registration when the renewal
     /// task obtained one, so the next cycle adopts it without another
     /// register round-trip.
-    Reregister(Option<Registration>),
+    Reregister(Option<Registered>),
     /// The controller refused the runtime because its space was deleted.
     /// The delete stopped the runtime already, so nothing is stopped or
     /// snapshotted on the way out.
@@ -706,21 +807,47 @@ impl RuntimeAgent {
 
         let client = Arc::new(ControllerClient::new(&config)?);
         let executor = Arc::new(AgentExecutor::new(config.clone()));
+        // A local-engine turn running as the runtime shuts down reports nothing
+        // (docs/Local-Engine-Turns.md 3.6).
+        executor.processor().set_shutdown_signal(shutdown.clone());
+        // A turn that changed an open preview's site sends its new picture
+        // with this runtime's own credential, after the turn's reply.
+        executor.send_card_pictures_with(client.clone());
+        // So does a person's Undo that put back files of such a site through
+        // this machine's own origin, which also sends the site's reload to its
+        // open views (set up before that origin starts).
+        let pictures_config = config.clone();
+        crate::jobs::preview_pictures::picture_sites_people_revert(
+            move |project_id| pictures_config.project_workspace_dir(project_id),
+            client.clone(),
+        );
         // A lazy browser host lives as long as this process, across
         // registration renewals; it is published only on an attested lease.
         crate::browser_host::install(client.clone());
         // A browser session machine's boot-time Chromium is started again
         // when it exits, for as long as this process runs.
         crate::boot_browser::install(shutdown.clone());
+        // While the local-engine lane's capability says not ready, it is probed again on a timer:
+        // no lane turn runs to notice that the person fixed Claude Code, and the registration
+        // renewal registers again with the new value (docs/Local-Engine-Turns.md 3.2).
+        let lane_reprobe = crate::claude_code::lane().map(|lane| {
+            tokio::spawn(
+                lane.reprobe_while_not_ready(crate::claude_code::NOT_READY_REPROBE_INTERVAL),
+            )
+        });
 
-        Self::run_registration_loop(
+        let result = Self::run_registration_loop(
             config.clone(),
             client,
             executor,
             shutdown.clone(),
             secret_env_keys,
         )
-        .await
+        .await;
+        if let Some(task) = lane_reprobe {
+            task.abort();
+        }
+        result
     }
 
     async fn run_registration_loop(
@@ -732,7 +859,7 @@ impl RuntimeAgent {
     ) -> Result<AgentExit> {
         // A registration renewed proactively by the previous cycle; adopted
         // instead of registering again so the fresh tokens are not wasted.
-        let mut renewed_registration: Option<Registration> = None;
+        let mut renewed_registration: Option<Registered> = None;
         loop {
             match Self::register_and_process(
                 config.clone(),
@@ -752,12 +879,12 @@ impl RuntimeAgent {
                     info!("this runtime's space was deleted; the agent stops for good");
                     return Ok(AgentExit::SpaceDeleted);
                 }
-                Ok(RegistrationOutcome::Reregister(Some(registration))) => {
+                Ok(RegistrationOutcome::Reregister(Some(registered))) => {
                     info!(
-                        runtime_id = %registration.runtime_id,
+                        runtime_id = %registered.registration.runtime_id,
                         "restarting lease loop with renewed registration"
                     );
-                    renewed_registration = Some(registration);
+                    renewed_registration = Some(registered);
                     continue;
                 }
                 Ok(RegistrationOutcome::Reregister(None)) => {
@@ -782,12 +909,16 @@ impl RuntimeAgent {
         executor: Arc<AgentExecutor>,
         shutdown: ShutdownSignal,
         secret_env_keys: Arc<Mutex<HashSet<String>>>,
-        renewed_registration: Option<Registration>,
+        renewed_registration: Option<Registered>,
     ) -> Result<RegistrationOutcome> {
-        let registration = match renewed_registration {
-            Some(registration) => registration,
-            None => match client.register_runtime(&config).await {
-                Ok(registration) => registration,
+        let lane = crate::claude_code::lane();
+        let Registered {
+            registration,
+            claude_code: registered_claude_code,
+        } = match renewed_registration {
+            Some(registered) => registered,
+            None => match Registered::register(&client, &config, lane).await {
+                Ok(registered) => registered,
                 Err(error) if error.is::<SpaceDeleted>() => {
                     // A deleted space has no use for its browser or a save of it.
                     crate::browser_host::kill_now();
@@ -891,6 +1022,17 @@ impl RuntimeAgent {
                 .as_ref()
                 .and_then(|service| service.local_sync()),
         );
+        executor.set_unsaved_put_back(
+            origin_service
+                .as_ref()
+                .and_then(|service| service.unsaved_put_back()),
+        );
+        executor.set_turn_folders(
+            origin_service
+                .as_ref()
+                .and_then(|service| service.turn_folders()),
+        );
+        executor.processor().recover_turn_folders();
 
         let tunnel_refresh = tunnel_lifecycle
             .as_ref()
@@ -919,13 +1061,17 @@ impl RuntimeAgent {
         // minted alongside it) expires. Waiting for the lease call to return 401
         // is too late: by then the stored runtime token has expired as well and
         // every re-register attempt fails with 401 until the process restarts.
-        let (renewal_sender, mut renewal_receiver) = watch::channel::<Option<Registration>>(None);
+        let (renewal_sender, mut renewal_receiver) = watch::channel::<Option<Registered>>(None);
         let renewal_task = RegistrationRenewalTask::spawn(
             config.clone(),
             client.clone(),
-            registration.clone(),
+            Registered {
+                registration: registration.clone(),
+                claude_code: registered_claude_code,
+            },
             shutdown.clone(),
             renewal_sender,
+            lane,
         );
 
         let lease_result = Self::lease_loop(
@@ -942,6 +1088,9 @@ impl RuntimeAgent {
         // No more jobs run in this cycle; stop advertising the local origin
         // listener before it is torn down below.
         executor.set_local_origin_sync(None);
+        executor.set_unsaved_put_back(None);
+        // The capability keeps its number: the next cycle's origin sets it again.
+        executor.processor().set_turn_folders(None);
 
         // Stop periodic snapshots before the clean shutdown snapshot so they do
         // not read/upload the live profile concurrently, and so an error path
@@ -990,7 +1139,9 @@ impl RuntimeAgent {
         if shutdown_triggered {
             // Prefer the freshest tokens for the final calls: the original agent
             // token may have lapsed during a long job that spanned a renewal.
-            let registration = renewed_registration.as_ref().unwrap_or(&registration);
+            let registration = renewed_registration
+                .as_ref()
+                .map_or(&registration, |renewed| &renewed.registration);
 
             // A lazy browser host stops with the runtime (re-registration
             // never stops it), closing Chromium and saving its profile before
@@ -1035,33 +1186,53 @@ impl RuntimeAgent {
     ///
     /// Renewal is only observed at the idle points between jobs, so adopting a
     /// renewed registration never interrupts an in-flight job.
+    ///
+    /// A Claude Code turn runs in the background, and the loop goes on leasing:
+    /// the controller hands this runtime more of them while it holds fewer than
+    /// its capability attests, and no other work (docs/Local-Engine-Turns.md
+    /// 11.23, D54). Other work, a re-registration and a stop each wait for the
+    /// running Claude Code turns first.
     async fn lease_loop(
         client: Arc<ControllerClient>,
         executor: Arc<AgentExecutor>,
         registration: &Registration,
         shutdown: ShutdownSignal,
         refresh: Option<Arc<Notify>>,
-        renewal: &mut watch::Receiver<Option<Registration>>,
+        renewal: &mut watch::Receiver<Option<Registered>>,
         secret_env_keys: Arc<Mutex<HashSet<String>>>,
     ) -> Result<bool> {
         let poll_interval = client.poll_interval();
         let heartbeat_seconds = client.heartbeat_seconds().max(30);
         let mut early_repolls = 0;
+        // The Claude Code turns running in the background (11.23).
+        let mut lane_turns: JoinSet<Result<()>> = JoinSet::new();
+
+        // Every way out of the loop waits for its running Claude Code turns first: each ends on
+        // its own, or at the shutdown it sees itself.
+        macro_rules! leave {
+            ($outcome:expr) => {{
+                Self::wait_for_lane_turns(&mut lane_turns).await;
+                return $outcome;
+            }};
+        }
 
         loop {
+            if let Some(error) = Self::reap_lane_turns(&mut lane_turns) {
+                leave!(Err(error));
+            }
             if !runtime_reuse_is_safe() {
                 warn!("AI worker cleanup requires attention; no more jobs will be leased");
-                return Ok(true);
+                leave!(Ok(true));
             }
             let lease_started = std::time::Instant::now();
             let jobs = tokio::select! {
                 _ = shutdown.cancelled() => {
                     info!("shutdown requested; exiting lease loop");
-                    return Ok(true);
+                    leave!(Ok(true));
                 }
                 _ = Self::wait_for_refresh(refresh.clone()) => {
                     info!("tunnel refresh requested; exiting lease loop");
-                    return Ok(false);
+                    leave!(Ok(false));
                 }
                 result = client.lease_once(registration) => result,
             };
@@ -1070,11 +1241,11 @@ impl RuntimeAgent {
                 Ok(leased) => (leased.jobs, leased.waited),
                 Err(LeaseError::Unauthorized) => {
                     warn!("lease request returned 401; agent token expired. Re-registering.");
-                    return Err(anyhow!("agent token expired"));
+                    leave!(Err(anyhow!("agent token expired")));
                 }
                 Err(LeaseError::SpaceDeleted) => {
                     info!("lease refused: this runtime's space was deleted");
-                    return Err(SpaceDeleted.into());
+                    leave!(Err(SpaceDeleted.into()));
                 }
                 Err(LeaseError::Other(error)) => {
                     warn!(?error, "lease request failed; retrying");
@@ -1088,17 +1259,17 @@ impl RuntimeAgent {
                     {
                         LoopSignal::Shutdown => {
                             info!("shutdown requested during retry backoff; exiting lease loop");
-                            return Ok(true);
+                            leave!(Ok(true));
                         }
                         LoopSignal::Refresh => {
                             info!(
                                 "tunnel refresh requested during retry backoff; exiting lease loop"
                             );
-                            return Ok(false);
+                            leave!(Ok(false));
                         }
                         LoopSignal::Renew => {
                             info!("registration renewed during retry backoff; exiting lease loop");
-                            return Ok(false);
+                            leave!(Ok(false));
                         }
                         LoopSignal::Completed => {}
                     }
@@ -1116,7 +1287,7 @@ impl RuntimeAgent {
                 ) {
                     if Self::renewal_pending(renewal) {
                         info!("registration renewed while waiting for work; exiting lease loop");
-                        return Ok(false);
+                        leave!(Ok(false));
                     }
                     continue;
                 }
@@ -1130,15 +1301,15 @@ impl RuntimeAgent {
                 {
                     LoopSignal::Shutdown => {
                         info!("shutdown requested during idle backoff; exiting lease loop");
-                        return Ok(true);
+                        leave!(Ok(true));
                     }
                     LoopSignal::Refresh => {
                         info!("tunnel refresh requested during idle backoff; exiting lease loop");
-                        return Ok(false);
+                        leave!(Ok(false));
                     }
                     LoopSignal::Renew => {
                         info!("registration renewed during idle backoff; exiting lease loop");
-                        return Ok(false);
+                        leave!(Ok(false));
                     }
                     LoopSignal::Completed => {}
                 }
@@ -1146,6 +1317,41 @@ impl RuntimeAgent {
             }
 
             early_repolls = 0;
+            // A Claude Code turn, which the controller leases alone, runs beside this runtime's
+            // others, and the loop asks for the next at once (11.23).
+            if jobs.len() == 1 && crate::claude_code::job::has_engine(&jobs[0]) {
+                let job = jobs.into_iter().next().expect("one job");
+                info!(
+                    job_id = %job.id,
+                    running = lane_turns.len(),
+                    "leased job; its Claude Code turn runs beside this runtime's others"
+                );
+                let client = client.clone();
+                let executor = executor.clone();
+                let registration = registration.clone();
+                let secret_env_keys = secret_env_keys.clone();
+                lane_turns.spawn(async move {
+                    Self::handle_job(
+                        client,
+                        executor,
+                        &registration,
+                        job,
+                        heartbeat_seconds,
+                        secret_env_keys,
+                    )
+                    .await
+                });
+                continue;
+            }
+            // Other work never runs beside Claude Code turns (D54): the controller leases none to
+            // a runtime that holds one, and should some come all the same, it waits for them.
+            if !lane_turns.is_empty() {
+                warn!(
+                    running = lane_turns.len(),
+                    "other work was leased while Claude Code turns run; it waits for them"
+                );
+                Self::wait_for_lane_turns(&mut lane_turns).await;
+            }
             Self::handle_job_batch(
                 client.clone(),
                 executor.clone(),
@@ -1167,17 +1373,48 @@ impl RuntimeAgent {
             {
                 LoopSignal::Shutdown => {
                     info!("shutdown requested during post-job backoff; exiting lease loop");
-                    return Ok(true);
+                    leave!(Ok(true));
                 }
                 LoopSignal::Refresh => {
                     info!("tunnel refresh requested during post-job backoff; exiting lease loop");
-                    return Ok(false);
+                    leave!(Ok(false));
                 }
                 LoopSignal::Renew => {
                     info!("registration renewed during post-job backoff; exiting lease loop");
-                    return Ok(false);
+                    leave!(Ok(false));
                 }
                 LoopSignal::Completed => {}
+            }
+        }
+    }
+
+    /// The first error of the background Claude Code turns that have ended, as the lease loop
+    /// would have taken it from a batch (a cleanup that could not be confirmed, say); the turns
+    /// that ended well are forgotten.
+    fn reap_lane_turns(lane_turns: &mut JoinSet<Result<()>>) -> Option<anyhow::Error> {
+        let mut first_error = None;
+        while let Some(ended) = lane_turns.try_join_next() {
+            let error = match ended {
+                Ok(Ok(())) => continue,
+                Ok(Err(error)) => error,
+                Err(error) => anyhow!("a Claude Code turn's task failed: {error}"),
+            };
+            warn!(
+                ?error,
+                "a Claude Code turn ended with an error that stops leasing"
+            );
+            first_error.get_or_insert(error);
+        }
+        first_error
+    }
+
+    /// Waits for every background Claude Code turn to end, logging the errors.
+    async fn wait_for_lane_turns(lane_turns: &mut JoinSet<Result<()>>) {
+        while let Some(ended) = lane_turns.join_next().await {
+            match ended {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => warn!(?error, "a Claude Code turn ended with an error"),
+                Err(error) => warn!(%error, "a Claude Code turn's task failed"),
             }
         }
     }
@@ -1190,6 +1427,12 @@ impl RuntimeAgent {
         heartbeat_seconds: u32,
         secret_env_keys: Arc<Mutex<HashSet<String>>>,
     ) -> Result<()> {
+        // A local-engine turn runs alone (docs/Local-Engine-Turns.md 3.1, step 5): one that
+        // arrives in a batch with any other job fails, and the others go on as before.
+        let jobs = Self::fail_local_engine_turns_in_a_batch(&client, registration, jobs).await;
+        if jobs.is_empty() {
+            return Ok(());
+        }
         let processor = executor.processor();
         // A batch's jobs share their conversation's chat attachments until
         // the last of them is done.
@@ -1306,6 +1549,45 @@ impl RuntimeAgent {
         Ok(())
     }
 
+    /// `jobs`, without the local-engine turns among them when there is more than one job: each of
+    /// those fails, and runs nothing.
+    async fn fail_local_engine_turns_in_a_batch(
+        client: &ControllerClient,
+        registration: &Registration,
+        jobs: Vec<LeaseJob>,
+    ) -> Vec<LeaseJob> {
+        if jobs.len() <= 1 || !jobs.iter().any(crate::claude_code::job::has_engine) {
+            return jobs;
+        }
+        let (lane_jobs, others): (Vec<LeaseJob>, Vec<LeaseJob>) = jobs
+            .into_iter()
+            .partition(crate::claude_code::job::has_engine);
+        for job in lane_jobs {
+            warn!(
+                job_id = %job.id,
+                batch_size = others.len() + 1,
+                "refusing a local-engine turn leased together with other jobs"
+            );
+            if let Err(report_error) = client
+                .fail_job_with_artifacts(
+                    registration,
+                    job.id,
+                    "This Claude Code turn reached this computer together with other work, so it didn't start.",
+                    &[],
+                    None,
+                )
+                .await
+            {
+                warn!(
+                    ?report_error,
+                    job_id = %job.id,
+                    "failed to report the refusal of a batched local-engine turn"
+                );
+            }
+        }
+        others
+    }
+
     async fn handle_job(
         client: Arc<ControllerClient>,
         executor: Arc<AgentExecutor>,
@@ -1337,6 +1619,69 @@ impl RuntimeAgent {
             }
             return Ok(());
         }
+        // A local-engine turn (docs/Local-Engine-Turns.md 3.1, step 1) fails before heartbeats,
+        // secrets or its folder when this process cannot run it: an unknown engine, no ready
+        // grant, or a check of 3.9 that needs only the job and the grant. It never falls back to
+        // the embedded engine.
+        let local_engine = crate::claude_code::job::has_engine(&job);
+        if local_engine
+            && let Some(failure) = crate::claude_code::job::refuse_unless_runnable(
+                &job,
+                executor.processor().claude_code_lane(),
+            )
+        {
+            warn!(
+                job_id = %job.id,
+                code = ?failure.code,
+                message = %failure.message,
+                "refusing a local-engine turn this runtime cannot run"
+            );
+            if let Err(report_error) = client
+                .fail_job_with_artifacts(
+                    registration,
+                    job.id,
+                    &failure.message,
+                    &crate::claude_code::job::failure_artifacts(&failure),
+                    None,
+                )
+                .await
+            {
+                warn!(
+                    ?report_error,
+                    job_id = %job.id,
+                    "failed to report the refusal of a local-engine turn"
+                );
+            }
+            return Ok(());
+        }
+        // A job that can reach a model runs only on the grant the controller signed for it, and
+        // fails before heartbeats, secrets or its folder without one: every model call goes
+        // through the Instafy proxy, and this runtime has no key of its own to fall back to.
+        if crate::job_proxy_auth::needs_grant(&job)
+            && let Err(error) = crate::job_proxy_auth::require_grant(job.proxy.as_ref())
+        {
+            warn!(
+                job_id = %job.id,
+                "refusing a model job without its proxy grant; the controller signs one for \
+                 every model job once PROXY_SIGNING_SECRET or CONTROLLER_INTERNAL_TOKEN is set"
+            );
+            if let Err(report_error) = client
+                .fail_job(registration, job.id, &error.to_string(), None)
+                .await
+            {
+                warn!(
+                    ?report_error,
+                    job_id = %job.id,
+                    "failed to report the refusal of a model job without its proxy grant"
+                );
+            }
+            return Ok(());
+        }
+
+        // Where this job's own time goes (`agent/phase-timings`, crate::turn_phases). A
+        // local-engine turn reports only what docs/Local-Engine-Turns.md lists, so its clock
+        // never starts.
+        let _phase_clock = (!local_engine).then(|| crate::turn_phases::start(job.id));
 
         // A stop while this job runs, or within a minute of it losing its
         // lease, interrupts its turn (see AgentExecutor::turn_interrupted).
@@ -1348,21 +1693,30 @@ impl RuntimeAgent {
             // Keep the heartbeat loop alive even if the initial heartbeat fails (network hiccup,
             // controller restart, etc). Otherwise the job can lose its lease and get requeued while
             // the runtime is still executing a long-running command.
-            let interval_secs = (heartbeat_seconds / 6).clamp(5, 15) as u64;
             periodic_heartbeat = Some(HeartbeatTask::spawn(
                 client.clone(),
                 registration.clone(),
                 job.id,
-                interval_secs,
                 Some(lease_lost_signal.clone()),
             ));
 
-            if let Err(error) = client
-                .heartbeat(registration, job.id)
-                .await
-                .context("heartbeat during job handling failed")
-            {
-                warn!(?error, job_id = %job.id, "heartbeat failed");
+            let first_heartbeat = {
+                let _step =
+                    crate::turn_phases::span(job.id, crate::turn_phases::Phase::FirstHeartbeat);
+                client
+                    .heartbeat(registration, job.id)
+                    .await
+                    .context("heartbeat during job handling failed")
+            };
+            if let Err(error) = first_heartbeat {
+                // The lease is gone already (a Stop cancelled the job as it was leased): nothing
+                // of the job runs. Any other failure is a passing one, and the job goes on.
+                if is_lease_lost(&error) {
+                    info!(?error, job_id = %job.id, "job lease lost at the first heartbeat");
+                    lease_lost_signal.cancel();
+                } else {
+                    warn!(?error, job_id = %job.id, "heartbeat failed");
+                }
             }
         }
 
@@ -1371,10 +1725,14 @@ impl RuntimeAgent {
         // lease, then serialize the env-sensitive part of each job inside one runtime process.
         // Isolated scoped workers receive per-job credentials through private IPC, so
         // disjoint workers can execute concurrently without mutating this process environment.
-        let parallel_scoped = executor
-            .processor()
-            .can_run_parallel_scoped_worker(registration, &job);
-        let _job_process_env_guard = if parallel_scoped {
+        let parallel_scoped = !local_engine
+            && executor
+                .processor()
+                .can_run_parallel_scoped_worker(registration, &job);
+        // A local-engine turn sets nothing in this process's environment: its `claude` gets an
+        // environment of its own (docs/Local-Engine-Turns.md 3.4), so it runs beside the
+        // runtime's other Claude Code turns (11.23).
+        let _job_process_env_guard = if parallel_scoped || local_engine {
             None
         } else {
             Some(JOB_PROCESS_ENV_LOCK.lock().await)
@@ -1401,15 +1759,53 @@ impl RuntimeAgent {
             return Ok(());
         }
 
-        let runtime_settings = if parallel_scoped {
+        // A local-engine turn takes no project secrets (2.5): its `claude` gets an environment
+        // of its own, from the launch snapshot (3.4).
+        let runtime_settings = if parallel_scoped || local_engine {
             AgentRuntimeSettings::default()
         } else {
-            let fetched = client.fetch_job_secrets(registration, job.id, true).await;
+            let fetched = {
+                let _step = crate::turn_phases::span(job.id, crate::turn_phases::Phase::Secrets);
+                client.fetch_job_secrets(registration, job.id, true).await
+            };
+            // The controller says the job is no longer this runtime's (`JobNoLongerLeased`).
+            if fetched.as_ref().is_err_and(is_lease_lost) {
+                lease_lost_signal.cancel();
+            }
             install_fetched_job_secrets(&secret_env_keys, fetched, job.id)
         };
+        // A job whose lease the first heartbeat or the secrets request found gone, or that the
+        // heartbeat lost since, ends here: before its folder is refreshed, its thread restored or
+        // its prompt written into it. A Stop pressed between a browser turn and its hand-back
+        // cancelled the hand-back as it was leased, and the turn went on past both answers, set
+        // the chat's building thread to another model and wrote the cancelled request into it
+        // (a local test, Nov 5).
+        if let Some(end) = TurnEnd::before_run(&lease_lost_signal) {
+            info!(
+                job_id = %job.id,
+                "job lease was lost before its turn began; skipping job"
+            );
+            turn.end(end);
+            if let Some(task) = periodic_heartbeat.take() {
+                task.shutdown().await;
+            }
+            if !parallel_scoped && !local_engine {
+                apply_job_secrets(
+                    &secret_env_keys,
+                    &JobSecrets {
+                        env: HashMap::new(),
+                        inventory: Vec::new(),
+                        inventory_complete: true,
+                        runtime_settings: AgentRuntimeSettings::default(),
+                        research_budget: Default::default(),
+                    },
+                );
+            }
+            return Ok(());
+        }
 
         let secrets_refresh_seconds = resolve_secrets_refresh_interval_seconds();
-        if secrets_refresh_seconds > 0 && !parallel_scoped {
+        if secrets_refresh_seconds > 0 && !parallel_scoped && !local_engine {
             periodic_secrets_refresh = Some(SecretsRefreshTask::spawn(
                 client.clone(),
                 registration.clone(),
@@ -1419,13 +1815,22 @@ impl RuntimeAgent {
             ));
         }
 
-        let mode = execution_mode(&job);
+        // A local-engine turn runs in either of its lane's modes, `apply` or `plan_only`, which
+        // `refuse_unless_runnable` checked above: the turn reads its mode itself and runs Claude
+        // Code in it (docs/Local-Engine-Turns.md 11.12). Every other job runs only to apply.
+        let mode = if local_engine {
+            ExecutionMode::Apply
+        } else {
+            execution_mode(&job)
+        };
         let (mut job_input_task, mut active_turn_input): (
             Option<JobInputTask>,
             Option<ActiveTurnInputReceiver>,
-        ) = if !executor
-            .processor()
-            .can_run_isolated_scoped_worker(registration, &job)
+        ) = if !local_engine
+            // Nothing can deliver words into a running `claude -p` (2.8).
+            && !executor
+                .processor()
+                .can_run_isolated_scoped_worker(registration, &job)
             && registration
                 .agent_token_scopes
                 .iter()
@@ -1463,6 +1868,9 @@ impl RuntimeAgent {
                     if let Some(task) = job_input_task.take() {
                         task.shutdown().await;
                     }
+                    if let Some(task) = periodic_heartbeat.take() {
+                        task.shutdown().await;
+                    }
                     Self::complete_job(
                         &client,
                         registration,
@@ -1474,12 +1882,12 @@ impl RuntimeAgent {
                             artifacts: vec![json!({
                                 "kind": "write-scope/coordination-required",
                             })],
-                            credit_snapshot: None,
                             provider_conversation_state: None,
                             messages: Vec::new(),
                             messages_streamed: false,
                             final_messages: Vec::new(),
                         },
+                        &executor.processor(),
                     )
                     .await;
                 } else {
@@ -1508,28 +1916,43 @@ impl RuntimeAgent {
                     if let Some(task) = job_input_task.take() {
                         task.shutdown().await;
                     }
+                    // The turn is over, and its heartbeat ends before its report: the
+                    // controller ends the lease as it takes the report, so a heartbeat sent
+                    // meanwhile would read as a lost lease.
+                    if let Some(task) = periodic_heartbeat.take() {
+                        task.shutdown().await;
+                    }
                     end = TurnEnd::after_run(&execution_result);
                     match execution_result {
                         Ok(execution) => {
-                            Self::complete_job(&client, registration, &job, execution).await;
+                            Self::complete_job(
+                                &client,
+                                registration,
+                                &job,
+                                execution,
+                                &executor.processor(),
+                            )
+                            .await;
                         }
                         Err(error) => {
                             if end == TurnEnd::LeaseLost {
+                                // No completion for a turn that lost its lease. A
+                                // Stop cancelled it, or a stop of this runtime put
+                                // it back in the queue; the executor reported what
+                                // it already changed, recorded only for the former.
                                 info!(job_id = %job.id, "job cancelled; skipping completion");
                                 turn.end(end);
                                 executor.processor().cleanup_after_lease_lost(&job).await;
-                                if let Some(task) = periodic_heartbeat.take() {
-                                    task.shutdown().await;
-                                }
                                 if let Some(task) = periodic_secrets_refresh.take() {
                                     task.shutdown().await;
                                 }
-                                if !parallel_scoped {
+                                if !parallel_scoped && !local_engine {
                                     let empty = JobSecrets {
                                         env: HashMap::new(),
                                         inventory: Vec::new(),
                                         inventory_complete: true,
                                         runtime_settings: AgentRuntimeSettings::default(),
+                                        research_budget: Default::default(),
                                     };
                                     apply_job_secrets(&secret_env_keys, &empty);
                                 }
@@ -1571,6 +1994,9 @@ impl RuntimeAgent {
                                     "failed to report telemetry for job error"
                                 );
                             }
+                            // A turn that left its building thread, or a long browser thread,
+                            // says so, failed or not.
+                            let proxy_metadata = crate::jobs::failed_job_proxy_metadata(&error);
                             let failure_result = match failure_with_artifacts {
                                 Some(failure) => {
                                     client
@@ -1579,11 +2005,15 @@ impl RuntimeAgent {
                                             job.id,
                                             &message,
                                             &failure.artifacts,
-                                            None,
+                                            proxy_metadata,
                                         )
                                         .await
                                 }
-                                None => client.fail_job(registration, job.id, &message, None).await,
+                                None => {
+                                    client
+                                        .fail_job(registration, job.id, &message, proxy_metadata)
+                                        .await
+                                }
                             };
                             if let Err(report_error) = failure_result {
                                 warn!(
@@ -1600,6 +2030,9 @@ impl RuntimeAgent {
                 warn!(job_id = %job.id, mode = %other.as_str(), "execution mode not supported yet");
                 let message = format!("execution mode '{}' is not yet implemented", other.as_str());
                 if let Some(task) = job_input_task.take() {
+                    task.shutdown().await;
+                }
+                if let Some(task) = periodic_heartbeat.take() {
                     task.shutdown().await;
                 }
                 if let Err(report_error) =
@@ -1626,12 +2059,14 @@ impl RuntimeAgent {
             task.shutdown().await;
         }
 
-        if !parallel_scoped {
+        // A local-engine turn installed none.
+        if !parallel_scoped && !local_engine {
             let empty = JobSecrets {
                 env: HashMap::new(),
                 inventory: Vec::new(),
                 inventory_complete: true,
                 runtime_settings: AgentRuntimeSettings::default(),
+                research_budget: Default::default(),
             };
             apply_job_secrets(&secret_env_keys, &empty);
         }
@@ -1645,7 +2080,11 @@ impl RuntimeAgent {
         registration: &Registration,
         job: &LeaseJob,
         mut execution: JobExecution,
+        processor: &JobProcessor,
     ) {
+        // A browser turn's finding lines are for Octo: the reply goes out
+        // without them, and a Details note keeps them.
+        crate::jobs::browser_hand_back::move_findings_into_details(job, &mut execution);
         let registration_result = async {
             if let Some((index, request)) =
                 crate::jobs::user_input_request::from_artifacts(job, &execution.artifacts)?
@@ -1711,6 +2150,10 @@ impl RuntimeAgent {
             }
         }
 
+        // Where the job's own time went, up to this report (crate::turn_phases).
+        execution
+            .artifacts
+            .extend(crate::turn_phases::artifact(job.id));
         match client
             .complete_job(
                 registration,
@@ -1730,9 +2173,34 @@ impl RuntimeAgent {
             }
             Err(error) => {
                 warn!(?error, job_id = %job.id, "failed to report job completion");
+                // A Stop that reached the job after its model was done (while
+                // its changes were saved, say) cancelled it: the controller
+                // refuses its completion. What the turn changed goes in the
+                // stopped turn's one end report instead, which the controller
+                // takes only for a job it cancelled.
+                if completion_refused(&error)
+                    && let Some(changes) =
+                        processor
+                            .workspace_dir_for_job(job)
+                            .and_then(|workspace_dir| {
+                                StoppedTurnChanges::of_finished_turn(workspace_dir, &execution)
+                            })
+                {
+                    processor
+                        .report_stopped_turn(client, registration, job, &changes)
+                        .await;
+                }
             }
         }
     }
+}
+
+/// Whether the controller turned a completion down (a 4xx answer: the job is
+/// no longer this runtime's to complete), as opposed to not answering.
+fn completion_refused(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|cause| cause.to_string().contains("status=4"))
 }
 
 fn should_self_disposition_runtime_on_shutdown(parent_dispositions_runtime: bool) -> bool {
@@ -1975,7 +2443,7 @@ impl RuntimeAgent {
         duration: Duration,
         shutdown: ShutdownSignal,
         refresh: Option<Arc<Notify>>,
-        renewal: Option<&mut watch::Receiver<Option<Registration>>>,
+        renewal: Option<&mut watch::Receiver<Option<Registered>>>,
     ) -> LoopSignal {
         tokio::select! {
             _ = shutdown.cancelled() => LoopSignal::Shutdown,
@@ -1995,14 +2463,14 @@ impl RuntimeAgent {
 
     /// The check `wait_for_renewal` makes, without waiting: a renewed
     /// registration was published and this loop has not acted on it yet.
-    fn renewal_pending(renewal: &watch::Receiver<Option<Registration>>) -> bool {
+    fn renewal_pending(renewal: &watch::Receiver<Option<Registered>>) -> bool {
         renewal.has_changed().unwrap_or(false) && renewal.borrow().is_some()
     }
 
     /// Resolves once the renewal task has published a renewed registration.
     /// `watch` is level-triggered: a value published while the loop was busy
     /// executing a job is observed at the next idle point instead of being lost.
-    async fn wait_for_renewal(renewal: Option<&mut watch::Receiver<Option<Registration>>>) {
+    async fn wait_for_renewal(renewal: Option<&mut watch::Receiver<Option<Registered>>>) {
         if let Some(receiver) = renewal {
             while receiver.changed().await.is_ok() {
                 if receiver.borrow().is_some() {
@@ -2043,15 +2511,19 @@ fn repoll_at_once(
     false
 }
 
-pub(crate) fn resolved_job_environment(secrets: &JobSecrets) -> HashMap<String, String> {
-    const SECRET_INVENTORY_ENV_KEY: &str = "INSTAFY_PROJECT_SECRET_INVENTORY";
+/// The names and descriptions of the project's secrets, which the agent reads to know what it was
+/// given.
+const SECRET_INVENTORY_ENV_KEY: &str = "INSTAFY_PROJECT_SECRET_INVENTORY";
 
+pub(crate) fn resolved_job_environment(secrets: &JobSecrets) -> HashMap<String, String> {
     let mut resolved_env = secrets.env.clone();
+    crate::research_budget::ResearchBudgetAccess::scrub(&mut resolved_env);
     apply_canonical_secret_aliases(&mut resolved_env, &secrets.inventory);
     if let Some(serialized_inventory) = serialize_secret_inventory(&secrets.inventory) {
         resolved_env.insert(SECRET_INVENTORY_ENV_KEY.to_string(), serialized_inventory);
     }
 
+    secrets.research_budget.apply(&mut resolved_env);
     resolved_env
 }
 
@@ -2059,7 +2531,8 @@ pub(crate) fn resolved_job_environment(secrets: &JobSecrets) -> HashMap<String, 
 /// earlier job installed (its model and its secrets) instead of letting this
 /// job run on them; the model then falls back visibly (see `job_model`). Without
 /// current controller settings, use the minimum native capacity so a configured
-/// lower limit is never expanded by the failed fetch.
+/// lower limit is never expanded by the failed fetch. Research remains in shared
+/// mode without a token, so a failed fetch cannot create a fresh local allowance.
 fn install_fetched_job_secrets(
     managed_keys: &Mutex<HashSet<String>>,
     fetched: Result<JobSecrets>,
@@ -2080,7 +2553,7 @@ fn install_fetched_job_secrets(
             warn!(
                 ?error,
                 job_id = %job_id,
-                "failed to fetch job secrets; running without an earlier job's secrets or model and with minimum native helper capacity"
+                "failed to fetch job secrets; cleared earlier credentials, using minimum native helper capacity and blocking fresh research loads"
             );
             let empty = JobSecrets {
                 env: HashMap::new(),
@@ -2088,7 +2561,9 @@ fn install_fetched_job_secrets(
                 inventory_complete: true,
                 runtime_settings: AgentRuntimeSettings {
                     max_native_subagents: NativeSubagentLimit::MIN,
+                    ..Default::default()
                 },
+                research_budget: crate::research_budget::ResearchBudgetAccess::unavailable(),
             };
             apply_job_secrets(managed_keys, &empty);
             empty.runtime_settings
@@ -2136,19 +2611,62 @@ pub(crate) fn resolved_worker_job_config(
             "invalid controller-provided isolated worker model"
         );
     }
+    crate::research_budget::ResearchBudgetAccess::scrub(&mut environment);
     crate::isolated_tool_worker::validate_job_environment(&environment)?;
     Ok(crate::isolated_tool_worker::IsolatedWorkerJobConfig {
         environment,
         model,
         reasoning_effort,
+        research_budget: secrets.research_budget.clone(),
     })
 }
 
+/// What `apply_job_secrets` sets in this process's environment: the job's resolved environment
+/// without the proxy route (`runtime_contracts::proxy_route`). The turn's engine, its direct
+/// worker lanes and its commands read from here where to send the turn's model traffic and its
+/// proxy grant, and only the runtime's launch environment and the turn's proxy envelope
+/// (`jobs::ProxyEnvGuard`) may say. A secret of one of those names set here would move the route
+/// as the turn starts, since the guard reads `PROXY_BASE_URL` after the job's secrets are set, and
+/// at every refresh while the turn runs. The list of the project's secrets the agent reads leaves
+/// such a secret out too, since its name holds the route's value. Current controllers never
+/// deliver one.
+fn process_job_environment(secrets: &JobSecrets) -> HashMap<String, String> {
+    let mut environment = resolved_job_environment(secrets);
+    environment.retain(|name, _| !is_proxy_route_env_key(name));
+    if secrets
+        .inventory
+        .iter()
+        .any(|item| is_proxy_route_env_key(&item.name))
+    {
+        debug!("not setting project secrets named after the proxy route");
+        let inventory: Vec<AgentSecretInventoryItem> = secrets
+            .inventory
+            .iter()
+            .filter(|item| !is_proxy_route_env_key(&item.name))
+            .cloned()
+            .collect();
+        match serialize_secret_inventory(&inventory) {
+            Some(serialized) => {
+                environment.insert(SECRET_INVENTORY_ENV_KEY.to_string(), serialized);
+            }
+            None => {
+                environment.remove(SECRET_INVENTORY_ENV_KEY);
+            }
+        }
+    }
+    environment
+}
+
 fn apply_job_secrets(managed_keys: &Mutex<HashSet<String>>, secrets: &JobSecrets) {
-    let resolved_env = resolved_job_environment(secrets);
+    let resolved_env = process_job_environment(secrets);
     let mut guard = managed_keys.lock();
 
-    let previous: Vec<String> = guard.iter().cloned().collect();
+    // Host-owned research fields never inherit process launch or granted-secret values.
+    let previous: Vec<String> = guard
+        .iter()
+        .cloned()
+        .chain(crate::research_budget::ENV_KEYS.map(str::to_owned))
+        .collect();
     for key in previous {
         if resolved_env.contains_key(&key) {
             continue;
@@ -2358,12 +2876,12 @@ mod tests {
 
     #[test]
     fn a_renewed_registration_is_pending_until_the_loop_takes_it() {
-        let (sender, mut receiver) = watch::channel::<Option<Registration>>(None);
+        let (sender, mut receiver) = watch::channel::<Option<Registered>>(None);
         assert!(!RuntimeAgent::renewal_pending(&receiver));
         sender.send_replace(None);
         assert!(!RuntimeAgent::renewal_pending(&receiver));
         receiver.borrow_and_update();
-        sender.send_replace(Some(test_registration()));
+        sender.send_replace(Some(test_registered()));
         assert!(RuntimeAgent::renewal_pending(&receiver));
     }
 
@@ -2383,7 +2901,9 @@ mod tests {
                     runtime_settings: AgentRuntimeSettings {
                         max_native_subagents: NativeSubagentLimit::try_from(previous_limit)
                             .unwrap(),
+                        ..Default::default()
                     },
+                    research_budget: Default::default(),
                 }),
                 Uuid::new_v4(),
             );
@@ -2395,10 +2915,69 @@ mod tests {
                 Uuid::new_v4(),
             );
             assert!(std::env::var(KEY).is_err());
-            assert!(managed.lock().is_empty());
+            assert_eq!(
+                *managed.lock(),
+                HashSet::from([crate::research_budget::ENV_KEYS[0].to_string()])
+            );
+            assert_eq!(
+                std::env::var(crate::research_budget::ENV_KEYS[0]).as_deref(),
+                Ok("1")
+            );
             assert_eq!(fallback.max_native_subagents, NativeSubagentLimit::MIN);
             assert!(fallback.max_native_subagents.get() <= previous_limit);
         }
+        apply_job_secrets(
+            &managed,
+            &JobSecrets {
+                env: HashMap::new(),
+                inventory: Vec::new(),
+                inventory_complete: true,
+                runtime_settings: Default::default(),
+                research_budget: Default::default(),
+            },
+        );
+    }
+
+    #[test]
+    fn research_capability_is_separate_from_granted_secrets_in_every_worker_path() {
+        let keys = crate::research_budget::ENV_KEYS;
+        let mut secrets = JobSecrets {
+            env: HashMap::from([
+                (keys[0].into(), "0".into()),
+                (keys[1].into(), "https://untrusted.invalid".into()),
+                (keys[2].to_ascii_lowercase(), "granted-token".into()),
+            ]),
+            inventory: Vec::new(),
+            inventory_complete: true,
+            runtime_settings: Default::default(),
+            research_budget: crate::research_budget::ResearchBudgetAccess::from_controller(
+                true,
+                "http://127.0.0.1:8787",
+                Some("job-one-research-token".into()),
+            ),
+        };
+        let environment = resolved_job_environment(&secrets);
+        assert_eq!(environment[keys[0]], "1");
+        assert_eq!(environment[keys[1]], "http://127.0.0.1:8787");
+        assert_eq!(environment[keys[2]], "job-one-research-token");
+        assert!(!environment.values().any(|value| value == "granted-token"));
+        let isolated = resolved_worker_job_config(&secrets).unwrap();
+        assert!(
+            keys.iter()
+                .all(|key| !isolated.environment.contains_key(*key))
+        );
+        let mut isolated_environment = isolated.environment;
+        isolated.research_budget.apply(&mut isolated_environment);
+        assert_eq!(isolated_environment, environment);
+        assert!(!isolated_environment.contains_key("CONTROLLER_ACCESS_TOKEN"));
+        secrets.research_budget = Default::default();
+        assert!(resolved_job_environment(&secrets).is_empty());
+        let mut later_environment = environment;
+        resolved_worker_job_config(&secrets)
+            .unwrap()
+            .research_budget
+            .apply(&mut later_environment);
+        assert!(later_environment.is_empty());
     }
 
     #[test]
@@ -2416,6 +2995,7 @@ mod tests {
             }],
             inventory_complete: true,
             runtime_settings: AgentRuntimeSettings::default(),
+            research_budget: Default::default(),
         };
         let mut config = resolved_worker_job_config(&secrets).unwrap();
         assert_eq!(config.model.as_deref(), Some("configured-model"));
@@ -2458,6 +3038,7 @@ mod tests {
                 }],
                 inventory_complete: true,
                 runtime_settings: AgentRuntimeSettings::default(),
+                research_budget: Default::default(),
             };
             let error = resolved_worker_job_config(&secrets).err().unwrap();
             assert!(
@@ -2481,6 +3062,7 @@ mod tests {
                 inventory: Vec::new(),
                 inventory_complete: true,
                 runtime_settings: AgentRuntimeSettings::default(),
+                research_budget: Default::default(),
             };
             let error = resolved_worker_job_config(&secrets).err().unwrap();
             assert!(
@@ -2503,6 +3085,7 @@ mod tests {
                 inventory: Vec::new(),
                 inventory_complete: true,
                 runtime_settings: AgentRuntimeSettings::default(),
+                research_budget: Default::default(),
             };
             let error = resolved_worker_job_config(&secrets).err().unwrap();
             assert!(!error.to_string().contains(value));
@@ -2516,6 +3099,7 @@ mod tests {
             inventory: Vec::new(),
             inventory_complete: false,
             runtime_settings: AgentRuntimeSettings::default(),
+            research_budget: Default::default(),
         };
         let error = resolved_worker_job_config(&secrets).err().unwrap();
         assert!(
@@ -2683,10 +3267,10 @@ mod tests {
 
     #[tokio::test]
     async fn renewal_published_while_busy_is_observed_at_the_next_idle_point() {
-        let (sender, mut receiver) = watch::channel::<Option<Registration>>(None);
+        let (sender, mut receiver) = watch::channel::<Option<Registered>>(None);
         // The renewal task publishes while the lease loop is executing a job...
         sender
-            .send(Some(test_registration()))
+            .send(Some(test_registered()))
             .expect("receiver alive");
 
         // ...and the loop picks it up as soon as it reaches an idle wait.
@@ -2707,7 +3291,7 @@ mod tests {
 
     #[tokio::test]
     async fn idle_wait_completes_normally_without_a_renewal() {
-        let (sender, mut receiver) = watch::channel::<Option<Registration>>(None);
+        let (sender, mut receiver) = watch::channel::<Option<Registered>>(None);
         // A renewal task that exited without renewing (unknown expiry) drops the sender.
         drop(sender);
 
@@ -2743,6 +3327,14 @@ mod tests {
             agent_token_issued_at: None,
             agent_token_expires_at: Some("2026-08-18T13:03:43Z".to_string()),
             agent_token_ttl: Some(3600),
+        }
+    }
+
+    /// A renewed registration, as the renewal task publishes it: one of a runtime without a lane.
+    fn test_registered() -> Registered {
+        Registered {
+            registration: test_registration(),
+            claude_code: None,
         }
     }
 
@@ -2931,6 +3523,10 @@ mod tests {
             workspace_token_scopes: None,
             workspace_token_expires_at: None,
             lease_attempts: 1,
+            grants: Vec::new(),
+            grant_token: None,
+            engine: None,
+            claude_code_login_id: None,
         }
     }
 }

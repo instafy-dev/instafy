@@ -19,19 +19,50 @@ load `redaction.js` first.
   control names, and decides when a page is a secret screen.
 - `actionPolicy.js`: `classifyStep(op, target, ctx)` returns
   `{ verdict, category, reason, code?, commit? }` for a navigation, click,
-  typing step, submission or key press. Free verdicts come only from structure;
-  label words and the icons of icon-only controls only add risk. The
+  typing step, choice of an option in a list (`choose`, with `ctx.option`),
+  submission or key press. A choice is judged like a click on a radio button
+  named by the list's own label and that option, so signing in with another
+  account ("Sign in with GitHub") is refused; the list's other options never
+  count. Free verdicts come only from structure;
+  label words and the icons of icon-only controls only add risk. The words
+  are English and German, and those that buy, pay, order, send, delete,
+  cancel, confirm and save are also French, Spanish, Italian, Portuguese and
+  Dutch, the languages of the consent words. A word that is also a
+  headline's verb or an English word ("elimina", "paga", "commander") counts
+  only where a button puts its verb, first in one of the control's names or
+  right after an "and" ("Elimina account", "Prenota e paga"), so "Governo
+  elimina portagens" stays a link. The
   exceptions are short whole-name lists that also need the right structure:
   cookie dismissals, page numbers and menu or section toggles ("Menü
   ein-/ausklappen", "Toggle navigation", or a hamburger icon on an unnamed
   button). `commit: true` marks an ordinary control whose label or icon commits
   a change (Save, Speichern, Umbuchen, Beleg erfassen, Stornobuchung, a floppy
   disk), which the Shared Browser still asks for under routine browsing. Menu
-  items, tabs, tree items, disclosure and menu openers and navigation-area items
-  never carry it, and a menu item named for a list ("Buchungen",
-  "Stornobuchung") stays navigation.
+  items, tabs, tree items, disclosure and menu openers, navigation-area items,
+  lists (a select, combobox or listbox) and their options never carry it, and a
+  menu item named for a list ("Buchungen", "Stornobuchung") stays navigation.
+  The words at the end of a name that only say where it opens ("in a new tab",
+  "(opens in a new window)") are no commit words for a control with no address
+  outside a form, a dialog, a row, a credential context and a consent notice:
+  a card named "Open Winter Market in a new tab" asks as a plain change. A
+  name that says it opens something never makes a button with no address
+  navigation: "Open Long" opens a trade and "View PIN" shows a code.
+  `stepLabels` names a list by its own label, or by the option it shows when it
+  has none, never by its options; the in-page rules read what a select or a
+  listbox shows as its chosen option.
+  In a cookie or consent banner (the describer's `consentContext`), a
+  refusal's button ("Reject all") is free with `consentRejection: true`, and a
+  control or link whose words accept, agree or consent, or only allow
+  ("Allow all cookies"), is refused
+  (`step_refused_consent`): Octo never accepts cookies, and its words say so
+  and to carry on under the banner. An accept limited
+  to the necessary cookies or to a selection ("Accept only necessary",
+  "Accept selection") saves a refusal, so it asks with `commit: true` instead.
   `unnamedControlName(hints)` names a control the page left unnamed from its
-  tooltip attribute, image text, icon and position, so a prompt never shows an
+  tooltip attribute, image text, icon and position, the text beside it, its
+  row's first words or, with none, its card's heading ("button in “Entree
+  museum”", `controlNameRulesInPage`'s `cardHeadingOf`, which reads the page
+  as drawn, through slots and open shadow roots), so a prompt never shows an
   index such as "button 5".
   `isFreeSiteSearch(target, pageUrl, submittedEntries)` is the stricter test
   the Shared Browser applies before it lets Enter in a site's own search box
@@ -54,11 +85,24 @@ load `redaction.js` first.
   `formNewWindow`, `formSubmission` and `formSubmits`, which `actionPolicy.js`
   judges. `stepSubmission(facts, step, key)` says which steps submit and where
   to; a field inside a submit button (`nested`), which a click and Enter send
-  in different ways, is one both hosts refuse. Publishes
-  `globalThis.__instafyBrowserFormSubmission`. `formSubmissionCases.json` is
+  in different ways, is one both hosts refuse. The rules' `sentFields`
+  names the fields a submission sends something from, by their label, legend
+  or name attribute and never their values, with how many it sends in all,
+  for a prompt to say what a step sends. Publishes `globalThis.__instafyBrowserFormSubmission`. `formSubmissionCases.json` is
   the one table of form steps both browsers' tests run.
 - `pageCapture.js`: `pageSecretSignalsInPage(sources)` runs inside a page and
   answers the four yes/no secret checks that `redactPageObservation` takes.
+  A credential word in the page's title or a dialog's label makes the whole
+  page a credential context. In a heading, legend, table header, term or label
+  it counts only when that heading's own section (up to the next heading of
+  its level, inside its section, form, table or dialog) shows what
+  `redactText` counts as a key in a credential context: a known key format, a
+  random-looking value, or a digit code just after a code word. All of the
+  section is read for it: text right inside the heading's containers, open
+  shadow roots and slotted nodes, the names its controls carry and its
+  read-only fields. So a product page's "Secret scanning" card is not a secret
+  screen, and a page that lists recovery codes or tokens under their heading
+  still is.
   `captureSentPage(redaction, options)` reads a page a person chose to send
   with **Send page to Octo**: it runs in an isolated world next to
   `redaction.js`, masks the address, title and text with the snapshot rules,
@@ -71,13 +115,15 @@ load `redaction.js` first.
   `redaction.js` first.
 
 - `linkOnly.js`: whether an address is on a site the `instafy-web-research`
-  skill keeps link-only (`references/link-only-sites.json`, skill-owned data;
-  this file only enforces it). `linkOnlyListFrom(bundled, additions)` compiles
+  workspace keeps link-only (`references/link-only-sites.json`, optional policy data;
+  this file only enforces it). The shipped policy excludes no sites; its generic wrapper
+  and placeholder definitions support custom policies and impose no restrictions by themselves.
+  `linkOnlyListFrom(bundled, additions)` compiles
   the bundled list plus what a space's copy adds (a copy only adds; one that is
-  not a list is left out with a warning; no usable bundled list gives `null`,
-  and a host then reads nothing). Each site has a `kind`: `no-agents` (its
-  terms bar AI agents or automated access; also a site with no kind or an
-  unknown one) or `no-reuse` (its terms bar copying, not reading). Where
+  not a list is left out with a warning; an explicitly empty list is valid, while
+  missing or malformed bundled data gives `null`,
+  and a host then reads nothing). Each site has a `kind`: `no-agents` (configured to restrict agent access; also a site with no kind or an
+  unknown one) or `no-reuse` (configured to restrict reuse, not reading). Where
   several entries match, the strictest wins, so a space's copy can make a site
   stricter and never looser. `linkOnlyMatch(list, address)` returns
   `{ site, why, kind, via }` or `null`, and a reader refuses the address only

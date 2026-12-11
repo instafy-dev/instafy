@@ -8,6 +8,7 @@ import type { ChatMessage } from "../../types";
 import type { RunRecord } from "../../../../types";
 import { ChatMessageAvatar } from "../ChatMessageAvatar";
 import { ChatTypingRows } from "../ChatTypingRows";
+import { ACTIVITY_LABEL_HOLD_MS, THINKING_LABEL_DELAY_MS } from "../useSteadyActivityLabel";
 import {
   isTranscriptTailActiveTurnOutcome,
   resolveJobThreadTypingCoverage,
@@ -15,10 +16,17 @@ import {
   resolveTranscriptTailKey,
   resolveTypingIndicatorState,
 } from "../typingIndicatorState";
-import { expectCanonicalOctoCoin } from "../../../../components/__tests__/octoCoinExpectations";
+import {
+  expectAiTile,
+  expectCanonicalOctoCoin,
+  expectHatchling,
+} from "../../../../components/__tests__/octoCoinExpectations";
+import { AI_TILE_SHAPE_CLASS } from "../../../../components/OctoCoin";
+import { OPEN_AGENT_PROFILE_EVENT, type OpenAgentProfileDetail } from "../agentProfileOpen";
+import { ViewerAgentsContext } from "../viewerAgents";
 
-// The face is Octo's coin (OctoCoin, docs/Brand.md): white with the shared
-// avatar coin shadow in light, reversed in dark, one ink. jsdom cannot resolve dark: variants, so the coin
+// The face is Octo's tile (OctoCoin, docs/Brand.md): white with the shared
+// avatar coin shadow in light, reversed in dark, one ink. jsdom cannot resolve dark: variants, so the tile
 // is read from its classes (octoCoinExpectations).
 function expectOctoCoinFace(face: Element | null) {
   expect(face).toBeInstanceOf(Element);
@@ -42,8 +50,142 @@ describe("ChatTypingRows", () => {
       root.unmount();
     });
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  const soloStatusProps = {
+    identityLayout: "solo" as const,
+    peerTypingLabel: null,
+    isAssistantTyping: true,
+    isAssistantTypingCoveredByJobThreadPreview: false,
+    typingAgents: [],
+    hasMultipleTypingAgents: false,
+    typingAgentHandle: "octo",
+    typingAgentAvatarSeed: "octo",
+    typingIndicatorState: { phase: "thinking" as const, label: null },
+    typingStatusLabel: "Thinking…",
+    typingStatusAriaLabel: "Octo is thinking",
+    isThinkingLabelExpanded: false,
+    onToggleThinkingLabel: () => undefined,
+    latestDisplayedMessageId: "question",
+    renderAssistantAvatar: () => <span data-testid="assistant-avatar" />,
+  };
+
+  it.each([
+    { label: "Thinking…", phase: "thinking" as const, wraps: false, motion: "thinking" },
+    { label: "Checking the opening hours…", phase: "thinking" as const, wraps: false, motion: "thinking" },
+    { label: 'Waiting for a free hosted machine. Stop one in "Space B" and this message sends. It waits up to 30 minutes.', phase: "waiting" as const, wraps: true, motion: "idle" },
+  ])("keeps solo status '$label' beside one small face without a heading or gutter", async ({ label, phase, wraps, motion }) => {
+    await act(async () => {
+      root.render(<ChatTypingRows {...soloStatusProps} typingIndicatorState={{ phase, label: null }} typingStatusLabel={label} typingStatusWraps={wraps} />);
+    });
+    const indicator = container.querySelector('[data-testid="assistant-typing-indicator"]');
+    const face = indicator?.querySelector('[data-testid="assistant-thinking-octo-compact"]');
+    expect(face).toBeInstanceOf(HTMLElement);
+    expect(face?.querySelector(".octo-mark")?.getAttribute("data-octo-motion")).toBe(motion);
+    expect(container.querySelector(".chat-message-avatar-gutter")).toBeNull();
+    expect(container.querySelector('[data-testid="chat-speaker-inline"]')).toBeNull();
+    const text = indicator?.querySelector("[data-sweep-text]");
+    expect(text?.textContent).toBe(label);
+    expect(text?.classList.contains("truncate")).toBe(!wraps);
+  });
+
+  // docs/Local-Engine-Turns.md 11.14: under a turn that waits for the
+  // person's computer, what makes it run, while the row shows.
+  it("shows a note under the label while the row shows, and never on a lingering row", async () => {
+    const note = <span data-testid="waiting-note">Start this space on this computer to run it.</span>;
+    await act(async () => {
+      root.render(
+        <ChatTypingRows
+          {...soloStatusProps}
+          typingIndicatorState={{ phase: "waiting", label: null }}
+          typingStatusLabel="Waiting for your computer…"
+          typingStatusNote={note}
+        />,
+      );
+    });
+    expect(container.querySelector('[data-testid="assistant-typing-note"]')?.textContent).toBe(
+      "Start this space on this computer to run it.",
+    );
+    // The turn's own row takes over: the status lingers hidden, without its note.
+    await act(async () => {
+      root.render(
+        <ChatTypingRows
+          {...soloStatusProps}
+          isAssistantTyping={false}
+          typingIndicatorState={{ phase: "waiting", label: null }}
+          typingStatusLabel="Waiting for your computer…"
+          typingStatusNote={note}
+        />,
+      );
+    });
+    expect(container.querySelector('[data-testid="assistant-typing-note"]')).toBeNull();
+  });
+
+  it("keeps the solo thinking face still when reduced motion is requested", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)",
+      addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }));
+    await act(async () => {
+      root.render(<ChatTypingRows {...soloStatusProps} />);
+    });
+    const face = container.querySelector('[data-testid="assistant-thinking-octo-compact"]');
+    expect(face?.querySelector("svg")?.getAttribute("data-octo-animated")).toBe("false");
+    expect(face?.querySelectorAll("animate, animateTransform")).toHaveLength(0);
+  });
+
+  it.each(["octo", "own-octo-agent"])("keeps the viewer's own Octo, stamped with its id, beside the solo status (seed %s)", async (avatarSeed) => {
+    // A hosted run carries the viewer's own Octo id, and the chat draws that
+    // Octo from its current profile. Its seed is "octo", or its id once its
+    // picture was removed: Octo's tile either way.
+    await act(async () => {
+      root.render(
+        <ViewerAgentsContext.Provider value={new Map([["own-octo-agent", { avatarSeed, handle: "octo" }]])}>
+          <ChatTypingRows {...soloStatusProps} typingAgentId="own-octo-agent" typingAgentAvatarSeed={avatarSeed} />
+        </ViewerAgentsContext.Provider>,
+      );
+    });
+    const indicator = container.querySelector('[data-testid="assistant-typing-indicator"]');
+    const face = indicator?.querySelector('[data-testid="assistant-thinking-octo-compact"]');
+    expectOctoCoinFace(face ?? null);
+    expect(face?.querySelector(".octo-mark")?.getAttribute("data-octo-motion")).toBe("thinking");
+    expect(container.querySelector(".chat-message-avatar-gutter")).toBeNull();
+    expect(container.querySelector('[data-testid="chat-speaker-inline"]')).toBeNull();
+    expect(indicator?.querySelector("[data-sweep-text]")?.textContent).toBe("Thinking…");
+  });
+
+  it("retains exact profile targets for same-handle participants in a compact heading", async () => {
+    const details: OpenAgentProfileDetail[] = [];
+    const onProfile = (event: Event) => details.push((event as CustomEvent<OpenAgentProfileDetail>).detail);
+    window.addEventListener(OPEN_AGENT_PROFILE_EVENT, onProfile);
+    try {
+      await act(async () => {
+        root.render(<ChatTypingRows {...soloStatusProps} identityLayout="participants" hasMultipleTypingAgents typingAgents={[
+          { handle: "reviewer", displayName: "Reviewer", avatarSeed: "hatchling:2", id: "agent-a", isThinking: true },
+          { handle: "reviewer", displayName: "Reviewer", avatarSeed: "hatchling:4", id: "agent-b", isThinking: false },
+        ]} />);
+      });
+      const profiles = container.querySelectorAll<HTMLButtonElement>('.chat-typing-speaker-header [data-testid="chat-speaker-agent-profile"]');
+      expect(profiles).toHaveLength(2);
+      await act(async () => { profiles[0].click(); profiles[1].click(); });
+      expect(details).toEqual([
+        { handle: "reviewer", avatarSeed: "hatchling:2", agentId: "agent-a" },
+        { handle: "reviewer", avatarSeed: "hatchling:4", agentId: "agent-b" },
+      ]);
+    } finally {
+      window.removeEventListener(OPEN_AGENT_PROFILE_EVENT, onProfile);
+    }
+  });
+
+  it("keeps a custom participant's heading beside its status", async () => {
+    await act(async () => {
+      root.render(<ChatTypingRows {...soloStatusProps} identityLayout="participants" typingAgentHandle="reviewer" typingAgentAvatarSeed="hatchling:2" typingAgentId="agent-a" />);
+    });
+    expect(container.querySelector('.chat-typing-speaker-header [data-testid="chat-speaker-name"]')?.textContent).toBe("reviewer");
+    expect(container.querySelector('[data-testid="assistant-thinking-octo-compact"]')).toBeNull();
   });
 
   it("does not duplicate assistant status text with activity dots", async () => {
@@ -185,11 +327,200 @@ describe("ChatTypingRows", () => {
     expect(container.querySelector('[data-testid="chat-speaker-marker"]')).toBeNull();
   });
 
+  // A local test: "Octo is starting its workspace…", "Octo is waiting for its
+  // turn…", then "Thinking…", all inside 1.1 s.
+  it("opens a turn with one Starting… that holds while the model begins", async () => {
+    vi.useFakeTimers();
+    const label = () => container.querySelector('[data-testid="assistant-typing-indicator"] [data-sweep-text]')?.textContent;
+    const row = (phase: "waiting" | "thinking", text: string) => (
+      <ChatTypingRows
+        peerTypingLabel={null}
+        isAssistantTyping
+        isAssistantTypingCoveredByJobThreadPreview={false}
+        typingAgents={[]}
+        hasMultipleTypingAgents={false}
+        typingAgentHandle="octo"
+        typingAgentAvatarSeed="octo"
+        typingIndicatorState={{ phase, label: null }}
+        typingStatusLabel={text}
+        typingStatusAriaLabel="Octo is starting"
+        isThinkingLabelExpanded={false}
+        onToggleThinkingLabel={() => undefined}
+        latestDisplayedMessageId="message-1"
+        renderAssistantAvatar={() => <span data-testid="assistant-avatar" />}
+      />
+    );
+    await act(async () => {
+      root.render(row("waiting", "Starting…"));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+      root.render(row("thinking", "Thinking…"));
+    });
+    expect(label()).toBe("Starting…");
+    await act(async () => {
+      vi.advanceTimersByTime(THINKING_LABEL_DELAY_MS - 1);
+    });
+    expect(label()).toBe("Starting…");
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(label()).toBe("Thinking…");
+  });
+
+  // What a screen reader hears goes with the label on screen: while "Starting…"
+  // holds, the row is not announced as thinking, and a label that never showed
+  // is never read out.
+  it("announces the label the row shows, not one it is holding back", async () => {
+    vi.useFakeTimers();
+    const spoken = () =>
+      container.querySelector('[data-testid="assistant-typing-indicator"] .sr-only')?.textContent;
+    const row = (phase: "waiting" | "thinking", text: string, aria: string) => (
+      <ChatTypingRows
+        peerTypingLabel={null}
+        isAssistantTyping
+        isAssistantTypingCoveredByJobThreadPreview={false}
+        typingAgents={[]}
+        hasMultipleTypingAgents={false}
+        typingAgentHandle="octo"
+        typingAgentAvatarSeed="octo"
+        typingIndicatorState={{ phase, label: null }}
+        typingStatusLabel={text}
+        typingStatusAriaLabel={aria}
+        isThinkingLabelExpanded={false}
+        onToggleThinkingLabel={() => undefined}
+        latestDisplayedMessageId="message-1"
+        renderAssistantAvatar={() => <span data-testid="assistant-avatar" />}
+      />
+    );
+    await act(async () => {
+      root.render(row("waiting", "Starting…", "Octo is starting"));
+    });
+    expect(spoken()).toBe("Octo is starting");
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+      root.render(row("thinking", "Thinking…", "Octo is thinking"));
+    });
+    expect(spoken()).toBe("Octo is starting");
+    await act(async () => {
+      vi.advanceTimersByTime(THINKING_LABEL_DELAY_MS);
+    });
+    expect(spoken()).toBe("Octo is thinking");
+  });
+
+  // The runtime-busy notice asks the person to do something ("Stop one in
+  // …"), so it never waits behind the label before it, and the label after it
+  // follows at once when the machine is free.
+  it("shows the runtime-busy notice at once, and lets it go at once", async () => {
+    vi.useFakeTimers();
+    const shown = () =>
+      container.querySelector('[data-testid="assistant-typing-indicator"] [data-sweep-text]')?.textContent;
+    const notice =
+      'Waiting for a free hosted machine. Stop one in "Space B" and this message sends. It waits up to 30 minutes.';
+    const row = (text: string, wraps: boolean) => (
+      <ChatTypingRows
+        peerTypingLabel={null}
+        isAssistantTyping
+        isAssistantTypingCoveredByJobThreadPreview={false}
+        typingAgents={[]}
+        hasMultipleTypingAgents={false}
+        typingAgentHandle="octo"
+        typingAgentAvatarSeed="octo"
+        typingIndicatorState={{ phase: "waiting", label: null }}
+        typingStatusLabel={text}
+        typingStatusAriaLabel={text}
+        typingStatusWraps={wraps}
+        isThinkingLabelExpanded={false}
+        onToggleThinkingLabel={() => undefined}
+        latestDisplayedMessageId="message-1"
+        renderAssistantAvatar={() => <span data-testid="assistant-avatar" />}
+      />
+    );
+    await act(async () => {
+      root.render(row("Starting…", false));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+      root.render(row(notice, true));
+    });
+    expect(shown()).toBe(notice);
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+      root.render(row("Starting…", false));
+    });
+    expect(shown()).toBe("Starting…");
+  });
+
+  it.each(["solo", "participants"] as const)("leaves nothing under the newest row once it covers the %s status, not even its spacer", async (identityLayout) => {
+    // A routed card is the newest row while another AI's turn starts: the
+    // typing row says "Starting…" for that turn under the card. Then Studio
+    // sends the card's task on, and the card reads "Opening Instafy's
+    // browser…" for its browser turn, covering the typing row. The spacer
+    // the row keeps for a reply on its way stayed under the card for twelve
+    // seconds, a second face with no words, and then went by itself.
+    vi.useFakeTimers();
+    const row = (covered: boolean, label: string, wraps = false) => (
+      <ChatTypingRows
+        identityLayout={identityLayout}
+        peerTypingLabel={null}
+        isAssistantTyping
+        isAssistantTypingCoveredByJobThreadPreview={covered}
+        typingAgents={[]}
+        hasMultipleTypingAgents={false}
+        typingAgentHandle="octo"
+        typingAgentAvatarSeed="octo"
+        typingIndicatorState={{ phase: "waiting", label: null }}
+        typingStatusLabel={label}
+        typingStatusAriaLabel={label}
+        typingStatusWraps={wraps}
+        isThinkingLabelExpanded={false}
+        onToggleThinkingLabel={() => undefined}
+        latestDisplayedMessageId="routed-card"
+        renderAssistantAvatar={() => <span data-testid="assistant-avatar" />}
+      />
+    );
+    const rowShown = () => ({
+      faces: container.querySelectorAll('[data-testid="assistant-avatar"], [data-testid="assistant-thinking-octo-compact"]').length,
+      speakers: container.querySelectorAll('[data-testid="chat-speaker-marker"]').length,
+      typingRow: container.querySelector('[data-testid="assistant-typing-indicator"]') !== null,
+    });
+    const nothing = { faces: 0, speakers: 0, typingRow: false };
+    await act(async () => {
+      root.render(row(false, "Starting…"));
+    });
+    expect(rowShown()).toEqual({ faces: 1, speakers: 1, typingRow: true });
+    await act(async () => {
+      root.render(row(true, "Starting…"));
+    });
+    expect(rowShown()).toEqual(nothing);
+    await act(async () => {
+      vi.advanceTimersByTime(6_000);
+    });
+    expect(rowShown()).toEqual(nothing);
+
+    // So does the runtime-busy notice: under a row that covers the typing
+    // row it shows nothing, and it leaves nothing once it ends.
+    await act(async () => {
+      root.render(row(true, "Waiting for a free hosted machine.", true));
+    });
+    expect(rowShown()).toEqual(nothing);
+    await act(async () => {
+      root.render(row(true, "Starting…"));
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(rowShown()).toEqual(nothing);
+  });
+
   it("keeps every typing label on one truncated line except the runtime-busy notice", async () => {
     // A multi-agent count or a fallback could wrap at phone width and flip
     // between one and two lines as runs changed; only the clickable reasoning
     // title used to sit in a fixed one-line box.
+    vi.useFakeTimers();
     const label = () => container.querySelector('[data-testid="assistant-typing-indicator"] [data-sweep-text]');
+    // Each label holds a moment before the next one shows.
+    const hold = () => act(async () => {
+      vi.advanceTimersByTime(ACTIVITY_LABEL_HOLD_MS);
+    });
     const twoAgents = [
       { handle: "octo", avatarSeed: "octo", displayName: "Octo", isThinking: true },
       { handle: "reviewer", avatarSeed: "reviewer", displayName: "Reviewer", isThinking: false },
@@ -228,16 +559,17 @@ describe("ChatTypingRows", () => {
           typingAgents={[]}
           hasMultipleTypingAgents={false}
           typingIndicatorState={{ phase: "waiting", label: null }}
-          typingStatusLabel="Octo is starting its workspace…"
-          typingStatusAriaLabel="Octo is starting its workspace"
+          typingStatusLabel="Starting…"
+          typingStatusAriaLabel="Octo is starting"
         />,
       );
     });
+    await hold();
     expect(label()?.className.split(/\s+/)).toContain("truncate");
-    expect(label()?.getAttribute("title")).toBe("Octo is starting its workspace…");
+    expect(label()?.getAttribute("title")).toBe("Starting…");
 
     const busyNotice =
-      'Your cloud runtime is busy in "Space B". Stop it there or let it go idle, and this message sends once a runtime is free. It waits up to 30 minutes.';
+      'Waiting for a free hosted machine. Stop one in "Space B" and this message sends. It waits up to 30 minutes.';
     await act(async () => {
       root.render(
         <ChatTypingRows
@@ -251,6 +583,7 @@ describe("ChatTypingRows", () => {
         />,
       );
     });
+    await hold();
     expect(label()?.className.split(/\s+/)).not.toContain("truncate");
     expect(label()?.hasAttribute("title")).toBe(false);
   });
@@ -290,14 +623,123 @@ describe("ChatTypingRows", () => {
     expect(boundary?.getAttribute("data-chat-speaker-kind")).toBe("boundary");
     expect(container.querySelector('[data-testid="chat-speaker-marker"]')).toBeNull();
     // The two overlapping faces keep the roster's separator ring, painted in
-    // the chat surface's own background, so the coins never merge.
+    // the chat surface's own background, so the tiles never merge; each slot
+    // takes the AI tile's shape, so the ring follows its corners.
     const faces = Array.from(container.querySelectorAll('[data-testid="assistant-typing-stack-face"]'));
     expect(faces).toHaveLength(2);
     for (const face of faces) {
       expect(face.className.split(/\s+/)).toEqual(
-        expect.arrayContaining(["rounded-full", "*:ring-1", "*:ring-white", "dark:*:ring-[var(--color-studio-dark-panel)]"]),
+        expect.arrayContaining([AI_TILE_SHAPE_CLASS, "*:ring-1", "*:ring-white", "dark:*:ring-[var(--color-studio-dark-panel)]"]),
       );
+      expect(face.className.split(/\s+/)).not.toContain("rounded-full");
+      // One rule for faces: Octo and the reviewer are both AI tiles.
+      expectAiTile(face.firstElementChild);
     }
+    expectOctoCoinFace(faces[0]!.firstElementChild);
+    // The reviewer wears its hatchling, still while Octo thinks beside it.
+    expect(expectHatchling(faces[1]?.firstElementChild)).toBe("3");
+    expect(faces[1]?.querySelector("[data-octo-motion]")).toBeNull();
+  });
+
+  it("draws each face once: two lanes of one persona fold into the count, apart by key", async () => {
+    // Two plans' reviewers wear one face; a third lane is Octo.
+    const reviewer = { handle: "reviewer", avatarSeed: "hatchling:3", displayName: "@reviewer", isThinking: true };
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await act(async () => {
+        root.render(
+          <ChatTypingRows
+            peerTypingLabel={null}
+            isAssistantTyping
+            isAssistantTypingCoveredByJobThreadPreview={false}
+            typingAgents={[
+              { ...reviewer, key: "handle:reviewer|hatchling:3|plan-a" },
+              { ...reviewer, key: "handle:reviewer|hatchling:3|plan-b" },
+              { key: "agent:octo-id", handle: "octo", id: "octo-id", avatarSeed: "octo", displayName: "Octo", isThinking: false },
+            ]}
+            hasMultipleTypingAgents
+            typingAgentHandle="reviewer"
+            typingAgentAvatarSeed="hatchling:3"
+            typingIndicatorState={{ phase: "thinking", label: null }}
+            typingStatusLabel="3 working"
+            typingStatusAriaLabel="@reviewer, @reviewer, Octo are working"
+            isThinkingLabelExpanded={false}
+            onToggleThinkingLabel={() => undefined}
+            latestDisplayedMessageId="message-1"
+            renderAssistantAvatar={() => <span data-testid="assistant-avatar" />}
+          />,
+        );
+      });
+      const faces = Array.from(container.querySelectorAll('[data-testid="assistant-typing-stack-face"]'));
+      expect(faces).toHaveLength(2);
+      expect(expectHatchling(faces[0]?.firstElementChild)).toBe("3");
+      expectOctoCoinFace(faces[1]!.firstElementChild);
+      // The label still counts every lane.
+      expect(container.querySelector("[data-sweep-text]")?.textContent).toBe("3 working");
+      expect(consoleError.mock.calls.flat().join(" ")).not.toContain("same key");
+
+      // Two plans' reviewers wearing two faces are both drawn, each by its lane.
+      await act(async () => {
+        root.render(
+          <ChatTypingRows
+            peerTypingLabel={null}
+            isAssistantTyping
+            isAssistantTypingCoveredByJobThreadPreview={false}
+            typingAgents={[
+              { ...reviewer, key: "handle:reviewer|hatchling:3|plan-a" },
+              { ...reviewer, avatarSeed: "hatchling:5", key: "handle:reviewer|hatchling:5|plan-b" },
+            ]}
+            hasMultipleTypingAgents
+            typingAgentHandle="reviewer"
+            typingAgentAvatarSeed="hatchling:3"
+            typingIndicatorState={{ phase: "thinking", label: null }}
+            typingStatusLabel="2 working"
+            typingStatusAriaLabel="@reviewer, @reviewer are working"
+            isThinkingLabelExpanded={false}
+            onToggleThinkingLabel={() => undefined}
+            latestDisplayedMessageId="message-1"
+            renderAssistantAvatar={() => <span data-testid="assistant-avatar" />}
+          />,
+        );
+      });
+      const twoFaces = Array.from(container.querySelectorAll('[data-testid="assistant-typing-stack-face"]'));
+      expect(twoFaces.map((slot) => expectHatchling(slot.firstElementChild))).toEqual(["3", "5"]);
+      expect(consoleError.mock.calls.flat().join(" ")).not.toContain("same key");
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it("gives the single typing face its run's agent id, for its card and its speaker marker", async () => {
+    const renderAssistantAvatar = vi.fn(() => <span data-testid="assistant-avatar" />);
+    await act(async () => {
+      root.render(
+        <ChatTypingRows
+          peerTypingLabel={null}
+          isAssistantTyping
+          isAssistantTypingCoveredByJobThreadPreview={false}
+          typingAgents={[]}
+          hasMultipleTypingAgents={false}
+          typingAgentHandle="pia"
+          typingAgentAvatarSeed="hatchling:4"
+          typingAgentId="agent-pia"
+          typingIndicatorState={{ phase: "thinking", label: null }}
+          typingStatusLabel="Thinking…"
+          typingStatusAriaLabel="Pia is thinking"
+          isThinkingLabelExpanded={false}
+          onToggleThinkingLabel={() => undefined}
+          latestDisplayedMessageId="message-1"
+          renderAssistantAvatar={renderAssistantAvatar}
+        />,
+      );
+    });
+    expect(renderAssistantAvatar).toHaveBeenLastCalledWith(
+      null,
+      { handle: "pia", avatarSeed: "hatchling:4", id: "agent-pia" },
+      expect.anything(),
+    );
+    const marker = container.querySelector<HTMLElement>('[data-testid="chat-speaker-marker"]');
+    expect(marker?.dataset).toMatchObject({ agentHandle: "pia", agentAvatarSeed: "hatchling:4", agentId: "agent-pia" });
   });
 
   it("animates only the Octo run that is actually in progress in a multi-agent row", async () => {
@@ -418,11 +860,13 @@ describe("ChatTypingRows", () => {
       (element?.getAttribute("class") ?? "").split(/\s+/).filter((token) => !/^[hw]-\d+$/.test(token));
     expect(withoutSize(compactMark.parentElement)).toEqual(withoutSize(gutterMark.parentElement));
     expect(compactMark.getAttribute("class")).toBe(gutterMark.getAttribute("class"));
-    expect(compact?.closest(".sm\\:hidden")).not.toBeNull();
+    expect(compact?.closest(".chat-speaker-inline-avatar--narrow")).not.toBeNull();
     expect(compactMark.getAttribute("data-octo-motion")).toBe("thinking");
     expect(compactMark.getAttribute("data-octo-scroll-reactive")).toBe("true");
-    // The gutter keeps the only chat-avatar-assistant selector on the row.
-    expect(container.querySelectorAll('[data-testid="chat-avatar-assistant"]')).toHaveLength(1);
+    // The gutter and transcript's compact profile header carry the same
+    // face; their visibility is mutually exclusive at the pane breakpoint.
+    expect(container.querySelectorAll('.chat-message-avatar-gutter [data-testid="chat-avatar-assistant"]')).toHaveLength(1);
+    expect(container.querySelector('.chat-typing-speaker-header [data-testid="chat-speaker-name"]')?.textContent).toBe("Octo");
   });
 
   it("gives the thinking Octo of a multi-agent row the same coin", async () => {
@@ -483,12 +927,13 @@ describe("ChatTypingRows", () => {
     expect(container.textContent).not.toContain("Starting…");
   });
 
-  it("drops the status row at once when the reply landed while it was up", async () => {
+  it.each(["solo", "participants"] as const)("drops the %s status row at once when the reply landed while it was up", async (identityLayout) => {
     // Seen on production: octo's reply appeared with its avatar above it,
     // and a second octo avatar sat under the finished answer for seconds,
     // because the spacer meant for a reply still on its way outlived one
     // that had already arrived.
     const props = {
+      identityLayout,
       peerTypingLabel: null,
       isAssistantTypingCoveredByJobThreadPreview: false,
       typingAgents: [],
@@ -929,6 +1374,23 @@ describe("the typing row after a job thread's reply", () => {
     ).toBe("none");
     expect(resolveJobThreadTypingCoverage(threadRow([reasoning, reply]), [], [])).toBe("none");
     expect(resolveJobThreadTypingCoverage(undefined, [run("run-1", JOB_ID)], [])).toBe("none");
+  });
+
+  it("lets a failed turn Instafy is trying again by itself cover the retry's typing row", () => {
+    // Its row reads "Trying again…" until the retry shows something; a typing
+    // row under it would say the same thing twice.
+    const failure: ChatMessage = {
+      id: "failure-1",
+      role: "assistant",
+      content: "Codex did not apply any workspace changes for a file-modifying request.",
+      timestamp: 3,
+      messageType: "error",
+      metadata: { source: "agent", outcome: "failed", messageType: "error", jobId: JOB_ID },
+    };
+    const failed = threadRow([reasoning, failure]);
+    expect(resolveJobThreadTypingCoverage(failed, [run("run-2", "job-retry")], [])).toBe("none");
+    const pending = { ...failed, metadata: { ...(failed.metadata as Record<string, unknown>), autoRetryPending: true } };
+    expect(resolveJobThreadTypingCoverage(pending, [run("run-2", "job-retry")], [])).toBe("live");
   });
 
   it("lets a plain reply cover its own run when the turn posted no job thread", () => {

@@ -15,6 +15,7 @@ import {
 } from "../BrowserApprovalRow";
 import { ChatBubbleRow } from "../ChatBubbleRow";
 import type { SessionBrowserApproval } from "../turnActivity";
+import { ACTIVITY_LABEL_HOLD_MS } from "../useSteadyActivityLabel";
 import {
   BROWSER_APPROVAL_UNCLAIMED_FALLBACK_MS,
   fallbackRowContinuesTail,
@@ -164,14 +165,51 @@ describe("BrowserApprovalRow", () => {
       "Octo wants to send the form “Search” on visitlisboa.com. It goes to search.example.org.", "Allow"],
     [{ operation: "form-submit", display: { label: "", destinationOrigin: null } },
       "Octo wants to send a form on visitlisboa.com.", "Allow"],
+    // A site's own search, as the runtime marks it (its title in place of a
+    // category): the site it searches, never the field's name. A local test
+    // read "Octo wants to send the form “Enter a search term” on … Sends:
+    // Enter a search term." for a search box whose field had no name.
+    [{ operation: "form-submit", display: { label: "Search this site", destinationOrigin: "https://www.visitlisboa.com" } },
+      "Octo wants to search visitlisboa.com.", "Allow"],
+    [{ operation: "press-enter", display: { label: "Search this site", destinationOrigin: "https://www.visitlisboa.com" } },
+      "Octo wants to search visitlisboa.com.", "Allow"],
+    // A search form with other fields still says what it sends.
+    [{ operation: "form-submit", display: { label: "Search this site: Search \u00b7 Sends: Search, Category", destinationOrigin: "https://www.visitlisboa.com" } },
+      "Octo wants to search visitlisboa.com. Sends: Search, Category.", "Allow"],
+    // A form that posts, or goes to another site, is no site search whatever
+    // its words: it still sends the form.
+    [{ operation: "form-submit", display: { label: "Change something: Find a store \u00b7 Sends: Find a store", destinationOrigin: "https://www.visitlisboa.com" } },
+      "Octo wants to send the form “Find a store” on visitlisboa.com. Sends: Find a store.", "Allow"],
+    // Only a step that sends a form reads the title: a click on a control
+    // named so is quoted as before.
+    [{ operation: "click", display: { label: "Search this site", destinationOrigin: null } },
+      "Octo wants to click “Search this site” on visitlisboa.com.", "Allow"],
     [{ operation: "press-enter", display: { label: "Places", destinationOrigin: null } },
       "Octo wants to press Enter on “Places” on visitlisboa.com.", "Allow"],
     [{ operation: "press-key", display: { label: "Press Tab on Places", destinationOrigin: null } },
       "Octo wants to press Tab on Places on visitlisboa.com.", "Allow"],
+    // The other site a step is bound to is named in the same sentence the
+    // browser view's sheet shows: where a form that sends goes.
+    [{ operation: "click", destinationOrigin: "https://pay.example", display: { label: "Purchase or payment: Pay \u00b7 Sends: Card name", destinationOrigin: "https://pay.example" } },
+      "Octo wants to click “Pay” on visitlisboa.com. It goes to pay.example. Sends: Card name. It may buy something or start a payment.", "Allow"],
+    [{ operation: "press-enter", display: { label: "Change something: Submit order \u00b7 Sends: Customer name", destinationOrigin: "https://www.visitlisboa.com" } },
+      "Octo wants to press Enter on “Submit order” on visitlisboa.com. Sends: Customer name.", "Allow"],
+    // A link to another site sends nothing, and may go there.
+    [{ operation: "click", destinationOrigin: "https://www.carris.pt", display: { label: "Timetables", destinationOrigin: "https://www.carris.pt" } },
+      "Octo wants to click “Timetables” on visitlisboa.com. It may go to carris.pt.", "Allow"],
+    // A local test: Space on a toggle and a click on a choice sat in a form
+    // whose address is on another site, and the runtime binds such a step to
+    // that address though it sends nothing: the row said "It goes to
+    // orders.example." for both.
+    [{ operation: "press-space", destinationOrigin: "https://orders.example", display: { label: "Change something: Disagree", destinationOrigin: "https://orders.example" } },
+      "Octo wants to press Space on “Disagree” on visitlisboa.com. It may go to orders.example.", "Allow"],
+    [{ operation: "click", destinationOrigin: "https://orders.example", display: { label: "Change something: Medium", destinationOrigin: "https://orders.example" } },
+      "Octo wants to click “Medium” on visitlisboa.com. It may go to orders.example.", "Allow"],
   ] as const)("says what it waits for in one sentence (%#)", async (overrides, sentence, allow) => {
     const value = request(overrides as Partial<RuntimeSharedBrowserApprovalRequest>);
     expect(browserApprovalSentence("Octo", value)).toBe(sentence);
     await render(withPending(value));
+    expect(byTestId("browser-approval-sentence")?.textContent).toBe(sentence);
     expect(byTestId("browser-approval-allow")?.textContent).toBe(allow);
   });
 
@@ -214,6 +252,36 @@ describe("BrowserApprovalRow", () => {
     expect(byTestId("browser-approval-allow")?.textContent).toBe(BROWSER_APPROVAL_ROW_COPY.allowSite);
     await act(async () => { byTestId("browser-approval-allow")!.click(); });
     expect(originState.decide).toHaveBeenCalledWith("allow_origin", "77777777-7777-4777-8777-777777777777");
+  });
+
+  // A local test: Deny read "Saving…" while it sent the no. Then its word was
+  // faded out under the spinner, so it showed a spinner and no word.
+  it.each([
+    ["deny", "Deny", "Allow"],
+    ["allow", "Allow", "Deny"],
+  ] as const)("keeps the pressed button's word in view beside a spinner while the answer is sent (%s)", async (button, word, otherWord) => {
+    const value = request();
+    const state = withPending(value);
+    await render(state);
+    await act(async () => { byTestId(`browser-approval-${button}`)!.click(); });
+    await render({ ...state, submitting: true });
+    const pressed = byTestId(`browser-approval-${button}`)!;
+    const other = byTestId(`browser-approval-${button === "deny" ? "allow" : "deny"}`)!;
+    // On screen, the spinner beside the button's own word, which stays in
+    // view, and nothing reads "Saving…".
+    expect(pressed.textContent).toBe(word);
+    expect(pressed.hasAttribute("data-pending")).toBe(true);
+    const progress = pressed.querySelector('[role="progressbar"]');
+    expect(progress).not.toBeNull();
+    expect(progress?.className).not.toContain("absolute");
+    expect(progress?.parentElement?.textContent).toBe(word);
+    expect(pressed.querySelector(".opacity-0")).toBeNull();
+    expect(text()).not.toContain("Saving");
+    // The other button keeps its word in view and waits.
+    expect(other.textContent).toBe(otherWord);
+    expect(other.querySelector(".opacity-0")).toBeNull();
+    expect(isDisabled(other)).toBe(true);
+    expect(other.hasAttribute("data-pending")).toBe(false);
   });
 
   it("never answers a newer prompt with the buttons of the one on screen", async () => {
@@ -282,6 +350,16 @@ describe("BrowserApprovalRow", () => {
     expect(settled).toEqual([{
       approvalId: value.approvalId, outcome, operation: "form-submit",
       host: "visitlisboa.com", destinationHost: "visitlisboa.com",
+    }]);
+  });
+
+  it("keeps that a site's own search was one once answered, never its label", async () => {
+    const value = request({ display: { label: "Search this site", destinationOrigin: "https://www.visitlisboa.com" } });
+    await render(withPending(value));
+    await render(approval({ lastDecision: { approvalId: value.approvalId, decision: "allow_once" } }));
+    expect(settled).toEqual([{
+      approvalId: value.approvalId, outcome: "allowed", operation: "form-submit",
+      host: "visitlisboa.com", destinationHost: "visitlisboa.com", search: true,
     }]);
   });
 
@@ -450,8 +528,11 @@ describe("a browser prompt inside Octo's turn", () => {
       reply("The Belém Tower opens at 10:00.", NOW + 3_000),
     ];
     await act(async () => { root.render(<Chat state={approval()} showTurn threadMessages={done} />); });
+    // The last running label holds its moment before the done line.
+    await advance(ACTIVITY_LABEL_HOLD_MS);
+    // The search answered, so it leads, and the clause leaves out the site it names.
     expect(byTestId("turn-activity-line")?.textContent).toContain(
-      "Opened carris.pt, searched visitlisboa.com · you allowed a search on visitlisboa.com",
+      "Searched visitlisboa.com, opened carris.pt · you allowed a search",
     );
     await act(async () => { byTestId("turn-activity-line")!.click(); });
     expect(byTestId("turn-activity-approval")?.textContent).toBe("You allowed a search on visitlisboa.com");
@@ -471,7 +552,7 @@ describe("a browser prompt inside Octo's turn", () => {
     ];
     await act(async () => { root.render(<Chat state={approval()} showTurn threadMessages={done} />); });
     expect(byTestId("turn-activity-line")?.textContent).toContain(
-      "Opened carris.pt · skipped a form on visitlisboa.com: no answer in time",
+      "Opened carris.pt · skipped a form on visitlisboa.com: no answer from you",
     );
   });
 
@@ -485,6 +566,7 @@ describe("a browser prompt inside Octo's turn", () => {
     live.inFlight = false;
     const done = [OPENED_CARRIS, step("item-search", NOW + 2_000, "failed", null), reply("You declined, so I stopped.", NOW + 3_000)];
     await act(async () => { root.render(<Chat state={approval()} showTurn threadMessages={done} />); });
+    await advance(ACTIVITY_LABEL_HOLD_MS);
     expect(byTestId("turn-activity-line")?.textContent).toContain(
       "Opened carris.pt · you said no to a form on visitlisboa.com",
     );

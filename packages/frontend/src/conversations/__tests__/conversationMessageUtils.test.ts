@@ -5,6 +5,7 @@ import { shouldDisplayChatMessage } from "../../screens/studio/components/chatMe
 import { resolveThreadRunStatusFromMessages } from "../../screens/studio/components/threadPreviewHelpers";
 import {
   attachUnsavedPathsToFileChanges,
+  extractFileChangesFromMetadata,
   extractUnsavedPathsFromMetadata,
   extractUnsavedReasonFromMetadata,
   extractWorkspaceCommitRangeFromMetadata,
@@ -27,6 +28,32 @@ function createMessage(overrides: Partial<ChatMessage>): ChatMessage {
 }
 
 describe("mergeAndSortMessages", () => {
+  // A local test, Nov 3: as each message Octo sent straight to the browser
+  // went on to its browser turn, the person's own bubble left the chat for
+  // 0.2 to 0.3 s. Studio's send of the same words (the browser turn's task,
+  // marked as a card's continuation) waited to be stored, and its placeholder
+  // was merged into the person's message by their words, marks and all.
+  it("keeps the person's message as it is while another send of the same words waits to be stored", () => {
+    const words = "Compare the three latest Framework laptops, as a comparison page.";
+    const person = createMessage({
+      id: "40000000-0000-4000-8000-000000000001", role: "user", content: words, timestamp: 1,
+      metadata: { prompt_metadata: { clientMessageId: "send-1" } },
+    });
+    const pending = createMessage({
+      id: "local-send-2", role: "user", content: words, timestamp: 2,
+      metadata: { clientMessageId: "send-2", browserRequestOf: "job:card-1", browserAutoStarted: true },
+    });
+
+    const merged = mergeAndSortMessages([person, pending]);
+
+    expect(merged.map(({ id }) => id)).toEqual([person.id, pending.id]);
+    expect(merged[0]).toEqual(person);
+    // The server copy of the same send still replaces its placeholder.
+    const stored = createMessage({ ...pending, id: "40000000-0000-4000-8000-000000000002",
+      metadata: { prompt_metadata: { clientMessageId: "send-2", browserRequestOf: "job:card-1", browserAutoStarted: true } } });
+    expect(mergeAndSortMessages([person, pending, stored]).map(({ id }) => id)).toEqual([person.id, stored.id]);
+  });
+
   it("updates identity indexes when a controller copy changes role, client id, and server id", () => {
     const serverId = (value: number) => `10000000-0000-4000-8000-${String(value).padStart(12, "0")}`;
     const messages = [
@@ -925,6 +952,27 @@ describe("extractWorkspaceCommitRangeFromMetadata", () => {
     ).toEqual({ base, head, source: "apply" });
   });
 
+  // An Undo of the saved version brings the folder it was saved from along.
+  it("keeps the origin the turn's save went through with the canonical pair", () => {
+    const originId = "5d1a3c1e-3f0b-4a8e-9a65-2f1f0c6d7e01";
+    expect(
+      extractWorkspaceCommitRangeFromMetadata({
+        artifacts: [{ kind: "origin/apply", metadata: { originId, gitRev: head, gitBaseRev: base } }],
+      }),
+    ).toEqual({ base, head, source: "git", originId });
+    // Only an origin's own id, and only with the pair an Undo reverts.
+    expect(
+      extractWorkspaceCommitRangeFromMetadata({
+        artifacts: [{ kind: "origin/apply", metadata: { originId: "../elsewhere", gitRev: head, gitBaseRev: base } }],
+      }),
+    ).toEqual({ base, head, source: "git" });
+    expect(
+      extractWorkspaceCommitRangeFromMetadata({
+        artifacts: [{ kind: "origin/apply", metadata: { originId, rev: head, baseRev: base } }],
+      }),
+    ).toEqual({ base, head, source: "apply" });
+  });
+
   it("falls back to the apply pair but never mixes pairs", () => {
     const range = extractWorkspaceCommitRangeFromMetadata({
       artifacts: [
@@ -1073,6 +1121,53 @@ describe("extractUnsavedReasonFromMetadata", () => {
     expect(extractUnsavedReasonFromMetadata({ artifacts: [originApply("failed")] })).toBe("save_failed");
   });
 
+  // A save the controller refused (a hand-back's save, "legacy job token is
+  // not allowed to mutate this workspace scope") failed before it reached the
+  // origin: the runtime records only its error, and the turn's files read Not
+  // saved, never as saved. Unlike a save that failed after the origin took
+  // the files, no later turn saves them: it has a reason of its own.
+  it("reports a save that failed before it reached the space", () => {
+    const refused = {
+      kind: "origin/apply-error",
+      metadata: {
+        error:
+          'workspace lease acquire failed (403 Forbidden): {"message":"legacy job token is not allowed to mutate this workspace scope"}',
+      },
+    };
+    expect(extractUnsavedReasonFromMetadata({ artifacts: [refused] })).toBe("save_not_started");
+    // The newest save wins, as for a retried run.
+    expect(extractUnsavedReasonFromMetadata({ artifacts: [refused, originApply("synced")] })).toBeNull();
+    const mapped = mapControllerMessageToChat({
+      id: "14141414-1414-1414-1414-141414141414",
+      conversationId: "44444444-4444-4444-4444-444444444444",
+      projectId: "55555555-5555-5555-5555-555555555555",
+      sessionId: null,
+      createdBy: null,
+      promptId: null,
+      runId: null,
+      role: "assistant",
+      content: `Workspace sync failed: ${refused.metadata.error}`,
+      metadata: {
+        source: "agent",
+        outcome: "failed",
+        messageType: "error",
+        artifacts: [
+          {
+            kind: "apply/files",
+            files: [
+              { path: "sites/hours/app.js", change: { type: "added" } },
+              { path: "sites/hours/index.html", change: { type: "added" } },
+            ],
+          },
+          refused,
+        ],
+      },
+      createdAt: "2026-11-03T05:55:23.055Z",
+    });
+    expect(mapped.files?.map((file) => file.path)).toEqual(["sites/hours/app.js", "sites/hours/index.html"]);
+    expect(mapped.unsavedReason).toBe("save_not_started");
+  });
+
   it("reports auto-save being off, the runtime's manual_required outcome", () => {
     expect(extractUnsavedReasonFromMetadata({ artifacts: [originApply("disabled")] })).toBe("auto_save_off");
   });
@@ -1107,6 +1202,68 @@ describe("extractUnsavedReasonFromMetadata", () => {
     ).toBeNull();
     expect(extractUnsavedReasonFromMetadata({})).toBeNull();
     expect(extractUnsavedReasonFromMetadata(null)).toBeNull();
+  });
+
+  // A stopped turn's end report: files the turn changed before the Stop
+  // reached it, which no save took. With the turn's own save (a Stop that came
+  // while it saved), that save says.
+  it("reports a stopped turn's files that no save took", () => {
+    const stoppedFiles = {
+      kind: "apply/files",
+      files: [{ path: "sites/porto/app.js" }],
+      metadata: { provider: "codex-embedded", stoppedBeforeSave: true },
+    };
+    expect(extractUnsavedReasonFromMetadata({ artifacts: [stoppedFiles] })).toBe("stopped_before_save");
+    expect(
+      extractUnsavedReasonFromMetadata({
+        artifacts: [{ ...stoppedFiles, metadata: { provider: "codex-embedded" } }, originApply("synced")],
+      }),
+    ).toBeNull();
+    expect(
+      extractUnsavedReasonFromMetadata({
+        artifacts: [{ ...stoppedFiles, metadata: { stoppedBeforeSave: "yes" } }],
+      }),
+    ).toBeNull();
+  });
+
+  // The report also says what the turn left in each file, on the machine
+  // that ran it: Undo puts back with no turn only a file it names.
+  it("reads what a stopped turn left in each file", () => {
+    const blob = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+    const files = extractFileChangesFromMetadata({
+      artifacts: [
+        {
+          kind: "apply/files",
+          files: [
+            { path: "sites/porto/app.js", workspacePath: "sites/porto/app.js", changeType: "changed" },
+            { path: "sites/porto/old.html", workspacePath: "sites/porto/old.html", changeType: "deleted" },
+            { path: "notes.md", workspacePath: "notes.md", changeType: "changed" },
+            { path: "sites/porto/logo.svg", workspacePath: "sites/porto/logo.svg", changeType: "created" },
+          ],
+          metadata: {
+            stoppedBeforeSave: true,
+            undo: {
+              runtimeId: "runtime-1",
+              leftAs: { "sites/porto/app.js": blob, "sites/porto/old.html": null, "notes.md": blob, "sites/porto/logo.svg": "not a blob" },
+              changedBefore: ["notes.md"],
+            },
+          },
+        },
+      ],
+    });
+    expect(files.map((file) => [file.workspacePath, file.folderUndo ?? null])).toEqual([
+      ["sites/porto/app.js", { leftAs: blob, changedBefore: false, runtimeId: "runtime-1" }],
+      ["sites/porto/old.html", { leftAs: null, changedBefore: false, runtimeId: "runtime-1" }],
+      ["notes.md", { leftAs: blob, changedBefore: true, runtimeId: "runtime-1" }],
+      ["sites/porto/logo.svg", null],
+    ]);
+    // A report without it (an older runtime's, or a turn whose Stop came once
+    // it was done) names none.
+    expect(
+      extractFileChangesFromMetadata({
+        artifacts: [{ kind: "apply/files", files: [{ path: "a.md" }], metadata: { stoppedBeforeSave: true } }],
+      })[0]?.folderUndo,
+    ).toBeUndefined();
   });
 
   it("reports a skipped save as failed when real files rode in the refused request", () => {

@@ -26,8 +26,7 @@
   `PLAYWRIGHT_GATEWAY_MODE=stateless`. With the variable unset, the History spec (written for
   `stateless`) skips and the specs written for the stateful gateway run against the stateless one
   and fail: the Files specs' stateful flows (Save draft, then sync) make no probe
-  (`assertGatewayMode` probes only when the mode is named), so they fail without saying why, and
-  the Changes spec (`requireGatewayMode`, which probes whenever its spec runs) fails its probe.
+  (`assertGatewayMode` probes only when the mode is named), so they fail without saying why.
 
 The default `pnpm test:e2e` loop is intentionally product-focused:
 - it covers the regular Playwright regression surface
@@ -44,6 +43,67 @@ remain the responsibility of the application suites. Install Playwright Chromium
 written under `packages/frontend/test-results/conversation-perf/`; serialized cache payload and
 actual V8 heap are reported separately.
 
+## Mobile connected-flow review
+
+Use both browser fixtures and a native candidate when changing mobile layouts. Record the
+commit, app build, viewport, platform, keyboard, theme and text-size setting with each result.
+Keep screenshots and traces outside source control and omit credentials or private chat content.
+Use light and dark themes at 320px and 390px portrait widths, short landscape, and a desktop
+width such as 1280px. Include default text and enlarged text; a 150% root font-size check also
+enlarges rem-based spacing and controls, so label it separately from browser zoom and Android
+OS font scale. None is a substitute for the others.
+
+The secret-free [browser UI configuration](../packages/frontend/playwright.ci-ui.config.ts)
+exercises production components with inert account and transport boundaries. Run the full lane
+with `pnpm -C packages/frontend exec playwright test --config playwright.ci-ui.config.ts`;
+its required-inventory reporter intentionally rejects incomplete runs. For focused iteration,
+use a fixture's documented configuration or a separate local configuration with the list
+reporter, then run the required lane before submission. Do not weaken its inventory or turn a
+missing browser, database or native device into a pass.
+
+Review these connected stories, including actions after scrolling rather than screenshots alone:
+
+| Story | Checks | Isolated browser evidence |
+| --- | --- | --- |
+| Sign in and recover | Email, password and code fields retain values and focus as available height changes. Submit, errors and alternate sign-in remain reachable by normal scrolling. Repeat with a short landscape viewport. | [Login fixture](../packages/frontend/tests/fixtures/login-keyboard/README.md) |
+| Connect the CLI | Open the page `instafy login` opens while signed in with an account. With a mouse, a click from a pointer at rest on a ready Connect or Copy says, under that button, to move the pointer, and a screen reader hears it said; nothing moves when that line shows, and at default text size the masked token keeps one line (enlarged text may wrap it). On a touch screen the line takes no room. | [CLI login layout fixture](../packages/frontend/tests/fixtures/cli-login-layout/README.md) checks the layout with a mouse and on touch screens; it presses nothing that sends. |
+| Navigate and return | Open the chat picker, search, choose another chat, visit Files or settings, and navigate back. Check the header, bottom destinations, drawer Close and search results remain reachable. | [Mobile navigation spec](../packages/frontend/tests/playwright/component/mobile-thumb-navigation.spec.ts) uses synthetic retained input; verify the real composer draft separately. |
+| Find and read older work | Search, open an older message, read image/text attachments, close them, return to the same results or the latest message. Preserve query, scope, scroll, keyboard focus and the composer draft. Exercise download failure and newer-history recovery. | [Search reading fixture](../packages/frontend/tests/fixtures/search-reading-flow/README.md) runs production search, history, transcript, attachment viewers and composer against inert Storage/search data. It does not prove live search indexing, RLS, native downloads or a remote browser transport. |
+| Write without losing work | Enter a draft, attach several images, switch Chat/Browser both ways, open and close saved drafts and the queue, expand/collapse the editor, then confirm the original text and attachments remain. | [Composer fixture](../packages/frontend/tests/fixtures/conversation-view-tabs/README.md) |
+| Manage queued messages | Scroll a six-item queue, reorder by keyboard and pointer, edit/save/cancel, send one now and remove one. Check order, draft protection, focus restoration and every action's full hit area, including enlarged text. | [Queue spec](../packages/frontend/tests/playwright/component/queue-composer.spec.ts); persistence and authorization require controller database tests. |
+| Recover browser controls | Open and close the mobile keyboard utility, type, switch Shared/Personal, and exercise error/retry pending/completed states. Check focus and controls after resize. | [Browser keyboard/status fixture](../packages/frontend/tests/fixtures/browser-keyboard-status/README.md); remote page input and streaming need a live transport. |
+| Find a visited website | Filter recent sites, navigate by keyboard, clear history, cancel an address draft, and correct an invalid address. Check focus after Tab/Shift+Tab, rotation, control loss and enlarged text. | [Browser address fixture](../packages/frontend/tests/fixtures/browser-address-review/README.md) uses production controls and local history with inert navigation. |
+
+For the signed-in local app, follow [development setup](../DEV_SETUP.md) and mint a throwaway
+local user with `node scripts/mint-test-user.mjs --json`. Use its returned storage key rather
+than assuming a project reference. Keep the session data out of logs, screenshots and tracked
+files, and clean up that exact user with `--cleanup <userId>` after the review. A fixture does
+not prove real login, workspace access, controller persistence or a model turn; report which
+of those were actually exercised against the local stack.
+
+A throwaway user does not isolate controller background work. If the existing local database
+contains automation jobs, starting a controller can claim due jobs for other local users even
+with model providers disabled. Use a disposable database/stack for controller-connected review
+instead of starting a controller against existing data; do not reset the shared database.
+
+An Android emulator can exercise the installed Capacitor build, software keyboard,
+portrait/landscape rotation, Android Back and OS font scale. Repeat the signed-in stories there
+and record the emulator/device model, Android version and IME. With a field focused, the first
+Back should dismiss the keyboard, the next should dismiss the active sheet/dialog, and only
+then should underlying navigation change. Also check the top system-bar area, navigation inset,
+and fields after returning from another app. Restore changed font/theme settings after testing.
+See [native keyboard and navigation expectations](Capacitor.md#ios-release-boundary).
+
+Browser viewport resizing and synthetic visual-viewport events prove layout and focus handling,
+not the OS keyboard lifecycle. An emulator is native-shell evidence, not physical-device proof
+of thumb reach, vendor keyboard behavior, password-manager integration or touch/drag feel.
+Likewise, a stubbed retry or Shared/Personal switch does not establish real authentication,
+WebRTC frames, browser ownership handoff or delivery of typed input to a remote page. Keep those
+limits explicit and leave the corresponding physical-device or live-transport checks pending
+when that environment is unavailable.
+
+## Public CI verification
+
 Public Build keeps its existing job names:
 
 - Secret scan
@@ -55,7 +115,8 @@ It also calls the secret-free `Browser verification` workflow on every pull
 request, `main` push, and manual Public Build run. That workflow has three
 required checks: `Personal Browser E2E`, `Browser UI rendering`, and
 `Shared Browser profile E2E`. The Shared check aggregates two complete,
-independent fixture jobs. A failure in any of them fails Public Build,
+independent fixture jobs, and the Browser UI check aggregates the two parts
+its component cases run in. A failure in any of them fails Public Build,
 including its downstream release-workflow result. Repository administrators
 must also require the emitted browser job checks in branch protection; adding
 workflow YAML does not change repository protection settings.
@@ -334,6 +395,13 @@ unrelated package does not refresh every vulnerable base package. Bookworm
 services enforce the PCRE2 and Perl-base floors; Trixie services additionally
 enforce gzip and SQLite floors. `node --test scripts/check-production-image-inputs.test.mjs`
 checks every Debian publisher cell plus the standalone speech-host image.
+The Alpine provider-service image installs musl, zlib, OpenSSL and the Docker CLI
+toolchain at minimum versions (`"name>=${*_MIN_VERSION}"`), never exact pins:
+Alpine drops a package's previous `-rN` build from its index when it rebuilds
+the package, so an exact pin stops resolving and fails every publish. The same
+test requires a floor for every package that stage installs, rejects exact and
+fuzzy pins, and holds each floor at the last known-fixed version, so lowering
+one fails too.
 These source checks do not replace the unchanged scan-before-publication gate.
 
 Self-hosted amd64 image cells select the digest-pinned **amd64** BuildKit
@@ -498,8 +566,22 @@ monorepo installation on Node20. No existing check is removed:
 | --- | --- | --- |
 | JavaScript contracts and migrations | Workflow/release/migration/self-host contracts and real empty-database migration application | `public-js-contracts` |
 | JavaScript frontend | Frontend lint, build and the complete unit suite | `public-js-frontend` |
-| JavaScript CLI and provider contract | CLI package artifact and automations; provider-contract packing | `public-js-cli` |
+| JavaScript CLI and provider contract | CLI package artifact and every CLI test file, each named by a reviewed step; provider-contract packing | `public-js-cli` |
 | JavaScript Desktop and runtime | Runtime helper build/tests and complete Desktop build/tests | `public-js-desktop` |
+
+Each file in `packages/instafy-cli/test` is named by a reviewed step of the CLI child, or is on a short
+manual list in `scripts/check-javascript-ci.test.mjs`, which fails when a file is in neither.
+The manual list holds the suites that need a live tunnel (`pnpm --filter @instafy/cli test:live`) or a
+real controller and tunnel broker (`pnpm test:cli:tunnel:e2e`). The CLI's browser cases use Chrome when
+the runner has one and skip otherwise. A new CLI test file is added to a step with its hash and a
+reviewed comment, and the three `build.yml` pins are taken again.
+
+Each tracked `scripts/**/*.test.mjs` file is named by a workflow, directly or by a folder glob, or is
+imported by a test file that is, or is on the short manual list in `scripts/check-script-tests-ci.test.mjs`
+with its one-line reason; that test fails when a file is in neither, or when a manual entry is gone or
+also run. A new hermetic script test joins the contracts child's "Test public migration and self-host
+contracts" step and `ADDED_BUILD_CONTRACT_TESTS` in `scripts/lib/buildContractTestsBaseline.mjs`, which
+the `build.yml` pins strip, so no pin is taken again.
 
 The Desktop test script installs the locked Electron binary once, with the
 package's own `install-electron`, before `node --test` starts. Electron 42 and
@@ -547,7 +629,9 @@ coverage and aggregate regressions; these are not live workload qualification.
 five-minute aggregates. The first requires all five compile-check children;
 the second requires all six test children. Each child is independent, uses
 the same exact event commit and recursive submodules, and has a 30-minute
-limit. Missing, skipped, cancelled or failed children fail the corresponding
+limit, except `Rust test runtime agent`, which has 45 minutes: its setup,
+code-mode host build and 17 to 21 minute suite take 24 to 30 minutes.
+Missing, skipped, cancelled or failed children fail the corresponding
 aggregate. Aggregates have no repository permissions or checkout and are
 scheduled only after their children finish; they do not hold a worker while
 waiting for other workers. Only the canceled-main exception above skips them;
@@ -555,49 +639,97 @@ pull requests and manual runs retain always-run, fail-closed aggregation.
 
 | Child | Preserved commands | Runner-label suffix |
 | --- | --- | --- |
-| Rust check runtime controller | Controller `cargo check --locked --tests` | `public-rust-check-controller` |
-| Rust check runtime agent | Agent `cargo check --locked --tests` | `public-rust-check-agent` |
-| Rust check git service | Git service `cargo check --locked --tests` | `public-rust-check-git` |
-| Rust check runtime provider | Provider service `cargo check --locked --tests` | `public-rust-check-provider` |
-| Rust check tunnel broker | Tunnel workspace `cargo check --locked --tests` | `public-rust-check-tunnel` |
+| Rust check runtime controller | Controller `cargo check --locked --all-targets` | `public-rust-check-controller` |
+| Rust check runtime agent | Agent `cargo clippy --locked --all-targets -- -A clippy::all -D dead_code -D unused_imports` | `public-rust-check-agent` |
+| Rust check git service | Git service `cargo check --locked --all-targets` | `public-rust-check-git` |
+| Rust check runtime provider | Provider service `cargo check --locked --all-targets` | `public-rust-check-provider` |
+| Rust check tunnel broker | Tunnel workspace `cargo check --locked --all-targets` | `public-rust-check-tunnel` |
 | Rust test runtime contracts | Complete runtime-contracts suite | `public-rust-test-contracts` |
-| Rust test runtime agent | Codex code-mode host build, then agent `--no-run`, `--lib --test controller_client --test proxy_retry_budget`, `proxy_retry_budget` again with `INSTAFY_TEST_CODEX_MODEL` set to `own-ai-default` (the own-AI default, `OWN_AI_DEFAULT_MODEL_ID`) and to `gpt-5.5`, plus `proxy_integration codex_read_reference_`, `proxy_integration native_compaction::` and `proxy_integration native_images::`, each with `--test-threads=1` | `public-rust-test-agent` |
+| Rust test runtime agent | Codex code-mode host build, then agent `--no-run`, `--lib --test controller_client --test provider_mcp --test proxy_retry_budget`, `proxy_retry_budget` again with `INSTAFY_TEST_CODEX_MODEL` set to `own-ai-default` (the own-AI default, `OWN_AI_DEFAULT_MODEL_ID`) and to `gpt-5.5`, plus `proxy_integration` once per filter (a module, or a group of top-level tests), the hermetic local-engine turn targets and `run_instructions`, all but the last with `--test-threads=1` | `public-rust-test-agent` |
 | Rust test OpenAI proxy | Complete openai-proxy-server suite | `public-rust-test-proxy` |
 | Rust test origin server | Complete origin-http-server suite | `public-rust-test-origin` |
 | Rust test git service | Complete git-service suite | `public-rust-test-git` |
 | Rust test tunnel broker | Complete tunnel-broker workspace suite, `--locked` | `public-rust-test-broker` |
 
-The `native_compaction::` selector runs only the two isolated, localhost lifecycle
+Dead code and unused imports fail the Rust lanes. Every lane but runtime-agent's
+sets `RUSTFLAGS="-D dead_code -D unused_imports"`. runtime-agent's check lane
+denies the same two lints with `cargo clippy --all-targets -- -A clippy::all -D
+dead_code -D unused_imports` instead: Cargo passes RUSTFLAGS uncapped to path
+dependencies, so it would also lint the Codex crates under `codex/`, while clippy
+lints only runtime-agent itself, and runtime-agent's test lane links with lld on
+self-hosted Linux only while RUSTFLAGS is unset. No `Cargo.toml` or crate root
+denies them, so local builds and the Desktop release build still only warn. The
+clippy step builds default features, so code behind `code-mode-host` is not linted
+there. In `packages/runtime-agent`, `cargo clippy --offline --locked --all-targets
+-- -A clippy::all -D dead_code -D unused_imports` reproduces it; in another crate,
+`RUSTFLAGS="-D dead_code -D unused_imports" cargo check --offline --locked
+--all-targets` reproduces its check lane.
+
+rustc counts every item a library crate exports, through pub modules or a
+re-export, as used. So the gate reports dead private and `pub(crate)` items, and
+pub items that nothing exports, but never an uncalled exported one.
+runtime-agent's `lib.rs` declares most of its modules `pub`, so an uncalled pub
+function in one of them passes the gate; finding that code still takes an audit.
+
+Every module that `packages/runtime-agent/tests/proxy_integration.rs` declares, and
+every test at its top level, runs under one filter of the runtime-agent test step or
+is named in `scripts/check-rust-ci.test.mjs` with the reason it does not: the five
+live probes need a switch and the machine's Codex login, the shared code-mode host
+support module's one test runs with `proxy_retry_budget`, the two embedded-proxy
+cases (`codex_embedded_via_proxy_creates_file`, `codex_embedded_retries_after_stream_error`)
+run a code-mode-only default model without staging the code-mode host, and
+`isolated_tool_workers` runs its workers' tools in Codex's sandbox, which on Linux
+needs bubblewrap and unprivileged user namespaces: no runtime-agent lane installs
+bubblewrap or lifts Ubuntu's AppArmor restriction on those namespaces, and the
+module has passed only on macOS. That test fails when one is in neither, or when a
+named one is gone or also run. It also fails when a filter matches no module
+(`module::`) and no top-level test name, when a line of the step that names
+`proxy_integration` is not exactly `cargo test --manifest-path
+packages/runtime-agent/Cargo.toml --test proxy_integration <filter> --
+--test-threads=1`, and when a `cargo test` there that runs tests does not name
+each of its targets with `--lib` or `--test <name>`. A new module gets a filter
+line, its assertions in `check-rust-ci`, and the three `build.yml` pins taken again.
+
+The `native_compaction::` selector runs four isolated, localhost lifecycle
 tests for ChatGPT streaming and API-key JSON responses through the real proxy.
 They use inert credentials and temporary runtime homes to verify native compaction,
 preference correction before the next sampling request, opaque checkpoint
-preservation, and preference removal after cold rollout resume. It does not select
-the live-auth proxy integration tests.
+preservation, and preference removal after cold rollout resume. Empty and corrupt
+rollouts also verify that history is replayed before the first model request and
+is not duplicated on the following turn. The selector does not include the
+live-auth proxy integration tests.
 
 The `native_images::` selector runs one isolated, localhost test with inert credentials. It
 sends a turn with a downloaded chat image through the real proxy and checks that the image
 reaches the provider once, as an `input_image` in the user message, and that a resumed
 turn does not send it again.
 
-All eleven original Cargo commands retain their arguments and repository-root
-working directory. Test children also retain the full frozen Node20/pnpm
+All eleven original Cargo commands keep their repository-root working
+directory. The check children now check all targets, runtime-agent's through
+the clippy dead-code gate above, and the test children keep their arguments.
+Test children also retain the full frozen Node20/pnpm
 installation, including the pinned Playwright fixture required by agent tests.
 The later tunnel broker test child runs one `cargo test --locked` over the
 broker workspace and, like the check children, needs no pnpm install or hosted
 disk cleanup.
 Stable native Rust and debug-info settings are unchanged. Each child has its
 own target directory; Cargo caches are partitioned by job, operating system,
-CPU architecture and the exact workspace Cargo lockfiles, with no cross-arch
-or old-lock fallback. Self-hosted Rust compile/test children restore these caches
+CPU architecture, the exact workspace Cargo lockfiles and the installed
+compiler, with no cross-arch, old-lock or other-compiler fallback.
+Self-hosted Rust compile/test children restore these caches
 with the pinned restore-only action; they do not upload caches in a post-job step.
 This keeps an optional large cache save from exhausting the job after its Cargo
 checks pass. A cache miss still runs every command cold and must fit the same
-30-minute limit. GitHub-hosted children save only from `refs/heads/main` (pushes
+job limit. GitHub-hosted children save only from `refs/heads/main` (pushes
 and manual dispatches); pull requests and other refs use the restore-only step
 and read main's entries, because PR-scoped entries would use the shared cache
 budget yet serve only that PR. Keys include every `packages/*/Cargo.lock` with
 no fallback, so a pull request that changes a lockfile compiles cold on each push
-until it merges. The contracts lane's migration-image cache is split by ref only:
+until it merges. Keys end with a fingerprint of `rustc -vV` from the child's own
+`Set up stable Rust` step, because Cargo rebuilds in full a target directory
+another compiler built: after a new stable release each child misses until its
+next passing hosted `main` job saves a fresh entry, and pull requests compile
+cold until then. The contracts lane's migration-image cache is split by ref only:
 it saves from `refs/heads/main` on any runner, self-hosted included, and every
 other ref restores only. Cargo caches hold only `~/.cargo/registry/index`,
 `~/.cargo/registry/cache`, `~/.cargo/git/db` and the target directory; Cargo
@@ -632,13 +764,14 @@ route above; forks, public visibility and unsupported contexts keep hosted runne
 Do not enable this switch before independently enrolling the reviewed workflow
 and all thirteen exact job identities in the runner manager. Its existing
 35-minute worker lifecycle remains sufficient only if the actual cold setup
-and each full child workload fit their allotted window. Before checkout,
+and each full child workload fit their allotted window; the runtime agent test
+child's 45-minute limit is longer than that lifecycle. Before checkout,
 self-hosted children require non-root Linux ARM64, Node22, the ephemeral marker,
 no private environment directory, and native Rust/C build tools. Those checks
 do not prove that native libraries, downloads or workload timings are ready.
 Each self-hosted child then installs the fixed missing native package set
 (`clang`, `lld`, `cmake`, `libcap-dev`, `protobuf-compiler`) in a visible,
-five-minute GitHub step inside the unchanged 30-minute job. The package list
+five-minute GitHub step inside the child's job limit. The package list
 stays unchanged. The install waits at most 120 seconds for the
 DPkg lock if Ubuntu's automatic updater is finishing; it never deletes lock
 files, kills the updater or skips package verification. Lock exhaustion still
@@ -715,7 +848,8 @@ longer hold a backend release.
   that its manifest archive matches the recorded artifact digest. It then builds,
   scans and smokes the base and webdev images natively on `ubuntu-24.04-arm`,
   re-scans the two reused amd64 digests straight from the registry
-  (anonymously, same pinned Trivy and flags), and only then creates the `<sha>`
+  (anonymously, same pinned Trivy, flags and
+  [scan exceptions](#image-scan-exceptions)), and only then creates the `<sha>`
   and `webdev-<sha>` indexes. Each index must hold exactly the sealed amd64 image
   and this run's arm64 image. It seals `runtime-agent-multiarch-manifest`
   (`kind: runtime-agent-multiarch`, with the production run ID, its manifest
@@ -793,7 +927,8 @@ runtime cells of `publish-runtime-agent-multiarch.yml` (base and webdev on
 builds them). Each cell uses the publisher's
 Dockerfile, target, platform and build arguments, the same pinned Trivy binary
 and the same blocking scan: vulnerabilities and secrets, HIGH and CRITICAL,
-fixed versions only, no ignore file. Webdev cells also run the Shared Browser
+fixed versions only, and no ignore file other than the dated
+[image scan exceptions](#image-scan-exceptions). Webdev cells also run the Shared Browser
 start check that publication requires. The runtime build reads the publisher's
 layer cache anonymously and always rebuilds the final stage, so OS and npm
 packages are as current as a release would get them.
@@ -831,24 +966,87 @@ When it fails:
    `docker/runtime/Dockerfile`. Make the fix in a pull request; the path filter
    runs these same cells on it before merge.
 3. A **build failure** often means an upstream repository stopped serving a
-   pinned package version, as when Alpine dropped an OpenSSL release. Update the
-   pin (and `scripts/check-production-image-inputs.test.mjs`) to a version the
-   repository serves.
+   pinned package version, as when Alpine rebuilt OpenSSL and dropped the exact
+   build the provider image used to pin. Install the package at a
+   `*_MIN_VERSION` floor rather than an exact version, so a rebuild still
+   resolves; where an exact version is unavoidable, update it (and
+   `scripts/check-production-image-inputs.test.mjs`) to one the repository
+   serves.
 4. A failure on **one architecture only**, such as a Debian security update
    that reached amd64 hours before arm64, usually clears on its own. Dispatch
    the workflow again later, or re-run its failed jobs; the issue then lists
    only that attempt's failures. An arm64-only failure does not hold a
    production release, which is amd64 only, but the arm64 lane's own scan keeps
    the arm64 images and multi-arch tags back until it passes.
-5. Never make the scan pass by weakening it. The flags, the empty ignore file
+5. Never make the scan pass by weakening it. The flags, the exception file
    and the pinned Trivy must stay identical to the publishers';
    `scripts/check-image-scan-workflow.test.mjs` derives them from all three
-   publisher files and fails on any difference.
+   publisher files and fails on any difference. A finding that has a fixed
+   version nothing can install yet is handled only as a dated
+   [image scan exception](#image-scan-exceptions).
 
 `node --test scripts/check-image-scan-workflow.test.mjs` checks that the cells,
 build inputs, Trivy pin and scan flags match the publishers, that nothing writes
 to a registry, the permission and trigger rules, and the summary and issue
 reporting against a stub `gh`.
+
+## Image scan exceptions
+
+`docker/image-scan-exceptions.yaml` lists findings the image scan does not
+report. It is the only ignore file any scan reads. The gate and the findings
+listing of the nightly scan, the gate of each publisher and the multi-arch
+lane's re-scan of the sealed amd64 images all pass it to Trivy with
+`--ignorefile`, and each takes it from the commit it scans. The scan jobs and
+the publishers' build jobs read it from their checkout of that commit. The
+multi-arch assemble job has no other use for the source, so it checks out that
+one file at the release commit. Trivy treats an ignore file it cannot find as
+empty and says nothing, so every blocking scan step first fails if the file is
+missing or unreadable.
+
+An exception accepts a known finding for a limited time, which relaxes a
+security gate. A maintainer decides each one in a pull request that states the
+reason. The rules:
+
+- **When.** Only for a finding with no usable fix: a fixed version exists (the
+  scan already skips findings without one), but nothing can install it in the
+  image today. A finding whose fix can be installed is fixed, not excepted.
+- **What an entry holds.** Exactly four keys. `id` is one CVE or GHSA id.
+  `paths` lists the exact files Trivy reports the finding in, without
+  wildcards, so the same package anywhere else in an image still fails the
+  scan. `expired_at` is a date. `statement` gives the reason and the tracking
+  issue. The file holds the `vulnerabilities` list and nothing else. Trivy
+  ignores a key it does not know, so a misspelt `paths` would cover every file
+  and a misspelt `expired_at` would never expire.
+- **Expiry.** Trivy itself stops honouring an entry when its `expired_at` date
+  begins (00:00 UTC). From then on the nightly scan and the publishers fail on
+  the finding again, until it is fixed or a new pull request decides again.
+  Nothing in this repository has to remember the date.
+- **Removal.** Remove an entry in the pull request that makes its fix
+  installable. The path filter runs the scan cells on that pull request, so a
+  finding that is still present fails that run. When the last entry goes, keep
+  the file with `vulnerabilities: []`, because the scan steps require it.
+
+Each cell's job summary says how many exceptions the scan read and when the
+next one ends.
+
+The mechanism was proven when the first entries were added, with the pinned
+Trivy 0.72.0 on a hosted runner and fixture images that hold tar 7.5.22 at the
+two listed `usr/local/lib` paths. With an empty ignore file the scan failed on
+all 38 findings (19 advisories in two copies). With the entries it passed. An
+image with a third copy at a path the entries do not list still failed, on
+that copy's 19 findings. With `expired_at` set to a past date all 38 findings
+failed again. With one id left out, that advisory's two findings failed. The
+fixtures did not hold the `usr/lib` copies of the webdev image; those two paths
+come from the scan's own report of that image.
+
+`node --test scripts/check-image-scan-exceptions.test.mjs` checks the file's
+shape and rules, that every Trivy command in the workflows reads this file and
+has no other flag or `TRIVY_` variable that changes what a scan reports, that
+each scanning job takes the file from one checkout of the commit it scans, and
+that the entries for the tar copies npm and pnpm vendor last only while
+`docker/runtime/Dockerfile` still installs the tar version they cover.
+`node --test scripts/check-runtime-multiarch-workflow.test.mjs` runs the
+publishers' scan steps against a stub `trivy`, with and without the file.
 
 ## Runtime image layer cache
 
@@ -1146,10 +1344,54 @@ budget, then prove both complete workloads and cleanup within the unchanged
 bounded worker lifecycle. Disable the switch for hosted routing of new runs;
 already queued runs do not move pools automatically.
 
+## Status feedback simulation
+
+The status-feedback fixture uses production toasts, toolbar clearance, workspace
+banners and preview notices with inert local boundaries. From `packages/frontend`:
+
+```bash
+pnpm exec playwright test --config tests/fixtures/status-feedback/playwright.config.ts
+```
+
+This runs Chromium, Firefox and WebKit. The same spec belongs to the required
+Chromium browser UI lane. It checks action preservation, passive confirmations,
+long text, banner movement, concurrent preview notices and short visual viewports.
+It also exercises recovery priority, focused message updates, clipped reading
+timers, absolute Undo deadlines and focus return after location Stop/dismiss.
+Unit/integration coverage in `Status.test.tsx`, `SitePreviewAsk.test.tsx` and
+`SitePreviewFollow.test.tsx` covers hidden documents, superseded follow events,
+and approvals invalidated by Reload or a new iframe document.
+Missing browser binaries fail explicitly. See the fixture README for interactive
+states, safe-area and text-size simulations. These checks do not replace native
+keyboard or Electron WebContentsView verification; report those separately.
+
+## Composer and browser shared-style review
+
+The [composer/browser feedback fixture](../packages/frontend/tests/fixtures/composer-browser-feedback/README.md)
+mounts the production composer actions, goal and recording panels, browser status
+marks and attached feedback with inert data boundaries. Its focused browser checks
+cover 320/390px touch and 768/1280px desktop in light and dark themes, plus keyboard
+activation, disabled actions, enlarged text and short landscape. Start its Vite
+server, then run the documented fixture configuration. The same fixture supports
+pre-change source loading for before/after comparisons without duplicating the UI.
+
+This is presentation and local-interaction evidence. It does not exercise audio
+capture, native keyboards, browser transport or controller persistence.
+
+The [browser/composer consistency fixture](../packages/frontend/tests/fixtures/browser-composer-consistency/README.md)
+extends this review to long Personal Browser tabs, shared-tab controls, taking
+back control, composer access notices and mention/editor typography. It mounts
+the production components with inert sharing and account boundaries. Use its
+focused configuration for mobile/desktop theme checks, keyboard interactions,
+pending/error recovery and enlarged-text layouts. The same fixture can load
+pre-change sources for matched before/after captures; keep the resulting images
+outside source control. These checks do not establish native Personal Browser
+availability on mobile or exercise a real control grant or streamed page.
+
 ## Support workflow simulation
 
 The support component browser suite exercises the production profile menu, report composer,
-inbox, follow-up form, notification hook, and status toast in desktop and narrow phone viewports.
+inbox, follow-up form and support notification hook in desktop and narrow phone viewports.
 It uses synthetic authentication and controller responses with the real frontend HTTP client;
 it needs no account, database, model, or provider credentials. From `packages/frontend`, run:
 
@@ -1180,7 +1422,7 @@ The privacy check verifies owner isolation, operator boundaries, and account mis
 ## Secret-free browser CI lanes
 
 The independent, default-off `CI_BROWSER_SELF_HOSTED=true` switch covers only
-`Browser verification / Browser UI rendering` and
+`Browser verification / Browser UI rendering` with its two parts and
 `Browser verification / Personal Browser E2E`, called by Public
 Build. It requires private visibility, a same-repository PR to `main` or a
 protected-main push, and the exact `build.yml` caller. The manual route above
@@ -1193,8 +1435,9 @@ not a measured completion claim. The worker lifecycle remains bounded to
 35 minutes with its existing cleanup reserve; browser test-level timeouts,
 commands, permissions, locked installations and required reports are unchanged.
 
-The two label suffixes are `public-browser-ui` and `public-browser-personal`,
-using the same trust-specific groups and per-run/attempt labels described
+The label suffixes are `public-browser-ui` (the required check),
+`public-browser-ui-1` and `public-browser-ui-2` (its parts) and
+`public-browser-personal`, using the same trust-specific groups and per-run/attempt labels described
 above. Provisioning must authenticate both caller and callee bytes at the same
 tested commit and protected main, including the exact attempt's reusable-workflow
 metadata. A caller-supplied input or matching label is not source authority.
@@ -1386,12 +1629,19 @@ attempt per test: skips, expected failures, retries, filtered subsets, and zero
 tests fail the lane. Failure traces and a machine-readable result are retained
 under `packages/frontend/test-results/browser-ci/<lane>`.
 
-The serial `browser-ui` lane has a twenty-minute total budget for hosted
-runners. Hosted timings project roughly fifteen minutes for its 157 cases,
-so the total budget leaves room for startup and teardown. Each test still has
-a 30-second limit, with no retries or skips allowed. The containing workflow
-job has a 40-minute limit: dependency installation and the co-browsing fixture
-took another fourteen minutes in the measured hosted run.
+CI runs the serial `browser-ui` lane in two parts, one job each:
+`pnpm test:browser:ci browser-ui --shard=1/2` and `--shard=2/2`, which
+Playwright splits by test count. A part's reporter checks only its own cases
+(each passes on its single attempt; skips, expected failures and retries still
+fail) and records which part it is. The required `Browser UI rendering` check
+runs after both parts, fails unless both succeeded (a skipped or cancelled part
+fails it), and then checks the lane's whole inventory on both parts' receipts
+together, so a case that no part ran fails the lane. Locally,
+`pnpm test:browser:ci browser-ui` still runs the whole lane in one run with the
+same inventory check. Each part keeps the lane's 30-minute suite budget and
+its job's 40-minute limit; on hosted runners a part's cases take about five
+minutes. Each test still has a 30-second limit, with no retries or skips
+allowed.
 
 The settings component cases mount production Notifications and segmented controls.
 They cover phone and desktop switch alignment, disclosure, single-channel preference
@@ -1403,7 +1653,7 @@ responses are disposable fixtures; they do not prove operating-system push deliv
 | Lane | What it proves | Local requirements |
 | --- | --- | --- |
 | `personal` | Real Electron profile/cookie persistence across restarts and projects, per-user isolation, clear, kill switch, renderer ownership revocation, and native form-owner/type descriptors (4 tests) | Installed workspace dependencies and compiled Desktop fixture; no Docker or database |
-| `browser-ui` | Real Chromium rendering of browser chrome, cursor overlay, routine approval, expansion/takeover sequencing, rendered-frame checks, full Shared modal safe-area/keyboard geometry, focused-editable reveal, phone session/resume/save-status controls, retained-editor Unicode input isolation, mobile drawer safe-area/focused-search geometry and Escape drill-in dismissal, Studio history/scroll navigation, and focused-chat header/overview dock/picker navigation with simulated keyboard geometry and a synthetic retained input (with an explicit required test inventory) | Installed workspace dependencies and Playwright Chromium; no Docker, database, or controller |
+| `browser-ui` | Real Chromium rendering of browser chrome, cursor overlay, routine approval, expansion/takeover sequencing, rendered-frame checks, full Shared modal safe-area/keyboard geometry, focused-editable reveal, phone session/resume/save-status controls, retained-editor Unicode input isolation, mobile drawer safe-area/focused-search geometry and Escape drill-in dismissal, Studio history/scroll navigation, focused-chat header/overview dock/picker navigation with simulated keyboard geometry and a synthetic retained input, Octo's hatchlings on the AI tile in one ink, clear of its corners at every face size in light and dark, and a plan's helper chips: on touch nothing visible under Workstreams' or Cancel group's 44px targets, a tap anywhere on a chip opening its run trace and a long-press its menu, with a mouse or keyboard the menu button taking the status slot without moving anything, and in a job-thread preview no focus ring or touch target cut by the card's clip (with an explicit required test inventory) | Installed workspace dependencies and Playwright Chromium; no Docker, database, or controller |
 | Shared co-browsing tool fixture | Production browser tools in real Chromium: one routine grant across two sites, highlighted manual fields, fresh continuation observation, and local action timings | Installed workspace dependencies and locked Playwright Chromium; no Docker, database, controller, model or real accounts |
 | Shared profile fixture | Real Chromium HttpOnly/JS cookies, localStorage and server cookie echo; production runtime save/restore; controller authorization, encrypted database storage, stale-writer rejection, and clear/no-resurrection | Disposable Linux, Xvfb, Chromium, Go, Rust, and fully migrated loopback Postgres |
 | Shared Studio fixture | Real signed-in application, authorized project creation, Shared launch, CDP pixels/input, periodic snapshot, acknowledged provider stop, replacement login restoration, and UI clear | Disposable Linux, Xvfb, Chromium, Go, Rust, `x11-utils`, `sqlite3`, `psql`, and fresh local Supabase including GoTrue |
@@ -1514,8 +1764,8 @@ deltas, and device pixel ratios with the runtime's actual JSON parser features.
 They retain strict field/type checks and the existing finite-value and viewport
 bounds; successful integer-coordinate clicks alone are insufficient coverage.
 
-The required **Browser UI rendering** job also runs the real co-browsing tool
-fixture before the UI lane. Run it locally with:
+The first part of the required **Browser UI rendering** check also runs the
+real co-browsing tool fixture before its share of the UI lane. Run it locally with:
 
 ```bash
 node --test scripts/shared-browser-cobrowsing-e2e.test.mjs
@@ -1557,9 +1807,252 @@ label of a hidden submit button, a form that opens another window, a
 `<base href>` to another site, a keydown handler that moves the form after
 approval, submit buttons in a closed shadow tree or laid over a control, and
 controls nested inside a hostile submit button, and checks that no cross-site
-POST goes out without the prompts for that site. The Personal Browser lane runs
+POST goes out without the prompts for that site. Then a journey planner: under
+routine browsing it chooses a start and an end station by label with no prompt
+and nothing sent, the planner's own button asks once and the route is read; a
+choose says what it chose and, in a form that was not sent, that nothing was
+sent yet, naming the form's button with the words about a prompt only where a
+press of it needs none, and the option a list already holds says only that, at
+once, on the page a sent form came back with too; a
+list is named by its own label or the option it holds; a list the page posts
+when it changes reaches only the page's own site; the same planner under a
+carousel that turns by itself between every snapshot and the step after it
+(which changes the page's snapshot id and nothing its reading lists) still has
+both stations chosen with the snapshot each step returned, a list that changed
+itself is refused by its name and counted, and the planner's button asks once
+with a snapshot from before a turn and the route is read; a planner whose stops
+have no name its form posts them by names the stops typed into first in the
+prompt of its button and of Enter in a stop ("Sends: From, To, Day, Time"),
+never a field typed into in another form or in none; and Ask mode asks for each choice, naming the option and the
+list, or the option alone for a list with no label. Last, other lists: one inside its own label is named by the label's own
+words, a car list with a "Swift" is no payment field, a list that holds several
+options is left to the person, an option past the first thousand is found, a
+risky choice the person allows and a choice in Octo's own tab send no form
+elsewhere, an option that signs in with another account is refused, an answer
+on a page that may show a secret names no option, and a list that moves its
+options while Octo chooses never gets another option. The Personal Browser lane runs
 the same table through the built page bridge in Electron, and a keydown handler
 that moves the form there too.
+
+Then `scripts/shared-browser-sign-in-e2e.mjs` plays a task that goes on past a
+sign-in ("sign in, then star the repository") on a loopback code host. The
+signed-out repository page has no sign-in fields, so its result names its "Sign
+in" link, which opens the sign-in page without a prompt; the sign-in page's
+result names its username and password fields and says to pause there with
+`request_human_input`;
+typing into them is refused; the page then draws more buttons under its form (a
+passkey), after the click that opened it read it, and the pause with that read
+still highlights exactly those fields and ends the turn with nothing sent. The
+person then signs in on the page, and a fresh run on the same page (what **Let
+Octo continue** starts) stars the repository, asking once before the form post.
+A planner whose fields the site marks against autofill alone
+(`autocomplete="one-time-code"`) is typed into, a start that opens its list as
+a person types with digits too, and the page names no sign-in; digits, or a
+word of letters and digits, typed into its destination, a numeric "Code"
+field, one that holds 6 characters and one that takes digits are refused
+before any prompt, and the code page names them as a sign-in's. So are the only field of a form labelled in words the
+rules do not know, a code field that names a list of hints, and one that says
+it opens a list while it takes digits. The person's values never reach a
+tool's output or the action feed.
+
+Last, `scripts/shared-browser-allowed-step-e2e.mjs` answers prompts on loopback
+pages that change by themselves while a prompt waits. On a journey planner, a
+carousel shows its next slide, a clock in a link ticks, a live count goes up and
+the form is drawn again as it was: the allowed click, typing that sends the form
+and Enter in a field each run once, on the control the person was asked about,
+and of two controls alike it is always the one they were asked about. A
+control swapped for another, a form sent elsewhere, the page's address or
+fragment moved (an app that went to another order in its fragment), a shop
+carousel's next "Add to cart" shown in place of the one asked about, another
+product drawn beside the control in place, a countdown inside its form, a form
+given another field, and the twin left once the one asked about went are not
+used: the step fails without a terminal code, says it asks the person again,
+and its failed command lists their yes and says it went unused (runtime-agent
+ends the run at the second, which its unit tests cover); asked again, the new
+prompt names the form as it is now. The twin left once the copy Octo read went
+before the step is not used either: nobody is asked, and the step is refused
+by its name as one the page changed under. A take-over while the prompt waits still
+ends the step, and a page that left its site after the yes ends the run with
+`approval_stale`. The planner's button under the page's own time picker,
+under a carousel's slide laid over the page, or under a banner with no name
+whose markup holds a style sheet and hidden words, is refused at once after the
+yes, naming the cover by its tag, role and label and never by its text, with
+nothing sent; once the cover goes, the next try asks again and runs. Under a
+cover that stays, the first refusal says to try once more, and every later try
+on that page is left to the person before anyone is asked.
+
+After it, `scripts/shared-browser-page-reading-e2e.mjs` reads loopback pages
+whose parts a reading could hide. A details' summary and a tab out of the tab
+order are listed and say whether they are open or selected, and opening one
+reads what it showed, without a prompt; the radio button, box, radio link and
+list option shown chosen say so, and a field's highlighted suggestion does
+not; a planner's list and button waiting for its first field are listed as
+disabled, and a click, a choice or a pause for the person on them is refused
+at once with nothing sent or asked, as a sign-in's pause never names its
+password field turned off; a page of 170 taken seats lists its 80 free ones
+and its button; a
+text area is never named by what it holds. A frame of the page's site and one
+of another site are named by their site, canvases as pictures with no text, a
+tracking frame and an icon not at all, and no word of a frame is read; a
+random-looking frame site under a title with a credential word makes no secret
+screen. A long review with a skip link and a pinned header, the same review as
+a plain-text file, and one paragraph longer than a reading each read to their
+end in parts by following the cut line's scroll, every part within the
+reading's 12,000 characters, and a page whose part in view is out of a
+reading's reach says so. A page of 701 links lists its last one once scrolled
+down, counting those left out, and a closed list of 650 options never crowds
+its form's fields out. Password, card and code fields in a frame or a shadow
+root carry no value into the reading, a key in a shadow root's read-only
+field, or in a control's name the list leaves out, still makes a secret
+screen, and a code drawn in boxes of its own is masked. A section a page marks
+open is not listed, and a click whose middle lands on a form's button or a
+frame inside the control is refused with nothing sent or asked. A cookie banner
+is declined by the browser itself once a page settles, whether a step opened
+the page or Octo looked at it: its own reject button is pressed and never its
+accept or settings, in a banner named after cookies or whose own text speaks
+of them (a refusal of only the optional cookies, "Optionale Cookies ablehnen"
+or "Reject optional cookies", too), the step says so once the banner is gone,
+and the reading is the page under it; a banner whose button takes no press yet is pressed and not said to
+be declined; a banner with no reject button, one in a frame, one on a page with
+a sign-in field or with a frame holding card fields, and a dialog about a
+privacy policy on the person's signed-in page that never speaks of cookies are
+left alone. A click under a consent notice the browser could not decline, or
+under a loading screen, is refused at once in words with no call log (the
+loading screen named by its tag and the first words it shows, with "try once
+more", as is one whose role says it has none), and a cover that goes a moment
+after the page moves is waited for. A
+cookie notice is never Octo's step: its accept is never listed, in any
+notice, and is counted among the controls left out, while its settings, a
+limited accept and a button dressed up beside it stay listed; a click under a
+notice the browser could not decline says where to go instead, never to pause
+on it; a pause on a notice's own choices is a cookie notice's pause with fixed
+labels and each choice outlined, while one on a refusal in words no list knows,
+or on a booking's button in small print that speaks of cookies, is a step of
+the person's, the booking's button scrolled into view from far down its page;
+a pause on an account's deletion a page dressed up as a notice is refused with
+nothing outlined or published, and in Octo's own tab nothing is outlined,
+nothing is pressed and the notice is never answered; and under a bar whose only
+button accepts, the planner's own button works with no prompt. A click whose route the page draws in place 1.5 s later reads it,
+after a hidden field, a tip on hover, a suggestion a field drops as it loses
+focus or the address changed first, one whose page still reads as before a few
+seconds on says so, and a click that changes the page, shows a section, menu,
+drawer or carousel item in place, turns a switch on, opens a page or loads the
+same one again, a type step, a choice and a choice of the option already chosen
+answer at once; a link to a part of the page already in view is read with the
+words the page draws for it 1.2 s later; a search typed and not sent says
+nothing was searched yet. A field's own suggestion is chosen by a click from a
+list that closes as its field loses focus and from one that draws its stops
+anew under the pointer, found again by the reading's record and clicked once;
+a stop the list no longer shows is not clicked, and the step answers with the
+field's suggestions as they read now; for a field that names no list of its
+own beside a "Sort by" list, it names no other list's options. On a page with
+more controls than a reading holds, the options a field opened past the cap,
+and the plain rows of a list drawn under a field that names none (marked
+against autofill alone), are listed first and named with the indices a click
+then takes to choose one, a row that holds two controls by the one that draws
+the stop. A calendar under a day field, one the field names, a list a ticked
+box names and a list of the page's own that a search box filters name no
+suggestions and add no rows to a reading. A ticket shop's
+controls with no name of their own are named by their row or card ("+ beside
+“Adult”") and highlighted by that name, while the same rows in a frame are
+named by the frame's site and none is listed or counted. A row's words only
+tell its controls apart where they are named: reading steps in rows that speak
+of deleting, booking or saving go without a prompt, in Octo's own tab too; a
+pause on a booking's icon button under a line about cookies is the person's
+step; a key beside an icon button names no control, whole or in part; and a
+withheld page's controls are named without their rows' words, in its reading
+and in a step's words. Every click says which control it hit and what it was
+seen to change ("a new page opened", "the page loaded again", "the page
+changed, and so did its address", "the page went to "#weekend"", "a dialog
+opened", "a dialog closed", "a list opened", "the page changed"), a pass in
+the fragment a click went to is masked as the reading's address masks it, and
+a button that does nothing on a page too busy to be read is not said to have
+changed it. A click on a planner's zoom button after a stop was typed adds that the
+field still holds what was typed with none of its suggestions chosen: once,
+and never after its own stop was clicked (a stop that reads as it was typed
+too), after a key was pressed in the field, or for a date field with a
+calendar and a search box that showed no suggestions. A guided
+ticket page modelled on one a reading listed with three "unnamed button"s and
+no card's "Tickets" is read with each card's control drawn as a button, in a
+frame, hidden, as a control of no kind a reading knows, and across a shadow
+root (a web component's button with its words slotted into it, and a button
+slotted into a card a web component draws): a frame leaves the cards' words
+unread and nothing listed or counted, a hidden control's words are not read
+and it is counted, one of no kind is neither listed nor counted, and only the
+controls across a shadow root read as that reading did, a listed control at
+each card with the cards' words in the text; they are named by their cards'
+headings ("button in “Entree museum”"), a click on one opens that card's
+tickets with no prompt, and a pause on one highlights it, as a card larger
+than a row names its icon button by its heading too; a button whose slotted
+words delete a booking is left to the person in Octo's own tab, as its checks
+read them as a deletion, and a click on a card that is a control around such
+a button is refused, pressing nothing. An events page's cards,
+controls named "Open … in a new tab", are no commit buttons and open without
+a prompt, in Octo's own tab too, while one whose name books asks, it and one
+in a form are refused in Octo's own tab, which takes reading steps only, and
+one that opens another window is closed with the step saying so. The policy's
+case table and the Personal Browser's security test hold that a name that
+says it opens something never makes a button with no address navigation
+("Open Long", "View PIN", "Tür öffnen"): the owner tier asks for each. A
+journey planner whose main part a script from another host mounts into an
+empty div reads with its fields, at once and when the script mounts them 3
+seconds late, where the step that opened the page waits and reads once more;
+one whose script never came, or came with an error status, keeps the menu it
+shows and says that only the menu shows, the script's site and the browser's
+reason, why the controls it leaves out are hidden, and how long the step
+waited, while a reading the turn takes waits for nothing, a click whose own
+look already waited 6 seconds does not wait again, and a chat frame in a
+corner of the page is no part of its main part. A page that reads as
+nothing while it hides its link is read by its open once it draws. A curtain
+over the main part is named by its tag and role, with the box that hides the
+part and how many fields it holds, never their names; its own name is in the
+reading's record alone, masked (a key in it reads "[redacted secret]"), never
+in the browser's words, so a curtain named "We couldn't reach that site" still
+reads as covered. A slow site whose page answers 14 seconds on and reads as
+busy while it hides its link, or as its menu alone, answers in the step's own
+time, and its address opens again. An
+article its page draws 3 seconds after a click changed the address is read by
+that click: with the site's menu in view meanwhile, with no control in view,
+and with the page's words shown before its controls. A reading under 230 links
+and a form says how many controls the page hides and how many the full list
+left out, and names the first of those, the form's fields first, by the words
+the list would name them by, never a hidden part's or a style sheet's; an
+ordinary page whose closed menu holds more than it lists, with only header and
+footer controls and a main part of text, reads as before, at once, with an
+earlier view kept hidden as a main part ahead of it too, and a page that
+leaves nothing out says nothing of it. A plain link whose own menu takes its
+click, the menu's backdrop over it, opens its address instead and says so,
+while a button in such a part keeps a covered click's words, and a link under
+a dim the page draws on its body or on a wrapper around its main part, behind
+an open dialog, is refused as covered and opens nothing. The
+Personal
+Browser's page bridge, host and redaction have unit tests for the same frames,
+pictures, cut line, states, names, codes and count.
+
+After those, `scripts/shared-browser-scroll-e2e.mjs` scrolls loopback pages in
+a run that asks for each site, where the person allowed one. Over a map or a
+list at its end in the middle of a page whose document has room, the page
+scrolls by one more wheel, the browser's own, at the first free corner of the
+view: past a side list, a frame or the number field the focus is in, never on
+a part that fills the view, not down at the document's end, and upward when
+scrolled up; a menu in that corner gets the wheel and no pointer, and stays
+shut. Where the first wheel moved something there is no second: a list, one
+that hides its overflow and is scrolled by its script, an editor moved by a
+transform, lists in, as and slotted into a shadow root, and parts that draw
+their rows anew (a terminal, editors, a calendar, rows that start in bold).
+Over a dialog, a frame in the middle, a body that hides its overflow, a plain
+page, a smoothly scrolling one and a pinch-zoomed one there is one wheel, and
+so on a page whose frames or timers never come, within the step's time. A page
+that moves on at the wheel, to a site the person never allowed or to another
+page of its own, gets no second wheel. Most cases stand for one check in the
+scroll step and fail without it. Some checks have no case here, among them the
+site half of the check before the second wheel: a move to another site is a
+new document too, so these cases pass without it. The Rust test
+`a_page_that_moved_on_at_the_wheel_gets_no_second_wheel` pins that half, and
+pins that the step reads the address only after the document. Another is the
+address check before the first wheel, which the Rust test
+`a_page_that_moved_on_at_the_pointer_gets_no_wheel` pins. The result is
+`scroll-result.json`, beside the step's other results.
 
 The accompanying UI tests use production React controls with a synthetic native
 host to prove Take over waits for confirmed quiescence, keeps manual state across
@@ -1661,12 +2154,20 @@ On failure the runner records only fixed provider-validation/launch stages,
 numeric response/exit codes, runtime/origin counts, and a closed vocabulary of
 runtime startup observations. The owned guardian drains process output with a
 bounded classifier; raw log text, grant bodies, URLs, and session material are
-never emitted or retained. These observations narrow the failing boundary but
+never emitted or retained. The run also prints the categories found in Vite's
+output, as `[shared-studio] vite diagnostics: ["listening"]` (`null` when Vite
+never started), so the job log shows why Vite stopped without the receipt's
+artifact. These observations narrow the failing boundary but
 do not themselves establish a root cause or count as a passing journey.
 Response observers accept the application's `127.0.0.1` → `localhost`
 controller normalization only at the exact fixture port, including grant and
 clear responses. Browser capability/status and WebSocket diagnostics retain
 only fixed operation/event names, never payloads or connection URLs.
+If the rendered-page pixel check fails, its console diagnostics include only
+canvas and layout dimensions, aggregate light/dark/opaque pixel counts,
+live/frozen visibility flags, and bounded counts of browser socket events.
+They never include pixel data, page text, URLs, grants or session values; the
+existing rendering assertion and timeout still determine the result.
 
 The fresh database must contain only its unchanged migration-seeded provider.
 The runner registers its additional disposable provider through the controller's
@@ -1714,6 +2215,35 @@ from the current checkout. Confirm that the same conversation syncs across web, 
 selected mobile clients, and use `scripts/android-debug-ota-proof.mjs` before trusting Android UI
 evidence. Hosted smoke accounts, production endpoints, and release sign-off orchestration are
 maintained outside the public repository.
+
+## Provider Requests
+
+`pnpm test:controller provider_request` runs the provider request queue's database tests: held
+dispatches on a small pool, the claim window, late answers, a request's age, device targeting, a
+job's requests being its requester's alone, and a job's open requests being canceled when a
+person interrupts it, its runtime reports it failed, its plan group is canceled or its space is
+deleted, and when a device claims one whose job has ended, while a job that holds no grant ends
+without locking the request table. They act as the device and the runtime
+through the controller's routes, with no hardware and no model, and check that only the
+controller reaches the provider tables. They, `tests_job_trigger` and `device_grants` share the
+space in `tests_provider_space.rs`.
+
+`pnpm test:controller tests_job_trigger` runs what started a job and an owned device's rules,
+with device grants off and on for a list of people (`DEVICE_GRANTS_USER_IDS`), and for a person
+the list leaves out.
+
+`pnpm test:controller device_grants` runs device grants on and off, a granted turn leased once,
+only within its minute and only by a runtime that says `grantedTurns`, a stopped device serving no grant and what its stop and resume pause, a
+stop that ends a granted turn or pauses its grant while one of its calls waits on it, a stop
+taking the grants before their requests, a Stop or cancel by any route that pauses the grants
+whatever it finds, a new grant replacing those it could not work beside, even one made at the
+same moment, and a steer,
+which cancels that call and answers it once the turn took the new words. The runtime half runs without a model key, and CI runs it: `cargo test --manifest-path
+packages/runtime-agent/Cargo.toml --test provider_mcp` (the broker) and `--test proxy_integration
+granted_turns:: -- --test-threads=1` (a granted turn through the real proxy and a scripted model:
+on `gpt-5.5`, which calls the broker's tools directly, and on `gpt-6-luna` and the own-AI default,
+which are code-mode-only and call them from a code cell, so these need the code-mode host built
+first, as [DEV_SETUP.md](../DEV_SETUP.md) describes).
 
 ## Local Tri-Client Camera Smoke
 - Run: `pnpm test:camera:tri-client:smoke`

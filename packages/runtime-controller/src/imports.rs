@@ -1331,7 +1331,7 @@ async fn load_project_secret_value_by_name(
 
     let row = match connection
         .query_opt(
-            "select nonce_b64, ciphertext_b64
+            "select id, name, nonce_b64, ciphertext_b64
              from project_secrets
              where project_id = $1
                and upper(name) = upper($2)
@@ -1368,11 +1368,30 @@ async fn load_project_secret_value_by_name(
         .map_err(|error| internal_error(format!("failed to decrypt project secret: {error}")))?;
     let value =
         String::from_utf8(plaintext).map_err(|_| internal_error("secret payload must be utf-8"))?;
-    let trimmed = value.trim().to_string();
-    if trimmed.is_empty() {
-        return Ok(None);
+    let token = github_token_from_secret_value(&value);
+    if token.is_none() && crate::claude_material::is_claude_secret_value(&value) {
+        let secret_id: Uuid = row.get("id");
+        let stored_name: String = row.get("name");
+        tracing::warn!(
+            %secret_id,
+            secret_name = %stored_name,
+            "not sending a project secret that holds a Claude sign-in to GitHub"
+        );
     }
-    Ok(Some(trimmed))
+    Ok(token)
+}
+
+/// What a GitHub import may send GitHub from a project secret's decrypted
+/// `value`: the value trimmed, or nothing when it is empty or holds Claude
+/// sign-in material, which never leaves the controller (crate::claude_material).
+/// The import then goes on as though the secret were not there, as a job's
+/// secret delivery skips it.
+fn github_token_from_secret_value(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || crate::claude_material::is_claude_secret_value(value) {
+        return None;
+    }
+    Some(trimmed.to_string())
 }
 
 #[instrument(skip(state, headers, body))]
@@ -3261,6 +3280,11 @@ fn repack_github_zip_with_limits(
     let cursor = Cursor::new(zip_bytes);
     let mut archive =
         ZipArchive::new(cursor).map_err(|error| format!("invalid zipball: {error}"))?;
+    // zip keeps only the last entry for a repeated name and reads local headers without
+    // comparing them to the central directory unless asked.
+    archive
+        .validate_header_consistency()
+        .map_err(|error| format!("invalid zipball: {error}"))?;
 
     let root_prefix = find_root_prefix(&mut archive)
         .ok_or_else(|| "zipball is missing root folder".to_string())?;
@@ -3285,7 +3309,10 @@ fn repack_github_zip_with_limits(
                 limits.file_count
             ));
         }
-        let name = file.name().to_string();
+        let name = file
+            .name()
+            .map_err(|error| format!("zip entry read failed: {error}"))?
+            .into_owned();
         let stripped = strip_root_prefix(&root_prefix, &name)
             .ok_or_else(|| format!("zip entry missing expected prefix: {}", name))?;
         let normalized = normalize_relative_path(stripped)
@@ -3378,7 +3405,7 @@ fn executable_archive_mode(unix_mode: Option<u32>) -> Option<u32> {
 fn find_root_prefix(archive: &mut ZipArchive<Cursor<Vec<u8>>>) -> Option<String> {
     for i in 0..archive.len() {
         let file = archive.by_index(i).ok()?;
-        let name = file.name();
+        let name = file.name().ok()?;
         let trimmed = name.trim_start_matches('/');
         let first = trimmed.split('/').next().unwrap_or("").trim();
         if !first.is_empty() {
@@ -4469,6 +4496,91 @@ mod tests {
         assert!(reserved.contains("reserved"));
     }
 
+    fn zipball(paths: &[&str]) -> Vec<u8> {
+        let mut source = ZipWriter::new(Cursor::new(Vec::new()));
+        for path in paths {
+            source
+                .start_file(
+                    *path,
+                    FileOptions::<()>::default().compression_method(zip::CompressionMethod::Stored),
+                )
+                .unwrap();
+            source.write_all(b"content").unwrap();
+        }
+        source.finish().unwrap().into_inner()
+    }
+
+    /// zip will not write a repeated name or a local header that disagrees with the central
+    /// directory, so tests write a same-length stand-in and patch it: in both of its places,
+    /// or only in the local header, which comes first.
+    fn patch_member_name(
+        archive: &[u8],
+        from: &[u8],
+        to: &[u8],
+        local_header_only: bool,
+    ) -> Vec<u8> {
+        assert_eq!(from.len(), to.len(), "a patched name must keep its length");
+        let offsets: Vec<usize> = archive
+            .windows(from.len())
+            .enumerate()
+            .filter_map(|(offset, window)| (window == from).then_some(offset))
+            .collect();
+        assert_eq!(
+            offsets.len(),
+            2,
+            "{} must appear in one local header and the central directory",
+            String::from_utf8_lossy(from)
+        );
+        let mut patched = archive.to_vec();
+        for offset in &offsets[..if local_header_only { 1 } else { 2 }] {
+            patched[*offset..*offset + to.len()].copy_from_slice(to);
+        }
+        patched
+    }
+
+    #[test]
+    fn repack_github_zip_rejects_entries_outside_the_root_folder() {
+        for (path, expected) in [
+            ("owner-repo-sha/../escape.txt", "invalid path"),
+            ("owner-repo-sha//etc/passwd", "invalid path"),
+            ("owner-repo-sha/dir\\file.txt", "invalid path"),
+            ("owner-repo-sha-other/file.txt", "missing expected prefix"),
+            ("other-root/file.txt", "missing expected prefix"),
+        ] {
+            let source = zipball(&["owner-repo-sha/README.md", path]);
+            let error = repack_github_zip(source, Some("repos/example".to_string())).unwrap_err();
+            assert!(error.contains(expected), "{path:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn repack_github_zip_rejects_repeated_and_mismatched_entry_names() {
+        let two = zipball(&["owner-repo-sha/a.txt", "owner-repo-sha/b.txt"]);
+        let one = zipball(&["owner-repo-sha/a.txt"]);
+        let cases = [
+            // The central directory names one path twice.
+            (
+                patch_member_name(
+                    &two,
+                    b"owner-repo-sha/b.txt",
+                    b"owner-repo-sha/a.txt",
+                    false,
+                ),
+                "duplicate file names",
+            ),
+            // The local header names a different file than the central directory.
+            (
+                patch_member_name(&one, b"owner-repo-sha/a.txt", b"owner-repo-sha/z.txt", true),
+                "filename mismatch",
+            ),
+        ];
+        for (source, expected) in cases {
+            let error = repack_github_zip(source, None).unwrap_err();
+            assert!(error.contains("invalid zipball"), "{error}");
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
     #[test]
     fn repack_github_zip_bounds_file_count_and_output_bytes() {
         let mut source = ZipWriter::new(Cursor::new(Vec::new()));
@@ -5366,5 +5478,167 @@ mod tests {
 
         mock.assert_async().await;
         assert_eq!(result, None);
+    }
+
+    // Inert stand-ins with the shapes the credential guard reads. None is a
+    // real key or token.
+    const CLAUDE_SIGN_IN: &str = "sk-ant-oat01-inert-import-guard-access";
+    const GITHUB_TOKEN: &str = concat!("gh", "p_inertImportGuardToken");
+
+    /// The credential guard on the import's project token
+    /// (docs/Local-Engine-Turns.md, section 6): a project secret that holds
+    /// Claude sign-in material is never sent to GitHub, and an empty one is
+    /// no token. The guard is narrow: a GitHub token, or a Claude API key, is
+    /// sent as it is stored, trimmed.
+    #[test]
+    fn a_project_secret_holding_a_claude_sign_in_is_no_github_token() {
+        for value in [
+            CLAUDE_SIGN_IN,
+            " SK-ANT-ORT01-inert-import-guard-refresh \n",
+            r#"{"claudeAiOauth":{"accessToken":"inert"}}"#,
+            "",
+            " \n ",
+        ] {
+            assert_eq!(
+                super::github_token_from_secret_value(value),
+                None,
+                "{value:?}"
+            );
+        }
+        for (value, sent) in [
+            (GITHUB_TOKEN, GITHUB_TOKEN),
+            (
+                concat!(" github", "_pat_inert_import_guard \n"),
+                concat!("github", "_pat_inert_import_guard"),
+            ),
+            (
+                "sk-ant-api03-inert-import-guard-api-key",
+                "sk-ant-api03-inert-import-guard-api-key",
+            ),
+        ] {
+            assert_eq!(
+                super::github_token_from_secret_value(value).as_deref(),
+                Some(sent),
+                "{value:?}"
+            );
+        }
+    }
+
+    /// The import's project-token fallback reads `GITHUB_TOKEN`, then
+    /// `GH_TOKEN`: one that holds a Claude sign-in is passed over, and with no
+    /// other the import goes on as a public one and sends GitHub no token.
+    #[tokio::test]
+    async fn the_import_passes_over_a_project_token_holding_a_claude_sign_in() -> anyhow::Result<()>
+    {
+        let Some(pool) = crate::tests::setup_origin_test_pool().await? else {
+            eprintln!("skipping the import's credential guard test: TEST_DATABASE_URL not set");
+            return Ok(());
+        };
+        crate::secrets::ensure_secret_tables(&pool).await?;
+        let user_id = Uuid::new_v4();
+        let project_id = Uuid::new_v4();
+        crate::tests::ensure_test_user(&pool, &user_id).await?;
+
+        let outcome = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(async {
+            crate::tests::sql(
+                &pool,
+                "insert into projects (id, owner_user_id, project_type, status)
+                 values ($1, $2, 'customer', 'active')",
+                &[&project_id, &user_id],
+            )
+            .await?;
+            let keys: crate::credential_keys::CredentialKeyRing =
+                crate::config::CredentialEncryptionKey::for_test(&format!(
+                    "import-guard-{project_id}"
+                ))
+                .into();
+            let mut config = crate::tests::build_app_config(
+                crate::tests::test_origin_private_key(),
+                crate::tests::test_origin_public_key(),
+                "github-import-credential-guard",
+            );
+            config.credential_keys = Some(keys.clone());
+            let state = crate::tests::build_test_state(pool.clone(), config);
+            // Stored as a release before the guard could have stored them.
+            let mut stored = Vec::new();
+            for (name, value) in [("GITHUB_TOKEN", CLAUDE_SIGN_IN), ("gh_token", GITHUB_TOKEN)] {
+                let (nonce, ciphertext) = keys.seal(value.as_bytes())?;
+                let secret_id = Uuid::new_v4();
+                crate::tests::sql(
+                    &pool,
+                    "insert into project_secrets
+                         (id, project_id, user_id, name, nonce_b64, ciphertext_b64)
+                     values ($1, $2, $3, $4, $5, $6)",
+                    &[
+                        &secret_id,
+                        &project_id,
+                        &user_id,
+                        &name,
+                        &nonce,
+                        &ciphertext,
+                    ],
+                )
+                .await?;
+                stored.push(secret_id);
+            }
+            let api_error = |(status, error): (StatusCode, axum::Json<crate::ApiError>)| {
+                anyhow::anyhow!("{status}: {}", error.0.message)
+            };
+            assert_eq!(
+                super::load_project_github_token(&state, &project_id)
+                    .await
+                    .map_err(api_error)?
+                    .as_deref(),
+                Some(GITHUB_TOKEN),
+                "GH_TOKEN, past the GITHUB_TOKEN that holds a Claude sign-in"
+            );
+
+            crate::tests::sql(
+                &pool,
+                "delete from project_secrets where id = $1",
+                &[&stored[1]],
+            )
+            .await?;
+            assert_eq!(
+                super::load_project_github_token(&state, &project_id)
+                    .await
+                    .map_err(api_error)?,
+                None
+            );
+            let auth = super::resolve_github_import_request_auth(
+                &state,
+                user_id,
+                &project_id,
+                ProjectGithubAuthPolicy::Automatic,
+                None,
+                None,
+            )
+            .await
+            .map_err(api_error)?;
+            assert_eq!(auth.token, None);
+            assert_eq!(auth.mode, "public");
+            assert_eq!(auth.source, GithubImportAuthSource::Public);
+            anyhow::Ok(())
+        }))
+        .await;
+
+        // The space's secrets, the space and its owner, however the test
+        // ended.
+        let cleanup = async {
+            crate::tests::sql(
+                &pool,
+                "delete from project_secrets where project_id = $1",
+                &[&project_id],
+            )
+            .await?;
+            crate::tests::sql(&pool, "delete from projects where id = $1", &[&project_id]).await?;
+            crate::tests::sql(&pool, "delete from auth.users where id = $1", &[&user_id]).await?;
+            anyhow::Ok(())
+        }
+        .await;
+        match outcome {
+            Ok(result) => result.and(cleanup),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
     }
 }

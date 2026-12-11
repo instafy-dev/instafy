@@ -238,11 +238,44 @@ describe("BrowserAddressField", () => {
     expect(released).toHaveBeenCalled();
   });
 
-  it("disables both navigation entry points and closes an open list when authority is lost", async () => {
+  it("reaches the history action by keyboard without committing a suggestion and restores field focus", async () => {
+    await type("bbc");
+    await key("ArrowDown");
+    await key("Tab");
+    const button = [...document.querySelectorAll("button")].find(el => el.textContent === "Clear recent sites")!;
+    expect(document.activeElement).toBe(button);
+    expect(input().value).toBe("bbc");
+    expect(input().getAttribute("aria-expanded")).toBe("true");
+    expect(navigate).not.toHaveBeenCalled();
+
+    await act(async () => button.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    expect(document.activeElement).toBe(input());
+    expect(input().getAttribute("aria-expanded")).toBe("false");
+    expect(navigate).not.toHaveBeenCalled();
+
+    await key("ArrowDown");
+    await key("Tab");
+    const reopened = [...document.querySelectorAll("button")].find(el => el.textContent === "Clear recent sites")!;
+    await act(async () => reopened.click());
+    expect(clear).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(input());
+    expect(input().getAttribute("aria-expanded")).toBe("false");
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("goes on Enter, with no Go button beside the field, as in every browser", async () => {
+    expect(container.querySelector('[aria-label="Go"]')).toBeNull();
+    expect(container.querySelector('[data-testid="test-browser-go"]')).toBeNull();
+    await type("example.com");
+    await key("Enter");
+    expect(navigate).toHaveBeenCalledExactlyOnceWith("example.com");
+  });
+
+  it("disables the field and closes an open list when authority is lost", async () => {
     await type("");
     await act(async () => root.render(<Fixture disabled />));
     expect(input().disabled).toBe(true);
-    expect(container.querySelector<HTMLButtonElement>('[aria-label="Go"]')!.disabled).toBe(true);
+    expect(container.querySelector('[aria-label="Go"]')).toBeNull();
     expect(options()).toHaveLength(0);
     expect(released).toHaveBeenCalled();
     expect(navigate).not.toHaveBeenCalled();
@@ -363,6 +396,21 @@ describe("phone address editor", () => {
     expect(trigger.textContent).toBe("");
     await act(async () => root.render(<Fixture key="phone" />));
     expect(container.querySelector('[data-testid="test-browser-address-trigger"]')!.textContent).toBe("Enter an address");
+  });
+
+  it.each(["cancel", "lose control"])("restores an empty address for a blank tab on %s", async (action) => {
+    await open();
+    const page = { url: "about:blank", title: "" };
+    await act(async () => root.render(<Fixture key="phone" page={page} />));
+    await type("unfinished.example");
+    if (action === "cancel") {
+      await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Back"]')!.click());
+    } else {
+      await act(async () => root.render(<Fixture key="phone" page={page} disabled />));
+    }
+    expect(dialog()).toBeNull();
+    expect(container.querySelector('[data-testid="test-browser-address-trigger"]')!.textContent).not.toContain("about:blank");
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it("restores the latest observed page when cancelling or losing control", async () => {

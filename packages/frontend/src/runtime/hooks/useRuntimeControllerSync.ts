@@ -1,3 +1,4 @@
+import { applyReplyDraftEvent, clearReplyDrafts, endReplyDraftRun, REPLY_DRAFT_EVENT_KIND } from "../../conversations/replyDrafts";
 import { useEffect, useRef, type Dispatch } from "react";
 import type { RunRecord, RuntimeState } from "../../types";
 import {
@@ -148,6 +149,7 @@ export function useRuntimeControllerSync({
     };
 
     const clearProjectDerivedRuntimeState = () => {
+      clearReplyDrafts();
       resetRuns();
       dispatch({ type: "setInternalConversationIds", conversationIds: [] });
       dispatch({ type: "setLocalWorkspace", workspace: null });
@@ -426,6 +428,7 @@ export function useRuntimeControllerSync({
         projectId,
         quietErrors: true,
         onRun: (run) => {
+          if (["success", "failed", "canceled", "merged"].includes(run.status)) endReplyDraftRun(run.id);
           rememberInternalConversation(run.conversationId, run.metadata);
           logRunEvent("controller:onRun", run);
           receivedRunEventRef.current = true;
@@ -437,6 +440,7 @@ export function useRuntimeControllerSync({
           upsertRun(run);
         },
         onRunPatch: (patch) => {
+          if (patch.status && ["success", "failed", "canceled", "merged"].includes(patch.status)) endReplyDraftRun(patch.id);
           rememberInternalConversation(patch.conversationId, patch.metadata);
           receivedRunEventRef.current = true;
           runEventSequence += 1;
@@ -591,10 +595,13 @@ export function useRuntimeControllerSync({
           if (event.kind?.startsWith("local_workspace.")) {
             if (event.kind === "local_workspace.unregistered") {
               dispatch({ type: "setLocalWorkspace", workspace: null });
+              // The controller says this space's folder is gone: it has no
+              // origin now, which is an answer, not an origin still loading.
               dispatch({
                 type: "applyOriginSummary",
                 summary: null,
                 derivedPresence: null,
+                projectId,
               });
             } else {
               const presence = mapLocalWorkspacePresenceFromPayload(
@@ -675,6 +682,11 @@ export function useRuntimeControllerSync({
             if (runId) {
               markRunLeased(runId);
             }
+          }
+          if (event.kind === REPLY_DRAFT_EVENT_KIND) {
+            if (cancelled || controllerSyncTerminated || event.project_id !== projectId) return;
+            applyReplyDraftEvent(event);
+            return;
           }
           if (event.kind === "conversation.message_created" && event.data) {
             const message = parseConversationEvent(event);
@@ -848,6 +860,7 @@ export function useRuntimeControllerSync({
     }
 
     return () => {
+      clearReplyDrafts();
       cancelled = true;
       runReconciliationGeneration += 1;
       if (trailingOriginHydration !== null) {

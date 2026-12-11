@@ -108,15 +108,25 @@ const AUTO_STOP_STALE_RUNTIMES_QUERY: &str = "select id from runtimes
 /// How long a stop-requeued job may wait for a runtime before it expires
 /// instead of silently re-running whenever a runtime next appears.
 pub(super) const REQUEUED_JOB_EXPIRY_SECONDS: i64 = 15 * 60;
-/// What an expired stop-requeued job tells the person who sent it.
-const REQUEUED_JOB_EXPIRED_MESSAGE: &str = "This run was interrupted when its runtime stopped and was not resumed within 15 minutes. Send it again if you still need it.";
+/// What an expired stop-requeued job tells the person who sent it. The Studio
+/// words it by its kind ([`INTERRUPTED_RUN_EXPIRED_CODE`]), but the CLI, the
+/// conversation history and the Studio's Details show it as stored. It keeps
+/// its wording, "runtime" included, because `GROUPS_OWED_A_FINAL_LEAD` finds a
+/// last worker a person's stop expired by this exact stored text, on every
+/// controller, an older one in a blue/green overlap included. A controller
+/// that expects another wording than the one stored could queue the final lead
+/// that stop ruled out, so a new wording needs a release whose readers accept
+/// both wordings first.
+pub(crate) const REQUEUED_JOB_EXPIRED_MESSAGE: &str = "This run was interrupted when its runtime stopped and was not resumed within 15 minutes. Send it again if you still need it.";
 /// The `failureCode` of a run, and the `kind` of the chat message, when the
 /// requeued-job expiry gives up an interrupted turn.
 pub(super) const INTERRUPTED_RUN_EXPIRED_CODE: &str = "interrupted_run_expired";
 /// Why a message queued behind a turn a person stopped was not sent when the
 /// requeued-job expiry gave that turn up (see [`expire_stale_requeued_jobs`]).
+/// The Studio's send queue shows it with the message, word for word. Every
+/// reason in [`REQUEUE_REASONS_OF_A_PERSON`] is a stop of a machine.
 const HELD_BEHIND_A_STOPPED_TURN_MESSAGE: &str =
-    "Not sent because the runtime was stopped. Send it now if you still need it, or remove it.";
+    "Not sent because the machine was stopped. Send it now if you still need it, or remove it.";
 /// Requeue reasons of a stop a person asked for: Stop, Remove, and taking
 /// over the organization's hosted slot from the machines panel or a browser
 /// session. A click sends each of them, with one exception: a browser
@@ -232,9 +242,14 @@ pub(crate) async fn sweep_idle_activity(state: &AppState) -> AnyResult<()> {
     settle_plan_agents_out_of_team_time(state, &mut tick).await?;
     recover_worker_input_requests(state, &mut tick).await?;
     recover_deferred_plan_checkpoints(state, &mut tick).await?;
+    recover_lost_final_plan_checkpoints(state, &mut tick).await?;
     auto_recover_stuck_queued_runtimes(state, &mut tick).await?;
     cleanup_terminal_runtime_records(state, &mut tick).await?;
     fail_platform_jobs_stranded_on_private_runtimes(state, &mut tick).await?;
+    fail_claude_code_turns_whose_lease_expired(state, &mut tick).await?;
+    repair_stopped_claude_code_turns(state, &mut tick).await?;
+    repair_stopped_browser_turns(state, &mut tick).await?;
+    fail_jobs_that_can_no_longer_start(state, &mut tick).await?;
     // Last: each of its stops may wait out a provider release.
     stop_runtimes_of_deleted_projects(state, &mut tick).await?;
     // Runtimes the providers still run for spaces the database no longer
@@ -272,8 +287,10 @@ async fn recover_worker_input_requests(
 }
 
 /// Completion commits before its settlement queues the next lead. Recover that
-/// handoff after a restart, including early leads failed or canceled elsewhere.
-/// The group lock rechecks every candidate; this query grants no dispatch rights.
+/// handoff after a restart for a group with an ended early lead, including
+/// early leads failed or canceled elsewhere; `recover_lost_final_plan_checkpoints`
+/// recovers the groups without one. The group lock rechecks every candidate;
+/// this query grants no dispatch rights.
 pub(crate) async fn recover_deferred_plan_checkpoints(
     state: &AppState,
     tick: &mut TickConnection<'_>,
@@ -346,6 +363,328 @@ pub(crate) async fn recover_deferred_plan_checkpoints(
             .map_err(|(_, Json(error))| {
                 anyhow::anyhow!("deferred plan checkpoint: {}", error.message)
             })?;
+    }
+    Ok(())
+}
+
+/// How long a plan group's last worker end is left to its own settlement,
+/// which queues the final lead after billing, before the recovery below acts.
+const LOST_FINAL_CHECKPOINT_GRACE_SECONDS: i64 = 2 * 60;
+/// A lead the dispatch refuses (a 4xx) is given up once the group is this old.
+const LOST_FINAL_CHECKPOINT_GIVE_UP_SECONDS: i64 = 10 * 60;
+/// Any other failure, such as a pool or database error, is retried for longer.
+const LOST_FINAL_CHECKPOINT_TRANSIENT_GIVE_UP_SECONDS: i64 = 60 * 60;
+/// A group whose workers ended longer ago is never revived or reported.
+const LOST_FINAL_CHECKPOINT_MAX_AGE_SECONDS: i64 = 2 * 60 * 60;
+/// One tick tries this many of the newest groups owed a lead, so groups that
+/// keep failing cannot crowd out new ones...
+const LOST_FINAL_CHECKPOINTS_NEWEST_PER_TICK: i64 = 24;
+/// ...and this many of the oldest, so none waits untried until it is too old
+/// to report: past the longest give-up, a failed attempt gives it up.
+const LOST_FINAL_CHECKPOINTS_OLDEST_PER_TICK: i64 = 8;
+const _: () = assert!(
+    LOST_FINAL_CHECKPOINTS_NEWEST_PER_TICK > 0 && LOST_FINAL_CHECKPOINTS_OLDEST_PER_TICK > 0,
+    "a tick tries both ends"
+);
+
+/// Whether a failed recovery of a group whose workers ended `ended_seconds`
+/// ago is given up: soon for a refusal, later for a failure that may pass. A
+/// lead whose agent's lane is busy (409 `dispatch_lane_busy`) waits like a
+/// failure that may pass; any other 4xx is a refusal.
+fn lost_final_checkpoint_gives_up(
+    status: StatusCode,
+    code: Option<&str>,
+    ended_seconds: i64,
+) -> bool {
+    let refused = status.is_client_error() && code != Some("dispatch_lane_busy");
+    ended_seconds
+        >= if refused {
+            LOST_FINAL_CHECKPOINT_GIVE_UP_SECONDS
+        } else {
+            LOST_FINAL_CHECKPOINT_TRANSIENT_GIVE_UP_SECONDS
+        }
+}
+
+/// The plan groups still owed their final lead, one row per group with its
+/// last worker to end (`trigger_job_id`): every worker ended, the last within
+/// `$1` seconds, and no lead of any kind was queued.
+/// `recover_deferred_plan_checkpoints` owns the groups with an early lead. It
+/// leaves out what ends a plan without a lead on purpose: a deleted space, a
+/// Stop, a lead managed AI refused or the recovery gave up (`$2` is the
+/// given-up notice's kind), a question pending or answered and not yet handed
+/// back, a last worker a person's runtime stop expired (`$3` and `$4`; its
+/// expiry runs no checkpoint), and a last worker that planned again (its end
+/// never checkpoints its own group). Only jobs of the group's own space count
+/// as its lead, its open work or its planned-again child: another space's job
+/// never speaks for it. `$5` is the one conversation to look in, or null for
+/// all. The recovery below acts on these groups and a goal's next turn waits
+/// for them (`conversation_owes_final_lead`), so the two read one definition.
+const GROUPS_OWED_A_FINAL_LEAD: &str = "
+    select g.plan_group_id, g.trigger_job_id, g.conversation_id, g.completed_at
+    from (
+        select distinct on (w.plan_group_id) w.plan_group_id, w.id as trigger_job_id,
+               w.project_id, w.conversation_id, w.completed_at, w.status, w.outcome,
+               w.error_message, w.payload
+        from agent_jobs w
+        where w.agent_role = 'worker' and w.plan_group_id is not null
+          and w.status in ('completed','failed','canceled','cancelled','expired')
+          and w.completed_at > now() - ($1::bigint * interval '1 second')
+          and w.payload #>> '{metadata,multiAgentPlan,groupId}' = w.plan_group_id::text
+          and ($5::uuid is null or w.conversation_id = $5)
+        order by w.plan_group_id, w.completed_at desc, w.id desc
+    ) g
+    join projects p on p.id = g.project_id and p.status <> 'deleted'
+    join conversations c on c.id = g.conversation_id and c.project_id = g.project_id
+    where not exists (
+          select 1 from agent_jobs j
+          where j.plan_group_id = g.plan_group_id and j.project_id = g.project_id
+            and (j.status not in ('completed','failed','canceled','cancelled','expired')
+                or j.agent_role in ('lead_continuation','synthesis'))
+      )
+      and not exists (
+          select 1 from agent_user_input_requests q
+          where q.project_id = g.project_id and q.group_id = g.plan_group_id
+            and q.status in ('pending','answered')
+      )
+      and not exists (
+          select 1 from conversation_messages m
+          where m.project_id = g.project_id and m.conversation_id = g.conversation_id
+            and m.created_by is null and m.metadata->>'source' = 'controller'
+            and ((m.metadata->>'kind' = 'run_cancellation'
+                  and m.metadata #> '{details,stopRequested}' = 'true'::jsonb
+                  and m.metadata #> '{details,suppressedPlanGroupIds}'
+                      @> jsonb_build_array(g.plan_group_id::text))
+                or (m.metadata->>'kind' in ('managed_ai_hosted_runtime_required', $2)
+                    and m.metadata #>> '{multiAgentPlan,groupId}' = g.plan_group_id::text))
+      )
+      and not (g.status = 'failed' and g.outcome = 'expired'
+          and g.error_message = $3 and g.payload->>'requeuedReason' = any($4))
+      and not exists (
+          select 1 from agent_jobs child
+          where child.parent_job_id = g.trigger_job_id and child.project_id = g.project_id
+            and child.plan_group_id is distinct from g.plan_group_id
+      )";
+
+/// Whether a plan group of `conversation_id` is still owed its final lead
+/// (`GROUPS_OWED_A_FINAL_LEAD`), from the moment its workers end, so within
+/// the settlement's grace too. The settlement or the recovery below queues
+/// that lead; until then the team's turn is not over, and the conversation's
+/// goal does not start its next turn (`conversation_goals::ensure_idle`),
+/// which would move the conversation on before the summary.
+pub(crate) async fn conversation_owes_final_lead(
+    client: &impl tokio_postgres::GenericClient,
+    conversation_id: Uuid,
+) -> Result<bool, tokio_postgres::Error> {
+    let person_reasons: Vec<&str> = REQUEUE_REASONS_OF_A_PERSON.to_vec();
+    let query = format!("select exists ({GROUPS_OWED_A_FINAL_LEAD}) as owed");
+    let row = client
+        .query_one(
+            query.as_str(),
+            &[
+                &LOST_FINAL_CHECKPOINT_MAX_AGE_SECONDS,
+                &crate::multi_agent_plan::LEAD_CHECKPOINT_FAILED_CODE,
+                &REQUEUED_JOB_EXPIRED_MESSAGE,
+                &person_reasons,
+                &Some(conversation_id),
+            ],
+        )
+        .await?;
+    Ok(row.get("owed"))
+}
+
+/// The conversations with a group `recover_lost_final_plan_checkpoints` could
+/// try now: owed its lead and past the grace. The sweep reads every
+/// conversation, so the window test, which ticks it, first checks that no other
+/// test's group is among them.
+#[cfg(test)]
+pub(crate) async fn conversations_owing_a_lost_final_lead(
+    client: &impl tokio_postgres::GenericClient,
+) -> Result<Vec<Uuid>, tokio_postgres::Error> {
+    let person_reasons: Vec<&str> = REQUEUE_REASONS_OF_A_PERSON.to_vec();
+    let query = format!(
+        "select distinct g.conversation_id from ({GROUPS_OWED_A_FINAL_LEAD}) g
+         where g.completed_at < now() - ($6::bigint * interval '1 second')"
+    );
+    let rows = client
+        .query(
+            query.as_str(),
+            &[
+                &LOST_FINAL_CHECKPOINT_MAX_AGE_SECONDS,
+                &crate::multi_agent_plan::LEAD_CHECKPOINT_FAILED_CODE,
+                &REQUEUED_JOB_EXPIRED_MESSAGE,
+                &person_reasons,
+                &None::<Uuid>,
+                &LOST_FINAL_CHECKPOINT_GRACE_SECONDS,
+            ],
+        )
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
+/// The final lead is queued after the last worker's end commits, by its
+/// settlement (or by the checkpoint a cancellation or a sweep starts), so a
+/// restart or a dispatch error, which is only logged, loses it. Retry each
+/// group still owed its lead (`GROUPS_OWED_A_FINAL_LEAD`) once its workers
+/// all ended a while ago. The trigger is the group's last worker to end, as
+/// the lost settlement's was, and the group lock rechecks every candidate:
+/// this query grants no dispatch rights. When the conversation moved on after
+/// the workers ended (a person wrote in it, or another turn started there), a
+/// late lead would answer out of turn, so the person is told instead. What
+/// belongs to a turn received before they ended does not count, even when it
+/// happens after they end: a person's steer of that turn, a Reply to a
+/// worker's question (it carries the workers' prompt), a send queued before
+/// they ended, whose job, sent once they ended, keeps the time it was queued
+/// (`trigger_received_at`, which only the send queue backdates), and the jobs
+/// of a team such a turn planned, however deep the plans nest
+/// (`parent_job_id`), with a steer of them or a Reply to their questions. The
+/// lead waits while its agent has a job queued or running, for example that
+/// turn or another team's lead. A goal's next turn waits for the lead
+/// (`conversation_owes_final_lead`), so it never moves the conversation on
+/// first. A recovery that keeps failing is given up the same way.
+pub(crate) async fn recover_lost_final_plan_checkpoints(
+    state: &AppState,
+    tick: &mut TickConnection<'_>,
+) -> AnyResult<()> {
+    recover_lost_final_plan_checkpoints_within(
+        state,
+        tick,
+        LOST_FINAL_CHECKPOINTS_NEWEST_PER_TICK,
+        LOST_FINAL_CHECKPOINTS_OLDEST_PER_TICK,
+    )
+    .await
+}
+
+/// SQL that is true when the job `{job}` belongs to a turn received by the
+/// time group `g`'s workers ended: the job was received by then, or a job it
+/// descends from through team plans was (`parent_job_id`, followed however
+/// deep the plans nest). A team belongs to the turn that planned it. It tests
+/// the job's own receive time too, so a caller's filter on that time only
+/// narrows the jobs it runs for.
+fn belongs_to_a_turn_received_by_the_end(job: &str) -> String {
+    format!(
+        "exists (
+             with recursive planner(id) as (
+                 select {job}.id
+                 union
+                 select earlier.parent_job_id
+                 from planner join agent_jobs earlier on earlier.id = planner.id
+             )
+             select 1 from planner join agent_jobs earlier on earlier.id = planner.id
+             where coalesce(earlier.trigger_received_at, earlier.created_at) <= g.completed_at
+         )"
+    )
+}
+
+/// `recover_lost_final_plan_checkpoints` over the `newest` and the `oldest`
+/// groups owed a lead, oldest first, so of two teams whose leads wait for one
+/// agent the team that ended first is tried first.
+pub(crate) async fn recover_lost_final_plan_checkpoints_within(
+    state: &AppState,
+    tick: &mut TickConnection<'_>,
+    newest: i64,
+    oldest: i64,
+) -> AnyResult<()> {
+    let person_reasons: Vec<&str> = REQUEUE_REASONS_OF_A_PERSON.to_vec();
+    let message_belongs = belongs_to_a_turn_received_by_the_end("sent");
+    let job_belongs = belongs_to_a_turn_received_by_the_end("turn");
+    let query = format!(
+        "with owed as (
+             select * from ({GROUPS_OWED_A_FINAL_LEAD}) g
+             where g.completed_at < now() - ($6::bigint * interval '1 second')
+         ), tried as (
+             (select * from owed order by completed_at desc, trigger_job_id desc limit $7)
+             union
+             (select * from owed order by completed_at, trigger_job_id limit $8)
+         )
+         select g.trigger_job_id,
+                extract(epoch from now() - g.completed_at)::bigint as ended_seconds,
+                exists (
+                    select 1 from conversation_messages turn
+                    where turn.conversation_id = g.conversation_id and turn.role = 'user'
+                      and turn.created_by is not null and turn.created_at > g.completed_at
+                      and not exists (
+                          select 1 from agent_jobs sent
+                          where sent.conversation_id = g.conversation_id
+                            and sent.prompt_id = turn.prompt_id
+                            and {message_belongs}
+                      )
+                ) or exists (
+                    select 1 from agent_jobs turn
+                    where turn.conversation_id = g.conversation_id
+                      and coalesce(turn.trigger_received_at, turn.created_at) > g.completed_at
+                      and turn.plan_group_id is distinct from g.plan_group_id
+                      and not {job_belongs}
+                ) as moved_on
+         from tried g
+         order by g.completed_at, g.trigger_job_id"
+    );
+    let rows = tick
+        .client("lost final checkpoint recovery connection")
+        .await?
+        .query(
+            query.as_str(),
+            &[
+                &LOST_FINAL_CHECKPOINT_MAX_AGE_SECONDS,
+                &crate::multi_agent_plan::LEAD_CHECKPOINT_FAILED_CODE,
+                &REQUEUED_JOB_EXPIRED_MESSAGE,
+                &person_reasons,
+                &None::<Uuid>,
+                &LOST_FINAL_CHECKPOINT_GRACE_SECONDS,
+                &newest,
+                &oldest,
+            ],
+        )
+        .await
+        .context("load lost final plan checkpoints")?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    tick.release();
+    for row in rows {
+        let trigger_job_id: Uuid = row.get("trigger_job_id");
+        let ended_seconds: i64 = row.get("ended_seconds");
+        let give_up = if row.get::<_, bool>("moved_on") {
+            true
+        } else {
+            match crate::multi_agent_plan::recover_lost_final_checkpoint(state, trigger_job_id)
+                .await
+            {
+                Ok(true) => {
+                    info!(%trigger_job_id, "recovered a lost final lead checkpoint");
+                    false
+                }
+                Ok(false) => false,
+                Err((status, Json(error))) => {
+                    let code = error.code.as_deref();
+                    if code == Some("dispatch_lane_busy") {
+                        debug!(%trigger_job_id, "a lost final lead waits for its agent's lane");
+                    } else {
+                        warn!(
+                            %trigger_job_id,
+                            status = status.as_u16(),
+                            error = %error.message,
+                            "failed to recover a lost final lead checkpoint"
+                        );
+                    }
+                    // Otherwise the group stays a candidate and the next tick retries it.
+                    lost_final_checkpoint_gives_up(status, code, ended_seconds)
+                }
+            }
+        };
+        if give_up {
+            match crate::multi_agent_plan::give_up_lost_final_checkpoint(state, trigger_job_id)
+                .await
+            {
+                Ok(true) => info!(%trigger_job_id, "gave up a lost final lead checkpoint"),
+                Ok(false) => {}
+                Err((status, Json(error))) => warn!(
+                    %trigger_job_id,
+                    status = status.as_u16(),
+                    error = %error.message,
+                    "failed to give up a lost final lead checkpoint"
+                ),
+            }
+        }
     }
     Ok(())
 }
@@ -430,13 +769,16 @@ fn api_error_to_anyhow(context: &str, error: (StatusCode, Json<crate::ApiError>)
     anyhow::anyhow!("{context} ({status}): {}", body.message)
 }
 
-/// Refund the managed-AI reserve of a job that is ending without ever having
-/// run: a requeued job that expired (`refund_reason` "runtime_not_ready") or
-/// a queued job of a deleted space ("space_deleted"). A runtime stop requeues
-/// leased jobs too (`payload.requeuedAt` is stamped on both), and a job that
-/// was leased may already have spent a model turn, so the refund is gated on
-/// the same evidence `agent_complete` uses: never leased, no visible
-/// assistant message, no tool updates, and no usage adjustment on the ledger.
+/// Refund the managed-AI reserve of a job that is ending here without a
+/// completion: a requeued job that expired (`refund_reason`
+/// "runtime_not_ready") or a queued job of a deleted space ("space_deleted").
+/// A runtime stop requeues leased jobs too (`payload.requeuedAt` is stamped on
+/// both), and a job a runtime held may already have spent a model turn. Such
+/// a turn ends in a failure, and a failed turn costs nothing when it left the
+/// person nothing (crate::system_turns::turn_left_nothing): no reply or note
+/// and no step that worked. Its tokens never reached the ledger, so its
+/// reserve is all it was charged. A turn Instafy started by itself follows
+/// its own rule (crate::system_turns).
 /// Idempotent through the ledger key; runs in a savepoint so a ledger failure
 /// is logged and the caller's transaction still completes. Returns the org id
 /// when this call wrote the refund, for a `credits.updated` once the caller
@@ -450,6 +792,23 @@ pub(crate) async fn refund_managed_ai_reserve_for_expired_job(
     payload: &serde_json::Value,
     refund_reason: &str,
 ) -> AnyResult<Option<Uuid>> {
+    // A turn Instafy started by itself that ends here never ended with a
+    // reply, so it follows its own rule, even after a runtime held it: it
+    // costs nothing unless it left the person something else, or did
+    // something in the browser (crate::system_turns).
+    if crate::system_turns::system_turn_of(payload).is_some() {
+        return crate::system_turns::give_back_reserve_without_reply(
+            transaction,
+            project_id,
+            job_id,
+            run_id,
+            None,
+            None,
+            payload,
+        )
+        .await
+        .map_err(|error| api_error_to_anyhow("refund a turn Instafy started by itself", error));
+    }
     let managed_ai_used = payload
         .pointer("/metadata/managedAiUsed")
         .and_then(serde_json::Value::as_bool)
@@ -464,37 +823,29 @@ pub(crate) async fn refund_managed_ai_reserve_for_expired_job(
     else {
         return Ok(None);
     };
-    // The lease path increments lease_attempts and a stop-requeue does not
-    // reset it, so a non-zero count means a runtime held this job and may
-    // have called the model before the stop. That charge stands.
-    if lease_attempts > 0 {
-        debug!(
-            project_id = %project_id,
-            job_id = %job_id,
-            prompt_id = %prompt_id,
-            lease_attempts,
-            refund_reason,
-            "job was leased before; keeping its managed AI reserve"
-        );
-        return Ok(None);
-    }
-
     let savepoint = transaction
         .savepoint("managed_ai_refund")
         .await
         .context("failed to open managed AI refund savepoint")?;
     let mut refunded_org_id = None;
     let outcome: AnyResult<ManagedAiRefundOutcome> = async {
-        if crate::agent::run_has_visible_assistant_message(&savepoint, project_id, run_id)
-            .await
-            .map_err(|error| api_error_to_anyhow("check run output for managed AI refund", error))?
-            || crate::agent::count_job_model_tool_update_messages(&savepoint, project_id, job_id)
-                .await
-                .map_err(|error| {
-                    api_error_to_anyhow("count tool updates for managed AI refund", error)
-                })?
-                > 0
+        // The lease path increments lease_attempts and a stop-requeue does not
+        // reset it, so a non-zero count means a runtime held this job and may
+        // have called the model before the stop: what it left decides.
+        if !crate::system_turns::turn_left_nothing(
+            &savepoint, project_id, job_id, run_id, None, true,
+        )
+        .await
+        .map_err(|error| api_error_to_anyhow("read what an expired turn left", error))?
         {
+            debug!(
+                project_id = %project_id,
+                job_id = %job_id,
+                prompt_id = %prompt_id,
+                lease_attempts,
+                refund_reason,
+                "expired job left the person something; keeping its managed AI reserve"
+            );
             return Ok(ManagedAiRefundOutcome::NotRefundable);
         }
         let project = crate::projects::load_project_record(&savepoint, project_id)
@@ -509,6 +860,7 @@ pub(crate) async fn refund_managed_ai_reserve_for_expired_job(
             &org_id,
             None,
             &prompt_id,
+            job_id,
             refund_reason,
         )
         .await
@@ -604,15 +956,18 @@ pub(crate) async fn refund_managed_ai_reserve_for_expired_job(
 pub(super) struct SettledExpiredJobs {
     pub(super) job_input_state_updates: Vec<crate::send_intents::JobInputStateUpdate>,
     pub(super) refunded_org_ids: std::collections::BTreeSet<Uuid>,
+    pub(super) canceled_provider_requests: Vec<crate::provider_requests::ProviderRequestRecord>,
 }
 
 /// Finish jobs a sweep has just moved from `queued` to `failed` without a
-/// runtime ever running them: reject their unacknowledged inputs, fail their
+/// runtime running them now: reject their unacknowledged inputs, fail their
 /// runs (without this a run stays "in_progress" forever and Home lists it as
-/// live work), and give back a managed-AI reserve no model ever used.
+/// live work), cancel the open provider requests an earlier lease left, and
+/// give back the managed-AI reserve of a turn that left the person nothing.
 ///
 /// `rows` must carry `id, project_id, run_id, conversation_id, payload,
-/// error_message, lease_attempts` from the failing `update ... returning`, and
+/// error_message, lease_attempts, grant_ids` from the failing
+/// `update ... returning`, and
 /// this must run in that update's transaction. `kind` only labels errors.
 pub(super) async fn settle_expired_queued_jobs(
     transaction: &mut tokio_postgres::Transaction<'_>,
@@ -672,9 +1027,10 @@ pub(super) async fn settle_expired_queued_jobs(
             .await;
         }
 
-        // No runtime picked the job up. If none ever had it, a managed-AI
-        // prompt it carried never reached a model: give the credit and daily
-        // slot back.
+        // No runtime picked the job up again, so the turn ends in a failure.
+        // A managed-AI prompt it carried costs nothing when the turn left the
+        // person nothing (it never ran, or ran without anything to show):
+        // give the credit and daily slot back.
         let lease_attempts: i32 = row.get("lease_attempts");
         if let Some(org_id) = refund_managed_ai_reserve_for_expired_job(
             transaction,
@@ -690,9 +1046,28 @@ pub(super) async fn settle_expired_queued_jobs(
             refunded_org_ids.insert(org_id);
         }
     }
+    let granted_job_ids: Vec<Uuid> = rows
+        .iter()
+        .filter(|row| row.get::<_, Option<Vec<Uuid>>>("grant_ids").is_some())
+        .map(|row| row.get("id"))
+        .collect();
+    let canceled_provider_requests =
+        crate::provider_requests::cancel_open_provider_requests_for_jobs(
+            transaction,
+            &granted_job_ids,
+            false,
+        )
+        .await
+        .map_err(|(status, Json(error))| {
+            anyhow::anyhow!(
+                "failed to cancel the provider requests of expired {kind} jobs ({status}): {}",
+                error.message
+            )
+        })?;
     Ok(SettledExpiredJobs {
         job_input_state_updates,
         refunded_org_ids,
+        canceled_provider_requests,
     })
 }
 
@@ -719,8 +1094,12 @@ pub(super) struct FailedQueuedJobs {
 /// tagged `kind`, so whoever sent the work sees why it never started. The
 /// message also names the reason a stop requeued the job, if one did
 /// (`interruptionReason`). `rows` must also carry `session_id` and
-/// `prompt_id`. Publish the result with [`publish_failed_queued_jobs`] once
-/// the transaction commits.
+/// `prompt_id`, and `engine` and `claude_code_login_id` wherever they may hold
+/// a local-engine turn: its message also carries `aiAccessMode:
+/// "claude-code"`, the Claude Code login its lease took, and `kind` as its
+/// `claudeCodeFailure`, which its author's Studio words
+/// (crate::claude_code_lane::stamp_failure). Publish the result with
+/// [`publish_failed_queued_jobs`] once the transaction commits.
 pub(super) async fn settle_failed_queued_jobs_with_message(
     transaction: &mut tokio_postgres::Transaction<'_>,
     rows: &[tokio_postgres::Row],
@@ -761,6 +1140,19 @@ pub(super) async fn settle_failed_queued_jobs_with_message(
         {
             metadata["interruptionReason"] =
                 json!(super::run_interruptions::interruption_reason_token(reason));
+        }
+        // A row without the column is not a local-engine turn's.
+        let local_engine = row
+            .try_get::<_, Option<String>>("engine")
+            .ok()
+            .flatten()
+            .is_some();
+        if let (true, Some(map)) = (local_engine, metadata.as_object_mut()) {
+            let login = row
+                .try_get::<_, Option<Uuid>>("claude_code_login_id")
+                .ok()
+                .flatten();
+            crate::claude_code_lane::stamp_failure(map, kind, login);
         }
         let recorded = crate::conversations::record_controller_assistant_message(
             transaction,
@@ -805,12 +1197,12 @@ pub(super) async fn publish_failed_queued_jobs(state: &AppState, failed: FailedQ
         &failed.settled.job_input_state_updates,
     );
     publish_credits_updated_for_orgs(state, failed.settled.refunded_org_ids).await;
+    crate::provider_requests::publish_canceled_provider_requests(
+        state,
+        &failed.settled.canceled_provider_requests,
+    );
     for message_row in &failed.conversation_messages {
         crate::conversations::publish_conversation_message_event(&state.events, message_row);
-        crate::notifications::enqueue_message_push_notifications(
-            state.clone(),
-            message_row.clone(),
-        );
     }
 
     let mut conversations = std::collections::BTreeSet::new();
@@ -856,7 +1248,7 @@ pub(super) async fn publish_failed_queued_jobs(state: &AppState, failed: FailedQ
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn publish_failed_run(
+pub(super) async fn publish_failed_run(
     state: &AppState,
     project_id: Uuid,
     run_id: Uuid,
@@ -1044,6 +1436,9 @@ async fn load_platform_jobs_stranded_on_private_runtimes(
                  where aj.status = 'queued'
                    and aj.credential_id is null
                    and lower(btrim(coalesce(aj.intent, ''))) <> 'terminal_command'
+                   -- A local-engine turn has no credential but is not
+                   -- Instafy AI: its own computer leases it.
+                   and aj.engine is null
                    and aj.created_at < now() - ($1::bigint * interval '1 second')
              )
              select pj.id,
@@ -1127,8 +1522,10 @@ async fn fail_stranded_platform_jobs(
                and aj.status = 'queued'
                and aj.credential_id is null
                and lower(btrim(coalesce(aj.intent, ''))) <> 'terminal_command'
+               and aj.engine is null
              returning aj.id, aj.project_id, aj.run_id, aj.conversation_id, aj.session_id,
-                       aj.prompt_id, aj.payload, aj.error_message, aj.lease_attempts",
+                       aj.prompt_id, aj.payload, aj.error_message, aj.lease_attempts,
+                       aj.grant_ids",
             &[&job_ids, &target_runtime_ids, &message],
         )
         .await
@@ -1157,6 +1554,374 @@ async fn fail_stranded_platform_jobs(
     Ok(Some(failed))
 }
 
+const START_BY_PASSED_CODE: &str = "start_by_passed";
+/// What a turn that runs only once says when no machine started it within its
+/// minute. The CLI and the conversation history show it as stored, and so does
+/// the Studio for a turn that holds device grants, while it reads plainly
+/// (`inlineGenericFailureText`). The Studio words a local-engine turn's failure
+/// by its code instead (`claudeCodeTurnPresentation.ts`).
+const START_BY_PASSED_MESSAGE: &str = "This turn didn't run: it had to start by a set time, and no machine started it in time. Send it again if you still want it.";
+const RUN_ONCE_INTERRUPTED_CODE: &str = "run_once_interrupted";
+/// What a turn that runs only once says when a lease of it ended: its machine
+/// stopped, or stopped renewing it. Shown as [`START_BY_PASSED_MESSAGE`] is.
+const RUN_ONCE_INTERRUPTED_MESSAGE: &str = "This turn stopped and won't run again: it may run only once, and its machine stopped while it ran. Send it again if you still want it.";
+
+/// Fails the queued jobs that run only once, holding device grants or running
+/// on their person's own engine, that the lease will never hand out
+/// (`device_grants::run_once_job_cannot_start`): one a lease of which ended,
+/// as `run_once_interrupted`, and a granted one past its minute to start, as
+/// `start_by_passed`. A local-engine turn that never started is never late:
+/// it waits for its person's computer (crate::claude_code_lane). Their open provider requests are canceled with them. A
+/// tick with nothing to fail runs one update, on the tick's connection.
+async fn fail_jobs_that_can_no_longer_start(
+    state: &AppState,
+    tick: &mut TickConnection<'_>,
+) -> AnyResult<()> {
+    let mut transaction = tick
+        .client("failed to acquire connection for jobs that can no longer start")
+        .await?
+        .transaction()
+        .await
+        .context("failed to start failing jobs that can no longer start")?;
+    let rows = transaction
+        .query(
+            concat!(
+                "update agent_jobs
+             set status = 'failed',
+                 outcome = 'failed',
+                 error_message = case when lease_attempts > 0 then $1 else $2 end,
+                 completed_at = now(),
+                 active_input_ready_runtime_id = null,
+                 active_input_ready_expires_at = null,
+                 active_input_ready_turn_id = null,
+                 updated_at = now()
+             where status = 'queued' and ",
+                crate::device_grants::run_once_job_cannot_start!("$3"),
+                "
+             returning id, project_id, run_id, conversation_id, session_id, prompt_id,
+                       payload, error_message, lease_attempts, grant_ids, engine,
+                       claude_code_login_id"
+            ),
+            &[
+                &RUN_ONCE_INTERRUPTED_MESSAGE,
+                &START_BY_PASSED_MESSAGE,
+                &crate::device_grants::GRANTED_TURN_START_WITHIN_SECONDS,
+            ],
+        )
+        .await
+        .context("failed to fail jobs that can no longer start")?;
+    if rows.is_empty() {
+        transaction
+            .rollback()
+            .await
+            .context("failed to close an empty failing of jobs that can no longer start")?;
+        return Ok(());
+    }
+    let (interrupted, late): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .partition(|row| row.get::<_, i32>("lease_attempts") > 0);
+    let mut failed = Vec::new();
+    for (rows, code, message) in [
+        (
+            interrupted,
+            RUN_ONCE_INTERRUPTED_CODE,
+            RUN_ONCE_INTERRUPTED_MESSAGE,
+        ),
+        (late, START_BY_PASSED_CODE, START_BY_PASSED_MESSAGE),
+    ] {
+        if !rows.is_empty() {
+            failed.push(
+                settle_failed_queued_jobs_with_message(
+                    &mut transaction,
+                    &rows,
+                    "undeliverable",
+                    code,
+                    "failed",
+                    message,
+                )
+                .await?,
+            );
+        }
+    }
+    transaction
+        .commit()
+        .await
+        .context("failed to commit failing jobs that can no longer start")?;
+    // Publishing reads runs and credits on connections of its own.
+    tick.release();
+    for failed in failed {
+        publish_failed_queued_jobs(state, failed).await;
+    }
+    Ok(())
+}
+
+/// Fails every leased local-engine turn (crate::claude_code_lane) whose lease
+/// has expired, whatever its space's activity, as `run_once_interrupted`: its
+/// computer stopped renewing it (it slept, or its Instafy stopped), the
+/// heartbeat refuses to renew it now, and nothing runs it again. The idle
+/// release requeues an expired lease only in a space this process holds as
+/// idle, and the run-once sweep fails such a requeued turn the same way. Its
+/// failure message carries what its author's Studio words it by. A tick with
+/// nothing to fail runs one statement, on the tick's connection.
+async fn fail_claude_code_turns_whose_lease_expired(
+    state: &AppState,
+    tick: &mut TickConnection<'_>,
+) -> AnyResult<()> {
+    let mut transaction = tick
+        .client("failed to acquire connection for expired local-engine turns")
+        .await?
+        .transaction()
+        .await
+        .context("failed to start failing expired local-engine turns")?;
+    // Locks the jobs in id order, as the idle release and a space delete lock
+    // theirs, so it cannot deadlock with either.
+    let rows = transaction
+        .query(
+            "with expired as (
+                 select id from agent_jobs
+                  where status = 'leased'
+                    and engine is not null
+                    and (lease_expires_at is null or lease_expires_at <= statement_timestamp())
+                  order by id
+                  for update
+             )
+             update agent_jobs jobs
+             set status = 'failed',
+                 outcome = 'failed',
+                 error_message = $1,
+                 completed_at = now(),
+                 lease_expires_at = null,
+                 active_input_ready_runtime_id = null,
+                 active_input_ready_expires_at = null,
+                 active_input_ready_turn_id = null,
+                 updated_at = now()
+             from expired
+             where jobs.id = expired.id
+             returning jobs.id, jobs.project_id, jobs.run_id, jobs.conversation_id,
+                       jobs.session_id, jobs.prompt_id, jobs.payload, jobs.error_message,
+                       jobs.lease_attempts, jobs.grant_ids, jobs.engine,
+                       jobs.claude_code_login_id",
+            &[&RUN_ONCE_INTERRUPTED_MESSAGE],
+        )
+        .await
+        .context("failed to fail expired local-engine turns")?;
+    if rows.is_empty() {
+        transaction
+            .rollback()
+            .await
+            .context("failed to close an empty failing of expired local-engine turns")?;
+        return Ok(());
+    }
+    let failed = settle_failed_queued_jobs_with_message(
+        &mut transaction,
+        &rows,
+        "interrupted local-engine",
+        RUN_ONCE_INTERRUPTED_CODE,
+        "failed",
+        RUN_ONCE_INTERRUPTED_MESSAGE,
+    )
+    .await?;
+    transaction
+        .commit()
+        .await
+        .context("failed to commit failing expired local-engine turns")?;
+    // Publishing reads runs and credits on connections of its own.
+    tick.release();
+    for (project_id, job_id, _, _) in &failed.jobs {
+        info!(
+            %job_id,
+            %project_id,
+            "failed a local-engine turn whose lease expired; it runs only once"
+        );
+    }
+    publish_failed_queued_jobs(state, failed).await;
+    Ok(())
+}
+
+/// How long [`repair_stopped_claude_code_turns`] leaves a turn to the write
+/// its stop started (`stop::finish_failed_claude_code_turn`): longer than
+/// that write's tries can take, three waits of up to 10 s for a pool
+/// connection and the backoff between them.
+const STOPPED_CLAUDE_CODE_TURN_REPAIR_GRACE_SECONDS: i64 = 60;
+/// A turn a stop failed longer ago than this is no longer repaired.
+const STOPPED_CLAUDE_CODE_TURN_REPAIR_MAX_AGE_SECONDS: i64 = 24 * 60 * 60;
+/// The most turns one tick repairs, the oldest first.
+const STOPPED_CLAUDE_CODE_TURN_REPAIRS_PER_TICK: i64 = 32;
+
+/// Writes the end of each local-engine turn (crate::claude_code_lane) a
+/// runtime stop failed whose own write never committed. A stop fails only the
+/// turn's job, and once it commits a task of its own writes the run's
+/// failure, its Home row and its failure message
+/// (`stop::record_failed_claude_code_turn`). If the controller exits before
+/// that write commits, or the database refuses every try, nothing else would
+/// end the run: Home would list it as live work for good, its turn row would
+/// keep running, and Stop refuses its job, which is no longer queued or
+/// leased. A turn past the grace whose run is still unfinished is written
+/// here, one try per tick, and published once its write commits; a write
+/// that finds the turn's message already there records nothing twice.
+///
+/// Off while local-engine turns are on for nobody: then no such turn starts,
+/// and a deployment that never had one runs no query for it. The query reads
+/// `agent_jobs_stopped_claude_code_turn_recovery_idx`, which holds only failed
+/// engine jobs. A tick with nothing to repair runs one query, on the tick's
+/// connection.
+async fn repair_stopped_claude_code_turns(
+    state: &AppState,
+    tick: &mut TickConnection<'_>,
+) -> AnyResult<()> {
+    if !state.config.claude_code_lane.0.on() {
+        return Ok(());
+    }
+    let rows = tick
+        .client("failed to acquire connection for stopped local-engine turns")
+        .await?
+        .query(
+            "select j.id, j.project_id, j.run_id, j.conversation_id, j.session_id,
+                    j.prompt_id, j.payload, j.claude_code_login_id
+               from agent_jobs j
+               join runs r on r.id = j.run_id
+              where j.engine is not null
+                and j.status = 'failed'
+                and j.error_message = $1
+                and j.completed_at < now() - ($2::bigint * interval '1 second')
+                and j.completed_at > now() - ($3::bigint * interval '1 second')
+                and r.status in ('queued', 'in_progress', 'awaiting_approval')
+              order by j.completed_at, j.id
+              limit $4",
+            &[
+                &crate::claude_code_lane::MACHINE_STOPPED_MESSAGE,
+                &STOPPED_CLAUDE_CODE_TURN_REPAIR_GRACE_SECONDS,
+                &STOPPED_CLAUDE_CODE_TURN_REPAIR_MAX_AGE_SECONDS,
+                &STOPPED_CLAUDE_CODE_TURN_REPAIRS_PER_TICK,
+            ],
+        )
+        .await
+        .context("failed to load stopped local-engine turns")?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    // Each write, and the publish after it, takes connections of its own.
+    tick.release();
+    for row in &rows {
+        let turn = super::stop::FailedClaudeCodeTurn::from_job_row(row);
+        match super::stop::write_and_publish_failed_claude_code_turn(state, &turn).await {
+            Ok(true) => info!(
+                job_id = %turn.job_id,
+                project_id = %turn.project_id,
+                "wrote the end of a local-engine turn a runtime stop failed, which its stop never wrote"
+            ),
+            Ok(false) => {}
+            // The turn stays a candidate, and the next tick tries it again.
+            Err((status, Json(error))) => warn!(
+                job_id = %turn.job_id,
+                status = status.as_u16(),
+                error = %error.message,
+                "failed to write the end of a local-engine turn a runtime stop failed"
+            ),
+        }
+    }
+    Ok(())
+}
+
+/// How long [`repair_stopped_browser_turns`] leaves a turn to the write its
+/// stop started (`stop::finish_failed_browser_turn`): longer than that
+/// write's tries can take, as for a local-engine turn.
+const STOPPED_BROWSER_TURN_REPAIR_GRACE_SECONDS: i64 = 60;
+/// A turn a stop failed longer ago than this is no longer repaired.
+const STOPPED_BROWSER_TURN_REPAIR_MAX_AGE_SECONDS: i64 = 24 * 60 * 60;
+/// The most turns one tick repairs, the oldest first.
+const STOPPED_BROWSER_TURN_REPAIRS_PER_TICK: i64 = 32;
+
+/// The Personal and Shared Browser turns a runtime stop failed whose run is
+/// still unfinished: failed with one of `$1`, the stops' sentences, between
+/// `$3` and `$2` seconds ago, the oldest first, `$4` at most. The query
+/// repeats the predicate of `agent_jobs_stopped_browser_turn_recovery_idx`
+/// word for word (`stop::stopped_browser_turn_predicate`), so it reads only
+/// that index's failed browser jobs, and `agent_jobs` is its only table with
+/// a `payload` column.
+fn stopped_browser_turns_to_repair_sql() -> String {
+    format!(
+        "select id, project_id, run_id, conversation_id, session_id, prompt_id, payload,
+                error_message
+           from agent_jobs
+          where {}
+            and error_message = any($1)
+            and completed_at < now() - ($2::bigint * interval '1 second')
+            and completed_at > now() - ($3::bigint * interval '1 second')
+            and exists (
+                select 1 from runs
+                 where runs.id = agent_jobs.run_id
+                   and runs.status in ('queued', 'in_progress', 'awaiting_approval')
+            )
+          order by completed_at, id
+          limit $4",
+        super::stop::stopped_browser_turn_predicate()
+    )
+}
+
+/// Writes the end of each Personal or Shared Browser turn a runtime stop
+/// failed whose own write never committed. A stop fails only the turn's job,
+/// and once it commits a task of its own ends the run and gives back a
+/// reserve the turn left nothing for (`stop::record_failed_browser_turn`). If
+/// the controller exits before that write commits, or the database refuses
+/// every try, nothing else would end the run: Home would list it as live work
+/// for good, the run would hold its space as watched, and no one would hear
+/// it failed. A turn past the grace whose run is still unfinished is written
+/// here, one try per tick, and published once its write commits; a write
+/// that finds the run already ended writes nothing twice. Always on: browser
+/// turns have no switch. A tick with nothing to repair runs one query, on the
+/// tick's connection, through `agent_jobs_stopped_browser_turn_recovery_idx`.
+async fn repair_stopped_browser_turns(
+    state: &AppState,
+    tick: &mut TickConnection<'_>,
+) -> AnyResult<()> {
+    let sentences = vec![
+        super::stop::PERSONAL_BROWSER_DISCONNECTED_ERROR,
+        super::stop::SHARED_BROWSER_DISCONNECTED_ERROR,
+    ];
+    let rows = tick
+        .client("failed to acquire connection for stopped browser turns")
+        .await?
+        .query(
+            stopped_browser_turns_to_repair_sql().as_str(),
+            &[
+                &sentences,
+                &STOPPED_BROWSER_TURN_REPAIR_GRACE_SECONDS,
+                &STOPPED_BROWSER_TURN_REPAIR_MAX_AGE_SECONDS,
+                &STOPPED_BROWSER_TURN_REPAIRS_PER_TICK,
+            ],
+        )
+        .await
+        .context("failed to load stopped browser turns")?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    // Each write, and the publish after it, takes connections of its own.
+    tick.release();
+    for turn in rows
+        .iter()
+        .filter_map(super::stop::FailedBrowserTurn::of_stopped_job_row)
+    {
+        match super::stop::write_and_publish_failed_browser_turn(state, &turn).await {
+            Ok(true) => info!(
+                job_id = %turn.job_id,
+                project_id = %turn.project_id,
+                session_id = ?turn.session_id,
+                "ended the run of a browser turn a runtime stop failed, which its stop never ended"
+            ),
+            Ok(false) => {}
+            // The turn stays a candidate, and the next tick tries it again.
+            Err((status, Json(error))) => warn!(
+                job_id = %turn.job_id,
+                status = status.as_u16(),
+                error = %error.message,
+                "failed to end the run of a browser turn a runtime stop failed"
+            ),
+        }
+    }
+    Ok(())
+}
+
 /// Jobs requeued by a runtime stop expire if nothing resumes them promptly.
 /// Without this, a job killed by credit exhaustion re-runs from scratch
 /// whenever a runtime next appears — even days later — duplicating side
@@ -1176,6 +1941,16 @@ async fn fail_stranded_platform_jobs(
 /// (`send_queue::spawn_send_queue_recovery_sweep`) sends a failed entry; its
 /// owner can send it now or remove it. A message queued after the Stop asks
 /// again and goes out as usual.
+///
+/// A later turn of the same message that never started and still waited for
+/// an expired one (`agent_jobs.after_job_ids`, [`crate::message_turns`]) is
+/// given up with it, in the same transaction and with the same words. A stop
+/// leaves such a turn without a stamp of its own, so nothing else would end
+/// it: it would start by itself whenever a runtime next appeared, after its
+/// sender was told to send the message again. It takes the stamp of the turn
+/// it waited for, so it ends for the same reason, and what holds after a
+/// person's stop holds for it too. A Claude Code turn is left queued: it waits
+/// for its person's computer by the lane's own rules.
 pub(crate) async fn expire_stale_requeued_jobs(
     state: &AppState,
     tick: &mut TickConnection<'_>,
@@ -1215,7 +1990,7 @@ pub(crate) async fn expire_stale_requeued_jobs(
 
     // Only expire jobs with no live runtime to run them: a stamped job merely
     // waiting behind a busy, healthy runtime will be leased normally.
-    let rows = transaction
+    let mut rows = transaction
         .query(
             &format!(
                 "update agent_jobs
@@ -1238,7 +2013,7 @@ pub(crate) async fn expire_stale_requeued_jobs(
                    )
                    {skip_work_waiting_on_the_limit}
                  returning id, project_id, run_id, conversation_id, session_id, prompt_id,
-                           payload, error_message, lease_attempts,
+                           payload, error_message, lease_attempts, grant_ids,
                            (payload ->> 'requeuedAt')::timestamptz as requeued_at"
             ),
             &[
@@ -1255,6 +2030,54 @@ pub(crate) async fn expire_stale_requeued_jobs(
             .context("failed to close an empty requeued job expiry")?;
         return Ok(());
     }
+
+    // The later turns of the same message that never started and still waited
+    // for one given up above. One pass reaches them all: such a turn waits
+    // for every earlier turn of its message, not only for the one before it
+    // (crate::message_turns). Each takes the stamp of the turn it waited
+    // for, the latest if several were given up, so everything below treats
+    // it as that turn. A Claude Code turn is the lane's to end, not this
+    // sweep's.
+    let given_up: Vec<Uuid> = rows.iter().map(|row| row.get("id")).collect();
+    rows.extend(
+        transaction
+            .query(
+                "update agent_jobs
+                 set status = 'failed',
+                     outcome = 'expired',
+                     error_message = $2,
+                     completed_at = now(),
+                     active_input_ready_runtime_id = null,
+                     active_input_ready_expires_at = null,
+                     active_input_ready_turn_id = null,
+                     payload = payload || coalesce(
+                         (
+                             select jsonb_strip_nulls(jsonb_build_object(
+                                        'requeuedAt', earlier.payload -> 'requeuedAt',
+                                        'requeuedReason', earlier.payload -> 'requeuedReason'
+                                    ))
+                             from agent_jobs earlier
+                             where earlier.id = any(agent_jobs.after_job_ids)
+                               and earlier.id = any($1::uuid[])
+                             order by (earlier.payload ->> 'requeuedAt')::timestamptz desc,
+                                      earlier.id
+                             limit 1
+                         ),
+                         '{}'::jsonb
+                     ),
+                     updated_at = now()
+                 where status = 'queued'
+                   and lease_attempts = 0
+                   and engine is null
+                   and after_job_ids && $1::uuid[]
+                 returning id, project_id, run_id, conversation_id, session_id, prompt_id,
+                           payload, error_message, lease_attempts, grant_ids,
+                           (payload ->> 'requeuedAt')::timestamptz as requeued_at",
+                &[&given_up, &REQUEUED_JOB_EXPIRED_MESSAGE],
+            )
+            .await
+            .context("failed to expire the turns that waited for a stale requeued job")?,
+    );
 
     let mut failed = settle_failed_queued_jobs_with_message(
         &mut transaction,
@@ -1365,7 +2188,8 @@ pub(crate) async fn settle_plan_agents_out_of_team_time(
                    and coalesce(aj.agent_role, aj.payload #>> '{{metadata,multiAgentPlan,role}}', '') = 'worker'
                    and {out_of_time}
                  returning aj.id, aj.project_id, aj.run_id, aj.conversation_id, aj.session_id,
-                           aj.prompt_id, aj.payload, aj.error_message, aj.lease_attempts",
+                           aj.prompt_id, aj.payload, aj.error_message, aj.lease_attempts,
+                           aj.grant_ids",
                 out_of_time = crate::multi_agent_plan::team_clock::out_of_time_sql("aj"),
             ),
             &[&TEAM_TIME_BUDGET_NOT_STARTED_MESSAGE],
@@ -3001,12 +3825,152 @@ pub(super) async fn stop_runtimes_of_deleted_projects(
 #[cfg(test)]
 mod tests {
     use super::{
-        runtime_heartbeat_stale_for_queued_recovery, should_recover_stuck_queued_runtime,
-        should_request_runtime_recovery, AUTO_STOP_STALE_RUNTIMES_QUERY,
+        lost_final_checkpoint_gives_up, runtime_heartbeat_stale_for_queued_recovery,
+        should_recover_stuck_queued_runtime, should_request_runtime_recovery,
+        stopped_browser_turns_to_repair_sql, AUTO_STOP_STALE_RUNTIMES_QUERY,
     };
+    use axum::http::StatusCode;
     use chrono::Duration as ChronoDuration;
     use chrono::Utc;
     use uuid::Uuid;
+
+    /// The repair of stopped browser turns repeats its index's predicate
+    /// (`stop::stopped_browser_turn_predicate`, which a test holds the
+    /// migration to) and reads `agent_jobs` alone outside the run check, so
+    /// the predicate's `payload` and `status` are the job's.
+    #[test]
+    fn the_stopped_browser_turn_repair_reads_its_index() {
+        let query = stopped_browser_turns_to_repair_sql();
+        let predicate = super::super::stop::stopped_browser_turn_predicate();
+        assert!(query.contains(&format!("where {predicate}\n")), "{query}");
+        assert!(query.contains("from agent_jobs\n"), "{query}");
+        assert!(
+            query.contains("where runs.id = agent_jobs.run_id"),
+            "{query}"
+        );
+    }
+
+    /// The database plans the repair of stopped browser turns, as the sweep
+    /// sends it and with its parameters, on
+    /// `agent_jobs_stopped_browser_turn_recovery_idx`, so an idle tick never
+    /// scans every failed job. A database without that index's migration
+    /// (`20261114112320_agent_jobs_stopped_browser_turn_recovery_idx.sql`)
+    /// fails here. Sequential scans are off for this plan alone: the test
+    /// database's tables are too small for any index to look cheaper. Sorts
+    /// are off too. `agent_jobs_status_idx` also finds failed jobs, and with
+    /// the statistics other tests leave behind, reading it and then sorting
+    /// sometimes looked cheaper, so the test failed now and then. Only the
+    /// partial index yields `completed_at, id` order without a sort, so with
+    /// sorts off the plan comes from it whatever the statistics, and a
+    /// database without it still plans a sort and fails here.
+    #[tokio::test]
+    async fn the_stopped_browser_turn_repair_is_planned_on_its_index() -> anyhow::Result<()> {
+        let pool =
+            crate::tests::require_origin_test_pool("stopped browser turn repair plan test").await?;
+        let mut connection = pool.get().await?;
+        let transaction = connection.transaction().await?;
+        transaction
+            .batch_execute("set local enable_seqscan = off; set local enable_sort = off")
+            .await?;
+        let sentences = vec![
+            super::super::stop::PERSONAL_BROWSER_DISCONNECTED_ERROR,
+            super::super::stop::SHARED_BROWSER_DISCONNECTED_ERROR,
+        ];
+        let plan = transaction
+            .query(
+                format!("explain {}", stopped_browser_turns_to_repair_sql()).as_str(),
+                &[
+                    &sentences,
+                    &super::STOPPED_BROWSER_TURN_REPAIR_GRACE_SECONDS,
+                    &super::STOPPED_BROWSER_TURN_REPAIR_MAX_AGE_SECONDS,
+                    &super::STOPPED_BROWSER_TURN_REPAIRS_PER_TICK,
+                ],
+            )
+            .await?
+            .iter()
+            .map(|row| row.get::<_, String>(0))
+            .collect::<Vec<_>>()
+            .join("\n");
+        transaction.rollback().await?;
+        assert!(
+            plan.contains("agent_jobs_stopped_browser_turn_recovery_idx"),
+            "{plan}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_lost_final_lead_is_given_up_soon_when_refused_and_late_when_it_may_pass() {
+        let minutes = |m: i64| m * 60;
+        assert!(!lost_final_checkpoint_gives_up(
+            StatusCode::FORBIDDEN,
+            None,
+            minutes(9)
+        ));
+        assert!(lost_final_checkpoint_gives_up(
+            StatusCode::FORBIDDEN,
+            None,
+            minutes(10)
+        ));
+        assert!(!lost_final_checkpoint_gives_up(
+            StatusCode::CONFLICT,
+            None,
+            minutes(9)
+        ));
+        assert!(lost_final_checkpoint_gives_up(
+            StatusCode::CONFLICT,
+            None,
+            minutes(10)
+        ));
+        // A pool timeout or database error after an outage is retried, not reported.
+        assert!(!lost_final_checkpoint_gives_up(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            None,
+            minutes(10)
+        ));
+        assert!(!lost_final_checkpoint_gives_up(
+            StatusCode::SERVICE_UNAVAILABLE,
+            None,
+            minutes(59)
+        ));
+        assert!(lost_final_checkpoint_gives_up(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            None,
+            minutes(60)
+        ));
+        // A lead whose agent is still answering a queued send waits for it as long.
+        assert!(!lost_final_checkpoint_gives_up(
+            StatusCode::CONFLICT,
+            Some("dispatch_lane_busy"),
+            minutes(59)
+        ));
+        assert!(lost_final_checkpoint_gives_up(
+            StatusCode::CONFLICT,
+            Some("dispatch_lane_busy"),
+            minutes(60)
+        ));
+        // Any other coded refusal is a refusal.
+        assert!(lost_final_checkpoint_gives_up(
+            StatusCode::CONFLICT,
+            Some("managed_ai_hosted_runtime_required"),
+            minutes(10)
+        ));
+    }
+
+    /// A local-engine turn these sweeps fail carries the sweep's code as its
+    /// `claudeCodeFailure` (crate::claude_code_lane::stamp_failure), which
+    /// Studio words from runtime-contracts' list of stop and sweep codes.
+    #[test]
+    fn the_run_once_codes_are_the_lanes_shared_ones() {
+        use runtime_contracts::claude_code_lane::{
+            RUN_ONCE_INTERRUPTED, STOP_AND_SWEEP_FAILURE_CODES,
+        };
+        assert_eq!(super::RUN_ONCE_INTERRUPTED_CODE, RUN_ONCE_INTERRUPTED);
+        // A lane turn that never started waits for its person's computer
+        // (docs/Local-Engine-Turns.md 11.7): only a device-grant job is ever
+        // late, so `start_by_passed` is no lane code.
+        assert!(!STOP_AND_SWEEP_FAILURE_CODES.contains(&super::START_BY_PASSED_CODE));
+    }
 
     #[tokio::test]
     async fn stale_runtime_selector_excludes_removed_rows() -> anyhow::Result<()> {
@@ -3057,6 +4021,66 @@ mod tests {
     #[test]
     fn runtime_recovery_not_requested_without_requeued_jobs() {
         assert!(!should_request_runtime_recovery(0));
+    }
+
+    /// The send queue shows this reason word for word, so it says machine, as
+    /// the Studio does (docs/Runtime-Machines.md, "The model"), and keeps both
+    /// things its sender can do.
+    #[test]
+    fn a_message_a_stop_held_says_the_machine_was_stopped() {
+        let reason = super::HELD_BEHIND_A_STOPPED_TURN_MESSAGE;
+        assert!(reason.contains("the machine was stopped"), "{reason}");
+        assert!(!reason.to_lowercase().contains("runtime"), "{reason}");
+        assert!(reason.contains("Send it now"), "{reason}");
+        assert!(reason.contains("remove it"), "{reason}");
+    }
+
+    /// The CLI and the conversation history show these as stored, and the
+    /// Studio does too for a turn that holds device grants, but only while it
+    /// reads plainly: no plumbing word such as "workspace", "request" or
+    /// "provider", and at most 240 characters (`inlineGenericFailureText` in
+    /// runFailurePresentation.ts). They say machine, as the Studio does
+    /// (docs/Runtime-Machines.md, "The model"), keep what their sender can
+    /// do, and keep the words the device-grant and local-engine tests find
+    /// them by.
+    #[test]
+    fn run_once_failures_say_machine_and_read_plainly() {
+        for message in [
+            super::START_BY_PASSED_MESSAGE,
+            super::RUN_ONCE_INTERRUPTED_MESSAGE,
+        ] {
+            let lower = message.to_lowercase();
+            assert!(lower.contains("machine"), "{message}");
+            for word in [
+                "runtime",
+                "cloud",
+                "project",
+                "workspace",
+                "request",
+                "provider",
+            ] {
+                assert!(!lower.contains(word), "{message}");
+            }
+            assert!(message.chars().count() <= 240, "{message}");
+            assert!(
+                message.ends_with("Send it again if you still want it."),
+                "{message}"
+            );
+        }
+        assert!(super::START_BY_PASSED_MESSAGE.contains("start by a set time"));
+        assert!(super::RUN_ONCE_INTERRUPTED_MESSAGE.contains("may run only once"));
+    }
+
+    /// `GROUPS_OWED_A_FINAL_LEAD` finds a last worker a person's stop expired
+    /// by this exact stored text, on every controller, an older one in a
+    /// blue/green overlap included, so it changes only after a release whose
+    /// readers accept both wordings (see [`super::REQUEUED_JOB_EXPIRED_MESSAGE`]).
+    #[test]
+    fn the_expired_requeued_job_message_keeps_the_text_its_readers_match() {
+        assert_eq!(
+            super::REQUEUED_JOB_EXPIRED_MESSAGE,
+            "This run was interrupted when its runtime stopped and was not resumed within 15 minutes. Send it again if you still need it."
+        );
     }
 
     #[test]
@@ -3317,6 +4341,87 @@ mod tests {
         cleanup
     }
 
+    /// A local-engine turn (crate::claude_code_lane) has no credential, but it
+    /// is not Instafy AI: neither stranded-platform query takes it, so it is
+    /// never failed with the managed-AI refusal while it waits for its
+    /// person's own computer, however long it has been queued.
+    #[tokio::test]
+    async fn a_lane_turn_is_never_a_stranded_platform_job() -> anyhow::Result<()> {
+        use crate::tests_managed_ai_refund::seed_reserved_managed_ai_prompt;
+        use serde_json::json;
+        use tokio_postgres::types::Json as PgJson;
+
+        let Some(fixture) = seed_reserved_managed_ai_prompt("lane-turn-not-stranded").await? else {
+            eprintln!("skipping stranded lane turn test: TEST_DATABASE_URL not set");
+            return Ok(());
+        };
+        let test_result: anyhow::Result<()> = async {
+            let desktop = Uuid::new_v4();
+            let mut connection = fixture.pool.get().await?;
+            let mut capabilities = json!({
+                "agent": true,
+                "claudeCode": {
+                    "version": 2,
+                    "ready": true,
+                    "logins": { Uuid::new_v4().to_string(): { "ready": true } },
+                },
+            });
+            crate::runtime::set_self_hosted_access_attestation(
+                capabilities.as_object_mut().expect("capabilities object"),
+                fixture.owner_user_id,
+            );
+            connection
+                .execute(
+                    "insert into runtimes (
+                         id, project_id, provider, status, idle_ttl_seconds, last_seen_at,
+                         capabilities
+                     ) values ($1, $2, 'self-hosted', 'ready', 600, now(), $3)",
+                    &[&desktop, &fixture.project_id, &PgJson(capabilities)],
+                )
+                .await?;
+            let lane_turn = Uuid::new_v4();
+            connection
+                .execute(
+                    "insert into agent_jobs (
+                         id, project_id, intent, status, payload, target_runtime_id, engine,
+                         trigger_received_at
+                     ) values ($1, $2, 'feature', 'queued', $3, $4, 'claude-code', now())",
+                    &[
+                        &lane_turn,
+                        &fixture.project_id,
+                        &PgJson(json!({ "user_id": fixture.owner_user_id.to_string() })),
+                        &desktop,
+                    ],
+                )
+                .await?;
+            age_project_jobs_past_the_stranded_job_grace(&fixture.pool, fixture.project_id).await?;
+
+            let stranded =
+                super::load_platform_jobs_stranded_on_private_runtimes(&fixture.state, &connection)
+                    .await?;
+            assert!(
+                stranded.iter().all(|(job_id, _)| *job_id != lane_turn),
+                "{stranded:?}"
+            );
+            assert!(
+                super::fail_stranded_platform_jobs(&mut connection, &[(lane_turn, Some(desktop))])
+                    .await?
+                    .is_none(),
+                "the failing step leaves it too"
+            );
+            let status: String = connection
+                .query_one("select status from agent_jobs where id = $1", &[&lane_turn])
+                .await?
+                .get(0);
+            assert_eq!(status, "queued");
+            Ok(())
+        }
+        .await;
+        let cleanup = fixture.cleanup().await;
+        test_result?;
+        cleanup
+    }
+
     /// A platform AI job queued against a desktop (before dispatch refused
     /// that, or by any path around it) can never start. The periodic idle
     /// sweep fails it with the dispatch refusal's reason, tells its
@@ -3549,8 +4654,10 @@ mod tests {
     }
 
     /// A runtime stop requeues leased jobs as well as queued ones. A job that
-    /// was leased may already have spent a model turn before the stop, so its
-    /// expiry must not refund the reserve.
+    /// was leased may already have done something for the person before the
+    /// stop: one with a step that worked keeps its reserve when it expires.
+    /// (One that left nothing gets it back: system_turns_tests,
+    /// `an_expired_turn_that_left_nothing_gives_its_reserve_back`.)
     #[tokio::test]
     async fn expired_requeued_job_keeps_managed_ai_charge_after_a_lease() -> anyhow::Result<()> {
         use crate::tests_managed_ai_refund::{
@@ -3565,10 +4672,34 @@ mod tests {
         };
 
         // A runtime leased the job (the lease path bumps lease_attempts), ran
-        // for a while, then its stop requeued the job; nothing came back and
-        // no live runtime remains for the project.
+        // a command that worked, then its stop requeued the job; nothing else
+        // came back and no live runtime remains for the project.
         {
             let connection = fixture.pool.get().await?;
+            connection
+                .execute(
+                    "insert into conversation_messages
+                         (id, conversation_id, project_id, run_id, role, content, metadata)
+                     select $2, job.conversation_id, job.project_id, job.run_id, 'assistant',
+                            'git status --short', $3
+                       from agent_jobs job
+                      where job.id = $1",
+                    &[
+                        &fixture.job_id,
+                        &uuid::Uuid::new_v4(),
+                        &tokio_postgres::types::Json(json!({
+                            "jobId": fixture.job_id.to_string(),
+                            "messageType": "command_execution",
+                            "details": {
+                                "kind": "codex_command_execution",
+                                "itemId": "item-1",
+                                "status": "completed",
+                                "exitCode": 0,
+                            },
+                        })),
+                    ],
+                )
+                .await?;
             connection
                 .execute(
                     "update runtimes set status = 'stopped' where project_id = $1",
@@ -3623,7 +4754,7 @@ mod tests {
         assert!(
             rows.iter()
                 .all(|(reason, _, _)| reason != "managed_ai_refund"),
-            "a job that was leased is not refunded on expiry, got {rows:?}"
+            "a job that did something is not refunded on expiry, got {rows:?}"
         );
         assert_eq!(
             credit_balance(&fixture.pool, &fixture.org_id).await?,
@@ -4042,6 +5173,452 @@ mod tests {
                 .await?
                 .get(0);
             assert_eq!(message_count, 1);
+            Ok(())
+        }
+        .await;
+        let cleanup = fixture.cleanup().await;
+        test_result?;
+        cleanup
+    }
+
+    /// A turn queued with its run in `conversation_id` that waits for the
+    /// turns of `earlier` (`crate::message_turns`): its job and its run. With
+    /// `prompt_id` it is a later turn of that message on Instafy AI, which
+    /// shares the message's one reserve.
+    async fn queue_a_turn_that_waits_for(
+        connection: &tokio_postgres::Client,
+        project_id: Uuid,
+        conversation_id: Uuid,
+        prompt_id: Option<Uuid>,
+        earlier: &[Uuid],
+    ) -> anyhow::Result<(Uuid, Uuid)> {
+        let (job_id, run_id) = (Uuid::new_v4(), Uuid::new_v4());
+        connection
+            .execute(
+                "insert into runs (id, project_id, conversation_id, run_type, status)
+                 values ($1, $2, $3, 'prompt', 'queued')",
+                &[&run_id, &project_id, &conversation_id],
+            )
+            .await?;
+        connection
+            .execute(
+                "insert into agent_jobs
+                     (id, project_id, run_id, conversation_id, prompt_id, status, payload,
+                      after_job_ids)
+                 values ($1, $2, $3, $4, $5, 'queued',
+                         case when $5::uuid is null then '{}'::jsonb
+                              else jsonb_build_object(
+                                       'prompt_id', $5::uuid,
+                                       'metadata', jsonb_build_object('managedAiUsed', true))
+                         end,
+                         nullif($6::uuid[], '{}'))",
+                &[
+                    &job_id,
+                    &project_id,
+                    &run_id,
+                    &conversation_id,
+                    &prompt_id,
+                    &earlier,
+                ],
+            )
+            .await?;
+        Ok((job_id, run_id))
+    }
+
+    /// A later turn of a message waits, queued and without a stamp of its
+    /// own, for the turns before it. When nothing resumes an interrupted turn
+    /// and the expiry gives it up, the turns that waited for it are given up
+    /// with it, for the same reason. Left queued, they would start by
+    /// themselves whenever a runtime next appeared, after their sender was
+    /// told to send the message again. Each takes the stamp of the turn it
+    /// waited for, not that of another turn the same sweep gives up. A Claude
+    /// Code turn that waited for it stays queued for its person's computer,
+    /// and queued work that waited for none of them is not the expiry's. Nor
+    /// is a turn that waited for it and has ended already, or had started
+    /// once.
+    #[tokio::test]
+    async fn an_expired_turn_takes_the_turns_that_waited_for_it() -> anyhow::Result<()> {
+        use crate::tests_managed_ai_refund::{
+            credit_balance, ledger_rows, seed_reserved_managed_ai_prompt,
+        };
+        use serde_json::json;
+        use tokio_postgres::types::Json as PgJson;
+
+        let Some(fixture) = seed_reserved_managed_ai_prompt("expired-earlier-turn").await? else {
+            eprintln!("skipping waiting turn expiry test: TEST_DATABASE_URL not set");
+            return Ok(());
+        };
+        let test_result: anyhow::Result<()> = async {
+            let connection = fixture.pool.get().await?;
+            connection
+                .execute(
+                    "update runtimes set status = 'stopped' where project_id = $1",
+                    &[&fixture.project_id],
+                )
+                .await?;
+            let conversation_id: Uuid = connection
+                .query_one(
+                    "select conversation_id from agent_jobs where id = $1",
+                    &[&fixture.job_id],
+                )
+                .await?
+                .get(0);
+            // "@a do x, @b do y, @c do z, @claude do w": @b's turn waits for
+            // @a's, @c's for both, and the Claude Code agent's for @a's too.
+            let (second_job, second_run) = queue_a_turn_that_waits_for(
+                &connection,
+                fixture.project_id,
+                conversation_id,
+                Some(fixture.prompt_id),
+                &[fixture.job_id],
+            )
+            .await?;
+            let (third_job, third_run) = queue_a_turn_that_waits_for(
+                &connection,
+                fixture.project_id,
+                conversation_id,
+                Some(fixture.prompt_id),
+                &[fixture.job_id, second_job],
+            )
+            .await?;
+            let (lane_job, lane_run) = queue_a_turn_that_waits_for(
+                &connection,
+                fixture.project_id,
+                conversation_id,
+                None,
+                &[fixture.job_id],
+            )
+            .await?;
+            connection
+                .execute(
+                    "update agent_jobs
+                     set engine = 'claude-code', trigger_received_at = now()
+                     where id = $1",
+                    &[&lane_job],
+                )
+                .await?;
+            // Another message's turn, which waits for none of them, and that
+            // message's later turn, which waits for it: a wait list of its
+            // own, without the interrupted turn in it.
+            let (other_job, other_run) = queue_a_turn_that_waits_for(
+                &connection,
+                fixture.project_id,
+                conversation_id,
+                None,
+                &[],
+            )
+            .await?;
+            let (other_later_job, other_later_run) = queue_a_turn_that_waits_for(
+                &connection,
+                fixture.project_id,
+                conversation_id,
+                None,
+                &[other_job],
+            )
+            .await?;
+            // A later turn of the message that its person stopped while it
+            // waited. It has ended, and is not the expiry's to end again.
+            let (stopped_job, stopped_run) = queue_a_turn_that_waits_for(
+                &connection,
+                fixture.project_id,
+                conversation_id,
+                None,
+                &[fixture.job_id],
+            )
+            .await?;
+            connection
+                .execute(
+                    "update agent_jobs
+                     set status = 'canceled', outcome = 'canceled', completed_at = now()
+                     where id = $1",
+                    &[&stopped_job],
+                )
+                .await?;
+            connection
+                .execute(
+                    "update runs set status = 'canceled' where id = $1",
+                    &[&stopped_run],
+                )
+                .await?;
+            // A later turn that had started once and is queued again: not a
+            // turn that never started. Whatever queued it again decides when
+            // it ends.
+            let (started_job, started_run) = queue_a_turn_that_waits_for(
+                &connection,
+                fixture.project_id,
+                conversation_id,
+                None,
+                &[fixture.job_id],
+            )
+            .await?;
+            connection
+                .execute(
+                    "update agent_jobs set lease_attempts = 1 where id = $1",
+                    &[&started_job],
+                )
+                .await?;
+            // A later turn that another sweep failed while it waited, as the
+            // stranded-job sweep fails one that can never start. It has ended
+            // too.
+            let failed_before = "This turn can never start here.";
+            let (failed_job, failed_run) = queue_a_turn_that_waits_for(
+                &connection,
+                fixture.project_id,
+                conversation_id,
+                None,
+                &[fixture.job_id],
+            )
+            .await?;
+            connection
+                .execute(
+                    "update agent_jobs
+                     set status = 'failed', outcome = 'failed', error_message = $2,
+                         completed_at = now()
+                     where id = $1",
+                    &[&failed_job, &failed_before],
+                )
+                .await?;
+            connection
+                .execute(
+                    "update runs set status = 'failed' where id = $1",
+                    &[&failed_run],
+                )
+                .await?;
+            // Another turn the same sweep gives up: an idle stop interrupted it
+            // later, and no turn waits for it. A turn that waited takes the
+            // stamp of the turn it waited for, not the latest of all the sweep
+            // gave up.
+            let (idle_job, idle_run) = queue_a_turn_that_waits_for(
+                &connection,
+                fixture.project_id,
+                conversation_id,
+                None,
+                &[],
+            )
+            .await?;
+            requeue_as_a_stop_did(
+                &connection,
+                idle_job,
+                idle_run,
+                "idle",
+                super::REQUEUED_JOB_EXPIRY_SECONDS + 30,
+            )
+            .await?;
+            requeue_as_a_stop_did(
+                &connection,
+                fixture.job_id,
+                fixture.run_id,
+                "user_stop",
+                super::REQUEUED_JOB_EXPIRY_SECONDS + 60,
+            )
+            .await?;
+            drop(connection);
+
+            let _watch = fixture.state.events.watch_project(fixture.project_id);
+            let mut events = fixture.state.events.subscribe();
+            super::expire_stale_requeued_jobs(
+                &fixture.state,
+                &mut super::TickConnection::new(&fixture.state.pool),
+            )
+            .await?;
+
+            let connection = fixture.pool.get().await?;
+            for (what, job_id, run_id, reason) in [
+                (
+                    "the interrupted turn",
+                    fixture.job_id,
+                    fixture.run_id,
+                    "user_stop",
+                ),
+                (
+                    "the turn that waited for it",
+                    second_job,
+                    second_run,
+                    "user_stop",
+                ),
+                (
+                    "the turn that waited for both",
+                    third_job,
+                    third_run,
+                    "user_stop",
+                ),
+                (
+                    "the turn the idle stop interrupted",
+                    idle_job,
+                    idle_run,
+                    "idle",
+                ),
+            ] {
+                let job = connection
+                    .query_one(
+                        "select status, outcome, error_message,
+                                completed_at is not null as completed,
+                                payload ->> 'requeuedReason' as requeued_reason
+                         from agent_jobs where id = $1",
+                        &[&job_id],
+                    )
+                    .await?;
+                assert_eq!(job.get::<_, String>("status"), "failed", "{what}");
+                assert!(job.get::<_, bool>("completed"), "{what}");
+                assert_eq!(
+                    job.get::<_, Option<String>>("outcome").as_deref(),
+                    Some("expired"),
+                    "{what}"
+                );
+                assert_eq!(
+                    job.get::<_, Option<String>>("error_message").as_deref(),
+                    Some(super::REQUEUED_JOB_EXPIRED_MESSAGE),
+                    "{what}"
+                );
+                assert_eq!(
+                    job.get::<_, Option<String>>("requeued_reason").as_deref(),
+                    Some(reason),
+                    "{what}"
+                );
+                let run = connection
+                    .query_one(
+                        "select status, last_message from runs where id = $1",
+                        &[&run_id],
+                    )
+                    .await?;
+                assert_eq!(run.get::<_, String>("status"), "failed", "{what}");
+                assert_eq!(
+                    run.get::<_, Option<String>>("last_message").as_deref(),
+                    Some(super::REQUEUED_JOB_EXPIRED_MESSAGE),
+                    "{what}"
+                );
+                // The conversation is told once, for this turn's own run.
+                let messages = connection
+                    .query(
+                        "select content, metadata from conversation_messages
+                         where conversation_id = $1 and role = 'assistant' and run_id = $2",
+                        &[&conversation_id, &run_id],
+                    )
+                    .await?;
+                assert_eq!(messages.len(), 1, "{what}");
+                assert_eq!(
+                    messages[0].get::<_, String>("content"),
+                    super::REQUEUED_JOB_EXPIRED_MESSAGE,
+                    "{what}"
+                );
+                let metadata = messages[0]
+                    .get::<_, PgJson<serde_json::Value>>("metadata")
+                    .0;
+                assert_eq!(
+                    metadata["kind"],
+                    json!(super::INTERRUPTED_RUN_EXPIRED_CODE),
+                    "{what}"
+                );
+                assert_eq!(metadata["interruptionReason"], json!(reason), "{what}");
+                assert_eq!(metadata["jobId"], json!(job_id), "{what}");
+            }
+            for (what, job_id, run_id) in [
+                ("the Claude Code turn", lane_job, lane_run),
+                ("another message's turn", other_job, other_run),
+                (
+                    "another message's later turn",
+                    other_later_job,
+                    other_later_run,
+                ),
+                ("the turn that had started once", started_job, started_run),
+            ] {
+                let left = connection
+                    .query_one(
+                        "select j.status as job_status, r.status as run_status
+                         from agent_jobs j join runs r on r.id = j.run_id
+                         where j.id = $1 and r.id = $2",
+                        &[&job_id, &run_id],
+                    )
+                    .await?;
+                assert_eq!(left.get::<_, String>("job_status"), "queued", "{what}");
+                assert_eq!(left.get::<_, String>("run_status"), "queued", "{what}");
+            }
+            // The turns that had ended while they waited are as they were
+            // left: no second ending, no stamp, and nothing said in the
+            // conversation for them.
+            for (what, job_id, run_id, status, outcome, error_message) in [
+                (
+                    "the turn its person stopped",
+                    stopped_job,
+                    stopped_run,
+                    "canceled",
+                    "canceled",
+                    None,
+                ),
+                (
+                    "the turn another sweep failed",
+                    failed_job,
+                    failed_run,
+                    "failed",
+                    "failed",
+                    Some(failed_before),
+                ),
+            ] {
+                let ended = connection
+                    .query_one(
+                        "select j.status as job_status, j.outcome, j.error_message,
+                                j.payload ? 'requeuedAt' as stamped,
+                                r.status as run_status,
+                                (select count(*) from conversation_messages m
+                                 where m.conversation_id = j.conversation_id
+                                   and m.role = 'assistant'
+                                   and m.run_id = r.id) as messages
+                         from agent_jobs j join runs r on r.id = j.run_id
+                         where j.id = $1 and r.id = $2",
+                        &[&job_id, &run_id],
+                    )
+                    .await?;
+                assert_eq!(ended.get::<_, String>("job_status"), status, "{what}");
+                assert_eq!(
+                    ended.get::<_, Option<String>>("outcome").as_deref(),
+                    Some(outcome),
+                    "{what}"
+                );
+                assert_eq!(
+                    ended.get::<_, Option<String>>("error_message").as_deref(),
+                    error_message,
+                    "{what}"
+                );
+                assert!(!ended.get::<_, bool>("stamped"), "{what}");
+                assert_eq!(ended.get::<_, String>("run_status"), status, "{what}");
+                assert_eq!(ended.get::<_, i64>("messages"), 0, "{what}");
+            }
+            drop(connection);
+
+            // The message's one Instafy AI reserve comes back, once: none of
+            // its turns answered and none can use it any more.
+            let refund_key = format!("managed-ai-refund:{}", fixture.prompt_id);
+            let refunds: Vec<i32> = ledger_rows(&fixture.pool, &fixture.project_id)
+                .await?
+                .into_iter()
+                .filter(|(_, _, key)| key.as_deref() == Some(refund_key.as_str()))
+                .map(|(_, delta, _)| delta)
+                .collect();
+            assert_eq!(refunds, vec![fixture.burn_amount]);
+            assert_eq!(
+                credit_balance(&fixture.pool, &fixture.org_id).await?,
+                fixture.reserved_balance + fixture.burn_amount
+            );
+
+            let mut failed_runs = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                if event.project_id == Some(fixture.project_id) && event.kind == "run.completed" {
+                    assert_eq!(
+                        event.data["failureCode"],
+                        json!(super::INTERRUPTED_RUN_EXPIRED_CODE)
+                    );
+                    failed_runs.push(event.run_id);
+                }
+            }
+            failed_runs.sort();
+            let mut expected = vec![
+                Some(fixture.run_id),
+                Some(second_run),
+                Some(third_run),
+                Some(idle_run),
+            ];
+            expected.sort();
+            assert_eq!(failed_runs, expected);
             Ok(())
         }
         .await;

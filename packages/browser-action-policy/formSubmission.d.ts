@@ -34,6 +34,17 @@ export type FormSubmissionRules = {
   submissionOf(element: Element, fallbackForm?: HTMLFormElement | null): (FormSubmissionFacts & { form: HTMLFormElement }) | null;
   implicitSubmission(element: Element): { form: HTMLFormElement; button: HTMLElement | null; blocked: boolean } | null;
   keyActivatedButton(element: Element): HTMLElement | null;
+  /**
+   * What a person knows the fields by that the submission through `element`
+   * sends something from (a label, a group's legend or the name attribute),
+   * never a value and no hidden field: the first 24 names, and how many
+   * fields it sends in all (`count`, which may be more). `typed` counts
+   * `element` as filled. The fields a step typed into on the page
+   * (`typedFields`, and `element` when `typed`) come first, by their labels,
+   * name attribute or not, while they hold text: only the form's own, never
+   * one of another form or of none.
+   */
+  sentFields(element: Element, typed?: boolean, typedFields?: Element[]): { names: string[]; count: number };
 };
 
 /**

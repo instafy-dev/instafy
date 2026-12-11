@@ -75,6 +75,7 @@ describe("ChatMessageContent", () => {
 
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.stubGlobal("CSS", { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, "\\$&") });
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -96,6 +97,7 @@ describe("ChatMessageContent", () => {
     delete runtimeWindow.__INSTAFY_PENDING_OPEN_WORKSPACE_FILE__;
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it("renders a markdown pipe table as a table that scrolls inside its own frame", async () => {
@@ -210,7 +212,7 @@ describe("ChatMessageContent", () => {
 
     const rail = container.querySelector('[data-testid="team-flow-inline-status"]');
     expect(rail).not.toBeNull();
-    expect(rail?.getAttribute("aria-label")).toBe("Workstream references: 2 lanes");
+    expect(rail?.getAttribute("aria-label")).toBe("2 referenced workstreams");
     expect(container.querySelector('[data-testid="team-flow-team-chip"]')?.textContent?.trim()).toBe("Workstreams");
     expect(container.textContent).not.toContain("Workstreams:");
     expect(container.textContent).toContain("frontend lane");
@@ -406,8 +408,8 @@ describe("ChatMessageContent", () => {
       root.render(<MessageContent content={quotaError} />);
     });
 
-    expect(container.textContent).toContain("Upstream 429 rejected the AI request (insufficient_quota).");
-    expect(container.textContent).toContain("separate from Instafy workspace credits");
+    expect(container.textContent).toContain("Your AI account has reached its limit.");
+    expect(container.textContent).toContain("not on your Instafy credits");
     const action = container.querySelector<HTMLButtonElement>('[data-testid="chat-message-proxy-error-action"]');
     expect(action?.textContent).toBe("Manage AI");
 
@@ -419,15 +421,13 @@ describe("ChatMessageContent", () => {
 
   it("offers reconnect action from summarized credential failures", async () => {
     await act(async () => {
-      root.render(
-        <MessageContent content="ChatGPT login needs reconnecting. Reconnect AI credentials, then retry the message." />,
-      );
+      root.render(<MessageContent content="Your AI connection needs you to sign in again." />);
     });
 
-    expect(container.textContent).toContain("ChatGPT login needs reconnecting.");
-    expect(container.textContent).toContain("The saved AI login is stale");
+    expect(container.textContent).toContain("Your AI connection needs you to sign in again.");
+    expect(container.textContent).toContain("Sign in again under Manage AI, then send your message again.");
     const action = container.querySelector<HTMLButtonElement>('[data-testid="chat-message-proxy-error-action"]');
-    expect(action?.textContent).toBe("Open AI settings");
+    expect(action?.textContent).toBe("Manage AI");
 
     action?.click();
 
@@ -1066,7 +1066,7 @@ describe("ChatMessageContent", () => {
       await Promise.resolve();
     });
 
-    const preview = container.querySelector('[data-testid="chat-message-file-reference-preview"]');
+    const preview = document.querySelector('[data-testid="chat-message-file-reference-preview"]');
     expect(preview?.textContent).toContain("docs/handoff/current-state.md:4");
     expect(preview?.textContent).toContain("Imported repo: instafy-dev-demo");
     expect(preview?.textContent).not.toContain("text/markdown");
@@ -1116,7 +1116,7 @@ describe("ChatMessageContent", () => {
       await new Promise((resolve) => window.setTimeout(resolve, 260));
     });
 
-    const preview = container.querySelector('[data-testid="chat-message-file-reference-preview"]');
+    const preview = document.querySelector('[data-testid="chat-message-file-reference-preview"]');
     const header = preview?.querySelector('[data-testid="chat-message-file-reference-preview-header"]');
     expect(header?.textContent).toBe("sources/…/packages/borsh/src/bigint.ts:15");
     expect(header?.getAttribute("title")).toBe(`${sourcePath}:15`);
@@ -1264,7 +1264,7 @@ describe("ChatMessageContent", () => {
       chip?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 80, clientY: 90 }));
     });
 
-    const menu = container.querySelector('[data-testid="chat-message-file-reference-menu"]');
+    const menu = document.querySelector('[data-testid="chat-message-file-reference-menu"]');
     expect(menu?.getAttribute("aria-label")).toBe("File actions for notes/persistence-check.md:3");
   });
 
@@ -1291,7 +1291,7 @@ describe("ChatMessageContent", () => {
       await new Promise((resolve) => window.setTimeout(resolve, 260));
     });
 
-    const preview = container.querySelector('[data-testid="chat-message-file-reference-preview"]');
+    const preview = document.querySelector('[data-testid="chat-message-file-reference-preview"]');
     expect(preview?.textContent).toContain("# Demo TODO");
     expect(readWorkspaceFile).toHaveBeenCalledWith({
       projectId: "project-1",
@@ -1332,21 +1332,21 @@ describe("ChatMessageContent", () => {
       );
     });
 
-    let menu = container.querySelector('[data-testid="chat-message-file-reference-menu"]');
+    let menu = document.querySelector('[data-testid="chat-message-file-reference-menu"]');
     expect(menu?.textContent).toContain("Preview");
     expect(menu?.textContent).toContain("Open");
 
-    const previewButton = Array.from(menu?.querySelectorAll("button") ?? []).find(
+    const previewButton = Array.from(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []).find(
       (button) => button.textContent?.trim() === "Preview",
     );
-    expect(previewButton).toBeInstanceOf(HTMLButtonElement);
+    expect(previewButton).toBeInstanceOf(HTMLElement);
 
     await act(async () => {
       previewButton?.click();
       await Promise.resolve();
     });
 
-    const preview = container.querySelector('[data-testid="chat-message-file-reference-preview"]');
+    const preview = document.querySelector('[data-testid="chat-message-file-reference-preview"]');
     expect(preview?.textContent).toContain("Menu preview");
     expect(readWorkspaceFile).toHaveBeenCalledWith({
       projectId: "project-1",
@@ -1368,12 +1368,12 @@ describe("ChatMessageContent", () => {
       );
     });
 
-    menu = container.querySelector('[data-testid="chat-message-file-reference-menu"]');
-    expect(container.querySelector('[data-testid="chat-message-file-reference-preview"]')).toBeNull();
-    const openButton = Array.from(menu?.querySelectorAll("button") ?? []).find(
+    menu = document.querySelector('[data-testid="chat-message-file-reference-menu"]');
+    expect(document.querySelector('[data-testid="chat-message-file-reference-preview"]')).toBeNull();
+    const openButton = Array.from(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []).find(
       (button) => button.textContent?.trim() === "Open",
     );
-    expect(openButton).toBeInstanceOf(HTMLButtonElement);
+    expect(openButton).toBeInstanceOf(HTMLElement);
 
     await act(async () => {
       openButton?.click();
@@ -1387,6 +1387,30 @@ describe("ChatMessageContent", () => {
       projectId: "project-1",
       returnTarget: "assistant",
     });
+  });
+
+  it("retries an explicit file preview without exposing transport details or navigating", async () => {
+    readWorkspaceFile.mockRejectedValueOnce(new Error("GET /private/runtime/path: internal failure"))
+      .mockResolvedValueOnce({ path: "TODO.md", size: 20, mimeType: "text/markdown", contentText: "Recovered preview", isText: true });
+    await act(async () => {
+      root.render(<MessageContent content="Inspect TODO.md before editing." projectId="project-1" />);
+    });
+    const trigger = container.querySelector<HTMLButtonElement>('[data-testid="chat-message-file-reference-inline"]')!;
+    await act(async () => trigger.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+    await act(async () => {
+      Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((item) => item.textContent === "Preview")?.click();
+    });
+    const preview = document.querySelector<HTMLElement>('[data-testid="chat-message-file-reference-preview"]')!;
+    expect(preview.getAttribute("role")).toBe("dialog");
+    expect(preview.textContent).toContain("Couldn't load this preview. Try again or open the file.");
+    expect(preview.textContent).not.toContain("/private/runtime/path");
+    await act(async () => {
+      Array.from(preview.querySelectorAll<HTMLButtonElement>('button')).find((button) => button.textContent === "Try again")?.click();
+    });
+    expect(readWorkspaceFile).toHaveBeenCalledTimes(2);
+    expect(preview.textContent).toContain("Recovered preview");
+    expect(openPanelTab).not.toHaveBeenCalled();
+    expect(requestUrlPush).not.toHaveBeenCalled();
   });
 
   it("previews workspace file references around the cited line and highlights it", async () => {
@@ -1429,7 +1453,7 @@ describe("ChatMessageContent", () => {
         await new Promise((resolve) => window.setTimeout(resolve, 260));
       });
 
-      const preview = container.querySelector('[data-testid="chat-message-file-reference-preview"]');
+      const preview = document.querySelector('[data-testid="chat-message-file-reference-preview"]');
       expect(preview?.textContent).toContain("Line 7");
       expect(preview?.querySelector('[data-line-number="1"]')).toBeNull();
       expect(preview?.querySelector('[data-line-number="2"]')?.textContent).toContain("Line 2");
@@ -1504,7 +1528,7 @@ describe("ChatMessageContent", () => {
         await new Promise((resolve) => window.setTimeout(resolve, 260));
       });
 
-      const preview = container.querySelector('[data-testid="chat-message-file-reference-preview"]') as HTMLElement | null;
+      const preview = document.querySelector('[data-testid="chat-message-file-reference-preview"]') as HTMLElement | null;
       expect(preview).not.toBeNull();
       expect(preview?.style.top).toBe("");
       expect(preview?.style.bottom).toBe("62px");
@@ -1572,7 +1596,7 @@ describe("ChatMessageContent", () => {
         await new Promise((resolve) => window.setTimeout(resolve, 260));
       });
 
-      const preview = container.querySelector('[data-testid="chat-message-file-reference-preview"]') as HTMLElement | null;
+      const preview = document.querySelector('[data-testid="chat-message-file-reference-preview"]') as HTMLElement | null;
       expect(preview).not.toBeNull();
       expect(preview?.style.top).toBe("");
       expect(preview?.style.bottom).toBe("400px");
@@ -1598,7 +1622,7 @@ describe("ChatMessageContent", () => {
       vi.advanceTimersByTime(260);
     });
 
-    let preview = container.querySelector('[data-testid="chat-message-file-reference-preview"]');
+    let preview = document.querySelector('[data-testid="chat-message-file-reference-preview"]');
     expect(preview?.textContent).toContain("Loading preview");
 
     await act(async () => {
@@ -1606,8 +1630,8 @@ describe("ChatMessageContent", () => {
       await Promise.resolve();
     });
 
-    preview = container.querySelector('[data-testid="chat-message-file-reference-preview"]');
-    expect(preview?.textContent).toContain("Preview is taking too long. Click the file to open it.");
+    preview = document.querySelector('[data-testid="chat-message-file-reference-preview"]');
+    expect(preview?.textContent).toContain("Preview is taking too long. Try again or open the file.");
     expect(readWorkspaceFile).toHaveBeenCalledWith({
       projectId: "project-1",
       path: "current-state.md",
@@ -1647,7 +1671,7 @@ describe("ChatMessageContent", () => {
       vi.advanceTimersByTime(260);
     });
 
-    expect(container.querySelector('[data-testid="chat-message-file-reference-preview"]')?.textContent).toContain(
+    expect(document.querySelector('[data-testid="chat-message-file-reference-preview"]')?.textContent).toContain(
       "Loading preview",
     );
 
@@ -1656,7 +1680,7 @@ describe("ChatMessageContent", () => {
       await Promise.resolve();
     });
 
-    expect(container.querySelector('[data-testid="chat-message-file-reference-preview"]')?.textContent).toContain(
+    expect(document.querySelector('[data-testid="chat-message-file-reference-preview"]')?.textContent).toContain(
       "Preview is taking too long",
     );
 
@@ -1664,7 +1688,7 @@ describe("ChatMessageContent", () => {
       fileRefs[1]?.parentElement?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
     });
 
-    expect(container.querySelector('[data-testid="chat-message-file-reference-preview"]')).toBeNull();
+    expect(document.querySelector('[data-testid="chat-message-file-reference-preview"]')).toBeNull();
 
     await act(async () => {
       vi.advanceTimersByTime(260);
@@ -1672,7 +1696,7 @@ describe("ChatMessageContent", () => {
       await Promise.resolve();
     });
 
-    const preview = container.querySelector('[data-testid="chat-message-file-reference-preview"]');
+    const preview = document.querySelector('[data-testid="chat-message-file-reference-preview"]');
     expect(preview?.textContent).toContain("TODO.md:27");
     expect(preview?.textContent).toContain("Todo line 27");
     expect(preview?.querySelector('[data-line-number="27"]')?.className).toContain("bg-primary-50");
@@ -1722,7 +1746,7 @@ describe("ChatMessageContent", () => {
       await Promise.resolve();
     });
 
-    expect(container.querySelector('[data-testid="chat-message-file-reference-preview"]')?.textContent).toContain(
+    expect(document.querySelector('[data-testid="chat-message-file-reference-preview"]')?.textContent).toContain(
       "calibrated parity",
     );
 
@@ -1732,7 +1756,7 @@ describe("ChatMessageContent", () => {
       await Promise.resolve();
     });
 
-    const preview = container.querySelector('[data-testid="chat-message-file-reference-preview"]');
+    const preview = document.querySelector('[data-testid="chat-message-file-reference-preview"]');
     expect(preview?.textContent).toContain("current real-board BLE probes");
     expect(preview?.querySelector('[data-line-number="17"]')?.className).toContain("bg-primary-50");
     expect(readWorkspaceFile).toHaveBeenCalledTimes(1);
@@ -1766,7 +1790,7 @@ describe("ChatMessageContent", () => {
       vi.advanceTimersByTime(260);
     });
 
-    expect(container.querySelector('[data-testid="chat-message-file-reference-preview"]')?.textContent).toContain(
+    expect(document.querySelector('[data-testid="chat-message-file-reference-preview"]')?.textContent).toContain(
       "Loading preview",
     );
 
@@ -1781,12 +1805,12 @@ describe("ChatMessageContent", () => {
       );
     });
 
-    expect(container.querySelector('[data-testid="chat-message-file-reference-preview"]')).toBeNull();
-    const menu = container.querySelector('[data-testid="chat-message-file-reference-menu"]');
-    const previewButton = Array.from(menu?.querySelectorAll("button") ?? []).find(
+    expect(document.querySelector('[data-testid="chat-message-file-reference-preview"]')).toBeNull();
+    const menu = document.querySelector('[data-testid="chat-message-file-reference-menu"]');
+    const previewButton = Array.from(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []).find(
       (button) => button.textContent?.trim() === "Preview",
     );
-    expect(previewButton).toBeInstanceOf(HTMLButtonElement);
+    expect(previewButton).toBeInstanceOf(HTMLElement);
 
     await act(async () => {
       previewButton?.click();
@@ -1794,11 +1818,66 @@ describe("ChatMessageContent", () => {
       await Promise.resolve();
     });
 
-    const preview = container.querySelector('[data-testid="chat-message-file-reference-preview"]');
+    const preview = document.querySelector('[data-testid="chat-message-file-reference-preview"]');
     expect(preview?.textContent).toContain("Restarted preview");
     expect(readWorkspaceFile).toHaveBeenCalledTimes(2);
     expect(requestUrlPush).not.toHaveBeenCalled();
     expect(openPanelTab).not.toHaveBeenCalled();
+  });
+
+  it("opens file actions from the keyboard and restores the file reference on Escape", async () => {
+    await act(async () => {
+      root.render(<MessageContent content="Inspect TODO.md before editing." projectId="project-1" />);
+    });
+    const chip = container.querySelector<HTMLButtonElement>('[data-testid="chat-message-file-reference-inline"]')!;
+    await act(async () => {
+      chip.focus();
+      chip.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }));
+    });
+    const menu = document.querySelector('[data-testid="chat-message-file-reference-menu"]')!;
+    expect(menu.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement?.textContent).toBe("Preview");
+    await act(async () => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    });
+    expect(document.activeElement?.textContent).toBe("Open");
+    await act(async () => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await new Promise((resolve) => window.setTimeout(resolve, 30));
+    });
+    expect(document.querySelector('[data-testid="chat-message-file-reference-menu"]')).toBeNull();
+    expect(document.activeElement).toBe(chip);
+    expect(openPanelTab).not.toHaveBeenCalled();
+  });
+
+  it.each(["movement", "scroll"])("cancels a touch preview on %s and keeps the transcript readable", async (gesture) => {
+    vi.useFakeTimers();
+    await act(async () => {
+      root.render(<MessageContent content="Inspect TODO.md before editing." projectId="project-1" />);
+    });
+    const chip = container.querySelector<HTMLButtonElement>('[data-testid="chat-message-file-reference-inline"]')!;
+    const touch = (type: string, y: number) => {
+      const event = new MouseEvent(type, { bubbles: true, clientX: 20, clientY: y });
+      Object.defineProperty(event, "pointerType", { value: "touch" });
+      return event;
+    };
+    await act(async () => {
+      chip.dispatchEvent(touch("pointerdown", 20));
+      if (gesture === "movement") chip.dispatchEvent(touch("pointermove", 35));
+      else window.dispatchEvent(new Event("scroll"));
+      vi.advanceTimersByTime(600);
+      chip.dispatchEvent(touch("pointerup", 35));
+      chip.click();
+    });
+    expect(document.querySelector('[data-testid="chat-message-file-reference-preview"]')).toBeNull();
+    expect(readWorkspaceFile).not.toHaveBeenCalled();
+    expect(openPanelTab).not.toHaveBeenCalled();
+    await act(async () => {
+      chip.dispatchEvent(touch("pointerdown", 20));
+      chip.dispatchEvent(touch("pointerup", 20));
+      chip.click();
+    });
+    expect(openPanelTab).toHaveBeenCalledWith("code");
   });
 
   it("previews workspace file references on touch hold without navigating", async () => {
@@ -1831,7 +1910,7 @@ describe("ChatMessageContent", () => {
       fileRef?.click();
     });
 
-    const preview = container.querySelector('[data-testid="chat-message-file-reference-preview"]');
+    const preview = document.querySelector('[data-testid="chat-message-file-reference-preview"]');
     expect(preview?.textContent).toContain("Touch preview");
     expect(readWorkspaceFile).toHaveBeenCalledWith({
       projectId: "project-1",
@@ -2205,7 +2284,7 @@ describe("ChatMessageContent", () => {
     expect(container.querySelector('[data-testid="multi-agent-plan-card"]')).toBeNull();
     expect(container.querySelector('[data-testid="thread-spine"]')).not.toBeNull();
     expect(container.textContent).toContain("I'm splitting this into workstreams.");
-    expect(statusStrip?.getAttribute("aria-label")).toBe("Lead ready · 1/2 lanes");
+    expect(statusStrip?.getAttribute("aria-label")).toBe("Lead ready · 1/2 workstreams done");
     expect(container.textContent).not.toContain("Explicit team workflow");
     expect(container.textContent).toContain("Frontend review");
     expect(container.textContent).not.toContain("Auth/session UI");

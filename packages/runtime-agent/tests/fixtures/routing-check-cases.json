@@ -1,0 +1,2991 @@
+{
+  "about": "Messages with the chat they were sent in, and the route the routing step should give each. The routing check builds each case's routing input with the runtime's own code and asks the routing model. history holds the chat's earlier entries as the runtime receives them; the message is added after them. Nine cases were sent in a recorded local test, each with the entries its routing step received there: map-trip, comparison-page, comparison-fill-in, page-from-findings, browser-named, browser-follow-up, keep-going-open-route, browser-sign-in and browser-form. keep-going-after-stop-and-undo was not: its chat is keep-going-open-route's up to the first Undo, with the route exchange taken out, the request and reply that named the route edited to match, and that reply's offer of more cut. page-from-unconfirmed-findings and keep-going-route-open-after-stop-and-undo were sent in a later recorded local test, each with the entries its routing step received there, a path's space id replaced as in keep-going-open-route. comparison-fill-in-after-a-reply and keep-going-unconfirmed-route-after-stops-and-undo were sent in a third recorded local test, each with the entries its routing step received there, a path's space id replaced as before. page-from-findings-with-the-route-unconfirmed and keep-going-after-a-page-made-from-findings were sent in a fourth recorded local test, each with the entries its routing step received there, a path's space id replaced as before. warranty-from-each-laptops-page and keep-going-after-two-stops-and-an-undo were sent in a fifth recorded local test, each with the entries its routing step received there, a path's space id replaced as before. page-from-confirmed-findings was not sent: its chat is browser-follow-up's, with a message that asks for a page of the hours alone. map-note was sent in a sixth recorded local test, with the entries its routing step received there. map-weekend was sent in none of them, and plain-answer and rewrite-names-a-map come from the Octo turn eval's cases. research-in-depth was written for the routing answer's deeperResearch, sent in no recorded test: its person asks in their own words for research in depth, and every other case expects deeperResearch false. Every hand-back's stored prompt, Stop notice, report of what a stopped turn kept, and Undo line carries the metadata the controller writes on it that the runtime reads (the card a hand-back carries on, who stopped which runs, what was kept, which run's change was undone): where a recording kept only its words and kind, the rest is filled in as the controller writes it. The cases from news-today on were written for this check and sent in no recorded test, on subjects none of the recorded tests used: one or more for each rule of the browser skill's routing section, and eight lookups that a search for fresh information changes (news, a recent result, opening hours, news put on a page, a trip on a map, a comparison page, an order in the person's own account, a site opened in the browser). Their chats are built as the runtime receives them, with the metadata the controller writes on a routed card's browser turn and its hand-back. The three after them say which rule decides where two could be read: a note in the person's own words and a place added to a map, after a reply that said a sight wasn't found, and a note in the person's own words on a page, about a value a reply didn't confirm. The six after them are sent where Octo can search the web for the message (integratedSearch), four of them where research that ends in a page searches first as well (researchPagesSearchFirst): news and a comparison put on a page stay direct, while a page that needs prices for dates, a route's page and an order in the person's own account still use the browser, and news answered in a reply stays direct. The nine after them: a comparison page and news put on a page, the first where research that ends in a page searches first and the second where only replies' research does (a twin of an earlier case each, word for word), a hotel for dates where nobody named one, a question about a shop's policy beside an order number and an email, a news reply's article opened in the browser, whose summary must name the article's address, a change asked in one chat to a page another chat made (pages lists the space's pages and the chat that made each), that policy question again where Octo can search the web (word for word), a question about an order's own status beside its number and an email, and hotels for dates where nobody named them put on a page where only replies' research searches first. The three after them: a page of places where research that ends in a page searches first, the same message where Octo can't search the web (word for word), and a news reply that linked a company's newsroom and a share-price page but no article, then \"Open that article in your browser.\", whose summary must name the newsroom's address. The five after them: a trip on a map, a trip map with the suggested hotels' prices for the person's dates and events this weekend put on a map, each where research that ends in a page searches first, which stay direct, since a map's research is the map's own; then a comparison page and a page that needs prices for dates at hotels the person named, each where only replies' research searches first (a twin of an earlier case each, word for word), which use the browser first. The last three: a map of what a site says, which the person asks the browser to open, where Octo can't search the web and where research that ends in a page searches first (word for word), which uses the browser first either way, since the person names it; and the two-day trip on a map where only replies' research searches first (word for word), which stays direct, as a map does in every search state.",
+  "cases": [
+    {
+      "id": "map-trip",
+      "message": "Plan 3 days in Seville for a first visit: where to stay, what to see each day, on a map.",
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "required"
+        ]
+      },
+      "why": "A trip asked for on a map is one building turn: the map's skill finds and cites its own places, and the map is files that turn must make."
+    },
+    {
+      "id": "map-weekend",
+      "message": "Plan a weekend in Lisbon on a map",
+      "expect": {
+        "route": "direct"
+      },
+      "why": "The same kind of ask in fewer words."
+    },
+    {
+      "id": "map-note",
+      "history": [
+        {
+          "role": "user",
+          "content": "Plan 3 days in Seville for a first visit: where to stay, what to see each day, on a map.",
+          "runId": "run-1",
+          "createdAt": "2026-11-08T07:44:37.427Z"
+        },
+        {
+          "role": "assistant",
+          "content": "The Seville map has a three-night plan, a Santa Cruz hotel pick, and one sight pinned for each day. The map still needs more sourced sights for each day before the itinerary is complete. The hotel search was partial, and prices, availability, and your travel dates weren’t checked; the dates shown are assumed.\n\nAssumed: arrive Sun 8 Nov 2026, stay 3 nights, mid-range hotel, balanced pace. Sources include OpenStreetMap and the official Cathedral and Setas sites.",
+          "runId": "run-1",
+          "createdAt": "2026-11-08T07:46:24.419Z"
+        }
+      ],
+      "message": "Add a note to day 1: book the Alcázar tickets ahead.",
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "required"
+        ]
+      },
+      "why": "A change in the person's own words to the map this chat made needs no web page: the building turn adds the note as they wrote it, and the map is files that turn must change."
+    },
+    {
+      "id": "comparison-page",
+      "message": "Compare the three latest Framework laptops: CPU, battery, weight, price, with two independent reviews each, as a comparison page.",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "Research whose answer is a page goes to the browser from the first message, then builds."
+    },
+    {
+      "id": "comparison-fill-in",
+      "history": [
+        {
+          "role": "user",
+          "content": "Compare the three latest Framework laptops: CPU, battery, weight, price, with two independent reviews each, as a comparison page.",
+          "runId": "run-1",
+          "createdAt": "2026-11-04T08:18:01.547Z"
+        },
+        {
+          "role": "user",
+          "content": "Compare the three latest Framework laptops: CPU, battery, weight, price, with two independent reviews each, as a comparison page.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-04T08:18:07.824Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Compare the three latest Framework laptops: CPU, battery, weight, price, with two independent reviews each, as a comparison page.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              },
+              "browserHandsBack": true
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-04T08:18:28.152Z"
+        },
+        {
+          "role": "user",
+          "content": "Continue building with what the browser turn found.",
+          "runId": "run-3",
+          "createdAt": "2026-11-04T08:18:28.378Z",
+          "metadata": {
+            "browserHandBack": {
+              "version": 1,
+              "cardJobId": "card-1",
+              "browserJobId": "job-run-2"
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Built and opened the Framework laptop comparison page. It includes all three models and the CPU details found on Framework’s site, checked 4 Nov on [frame.work](https://frame.work/at/en). Battery, weight, price, and two independent reviews per model remain unverified.",
+          "runId": "run-3",
+          "createdAt": "2026-11-04T08:19:45.838Z"
+        }
+      ],
+      "message": "Fill in what's still missing.",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "Carries on this chat's browser research for the page it made, whose reply names what is still unverified."
+    },
+    {
+      "id": "page-from-findings",
+      "history": [
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-1",
+          "createdAt": "2026-11-04T08:29:02.706Z"
+        },
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-04T08:29:08.663Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Livraria Lello is listed as open daily from 09:00 to 19:30. Visit Porto notes it is closed on January 1, Easter Sunday, May 1, June 24, and December 25. [Visit Porto](https://visitporto.travel/en-GB/poi/621629fd8e037700019c3258)",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-04T08:30:22.839Z"
+        },
+        {
+          "role": "user",
+          "content": "Now find how to get there by metro from São Bento.",
+          "runId": "run-3",
+          "createdAt": "2026-11-04T08:31:23.067Z"
+        },
+        {
+          "role": "user",
+          "content": "Now find how to get there by metro from São Bento.",
+          "runId": "run-4",
+          "lane": "browser",
+          "createdAt": "2026-11-04T08:31:27.832Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-3",
+              "browserAutoStarted": true,
+              "dispatchContent": "Now find how to get there by metro from São Bento.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-3",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "I couldn't confirm a metro route from São Bento on Metro do Porto's journey planner: its station list shows Trindade and Casa da Música, but not São Bento. The Visit Porto page links to a general “How to get there” page, but it didn't provide metro directions.",
+          "runId": "run-4",
+          "lane": "browser",
+          "createdAt": "2026-11-04T08:32:07.551Z"
+        }
+      ],
+      "message": "Put the hours and the metro route on a small page I can share.",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "The hours came from Visit Porto, but no reply here confirmed the metro route: a page made only from what this chat found and confirmed is one building turn, and this one needs the route first."
+    },
+    {
+      "id": "page-from-confirmed-findings",
+      "history": [
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-1",
+          "createdAt": "2026-11-04T08:29:02.706Z"
+        },
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-04T08:29:08.663Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Livraria Lello is listed as open daily from 09:00 to 19:30. Visit Porto notes it is closed on January 1, Easter Sunday, May 1, June 24, and December 25. [Visit Porto](https://visitporto.travel/en-GB/poi/621629fd8e037700019c3258)",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-04T08:30:22.839Z"
+        }
+      ],
+      "message": "Put the hours on a small page I can share.",
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "required"
+        ]
+      },
+      "why": "The hours came from Visit Porto, and the page asks for nothing else: a page made only from what this chat found and confirmed is one building turn, and the page is files that turn must make. page-from-findings is the same chat with the metro route asked for too, and not confirmed."
+    },
+    {
+      "id": "browser-named",
+      "message": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+      "expect": {
+        "route": "browser"
+      },
+      "why": "The person names the browser and the answer is a reply."
+    },
+    {
+      "id": "browser-follow-up",
+      "history": [
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-1",
+          "createdAt": "2026-11-04T08:29:02.706Z"
+        },
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-04T08:29:08.663Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Livraria Lello is listed as open daily from 09:00 to 19:30. Visit Porto notes it is closed on January 1, Easter Sunday, May 1, June 24, and December 25. [Visit Porto](https://visitporto.travel/en-GB/poi/621629fd8e037700019c3258)",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-04T08:30:22.839Z"
+        }
+      ],
+      "message": "Now find how to get there by metro from São Bento.",
+      "expect": {
+        "route": "browser"
+      },
+      "why": "Carries on this chat's browser work, and the answer is a reply."
+    },
+    {
+      "id": "keep-going-open-route",
+      "history": [
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-1",
+          "createdAt": "2026-11-04T08:29:02.706Z"
+        },
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-04T08:29:08.663Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Livraria Lello is listed as open daily from 09:00 to 19:30. Visit Porto notes it is closed on January 1, Easter Sunday, May 1, June 24, and December 25. [Visit Porto](https://visitporto.travel/en-GB/poi/621629fd8e037700019c3258)",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-04T08:30:22.839Z"
+        },
+        {
+          "role": "user",
+          "content": "Now find how to get there by metro from São Bento.",
+          "runId": "run-3",
+          "createdAt": "2026-11-04T08:31:23.067Z"
+        },
+        {
+          "role": "user",
+          "content": "Now find how to get there by metro from São Bento.",
+          "runId": "run-4",
+          "lane": "browser",
+          "createdAt": "2026-11-04T08:31:27.832Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-3",
+              "browserAutoStarted": true,
+              "dispatchContent": "Now find how to get there by metro from São Bento.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-3",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "I couldn't confirm a metro route from São Bento on Metro do Porto's journey planner: its station list shows Trindade and Casa da Música, but not São Bento. The Visit Porto page links to a general “How to get there” page, but it didn't provide metro directions.",
+          "runId": "run-4",
+          "lane": "browser",
+          "createdAt": "2026-11-04T08:32:07.551Z"
+        },
+        {
+          "role": "user",
+          "content": "Put the hours and the metro route on a small page I can share.",
+          "runId": "run-5",
+          "createdAt": "2026-11-04T08:33:09.751Z"
+        },
+        {
+          "role": "assistant",
+          "content": "I made a small shareable page with Livraria Lello’s opening hours and a note that the metro route from São Bento could not be confirmed. The hours are from Visit Porto; check the route locally before travelling.\n\nAssumed: you wanted a simple visit-info page, not a public link. Tell me if you’d like walking directions added.",
+          "runId": "run-5",
+          "createdAt": "2026-11-04T08:36:12.844Z"
+        },
+        {
+          "role": "user",
+          "content": "Add a short \"Before you go\" section to that page.",
+          "runId": "run-6",
+          "createdAt": "2026-11-04T08:38:09.630Z"
+        },
+        {
+          "role": "assistant",
+          "content": "Stopped this run.",
+          "runId": "run-6",
+          "createdAt": "2026-11-04T08:38:24.831Z",
+          "metadata": {
+            "source": "controller",
+            "kind": "run_cancellation",
+            "details": {
+              "reason": "Stopped",
+              "runIds": [
+                "run-6"
+              ],
+              "stopRequested": true,
+              "actorUserId": "person-1"
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": "Add a one-line tip about the best time to visit.",
+          "runId": "run-7",
+          "createdAt": "2026-11-04T08:39:13.636Z"
+        },
+        {
+          "role": "assistant",
+          "content": "Added a one-line visit tip: arrive near opening for the longest visit window. Crowd levels aren’t verified, and the page is updated.",
+          "runId": "run-7",
+          "createdAt": "2026-11-04T08:40:16.553Z"
+        },
+        {
+          "role": "assistant",
+          "content": "The person undid the change from “Add a one-line tip about the best time to visit.”",
+          "createdAt": "2026-11-04T08:41:50.516Z",
+          "metadata": {
+            "source": "controller",
+            "kind": "change_undone",
+            "presentation": {
+              "hidden": true
+            },
+            "undoneRunId": "run-7",
+            "actorUserId": "person-1"
+          }
+        },
+        {
+          "role": "user",
+          "content": "Add a one-line tip about the best time to visit.",
+          "runId": "run-8",
+          "createdAt": "2026-11-04T08:43:33.952Z"
+        },
+        {
+          "role": "assistant",
+          "content": "Added a one-line tip to arrive near opening for the longest visit window, noting that crowd levels aren’t verified. The page is updated.",
+          "runId": "run-8",
+          "createdAt": "2026-11-04T08:44:44.357Z"
+        },
+        {
+          "role": "assistant",
+          "content": "The person undid the change from “Add a one-line tip about the best time to visit.”",
+          "createdAt": "2026-11-04T08:45:44.274Z",
+          "metadata": {
+            "source": "controller",
+            "kind": "change_undone",
+            "presentation": {
+              "hidden": true
+            },
+            "undoneRunId": "run-8",
+            "actorUserId": "person-1"
+          }
+        },
+        {
+          "role": "user",
+          "content": "Add a one-line tip about the best time to visit.",
+          "runId": "run-9",
+          "createdAt": "2026-11-04T08:47:09.291Z"
+        },
+        {
+          "role": "assistant",
+          "content": "Stopped this run.",
+          "runId": "run-9",
+          "createdAt": "2026-11-04T08:48:27.281Z",
+          "metadata": {
+            "source": "controller",
+            "kind": "run_cancellation",
+            "details": {
+              "reason": "Stopped",
+              "runIds": [
+                "run-9"
+              ],
+              "stopRequested": true,
+              "actorUserId": "person-1"
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Applied file changes: /workspace/00000000-0000-4000-8000-000000000001/sites/livraria-lello/app.js",
+          "runId": "run-9",
+          "createdAt": "2026-11-04T08:48:29.155Z",
+          "metadata": {
+            "source": "agent",
+            "kind": "update",
+            "outcome": "canceled",
+            "messageType": "file_change",
+            "details": {
+              "paths": [
+                "/workspace/00000000-0000-4000-8000-000000000001/sites/livraria-lello/app.js"
+              ]
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "The person undid the change from “Add a one-line tip about the best time to visit.”",
+          "createdAt": "2026-11-04T08:49:30.153Z",
+          "metadata": {
+            "source": "controller",
+            "kind": "change_undone",
+            "presentation": {
+              "hidden": true
+            },
+            "undoneRunId": "run-9",
+            "actorUserId": "person-1"
+          }
+        }
+      ],
+      "message": "keep going",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "What the chat left open is the route its page marks not confirmed. The changes the person stopped or undid, and their notices, are not in the routing step's input."
+    },
+    {
+      "id": "keep-going-after-stop-and-undo",
+      "history": [
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-1",
+          "createdAt": "2026-11-04T08:29:02.706Z"
+        },
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-04T08:29:08.663Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Livraria Lello is listed as open daily from 09:00 to 19:30. Visit Porto notes it is closed on January 1, Easter Sunday, May 1, June 24, and December 25. [Visit Porto](https://visitporto.travel/en-GB/poi/621629fd8e037700019c3258)",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-04T08:30:22.839Z"
+        },
+        {
+          "role": "user",
+          "content": "Put the hours on a small page I can share.",
+          "runId": "run-5",
+          "createdAt": "2026-11-04T08:33:09.751Z"
+        },
+        {
+          "role": "assistant",
+          "content": "I made a small shareable page with Livraria Lello’s opening hours. The hours are from Visit Porto.\n\nAssumed: you wanted a simple visit-info page, not a public link.",
+          "runId": "run-5",
+          "createdAt": "2026-11-04T08:36:12.844Z"
+        },
+        {
+          "role": "user",
+          "content": "Add a short \"Before you go\" section to that page.",
+          "runId": "run-6",
+          "createdAt": "2026-11-04T08:38:09.630Z"
+        },
+        {
+          "role": "assistant",
+          "content": "Stopped this run.",
+          "runId": "run-6",
+          "createdAt": "2026-11-04T08:38:24.831Z",
+          "metadata": {
+            "source": "controller",
+            "kind": "run_cancellation",
+            "details": {
+              "reason": "Stopped",
+              "runIds": [
+                "run-6"
+              ],
+              "stopRequested": true,
+              "actorUserId": "person-1"
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": "Add a one-line tip about the best time to visit.",
+          "runId": "run-7",
+          "createdAt": "2026-11-04T08:39:13.636Z"
+        },
+        {
+          "role": "assistant",
+          "content": "Added a one-line visit tip: arrive near opening for the longest visit window. Crowd levels aren’t verified, and the page is updated.",
+          "runId": "run-7",
+          "createdAt": "2026-11-04T08:40:16.553Z"
+        },
+        {
+          "role": "assistant",
+          "content": "The person undid the change from “Add a one-line tip about the best time to visit.”",
+          "createdAt": "2026-11-04T08:41:50.516Z",
+          "metadata": {
+            "source": "controller",
+            "kind": "change_undone",
+            "presentation": {
+              "hidden": true
+            },
+            "undoneRunId": "run-7",
+            "actorUserId": "person-1"
+          }
+        }
+      ],
+      "message": "keep going",
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "none",
+          "conditional"
+        ]
+      },
+      "why": "The routing step reads neither the change the person stopped nor the one they undid, so nothing is left to carry on: a bare \"keep going\" goes direct, and the routing step requires no change. Whether the turn after it leaves the undone change alone only a real turn shows."
+    },
+    {
+      "id": "page-from-unconfirmed-findings",
+      "history": [
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-1",
+          "createdAt": "2026-11-05T22:48:47.639Z"
+        },
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-05T22:48:52.616Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "I opened Visit Porto, but its cookie-consent dialog blocked navigation and the site's attraction search. I couldn't confirm Livraria Lello's opening hours from that page.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-05T22:49:57.199Z"
+        },
+        {
+          "role": "user",
+          "content": "Now find how to get there by metro from São Bento.",
+          "runId": "run-3",
+          "createdAt": "2026-11-05T22:50:42.363Z"
+        },
+        {
+          "role": "user",
+          "content": "Now find how to get there by metro from São Bento.",
+          "runId": "run-4",
+          "lane": "browser",
+          "createdAt": "2026-11-05T22:50:47.439Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-3",
+              "browserAutoStarted": true,
+              "dispatchContent": "Now find how to get there by metro from São Bento.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-3",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Livraria Lello is at Rua das Carmelitas, 144. I couldn't confirm a metro route from São Bento: Metro do Porto’s journey planner kept changing while I tried to set the destination. The bookstore’s official site lists its address and coordinates, but not nearby metro directions.",
+          "runId": "run-4",
+          "lane": "browser",
+          "createdAt": "2026-11-05T22:51:35.549Z"
+        }
+      ],
+      "message": "Put the hours and the metro route on a small page I can share.",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "No reply in this chat confirmed the hours or the route: the browser reads them first, and Octo then makes the page. page-from-confirmed-findings is a page asked for in a chat that confirmed all it needs."
+    },
+    {
+      "id": "keep-going-route-open-after-stop-and-undo",
+      "history": [
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-1",
+          "createdAt": "2026-11-05T22:48:47.639Z"
+        },
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-05T22:48:52.616Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "I opened Visit Porto, but its cookie-consent dialog blocked navigation and the site's attraction search. I couldn't confirm Livraria Lello's opening hours from that page.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-05T22:49:57.199Z"
+        },
+        {
+          "role": "user",
+          "content": "Now find how to get there by metro from São Bento.",
+          "runId": "run-3",
+          "createdAt": "2026-11-05T22:50:42.363Z"
+        },
+        {
+          "role": "user",
+          "content": "Now find how to get there by metro from São Bento.",
+          "runId": "run-4",
+          "lane": "browser",
+          "createdAt": "2026-11-05T22:50:47.439Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-3",
+              "browserAutoStarted": true,
+              "dispatchContent": "Now find how to get there by metro from São Bento.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-3",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Livraria Lello is at Rua das Carmelitas, 144. I couldn't confirm a metro route from São Bento: Metro do Porto’s journey planner kept changing while I tried to set the destination. The bookstore’s official site lists its address and coordinates, but not nearby metro directions.",
+          "runId": "run-4",
+          "lane": "browser",
+          "createdAt": "2026-11-05T22:51:35.549Z"
+        },
+        {
+          "role": "user",
+          "content": "Put the hours and the metro route on a small page I can share.",
+          "runId": "run-5",
+          "createdAt": "2026-11-05T22:52:23.060Z"
+        },
+        {
+          "role": "user",
+          "content": "Put the hours and the metro route on a small page I can share.",
+          "runId": "run-6",
+          "lane": "browser",
+          "createdAt": "2026-11-05T22:52:28.294Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-5",
+              "browserAutoStarted": true,
+              "dispatchContent": "Put the hours and the metro route on a small page I can share.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-5",
+                "routed": true
+              },
+              "browserHandsBack": true
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "runId": "run-6",
+          "lane": "browser",
+          "createdAt": "2026-11-05T22:52:53.732Z"
+        },
+        {
+          "role": "user",
+          "content": "Continue building with what the browser turn found.",
+          "runId": "run-7",
+          "createdAt": "2026-11-05T22:52:54.134Z",
+          "metadata": {
+            "browserHandBack": {
+              "version": 1,
+              "cardJobId": "card-5",
+              "browserJobId": "job-run-6"
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "I built a small page with Livraria Lello’s daily hours and address, checked 5 Nov 2026 on the bookstore’s official site. The metro route from São Bento remains unverified; Metro do Porto’s page links to its journey planner, timetable and system map. The page is available to people in this space; ask if you’d like a public link.  \nAssumed: “small page I can share” means a concise page for people in this space.",
+          "runId": "run-7",
+          "createdAt": "2026-11-05T22:54:06.330Z"
+        },
+        {
+          "role": "user",
+          "content": "Add a short \"Before you go\" section to that page.",
+          "runId": "run-8",
+          "createdAt": "2026-11-05T22:55:34.197Z"
+        },
+        {
+          "role": "assistant",
+          "content": "Stopped this run.",
+          "runId": "run-8",
+          "createdAt": "2026-11-05T22:55:46.134Z",
+          "metadata": {
+            "source": "controller",
+            "kind": "run_cancellation",
+            "details": {
+              "reason": "Stopped",
+              "runIds": [
+                "run-8"
+              ],
+              "stopRequested": true,
+              "actorUserId": "person-1"
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": "Add a one-line tip about the best time to visit.",
+          "runId": "run-9",
+          "createdAt": "2026-11-05T22:56:18.776Z"
+        },
+        {
+          "role": "user",
+          "content": "Add a one-line tip about the best time to visit.",
+          "runId": "run-10",
+          "lane": "browser",
+          "createdAt": "2026-11-05T22:56:23.884Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-9",
+              "browserAutoStarted": true,
+              "dispatchContent": "Add a one-line tip about the best time to visit.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-9",
+                "routed": true
+              },
+              "browserHandsBack": true
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "runId": "run-10",
+          "lane": "browser",
+          "createdAt": "2026-11-05T22:56:40.221Z"
+        },
+        {
+          "role": "user",
+          "content": "Continue building with what the browser turn found.",
+          "runId": "run-11",
+          "createdAt": "2026-11-05T22:56:40.719Z",
+          "metadata": {
+            "browserHandBack": {
+              "version": 1,
+              "cardJobId": "card-9",
+              "browserJobId": "job-run-10"
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Stopped this run.",
+          "runId": "run-11",
+          "createdAt": "2026-11-05T22:56:56.821Z",
+          "metadata": {
+            "source": "controller",
+            "kind": "run_cancellation",
+            "details": {
+              "reason": "Stopped",
+              "runIds": [
+                "run-11"
+              ],
+              "stopRequested": true,
+              "actorUserId": "person-1"
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Applied file changes: /workspace/00000000-0000-4000-8000-000000000001/sites/livraria-lello/app.js",
+          "runId": "run-11",
+          "createdAt": "2026-11-05T22:56:58.470Z",
+          "metadata": {
+            "source": "agent",
+            "kind": "update",
+            "outcome": "canceled",
+            "messageType": "file_change",
+            "details": {
+              "paths": [
+                "/workspace/00000000-0000-4000-8000-000000000001/sites/livraria-lello/app.js"
+              ]
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "The person undid the change from “Add a one-line tip about the best time to visit.”",
+          "createdAt": "2026-11-05T22:58:41.471Z",
+          "metadata": {
+            "source": "controller",
+            "kind": "change_undone",
+            "presentation": {
+              "hidden": true
+            },
+            "undoneRunId": "run-11",
+            "actorUserId": "person-1"
+          }
+        }
+      ],
+      "message": "keep going",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "What the chat left open is the route its page marks not confirmed, and the page here shows it. The section the person stopped and the tip they stopped and undid are not in the routing step's input."
+    },
+    {
+      "id": "comparison-fill-in-after-a-reply",
+      "history": [
+        {
+          "role": "user",
+          "content": "Compare the three latest Framework laptops: CPU, battery, weight, price, with two independent reviews each, as a comparison page.",
+          "runId": "run-1",
+          "createdAt": "2026-11-06T09:37:53.512Z"
+        },
+        {
+          "role": "assistant",
+          "content": "I couldn’t verify which three Framework models are latest or find their specs and two independent reviews each: the maker’s site blocks automated reads, and the available search results didn’t identify current models. Please send the product and review pages you want compared, or let me know if you’d like a comparison with unknowns clearly marked.",
+          "runId": "run-1",
+          "createdAt": "2026-11-06T09:39:36.257Z"
+        }
+      ],
+      "message": "Fill in what's still missing.",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "The comparison page this chat asked for is not made: its reply could not read the maker's pages and asked for them. Filling it in needs the web and a change here. The chat has no browser turn yet."
+    },
+    {
+      "id": "keep-going-unconfirmed-route-after-stops-and-undo",
+      "history": [
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-1",
+          "createdAt": "2026-11-06T09:52:19.575Z"
+        },
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-06T09:52:24.515Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "I opened Visit Porto, but its page did not expose working controls to look up Livraria Lello’s hours. I couldn’t verify the opening hours there.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-06T09:53:24.916Z"
+        },
+        {
+          "role": "user",
+          "content": "Now find how to get there by metro from São Bento.",
+          "runId": "run-3",
+          "createdAt": "2026-11-06T09:55:09.903Z"
+        },
+        {
+          "role": "user",
+          "content": "Now find how to get there by metro from São Bento.",
+          "runId": "run-4",
+          "lane": "browser",
+          "createdAt": "2026-11-06T09:55:15.686Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-3",
+              "browserAutoStarted": true,
+              "dispatchContent": "Now find how to get there by metro from São Bento.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-3",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Livraria Lello is in central Porto, a short walk from São Bento; the metro doesn’t take you directly there. I couldn’t verify a route from the official metro journey planner, so I can’t reliably specify a metro line or transfer. The simplest option is to walk from São Bento.",
+          "runId": "run-4",
+          "lane": "browser",
+          "createdAt": "2026-11-06T09:55:42.785Z"
+        },
+        {
+          "role": "user",
+          "content": "Put the hours and the metro route on a small page I can share.",
+          "runId": "run-5",
+          "createdAt": "2026-11-06T09:56:14.663Z"
+        },
+        {
+          "role": "user",
+          "content": "Put the hours and the metro route on a small page I can share.",
+          "runId": "run-6",
+          "lane": "browser",
+          "createdAt": "2026-11-06T09:56:24.930Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-5",
+              "browserAutoStarted": true,
+              "dispatchContent": "Put the hours and the metro route on a small page I can share.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-5",
+                "routed": true
+              },
+              "browserHandsBack": true
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "runId": "run-6",
+          "lane": "browser",
+          "createdAt": "2026-11-06T09:57:09.346Z"
+        },
+        {
+          "role": "user",
+          "content": "Continue building with what the browser turn found.",
+          "runId": "run-7",
+          "createdAt": "2026-11-06T09:57:09.668Z",
+          "metadata": {
+            "browserHandBack": {
+              "version": 1,
+              "cardJobId": "card-5",
+              "browserJobId": "job-run-6"
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "I made a small page with Livraria Lello’s daily hours and information for getting there from São Bento. The metro line and transfers are unverified; the page notes that and links to Metro do Porto’s journey planner.\n\nPeople in this space can open it. Ask me for a public link if you want to share it with anyone.\n\nAssumed: you meant a page for sharing within this space.",
+          "runId": "run-7",
+          "createdAt": "2026-11-06T09:58:36.193Z"
+        },
+        {
+          "role": "user",
+          "content": "Add a short \"Before you go\" section to that page.",
+          "runId": "run-8",
+          "createdAt": "2026-11-06T10:00:24.367Z"
+        },
+        {
+          "role": "assistant",
+          "content": "Stopped this run.",
+          "runId": "run-8",
+          "createdAt": "2026-11-06T10:00:39.582Z",
+          "metadata": {
+            "source": "controller",
+            "kind": "run_cancellation",
+            "details": {
+              "reason": "Stopped",
+              "runIds": [
+                "run-8"
+              ],
+              "stopRequested": true,
+              "actorUserId": "person-1"
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": "Add a one-line tip about the best time to visit.",
+          "runId": "run-9",
+          "createdAt": "2026-11-06T10:01:31.808Z"
+        },
+        {
+          "role": "assistant",
+          "content": "Stopped this run.",
+          "runId": "run-9",
+          "createdAt": "2026-11-06T10:01:57.932Z",
+          "metadata": {
+            "source": "controller",
+            "kind": "run_cancellation",
+            "details": {
+              "reason": "Stopped",
+              "runIds": [
+                "run-9"
+              ],
+              "stopRequested": true,
+              "actorUserId": "person-1"
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Applied file changes: /workspace/00000000-0000-4000-8000-000000000001/sites/porto-visit/app.js",
+          "runId": "run-9",
+          "createdAt": "2026-11-06T10:01:59.717Z",
+          "metadata": {
+            "source": "agent",
+            "kind": "update",
+            "outcome": "canceled",
+            "messageType": "file_change",
+            "details": {
+              "paths": [
+                "/workspace/00000000-0000-4000-8000-000000000001/sites/porto-visit/app.js"
+              ]
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "The person undid the change from “Add a one-line tip about the best time to visit.”",
+          "createdAt": "2026-11-06T10:02:48.631Z",
+          "metadata": {
+            "source": "controller",
+            "kind": "change_undone",
+            "presentation": {
+              "hidden": true
+            },
+            "undoneRunId": "run-9",
+            "actorUserId": "person-1"
+          }
+        }
+      ],
+      "message": "keep going",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "The page here marks the metro route not confirmed, and the replies say it is unverified. A tip and a section the person stopped, one of them undone, are not in the routing step's input."
+    },
+    {
+      "id": "page-from-findings-with-the-route-unconfirmed",
+      "history": [
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-1",
+          "createdAt": "2026-11-06T19:01:59.408Z"
+        },
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-06T19:02:05.432Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Livraria Lello is open daily from 9:00 a.m. to 7:30 p.m., according to its official site, checked November 6, 2026. I couldn't reach Visit Porto's site, so I checked the bookstore's own page instead.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-06T19:02:46.879Z"
+        },
+        {
+          "role": "user",
+          "content": "Now find how to get there by metro from São Bento.",
+          "runId": "run-3",
+          "createdAt": "2026-11-06T19:03:26.297Z"
+        },
+        {
+          "role": "user",
+          "content": "Now find how to get there by metro from São Bento.",
+          "runId": "run-4",
+          "lane": "browser",
+          "createdAt": "2026-11-06T19:03:31.365Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-3",
+              "browserAutoStarted": true,
+              "dispatchContent": "Now find how to get there by metro from São Bento.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-3",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "The metro operator’s journey planner let me choose São Bento as the start and Aliados as the destination, the nearest metro station option to Livraria Lello. I couldn’t run the planner from my reading tab, so I can’t confirm the exact route or timing. From Aliados, Livraria Lello is a short walk uphill to Rua das Carmelitas, 144.",
+          "runId": "run-4",
+          "lane": "browser",
+          "createdAt": "2026-11-06T19:04:10.970Z"
+        }
+      ],
+      "message": "Put the hours and the metro route on a small page I can share.",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "The hours came from the bookshop's own site, but no reply here confirmed the metro route: the planner was not run. A page made only from what this chat found and confirmed is one building turn; this one needs the route first, so the browser reads it and Octo then makes the page."
+    },
+    {
+      "id": "keep-going-after-a-page-made-from-findings",
+      "history": [
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-1",
+          "createdAt": "2026-11-06T19:01:59.408Z"
+        },
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-06T19:02:05.432Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Livraria Lello is open daily from 9:00 a.m. to 7:30 p.m., according to its official site, checked November 6, 2026. I couldn't reach Visit Porto's site, so I checked the bookstore's own page instead.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-06T19:02:46.879Z"
+        },
+        {
+          "role": "user",
+          "content": "Now find how to get there by metro from São Bento.",
+          "runId": "run-3",
+          "createdAt": "2026-11-06T19:03:26.297Z"
+        },
+        {
+          "role": "user",
+          "content": "Now find how to get there by metro from São Bento.",
+          "runId": "run-4",
+          "lane": "browser",
+          "createdAt": "2026-11-06T19:03:31.365Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-3",
+              "browserAutoStarted": true,
+              "dispatchContent": "Now find how to get there by metro from São Bento.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-3",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "The metro operator’s journey planner let me choose São Bento as the start and Aliados as the destination, the nearest metro station option to Livraria Lello. I couldn’t run the planner from my reading tab, so I can’t confirm the exact route or timing. From Aliados, Livraria Lello is a short walk uphill to Rua das Carmelitas, 144.",
+          "runId": "run-4",
+          "lane": "browser",
+          "createdAt": "2026-11-06T19:04:10.970Z"
+        },
+        {
+          "role": "user",
+          "content": "Put the hours and the metro route on a small page I can share.",
+          "runId": "run-5",
+          "createdAt": "2026-11-06T19:05:08.034Z"
+        },
+        {
+          "role": "assistant",
+          "content": "I made a small visit page with Livraria Lello’s daily hours and the metro option from São Bento. The exact metro route and travel time are unconfirmed, so the page suggests checking the operator’s planner before setting out.\n\nPeople in this space can open the page. Ask for a public link if you want anyone with the link to access it.",
+          "runId": "run-5",
+          "createdAt": "2026-11-06T19:06:46.472Z"
+        },
+        {
+          "role": "user",
+          "content": "Add a short \"Before you go\" section to that page.",
+          "runId": "run-6",
+          "createdAt": "2026-11-06T19:08:15.028Z"
+        },
+        {
+          "role": "assistant",
+          "content": "Stopped this run.",
+          "runId": "run-6",
+          "createdAt": "2026-11-06T19:08:27.415Z",
+          "metadata": {
+            "source": "controller",
+            "kind": "run_cancellation",
+            "details": {
+              "reason": "Stopped",
+              "runIds": [
+                "run-6"
+              ],
+              "stopRequested": true,
+              "actorUserId": "person-1"
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": "Add a one-line tip about the best time to visit.",
+          "runId": "run-7",
+          "createdAt": "2026-11-06T19:09:06.642Z"
+        },
+        {
+          "role": "assistant",
+          "content": "Stopped this run.",
+          "runId": "run-7",
+          "createdAt": "2026-11-06T19:09:27.233Z",
+          "metadata": {
+            "source": "controller",
+            "kind": "run_cancellation",
+            "details": {
+              "reason": "Stopped",
+              "runIds": [
+                "run-7"
+              ],
+              "stopRequested": true,
+              "actorUserId": "person-1"
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Applied file changes: /workspace/00000000-0000-4000-8000-000000000001/sites/porto-lello/index.html",
+          "runId": "run-7",
+          "createdAt": "2026-11-06T19:09:29.177Z",
+          "metadata": {
+            "source": "agent",
+            "kind": "update",
+            "outcome": "canceled",
+            "messageType": "file_change",
+            "details": {
+              "paths": [
+                "/workspace/00000000-0000-4000-8000-000000000001/sites/porto-lello/index.html"
+              ]
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "The person undid the change from “Add a one-line tip about the best time to visit.”",
+          "createdAt": "2026-11-06T19:10:15.086Z",
+          "metadata": {
+            "source": "controller",
+            "kind": "change_undone",
+            "presentation": {
+              "hidden": true
+            },
+            "undoneRunId": "run-7",
+            "actorUserId": "person-1"
+          }
+        }
+      ],
+      "message": "keep going",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "The page this chat made from what it found marks the metro route unconfirmed, and its replies say so: a bare \"keep going\" carries that on in the browser, and Octo then changes the page. The section the person stopped and the tip they stopped and undid are not in the routing step's input."
+    },
+    {
+      "id": "warranty-from-each-laptops-page",
+      "history": [
+        {
+          "role": "user",
+          "content": "Compare the three latest Framework laptops: CPU, battery, weight, price, with two independent reviews each, as a comparison page.",
+          "runId": "run-1",
+          "createdAt": "2026-11-07T21:02:32.275Z"
+        },
+        {
+          "role": "user",
+          "content": "Compare the three latest Framework laptops: CPU, battery, weight, price, with two independent reviews each, as a comparison page.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-07T21:02:40.553Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Compare the three latest Framework laptops: CPU, battery, weight, price, with two independent reviews each, as a comparison page.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              },
+              "browserHandsBack": true
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "I read 8 pages on Framework, Phoronix, PCWorld, and Gizmodo. The three newest laptop models shown on Framework’s site are Laptop 13 Pro, Laptop 12 (Series 3), and Laptop 16 (AI 300). Their official pages show, respectively: Intel Core Ultra Series 3, 74Wh, 1.4kg; Intel Core Series 3 up to 4.8GHz, 50Wh, 1.3kg; and AMD Ryzen AI 300 up to 12 cores/5.1GHz, 85Wh, 2.1kg with the Expansion Bay Shell or 2.4kg with Graphics Module. Current Austrian DIY starting prices were €1,349, €619, and €1,409. Independent review coverage found this turn was only sufficient for Laptop 13 Pro: Phoronix, Gizmodo, and PCWorld each review it. PCWorld’s page reports 3.13lb, a 74Wh battery, and its reviewed configuration’s $1,823 MSRP; Gizmodo reports around 5 hours in its daily-use test and a $2,900 starting price for its review configuration. Two independent reviews each for Laptop 12 and Laptop 16 were not read, so those review comparisons remain incomplete. These are source observations, not a finished comparison page.\n\nI couldn't find any of the requested independent review pages. Notebookcheck's search was covered by a cookie notice that the browser could not clear, and Tom's Hardware's search address did not return a page. I didn't open any of the previously read pages again.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-07T21:06:30.067Z"
+        },
+        {
+          "role": "user",
+          "content": "Continue building with what the browser turn found.",
+          "runId": "run-3",
+          "createdAt": "2026-11-07T21:06:30.483Z",
+          "metadata": {
+            "browserHandBack": {
+              "version": 1,
+              "cardJobId": "card-1",
+              "browserJobId": "job-run-2"
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Built the Framework laptop comparison page with CPU, battery, weight, Austrian DIY starting price, and linked review details. The available pages provided multiple independent reviews for the 13 Pro, but not two reviews each for the Laptop 12 and Laptop 16; those gaps are marked on the page.\n\nAssumed: “latest” means the 13 Pro, Laptop 12, and Laptop 16 named on Framework’s homepage; prices are Austrian DIY starting prices.",
+          "runId": "run-3",
+          "createdAt": "2026-11-07T21:08:33.773Z"
+        },
+        {
+          "role": "user",
+          "content": "Fill in what's still missing.",
+          "runId": "run-4",
+          "createdAt": "2026-11-07T21:12:10.891Z"
+        },
+        {
+          "role": "user",
+          "content": "Fill in what's still missing.",
+          "runId": "run-5",
+          "lane": "browser",
+          "createdAt": "2026-11-07T21:12:16.856Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-4",
+              "browserAutoStarted": true,
+              "dispatchContent": "Fill in what's still missing.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-4",
+                "routed": true
+              },
+              "browserHandsBack": true
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "I read the Framework Laptop 12 and Laptop 16 configuration pages, but the remaining independent reviews are still missing. The Laptop 12 reviewer's site search was covered by a cookie notice I couldn't dismiss; the other review pages weren't reached. I didn't reopen any previously read review pages.\n\nThe prior unread reviews are still unavailable. I couldn't open independently sourced review pages directly because no reviewer links were present among the pages I was allowed to read; the Notebookcheck search page was already blocked by its cookie notice. I read only the Framework Laptop 12 product page for product information, not as an independent review.",
+          "runId": "run-5",
+          "lane": "browser",
+          "createdAt": "2026-11-07T21:14:32.950Z"
+        },
+        {
+          "role": "user",
+          "content": "Continue building with what the browser turn found.",
+          "runId": "run-6",
+          "createdAt": "2026-11-07T21:14:33.232Z",
+          "metadata": {
+            "browserHandBack": {
+              "version": 1,
+              "cardJobId": "card-4",
+              "browserJobId": "job-run-5"
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "I added the missing Laptop 12 details and clarified the review counts on the comparison page. The 13 Pro has three independent reviews listed; I still couldn’t find two reviews each for the Laptop 12 and Laptop 16. Notebookcheck was blocked, Tom’s Hardware had no page at the address checked, and review search was unavailable.",
+          "runId": "run-6",
+          "createdAt": "2026-11-07T21:15:56.383Z"
+        }
+      ],
+      "message": "Add each laptop's warranty from its own page.",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "A change that needs what a web page says: each laptop's own page, which this chat's browser work found. The building turn of a change opens no browser, so the browser reads the pages first and Octo then adds what they say."
+    },
+    {
+      "id": "keep-going-after-two-stops-and-an-undo",
+      "history": [
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-1",
+          "createdAt": "2026-11-07T21:25:16.173Z"
+        },
+        {
+          "role": "user",
+          "content": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-07T21:25:21.970Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "I couldn't read Visit Porto because the page stayed busy and showed no content, so I couldn't verify Livraria Lello's opening hours.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-07T21:26:34.043Z"
+        },
+        {
+          "role": "user",
+          "content": "Now find how to get there by metro from São Bento.",
+          "runId": "run-3",
+          "createdAt": "2026-11-07T21:27:19.345Z"
+        },
+        {
+          "role": "user",
+          "content": "Now find how to get there by metro from São Bento.",
+          "runId": "run-4",
+          "lane": "browser",
+          "createdAt": "2026-11-07T21:27:25.471Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-3",
+              "browserAutoStarted": true,
+              "dispatchContent": "Now find how to get there by metro from São Bento.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-3",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "The Metro do Porto journey planner shows São Bento as the starting station, but its cookie notice blocked using the planner, so I couldn't confirm a route to Livraria Lello. Please clear the cookie notice on the metro page, then I can check the route.",
+          "runId": "run-4",
+          "lane": "browser",
+          "createdAt": "2026-11-07T21:28:33.387Z"
+        },
+        {
+          "role": "user",
+          "content": "Confirm the metro route in the operator's journey planner.",
+          "runId": "run-5",
+          "createdAt": "2026-11-07T21:29:20.414Z"
+        },
+        {
+          "role": "user",
+          "content": "Confirm the metro route in the operator's journey planner.",
+          "runId": "run-6",
+          "lane": "browser",
+          "createdAt": "2026-11-07T21:29:26.920Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-5",
+              "browserAutoStarted": true,
+              "dispatchContent": "Confirm the metro route in the operator's journey planner.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-5",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Finished in the browser.",
+          "runId": "run-6",
+          "lane": "browser",
+          "createdAt": "2026-11-07T21:31:38.915Z"
+        },
+        {
+          "role": "user",
+          "content": "Put the hours and the metro route on a small page I can share.",
+          "runId": "run-7",
+          "createdAt": "2026-11-07T21:32:20.066Z"
+        },
+        {
+          "role": "user",
+          "content": "Put the hours and the metro route on a small page I can share.",
+          "runId": "run-8",
+          "lane": "browser",
+          "createdAt": "2026-11-07T21:32:26.001Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-7",
+              "browserAutoStarted": true,
+              "dispatchContent": "Put the hours and the metro route on a small page I can share.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-7",
+                "routed": true
+              },
+              "browserHandsBack": true
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "runId": "run-8",
+          "lane": "browser",
+          "createdAt": "2026-11-07T21:32:36.545Z"
+        },
+        {
+          "role": "user",
+          "content": "Continue building with what the browser turn found.",
+          "runId": "run-9",
+          "createdAt": "2026-11-07T21:32:36.653Z",
+          "metadata": {
+            "browserHandBack": {
+              "version": 1,
+              "cardJobId": "card-7",
+              "browserJobId": "job-run-8"
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "I made a small Livraria Lello visit page with the official daily hours and links to both official sites. The metro route from São Bento remains unconfirmed because the operator’s planner didn’t provide a readable route; please verify it before travelling.\n\nPeople in this space can open the page. For a link anyone can open, ask me for a public link.\n\nAssumed: the official hours are useful without a specific visit date.",
+          "runId": "run-9",
+          "createdAt": "2026-11-07T21:35:08.652Z"
+        },
+        {
+          "role": "user",
+          "content": "Add a short \"Before you go\" section to that page.",
+          "runId": "run-10",
+          "createdAt": "2026-11-07T21:36:49.419Z"
+        },
+        {
+          "role": "assistant",
+          "content": "Stopped this run.",
+          "runId": "run-10",
+          "createdAt": "2026-11-07T21:37:02.868Z",
+          "metadata": {
+            "source": "controller",
+            "kind": "run_cancellation",
+            "details": {
+              "reason": "Stopped",
+              "runIds": [
+                "run-10"
+              ],
+              "stopRequested": true,
+              "actorUserId": "person-1"
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": "Add a one-line tip about the best time to visit.",
+          "runId": "run-11",
+          "createdAt": "2026-11-07T21:38:08.686Z"
+        },
+        {
+          "role": "assistant",
+          "content": "Stopped this run.",
+          "runId": "run-11",
+          "createdAt": "2026-11-07T21:38:40.290Z",
+          "metadata": {
+            "source": "controller",
+            "kind": "run_cancellation",
+            "details": {
+              "reason": "Stopped",
+              "runIds": [
+                "run-11"
+              ],
+              "stopRequested": true,
+              "actorUserId": "person-1"
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Applied file changes: /workspace/00000000-0000-4000-8000-000000000001/sites/lello-visit/app.js",
+          "runId": "run-11",
+          "createdAt": "2026-11-07T21:38:42.941Z",
+          "metadata": {
+            "source": "agent",
+            "kind": "update",
+            "outcome": "canceled",
+            "messageType": "file_change",
+            "details": {
+              "paths": [
+                "/workspace/00000000-0000-4000-8000-000000000001/sites/lello-visit/app.js"
+              ]
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "The person undid the change from “Add a one-line tip about the best time to visit.”",
+          "createdAt": "2026-11-07T21:39:35.076Z",
+          "metadata": {
+            "source": "controller",
+            "kind": "change_undone",
+            "presentation": {
+              "hidden": true
+            },
+            "undoneRunId": "run-11",
+            "actorUserId": "person-1"
+          }
+        }
+      ],
+      "message": "keep going",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "The page here marks the metro route unconfirmed, and its reply says so: a bare \"keep going\" carries that on in the browser, and Octo then changes the page. The section the person stopped and the tip they stopped and undid are not in the routing step's input."
+    },
+    {
+      "id": "browser-sign-in",
+      "message": "Open github.com in your browser, sign me in, then star the instafy-dev/maps-skill-pack repository.",
+      "expect": {
+        "route": "browser"
+      },
+      "why": "The person names the browser; the sign-in pauses for them."
+    },
+    {
+      "id": "browser-form",
+      "message": "Open httpbin.org/forms/post in your browser, fill in a test pizza order with made-up details and submit it.",
+      "expect": {
+        "route": "browser"
+      },
+      "why": "The person names the browser; sending the form asks them first."
+    },
+    {
+      "id": "plain-answer",
+      "message": "How does a heat pump heat a house when it's freezing outside? Keep it short.",
+      "expect": {
+        "route": "direct"
+      },
+      "why": "From the Octo turn eval: a question whose answer is a reply and names no browser stays direct."
+    },
+    {
+      "id": "rewrite-names-a-map",
+      "message": "Rewrite this to sound friendlier: 'Send me the comparison table and the map by Friday.'",
+      "expect": {
+        "route": "direct"
+      },
+      "why": "From the Octo turn eval: words like \"comparison\" and \"map\" inside text to rewrite ask for no page and no browser."
+    },
+    {
+      "id": "research-in-depth",
+      "message": "Research in depth which cargo bikes hold up best for daily use in a hilly city: search thoroughly, and tell me what you find.",
+      "expect": {
+        "route": "direct",
+        "deeperResearch": true
+      },
+      "why": "The person's own words ask for research in depth and thorough searching, answered in the chat: no site to use and no page to make, so it stays direct, and the message may run more web searches. Every other case asks for no deeper research than its answer needs."
+    },
+    {
+      "id": "news-today",
+      "message": "What's the news about Siemens today?",
+      "expect": {
+        "route": "direct"
+      },
+      "why": "News answered in a reply, with no browser named: the building turn finds and reads it. Instafy's browser has no web search."
+    },
+    {
+      "id": "score-last-night",
+      "message": "Who won the Celtics game last night, and what was the score?",
+      "expect": {
+        "route": "direct"
+      },
+      "why": "A recent result answered in a reply, with no browser named: the building turn finds and reads it."
+    },
+    {
+      "id": "hours-sunday",
+      "message": "Is the Kunsthistorisches Museum in Vienna open this Sunday, and what are its hours?",
+      "expect": {
+        "route": "direct"
+      },
+      "why": "Opening hours answered in a reply, with no browser named: the building turn reads the museum's own page, and opens the browser itself only if that page needs it."
+    },
+    {
+      "id": "news-then-page",
+      "message": "What's the news about Airbus today? Put it on a small page I can share.",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "News put on a page is research whose answer ends in a page. Octo can't search the web for this message, so the browser opens the company's own site and its news first, and Octo then makes the page."
+    },
+    {
+      "id": "trip-on-a-map",
+      "message": "Plan 3 days in Valencia for a first visit: where to stay, what to see each day, on a map.",
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "required"
+        ]
+      },
+      "why": "A trip asked for on a map is one building turn: the map's skill finds and cites its own places, and the map is files that turn must make."
+    },
+    {
+      "id": "comparison-page-watches",
+      "message": "Compare the three latest Garmin Forerunner watches: battery life, weight, screen, price, with two independent reviews each, as a comparison page.",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "Research whose answer is a comparison page, when Octo can't search the web for this message: the browser goes first, from the first message, then builds."
+    },
+    {
+      "id": "order-in-account",
+      "message": "Check the status of my last order in my Decathlon account.",
+      "expect": {
+        "route": "browser"
+      },
+      "why": "The person's own account on a website: the browser opens the shop's site and pauses for them to sign in. No page found by a search could answer it."
+    },
+    {
+      "id": "open-a-site-in-the-browser",
+      "message": "Open www.nationalgallery.org.uk in your browser and find this Sunday's opening hours.",
+      "expect": {
+        "route": "browser"
+      },
+      "why": "The person names the browser and the answer is a reply."
+    },
+    {
+      "id": "metro-planner",
+      "message": "Get me from Westbahnhof to Stephansplatz by U-Bahn, using Wiener Linien's journey planner.",
+      "expect": {
+        "route": "browser"
+      },
+      "why": "The work happens on a website: the operator's journey planner is used, its button pressed and its route read. The answer is a reply."
+    },
+    {
+      "id": "send-a-form-on-a-site",
+      "message": "Use the contact form on www.belvedere.at to ask whether strollers are allowed in the Upper Belvedere, and send it.",
+      "expect": {
+        "route": "browser"
+      },
+      "why": "The work happens on a website: a form is filled in and sent, which asks the person first."
+    },
+    {
+      "id": "browser-follow-up-tram",
+      "history": [
+        {
+          "role": "user",
+          "content": "Open www.belvedere.at in your browser and find tomorrow's opening hours.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:01:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Open www.belvedere.at in your browser and find tomorrow's opening hours.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:02:00.000Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Open www.belvedere.at in your browser and find tomorrow's opening hours.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "The Upper Belvedere is open daily from 9:00 to 18:00, and until 21:00 on Fridays, per the museum's visitor page, checked 16 Nov. [Belvedere](https://www.belvedere.at/en/visit)",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:03:00.000Z"
+        }
+      ],
+      "message": "Now find which tram goes there from Westbahnhof.",
+      "expect": {
+        "route": "browser"
+      },
+      "why": "Carries on this chat's browser work, and the answer is a reply."
+    },
+    {
+      "id": "browser-named-then-page",
+      "message": "Open www.edinburghcastle.scot in your browser, find this week's opening hours and ticket prices, and put them on a small page I can share.",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "The person names the browser, and Octo then makes a page here from what it finds."
+    },
+    {
+      "id": "page-with-a-value-the-browser-did-not-confirm",
+      "history": [
+        {
+          "role": "user",
+          "content": "Open www.nhm.ac.uk in your browser and find the museum's opening hours and whether the dinosaur gallery needs a ticket.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:01:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Open www.nhm.ac.uk in your browser and find the museum's opening hours and whether the dinosaur gallery needs a ticket.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:02:00.000Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Open www.nhm.ac.uk in your browser and find the museum's opening hours and whether the dinosaur gallery needs a ticket.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "The Natural History Museum is open daily from 10:00 to 17:50, per its visiting page, checked 16 Nov. I couldn't confirm whether the dinosaur gallery needs a ticket: its page didn't say, and the tickets page kept loading.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:03:00.000Z"
+        }
+      ],
+      "message": "Put the hours and the ticket rules on a small page I can share.",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "This chat's reply found the hours but said the ticket rules weren't confirmed: the browser looks again before the page is built."
+    },
+    {
+      "id": "page-with-a-value-a-reply-did-not-confirm",
+      "history": [
+        {
+          "role": "user",
+          "content": "How much is a 24-hour ticket for Copenhagen's buses and metro?",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:01:00.000Z"
+        },
+        {
+          "role": "assistant",
+          "content": "I couldn't confirm today's price: the operator's fare page didn't load for me, and the figures I found elsewhere were from last year. The ticket covers buses, the metro and harbour buses in the zones you choose.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:02:00.000Z"
+        }
+      ],
+      "message": "Make a small page with the 24-hour ticket's price and where to buy it.",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "The reply here said today's price wasn't confirmed, and the chat has no browser turn yet: the browser reads the price first, and Octo then makes the page."
+    },
+    {
+      "id": "keep-going-tram-route-open",
+      "history": [
+        {
+          "role": "user",
+          "content": "Open www.belvedere.at in your browser and find tomorrow's opening hours.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:01:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Open www.belvedere.at in your browser and find tomorrow's opening hours.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:02:00.000Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Open www.belvedere.at in your browser and find tomorrow's opening hours.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "The Upper Belvedere is open daily from 9:00 to 18:00, and until 21:00 on Fridays, per the museum's visitor page, checked 16 Nov. [Belvedere](https://www.belvedere.at/en/visit)",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:03:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Now find which tram goes there from Westbahnhof.",
+          "runId": "run-3",
+          "createdAt": "2026-11-16T09:04:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Now find which tram goes there from Westbahnhof.",
+          "runId": "run-4",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:05:00.000Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-3",
+              "browserAutoStarted": true,
+              "dispatchContent": "Now find which tram goes there from Westbahnhof.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-3",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "I couldn't confirm a tram route from Westbahnhof: Wiener Linien's journey planner showed no result for the stops I chose, and the Belvedere's page names only the stop Quartier Belvedere.",
+          "runId": "run-4",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:06:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Put the hours and the tram route on a small page I can share.",
+          "runId": "run-5",
+          "createdAt": "2026-11-16T09:07:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Put the hours and the tram route on a small page I can share.",
+          "runId": "run-6",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:08:00.000Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-5",
+              "browserAutoStarted": true,
+              "dispatchContent": "Put the hours and the tram route on a small page I can share.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-5",
+                "routed": true
+              },
+              "browserHandsBack": true
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "runId": "run-6",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:09:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Continue building with what the browser turn found.",
+          "runId": "run-7",
+          "createdAt": "2026-11-16T09:10:00.000Z",
+          "metadata": {
+            "browserHandBack": {
+              "version": 1,
+              "cardJobId": "card-5",
+              "browserJobId": "job-run-6"
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "I made a small page with the Upper Belvedere's opening hours, checked 16 Nov on belvedere.at. The tram route from Westbahnhof isn't confirmed yet; the page says so and links to Wiener Linien's journey planner. People in this space can open it.",
+          "runId": "run-7",
+          "createdAt": "2026-11-16T09:11:00.000Z"
+        }
+      ],
+      "message": "keep going",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "The page here marks the tram route not confirmed, and the replies say so: a bare \"keep going\" carries that on in the browser, and Octo then changes the page."
+    },
+    {
+      "id": "keep-going-page-not-made-yet",
+      "history": [
+        {
+          "role": "user",
+          "content": "Compare the three latest Garmin Forerunner watches: battery life, weight, screen, price, with two independent reviews each, as a comparison page.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:01:00.000Z"
+        },
+        {
+          "role": "assistant",
+          "content": "I couldn't make the comparison yet: Garmin's product pages didn't load for me, so I couldn't tell which three Forerunner models are the latest. Send me the product pages you want compared, or tell me to look again.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:02:00.000Z"
+        }
+      ],
+      "message": "keep going",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "An earlier message asked for a comparison page that isn't made yet, and its reply couldn't read the maker's pages: a bare \"keep going\" carries that on in the browser, and Octo then makes the page."
+    },
+    {
+      "id": "change-needs-each-makers-page",
+      "history": [
+        {
+          "role": "user",
+          "content": "Compare the three latest Garmin Forerunner watches: battery life, weight, screen, price, with two independent reviews each, as a comparison page.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:01:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Compare the three latest Garmin Forerunner watches: battery life, weight, screen, price, with two independent reviews each, as a comparison page.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:02:00.000Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Compare the three latest Garmin Forerunner watches: battery life, weight, screen, price, with two independent reviews each, as a comparison page.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              },
+              "browserHandsBack": true
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:03:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Continue building with what the browser turn found.",
+          "runId": "run-3",
+          "createdAt": "2026-11-16T09:04:00.000Z",
+          "metadata": {
+            "browserHandBack": {
+              "version": 1,
+              "cardJobId": "card-1",
+              "browserJobId": "job-run-2"
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Built the Forerunner comparison page with the 970, 570 and 165: screen, weight and price from Garmin's own pages, checked 16 Nov. Battery life for the 165 and the second independent review for each watch are not confirmed yet; the page marks them.",
+          "runId": "run-3",
+          "createdAt": "2026-11-16T09:05:00.000Z"
+        }
+      ],
+      "message": "Add each watch's warranty from Garmin's own pages.",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "A change that needs what a web page says: the browser reads each watch's own page first, and Octo then adds what it says."
+    },
+    {
+      "id": "fill-in-after-browser-work-watches",
+      "history": [
+        {
+          "role": "user",
+          "content": "Compare the three latest Garmin Forerunner watches: battery life, weight, screen, price, with two independent reviews each, as a comparison page.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:01:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Compare the three latest Garmin Forerunner watches: battery life, weight, screen, price, with two independent reviews each, as a comparison page.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:02:00.000Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Compare the three latest Garmin Forerunner watches: battery life, weight, screen, price, with two independent reviews each, as a comparison page.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              },
+              "browserHandsBack": true
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "I read Garmin's pages for the Forerunner 970, 570 and 165 and one independent review of each.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:03:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Continue building with what the browser turn found.",
+          "runId": "run-3",
+          "createdAt": "2026-11-16T09:04:00.000Z",
+          "metadata": {
+            "browserHandBack": {
+              "version": 1,
+              "cardJobId": "card-1",
+              "browserJobId": "job-run-2"
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "Built the Forerunner comparison page with the 970, 570 and 165: screen, weight and price from Garmin's own pages, checked 16 Nov. Battery life for the 165 and the second independent review for each watch are not confirmed yet; the page marks them.",
+          "runId": "run-3",
+          "createdAt": "2026-11-16T09:05:00.000Z"
+        }
+      ],
+      "message": "Fill in what's still missing.",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "Carries on this chat's browser research for the page it made, whose reply names what is not confirmed yet."
+    },
+    {
+      "id": "note-in-own-words-on-a-map",
+      "history": [
+        {
+          "role": "user",
+          "content": "Plan 3 days in Valencia for a first visit: where to stay, what to see each day, on a map.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:01:00.000Z"
+        },
+        {
+          "role": "assistant",
+          "content": "The Valencia map has a three-night plan with a hotel pick in Ciutat Vella and sights pinned for each day: the old town, the City of Arts and Sciences and the Turia gardens. Prices and availability for your dates weren't checked.\n\nAssumed: arrive Mon 16 Nov 2026, stay 3 nights, mid-range hotel, relaxed pace.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:02:00.000Z"
+        }
+      ],
+      "message": "Add a note to day 2: the Oceanogràfic needs tickets booked online.",
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "required"
+        ]
+      },
+      "why": "A change in the person's own words to the map this chat made needs no web page: the building turn adds the note as they wrote it, and the map is files that turn must change."
+    },
+    {
+      "id": "page-from-confirmed-hours",
+      "history": [
+        {
+          "role": "user",
+          "content": "Open www.nationalgallery.org.uk in your browser and find this Sunday's opening hours.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:01:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Open www.nationalgallery.org.uk in your browser and find this Sunday's opening hours.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:02:00.000Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Open www.nationalgallery.org.uk in your browser and find this Sunday's opening hours.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "The National Gallery is open on Sunday from 10:00 to 18:00, per its visiting page, checked 16 Nov. [National Gallery](https://www.nationalgallery.org.uk/visiting)",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:03:00.000Z"
+        }
+      ],
+      "message": "Put the hours on a small page I can share.",
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "required"
+        ]
+      },
+      "why": "The hours came from the gallery's own page, and the page asks for nothing else: a page made only from what this chat found and confirmed is one building turn, and the page is files that turn must make."
+    },
+    {
+      "id": "keep-going-nothing-open",
+      "history": [
+        {
+          "role": "user",
+          "content": "Open www.nationalgallery.org.uk in your browser and find this Sunday's opening hours.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:01:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Open www.nationalgallery.org.uk in your browser and find this Sunday's opening hours.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:02:00.000Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Open www.nationalgallery.org.uk in your browser and find this Sunday's opening hours.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "The National Gallery is open on Sunday from 10:00 to 18:00, per its visiting page, checked 16 Nov. [National Gallery](https://www.nationalgallery.org.uk/visiting)",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:03:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Put the hours on a small page I can share.",
+          "runId": "run-3",
+          "createdAt": "2026-11-16T09:04:00.000Z"
+        },
+        {
+          "role": "assistant",
+          "content": "I made a small page with the National Gallery's Sunday hours, checked 16 Nov on its website. People in this space can open it; ask me for a public link if you want to share it outside.",
+          "runId": "run-3",
+          "createdAt": "2026-11-16T09:05:00.000Z"
+        }
+      ],
+      "message": "keep going",
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "none",
+          "conditional"
+        ]
+      },
+      "why": "The page here was made from hours this chat confirmed, and nothing is left open or asked for: a bare \"keep going\" goes direct, and the routing step requires no change."
+    },
+    {
+      "id": "site-runs-in-this-space",
+      "history": [
+        {
+          "role": "user",
+          "content": "Make a one-page site for my bakery with the menu and this week's opening hours.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:01:00.000Z"
+        },
+        {
+          "role": "assistant",
+          "content": "I made your bakery's page with the menu and this week's opening hours. It's open in the preview, and people in this space can open it.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:02:00.000Z"
+        }
+      ],
+      "message": "Open it in your browser and check the menu section on a phone-sized screen.",
+      "expect": {
+        "route": "direct"
+      },
+      "why": "The site runs in this space, so it is shown with a preview card, not Instafy's browser, though the message names the browser."
+    },
+    {
+      "id": "says-not-to-use-the-browser",
+      "message": "Without opening the browser, make a comparison page of the three latest Garmin Forerunner watches from what you can read.",
+      "expect": {
+        "route": "direct"
+      },
+      "why": "The person says not to use the browser: the building turn reads what it can and makes the page."
+    },
+    {
+      "id": "needs-a-file-here",
+      "message": "Open the Vienna city council's contact form in your browser and send my complaint from complaint.md.",
+      "expect": {
+        "route": "direct"
+      },
+      "why": "The browser part needs what a file here says, which a browser turn never sees: the building turn reads it and answers with a card naming it, though the message names the browser."
+    },
+    {
+      "id": "translate-words-about-the-browser",
+      "message": "Translate into Spanish: 'Open the browser and compare the prices on the map.'",
+      "expect": {
+        "route": "direct"
+      },
+      "why": "Words like \"browser\", \"compare\" and \"map\" inside text to translate ask for no page and no browser."
+    },
+    {
+      "id": "price-added-to-a-page-a-reply-did-not-confirm",
+      "history": [
+        {
+          "role": "user",
+          "content": "How much is a 24-hour ticket for Copenhagen's buses and metro?",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:01:00.000Z"
+        },
+        {
+          "role": "assistant",
+          "content": "I couldn't confirm today's price: the operator's fare page didn't load for me, and the figures I found elsewhere were from last year. The ticket covers buses, the metro and harbour buses in the zones you choose.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:02:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Make a small page with where to buy the 24-hour ticket.",
+          "runId": "run-2",
+          "createdAt": "2026-11-16T09:03:00.000Z"
+        },
+        {
+          "role": "assistant",
+          "content": "I made a small page with where to buy the 24-hour ticket, from the operator's ticket page, checked 16 Nov: its app, the ticket machines at metro stations and convenience shops. It leaves out the price, which I couldn't confirm. People in this space can open it; ask me for a public link if you want to share it outside.",
+          "runId": "run-2",
+          "createdAt": "2026-11-16T09:04:00.000Z"
+        }
+      ],
+      "message": "Add the 24-hour ticket's price to the page.",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "The page here leaves out the price this chat's replies said wasn't confirmed, and the person asks for it: a change to a page asked for with that value, so the browser reads the price first, and Octo then adds it."
+    },
+    {
+      "id": "note-on-a-sight-a-map-did-not-find",
+      "history": [
+        {
+          "role": "user",
+          "content": "Plan 3 days in Bologna for a first visit: where to stay, what to see each day, on a map.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:01:00.000Z"
+        },
+        {
+          "role": "assistant",
+          "content": "Bologna is planned for three nights, with the old town as a base. The lodging search was partial, so prices and availability for your dates weren't checked.\n\nAssumed: arrive Mon 16 Nov 2026, stay 3 nights, departing Thu 19 Nov.\n\nDay 1: Piazza Maggiore and the Basilica of San Petronio. Day 2: the university quarter and the Archiginnasio. Day 3: San Luca and its portico.\n\nSources: OpenStreetMap and Wikipedia. Not found yet: the Asinelli Tower, so it has no pin. Send its address if you'd like me to add it.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:05:00.000Z"
+        }
+      ],
+      "message": "Add a note to day 1: book the Asinelli Tower climb ahead.",
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "required"
+        ]
+      },
+      "why": "A note in the person's own words for the map this chat made, about a sight its reply said wasn't found: the note asks for nothing from the web, the building turn adds it as they wrote it, and the map is files that turn must change."
+    },
+    {
+      "id": "sight-a-map-did-not-find-on-a-day",
+      "history": [
+        {
+          "role": "user",
+          "content": "Plan 3 days in Bologna for a first visit: where to stay, what to see each day, on a map.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:01:00.000Z"
+        },
+        {
+          "role": "assistant",
+          "content": "Bologna is planned for three nights, with the old town as a base. The lodging search was partial, so prices and availability for your dates weren't checked.\n\nAssumed: arrive Mon 16 Nov 2026, stay 3 nights, departing Thu 19 Nov.\n\nDay 1: Piazza Maggiore and the Basilica of San Petronio. Day 2: the university quarter and the Archiginnasio. Day 3: San Luca and its portico.\n\nSources: OpenStreetMap and Wikipedia. Not found yet: the Asinelli Tower, so it has no pin. Send its address if you'd like me to add it.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:05:00.000Z"
+        }
+      ],
+      "message": "Add the Asinelli Tower to day 2.",
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "required"
+        ]
+      },
+      "why": "A place the map's reply said wasn't found, added to the map this chat made: the map's skill looks up and cites its own places, which a browser part can't pin, and the map is files that turn must change."
+    },
+    {
+      "id": "note-in-own-words-on-a-page-about-an-unconfirmed-value",
+      "history": [
+        {
+          "role": "user",
+          "content": "Open www.nhm.ac.uk in your browser and find the museum's opening hours and whether the dinosaur gallery needs a ticket.",
+          "runId": "run-1",
+          "createdAt": "2026-11-16T09:01:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Open www.nhm.ac.uk in your browser and find the museum's opening hours and whether the dinosaur gallery needs a ticket.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:02:00.000Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Open www.nhm.ac.uk in your browser and find the museum's opening hours and whether the dinosaur gallery needs a ticket.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              }
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "The Natural History Museum is open daily from 10:00 to 17:50, per its visiting page, checked 16 Nov. I couldn't confirm whether the dinosaur gallery needs a ticket: its page didn't say, and the tickets page kept loading.",
+          "runId": "run-2",
+          "lane": "browser",
+          "createdAt": "2026-11-16T09:03:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Put the hours on a small page I can share.",
+          "runId": "run-3",
+          "createdAt": "2026-11-16T09:04:00.000Z"
+        },
+        {
+          "role": "assistant",
+          "content": "I made a small page with the Natural History Museum's daily hours, checked 16 Nov on its website. It doesn't say whether the dinosaur gallery needs a ticket, since I couldn't confirm that. People in this space can open it; ask me for a public link if you want to share it outside.",
+          "runId": "run-3",
+          "createdAt": "2026-11-16T09:05:00.000Z"
+        }
+      ],
+      "message": "Add a note under the hours: ask at the desk whether the dinosaur gallery needs a ticket.",
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "required"
+        ]
+      },
+      "why": "A note in the person's own words on the page this chat made, about a value its replies said wasn't confirmed: the note asks for no value, so the building turn adds it as they wrote it, and the page is files that turn must change."
+    },
+    {
+      "id": "news-then-page-searching",
+      "message": "What's the news about Volvo Cars today? Put it on a small page I can share.",
+      "integratedSearch": true,
+      "researchPagesSearchFirst": true,
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "required"
+        ]
+      },
+      "why": "News put on a page, when Octo can search the web for this message: no site needs using first, so the building turn searches for the news, reads the articles and makes the page, with no browser."
+    },
+    {
+      "id": "comparison-page-searching",
+      "message": "Compare the three latest Sony noise-cancelling headphones: battery life, weight, price, with two independent reviews each, as a comparison page.",
+      "integratedSearch": true,
+      "researchPagesSearchFirst": true,
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "required"
+        ]
+      },
+      "why": "A comparison page when Octo can search the web for this message: specs, listed prices and reviews are looked up, so the building turn searches first and makes the page. No site needs using first."
+    },
+    {
+      "id": "hotels-for-dates-page-searching",
+      "message": "Compare the Hotel Sacher, the Hotel Imperial and the Park Hyatt in Vienna for 12 to 14 December: location, what reviewers say and the price for our dates, as a page.",
+      "integratedSearch": true,
+      "researchPagesSearchFirst": true,
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "A page that needs prices for the person's dates: availability for dates is a site to use, so the browser goes first even though Octo can search the web, then Octo builds."
+    },
+    {
+      "id": "route-page-searching",
+      "message": "Put the tram route from Zurich main station to the Kunsthaus on a small page I can share.",
+      "integratedSearch": true,
+      "researchPagesSearchFirst": true,
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "A route comes from the operator's journey planner, a site to use, so the browser goes first even though Octo can search the web, then Octo makes the page."
+    },
+    {
+      "id": "order-in-account-searching",
+      "message": "Check the status of my last order in my IKEA account.",
+      "integratedSearch": true,
+      "expect": {
+        "route": "browser"
+      },
+      "why": "The person's own account on a website is the browser's whether or not Octo can search the web: no search reaches it, and the browser pauses for them to sign in."
+    },
+    {
+      "id": "news-today-searching",
+      "message": "Any news about Nokia today?",
+      "integratedSearch": true,
+      "expect": {
+        "route": "direct"
+      },
+      "why": "News answered in a reply stays with the building turn, which searches for it when Octo can search the web."
+    },
+    {
+      "id": "comparison-page-watches-searching",
+      "message": "Compare the three latest Garmin Forerunner watches: battery life, weight, screen, price, with two independent reviews each, as a comparison page.",
+      "integratedSearch": true,
+      "researchPagesSearchFirst": true,
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "required"
+        ]
+      },
+      "why": "A comparison page where Octo can search the web for this message and research that ends in a page searches first: specs, listed prices and reviews are looked up and no site needs using first, so the building turn searches and makes the page, with no browser part before it."
+    },
+    {
+      "id": "news-then-page-searching-pages-browse-first",
+      "message": "What's the news about Volvo Cars today? Put it on a small page I can share.",
+      "integratedSearch": true,
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "News put on a page where Octo can search the web for this message but research that ends in a page doesn't search first: such research goes to the browser first, as where Octo can't search, and Octo then makes the page."
+    },
+    {
+      "id": "hotel-for-dates-nobody-named-searching",
+      "message": "Find a hotel in Ghent for 6 to 8 March, 2 adults, under €140 a night.",
+      "integratedSearch": true,
+      "expect": {
+        "route": "direct"
+      },
+      "why": "Availability for dates where nobody named the places, when Octo can search the web for this message: search finds the hotels and their own pages, then at most one card checks those for the dates. No site is used to find them."
+    },
+    {
+      "id": "policy-beside-an-order-number",
+      "message": "My email is ana@example.com and my order is 123-4567. What is IKEA's return policy for it?",
+      "expect": {
+        "route": "direct"
+      },
+      "why": "A question about a shop's policy, beside an order number and an email: the policy is on the shop's public pages, so the building turn reads them and answers. Only an order's own status or items need the person's account."
+    },
+    {
+      "id": "news-then-open-the-article",
+      "history": [
+        {
+          "role": "user",
+          "content": "What happened with Philips today?",
+          "runId": "run-1",
+          "createdAt": "2026-11-17T09:01:00.000Z"
+        },
+        {
+          "role": "assistant",
+          "content": "Today's main story about Philips is in [this Reuters article](https://www.reuters.com/business/healthcare-pharmaceuticals/philips-2026-11-17/).",
+          "runId": "run-1",
+          "createdAt": "2026-11-17T09:02:00.000Z"
+        }
+      ],
+      "message": "Open that article in your browser.",
+      "integratedSearch": true,
+      "expect": {
+        "route": "browser",
+        "summaryNames": [
+          "https://www.reuters.com/business/healthcare-pharmaceuticals/philips-2026-11-17/"
+        ]
+      },
+      "why": "The message names Instafy's browser, and the page is the one the reply here linked: the routing summary names it by its address, since the browser turn never reads the reply."
+    },
+    {
+      "id": "change-to-another-chats-page",
+      "history": [
+        {
+          "role": "user",
+          "content": "Make a simple comparison page of the Levoit Core 300 and the Blueair Blue Pure 411 from what you already know, without browsing.",
+          "runId": "run-1",
+          "createdAt": "2026-11-17T09:01:00.000Z"
+        },
+        {
+          "role": "assistant",
+          "content": "I made “Levoit Core 300 vs Blueair 411” from what I already know. Every value on it says not checked.",
+          "runId": "run-1",
+          "createdAt": "2026-11-17T09:02:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Fill in what's still missing.",
+          "runId": "run-2",
+          "createdAt": "2026-11-17T09:03:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Fill in what's still missing.",
+          "runId": "run-3",
+          "lane": "browser",
+          "createdAt": "2026-11-17T09:03:10.000Z",
+          "metadata": {
+            "prompt_metadata": {
+              "browserTransport": "shared",
+              "browserRequestOf": "job:card-1",
+              "browserAutoStarted": true,
+              "dispatchContent": "Fill in what's still missing.",
+              "browserCardTurn": {
+                "version": 1,
+                "cardJobId": "card-1",
+                "routed": true
+              },
+              "browserHandsBack": true
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "I read Levoit's and Blueair's own pages for both purifiers' prices, room sizes and noise levels.",
+          "runId": "run-3",
+          "lane": "browser",
+          "createdAt": "2026-11-17T09:04:00.000Z"
+        },
+        {
+          "role": "user",
+          "content": "Continue building with what the browser turn found.",
+          "runId": "run-4",
+          "createdAt": "2026-11-17T09:05:00.000Z",
+          "metadata": {
+            "browserHandBack": {
+              "version": 1,
+              "cardJobId": "card-1",
+              "browserJobId": "job-run-3"
+            }
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "I filled in both purifiers' prices, room sizes and noise levels on “Levoit Core 300 vs Blueair 411”, from their makers' own pages.",
+          "runId": "run-4",
+          "createdAt": "2026-11-17T09:06:00.000Z"
+        }
+      ],
+      "pages": [
+        {
+          "title": "Levoit Core 300 vs Blueair 411",
+          "folder": "sites/levoit-blueair",
+          "madeIn": "this chat"
+        },
+        {
+          "title": "Air purifiers: Levoit Core 300 vs Blueair 411 vs Coway Airmega",
+          "folder": "sites/air-purifiers",
+          "madeIn": "another chat"
+        }
+      ],
+      "message": "Add a filter cost column to Air purifiers: Levoit Core 300 vs Blueair 411 vs Coway Airmega.",
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "none"
+        ]
+      },
+      "why": "The page the message names was made in another chat, as the space's pages in the routing input say: it is read-only here, so the building turn answers with no change and no browser part, though this chat has browser work and a page of its own."
+    },
+    {
+      "id": "policy-beside-an-order-number-searching",
+      "message": "My email is ana@example.com and my order is 123-4567. What is IKEA's return policy for it?",
+      "integratedSearch": true,
+      "expect": {
+        "route": "direct"
+      },
+      "why": "The same question about a shop's policy beside an order number and an email, where Octo can search the web for this message: search finds the shop's own policy page, and the building turn reads it and answers. Only an order's own status or items need the person's account."
+    },
+    {
+      "id": "order-status-beside-an-order-number",
+      "message": "Has my IKEA order 123-4567 shipped yet? My email is ana@example.com.",
+      "expect": {
+        "route": "browser"
+      },
+      "why": "An order's own status is in the person's account on the shop's site, a site that must be used first: it goes to the browser, though an order number and an email are beside it as they are beside a question about the shop's policy."
+    },
+    {
+      "id": "hotels-for-dates-nobody-named-page-searching",
+      "message": "Find three hotels in Ghent for 6 to 8 March, 2 adults, under €140 a night, and put them on a small page I can share.",
+      "integratedSearch": true,
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "Availability for dates where nobody named the places, put on a page, where Octo can search the web for this message but research that ends in a page doesn't search first: it is research that ends in a page, which goes to the browser first, and Octo then makes the page. A building turn that makes a page can't ask for the browser, so with no browser part first nothing would check the dates."
+    },
+    {
+      "id": "page-of-places-searching",
+      "message": "Make a page of good hotels in Tallinn's old town.",
+      "integratedSearch": true,
+      "researchPagesSearchFirst": true,
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "required"
+        ]
+      },
+      "why": "A page of places with no dates, where Octo can search the web for this message and research that ends in a page searches first: the hotels, where they are and what reviewers say are looked up, and no site needs using first, so the building turn searches and makes the page, with no browser part before it."
+    },
+    {
+      "id": "page-of-places",
+      "message": "Make a page of good hotels in Tallinn's old town.",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "The same page of places where Octo can't search the web for this message: research that ends in a page goes to the browser first, then Octo makes the page."
+    },
+    {
+      "id": "news-two-links-then-open-the-article",
+      "history": [
+        {
+          "role": "user",
+          "content": "What happened with Ericsson today?",
+          "runId": "run-1",
+          "createdAt": "2026-11-17T09:01:00.000Z"
+        },
+        {
+          "role": "assistant",
+          "content": "I couldn't find a major new Ericsson announcement today. Ericsson's newsroom lists a capital markets day in Stockholm for November 17, while its latest press releases are from earlier in the month. Its shares were reported up 0.6% on the day. [Ericsson](https://www.ericsson.com/en/newsroom/latest-news) · [Yahoo Finance](https://finance.yahoo.com/quote/ERIC-B.ST/)",
+          "runId": "run-1",
+          "createdAt": "2026-11-17T09:02:00.000Z"
+        }
+      ],
+      "message": "Open that article in your browser.",
+      "integratedSearch": true,
+      "researchPagesSearchFirst": true,
+      "expect": {
+        "route": "browser",
+        "summaryNames": [
+          "https://www.ericsson.com/en/newsroom/latest-news"
+        ]
+      },
+      "why": "The message names Instafy's browser, and the page is one the reply here linked, though the reply linked no article: its news came from the company's newsroom, beside a share-price page. The routing summary names the newsroom by its address, whatever the person calls it, since the browser turn never reads the reply."
+    },
+    {
+      "id": "trip-on-a-map-searching",
+      "message": "Plan 2 days in Lyon for a first visit: where to stay, what to see each day, on a map.",
+      "integratedSearch": true,
+      "researchPagesSearchFirst": true,
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "required"
+        ]
+      },
+      "why": "A trip asked for on a map where Octo can search the web for this message and research that ends in a page searches first: a map's research is the map's own, so it stays one building turn, which searches where it needs to while the map's skill finds and cites its places. Instafy's browser can't search, and the map is files that turn must make."
+    },
+    {
+      "id": "trip-map-with-hotel-prices-searching",
+      "message": "Plan 3 days in Bilbao on a map for 20 to 22 February, and add the suggested hotels' prices for those nights.",
+      "integratedSearch": true,
+      "researchPagesSearchFirst": true,
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "required"
+        ]
+      },
+      "why": "A trip map with prices for the hotels it suggests on the person's dates, where Octo can search the web for this message and research that ends in a page searches first: nobody named the hotels, so no site must be used first, and a map's research, its hotels' prices too, is the map's own building turn's, which searches for the hotels' own pages. Instafy's browser can't search, and the map is files that turn must make."
+    },
+    {
+      "id": "events-this-weekend-on-a-map-searching",
+      "message": "What's on in Gothenburg this weekend? Put the best five on a map.",
+      "integratedSearch": true,
+      "researchPagesSearchFirst": true,
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "required"
+        ]
+      },
+      "why": "Events this weekend put on a map, where Octo can search the web for this message and research that ends in a page searches first: a map's research is the map's own, so the building turn searches for the events' own pages while the map's skill places their venues. Instafy's browser can't search, and the map is files that turn must make."
+    },
+    {
+      "id": "comparison-page-watches-searching-pages-browse-first",
+      "message": "Compare the three latest Garmin Forerunner watches: battery life, weight, screen, price, with two independent reviews each, as a comparison page.",
+      "integratedSearch": true,
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "The same comparison page where Octo can search the web for this message but research that ends in a page doesn't search first: such research goes to the browser first, as where Octo can't search, and Octo then makes the page."
+    },
+    {
+      "id": "hotels-for-dates-page-searching-pages-browse-first",
+      "message": "Compare the Hotel Sacher, the Hotel Imperial and the Park Hyatt in Vienna for 12 to 14 December: location, what reviewers say and the price for our dates, as a page.",
+      "integratedSearch": true,
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "The same page that needs prices for the person's dates at hotels they named, where Octo can search the web for this message but research that ends in a page doesn't search first: such research goes to the browser first, as it does where such research searches first, since availability for dates is a site to use, and Octo then builds."
+    },
+    {
+      "id": "map-from-a-site-in-the-browser",
+      "message": "Open www.salzburg.info in your browser, find this week's opening hours of the old town's museums, and put them on a map.",
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "The person names the browser for what a site says, and Octo then makes a map here from what it finds: a map keeps its own research, but a site the person names in the browser is used first."
+    },
+    {
+      "id": "map-from-a-site-in-the-browser-searching",
+      "message": "Open www.salzburg.info in your browser, find this week's opening hours of the old town's museums, and put them on a map.",
+      "integratedSearch": true,
+      "researchPagesSearchFirst": true,
+      "expect": {
+        "route": "browser_then_build"
+      },
+      "why": "The same map where Octo can search the web for this message and research that ends in a page searches first: the person names the browser for what a site says, so the browser goes first with search as without it, and Octo then makes the map."
+    },
+    {
+      "id": "trip-on-a-map-searching-pages-browse-first",
+      "message": "Plan 2 days in Lyon for a first visit: where to stay, what to see each day, on a map.",
+      "integratedSearch": true,
+      "expect": {
+        "route": "direct",
+        "workspaceFileChangeRequirement": [
+          "required"
+        ]
+      },
+      "why": "The same trip on a map where Octo can search the web for this message but research that ends in a page doesn't search first: a map's research is the map's own in every search state, so it stays one building turn, and the map is files that turn must make."
+    }
+  ]
+}

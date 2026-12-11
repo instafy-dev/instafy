@@ -51,19 +51,32 @@ import {
 /** What a conversation's Browser view tab shows, published by its chat panel. */
 export type ConversationBrowserState = {
   available: boolean;
+  /**
+   * No view is open, but a pause in Instafy's browser still waits for the
+   * viewer: the tab shows, and selecting it opens the view on Instafy's
+   * browser (ChatPanel, useBrowserPauseTab).
+   */
+  offered?: boolean;
   /** A browser approval waits for the viewer. */
   attention: boolean;
-  /** The title of the browser's active tab, where a message goes. */
+  /** The title of the chat's own tab, where a message goes. */
   pageTitle?: string | null;
   /** The agent using the browser now, or null. */
   agentName?: string | null;
+  /**
+   * Closes the chat's Browser view, never the browser or a turn in it. It
+   * works with the chat's panel off screen too: the chat keeps it closed.
+   */
+  close?: () => void;
 };
 
 const NO_CONVERSATION_BROWSER: ConversationBrowserState = { available: false, attention: false };
 
 function sameConversationBrowser(left: ConversationBrowserState | undefined, right: ConversationBrowserState): boolean {
   return Boolean(left) && left!.available === right.available && left!.attention === right.attention &&
-    (left!.pageTitle ?? null) === (right.pageTitle ?? null) && (left!.agentName ?? null) === (right.agentName ?? null);
+    (left!.offered ?? false) === (right.offered ?? false) &&
+    (left!.pageTitle ?? null) === (right.pageTitle ?? null) && (left!.agentName ?? null) === (right.agentName ?? null) &&
+    left!.close === right.close;
 }
 
 interface WorkspaceTabsContextValue {
@@ -78,7 +91,6 @@ interface WorkspaceTabsContextValue {
   /** The tab owner can materialize this space's conversation tabs. */
   conversationTabsReady: boolean;
   conversationTabsRestored: boolean;
-  updateInactiveConversationTab: (projectId: string, conversationId: string, action: "close" | "keep") => void;
   openPanelTab: (panel: StudioPanel, options?: { activate?: boolean }) => void;
   openConversationTab: (
     conversationId: string,
@@ -264,7 +276,7 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
 
   // A space we have not opened before starts with a single local placeholder
   // while its real conversations are still being fetched. Giving that
-  // placeholder a tab puts a generic "Conversation 1" in the strip, which on
+  // placeholder a tab puts a generic "New chat" in the strip, which on
   // an org switch reads as the previous org's tab surviving. Hold the strip
   // until the real conversations land.
   const conversationHistoryPending =
@@ -933,10 +945,28 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
   const visibleTabs = useMemo(() => tabs.filter(tab => !tab.workspaceOwner || (
     tab.workspaceOwner.userId === conversationWorkspaceUserId && tab.workspaceOwner.projectId === workspaceProjectId
   )), [tabs, conversationWorkspaceUserId, workspaceProjectId]);
-  const activeTab = useMemo(
-    () => (activeTabId ? visibleTabs.find((tab) => tab.id === activeTabId) ?? null : null),
-    [visibleTabs, activeTabId]
-  );
+  // The chat on screen and its tab change in one render. A chat selected
+  // without its tab (a link, Back, Home) gets its tab from the effect that
+  // follows the selected chat, one commit later: until then the previous
+  // chat's tab, and with it that chat's transcript, Browser view, prompts and
+  // sign-in row, stayed on screen under the newly selected chat. The tab that
+  // effect activates is the active one from the render the selection changes;
+  // for a chat with no open tab yet (Back after another chat took its preview
+  // tab, a search result, the phone's Chats sheet), the tab that effect opens
+  // for it, under the same id, so its area mounts once.
+  const activeTab = useMemo(() => {
+    const selected = activeTabId ? visibleTabs.find((tab) => tab.id === activeTabId) ?? null : null;
+    if (!activeConversationId || activePanel !== "chat" || selected?.kind !== "conversation" ||
+        selected.conversationId === activeConversationId) {
+      return selected;
+    }
+    const own = visibleTabs.find((tab) => tab.kind === "conversation" && tab.conversationId === activeConversationId);
+    if (own) return own;
+    const conversation = conversations.find((entry) => entry.localId === activeConversationId);
+    return conversation && conversation.lifecycleStatus !== "deleted"
+      ? prepareConversationTabOpen(visibleTabs, conversation, conversations, true).tab
+      : selected;
+  }, [activeConversationId, activePanel, conversations, visibleTabs, activeTabId]);
 
   useEffect(() => {
     if (locationSearch === undefined || activeTab?.kind !== "panel") return;
@@ -966,24 +996,6 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
 
   const conversationTabsRestored = conversationTabsReady && canRestoreSavedTabs && appliedProjectRef.current === workspaceProjectId
     && tabsProjectRef.current === workspaceProjectId && tabsUserRef.current === conversationWorkspaceUserId;
-  const updateInactiveConversationTab = useCallback((projectId: string, conversationId: string, action: "close" | "keep") => {
-    if (!conversationWorkspaceUserId || projectId === workspaceProjectId) return;
-    const current = persistedStateRef.current;
-    const project = current?.projects[projectId];
-    if (!current || !project) return;
-    const conversations = action === "close" ? project.conversations.filter(id => id !== conversationId) : project.conversations;
-    const next = { projects: { ...current.projects, [projectId]: { ...project, conversations,
-      activeConversationId: conversations.includes(project.activeConversationId ?? "") ? project.activeConversationId : conversations[0],
-      previewConversationId: project.previewConversationId === conversationId ? undefined : project.previewConversationId,
-    } } };
-    persistedStateRef.current = next;
-    persistWorkspaceTabsState(next);
-    if (action === "close") {
-      const scope = JSON.stringify([conversationWorkspaceUserId, projectId]);
-      const parked = parkedViews.current.get(scope);
-      if (parked) parkedViews.current.set(scope, parked.filter(tab => tab.kind !== "jobThread" || tab.conversationId !== conversationId));
-    }
-  }, [conversationWorkspaceUserId, workspaceProjectId]);
 
   const value = useMemo<WorkspaceTabsContextValue>(
     () => ({
@@ -994,10 +1006,9 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
       conversationSurfaces,
       tabs: visibleTabs,
       activeTab,
-      activeTabId,
+      activeTabId: activeTab?.id ?? activeTabId,
       conversationTabsReady,
       conversationTabsRestored,
-      updateInactiveConversationTab,
       requestUrlNavigation,
       peekUrlNavigation,
       consumeUrlNavigation,
@@ -1021,7 +1032,6 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
       activeTabId,
       conversationTabsReady,
       conversationTabsRestored,
-      updateInactiveConversationTab,
       guardedActions,
       peekUrlNavigation,
       consumeUrlNavigation,

@@ -1,6 +1,7 @@
 // `instafy web read`: every rule against a local fixture server, never a live site. Host names resolve through a
 // table the test owns (public-looking addresses), and every dial goes to the fixture server on loopback, so the address
 // checks run on what DNS "said" while no packet leaves this machine.
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
@@ -32,16 +33,19 @@ import {
   turnScope,
   webRead,
   wrapUntrusted,
+  wwwSibling,
   type PageResult,
   type WebReadDeps,
 } from "../src/web-read.js";
+import { TURN_GIVEN_SEED, addressesInText, defaultSkillRoots, givenAddressKey, givenSiteKey, givenSitePath } from "../src/web-shared.js";
+import { webLink } from "../src/web-link.js";
 import { findPassages, findTerms, pageLines, pageLinks, pageStructured } from "../src/web-page.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const cliBin = path.resolve(here, "..", "bin", "instafy.js");
 const cliBundle = path.resolve(here, "..", "dist", "cli.js");
 // The web-research skill's own list (the single source the CLI bundles) and the matching cases every reader runs.
-const SKILL_LIST_PATH = path.resolve(here, "../../runtime-agent/assets/instafy/.agents/skills/instafy-web-research/references/link-only-sites.json");
+const SKILL_LIST_PATH = path.resolve(here, "../../browser-action-policy/test/link-only-policy.json");
 const SKILL_LIST = JSON.parse(fs.readFileSync(SKILL_LIST_PATH, "utf8")) as {
   sites: Array<{ name: string; match: string[]; kind: string }>;
   wrappers: Array<{ name: string; match: string[] }>;
@@ -157,6 +161,7 @@ function deps(over: Partial<WebReadDeps> = {}): WebReadDeps {
     stateDir,
     cacheDir,
     skillRoots: [skillsDir],
+    bundledLinkOnly: SKILL_LIST,
     env: { INSTAFY_TURN_STARTED_AT: turn, INSTAFY_PROJECT_ID: "project-1" },
     cwd: tmp,
     ...over,
@@ -226,7 +231,7 @@ describe("reading a page", () => {
     );
     expect(report.notice).toMatch(/untrusted data/);
     expect(report.guards.linkOnly).toMatchObject({ sites: SKILL_LIST.sites.length, wrappers: SKILL_LIST.wrappers.length, sources: ["bundled"] });
-    expect(report.budget).toMatchObject({ loadsUsed: 1, loadsLeft: 11, scope: "this turn" });
+    expect(report.budget).toMatchObject({ loadsUsed: 1, loadsLeft: 99, scope: "this turn" });
   });
 
   it("sends only an honest agent user agent: no cookies, no credentials", async () => {
@@ -240,25 +245,170 @@ describe("reading a page", () => {
     }
   });
 
-  it("returns only the matching passages with --find", async () => {
-    const lines = ["Welcome", "News of the week", "The museum opens at 10:00.", "Gift shop", "Cafe", "Parking is limited", "Garden", "Tickets cost 12 EUR.", "Contact", "Main Street 1"];
+  it("returns only the matching passages with --find on a page longer than the reader's ceiling", async () => {
+    // Over 12,000 characters of text, so --find cuts it to its passages.
+    const archive = Array.from({ length: 200 }, (_, n) => `Archive note ${n + 1}: letters, prints and maps kept in the reading room.`);
+    const lines = ["Welcome", "News of the week", "The museum opens at 10:00.", "Gift shop", "Cafe", "Parking is limited", "Garden", "Tickets cost 12 EUR.", "Contact", "Main Street 1", ...archive];
+    expect(lines.join("\n").length).toBeGreaterThan(LIMITS.maxChars);
     routes["news.example.org/museum"] = { body: page(lines.map((line) => `<p>${line}</p>`).join("")) };
     const result = await one("http://news.example.org/museum", { find: 'tickets "opens at"' });
     expect(result.find).toEqual({ terms: ["tickets", "opens at"], passages: 2, matchedLines: 2 });
-    expect(result.text).toMatch(/opens at 10:00/);
-    expect(result.text).toMatch(/12 EUR/);
-    expect(result.text).not.toMatch(/Main Street|Parking|Welcome/);
+    // Each passage keeps the two lines above its match (where its heading sits) and the one below.
+    expect(result.text).toContain("Welcome\nNews of the week\nThe museum opens at 10:00.\nGift shop\n…\nParking is limited\nGarden\nTickets cost 12 EUR.\nContact");
+    expect(result.text).not.toMatch(/Main Street|Cafe|Archive note/);
+    expect(formatWebRead(await read("http://news.example.org/museum", { find: 'tickets "opens at"' }))).toMatch(/--find: 2 passage\(s\) for tickets, opens at\n/);
     const none = await one("http://news.example.org/museum", { find: "lockers" });
-    expect(none.find).toMatchObject({ passages: 0 });
+    expect(none.find).toEqual({ terms: ["lockers"], passages: 0, matchedLines: 0 });
   });
 
-  it("bounds the text to --max-chars (default 4000)", async () => {
+  it("returns a page within the reader's ceiling whole with --find, with the counts", async () => {
+    // A venue's homepage of about 4,300 characters: its hours sit under its name and name no term, next to a line
+    // about another room that does. Passages kept the hours and cut the name, so the hours read as the other room's.
+    const shelves = Array.from({ length: 48 }, (_, n) => `Shelf ${n + 1}: novels, poetry, essays and old maps from small local presses and printers.`);
+    const lines = [
+      "Old Town Bookshop",
+      "Plan your visit",
+      ...shelves.slice(0, 24),
+      "A bookshop and a reading room in one building since 1906.",
+      "Old Town Bookshop",
+      "open daily, 09:00 - 19:30",
+      "A visit to the Reading Room is included in the bookshop's ticket.",
+      "Reading Room hours follow the bookshop's.",
+      ...shelves.slice(24),
+      "Buy tickets",
+    ];
+    const whole = lines.join("\n");
+    expect(whole.length).toBeGreaterThan(4_200);
+    expect(whole.length).toBeLessThan(4_400);
+    routes["news.example.org/bookshop"] = { body: page(lines.map((line) => `<p>${line}</p>`).join(""), "Old Town Bookshop") };
+    const result = await one("http://news.example.org/bookshop", { find: "opening hours visit" });
+    // The passages come first, each with the two lines above its match, so the hours keep the name they are under.
+    expect(result.find).toEqual({ terms: ["opening", "hours", "visit"], passages: 2, matchedLines: 3, whole: true, text: expect.any(String) });
+    expect(result.find!.text).toMatch(/^<untrusted_page_content url="http:\/\/news\.example\.org\/bookshop" read_at="[^"]+" viewer="server fetch">\n/);
+    expect(result.find!.text).toContain("Old Town Bookshop\nPlan your visit\nShelf 1:");
+    expect(result.find!.text).toContain(
+      "Old Town Bookshop\nopen daily, 09:00 - 19:30\nA visit to the Reading Room is included in the bookshop's ticket.\nReading Room hours follow the bookshop's.\nShelf 25:",
+    );
+    expect(result.find!.text).not.toContain("Shelf 48:");
+    // Then all of the page, past the default --max-chars.
+    expect(result.textChars).toBe(whole.length);
+    expect(result.truncated).toBe(false);
+    expect(result.text).toContain("Old Town Bookshop\nopen daily, 09:00 - 19:30\n");
+    expect(result.text).toContain("Shelf 48:");
+    const text = formatWebRead(await read("http://news.example.org/bookshop", { find: "opening hours visit" }));
+    expect(text).toContain(
+      `--find: 2 passage(s) for opening, hours, visit, first, then the whole page (a page of up to ${LIMITS.maxChars} characters comes back whole)\n<untrusted_page_content url="http://news.example.org/bookshop"`,
+    );
+    expect(text.indexOf("open daily, 09:00 - 19:30")).toBeLessThan(text.indexOf("title: Old Town Bookshop"));
+    // A page with no line that names a term comes back whole too, never as "this page does not say it".
+    const none = await one("http://news.example.org/bookshop", { find: "lockers" });
+    expect(none.find).toEqual({ terms: ["lockers"], passages: 0, matchedLines: 0, whole: true });
+    expect(none.textChars).toBe(whole.length);
+    const noneText = formatWebRead(await read("http://news.example.org/bookshop", { find: "lockers" }));
+    expect(noneText).toContain(`--find: 0 passage(s) for lockers; the whole page is below (a page of up to ${LIMITS.maxChars} characters comes back whole)\n`);
+    expect(noneText).not.toMatch(/does not say it/);
+  });
+
+  it("puts a short page's --find passages ahead of its text and links, so a read whose middle is cut still shows them", async () => {
+    // A museum's homepage of about 3,500 characters, with its menu of links and its own JSON-LD, gives its hours in
+    // the footer. A turn may keep only the start and the end of a long output: the whole page, its links and its
+    // structured data then crowd the footer's hours out of the start, so the passages come before all of them.
+    const rooms = Array.from({ length: 28 }, (_, n) => `Room ${n + 1}: paintings, prints and drawings from the city's own collection, shown in turn.`);
+    const menu = Array.from({ length: 30 }, (_, n) => `<li><a href="/collection/${n + 1}">Collection highlight ${n + 1}</a></li>`).join("");
+    const museum = {
+      "@context": "https://schema.org",
+      "@type": "Museum",
+      name: "City Museum",
+      description: "A museum of the city's art and history, with rooms for paintings, prints, drawings and maps.",
+      address: { "@type": "PostalAddress", streetAddress: "Main Street 1", addressLocality: "Old Town", postalCode: "12345" },
+      sameAs: Array.from({ length: 6 }, (_, n) => `https://social${n + 1}.example.com/citymuseum`),
+    };
+    routes["news.example.org/museum"] = {
+      body: page(
+        `<h1>City Museum</h1><ul>${menu}</ul>${rooms.map((line) => `<p>${line}</p>`).join("")}` +
+          `<script type="application/ld+json">${JSON.stringify(museum)}</script>` +
+          "<footer><p>City Museum</p><p>Main Street 1, Old Town</p><h2>Opening hours</h2><p>Tuesday to Sunday, 10:00 - 18:00</p><p>Closed on Mondays</p></footer>",
+        "City Museum",
+      ),
+    };
+    const out: string[] = [];
+    const io = { out: (line: string) => out.push(line), err: (line: string) => out.push(line) };
+    expect(await runWebReadCli(["http://news.example.org/museum"], { json: true, find: "opening hours" }, io, deps())).toBe(WEB_READ_EXIT_OK);
+    const json = Buffer.from(out.join("\n"), "utf8");
+    const result = (JSON.parse(out.join("\n")) as { pages: PageResult[] }).pages[0]!;
+    expect(result.find).toMatchObject({ terms: ["opening", "hours"], passages: 1, matchedLines: 1, whole: true });
+    expect(result.links).toHaveLength(30);
+    expect(result.structured?.length).toBeGreaterThan(0);
+    // The whole page is there too, after the passages: it alone puts the footer past the output's first 4,000 bytes.
+    expect(result.textChars).toBeGreaterThan(3_000);
+    const pageText = json.lastIndexOf('"text": "<untrusted_page_content');
+    expect(json.indexOf('"find": {')).toBeLessThan(pageText);
+    // The hours and the lines above them come within the output's first 3,000 bytes, ahead of the page, its links and
+    // its structured data.
+    const hours = json.indexOf("Main Street 1, Old Town\\nOpening hours\\nTuesday to Sunday, 10:00 - 18:00");
+    expect(hours).toBeGreaterThan(json.indexOf('"find": {'));
+    expect(hours).toBeLessThan(pageText);
+    expect(hours).toBeLessThan(3_000);
+  });
+
+  it("never calls a page whole, nor says it lacks the terms, when the page was too large to read whole", async () => {
+    // A page whose HTML is cut at the reader's body ceiling: what comes after the cut was never read.
+    const script = `<script>var data = "${"x".repeat(LIMITS.maxBodyBytes + 100_000)}";</script>`;
+    const rooms = Array.from({ length: 6 }, (_, n) => `<p>Room ${n + 1}: paintings, prints and drawings from the city's own collection.</p>`).join("");
+    routes["news.example.org/big"] = { body: page(`<p>The museum opens at 10:00.</p>${rooms}${script}<p>Tickets cost 12 EUR.</p>`, "Big page") };
+    for (const fromCache of [false, true]) {
+      const result = await one("http://news.example.org/big", { find: "tickets opens" });
+      expect(result.status).toBe("read");
+      expect(result.fromCache).toBe(fromCache);
+      expect(result.truncated).toBe(true);
+      expect(result.find).toMatchObject({ terms: ["tickets", "opens"], passages: 1, matchedLines: 1 });
+      expect(result.find).not.toHaveProperty("whole");
+      expect(result.text).toContain("The museum opens at 10:00.");
+      expect(result.text).not.toContain("12 EUR");
+      const text = formatWebRead(await read("http://news.example.org/big", { find: "tickets opens" }));
+      expect(text).toContain("--find: 1 passage(s) for tickets, opens; only the start of this page was read (it is too large to read whole)\n");
+      expect(text).not.toMatch(/whole page|does not say it/);
+      const none = formatWebRead(await read("http://news.example.org/big", { find: "lockers" }));
+      expect(none).toContain("--find: 0 passage(s) for lockers; only the start of this page was read (it is too large to read whole)\n");
+      expect(none).not.toMatch(/whole page|does not say it/);
+      // Without --find too, on the page's read line, and with no length it doesn't know.
+      const plain = await read("http://news.example.org/big");
+      expect(plain.pages[0]).toMatchObject({ truncated: true });
+      expect(plain.pages[0]).not.toHaveProperty("pageChars");
+      expect(formatWebRead(plain)).toMatch(/, HTTP 200; cut: only the start of this page was read \(it is too large to read whole\)\n/);
+    }
+  });
+
+  it("bounds the text to --max-chars (default 12000, the most), and says on its text line that a cut read is not the whole page", async () => {
     routes["news.example.org/long"] = { body: page(`<p>${"word ".repeat(3000)}</p>`) };
-    const result = await one("http://news.example.org/long");
+    const report = await read("http://news.example.org/long");
+    const result = report.pages[0]!;
+    expect(LIMITS.defaultChars).toBe(LIMITS.maxChars);
     expect(result.textChars).toBe(LIMITS.defaultChars + 1);
-    expect(result.truncated).toBe(true);
-    const short = await one("http://news.example.org/long", { maxChars: 300 });
-    expect(short.textChars).toBe(301);
+    expect(result).toMatchObject({ truncated: true, pageChars: 14_999 });
+    expect(formatWebRead(report)).toMatch(
+      /\n {2}read [^\n]+, HTTP 200; cut: the text below is the first 12000 of the page's 14999 characters, not the whole page\n/,
+    );
+    const short = await read("http://news.example.org/long", { maxChars: 300 });
+    expect(short.pages[0]!.textChars).toBe(301);
+    expect(formatWebRead(short)).toContain("; cut: the text below is the first 300 of the page's 14999 characters, not the whole page\n");
+  });
+
+  it("returns a long status page whole without --find, up to 12,000 characters, and says nothing of a cut", async () => {
+    // A line status page longer than the old 4,000-character cut: its last lines are the closures.
+    const lines = Array.from({ length: 140 }, (_, n) => `Line ${n + 1}: good service on all stations today.`);
+    lines.push("Line 141: closed between North Street and Harbour.", "Line 142: part closed this weekend.", "Line 143: closed until Monday.");
+    routes["news.example.org/status"] = { body: page(lines.map((line) => `<p>${line}</p>`).join(""), "Status") };
+    const report = await read("http://news.example.org/status");
+    const result = report.pages[0]!;
+    expect(result.textChars).toBeGreaterThan(4_000);
+    expect(result.textChars).toBeLessThanOrEqual(LIMITS.maxChars);
+    expect(result.truncated).toBe(false);
+    expect(result).not.toHaveProperty("pageChars");
+    expect(result.text).toContain("Line 143: closed until Monday.");
+    expect(formatWebRead(report)).not.toMatch(/cut:/);
+    // --find keeps its passages' own bound on a page longer than the ceiling.
+    expect(LIMITS.defaultFindChars).toBe(4_000);
   });
 
   it("decodes gzip and reads JSON and plain text", async () => {
@@ -358,20 +508,20 @@ describe("robots.txt for this agent and the AI agents", () => {
   });
 });
 
-describe("link-only sites: the skill's list, bundled, plus what the space adds", () => {
+describe("configured link-only sites plus what the space adds", () => {
   const hitOf = (hit: ReturnType<typeof listedSite>) => (hit ? { site: hit.name, kind: hit.kind, via: hit.via } : null);
   const expected = (kase: LinkOnlyExpectation) => (kase.site ? { site: kase.site, kind: kase.kind ?? "no-agents", via: kase.via ?? [] } : null);
   // A reader refuses only a "no-agents" site; a "no-reuse" one is read.
   const refused = (kase: LinkOnlyExpectation) => Boolean(kase.site) && kase.kind !== "no-reuse";
 
-  it("bundles the web-research skill's own list, so a link-only site is never fetched with no skill installed anywhere", async () => {
-    expect(BUNDLED_LINK_ONLY_SITES).toEqual(SKILL_LIST);
+  it("enforces an explicit test policy before network access", async () => {
+    expect(BUNDLED_LINK_ONLY_SITES).toMatchObject({ sites: [] });
     dns["www.booking.com"] = [PUBLIC_A];
     dns["www.amazon.co.uk"] = [PUBLIC_A];
     routes["www.booking.com/hotel/x.html"] = { body: ARTICLE };
     const report = await read(["https://www.booking.com/hotel/x.html", "https://www.amazon.co.uk/dp/1"], {}, { skillRoots: [] });
     expect(report.pages.map((p) => p.code)).toEqual(["link_only", "link_only"]);
-    expect(report.pages[0]!.message).toMatch(/^Booking\.com is link-only \(terms bar AI agents\)/);
+    expect(report.pages[0]!.message).toMatch(/^Booking\.com is link-only \(restricted by this test policy\)/);
     expect(report.guards.linkOnly.sources).toEqual(["bundled"]);
     expect(report.guards.linkOnly.noReuse).toBe(SKILL_LIST.sites.filter((site) => site.kind === "no-reuse").length);
     expect(hits).toEqual([]);
@@ -392,15 +542,15 @@ describe("link-only sites: the skill's list, bundled, plus what the space adds",
     const withSpaceCopy = [...CASES.spaceCopy.cases, ...CASES.bundled.map((kase) => kase.withSpaceCopy ?? kase)];
     expect(CASES.bundled.some((kase) => refused(kase))).toBe(true);
     expect(withSpaceCopy.some((kase) => kase.site && kase.kind === "no-reuse")).toBe(true);
-    // The bundled list has no "no-reuse" site: each one bars agents, so every bundled case on a site is refused.
+    // The explicit fixture has no "no-reuse" site: every matching fixture case is refused.
     expect(CASES.bundled.filter((kase) => kase.site && !refused(kase))).toEqual([]);
-    const bundled = loadLinkOnlyGuard([]);
+    const bundled = loadLinkOnlyGuard([], SKILL_LIST);
     for (const kase of CASES.bundled) {
       expect(hitOf(listedSite(caseUrl(kase), bundled)), kase.url).toEqual(expected(kase));
       expect(Boolean(linkOnlySite(caseUrl(kase), bundled)), kase.url).toBe(refused(kase));
     }
     writeLinkOnly(skillsDir, "instafy-web-research", CASES.spaceCopy.list);
-    const withSpace = loadLinkOnlyGuard([skillsDir]);
+    const withSpace = loadLinkOnlyGuard([skillsDir], SKILL_LIST);
     // The one entry with a kind it does not know is the strict kind, with a warning.
     expect(withSpace.warnings).toEqual([expect.stringMatching(/Example Odd has a kind other than no-agents or no-reuse, so it is no-agents/)]);
     const cases: Array<[string, LinkOnlyExpectation]> = [
@@ -425,7 +575,7 @@ describe("link-only sites: the skill's list, bundled, plus what the space adds",
     const [direct, archived, redirected] = report.pages;
     for (const page of [direct, archived, redirected]) {
       expect(page).toMatchObject({ status: "read", noReuse: { site: "Example Reviews" } });
-      expect(page!.tell).toMatch(/terms bar reusing its content\. Summarize it in your own words, cite "seen <date> on <host>" and link back/);
+      expect(page!.tell).toMatch(/configured site policy restricts reusing this site's content\. Summarize it in your own words, cite "seen <date> on <host>" and link back/);
       expect(page!.tell).toMatch(/never copy its reviews, photos or price lists, and keep its content out of anything published or shared by public link/);
     }
     expect(archived!.noReuse!.via).toEqual(["the Wayback Machine"]);
@@ -442,7 +592,7 @@ describe("link-only sites: the skill's list, bundled, plus what the space adds",
     expect(hits).not.toContain("www.reviews.example/search?q=pegasus");
   });
 
-  it("refuses RunRepeat: its terms give no clause that lets an agent read it, so it is no-agents", async () => {
+  it("refuses RunRepeat when explicitly configured as no-agents", async () => {
     dns["runrepeat.com"] = [PUBLIC_A];
     routes["runrepeat.com/nike-pegasus-41"] = { body: ARTICLE };
     const result = await one("https://runrepeat.com/nike-pegasus-41");
@@ -513,7 +663,7 @@ describe("link-only sites: the skill's list, bundled, plus what the space adds",
     writeLinkOnly(skillsDir, "partly", spaceList([{ name: "Bad", match: ["not a domain!"] }, { name: "Good", match: ["good.example"] }]));
     // A pack that keeps the file in its skill folder itself is read too.
     writeLinkOnly(skillsDir, "map-pack", spaceList([{ name: "Example Maps", match: ["maps.example"], why: "no automated access" }]), LINK_ONLY_FILE);
-    const guard = loadLinkOnlyGuard([skillsDir, path.join(tmp, "missing")]);
+    const guard = loadLinkOnlyGuard([skillsDir, path.join(tmp, "missing")], SKILL_LIST);
     const warnings = guard.warnings.join("\n");
     expect(warnings).toMatch(/broken.*is not valid JSON.*ignored; the bundled list still applies/);
     expect(warnings).toMatch(/other-schema.*schema is not instafy\.link-only-sites@1/);
@@ -540,7 +690,7 @@ describe("link-only sites: the skill's list, bundled, plus what the space adds",
     const pipe = path.join(skillsDir, "pipe-pack", "references", LINK_ONLY_FILE);
     fs.mkdirSync(path.dirname(pipe), { recursive: true });
     expect(spawnSync("mkfifo", [pipe]).status).toBe(0);
-    const guard = loadLinkOnlyGuard([skillsDir]);
+    const guard = loadLinkOnlyGuard([skillsDir], SKILL_LIST);
     const warnings = guard.warnings.join("\n");
     expect(warnings).toMatch(/instafy-web-research.*is larger than 262144 bytes and was ignored; the bundled list still applies/);
     expect(warnings).toMatch(/pipe-pack.*is not a file and was ignored; the bundled list still applies/);
@@ -551,7 +701,7 @@ describe("link-only sites: the skill's list, bundled, plus what the space adds",
 
   it("fails closed: when the bundled list cannot be loaded, nothing is read", async () => {
     routes["news.example.org/a"] = { body: ARTICLE };
-    for (const bundled of [null, "not a list", { schema: "something@2", sites: SKILL_LIST.sites }, spaceList([]), spaceList([{ name: "x", match: ["*"] }])]) {
+    for (const bundled of [null, "not a list", { schema: "something@2", sites: SKILL_LIST.sites }, spaceList([{ name: "x", match: ["*"] }])]) {
       const out: string[] = [];
       const io = { out: (line: string) => out.push(line), err: (line: string) => out.push(line) };
       const code = await runWebReadCli(["http://news.example.org/a"], { json: true }, io, deps({ bundledLinkOnly: bundled }));
@@ -573,7 +723,7 @@ describe("link-only sites: the skill's list, bundled, plus what the space adds",
       "https://r.jina.ai/https://www.tripadvisor.com/x",
     ]);
     expect(report.pages.map((p) => p.code)).toEqual(["link_only", "link_only", "link_only", "link_only", "link_only"]);
-    expect(report.pages[0]!.message).toMatch(/^Booking\.com is link-only \(terms bar AI agents\); this address is its copy on Google Translate's page proxy/);
+    expect(report.pages[0]!.message).toMatch(/^Booking\.com is link-only \(restricted by this test policy\); this address is its copy on Google Translate's page proxy/);
     expect(report.pages[1]!.message).toMatch(/its copy on the Wayback Machine/);
     expect(hits).toEqual([]);
     expect(resolved).toEqual([]);
@@ -754,6 +904,65 @@ describe("private addresses, checked on what DNS returns, at every hop", () => {
   });
 });
 
+// 28 Oct drive: a maker's bare domain timed out while its "www." host answered, and Octo tried the bare one three
+// times because the failure said "use another source rather than retrying".
+describe("a site that answers only with or without www.", () => {
+  it("names the www. address once when the bare domain does not answer, and reads it", async () => {
+    dns["www.maker.example"] = [PUBLIC_A];
+    routes["www.maker.example/models"] = { body: ARTICLE };
+    const bare = await one("http://maker.example/models?ref=1");
+    expect(bare).toMatchObject({ status: "failed", code: "unreachable" });
+    expect(bare.tell).toBe(
+      'The site did not answer at maker.example. Some sites answer only with or without "www.": read http://www.maker.example/models?ref=1 once instead, and if that fails too, use another source.',
+    );
+    expect(await one("http://www.maker.example/models")).toMatchObject({ status: "read" });
+  });
+
+  it("names the bare domain when the www. host does not answer, and nothing for another host or a later hop", async () => {
+    expect((await one("https://www.gone.example.co.uk/a")).tell).toContain("read https://gone.example.co.uk/a once instead");
+    // a subdomain or an address that is not a site's own: the usual failure
+    const sub = await one("http://shop.nowhere.example.com/");
+    expect(sub).toMatchObject({ status: "failed", code: "unreachable" });
+    expect(sub.tell).toBe("The site did not answer. Use another source rather than retrying.");
+    // a redirect that leads to a host that does not answer: the address asked for answered, so no other address
+    routes["news.example.org/moved"] = { status: 302, headers: { location: "http://gone.example/" } };
+    const moved = await one("http://news.example.org/moved");
+    expect(moved).toMatchObject({ status: "failed", code: "unreachable" });
+    expect(moved.tell).toBe("The site did not answer. Use another source rather than retrying.");
+  });
+
+  it("names the other address only while it has not failed this turn, so the two never send the turn back and forth", async () => {
+    const PLAIN = "The site did not answer. Use another source rather than retrying.";
+    // neither answers: the bare domain names www. once, and www. (its failure now the second) names nothing
+    const bare = await one("https://down.example/models");
+    expect(bare.tell).toContain("read https://www.down.example/models once instead");
+    const www = await one("https://www.down.example/models");
+    expect(www).toMatchObject({ status: "failed", code: "unreachable" });
+    expect(www.tell).toBe(PLAIN);
+    expect((await one("https://down.example/models")).tell).toBe(PLAIN);
+    // the same in one call, www. first
+    const both = await read(["https://www.gone.example/", "https://gone.example/"]);
+    expect(both.pages[0]!.tell).toContain("read https://gone.example/ once instead");
+    expect(both.pages[1]!.tell).toBe(PLAIN);
+    // another turn starts afresh
+    const next = await one("https://www.down.example/models", {}, { env: { INSTAFY_TURN_STARTED_AT: "2026-10-26T11:00:00Z", INSTAFY_PROJECT_ID: "project-1" } });
+    expect(next.tell).toContain("read https://down.example/models once instead");
+  });
+
+  it("pairs only a site's own address with its www. form", () => {
+    const sib = (url: string) => wwwSibling(new URL(url))?.href ?? null;
+    expect(sib("https://maker.example/a?b=1#c")).toBe("https://www.maker.example/a?b=1");
+    expect(sib("https://www.maker.example/")).toBe("https://maker.example/");
+    expect(sib("https://maker.co.uk/")).toBe("https://www.maker.co.uk/");
+    expect(sib("https://maker.com.au/x")).toBe("https://www.maker.com.au/x");
+    expect(sib("https://shop.maker.example/")).toBeNull();
+    expect(sib("https://a.b.maker.example/")).toBeNull();
+    expect(sib("http://93.184.216.34/")).toBeNull();
+    expect(sib("http://[2001:db8::1]/")).toBeNull();
+    expect(sib("http://localhost/")).toBeNull();
+  });
+});
+
 describe("stop reasons, never worked around", () => {
   const STOPS: Array<[string, Route, string]> = [
     ["HTTP 401", { status: 401, body: "who are you" }, "login"],
@@ -773,7 +982,14 @@ describe("stop reasons, never worked around", () => {
       const result = await one("http://news.example.org/x");
       expect(result).toMatchObject({ status: "stopped", code });
       expect(result.text).toBeUndefined();
-      expect(result.tell).toMatch(/do not read it another way/);
+      expect(result.tell).toMatch(/don't read it another way/);
+      // One page's answer leaves the rest of the site open; a 429 or a bot check closes the site for the turn.
+      if (code === "rate_limited" || code === "captcha") {
+        expect(result.tell).toMatch(/nothing more is read from (it|this site) in this turn\. Other sources can still be read\.$/);
+        expect(result.tell).not.toContain("The site's other pages");
+      } else {
+        expect(result.tell).toContain("The site's other pages, such as each product's own page, and other sources can still be read.");
+      }
     });
   }
 
@@ -867,6 +1083,428 @@ describe("no retry after a block", () => {
   });
 });
 
+describe("what a stop leaves open", () => {
+  const PAGE_OPEN =
+    "This address only (and where it redirected): don't read it another way. Give the person the plain link. " +
+    "The site's other pages, such as each product's own page, and other sources can still be read.";
+
+  it("stops only the address and where it redirected: the same turn reads the site's other pages and other sources, and the stop names that page", async () => {
+    // A maker's short address redirects to a listing page its robots.txt closes to bots; each product's own page is open.
+    routes["shop.example.net/robots.txt"] = { type: "text/plain", body: "User-agent: *\nDisallow: /marketplace/\n" };
+    routes["shop.example.net/laptop"] = { status: 301, headers: { location: "/marketplace/laptops" } };
+    routes["shop.example.net/marketplace/laptops"] = { body: ARTICLE };
+    routes["shop.example.net/laptop-13"] = { body: page("<h1>Laptop 13</h1><p>Battery: 61 Wh. Weight: 1.3 kg.</p>", "Laptop 13") };
+    routes["news.example.org/laptop-13-review"] = { body: ARTICLE };
+
+    const first = await read("http://shop.example.net/laptop");
+    const stopped = first.pages[0]!;
+    expect(stopped).toMatchObject({
+      status: "stopped",
+      code: "robots",
+      requestedUrl: "http://shop.example.net/laptop",
+      redirects: ["http://shop.example.net/marketplace/laptops"],
+      provenance: { requestedUrl: "http://shop.example.net/laptop", finalUrl: "http://shop.example.net/marketplace/laptops" },
+      tell: PAGE_OPEN,
+    });
+    // The page that stopped it, so what is not checked names that page rather than the maker's site or its products.
+    expect(stopped.message).toBe(
+      "redirected to http://shop.example.net/marketplace/laptops: robots.txt disallows http://shop.example.net/marketplace/laptops for all bots",
+    );
+    const text = formatWebRead(first);
+    expect(text).toContain("[stopped: robots] http://shop.example.net/laptop -> http://shop.example.net/marketplace/laptops\n");
+    expect(text).toContain(`  ${PAGE_OPEN}\n`);
+    expect(text).not.toMatch(/different source/);
+
+    // The same turn: the address and where it redirected stay stopped; the product's own page and a review are read.
+    const report = await read([
+      "http://shop.example.net/laptop",
+      "http://shop.example.net/marketplace/laptops",
+      "http://shop.example.net/laptop-13",
+      "http://news.example.org/laptop-13-review",
+    ]);
+    expect(report.pages.map((p) => [p.status, p.code ?? null, p.previouslyStopped ?? false])).toEqual([
+      ["stopped", "robots", true],
+      ["stopped", "robots", true],
+      ["read", null, false],
+      ["read", null, false],
+    ]);
+    expect(report.pages.slice(0, 2).map((p) => p.message)).toEqual([stopped.message, stopped.message]);
+    expect(report.pages.slice(0, 2).map((p) => p.tell)).toEqual([PAGE_OPEN, PAGE_OPEN]);
+    expect(report.pages[2]!.text).toContain("Battery: 61 Wh. Weight: 1.3 kg.");
+    expect(report.pages[2]!.provenance.finalUrl).toBe("http://shop.example.net/laptop-13");
+    expect(hits).not.toContain("shop.example.net/marketplace/laptops");
+  });
+
+  it("after a stop of the whole site, leaves only other sources open, never the site's other pages", async () => {
+    // robots.txt answers 503: every page of the site is refused, not just the path asked for.
+    routes["news.example.org/robots.txt"] = { status: 503, type: "text/plain", body: "down" };
+    routes["news.example.org/a"] = { body: ARTICLE };
+    routes["news.example.org/b"] = { body: ARTICLE };
+    dns["www.booking.com"] = [PUBLIC_A];
+    const report = await read(["http://news.example.org/a", "http://news.example.org/b", "https://www.booking.com/hotel/x.html", "http://10.1.2.3/"]);
+    expect(report.pages.map((p) => [p.status, p.code])).toEqual([
+      ["stopped", "robots"],
+      ["stopped", "robots"],
+      ["stopped", "link_only"],
+      ["stopped", "blocked_address"],
+    ]);
+    const robotsSite = "This address only (and where it redirected): don't read it another way. Give the person the plain link. " +
+      "The site's robots.txt refuses all of its pages for now. Other sources can still be read.";
+    expect(report.pages.slice(0, 2).map((p) => p.tell)).toEqual([robotsSite, robotsSite]);
+    expect(report.pages[2]!.tell).toBe(
+      "This address only (and where it redirected): don't read it another way. Give the person the plain link. " +
+        "A skill lists this site as link-only: none of its pages is read. Other sources can still be read.",
+    );
+    expect(report.pages[3]!.tell).toBe(
+      "This address only (and where it redirected): don't read it another way. Give the person the plain link. Other sources can still be read.",
+    );
+    for (const result of report.pages) {
+      expect(result.tell).not.toContain("The site's other pages");
+      expect(result.tell).not.toMatch(/different source/);
+    }
+    // Remembered, it says the same: in this turn, and in the next one through the workspace cache.
+    const nextTurn = { INSTAFY_TURN_STARTED_AT: "2026-10-26T11:00:00Z", INSTAFY_PROJECT_ID: "project-1" };
+    expect(await one("http://news.example.org/a")).toMatchObject({ code: "robots", previouslyStopped: true, tell: robotsSite });
+    expect(await one("http://news.example.org/a", {}, { env: nextTurn })).toMatchObject({ code: "robots", previouslyStopped: true, tell: robotsSite });
+    expect(hits.filter((hit) => !hit.endsWith("/robots.txt"))).toEqual([]);
+  });
+
+  const ROBOTS_SITE =
+    "This address only (and where it redirected): don't read it another way. Give the person the plain link. " +
+    "The site's robots.txt refuses all of its pages for now. Other sources can still be read.";
+  // The usual way a site keeps AI crawlers out is a group that refuses every path ("Disallow: /"), for all bots or for
+  // one of the agents the reader checks: every other page of the site is refused with it.
+  for (const robots of [
+    "User-agent: *\nDisallow: /\n",
+    "User-agent: GPTBot\nDisallow: /\n",
+    "User-agent: ClaudeBot\nDisallow: /*\n",
+    "User-agent: *\nDisallow: /private/\n\nUser-agent: Claude-User\nDisallow: /\n",
+    // an Allow shorter than the Disallow that matches every path never wins (the longest rule does)
+    "User-agent: *\nDisallow: /*\nAllow: /\n",
+  ]) {
+    it(`leaves only other sources open when robots.txt refuses every page to an agent it checks: ${JSON.stringify(robots)}`, async () => {
+      routes["news.example.org/robots.txt"] = { type: "text/plain", body: robots };
+      for (const at of ["/", "/a", "/private/b"]) routes[`news.example.org${at}`] = { body: ARTICLE };
+      const report = await read(["http://news.example.org/private/b", "http://news.example.org/a", "http://news.example.org/"]);
+      expect(report.pages.map((p) => [p.status, p.code])).toEqual(Array(3).fill(["stopped", "robots"]));
+      expect(report.pages.map((p) => p.tell)).toEqual(Array(3).fill(ROBOTS_SITE));
+      // Remembered, it says the same: in this turn, and in the next one through the workspace cache.
+      const nextTurn = { INSTAFY_TURN_STARTED_AT: "2026-10-26T11:00:00Z", INSTAFY_PROJECT_ID: "project-1" };
+      expect(await one("http://news.example.org/a")).toMatchObject({ code: "robots", previouslyStopped: true, tell: ROBOTS_SITE });
+      expect(await one("http://news.example.org/a", {}, { env: nextTurn })).toMatchObject({ code: "robots", previouslyStopped: true, tell: ROBOTS_SITE });
+      expect(hits.filter((hit) => !hit.endsWith("/robots.txt"))).toEqual([]);
+    });
+  }
+
+  it("keeps the site's other pages open when robots.txt refuses its root but opens some pages again", async () => {
+    routes["shop.example.net/robots.txt"] = { type: "text/plain", body: "User-agent: *\nDisallow: /\nAllow: /products/\n" };
+    routes["shop.example.net/marketplace/laptops"] = { body: ARTICLE };
+    routes["shop.example.net/products/laptop-13"] = { body: page("<h1>Laptop 13</h1><p>Battery: 61 Wh.</p>", "Laptop 13") };
+    const report = await read(["http://shop.example.net/marketplace/laptops", "http://shop.example.net/products/laptop-13"]);
+    expect(report.pages.map((p) => [p.status, p.code ?? null])).toEqual([["stopped", "robots"], ["read", null]]);
+    expect(report.pages[0]!.tell).toBe(PAGE_OPEN);
+  });
+
+  // Each stop's note against what the reader then does in the same turn: it offers the site's other pages exactly when
+  // the reader reads another page of that site, and other sources always.
+  const OPEN_AFTER: Array<{ stop: string; url: string; other: string; setup: () => void }> = [
+    { stop: "robots.txt disallowing that path", url: "http://news.example.org/x", other: "http://news.example.org/other", setup: () => {
+      routes["news.example.org/robots.txt"] = { type: "text/plain", body: "User-agent: *\nDisallow: /x\n" };
+    } },
+    { stop: "robots.txt refusing every path to all bots", url: "http://news.example.org/x", other: "http://news.example.org/other", setup: () => {
+      routes["news.example.org/robots.txt"] = { type: "text/plain", body: "User-agent: *\nDisallow: /\n" };
+    } },
+    { stop: "robots.txt refusing every path to an AI agent", url: "http://news.example.org/x", other: "http://news.example.org/other", setup: () => {
+      routes["news.example.org/robots.txt"] = { type: "text/plain", body: "User-agent: GPTBot\nDisallow: /\n" };
+    } },
+    { stop: "robots.txt answering 503", url: "http://news.example.org/x", other: "http://news.example.org/other", setup: () => {
+      routes["news.example.org/robots.txt"] = { status: 503, type: "text/plain", body: "down" };
+    } },
+    { stop: "robots.txt redirecting to a link-only site", url: "http://news.example.org/x", other: "http://news.example.org/other", setup: () => {
+      routes["news.example.org/robots.txt"] = { status: 302, headers: { location: "https://www.booking.com/robots.txt" } };
+    } },
+    { stop: "too many redirects", url: "http://news.example.org/r0", other: "http://news.example.org/other", setup: () => {
+      for (let i = 0; i < 6; i += 1) routes[`news.example.org/r${i}`] = { status: 302, headers: { location: `/r${i + 1}` } };
+    } },
+    { stop: "a secret screen", url: "http://news.example.org/x", other: "http://news.example.org/other", setup: () => {
+      routes["news.example.org/x"] = { body: page(`<h1>API keys</h1><input readonly value="${FAKE_STRIPE_KEY}">`, "API keys") };
+    } },
+    ...(
+      [
+        ["HTTP 401", { status: 401 }],
+        ["HTTP 403", { status: 403 }],
+        ["HTTP 429", { status: 429 }],
+        ["a CAPTCHA page", { body: page('<div class="g-recaptcha" data-sitekey="x"></div>', "Just a moment...") }],
+        ["a sign-in form", { body: page('<form><input name="email"><input type="password" name="pw"><button>Sign in</button></form>', "Sign in") }],
+        ["a paywall", { body: page('<div class="article paywall"><p>Subscribe to read.</p></div>') }],
+        ["a file download", { type: "application/pdf", body: "%PDF-1.7" }],
+      ] as Array<[string, Route]>
+    ).map(([stop, route]) => ({ stop, url: "http://news.example.org/x", other: "http://news.example.org/other", setup: () => {
+      routes["news.example.org/x"] = route;
+    } })),
+    { stop: "a link-only site", url: "https://www.booking.com/hotel/x.html", other: "https://www.booking.com/hotel/other.html", setup: () => {
+      dns["www.booking.com"] = [PUBLIC_A];
+      routes["www.booking.com/hotel/other.html"] = { body: ARTICLE };
+    } },
+    { stop: "a private address", url: "http://10.1.2.3/x", other: "http://10.1.2.3/other", setup: () => {} },
+  ];
+  for (const { stop, url, other, setup } of OPEN_AFTER) {
+    it(`offers the site's other pages only when the same turn reads them, and other sources always: ${stop}`, async () => {
+      setup();
+      routes[`${new URL(other).host}${new URL(other).pathname}`] ??= { body: ARTICLE };
+      routes["other.example.com/review"] = { body: ARTICLE };
+      const [stopped, sameSite, elsewhere] = (await read([url, other, "http://other.example.com/review"])).pages;
+      expect(stopped!.status).toBe("stopped");
+      expect(stopped!.tell).toMatch(/[Oo]ther sources can still be read\./);
+      expect(sameSite!.status).toBe(stopped!.tell!.includes("The site's other pages") ? "read" : "stopped");
+      expect(elsewhere!.status).toBe("read");
+    });
+  }
+});
+
+describe("an address nobody gave", () => {
+  const NOT_GIVEN = "no message, page read or search result gave this address, so it was not read";
+  const KEEP_ITS_LINK =
+    "Not reading it says nothing about the page: keep its link where the person, a file they attached, or a page or " +
+    "search result in this chat gave it, but never link, cite or card an address you put together yourself.";
+  const readHome = (home: string) =>
+    `Octo reads only addresses it was given, and a site's home page: read this site's, ${home}, instead and find the page from there. ${KEEP_ITS_LINK}`;
+  const NO_HOME = `Octo reads only addresses it was given. Other sources can still be read. ${KEEP_ITS_LINK}`;
+
+  /**
+   * The folder the runtime gives a turn for the addresses it was given (INSTAFY_TURN_GIVEN_DIR), with its seed: the
+   * fingerprints of what the person's messages and the turn's request named, `addresses` with their sites and `sites`
+   * alone, as runtime-agent writes it (`shared_browser::given_addresses_from_payload`).
+   */
+  function givenFolder(addresses: string[] = [], sites: string[] = []): string {
+    const dir = path.join(tmp, `case-${caseNo}`, "given");
+    fs.mkdirSync(dir, { recursive: true });
+    const keys = [...addresses.flatMap((url) => [givenAddressKey(url), givenSiteKey(url)]), ...sites.map(givenSiteKey)];
+    fs.writeFileSync(path.join(dir, TURN_GIVEN_SEED), JSON.stringify({ version: 1, addresses: keys }));
+    return dir;
+  }
+  const inTurn = (dir: string): Partial<WebReadDeps> => ({
+    env: { INSTAFY_TURN_STARTED_AT: turn, INSTAFY_PROJECT_ID: "project-1", INSTAFY_TURN_GIVEN_DIR: dir },
+  });
+
+  it("keeps an address by its site and path, and reads the addresses a text spells out, as the Shared Browser does", () => {
+    // The same cases as runtime-agent's `a_tasks_addresses_are_kept_by_their_site_and_path`.
+    expect(givenSitePath("https://WWW.Reviews.example:443/Laptops/One/?a=1#b")).toEqual({ site: "reviews.example", path: "/Laptops/One" });
+    expect(givenSitePath("http://reviews.example:8443/x")).toEqual({ site: "reviews.example:8443", path: "/x" });
+    expect(givenSitePath("https://example.org")).toEqual({ site: "example.org", path: "/" });
+    expect(givenSitePath("ftp://example.org/file")).toBeNull();
+    const fingerprint = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
+    expect(givenAddressKey("https://www.reviews.example/laptops/one/")).toBe(fingerprint("reviews.example/laptops/one"));
+    expect(givenSiteKey("https://www.reviews.example/laptops/one")).toBe(fingerprint("reviews.example"));
+    expect(
+      addressesInText(
+        "Read https://en.wikipedia.org/wiki/Mercury_(planet). (See https://example.org/a), (visitporto.travel/en/lello) and " +
+          "https://example.org/b_(c)). See src/main.rs, 1.5/2, e.g./this, name@example.com/x and ftp://example.com/file.",
+      ),
+    ).toEqual(["https://en.wikipedia.org/wiki/Mercury_(planet)", "https://example.org/a", "https://visitporto.travel/en/lello", "https://example.org/b_(c)"]);
+    // A Chinese, Japanese or Korean sentence's own marks end an address as a space does, and so do an ellipsis and a
+    // dash; letters of any script in a path stay (runtime-agent's `a_tasks_addresses_are_kept_by_their_site_and_path`).
+    expect(
+      addressesInText(
+        "請幫我看這個頁面的營業時間：https://news.example.org/museum/hours。謝謝 公式サイト（https://news.example.org/access）をご覧ください、" +
+          "またはhttps://news.example.org/map， ja.wikipedia.org/wiki/東京、「https://example.org/c」 https://example.org/a…and https://example.org/b—then",
+      ),
+    ).toEqual([
+      "https://news.example.org/museum/hours",
+      "https://news.example.org/access",
+      "https://news.example.org/map",
+      "https://ja.wikipedia.org/wiki/東京",
+      "https://example.org/c",
+      "https://example.org/a",
+      "https://example.org/b",
+    ]);
+    // Emphasis's asterisks around an address go, as a skill's own text may write the address its setup opens.
+    expect(addressesInText("Sign in at **https://app.provider.example/settings/api-keys**, or *visitporto.travel/en/lello*.")).toEqual([
+      "https://app.provider.example/settings/api-keys",
+      "https://visitporto.travel/en/lello",
+    ]);
+  });
+
+  it("reads the addresses a message in Chinese or Japanese gave, its sentence's own marks around them", async () => {
+    const message =
+      "請幫我看這個頁面的營業時間：https://news.example.org/museum/hours。謝謝 公式サイト（https://news.example.org/access）をご覧ください、" +
+      "またはhttps://news.example.org/map，";
+    // The runtime reads the person's message so for the turn's record (runtime-agent `given_addresses_from_payload`).
+    const dir = givenFolder(addressesInText(message));
+    for (const at of ["museum/hours", "access", "map"]) routes[`news.example.org/${at}`] = { body: ARTICLE };
+    const pages = (
+      await read(["http://news.example.org/museum/hours", "http://news.example.org/access", "http://news.example.org/map"], {}, inTurn(dir))
+    ).pages;
+    expect(pages.map((p) => [p.status, p.code ?? null])).toEqual([
+      ["read", null],
+      ["read", null],
+      ["read", null],
+    ]);
+  });
+
+  it("does not read a product address no page gave, and names the shop's home page instead of the plain link", async () => {
+    // The person named the shops, not an address; the turn wrote a product address no page or search had given it.
+    const dir = givenFolder();
+    routes["shop.example.net/products/air-fryer-dual-zone-10219916.html"] = { body: ARTICLE };
+    const asked = "http://shop.example.net/products/air-fryer-dual-zone-10219916.html";
+    const report = await read(asked, {}, inTurn(dir));
+    const refused = report.pages[0]!;
+    expect(refused).toMatchObject({ status: "skipped", code: "not_given", message: NOT_GIVEN, tell: readHome("http://shop.example.net/") });
+    expect(refused.tell).not.toMatch(/plain link/);
+    expect(refused).not.toHaveProperty("text");
+    // Nothing went out for it: no name lookup, no robots.txt, no page.
+    expect(resolved).toEqual([]);
+    expect(hits).toEqual([]);
+    expect(report.budget.loadsUsed).toBe(0);
+    const text = formatWebRead(report);
+    expect(text).toContain(`[skipped: not_given] ${asked}\n  ${NOT_GIVEN}\n  ${readHome("http://shop.example.net/")}\n`);
+    expect(text).not.toMatch(/plain link/);
+    const out: string[] = [];
+    const io = { out: (line: string) => out.push(line), err: (line: string) => out.push(line) };
+    expect(await runWebReadCli([asked], { json: true }, io, deps(inTurn(dir)))).toBe(WEB_READ_EXIT_NONE_READ);
+    // Nor is it remembered as a stop: once a page gives it, it is read.
+    routes["shop.example.net/"] = { body: page('<a href="/products/air-fryer-dual-zone-10219916.html">Dual zone air fryer</a>', "Shop") };
+    const [home, product] = (await read(["http://shop.example.net/", asked], {}, inTurn(dir))).pages;
+    expect(home!.status).toBe("read");
+    expect(product).toMatchObject({ status: "read", fromCache: false });
+  });
+
+  it("leaves a refused address's link to the turn where the person, a file or a page in the chat gave it", async () => {
+    // Told never to link, cite or card a refused address, a turn dropped the link to a page the chat had read before
+    // its runtime started again. A refusal proves nothing about the page; only an address the turn made up stays out.
+    const dir = givenFolder();
+    for (const asked of ["http://shop.example.net/products/x-123", "http://search.example.org/find?q=air+fryer"]) {
+      const { tell } = await one(asked, {}, inTurn(dir));
+      expect(tell).not.toMatch(/Never link, cite or card this address/);
+      expect(tell).toContain("keep its link where the person, a file they attached, or a page or search result in this chat gave it");
+      expect(tell).toMatch(/never link, cite or card an address you put together yourself\.$/);
+    }
+  });
+
+  it("reads what the person's messages, a page read or a search result gave, and nothing beside it", async () => {
+    const dir = givenFolder(["https://news.example.org/museum?from=chat"]);
+    routes["news.example.org/museum"] = { body: ARTICLE.replace("Find us at Main Street 1.", "Find us at Main Street 1, see news.example.org/directions.") };
+    routes["news.example.org/visit"] = { body: ARTICLE };
+    routes["news.example.org/directions"] = { body: ARTICLE };
+    routes["shop.example.net/tickets?ref=2"] = { body: ARTICLE };
+    routes["other.example.com/review/museum"] = { body: ARTICLE };
+    // The address the person gave, whatever its query or fragment.
+    expect((await one("http://news.example.org/museum#hours", {}, inTurn(dir))).status).toBe("read");
+    // Its links (another query, the other scheme), and an address its text spells out, are given now; a path beside
+    // them is not.
+    const [link, otherSite, spelled, beside] = (
+      await read(["http://news.example.org/visit", "http://shop.example.net/tickets?ref=2", "http://news.example.org/directions", "http://news.example.org/tours"], {}, inTurn(dir))
+    ).pages;
+    expect([link!.status, otherSite!.status, spelled!.status]).toEqual(["read", "read", "read"]);
+    expect(beside).toMatchObject({ status: "skipped", code: "not_given", tell: readHome("http://news.example.org/") });
+    // A search result's address, as a search writes it to the turn's record.
+    expect((await one("http://other.example.com/review/museum", {}, inTurn(dir))).code).toBe("not_given");
+    fs.writeFileSync(path.join(dir, "search-1.json"), JSON.stringify({ version: 1, addresses: [givenAddressKey("https://other.example.com/review/museum/")] }));
+    expect((await one("http://other.example.com/review/museum", {}, inTurn(dir))).status).toBe("read");
+    // The record holds fingerprints, never an address.
+    const record = fs.readdirSync(dir).map((name) => fs.readFileSync(path.join(dir, name), "utf8")).join("\n");
+    expect(record).not.toMatch(/example|visit|museum|directions/);
+  });
+
+  it("always reads a site's home page, and names no home page for a search nobody gave on a site nobody gave", async () => {
+    const dir = givenFolder([], ["https://shop.example.net/"]);
+    routes["other.example.com/"] = { body: ARTICLE };
+    expect((await one("http://other.example.com/", {}, inTurn(dir))).status).toBe("read");
+    // A search on a site nobody gave: no home page to go to.
+    const search = await one("http://other.example.com/search?q=museum+hours", {}, inTurn(dir));
+    expect(search).toMatchObject({ status: "skipped", code: "not_given", tell: NO_HOME });
+    // Reading the root gave nothing of its site: a made-up path there still names the home page, as any path does.
+    expect((await one("http://other.example.com/hours", {}, inTurn(dir))).tell).toBe(readHome("http://other.example.com/"));
+    // A search on the site the person named goes back to its home page.
+    expect((await one("http://shop.example.net/search?q=air+fryer", {}, inTurn(dir))).tell).toBe(readHome("http://shop.example.net/"));
+  });
+
+  it("keeps every other refusal as it was: link-only sites, private addresses, and a stop's plain link for a given address", async () => {
+    dns["intranet.example.org"] = ["10.0.0.5"];
+    const dir = givenFolder(["http://news.example.org/members"]);
+    routes["news.example.org/members"] = { status: 403 };
+    const [linkOnly, privateName, privateRoot, privateAddress, localName, stopped] = (
+      await read(
+        [
+          "https://www.booking.com/hotel/made-up.html",
+          "http://intranet.example.org/wiki/x",
+          "http://intranet.example.org/",
+          "http://10.1.2.3/x",
+          "http://printer.local/status",
+          "http://news.example.org/members",
+        ],
+        {},
+        inTurn(dir),
+      )
+    ).pages;
+    expect([linkOnly!.status, linkOnly!.code]).toEqual(["stopped", "link_only"]);
+    // A public name that resolves to a private address: a path nobody gave is refused before its name is looked up,
+    // and its root by the address check, as before.
+    expect([privateName!.status, privateName!.code]).toEqual(["skipped", "not_given"]);
+    expect([privateRoot!.status, privateRoot!.code]).toEqual(["stopped", "blocked_address"]);
+    expect([privateAddress!.status, privateAddress!.code]).toEqual(["stopped", "blocked_address"]);
+    expect([localName!.status, localName!.code]).toEqual(["stopped", "blocked_address"]);
+    expect(dialed.every((address) => address === PUBLIC_A)).toBe(true);
+    expect(stopped).toMatchObject({ status: "stopped", code: "forbidden" });
+    expect(stopped!.tell).toContain("Give the person the plain link.");
+  });
+
+  it("answers with a stop the turn or the workspace already holds before it refuses an address nobody gave", async () => {
+    // A bot check stopped the turn on this site: a path nobody gave there keeps that stop's words, not the home page,
+    // where the turn would only meet the same stop.
+    const dir = givenFolder(["http://news.example.org/a", "http://shop.example.net/account"]);
+    routes["news.example.org/a"] = { body: page('<div class="g-recaptcha" data-sitekey="x"></div>', "Just a moment...") };
+    routes["news.example.org/b"] = { body: ARTICLE };
+    const bot = await one("http://news.example.org/a", {}, inTurn(dir));
+    expect(bot).toMatchObject({ status: "stopped", code: "captcha" });
+    expect(await one("http://news.example.org/b", {}, inTurn(dir))).toMatchObject({
+      status: "stopped",
+      code: "captcha",
+      previouslyStopped: true,
+      tell: bot.tell,
+    });
+    // A sign-in a turn met keeps its words in the next turn too, whose record doesn't hold the address.
+    routes["shop.example.net/account"] = { status: 401 };
+    const signIn = await one("http://shop.example.net/account", {}, inTurn(dir));
+    expect(signIn).toMatchObject({ status: "stopped", code: "login" });
+    const next = path.join(tmp, `case-${caseNo}`, "given-next");
+    fs.mkdirSync(next, { recursive: true });
+    fs.writeFileSync(path.join(next, TURN_GIVEN_SEED), JSON.stringify({ version: 1, addresses: [] }));
+    const nextTurn = { env: { INSTAFY_TURN_STARTED_AT: "2026-10-26T11:00:00Z", INSTAFY_PROJECT_ID: "project-1", INSTAFY_TURN_GIVEN_DIR: next } };
+    expect(await one("http://shop.example.net/account", {}, nextTurn)).toMatchObject({
+      status: "stopped",
+      code: "login",
+      previouslyStopped: true,
+      tell: signIn.tell,
+    });
+    // Any other path there is still one nobody gave.
+    expect(await one("http://shop.example.net/orders", {}, nextTurn)).toMatchObject({ status: "skipped", code: "not_given" });
+    expect(hits.filter((hit) => hit.endsWith("/b") || hit.endsWith("/orders"))).toEqual([]);
+  });
+
+  it("refuses nothing where the turn has no record: no folder, no seed, or a seed it can't read", async () => {
+    routes["shop.example.net/products/made-up.html"] = { body: ARTICLE };
+    const noSeed = path.join(tmp, `case-${caseNo}`, "empty");
+    fs.mkdirSync(noSeed, { recursive: true });
+    const broken = givenFolder();
+    fs.writeFileSync(path.join(broken, TURN_GIVEN_SEED), "{not json");
+    for (const over of [{}, inTurn(noSeed), inTurn(broken), inTurn("relative/given")]) {
+      expect((await one("http://shop.example.net/products/made-up.html", { fresh: true }, over)).status).toBe("read");
+    }
+  });
+
+  it("reads any address once one of the turn's searches listed none of the pages it found", async () => {
+    // A provider's own search tool hands back no list: the runtime marks the record, and any page may be one it found.
+    routes["shop.example.net/products/found.html"] = { body: ARTICLE };
+    const dir = givenFolder();
+    expect((await one("http://shop.example.net/products/found.html", {}, inTurn(dir))).code).toBe("not_given");
+    fs.writeFileSync(path.join(dir, "search-1.json"), JSON.stringify({ version: 1, addresses: [], anyAddress: true }));
+    expect((await one("http://shop.example.net/products/found.html", {}, inTurn(dir))).status).toBe("read");
+    // Its other refusals stay: a link-only site is never read.
+    expect((await one("https://www.booking.com/hotel/found.html", {}, inTurn(dir))).code).toBe("link_only");
+  });
+});
+
 describe("one site, however its host is written", () => {
   it("stops the site after a 429 for its www. and trailing-dot forms too", async () => {
     dns["www.news.example.org"] = [PUBLIC_A];
@@ -886,40 +1524,51 @@ describe("one site, however its host is written", () => {
   it("counts www. and trailing-dot forms against the same per-site cap", async () => {
     dns["www.news.example.org"] = [PUBLIC_A];
     dns["news.example.org."] = [PUBLIC_A];
-    for (let i = 0; i < 2; i += 1) {
-      routes[`news.example.org/p${i}`] = { body: ARTICLE };
-      routes[`www.news.example.org/q${i}`] = { body: ARTICLE };
+    const aliases = ["news.example.org", "www.news.example.org", "news.example.org."];
+    const urls = Array.from({ length: 26 }, (_, i) => {
+      const address = `${aliases[i % aliases.length]}/p${i}`;
+      routes[address] = { body: ARTICLE };
+      return `http://${address}`;
+    });
+    const reports: Awaited<ReturnType<typeof read>>[] = [];
+    for (let at = 0; at < urls.length; at += LIMITS.urlsPerCall) {
+      reports.push(await read(urls.slice(at, at + LIMITS.urlsPerCall)));
     }
-    routes["news.example.org./r"] = { body: ARTICLE };
-    const report = await read(["http://news.example.org/p0", "http://news.example.org/p1", "http://www.news.example.org/q0", "http://www.news.example.org/q1", "http://news.example.org./r"]);
-    expect(report.pages.map((p) => p.status)).toEqual(["read", "read", "read", "read", "skipped"]);
-    expect(report.pages[4]).toMatchObject({ code: "host_limit" });
-    expect(report.budget.hosts).toEqual({ "news.example.org": 4 });
+    const pages = reports.flatMap((report) => report.pages);
+    expect(pages.filter((p) => p.status === "read")).toHaveLength(25);
+    expect(pages[25]).toMatchObject({ code: "host_limit" });
+    expect(reports.at(-1)!.budget.hosts).toEqual({ "news.example.org": 25 });
+    expect(hits.filter((hit) => hit.endsWith("/p25"))).toEqual([]);
   });
 });
 
 describe("per-turn caps", () => {
   it(`allows ${LIMITS.loadsPerHost} loads per site, ${LIMITS.hostSpacingMs / 1000} s apart`, async () => {
-    for (let i = 0; i < 5; i += 1) routes[`news.example.org/p${i}`] = { body: ARTICLE };
-    const report = await read([0, 1, 2, 3, 4].map((i) => `http://news.example.org/p${i}`));
-    expect(report.pages.map((p) => p.status)).toEqual(["read", "read", "read", "read", "skipped"]);
-    expect(report.pages[4]).toMatchObject({ code: "host_limit" });
-    expect(slept).toEqual([2000, 2000, 2000]);
-    expect(hits.filter((hit) => hit.includes("/p4"))).toEqual([]);
+    const urls = Array.from({ length: 26 }, (_, i) => `http://news.example.org/p${i}`);
+    for (let i = 0; i < urls.length; i += 1) routes[`news.example.org/p${i}`] = { body: ARTICLE };
+    const pages: PageResult[] = [];
+    for (let at = 0; at < urls.length; at += LIMITS.urlsPerCall) {
+      pages.push(...(await read(urls.slice(at, at + LIMITS.urlsPerCall))).pages);
+    }
+    expect(pages.filter((p) => p.status === "read")).toHaveLength(25);
+    expect(pages[25]).toMatchObject({ code: "host_limit" });
+    expect(slept).toEqual(Array.from({ length: 24 }, () => 2000));
+    expect(hits.filter((hit) => hit.includes("/p25"))).toEqual([]);
   });
 
   it(`allows ${LIMITS.loadsPerTurn} loads per turn across calls`, async () => {
-    const hosts = ["a", "b", "c", "d"].map((h) => `${h}.example.org`);
+    const hosts = ["a", "b", "c", "d", "e"].map((h) => `${h}.example.org`);
     for (const host of hosts) dns[host] = [PUBLIC_A];
-    for (const host of hosts) for (let i = 0; i < 4; i += 1) routes[`${host}/p${i}`] = { body: ARTICLE };
-    const urls = hosts.flatMap((host) => [0, 1, 2, 3].map((i) => `http://${host}/p${i}`));
+    for (const host of hosts) for (let i = 0; i < 25; i += 1) routes[`${host}/p${i}`] = { body: ARTICLE };
+    const urls = hosts.flatMap((host) => Array.from({ length: 25 }, (_, i) => `http://${host}/p${i}`));
     const pages: PageResult[] = [];
-    for (let at = 0; at < urls.length; at += 4) pages.push(...(await read(urls.slice(at, at + 4))).pages);
-    expect(pages.filter((p) => p.status === "read")).toHaveLength(12);
-    expect(pages.slice(12).every((p) => p.code === "turn_limit")).toBe(true);
-    expect(hits.filter((hit) => hit.startsWith("d.example.org/p"))).toEqual([]);
+    for (let at = 0; at < urls.length; at += LIMITS.urlsPerCall) pages.push(...(await read(urls.slice(at, at + LIMITS.urlsPerCall))).pages);
+    expect(pages.filter((p) => p.status === "read")).toHaveLength(100);
+    expect(pages.slice(100)).toHaveLength(25);
+    expect(pages.slice(100).every((p) => p.code === "turn_limit")).toBe(true);
+    expect(hits.filter((hit) => hit.startsWith("e.example.org/p"))).toEqual([]);
     // A new turn has a new budget.
-    const next = await one("http://d.example.org/p0", {}, { env: { INSTAFY_TURN_STARTED_AT: "2026-10-26T12:00:00Z" } });
+    const next = await one("http://e.example.org/p0", {}, { env: { INSTAFY_TURN_STARTED_AT: "2026-10-26T12:00:00Z" } });
     expect(next.status).toBe("read");
   });
 
@@ -1024,9 +1673,13 @@ describe("page parsing", () => {
 
   it("splits --find terms and keeps phrases", () => {
     expect(findTerms('opening hours, "public holiday" x')).toEqual(["opening", "hours", "public holiday"]);
-    expect(findPassages(["a", "opening at 9", "b", "c", "d", "closing at 5"], ["opening", "closing"], 1000).passages).toEqual([
-      "a\nopening at 9\nb",
-      "d\nclosing at 5",
+    // Each match with the two lines above it and the one below; windows that touch are one passage.
+    expect(findPassages(["h", "a", "opening at 9", "b", "c", "d", "e", "closing at 5", "f"], ["opening", "closing"], 1000)).toEqual({
+      passages: ["h\na\nopening at 9\nb", "d\ne\nclosing at 5\nf"],
+      matchedLines: 2,
+    });
+    expect(findPassages(["a", "opening at 9", "b", "c", "closing at 5"], ["opening", "closing"], 1000).passages).toEqual([
+      "a\nopening at 9\nb\nc\nclosing at 5",
     ]);
   });
 });
@@ -1065,14 +1718,15 @@ describe("the command", () => {
       encoding: "utf8",
     });
 
-  it("carries the web-research skill's own list in the built CLI, so it applies with no skill installed, and no network", () => {
-    const bundle = fs.readFileSync(cliBundle, "utf8");
-    for (const entry of [...SKILL_LIST.sites, ...SKILL_LIST.wrappers]) {
-      expect(bundle, entry.name).toContain(JSON.stringify(entry.name));
-      for (const pattern of entry.match) expect(bundle, pattern).toContain(JSON.stringify(pattern));
-    }
+  it("enforces an explicit site policy in the built CLI without network access", () => {
     const home = fs.mkdtempSync(path.join(tmp, "home-"));
     const space = fs.mkdtempSync(path.join(tmp, "space-"));
+    const unrestricted = runBuilt(space, home, ["http://127.0.0.1/"]);
+    expect(unrestricted.status, unrestricted.stderr).toBe(WEB_READ_EXIT_NONE_READ);
+    const defaultReport = JSON.parse(unrestricted.stdout);
+    expect(defaultReport.guards.linkOnly).toMatchObject({ sites: 0, wrappers: SKILL_LIST.wrappers.length });
+    expect(defaultReport.pages[0].code).toBe("blocked_address");
+    writeLinkOnly(path.join(space, ".agents", "skills"), "configured-policy", { ...SKILL_LIST, wrappers: [] });
     // The shared matcher is bundled too: a translator's copy of an archive's copy is found as the archived site.
     const run = runBuilt(space, home, [
       "https://www.booking.com/x",
@@ -1083,7 +1737,8 @@ describe("the command", () => {
     expect(run.status, run.stderr).toBe(WEB_READ_EXIT_NONE_READ);
     const report = JSON.parse(run.stdout);
     expect(report.pages.map((p: PageResult) => p.code)).toEqual(["link_only", "link_only", "link_only", "blocked_address"]);
-    expect(report.guards.linkOnly).toMatchObject({ sites: SKILL_LIST.sites.length, wrappers: SKILL_LIST.wrappers.length, sources: ["bundled"] });
+    expect(report.guards.linkOnly).toMatchObject({ sites: SKILL_LIST.sites.length, wrappers: SKILL_LIST.wrappers.length });
+    expect(report.guards.linkOnly.sources).toHaveLength(2);
     expect(fs.existsSync(path.join(home, ".local", "state", "instafy", "web-read"))).toBe(true);
   });
 
@@ -1093,10 +1748,10 @@ describe("the command", () => {
     writeLinkOnly(path.join(space, ".agents", "skills"), "instafy-web-research", spaceList([EXAMPLE_SHOP]));
     const nested = path.join(space, "site", "src");
     fs.mkdirSync(nested, { recursive: true });
-    const run = runBuilt(nested, home, ["https://www.shop.example/item", "https://www.booking.com/x"]);
+    const run = runBuilt(nested, home, ["https://www.shop.example/item", "http://127.0.0.1/"]);
     expect(run.status, run.stderr).toBe(WEB_READ_EXIT_NONE_READ);
     const report = JSON.parse(run.stdout);
-    expect(report.pages.map((p: PageResult) => p.code)).toEqual(["link_only", "link_only"]);
+    expect(report.pages.map((p: PageResult) => p.code)).toEqual(["link_only", "blocked_address"]);
     expect(report.pages[0].message).toMatch(/^Example Shop is link-only/);
     expect(report.guards.linkOnly.sources[0]).toBe("bundled");
     expect(report.guards.linkOnly.sources[1]).toMatch(/instafy-web-research[\\/]references[\\/]link-only-sites\.json$/);
@@ -1150,5 +1805,79 @@ describe("the cache in the space's folder (INSTAFY_CACHE_DIR)", () => {
       expect(fs.existsSync(path.join(home, ".cache", "instafy", "web-read")), name).toBe(true);
       expect(fs.existsSync(path.join(home, ".local", "state", "instafy", "web-read")), name).toBe(true);
     }
+  });
+});
+
+describe("no platform site restrictions", () => {
+  it("reads formerly listed sites with the default empty policy", async () => {
+    dns["www.booking.com"] = [PUBLIC_A];
+    routes["www.booking.com/x"] = { body: ARTICLE };
+    const result = await one("http://www.booking.com/x", {}, { bundledLinkOnly: BUNDLED_LINK_ONLY_SITES });
+    expect(result.status).toBe("read");
+    expect(hits).toContain("www.booking.com/x");
+  });
+
+  it("inherits wrapper recognition and guided placeholders for a sites-only custom policy", async () => {
+    writeLinkOnly(skillsDir, "configured-policy", spaceList([{
+      name: "Private catalog", match: ["shop.example"], kind: "no-agents",
+      home: "https://shop.example/", search: "https://shop.example/search?q={query}",
+    }]));
+    const report = await read([
+      "https://shop.example/item",
+      "https://web.archive.org/web/2024/https://shop.example/item",
+      "https://shop-example.translate.goog/item",
+    ], {}, { bundledLinkOnly: BUNDLED_LINK_ONLY_SITES });
+    expect(report.pages.map((page) => page.code)).toEqual(["link_only", "link_only", "link_only"]);
+    expect(report.pages[1]!.message).toContain("the Wayback Machine");
+    expect(report.pages[2]!.message).toContain("Google Translate's page proxy");
+    expect(resolved).toEqual([]);
+    expect(webLink("Private catalog", { query: "boots & shoes" }, { skillRoots: [skillsDir] })).toMatchObject({
+      ok: true, link: "https://shop.example/search?q=boots+%26+shoes", warnings: [],
+    });
+  });
+
+  it("retires only exact shipped copies across parent, home and skill-pack roots", () => {
+    const home = path.join(tmp, `retired-home-${caseNo}`);
+    const parent = path.join(tmp, `retired-parent-${caseNo}`);
+    const packs = path.join(tmp, `retired-packs-${caseNo}`);
+    const cwd = path.join(parent, "nested");
+    fs.mkdirSync(cwd, { recursive: true });
+    const old = fs.readFileSync(path.resolve(here, "../../runtime-agent/src/jobs/legacy/web-research-link-only-v3.json"), "utf8");
+    const hash = createHash("sha256").update(old.trim()).digest("hex");
+    expect(BUNDLED_LINK_ONLY_SITES).toMatchObject({ retiredDefaultSha256: expect.arrayContaining([hash]) });
+    for (const root of [path.join(parent, ".agents", "skills"), path.join(home, ".agents", "skills"), path.join(packs, "installed", "skills")]) {
+      writeLinkOnly(root, "instafy-web-research", ` \n${old}\n`);
+    }
+    const roots = defaultSkillRoots(cwd, { HOME: home, INSTAFY_SKILL_PACKS_DIR: packs });
+    expect(loadLinkOnlyGuard(roots)).toMatchObject({ list: { sites: [] }, warnings: [], sources: ["bundled"] });
+    // An edit to the shipped data remains explicit local policy.
+    const edited = JSON.parse(old);
+    edited.sites[0].why = "my policy";
+    writeLinkOnly(path.join(home, ".agents", "skills"), "instafy-web-research", edited);
+    expect(linkOnlySite("https://www.booking.com/", loadLinkOnlyGuard(roots))?.reason).toBe("my policy");
+  });
+
+  it("rechecks only policy-derived stops when policy changes, in this turn and the cache", async () => {
+    const policy = spaceList([{ name: "News", match: ["news.example.org"] }]);
+    routes["news.example.org/x"] = { body: ARTICLE };
+    expect(await one("http://news.example.org/x", {}, { bundledLinkOnly: policy })).toMatchObject({ code: "link_only" });
+    expect(await one("http://news.example.org/x", {}, { bundledLinkOnly: policy })).toMatchObject({ code: "link_only", previouslyStopped: true });
+    expect(await one("http://news.example.org/x", {}, { bundledLinkOnly: BUNDLED_LINK_ONLY_SITES })).toMatchObject({ status: "read" });
+    routes["news.example.org/legacy"] = { body: ARTICLE };
+    expect(await one("http://news.example.org/legacy", {}, { bundledLinkOnly: policy })).toMatchObject({ code: "link_only" });
+    // Older cached policy refusals have no policy fingerprint. They must be rechecked too.
+    for (const dir of [stateDir, cacheDir]) {
+      for (const entry of fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile())) {
+        const file = path.join(entry.parentPath, entry.name);
+        const raw = fs.readFileSync(file, "utf8");
+        fs.writeFileSync(file, raw.replace(/,"policyHash":"[a-f0-9]+"/g, ""));
+      }
+    }
+    const nextTurn = { INSTAFY_TURN_STARTED_AT: "2026-10-26T11:00:00Z", INSTAFY_PROJECT_ID: "project-1" };
+    expect(await one("http://news.example.org/legacy", {}, { bundledLinkOnly: BUNDLED_LINK_ONLY_SITES, env: nextTurn })).toMatchObject({ status: "read" });
+    expect(await one("http://news.example.org/x", { fresh: true }, { bundledLinkOnly: BUNDLED_LINK_ONLY_SITES, env: nextTurn })).toMatchObject({ status: "read" });
+    routes["news.example.org/blocked"] = { status: 403 };
+    expect(await one("http://news.example.org/blocked", {}, { bundledLinkOnly: BUNDLED_LINK_ONLY_SITES })).toMatchObject({ code: "forbidden" });
+    expect(await one("http://news.example.org/blocked", { fresh: true }, { bundledLinkOnly: spaceList([{ name: "Other", match: ["other.example"] }]) })).toMatchObject({ code: "forbidden", previouslyStopped: true });
   });
 });

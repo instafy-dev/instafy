@@ -1,10 +1,11 @@
 import { getOrgDisambiguator, getOrgDisplayName, isPersonalOrgName } from "../../org/orgNaming";
 import type { ConversationState } from "../../conversations/ConversationsProvider";
+import { isDefaultConversationTitle, NEW_CHAT_TITLE } from "../../conversations/conversationAutoTitle";
 import { spaceDisplayName } from "../../projects/spaceName";
 import { homeFailureStatusLabel, type HomeAttentionEntry, type HomeFailureStatusLabel } from "./homeAttention";
 import type { ActivityItem } from "../../services/runtimeController/activity";
 import type { ProductNotification } from "../../notifications/notificationContract";
-import { getHomeNotificationTarget, homeNotificationIsUnread, mergeHomeNotificationEvents } from "./homeNotifications";
+import { getHomeNotificationTarget, homeNotificationMakesUnread, mergeHomeNotificationEvents } from "./homeNotifications";
 import type { HomeSupportReport } from "./homeSupportReports";
 
 /**
@@ -17,7 +18,7 @@ import type { HomeSupportReport } from "./homeSupportReports";
 
 export type HomeFeedLane = "needs" | "activity";
 export type HomeFeedKind = "running" | "queued" | "reply" | "conversation" | "run_finished" | "run_failed" |
-  "support_reply" | "support_resolved" | "automation_completed" | "automation_failed";
+  "run_stopped" | "support_reply" | "support_resolved" | "automation_completed" | "automation_failed";
 
 export interface HomeFeedTeam {
   /** Org id, or "personal" for spaces without an org. */
@@ -34,6 +35,8 @@ export interface HomeFeedActor {
   handle: string | null;
   avatarSeed: string | null;
   displayName?: string | null;
+  /** An AI named by its handle alone, with no row of its own: the hollow face. */
+  textOnly?: boolean;
 }
 
 export interface HomeFeedEvent {
@@ -57,9 +60,10 @@ export interface HomeFeedEvent {
   notifications?: ProductNotification[];
   /**
    * One row per conversation: this event is the thread's newest ledger row
-   * and stands for `count` rows, `newCount` of them newer than the cut.
+   * and stands for `count` rows. `chats` is set when the row also stands for
+   * other chats that read exactly like it (see arrangeHomeSections).
    */
-  group?: { count: number; newCount: number; ids: number[] };
+  group?: { count: number; ids: number[]; chats?: number };
   source:
     | { type: "conversation"; localConversationId: string; entry: HomeAttentionEntry }
     | { type: "inbox"; entry: HomeAttentionEntry }
@@ -83,6 +87,8 @@ export interface HomeFeedModel {
   activity: HomeFeedDay[];
   /** Position in the flat activity list before which everything is new. */
   sinceCutIndex: number | null;
+  /** Whether a previous visit's cut applies at all (it may still fall outside the list). */
+  hasCut: boolean;
   isEmpty: boolean;
 }
 
@@ -211,22 +217,24 @@ export function dayLabelFor(at: number | null, now: number): { key: string; labe
   };
 }
 
-/** The agent behind a local conversation's latest assistant message, if any. */
+/**
+ * The agent behind a local conversation's latest assistant message, if any,
+ * else the thread's owner. The owner is named by its handle alone, so it is
+ * known only by name and wears the hollow face, as the thread's branch row
+ * draws it (docs/Brand.md, "Octo's hatchlings").
+ */
 export function resolveConversationActor(conversation: ConversationState): HomeFeedActor | null {
   const lastAssistant = [...conversation.messages].reverse().find((message) => message.role === "assistant");
   const metadata = lastAssistant?.metadata as { agent?: { handle?: unknown; avatarSeed?: unknown } } | null | undefined;
+  const stampedHandle = typeof metadata?.agent?.handle === "string" ? metadata.agent.handle : null;
   const rawHandle =
-    typeof metadata?.agent?.handle === "string"
-      ? metadata.agent.handle
-      : typeof conversation.ownerAgent?.handle === "string"
-        ? conversation.ownerAgent.handle
-        : null;
+    stampedHandle ?? (typeof conversation.ownerAgent?.handle === "string" ? conversation.ownerAgent.handle : null);
   const handle = rawHandle?.trim().replace(/^@/, "").toLowerCase() || null;
   const avatarSeed = typeof metadata?.agent?.avatarSeed === "string" ? metadata.agent.avatarSeed : null;
   if (!handle && !lastAssistant) {
     return null;
   }
-  return { kind: handle ? "agent" : "assistant", handle, avatarSeed };
+  return { kind: handle ? "agent" : "assistant", handle, avatarSeed, ...(handle && stampedHandle === null ? { textOnly: true } : {}) };
 }
 
 function conversationTimestamp(conversation: ConversationState): number {
@@ -268,6 +276,9 @@ function kindForActivity(item: ActivityItem): HomeFeedKind | null {
       return item.live ? "running" : null;
     case "run.finished":
       return "run_finished";
+    // A run stopped before it ended: "Stopped", never "Run finished".
+    case "run.stopped":
+      return "run_stopped";
     case "run.failed":
     case "automation.failed":
     case "credit.exhausted":
@@ -298,7 +309,7 @@ function runKeyForActivity(item: ActivityItem): string | null {
 }
 
 function isTerminalRunActivity(item: ActivityItem): boolean {
-  return item.kind === "run.finished" || item.kind === "run.failed" ||
+  return item.kind === "run.finished" || item.kind === "run.failed" || item.kind === "run.stopped" ||
     item.kind === "automation.failed" || item.kind === "credit.exhausted" ||
     ["succeeded", "failed", "canceled", "cancelled", "completed"].includes(item.run?.status ?? "");
 }
@@ -317,6 +328,7 @@ const LIVE_KIND_RANK: Record<HomeFeedKind, number> = {
   conversation: 3,
   run_finished: 3,
   run_failed: 3,
+  run_stopped: 3,
   support_reply: 3,
   support_resolved: 3,
   automation_completed: 3,
@@ -373,6 +385,13 @@ export function buildHomeFeed({
       .filter((conversation) => conversation.controllerId)
       .map((conversation) => [conversation.controllerId!.trim().toLowerCase(), conversation]),
   );
+  // A chat's own name for a row about it: the name this device already shows
+  // (it may be newer than the ledger's), else the one the ledger read.
+  const chatTitle = (conversationId: string | null | undefined, ledgerTitle: string | null | undefined): string | null => {
+    const local = conversationId ? conversationsByControllerId.get(conversationId.trim().toLowerCase()) : null;
+    const localTitle = local?.title.trim();
+    return (localTitle && !isDefaultConversationTitle(localTitle) ? localTitle : null) ?? (ledgerTitle?.trim() || null);
+  };
   // Local rows are keyed by their controller id when they have one, so a
   // ledger row for the same conversation dedupes against them.
   const canonicalKey = (event: HomeFeedEvent): string => {
@@ -452,7 +471,11 @@ export function buildHomeFeed({
         key: `activity:${item.id}`,
         lane: "activity",
         kind,
-        title: item.title ?? (kind === "conversation" ? "New conversation" : "Conversation"),
+        // A chat's real name, never a bare "Conversation": an untitled chat is
+        // "New chat" here as everywhere else. A run in no chat is about its space.
+        title: item.conversation
+          ? chatTitle(item.conversation.id, item.title) ?? NEW_CHAT_TITLE
+          : item.title?.trim() || getSpaceLabel(item.project?.name),
         preview: item.preview,
         statusLabel: kind === "run_failed" ? homeFailureStatusLabel(item.kind, item.data) : undefined,
         at: parseTimestamp(item.at),
@@ -530,7 +553,7 @@ export function buildHomeFeed({
   const serverRecent: HomeFeedEvent[] = [
     ...Array.from(folded.values()).map(({ latest, ids }) => ({
       ...latest,
-      group: { count: ids.length, newCount: 0, ids },
+      group: { count: ids.length, ids },
     })),
     ...singles,
   ];
@@ -612,6 +635,11 @@ export function buildHomeFeed({
     "automation.completed": { kind: "automation_completed", title: "Automation completed" },
     "automation.failed": { kind: "automation_failed", title: "Automation failed" },
   };
+  // A read notification about a chat Home cannot name ("New conversation reply ·
+  // All teams", "Run failed · All teams") tells the person nothing they can
+  // recognise: it still marks the chat's own row, but on its own it is not
+  // listed. An unread one stays, since it is the only sign of the new reply.
+  const unnamedNotificationKeys = new Set<string>();
   const notificationEvents: HomeFeedEvent[] = [...notificationGroups.entries()].filter(([, items]) => {
     const reportId = getHomeNotificationTarget(items[0])?.supportReportId;
     return !reportId || !legacySupport.has(reportId);
@@ -622,12 +650,16 @@ export function buildHomeFeed({
     const project = target.projectId ? notificationProjects.get(target.projectId) : null;
     if (project) rememberTeam(project.orgId, project.orgName);
     const teamKey = project ? resolveTeamKey(project.orgId) : HOME_TEAM_FILTER_ALL;
-    const unread = items.some(homeNotificationIsUnread);
+    const unread = items.some(homeNotificationMakesUnread);
+    const chatName = target.kind === "conversation" ? chatTitle(target.conversationId, null) : null;
+    if (target.kind === "conversation" && !chatName) unnamedNotificationKeys.add(`notification:${key}`);
     return {
       key: `notification:${key}`,
       lane: unread ? "needs" : "activity",
       ...notificationKinds[item.eventName],
-      title: (target.supportReportId ? supportById.get(target.supportReportId)?.title.trim() : null) || notificationKinds[item.eventName].title,
+      title: (target.supportReportId ? supportById.get(target.supportReportId)?.title.trim() : null) ||
+        chatName ||
+        notificationKinds[item.eventName].title,
       preview: item.body || null,
       statusLabel: homeFailureStatusLabel(item.eventName),
       at: parseTimestamp(item.occurredAt),
@@ -663,7 +695,8 @@ export function buildHomeFeed({
       source: { type: "support", report },
     };
   });
-  const merged = mergeHomeNotificationEvents([...needsAll, ...recentEvents, ...serverRecent, ...supportEvents], notificationEvents, canonicalKey);
+  const merged = mergeHomeNotificationEvents([...needsAll, ...recentEvents, ...serverRecent, ...supportEvents], notificationEvents, canonicalKey)
+    .filter((event) => !(event.source.type === "notification" && event.lane === "activity" && unnamedNotificationKeys.has(event.key)));
   needsAll = merged.filter((event) => event.lane === "needs").sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
   const needsKeys = new Set([...needsAll, ...liveAll].map(canonicalKey));
   const activityAll: HomeFeedEvent[] = merged.filter((event) => event.lane === "activity")
@@ -718,12 +751,7 @@ export function buildHomeFeed({
     if (event.source.type === "activity") {
       const cutUsable = serverCut !== null && Number.isFinite(serverCut);
       const ids = event.group?.ids ?? [activityEventId(event.source.item)].filter((id): id is number => id !== null);
-      const newCount = cutUsable ? ids.filter((id) => id > serverCut).length : 0;
-      return {
-        ...event,
-        isNew: newCount > 0,
-        group: event.group ? { ...event.group, newCount } : undefined,
-      };
+      return { ...event, isNew: cutUsable && ids.some((id) => id > serverCut) };
     }
     return {
       ...event,
@@ -757,37 +785,7 @@ export function buildHomeFeed({
     needs,
     activity,
     sinceCutIndex,
+    hasCut,
     isEmpty: needsAll.length === 0 && liveAll.length === 0 && activityAll.length === 0,
   };
-}
-
-const HOME_LAST_SEEN_STORAGE_PREFIX = "instafy.home.lastSeen.v1";
-
-function lastSeenStorageKey(userKey: string | null | undefined): string {
-  const user = userKey?.trim().toLowerCase() || "anonymous";
-  return `${HOME_LAST_SEEN_STORAGE_PREFIX}:${user}`;
-}
-
-export function readHomeLastSeen(userKey: string | null | undefined): number | null {
-  if (typeof window === "undefined") {
-    return null;
-  }
-  try {
-    const raw = window.localStorage.getItem(lastSeenStorageKey(userKey));
-    const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
-    return Number.isFinite(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-export function writeHomeLastSeen(userKey: string | null | undefined, at: number): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  try {
-    window.localStorage.setItem(lastSeenStorageKey(userKey), String(Math.round(at)));
-  } catch {
-    // Storage unavailable: the cut just won't persist across visits.
-  }
 }

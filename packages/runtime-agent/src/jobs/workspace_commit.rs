@@ -19,6 +19,7 @@ use zip::write::{FileOptions, ZipWriter};
 
 use super::save_report::{OriginSaveResponse, SaveReport};
 use super::{CodexFileDescriptor, FileChangeKind, JobMessage, JobMessageSender};
+use crate::controller::LeaseJob;
 use crate::origin::LocalOriginSync;
 
 #[derive(Debug, Clone)]
@@ -129,7 +130,32 @@ struct ApplyManifest {
     files: Vec<ApplyManifestFile>,
     deletes: Vec<String>,
     generated_at: String,
+    /// What each path must hold before the apply (its blob id, or `None` for
+    /// nothing): the origin refuses the whole apply with 409 on any mismatch.
+    /// Only a turn folder's save sends it (docs/Local-Engine-Turns.md 11.23).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected: Option<BTreeMap<String, Option<String>>>,
 }
+
+/// The origin's refusal of an apply, with its status: a 409 says a path no
+/// longer holds what the save expected there.
+#[derive(Debug)]
+pub(crate) struct OriginApplyRefused {
+    pub(crate) status: StatusCode,
+    body: String,
+}
+
+impl std::fmt::Display for OriginApplyRefused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "origin apply failed ({}): {}",
+            self.status, self.body
+        )
+    }
+}
+
+impl std::error::Error for OriginApplyRefused {}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -165,6 +191,193 @@ const LEASE_CONFLICT_RETRY_DELAYS: [Duration; 3] = [
 /// How long the refresh before a turn may take before the turn goes ahead
 /// without it.
 const PRE_TURN_REFRESH_TIMEOUT: Duration = Duration::from_secs(45);
+/// The most characters a version's title holds: one short line, as a git
+/// subject is. History cuts it to its row and shows all of it when the row
+/// opens.
+const VERSION_TITLE_MAX_CHARS: usize = 72;
+/// The title of a save no request of the person's names: the plain words an
+/// origin gives a save that comes without one.
+pub(crate) const DEFAULT_VERSION_TITLE: &str = "Save workspace changes";
+/// Where a job's metadata says who can read the chat it runs in: `"public"`
+/// when everyone in the space can, the chats it is a thread of included,
+/// else `"private"` (runtime-controller `dispatch.rs`).
+const CONVERSATION_VISIBILITY_KEY: &str = "conversationVisibility";
+
+/// The title of the version a turn's save makes, as History lists it: the
+/// request the turn carried out, in the person's words as the chat showed
+/// them, cut to one short line ([`one_short_line`]). It was "instafy: agent
+/// sync (project <id> )", which named the space and nothing the version did.
+///
+/// - History is the whole space's and is never rewritten, so only a chat
+///   everyone in the space can read gives its words: a private chat's save,
+///   and one whose job does not say (from an older controller), gets the
+///   plain title, as Studio names a space only from a shared chat.
+/// - A hand-back's own words are the controller's line to Octo: it takes the
+///   person's message its browser turn carried on (`personRequest`), which
+///   only a message the routing step sent to the browser first has.
+/// - A team plan's helper, and its lead's next step, work from the plan's
+///   words (its first line says "Skill-authored multi-agent plan"), never
+///   the person's.
+/// - The controller's note to Octo in front of an evaluated turn's request
+///   is left out ([`after_note`]).
+///
+/// Without the person's words the save gets [`DEFAULT_VERSION_TITLE`]. The
+/// title goes only into the space's own history, beside the chat that holds
+/// the words already: no log or record takes it.
+pub(crate) fn version_title(job: &LeaseJob) -> String {
+    request_words(job)
+        .and_then(one_short_line)
+        .unwrap_or_else(|| DEFAULT_VERSION_TITLE.to_string())
+}
+
+/// The person's words a turn carries out ([`version_title`]).
+fn request_words(job: &LeaseJob) -> Option<&str> {
+    let payload = &job.payload;
+    let metadata = payload.get("metadata");
+    let read_by_the_whole_space = metadata
+        .and_then(|metadata| metadata.get(CONVERSATION_VISIBILITY_KEY))
+        .and_then(JsonValue::as_str)
+        == Some("public");
+    if !read_by_the_whole_space {
+        return None;
+    }
+    if super::browser_hand_back::is_hand_back_job(job) {
+        return super::browser_hand_back::person_request(metadata).map(after_note);
+    }
+    if super::is_multi_agent_worker_payload(payload)
+        || super::is_multi_agent_lead_continuation_payload(payload)
+    {
+        return None;
+    }
+    // What the chat showed, when Studio sent other words to run (an
+    // attachment's note, a goal's command).
+    let shown = metadata
+        .and_then(|metadata| metadata.get("displayContent"))
+        .and_then(JsonValue::as_str)
+        .filter(|words| !words.trim().is_empty());
+    if shown.is_some() {
+        return shown;
+    }
+    payload
+        .get("prompt_text")
+        .and_then(JsonValue::as_str)
+        .map(after_note)
+}
+
+/// `words` without the note to Octo in brackets that the controller puts in
+/// front of an evaluated turn's request (a scheduled run, a group chat's turn
+/// nobody addressed: runtime-controller `agent.rs`, "[{note}]\n\n{request}").
+/// A hand-back carries its message's words as that message's turn got them,
+/// and its job does not say whether that turn was evaluated, so a leading
+/// paragraph in brackets goes wherever it comes from.
+fn after_note(words: &str) -> &str {
+    match words.split_once("]\n\n") {
+        Some((note, request)) if note.starts_with('[') => request,
+        _ => words,
+    }
+}
+
+/// `words` as one short line: the first line that says anything, its spaces
+/// collapsed, cut at a word to [`VERSION_TITLE_MAX_CHARS`] with "…". A link
+/// becomes its site's name, so no path, query or sign-in of it is kept, and
+/// a word with `@` (an address, a mention) is left out ([`title_word`]).
+/// None when nothing is left.
+pub(super) fn one_short_line(words: &str) -> Option<String> {
+    let line = words
+        .lines()
+        .map(|line| {
+            line.split_whitespace()
+                .filter_map(title_word)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .find(|line| line.chars().any(char::is_alphanumeric))?;
+    if line.chars().count() <= VERSION_TITLE_MAX_CHARS {
+        return Some(line);
+    }
+    let cut: String = line.chars().take(VERSION_TITLE_MAX_CHARS - 1).collect();
+    let at_word = cut
+        .rfind(' ')
+        .filter(|&space| cut[..space].chars().count() >= VERSION_TITLE_MAX_CHARS / 2)
+        .map_or(cut.as_str(), |space| &cut[..space]);
+    let at_word = at_word.trim_end_matches(|ch: char| ch.is_whitespace() || ",;:".contains(ch));
+    Some(format!("{at_word}…"))
+}
+
+/// One word of a title: a link ([`link_address`]) as its site's name,
+/// lower-case and without `www.`, or nothing when it names no site
+/// (`localhost:3000/admin`), so no path, query, port or sign-in of a link is
+/// kept; nothing for a word with `@`; else the word without control
+/// characters.
+fn title_word(word: &str) -> Option<String> {
+    let lower = word.to_lowercase();
+    let head = lower.trim_start_matches(|ch: char| !ch.is_alphanumeric());
+    if let Some(address) = link_address(head) {
+        let host = address.split(['/', '?', '#']).next().unwrap_or_default();
+        let host = host.rsplit('@').next().unwrap_or_default();
+        let host = host.split(':').next().unwrap_or_default();
+        let host = host.trim_matches(|ch: char| !ch.is_alphanumeric());
+        let host = host.strip_prefix("www.").unwrap_or(host);
+        return is_site_name(host).then(|| host.to_string());
+    }
+    if word.contains(['@', '\u{FF20}', '\u{FE6B}']) {
+        return None;
+    }
+    let word: String = word.chars().filter(|ch| !ch.is_control()).collect();
+    (!word.is_empty()).then_some(word)
+}
+
+/// What a word that is a link points at, from its host on; None for any
+/// other word. A link has a scheme (`https://`, or `https:/` typed with one
+/// slash), starts `www.`, or is a host with a path, query or fragment after
+/// it (`example.com/a`, `example.com?invite=…`, `localhost:3000/admin`): a
+/// site's name with nothing after its `?` ends a question.
+fn link_address(word: &str) -> Option<&str> {
+    for (at, _) in word.match_indices(":/") {
+        let scheme = word[..at]
+            .rsplit(|ch: char| !ch.is_ascii_alphabetic())
+            .next()
+            .unwrap_or_default();
+        // Two letters at least: `c:/Users` is a folder, not a scheme.
+        if scheme.len() >= 2 {
+            return Some(word[at + 1..].trim_start_matches('/'));
+        }
+    }
+    if word.starts_with("www.") {
+        return Some(word);
+    }
+    let (host, rest) = word.split_once(['/', '?', '#'])?;
+    let host = match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.chars().all(|ch| ch.is_ascii_digit()) => {
+            name
+        }
+        _ => host,
+    };
+    (is_host(host) && rest.chars().any(char::is_alphanumeric)).then_some(word)
+}
+
+/// A host a link can name: a site's name ([`is_site_name`]), `localhost`, or
+/// an IPv4 address.
+fn is_host(host: &str) -> bool {
+    is_site_name(host)
+        || host == "localhost"
+        || (host.split('.').count() == 4
+            && host.split('.').all(|part| {
+                (1..=3).contains(&part.len()) && part.chars().all(|ch| ch.is_ascii_digit())
+            }))
+}
+
+/// A site's name: dotted labels of letters, digits and hyphens, ending in
+/// letters (`visitporto.travel`, never `4.5`).
+fn is_site_name(host: &str) -> bool {
+    host.contains('.')
+        && host.split('.').all(|label| {
+            !label.is_empty() && label.chars().all(|ch| ch.is_alphanumeric() || ch == '-')
+        })
+        && host.rsplit('.').next().is_some_and(|ending| {
+            ending.chars().count() >= 2 && ending.chars().all(char::is_alphabetic)
+        })
+}
 
 #[derive(Debug, Clone)]
 pub(crate) enum GitSyncOutcome {
@@ -380,6 +593,7 @@ pub(crate) async fn commit_to_hosted_origin(
     auto_sync_after_apply_override: Option<bool>,
     progress_sender: Option<JobMessageSender>,
     local_origin: Option<LocalOriginSync>,
+    title: &str,
 ) -> Result<Option<CommitToOriginResult>> {
     let mut uploads = BTreeMap::<String, UploadEntry>::new();
     let mut deletes = BTreeSet::<String>::new();
@@ -498,6 +712,7 @@ pub(crate) async fn commit_to_hosted_origin(
         auto_sync_after_apply,
         progress_sender,
         local_origin.as_ref(),
+        title,
     )
     .await;
 
@@ -551,6 +766,8 @@ pub(crate) struct LaneCheckpoint<'a> {
     pub(crate) auto_sync_after_apply_override: Option<bool>,
     pub(crate) progress_sender: Option<JobMessageSender>,
     pub(crate) local_origin: Option<LocalOriginSync>,
+    /// The title of the version the checkpoint saves ([`version_title`]).
+    pub(crate) title: String,
 }
 
 /// A scoped local commit, captured before releasing the workspace mutation lock.
@@ -637,7 +854,7 @@ where
                         &client,
                         &access.endpoint,
                         &access.token.token,
-                        checkpoint.project_id,
+                        &checkpoint.title,
                         &[],
                     )
                     .await
@@ -751,6 +968,7 @@ pub(crate) async fn checkpoint_lane_files_with_report(
         checkpoint.auto_sync_after_apply_override,
         checkpoint.progress_sender.clone(),
         checkpoint.local_origin,
+        &checkpoint.title,
     )
     .await
     {
@@ -821,10 +1039,61 @@ async fn acquire_workspace_lease(
     }
 }
 
+/// How long a turn folder's save waits for the workspace lease
+/// (docs/Local-Engine-Turns.md 11.23): another Claude Code turn of this
+/// computer is often saving at the same moment, and a save that publishes
+/// holds the lease for seconds, longer than [`LEASE_CONFLICT_RETRY_DELAYS`]
+/// wait.
+const TURN_FOLDER_LEASE_WAIT: Duration = Duration::from_secs(120);
+
+/// [`acquire_workspace_lease`], trying again while another writer holds the
+/// lease, for at most `wait`, every 250 ms at first and every 2 s at most.
+#[allow(clippy::too_many_arguments)]
+async fn acquire_workspace_lease_within(
+    client: &reqwest::Client,
+    controller_base_url: &Url,
+    controller_token: &str,
+    project_id: Uuid,
+    runtime_id: Uuid,
+    job_id: Uuid,
+    run_id: Option<Uuid>,
+    wait: Duration,
+) -> Result<Uuid> {
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut delay = Duration::from_millis(250);
+    loop {
+        match acquire_workspace_lease_once(
+            client,
+            controller_base_url,
+            controller_token,
+            project_id,
+            runtime_id,
+            job_id,
+            run_id,
+        )
+        .await
+        {
+            Ok(lease_id) => return Ok(lease_id),
+            Err(error @ LeaseAcquireError::Conflict(_)) => {
+                if tokio::time::Instant::now() + delay > deadline {
+                    return Err(error.into());
+                }
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(2));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 enum LeaseAcquireError {
     #[error("workspace lease conflict: {0}")]
     Conflict(String),
+    /// The controller does not let this job write the space (403): no later
+    /// try of the same job gets the lease either.
+    #[error("workspace lease acquire failed (403 Forbidden): {0}")]
+    Refused(String),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
@@ -869,6 +1138,9 @@ async fn acquire_workspace_lease_once(
 
     if status == StatusCode::CONFLICT {
         return Err(LeaseAcquireError::Conflict(text));
+    }
+    if status == StatusCode::FORBIDDEN {
+        return Err(LeaseAcquireError::Refused(text));
     }
     if !status.is_success() {
         return Err(anyhow!("workspace lease acquire failed ({}): {}", status, text).into());
@@ -1080,6 +1352,7 @@ async fn commit_with_lease(
     auto_sync_after_apply: bool,
     progress_sender: Option<JobMessageSender>,
     local_origin: Option<&LocalOriginSync>,
+    title: &str,
 ) -> Result<CommitToOriginResult> {
     let OriginWriteAccess { token, endpoint } = origin_write_access(
         client,
@@ -1122,6 +1395,7 @@ async fn commit_with_lease(
             .collect(),
         deletes: deletes.to_vec(),
         generated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        expected: None,
     };
 
     let apply_url = format!("{}/apply", endpoint);
@@ -1149,7 +1423,7 @@ async fn commit_with_lease(
     let mut save = SaveReport::default();
     if auto_sync_after_apply {
         git_sync_attempted = true;
-        match try_git_sync(client, &endpoint, &token.token, project_id, paths).await {
+        match try_git_sync(client, &endpoint, &token.token, title, paths).await {
             Ok(synced) if synced.is_not_saved() => {
                 // Nothing reached `main`; the report says where it is kept.
                 git_base_rev = synced.base_rev.clone();
@@ -1190,6 +1464,282 @@ async fn commit_with_lease(
     })
 }
 
+/// How many times a turn folder's save reads the space's folder again after
+/// the origin refused its apply because a path changed meanwhile (409).
+const TURN_FOLDER_SAVE_ATTEMPTS: usize = 3;
+
+/// A Claude Code turn's folder of its own and the space's folder it saves to
+/// (`turn_folder`, docs/Local-Engine-Turns.md 11.23).
+pub(crate) struct TurnFolderSave<'a> {
+    pub(crate) turn_folder: &'a super::turn_folder::TurnFolder,
+    pub(crate) space_folder: &'a Path,
+    /// What the turn found at each path it changed, from its first tree.
+    pub(crate) found: &'a BTreeMap<String, super::turn_folder::BaseEntry>,
+    /// The turn's agent, which a merge names.
+    pub(crate) agent: &'a str,
+}
+
+/// What a turn folder's save did.
+#[derive(Debug, Default)]
+pub(crate) struct TurnFolderSaved {
+    /// The save's result, when it applied anything.
+    pub(crate) result: Option<CommitToOriginResult>,
+    /// The paths it saved (written or removed), merged ones included.
+    pub(crate) saved: Vec<String>,
+    /// The paths whose content is the turn's change merged with the space's.
+    pub(crate) merged: Vec<String>,
+    /// The paths the space changed too, which it keeps: the turn's version is
+    /// kept aside.
+    pub(crate) kept: Vec<String>,
+}
+
+/// The save of a turn that worked in a folder of its own (11.23): under the
+/// workspace lease, as every save, it sends what `turn_folder::plan_merge`
+/// plans, each path with the blob id the space's folder holds there as
+/// `expected`. When the space's folder changes between the read and the
+/// apply, the origin refuses with 409 and the save plans again, up to
+/// [`TURN_FOLDER_SAVE_ATTEMPTS`] times. `/git/sync` then publishes what was
+/// applied, as for every save.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn save_turn_folder(
+    controller_base_url: &Url,
+    controller_token: &str,
+    project_id: Uuid,
+    runtime_id: Uuid,
+    job_id: Uuid,
+    run_id: Option<Uuid>,
+    folders: TurnFolderSave<'_>,
+    files: &[CodexFileDescriptor],
+    progress_sender: Option<JobMessageSender>,
+    local_origin: Option<LocalOriginSync>,
+    title: &str,
+) -> Result<TurnFolderSaved> {
+    if files.is_empty() {
+        return Ok(TurnFolderSaved::default());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .context("failed to build workspace commit http client")?;
+    let lease_id = acquire_workspace_lease_within(
+        &client,
+        controller_base_url,
+        controller_token,
+        project_id,
+        runtime_id,
+        job_id,
+        run_id,
+        TURN_FOLDER_LEASE_WAIT,
+    )
+    .await?;
+    let saved = save_turn_folder_with_lease(
+        &client,
+        controller_base_url,
+        controller_token,
+        project_id,
+        runtime_id,
+        lease_id,
+        &folders,
+        files,
+        progress_sender,
+        local_origin.as_ref(),
+        title,
+    )
+    .await;
+    if let Err(error) = release_workspace_lease(
+        &client,
+        controller_base_url,
+        controller_token,
+        project_id,
+        runtime_id,
+        lease_id,
+    )
+    .await
+    {
+        warn!(?error, lease_id = %lease_id, "failed to release workspace lease after a turn folder's save");
+    }
+    let mut saved = saved?;
+    if let Some(result) = saved.result.as_mut() {
+        result.lease_id = lease_id;
+    }
+    Ok(saved)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn save_turn_folder_with_lease(
+    client: &reqwest::Client,
+    controller_base_url: &Url,
+    controller_token: &str,
+    project_id: Uuid,
+    runtime_id: Uuid,
+    lease_id: Uuid,
+    folders: &TurnFolderSave<'_>,
+    files: &[CodexFileDescriptor],
+    progress_sender: Option<JobMessageSender>,
+    local_origin: Option<&LocalOriginSync>,
+    title: &str,
+) -> Result<TurnFolderSaved> {
+    let OriginWriteAccess { token, endpoint } = origin_write_access(
+        client,
+        controller_base_url,
+        controller_token,
+        project_id,
+        runtime_id,
+        lease_id,
+        local_origin,
+        "a turn folder's save",
+    )
+    .await?;
+    if let Some(sender) = progress_sender.as_ref() {
+        let _ = sender.send(JobMessage {
+            content: "Applying changes to workspace…".to_string(),
+            message_type: Some("status".to_string()),
+            metadata: Some(json!({
+              "kind": "workspace_commit",
+              "status": "applying",
+              "endpoint": endpoint,
+            })),
+        });
+    }
+    let apply_url = format!("{}/apply", endpoint);
+    let mut attempt = 0;
+    let (plan, apply_response) = loop {
+        attempt += 1;
+        let plan = super::turn_folder::plan_merge(
+            folders.turn_folder,
+            folders.space_folder,
+            files,
+            folders.found,
+            folders.agent,
+        )
+        .await?;
+        if plan.writes.is_empty() && plan.deletes.is_empty() {
+            break (plan, None);
+        }
+        let uploads: Vec<UploadEntry> = plan
+            .writes
+            .iter()
+            .map(|(path, bytes)| UploadEntry {
+                path: path.clone(),
+                encoding: if std::str::from_utf8(bytes).is_ok() {
+                    "utf8"
+                } else {
+                    "binary"
+                }
+                .to_string(),
+                bytes: bytes.clone(),
+            })
+            .collect();
+        let archive_bytes = build_zip_archive(&uploads)?;
+        let manifest = ApplyManifest {
+            project_id: project_id.to_string(),
+            lease_id: token
+                .lease_id
+                .clone()
+                .or_else(|| Some(lease_id.to_string())),
+            files: uploads
+                .iter()
+                .map(|entry| ApplyManifestFile {
+                    path: entry.path.clone(),
+                    size: entry.bytes.len() as u64,
+                    encoding: entry.encoding.clone(),
+                })
+                .collect(),
+            deletes: plan.deletes.clone(),
+            generated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            expected: Some(plan.expected.clone()),
+        };
+        let manifest_json =
+            serde_json::to_vec(&manifest).context("failed to encode apply manifest")?;
+        match send_origin_apply_with_retry(
+            client,
+            &apply_url,
+            &token.token,
+            &manifest_json,
+            &archive_bytes,
+        )
+        .await
+        {
+            Ok(text) => break (plan, Some(text)),
+            Err(error)
+                if attempt < TURN_FOLDER_SAVE_ATTEMPTS
+                    && error
+                        .downcast_ref::<OriginApplyRefused>()
+                        .is_some_and(|refused| refused.status == StatusCode::CONFLICT) =>
+            {
+                info!(
+                    attempt,
+                    "the space's folder changed while a turn folder's save was planned; it reads again"
+                );
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    let mut saved: Vec<String> = plan
+        .writes
+        .iter()
+        .map(|(path, _)| path.clone())
+        .chain(plan.deletes.iter().cloned())
+        .collect();
+    saved.sort();
+    let mut outcome = TurnFolderSaved {
+        result: None,
+        saved: saved.clone(),
+        merged: plan.merged,
+        kept: plan.kept,
+    };
+    let Some(text) = apply_response else {
+        return Ok(outcome);
+    };
+    let apply_response: OriginApplyResponse =
+        serde_json::from_str(&text).unwrap_or(OriginApplyResponse {
+            rev: None,
+            base_rev: None,
+        });
+    let mut result = CommitToOriginResult {
+        origin_id: token.origin_id,
+        origin_endpoint: endpoint.clone(),
+        origin_mode: token.mode.clone(),
+        lease_id,
+        apply_rev: apply_response.rev,
+        apply_base_rev: apply_response.base_rev,
+        git_rev: None,
+        git_base_rev: None,
+        git_sync_attempted: false,
+        git_sync_error: None,
+        save: SaveReport::default(),
+        paths: saved.clone(),
+    };
+    if git_sync_enabled() {
+        result.git_sync_attempted = true;
+        match try_git_sync(client, &endpoint, &token.token, title, &saved).await {
+            Ok(synced) if synced.is_not_saved() => {
+                result.git_base_rev = synced.base_rev.clone();
+                result.save = synced.save_report();
+                let error = synced
+                    .error
+                    .clone()
+                    .or_else(|| synced.failure.clone())
+                    .unwrap_or_else(|| "Not saved".to_string());
+                warn!(error = %error, project_id = %project_id, "git sync after a turn folder's apply saved nothing");
+                result.git_sync_error = Some(error);
+            }
+            Ok(synced) => {
+                result.save = synced.save_report();
+                result.git_rev = synced.rev;
+                result.git_base_rev = synced.base_rev;
+            }
+            Err(error) => {
+                warn!(?error, project_id = %project_id, "git sync after a turn folder's apply failed");
+                result.git_sync_error = Some(error.to_string());
+            }
+        }
+    }
+    outcome.result = Some(result);
+    Ok(outcome)
+}
+
 /// Where the refresh before a turn goes and with what credential.
 pub(crate) struct PreTurnRefresh<'a> {
     pub(crate) controller_base_url: &'a Url,
@@ -1219,6 +1769,9 @@ pub(crate) struct PreTurnRefreshOutcome {
     /// Why no workspace lease was used, when the read-only refresh ran.
     pub(crate) lease_error: Option<String>,
     pub(crate) skipped_reason: Option<&'static str>,
+    /// The controller refused this job the workspace lease (403): it may not
+    /// write the space, so its save at the end of the turn is refused too.
+    pub(crate) saves_refused: bool,
 }
 
 impl PreTurnRefreshOutcome {
@@ -1278,7 +1831,10 @@ impl PreTurnRefreshOutcome {
 /// checkout to `main`. When no lease can be had (a read-only run, or someone
 /// else holds it), the origin hosted by this process fetches with its own
 /// read credential and moves the checkout only when nothing local is
-/// unpublished. Failures are recorded, never fatal.
+/// unpublished. Failures are recorded, never fatal. A lease the controller
+/// refuses this job outright is recorded as `saves_refused`: its save would
+/// be refused too, so a turn that must write files ends before its model
+/// runs (`jobs::turn_that_cannot_save`).
 pub(crate) async fn refresh_before_turn(params: PreTurnRefresh<'_>) -> PreTurnRefreshOutcome {
     if !params.has_git_remote {
         return PreTurnRefreshOutcome::skipped("no_git_remote", None);
@@ -1287,6 +1843,7 @@ pub(crate) async fn refresh_before_turn(params: PreTurnRefresh<'_>) -> PreTurnRe
         return PreTurnRefreshOutcome::skipped("no_local_origin", None);
     };
 
+    let mut saves_refused = false;
     let lease_error = match params.workspace_token {
         None => Some("missing workspace token".to_string()),
         Some(token) => {
@@ -1343,26 +1900,35 @@ pub(crate) async fn refresh_before_turn(params: PreTurnRefresh<'_>) -> PreTurnRe
                         Err(error) => PreTurnRefreshOutcome::failed(format!("{error:#}"), None),
                     };
                 }
-                Err(error) => Some(error.to_string()),
+                Err(error) => {
+                    saves_refused = matches!(error, LeaseAcquireError::Refused(_));
+                    Some(error.to_string())
+                }
             }
         }
     };
 
-    let Some(refresh) = local_origin.read_only_refresh.as_ref() else {
-        return PreTurnRefreshOutcome::skipped("no_read_only_refresh", lease_error);
+    let outcome = match local_origin.read_only_refresh.as_ref() {
+        None => PreTurnRefreshOutcome::skipped("no_read_only_refresh", lease_error),
+        Some(refresh) => {
+            match tokio::time::timeout(PRE_TURN_REFRESH_TIMEOUT, refresh.run()).await {
+                Ok(Ok(report)) => PreTurnRefreshOutcome {
+                    mode: "read_only",
+                    response: Some(OriginSaveResponse::from_value(report)),
+                    lease_error,
+                    ..PreTurnRefreshOutcome::default()
+                },
+                Ok(Err(error)) => PreTurnRefreshOutcome::failed(format!("{error:#}"), lease_error),
+                Err(_) => PreTurnRefreshOutcome::failed(
+                    "the read-only refresh timed out".to_string(),
+                    lease_error,
+                ),
+            }
+        }
     };
-    match tokio::time::timeout(PRE_TURN_REFRESH_TIMEOUT, refresh.run()).await {
-        Ok(Ok(report)) => PreTurnRefreshOutcome {
-            mode: "read_only",
-            response: Some(OriginSaveResponse::from_value(report)),
-            lease_error,
-            ..PreTurnRefreshOutcome::default()
-        },
-        Ok(Err(error)) => PreTurnRefreshOutcome::failed(format!("{error:#}"), lease_error),
-        Err(_) => PreTurnRefreshOutcome::failed(
-            "the read-only refresh timed out".to_string(),
-            lease_error,
-        ),
+    PreTurnRefreshOutcome {
+        saves_refused,
+        ..outcome
     }
 }
 
@@ -1452,7 +2018,10 @@ async fn send_origin_apply_with_retry(
             return Ok(text);
         }
         if attempt == ORIGIN_APPLY_MAX_ATTEMPTS || !should_retry_origin_apply(status, &text) {
-            bail!("origin apply failed ({}): {}", status, text);
+            return Err(anyhow::Error::new(OriginApplyRefused {
+                status,
+                body: text,
+            }));
         }
 
         warn!(
@@ -1499,19 +2068,20 @@ fn normalize_upload_archive_path(path: &str) -> Result<String> {
     Ok(normalized)
 }
 
-/// `POST /git/sync {paths}`. A `not_saved` answer (409 or 503 with the
-/// report) is returned as a response, not an error, so the caller can say
-/// where the work is kept.
+/// `POST /git/sync {paths}`, titling the version `title` ([`version_title`]).
+/// The title always goes: an origin older than the plain titles names the
+/// person in a save that comes without one. A `not_saved` answer (409 or 503
+/// with the report) is returned as a response, not an error, so the caller
+/// can say where the work is kept.
 async fn try_git_sync(
     client: &reqwest::Client,
     endpoint: &str,
     origin_token: &str,
-    project_id: Uuid,
+    title: &str,
     paths: &[String],
 ) -> Result<OriginSaveResponse> {
-    let message = format!("instafy: agent sync (project {} )", project_id);
     let body = OriginGitSyncRequest {
-        message: Some(message),
+        message: Some(title.to_string()),
         paths: Some(paths.to_vec()),
         ..Default::default()
     };
@@ -1792,6 +2362,7 @@ mod tests {
             Some(true),
             None,
             None,
+            super::DEFAULT_VERSION_TITLE,
         )
         .await;
         server.abort();
@@ -1845,6 +2416,7 @@ mod tests {
             Some(false),
             None,
             None,
+            super::DEFAULT_VERSION_TITLE,
         )
         .await;
         server.abort();
@@ -1900,6 +2472,7 @@ mod tests {
                 read_only_refresh: None,
                 working_state: None,
             }),
+            super::DEFAULT_VERSION_TITLE,
         )
         .await?
         .context("expected a commit result")?;
@@ -1953,6 +2526,7 @@ mod tests {
                 read_only_refresh: None,
                 working_state: None,
             }),
+            super::DEFAULT_VERSION_TITLE,
         )
         .await?
         .context("expected a commit result")?;
@@ -2009,6 +2583,7 @@ mod tests {
             auto_sync_after_apply_override: Some(true),
             progress_sender: None,
             local_origin: None,
+            title: super::DEFAULT_VERSION_TITLE.to_string(),
         }
     }
 
@@ -2576,6 +3151,93 @@ mod tests {
         Ok(())
     }
 
+    /// A controller whose `/lease/acquire` answers `status` with `body`.
+    async fn spawn_lease_answering_controller(
+        status: AxumStatusCode,
+        body: &'static str,
+    ) -> reqwest::Url {
+        let app = Router::new().route(
+            "/lease/acquire",
+            post(move || async move { (status, body) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        reqwest::Url::parse(&format!("http://{address}/")).unwrap()
+    }
+
+    /// The controller refusing the job the workspace lease outright (403) is
+    /// recorded: the job may not write the space, so its save will be refused
+    /// too, and a turn that must write files ends before its model runs
+    /// (`jobs::turn_that_cannot_save`). A lease someone else holds for a
+    /// moment (409), or any other failure, is not a refusal: the save may
+    /// still land. The refresh still runs read-only either way, and the
+    /// lease's error reads as it did.
+    #[tokio::test]
+    async fn pre_turn_refresh_records_a_lease_the_controller_refuses_this_job() -> Result<()> {
+        let refused_body =
+            r#"{"message":"legacy job token is not allowed to mutate this workspace scope"}"#;
+        for (status, body, saves_refused) in [
+            (AxumStatusCode::FORBIDDEN, refused_body, true),
+            (AxumStatusCode::CONFLICT, r#"{"message":"held"}"#, false),
+            (AxumStatusCode::BAD_GATEWAY, "", false),
+        ] {
+            let controller = spawn_lease_answering_controller(status, body).await;
+            let (read_only, read_only_calls) = counting_read_only_refresh();
+            let outcome = refresh_before_turn(pre_turn_refresh(
+                &controller,
+                Some("workspace-token"),
+                Some(LocalOriginSync {
+                    origin_id: Uuid::new_v4(),
+                    endpoint: "http://127.0.0.1:9".to_string(),
+                    read_only_refresh: Some(read_only),
+                    working_state: None,
+                }),
+            ))
+            .await;
+            ensure!(outcome.mode == "read_only", "{status}: {outcome:?}");
+            ensure!(read_only_calls.load(Ordering::SeqCst) == 1);
+            ensure!(
+                outcome.saves_refused == saves_refused,
+                "{status}: {outcome:?}"
+            );
+            if saves_refused {
+                ensure!(
+                    outcome.lease_error.as_deref()
+                        == Some(
+                            format!(
+                                "workspace lease acquire failed (403 Forbidden): {refused_body}"
+                            )
+                            .as_str()
+                        ),
+                    "{outcome:?}"
+                );
+            }
+        }
+
+        // Refused, with nothing to refresh read-only from: still recorded.
+        let controller =
+            spawn_lease_answering_controller(AxumStatusCode::FORBIDDEN, refused_body).await;
+        let outcome = refresh_before_turn(pre_turn_refresh(
+            &controller,
+            Some("workspace-token"),
+            Some(LocalOriginSync {
+                origin_id: Uuid::new_v4(),
+                endpoint: "http://127.0.0.1:9".to_string(),
+                read_only_refresh: None,
+                working_state: None,
+            }),
+        ))
+        .await;
+        ensure!(
+            outcome.mode == "skipped" && outcome.saves_refused,
+            "{outcome:?}"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn pre_turn_refresh_only_moves_this_runtimes_own_checkout() -> Result<()> {
         let (origin_address, bodies) =
@@ -2838,6 +3500,204 @@ mod tests {
         Ok(())
     }
 
+    /// A turn that worked in a folder of its own saves by merging into the space's folder
+    /// (docs/Local-Engine-Turns.md 11.23), through a real origin that checks `expected`: a file
+    /// the space still holds as the turn found it takes the turn's version, a new file goes in,
+    /// a text file both changed merges three ways and keeps the space's own line, and a file
+    /// whose line both changed keeps the space's version, with the turn's kept on a `conflict`
+    /// recovery ref. The save publishes what it applied.
+    #[tokio::test]
+    async fn a_turn_folders_save_merges_into_the_space_through_its_origin() -> Result<()> {
+        use super::super::turn_folder;
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let remote = root.join("remote.git");
+        let seed = root.join("seed");
+        std::fs::create_dir_all(&seed)?;
+        git(
+            &root,
+            &[
+                "init",
+                "-q",
+                "--bare",
+                "-b",
+                "main",
+                remote.to_str().unwrap(),
+            ],
+        );
+        git(&seed, &["init", "-q", "-b", "main"]);
+        let readme = "one\ntwo\nthree\nfour\nfive\nsix\n";
+        std::fs::write(seed.join("README.md"), readme)?;
+        std::fs::write(seed.join("plain.md"), "plain\n")?;
+        std::fs::write(seed.join("clash.md"), "first\n")?;
+        git(&seed, &["add", "-A"]);
+        git(&seed, &["commit", "-q", "-m", "seed"]);
+        git(&seed, &["push", "-q", remote.to_str().unwrap(), "main"]);
+        let workspace = root.join("ws");
+        std::fs::create_dir_all(&workspace)?;
+        let origin_id = Uuid::new_v4();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let origin_port = listener.local_addr()?.port();
+        drop(listener);
+        let endpoint = format!("http://127.0.0.1:{origin_port}");
+        let project_id = Uuid::new_v4();
+        let controller_address =
+            spawn_controller_for_real_origin(project_id, origin_id, endpoint.clone()).await;
+        let controller = reqwest::Url::parse(&format!("http://{controller_address}/"))?;
+        let config = origin_http_server::config::ServerConfig {
+            project_id,
+            origin_id,
+            workspace_root: workspace.clone(),
+            git_remote_url: Some(format!("file://{}", remote.display())),
+            git_remote_base_url: None,
+            git_branch: "main".into(),
+            git_remote_name: "origin".into(),
+            git_author_name: "Instafy Origin".into(),
+            git_author_email: "origin@instafy.dev".into(),
+            bind_host: "127.0.0.1".into(),
+            bind_port: origin_port,
+            controller_base_url: controller.clone(),
+            controller_internal_token: None,
+            controller_token_source: None,
+            jwks_url: controller.join("/.well-known/jwks.json")?,
+            skip_auth: false,
+            enable_presence_heartbeat: false,
+            presence_interval: Duration::from_secs(60),
+            max_archive_bytes: 1024 * 1024,
+            staging_base: None,
+            multi_tenant: false,
+            hosted_checkout: true,
+        };
+        origin_http_server::git::ensure_git_checkout(&config, None)?;
+        let mut server = origin_http_server::server::OriginHttpServer::new(config)?;
+        server.start().await?;
+        let result = async {
+            // A repository of its own in the space's folder, of which nothing is saved yet.
+            let web = workspace.join("web");
+            std::fs::create_dir(&web)?;
+            git(&web, &["init", "-q", "-b", "main"]);
+            std::fs::write(web.join("page.tsx"), readme)?;
+            std::fs::write(web.join("clash.ts"), "first\n")?;
+            // The turn's folder: a copy of the space's, its repository included.
+            let turn = root.join("turn");
+            let copied = std::process::Command::new("cp")
+                .args(["-R", workspace.to_str().unwrap(), turn.to_str().unwrap()])
+                .status()?;
+            ensure!(copied.success(), "the copy");
+            let turn_folder = turn_folder::TurnFolder::at(&turn);
+            let started = turn_folder.begin().await?;
+            // The turn's changes.
+            std::fs::write(turn.join("plain.md"), "plain, by the turn\n")?;
+            std::fs::write(turn.join("README.md"), readme.replace("two\n", "TWO\n"))?;
+            std::fs::write(turn.join("clash.md"), "the turn's\n")?;
+            std::fs::write(turn.join("new.md"), "new\n")?;
+            std::fs::write(turn.join("web/page.tsx"), readme.replace("two\n", "TWO\n"))?;
+            std::fs::write(turn.join("web/clash.ts"), "the turn's\n")?;
+            // Meanwhile in the space's folder.
+            std::fs::write(
+                workspace.join("README.md"),
+                readme.replace("six\n", "SIX\n"),
+            )?;
+            std::fs::write(workspace.join("clash.md"), "the space's\n")?;
+            std::fs::write(web.join("clash.ts"), "the space's\n")?;
+            std::fs::write(web.join("page.tsx"), readme.replace("six\n", "SIX\n"))?;
+            let changes = turn_folder.changes(&started).await.context("changes")?;
+            let files = changes.files;
+            let found = changes.found;
+            let paths: Vec<String> = files
+                .iter()
+                .map(|file| file.workspace_path.clone())
+                .collect();
+            ensure!(
+                paths
+                    == [
+                        "README.md",
+                        "clash.md",
+                        "new.md",
+                        "plain.md",
+                        "web/clash.ts",
+                        "web/page.tsx"
+                    ],
+                "{paths:?}"
+            );
+            let saved = super::save_turn_folder(
+                &controller,
+                "workspace-token",
+                project_id,
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                None,
+                super::TurnFolderSave {
+                    turn_folder: &turn_folder,
+                    space_folder: &workspace,
+                    found: &found,
+                    agent: "alpha",
+                },
+                &files,
+                None,
+                Some(LocalOriginSync {
+                    origin_id,
+                    endpoint: endpoint.clone(),
+                    read_only_refresh: None,
+                    working_state: None,
+                }),
+                "Change the docs",
+            )
+            .await?;
+            ensure!(
+                saved.saved == ["README.md", "new.md", "plain.md", "web/page.tsx"],
+                "{saved:?}"
+            );
+            ensure!(saved.merged == ["README.md", "web/page.tsx"], "{saved:?}");
+            ensure!(saved.kept == ["clash.md", "web/clash.ts"], "{saved:?}");
+            let result = saved.result.as_ref().context("an apply")?;
+            ensure!(
+                result.git_sync_error.is_none(),
+                "{:?}",
+                result.git_sync_error
+            );
+            ensure!(
+                std::fs::read_to_string(workspace.join("README.md"))?
+                    == readme.replace("two\n", "TWO\n").replace("six\n", "SIX\n")
+            );
+            ensure!(std::fs::read_to_string(workspace.join("plain.md"))? == "plain, by the turn\n");
+            ensure!(std::fs::read_to_string(workspace.join("new.md"))? == "new\n");
+            ensure!(std::fs::read_to_string(workspace.join("clash.md"))? == "the space's\n");
+            ensure!(git(&remote, &["show", "main:plain.md"]) == "plain, by the turn");
+            ensure!(git(&remote, &["show", "main:new.md"]) == "new");
+            ensure!(
+                git(&remote, &["show", "main:web/page.tsx"])
+                    == git(&remote, &["show", "main:README.md"])
+            );
+            ensure!(web.join(".git/HEAD").is_file(), "its own repository stays");
+            // The turn's version of the clash, kept from its folder.
+            turn_folder.done();
+            let kept = server
+                .turn_folders()
+                .context("the origin's turn folders")?
+                .keep(turn.clone(), saved.kept.clone())
+                .await?
+                .context("something kept")?;
+            for path in ["clash.md", "web/clash.ts"] {
+                ensure!(
+                    git(
+                        &workspace,
+                        &[
+                            "--git-dir=.instafy/.git",
+                            "show",
+                            &format!("{}:{path}", kept.reference)
+                        ]
+                    ) == "the turn's",
+                    "{path}: {kept:?}"
+                );
+            }
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        server.stop().await?;
+        result
+    }
+
     /// Controller stand-in for a real origin: publishes a JWKS, grants
     /// `lease_id`, mints a signed `fs.write` origin token for it (for
     /// `origin_endpoint`), answers the origin's lease check and its
@@ -2953,7 +3813,7 @@ mod tests {
     }
 
     fn git(dir: &std::path::Path, args: &[&str]) -> String {
-        let output = std::process::Command::new("git")
+        let output = crate::git_env::git_command()
             .args(args)
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -3190,9 +4050,220 @@ mod tests {
         result
     }
 
+    fn job(payload: serde_json::Value) -> crate::controller::LeaseJob {
+        serde_json::from_value(serde_json::json!({ "id": Uuid::new_v4(), "payload": payload }))
+            .expect("lease job")
+    }
+
+    /// `payload` as dispatch sends it from a chat everyone in the space reads.
+    fn in_a_shared_chat(mut payload: serde_json::Value) -> serde_json::Value {
+        payload["metadata"]["conversationVisibility"] = serde_json::json!("public");
+        payload
+    }
+
+    /// History lists a turn's save by what the person asked for, in one short
+    /// line, never by the space's id ("instafy: agent sync (project <id> )").
+    #[test]
+    fn a_saves_title_is_the_persons_request_in_one_short_line() {
+        use super::{DEFAULT_VERSION_TITLE, VERSION_TITLE_MAX_CHARS, version_title};
+        use serde_json::json;
+        let title = |payload| version_title(&job(in_a_shared_chat(payload)));
+
+        let tip = "Add a one-line tip about the best time to visit.";
+        assert_eq!(title(json!({ "prompt_text": tip })), tip);
+        // What the chat showed, when other words ran.
+        assert_eq!(
+            title(json!({
+                "prompt_text": "Add a tip.\n\n[Attached: notes.txt]",
+                "metadata": { "displayContent": "  Add a tip.  " },
+            })),
+            "Add a tip."
+        );
+        // The first line that says anything, its spaces collapsed.
+        assert_eq!(
+            title(json!({ "prompt_text": "```\n  Fix   the\ttitle  \nand more" })),
+            "Fix the title"
+        );
+        // A long request is cut at a word.
+        let long = title(json!({
+            "prompt_text": "Plan 3 days in Seville for a first visit: where to stay, what to see each day, on a map."
+        }));
+        assert_eq!(
+            long,
+            "Plan 3 days in Seville for a first visit: where to stay, what to see…"
+        );
+        assert!(long.chars().count() <= VERSION_TITLE_MAX_CHARS);
+        // A link keeps only its site's name; addresses and mentions stay out.
+        assert_eq!(
+            title(json!({
+                "prompt_text": "Put https://ada:pw@www.Example.com:8443/doc?token=abc and \
+                    docs.example.org/d/1AbC/edit on the page, rated 4.5/5, mail ada@example.com @octo"
+            })),
+            "Put example.com and docs.example.org on the page, rated 4.5/5, mail"
+        );
+
+        // A hand-back carries on the person's message the routing step sent
+        // to the browser; its own words are the controller's.
+        let hand_back = |record: serde_json::Value| {
+            json!({
+                "prompt_text": "Continue building with what the browser turn found.",
+                "metadata": { "browserHandBack": record },
+            })
+        };
+        assert_eq!(
+            title(hand_back(json!({
+                "verified": true,
+                "personRequest": "Compare the three latest Framework laptops on a page.",
+                "request": "Read each laptop's own page.",
+            }))),
+            "Compare the three latest Framework laptops on a page."
+        );
+        // A card's hand-back has only the building turn's words for the browser.
+        assert_eq!(
+            title(hand_back(
+                json!({ "verified": true, "request": "Read each laptop's own page." })
+            )),
+            DEFAULT_VERSION_TITLE
+        );
+        // A team plan's helper works from the plan's words.
+        assert_eq!(
+            title(json!({
+                "prompt_text": "Skill-authored multi-agent plan. Each sibling agent must follow its assigned prompt segment.",
+                "metadata": { "multiAgentPlan": { "role": "worker" } },
+            })),
+            DEFAULT_VERSION_TITLE
+        );
+        // A scheduled run leaves out the controller's note to Octo.
+        assert_eq!(
+            title(json!({
+                "prompt_text": "[Scheduled automation run — carry out the requested task normally.]\n\nRefresh the prices on the comparison page.",
+                "metadata": { "groupParticipation": {
+                    "decision": "agent_evaluation", "enforcedBy": "runtime-controller",
+                } },
+            })),
+            "Refresh the prices on the comparison page."
+        );
+        for empty in [
+            json!({}),
+            json!({ "prompt_text": " \n " }),
+            json!({ "prompt_text": "https://" }),
+        ] {
+            assert_eq!(title(empty), DEFAULT_VERSION_TITLE);
+        }
+    }
+
+    /// History is the whole space's and is never rewritten: a private chat's
+    /// words never title a version, and nor do those of a job that does not
+    /// say who reads its chat (one from an older controller).
+    #[test]
+    fn a_private_chats_words_never_title_a_version() {
+        use super::{DEFAULT_VERSION_TITLE, version_title};
+        use serde_json::json;
+        let title = |payload| version_title(&job(payload));
+        let tip = "Add a one-line tip about the best time to visit.";
+
+        assert_eq!(
+            title(
+                json!({ "prompt_text": tip, "metadata": { "conversationVisibility": "public" } })
+            ),
+            tip
+        );
+        for metadata in [
+            json!({ "conversationVisibility": "private" }),
+            json!({ "conversationVisibility": "team" }),
+            json!({}),
+            json!({ "conversationVisibility": "private", "displayContent": tip }),
+            json!({
+                "conversationVisibility": "private",
+                "browserHandBack": { "verified": true, "personRequest": tip },
+            }),
+        ] {
+            assert_eq!(
+                title(json!({ "prompt_text": tip, "metadata": metadata })),
+                DEFAULT_VERSION_TITLE,
+                "{metadata}"
+            );
+        }
+        assert_eq!(title(json!({ "prompt_text": tip })), DEFAULT_VERSION_TITLE);
+    }
+
+    /// A link keeps only its site's name however it is typed: without its
+    /// scheme, with a query or fragment and no path, on a port, or with one
+    /// slash after its scheme. A host that is no site's name goes.
+    #[test]
+    fn a_link_typed_without_its_scheme_keeps_only_its_site() {
+        use super::one_short_line;
+        for (words, title) in [
+            (
+                "Link example.com?invite=SECRET123 on the page",
+                "Link example.com on the page",
+            ),
+            (
+                "Share Example.org#access_token=abc with the team",
+                "Share example.org with the team",
+            ),
+            (
+                "Open localhost:3000/admin?token=abc123 and fix the header",
+                "Open and fix the header",
+            ),
+            (
+                "Use https:/example.com/x?token=abc123 here",
+                "Use example.com here",
+            ),
+            ("See 192.168.1.20:8080/setup?key=abc first", "See first"),
+            (
+                "Check shop.example.co.uk:8443/cart?session=abc now",
+                "Check shop.example.co.uk now",
+            ),
+            // Not links: a question about a site, a rating, times, a folder.
+            (
+                "Is it on example.com? Rated 4.5/5 at 10:30/11:00, files in c:/Users",
+                "Is it on example.com? Rated 4.5/5 at 10:30/11:00, files in c:/Users",
+            ),
+        ] {
+            assert_eq!(one_short_line(words).as_deref(), Some(title), "{words}");
+        }
+    }
+
+    /// A hand-back carries its message's words as that message's turn got
+    /// them: a scheduled run's, or a group turn's nobody addressed, start
+    /// with the controller's note to Octo, which no title keeps.
+    #[test]
+    fn a_hand_back_of_an_evaluated_turn_is_titled_by_its_request() {
+        use super::version_title;
+        use serde_json::json;
+        let request = "Refresh the prices on the comparison page.";
+        let title = |person_request: String| {
+            version_title(&job(json!({
+                "prompt_text": "Continue building with what the browser turn found.",
+                "metadata": {
+                    "conversationVisibility": "public",
+                    "browserHandBack": { "verified": true, "personRequest": person_request },
+                },
+            })))
+        };
+        for note in [
+            "[Scheduled automation run — carry out the requested task normally. If and only if \
+             the task succeeds and there is nothing worth reporting, reply with exactly \
+             NO_RESPONSE and nothing else. Never use NO_RESPONSE for an error or an incomplete \
+             check.]",
+            "[Ambient group turn — nobody addressed you (Octo, @octo) directly. Decide \
+             participation first per the instafy-group-participation skill.]",
+        ] {
+            assert_eq!(title(format!("{note}\n\n{request}")), request, "{note}");
+        }
+        assert_eq!(title(request.to_string()), request);
+        // Brackets that are the person's own stay.
+        assert_eq!(
+            title("Fix [the header] and the menu\n\nthen check".to_string()),
+            "Fix [the header] and the menu"
+        );
+    }
+
     /// Selection (a), end to end against a real single-tenant origin: an
     /// ignored path in the checkpoint is reported, never published, and the
-    /// rest of the turn reaches canonical `main`.
+    /// rest of the turn reaches canonical `main`, as a version titled with
+    /// the turn's request.
     #[tokio::test]
     async fn an_ignored_path_in_a_checkpoint_is_reported_by_a_real_origin() -> Result<()> {
         let temp = tempfile::tempdir()?;
@@ -3234,6 +4305,7 @@ mod tests {
         let controller = reqwest::Url::parse(&format!("http://{controller_address}/"))?;
         let mut checkpoint = lane_checkpoint(&controller, Some("workspace-token"), &workspace);
         checkpoint.project_id = project_id;
+        checkpoint.title = "Add a one-line tip about the best time to visit.".to_string();
         let mut server = origin_http_server::server::OriginHttpServer::new(
             origin_http_server::config::ServerConfig {
                 project_id: checkpoint.project_id,
@@ -3290,6 +4362,13 @@ mod tests {
         let tree = git(&remote, &["ls-tree", "-r", "--name-only", "main"]);
         ensure!(!tree.lines().any(|path| path == ".env"), "{tree}");
         ensure!(metadata["gitRev"] == git(&remote, &["rev-parse", "main"]));
+        // History lists the version by the request, saved by the origin.
+        let version = git(&remote, &["log", "-1", "--format=%B%n%an <%ae>", "main"]);
+        ensure!(
+            version
+                == "Add a one-line tip about the best time to visit.\n\nInstafy Origin <origin@instafy.dev>",
+            "{version}"
+        );
         Ok(())
     }
 
@@ -3317,7 +4396,6 @@ mod tests {
             suggested_replies: Vec::new(),
             provider: "openai-proxy-write-scoped-worker".to_string(),
             artifacts: Vec::new(),
-            credit_snapshot: None,
             provider_conversation_state: None,
             messages: Vec::new(),
             messages_streamed: false,

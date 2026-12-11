@@ -150,32 +150,6 @@ fn run(case: Case) -> Result<()> {
         .map_err(|_| anyhow::anyhow!("native-subagent fixture panicked"))?
 }
 
-/// Match the existing proxy_retry_budget harness: Cargo puts tests in deps,
-/// whereas the packaged companion host is built in the enclosing profile dir.
-fn stage_code_mode_host() -> Result<()> {
-    static STAGED: std::sync::OnceLock<std::result::Result<(), String>> =
-        std::sync::OnceLock::new();
-    STAGED.get_or_init(|| {
-        let stage = || -> Result<()> {
-            let executable = std::env::current_exe()?;
-            let deps = executable.parent().context("test binary directory")?;
-            let name = runtime_agent::code_mode_host::EXECUTABLE_NAME;
-            let built = deps.parent().context("Cargo profile directory")?.join(name);
-            anyhow::ensure!(
-                built.is_file(),
-                "native V2 fixture needs the packaged host; run cargo build --features code-mode-host -p runtime-agent -p codex-code-mode-host"
-            );
-            let staged = deps.join(name);
-            let _ = fs::remove_file(&staged);
-            if fs::hard_link(&built, &staged).is_err() {
-                fs::copy(&built, &staged)?;
-            }
-            Ok(())
-        };
-        stage().map_err(|error| format!("{error:#}"))
-    }).clone().map_err(anyhow::Error::msg)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Surface {
     V1,
@@ -194,6 +168,30 @@ struct Provider {
 
 fn input_text(body: &Value) -> String {
     body["input"].to_string()
+}
+/// The run-instruction blocks of a request: Codex's developer messages, which the proxy carries
+/// in the user-role instruction message it puts first when they open the thread, and as developer
+/// messages in their place after that.
+fn run_instruction_blocks(body: &Value) -> Vec<String> {
+    let items = body["input"].as_array().cloned().unwrap_or_default();
+    if items.first().is_none_or(|first| first["role"] != "user") {
+        return Vec::new();
+    }
+    let text = items
+        .iter()
+        .enumerate()
+        .filter(|(position, item)| {
+            *position == 0 || (item["type"] == "message" && item["role"] == "developer")
+        })
+        .flat_map(|(_, item)| item["content"].as_array().cloned().unwrap_or_default())
+        .filter_map(|part| part["text"].as_str().map(str::to_string))
+        .collect::<Vec<_>>()
+        .join("\n");
+    text.split("<instafy_run_instructions>")
+        .skip(1)
+        .filter_map(|rest| rest.split_once("</instafy_run_instructions>"))
+        .map(|(block, _)| block.trim().to_string())
+        .collect()
 }
 fn output(body: &Value, call_id: &str) -> Option<String> {
     body["input"]
@@ -689,6 +687,10 @@ async fn exercise(case: Case) -> Result<()> {
         workspace_token_scopes: None,
         workspace_token_expires_at: None,
         lease_attempts: 1,
+        grants: Vec::new(),
+        grant_token: None,
+        engine: None,
+        claude_code_login_id: None,
     };
     let cancel = JobCancelSignal::new();
     let cancel_run = cancel.clone();
@@ -776,6 +778,15 @@ async fn exercise(case: Case) -> Result<()> {
             !calls[1].is_empty() && !calls[2].is_empty(),
             "provider must observe both native child threads"
         );
+        // A native child reads its parent run's instructions once, as the parent's thread does.
+        for child in &calls[1..] {
+            let blocks = run_instruction_blocks(&child[0]);
+            anyhow::ensure!(
+                blocks.len() == 1
+                    && blocks[0].starts_with("Instafy Studio structured execution run:"),
+                "a native child's first request must carry its parent run's instructions once: {blocks:?}"
+            );
+        }
         anyhow::ensure!(
             ingress.calls.lock().unwrap().len() == calls.iter().map(Vec::len).sum::<usize>(),
             "every native root/child provider request must traverse the scoped Instafy proxy"

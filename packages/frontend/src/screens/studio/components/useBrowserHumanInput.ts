@@ -1,4 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { ChatMessage } from "../types";
+import {
+  CONTROL_ACTION_ANSWER_MS,
+  CONTROL_ACTION_NO_ANSWER,
+  CONTROL_ACTION_OFFLINE,
+} from "./SharedBrowserCollaborationControls";
+import { isRecord } from "../../../utils/isRecord";
 
 export type BrowserHumanInputRequest = {
   version: 1;
@@ -6,6 +13,8 @@ export type BrowserHumanInputRequest = {
   origin: string;
   createdAtMs: number;
   expiresAtMs: number;
+  /** A pause on a cookie notice the browser could not decline, not on fields. */
+  kind?: "cookies";
   fields: Array<{ label: string }>;
 };
 
@@ -14,15 +23,52 @@ export type BrowserHumanInputRequest = {
 export const BROWSER_HUMAN_INPUT_CONTINUE_PROMPT =
   "Continue the previous browser task on this same page. I may have used the browser while I had control. Take a fresh snapshot before acting; do not reuse old target indices or request, reveal, or repeat any values I may have entered.";
 
+/**
+ * The button's own words. The chat shows them for the turn the button starts,
+ * in the person's name: they pressed it and wrote nothing, so the prompt above
+ * goes to Octo only.
+ */
+export const LET_OCTO_CONTINUE = "Let Octo continue";
+
+/**
+ * A prompt that a press of Let Octo continue sent: what it dispatched (its
+ * stored `dispatchContent`, also under the stored prompt's metadata after a
+ * reload) is the continuation prompt, whatever the chat shows for it. Try
+ * again on its turn presses it again; it never sends the words shown.
+ */
+export function isLetOctoContinuePrompt(message: Pick<ChatMessage, "role" | "metadata">): boolean {
+  if (message.role !== "user" || !isRecord(message.metadata)) return false;
+  const metadata = message.metadata;
+  return [metadata, metadata["promptMetadata"], metadata["prompt_metadata"]].some((record) =>
+    isRecord(record) &&
+    typeof record["dispatchContent"] === "string" &&
+    record["dispatchContent"].trim() === BROWSER_HUMAN_INPUT_CONTINUE_PROMPT);
+}
+
 export type BrowserHumanInputOptions = {
   /** Include user, project, conversation, transport, runtime/page (or native owner). */
   identityKey: string;
   /** Caller must validate exact user/runtime/page/origin before passing a request. */
   request: BrowserHumanInputRequest | null;
+  /**
+   * The pause whose turn a Stop ended (the chat's record of the Stop, never a
+   * run's canceled status alone: a take-over cancels its run too, and its
+   * pause goes on). It need not be `request` any more: a pause outlasts its
+   * request. The pause is over, as once Let Octo continue is sent, and the
+   * chat's Continue under the stopped turn is the way on.
+   */
+  stoppedHandoffId?: string | null;
   canTakeOver: boolean;
   /** Live origin ownership / native revoked capability, never canceled-run status. */
   humanControlConfirmed: boolean;
   canContinue?: boolean;
+  /**
+   * Take control's call, while nobody holds the browser and this person may
+   * take it. Let Octo continue then takes control first and goes on once the
+   * browser confirms it (`humanControlConfirmed`). False means nothing was
+   * sent.
+   */
+  takeControl?: (() => boolean | void) | null;
   /** A click on a native surface requests the same confirmation as the DOM surface. */
   takeoverRequestId?: string;
   /** Callbacks must preserve the captured exact target across their own awaits. */
@@ -31,12 +77,17 @@ export type BrowserHumanInputOptions = {
 };
 
 export function useBrowserHumanInput(options: BrowserHumanInputOptions) {
-  const { identityKey, request, canTakeOver, humanControlConfirmed, canContinue = true, onTakeOver, onContinue } = options;
+  const {
+    identityKey, request, canTakeOver, humanControlConfirmed, canContinue = true, takeControl = null, onTakeOver, onContinue,
+  } = options;
   const [startedIdentity, setStartedIdentity] = useState<string | null>(null);
   const [dismissedId, setDismissedId] = useState<string | null>(null);
   const [busy, setBusy] = useState<"takeover" | "continue" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [takeoverIdentity, setTakeoverIdentity] = useState<string | null>(null);
+  // Let Octo continue took control of a browser nobody held; it goes on once
+  // the browser confirms that control for this identity.
+  const [continueOnControl, setContinueOnControl] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
   const generation = useRef(0);
   const identityRef = useRef(identityKey);
@@ -54,6 +105,7 @@ export function useBrowserHumanInput(options: BrowserHumanInputOptions) {
     setBusy(null);
     setError(null);
     setTakeoverIdentity(null);
+    setContinueOnControl(null);
   }, [identityKey]);
   useEffect(() => {
     const key = options.takeoverRequestId ? `${identityKey}:${options.takeoverRequestId}` : null;
@@ -68,6 +120,14 @@ export function useBrowserHumanInput(options: BrowserHumanInputOptions) {
     const timer = window.setTimeout(() => setNow(Date.now()), Math.max(0, request.expiresAtMs - Date.now()) + 1);
     return () => window.clearTimeout(timer);
   }, [request]);
+  // A Stop ended the turn that asked: its pause ends with it, the row it
+  // left after its request too. Set while rendering, so no frame shows Let
+  // Octo continue for a stopped turn.
+  const stoppedHandoffId = options.stoppedHandoffId ?? null;
+  if (stoppedHandoffId && dismissedId !== stoppedHandoffId) {
+    setDismissedId(stoppedHandoffId);
+    setStartedIdentity(null);
+  }
   const liveRequest = request && request.expiresAtMs > now && request.handoffId !== dismissedId ? request : null;
   // Keep only the manual-step UI across a user-driven login/navigation. The
   // origin-bound field guidance may disappear, but continuation still starts a fresh
@@ -94,8 +154,7 @@ export function useBrowserHumanInput(options: BrowserHumanInputOptions) {
     }
   }, [canTakeOver, identityKey, onTakeOver]);
 
-  const continueTask = useCallback(async () => {
-    if (!active || !humanControlConfirmed || !canContinue || busyRef.current) return;
+  const sendContinuation = useCallback(async () => {
     const epoch = generation.current;
     busyRef.current = true;
     setBusy("continue");
@@ -111,7 +170,46 @@ export function useBrowserHumanInput(options: BrowserHumanInputOptions) {
     } finally {
       if (generation.current === epoch) { busyRef.current = false; setBusy(null); }
     }
-  }, [active, canContinue, humanControlConfirmed, onContinue, request?.handoffId]);
+  }, [onContinue, request?.handoffId]);
+
+  const continueTask = useCallback(async () => {
+    if (!active || !canContinue || busyRef.current) return;
+    if (humanControlConfirmed) return sendContinuation();
+    if (!takeControl) return;
+    // Nobody holds the browser: take it, as Take control does, then go on.
+    busyRef.current = true;
+    setBusy("continue");
+    setError(null);
+    if (takeControl() === false) {
+      busyRef.current = false;
+      setBusy(null);
+      setError(CONTROL_ACTION_OFFLINE);
+      return;
+    }
+    setContinueOnControl(identityKey);
+  }, [active, canContinue, humanControlConfirmed, identityKey, sendContinuation, takeControl]);
+  const continueTaskRef = useRef(continueTask);
+  continueTaskRef.current = continueTask;
+  const controlFree = Boolean(takeControl);
+  useEffect(() => {
+    if (continueOnControl === null || continueOnControl !== identityKey) return;
+    if (humanControlConfirmed || !controlFree) {
+      setContinueOnControl(null);
+      busyRef.current = false;
+      setBusy(null);
+      // Control came: go on. Someone else took it first (or the browser went
+      // away): nothing to wait for, and the toolbar says who holds it now.
+      if (humanControlConfirmed) void continueTaskRef.current();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setContinueOnControl(null);
+      busyRef.current = false;
+      setBusy(null);
+      setError(CONTROL_ACTION_NO_ANSWER);
+    }, CONTROL_ACTION_ANSWER_MS);
+    return () => window.clearTimeout(timer);
+  }, [continueOnControl, controlFree, humanControlConfirmed, identityKey]);
 
   const requestTakeOver = () => { if (canTakeOver && !busyRef.current) setTakeoverIdentity(identityKey); };
   const dismissTakeOver = () => { if (!busyRef.current) setTakeoverIdentity(null); };

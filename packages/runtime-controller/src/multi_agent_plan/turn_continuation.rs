@@ -35,10 +35,7 @@ use super::{
     SkillMultiAgentPlanAgent,
 };
 use crate::auth::RequestContext;
-use crate::dispatch::{
-    normalize_dispatch_request, process_dispatch_prompt, DispatchPromptRequest,
-    DispatchPromptResponse,
-};
+use crate::dispatch::{normalize_dispatch_request, process_dispatch_prompt, DispatchPromptRequest};
 use crate::{ApiError, AppState};
 
 /// How many more turns one agent of a plan may get after its first.
@@ -368,6 +365,7 @@ pub(crate) fn redispatch_seed(
                 "prompt": prompt,
                 "scopeSummary": agent.scope_summary,
                 "writeScope": agent.write_scope,
+                "requiresTools": agent.requires_tools,
             }]),
         );
         map.insert("rationale".to_string(), json!(rationale));
@@ -572,7 +570,7 @@ mod tests {
                 "type": "multi_agent_plan", "mode": "read_only",
                 "lanes": [
                     {"handle": "tokyo", "prompt": "Research Tokyo."},
-                    {"handle": "kyoto", "prompt": "Research Kyoto.", "scopeSummary": "Kyoto"},
+                    {"handle": "kyoto", "prompt": "Research Kyoto.", "scopeSummary": "Kyoto", "requiresTools":true},
                 ],
                 "lead": {"leadHandle": "octo", "continuationPrompt": "Report.", "expectedReportFormat": "text"},
                 "runtimeRouting": {"strategy": "spread"},
@@ -594,6 +592,8 @@ mod tests {
         assert_eq!(plan.agents.len(), 1);
         assert_eq!(plan.agents[0].handle, "kyoto");
         assert!(plan.agents[0].prompt.contains("two sources left"));
+        assert!(plan.agents[0].requires_tools);
+        assert_eq!(seed["agents"][0]["requiresTools"], true);
         assert_eq!(plan.lead.lead_handle, "octo");
         assert_eq!(seed["runtimeRouting"]["strategy"], "reuse");
         assert!(plan_job_agent(

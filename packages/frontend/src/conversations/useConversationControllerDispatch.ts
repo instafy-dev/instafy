@@ -5,7 +5,8 @@ import {
 } from "../sdk/instafy";
 import { runtimeEntryIsReady } from "../runtime/utils/runtimeEntry";
 import { getDefaultRuntimeMetadata } from "../runtime/utils/webdevRuntime";
-import { isUUID } from "../utils/uuid";
+import { ControllerApiError } from "../services/runtimeController/core";
+import { generateUUID, isUUID } from "../utils/uuid";
 import { mapControllerMessageToChat } from "./conversationMessageUtils";
 import { createConversationTaskQueue } from "./conversationTaskQueue";
 import { createConversationRoutingMetadataPatch } from "./conversationRoutingMetadata";
@@ -16,18 +17,29 @@ import { withDefaultInteractiveWorkspaceExpectations } from "./conversationRunti
 import {
   isSkillModeAmbientDispatchMetadata,
   markPendingAgentEvaluationRun,
+  readGroupParticipationPreflightStatus,
 } from "./groupParticipation";
 import type { ConversationState } from "./conversationState";
 import type {
   SubmitConversationRuntimeOverride,
   UseConversationSubmitFlowArgs,
 } from "./conversationSubmitTypes";
+import { describeTurnEngineSendRefusal } from "./runFailurePresentation";
+import type { TurnEngineSendRefusal } from "./turnEngineSendRefusal";
 
 const runtimeControllerEnabled = controllerClient.core.enabled;
 
-export interface ConversationDispatchResult {
-  ok: boolean;
-  errorMessage?: string;
+/**
+ * The controller's refusal of a send because a turn it would start runs on a
+ * turn engine that cannot take it (docs/Local-Engine-Turns.md 11.6), as that
+ * engine words it, or null for any other error.
+ */
+export function readTurnEngineSendRefusal(error: unknown): TurnEngineSendRefusal | null {
+  if (!(error instanceof ControllerApiError) || !error.code) {
+    return null;
+  }
+  const refusal = describeTurnEngineSendRefusal({ code: error.code, details: error.details });
+  return refusal ? { ...refusal, code: error.code } : null;
 }
 const {
   createBlank: createBlankControllerConversation,
@@ -86,7 +98,26 @@ type UseConversationControllerDispatchArgs = Pick<
   | "setConversationControllerId"
   | "appendMessages"
   | "linkRunToConversation"
+  | "beginConversationDispatch"
+  | "endConversationDispatch"
 >;
+
+/**
+ * Whether a send shows the typing row while it is on its way to the
+ * controller: only one that starts the agent. A silent skill-mode evaluation
+ * never shows one, a group chat's message whose answer the controller decides
+ * may get none (Octo can stay silent), and a terminal command is no AI turn.
+ */
+export function sendShowsTypingWhileDispatching(
+  metadata: Record<string, unknown> | null,
+  intent?: string,
+): boolean {
+  if (intent === "terminal_command" || isSkillModeAmbientDispatchMetadata(metadata)) {
+    return false;
+  }
+  const participation = readGroupParticipationPreflightStatus(metadata);
+  return participation !== "controller_deferred" && participation !== "controller_coverage";
+}
 
 export function useConversationControllerDispatch({
   conversations,
@@ -105,6 +136,8 @@ export function useConversationControllerDispatch({
   setConversationControllerId,
   appendMessages,
   linkRunToConversation,
+  beginConversationDispatch,
+  endConversationDispatch,
 }: UseConversationControllerDispatchArgs) {
   const inFlightControllerConversationIdRef = useRef<Map<string, Promise<string | null>>>(
     new Map(),
@@ -200,18 +233,17 @@ export function useConversationControllerDispatch({
     if (activeConversation) {
       return activeConversation;
     }
-    return createConversation({ title: `Conversation ${conversations.length + 1}`, select: true });
-  }, [activeConversation, conversations.length, createConversation]);
+    return createConversation({ select: true });
+  }, [activeConversation, createConversation]);
 
   const handleCreateConversation = useCallback(() => {
     const conversation = createConversation({
-      title: `Conversation ${conversations.length + 1}`,
       messages: [createConversationMessage("assistant", "How can I help with your project?")],
       select: true,
     });
     selectConversation(conversation.localId);
     markConversationRead(conversation.localId);
-  }, [conversations.length, createConversation, markConversationRead, selectConversation]);
+  }, [createConversation, markConversationRead, selectConversation]);
 
   const handleInputChange = useCallback(
     (conversationId: string | null, value: string, editorState: string | null = null) => {
@@ -295,7 +327,12 @@ export function useConversationControllerDispatch({
       conversationOverride?: ConversationState | null,
       intent?: string,
       expectedLaneIdle = false,
-      requirements?: { requireRun?: boolean; assertCurrent?: () => void },
+      requirements?: {
+        requireRun?: boolean;
+        assertCurrent?: () => void;
+        /** The caller says what became of a refused send: no error row. */
+        callerReportsErrors?: boolean;
+      },
     ) => {
       const projectId = resolveProjectId();
       if (!projectId) {
@@ -328,34 +365,42 @@ export function useConversationControllerDispatch({
           : resolvedRuntime.runtimeDisplayName;
       const runtimeIdleTtlSeconds = CONTROLLER_RUNTIME_IDLE_TTL_SECONDS_DEFAULT;
 
-      if (runtimeControllerEnabled && runtimeId && preferRuntime) {
-        let preferredEntry =
-          runtimeStatuses.find((entry) => entry.runtimeId === runtimeId) ?? null;
-        if (!preferredEntry) {
-          const snapshot = await fetchRuntimeStatus({
-            projectId,
-            quietOnAbort: true,
-          }).catch(() => null);
-          preferredEntry =
-            snapshot?.runtimes.find((entry) => entry.runtimeId === runtimeId) ?? null;
-        }
-
-        const provider = (preferredEntry?.provider ?? "").trim().toLowerCase();
-        const isCloudProvider = provider === "instafy-cloud" || provider === "instafy_cloud";
-        const canEnsure = isCloudProvider || preferredEntry?.isLocal === false;
-
-        if (canEnsure && !runtimeEntryIsReady(preferredEntry)) {
-          await ensureRuntime({
-            projectId,
-            runtimeId,
-            provider: preferredEntry?.provider ?? "instafy-cloud",
-            displayName: runtimeDisplayName ?? preferredEntry?.displayName ?? undefined,
-            idleTtlSeconds: runtimeIdleTtlSeconds,
-            metadata: getDefaultRuntimeMetadata("chat:recover-preferred"),
-          }).catch(() => null);
-        }
+      // The typing row shows from the press of Send: checking the machine,
+      // starting a stopped one and the send itself can take seconds before
+      // the controller answers with the turn's run, which carries the row
+      // from there (LINK_RUN lands before this mark ends).
+      const dispatchToken = sendShowsTypingWhileDispatching(metadata, intent) ? generateUUID() : null;
+      if (dispatchToken) {
+        beginConversationDispatch?.(conversation.localId, dispatchToken);
       }
       try {
+        if (runtimeControllerEnabled && runtimeId && preferRuntime) {
+          let preferredEntry =
+            runtimeStatuses.find((entry) => entry.runtimeId === runtimeId) ?? null;
+          if (!preferredEntry) {
+            const snapshot = await fetchRuntimeStatus({
+              projectId,
+              quietOnAbort: true,
+            }).catch(() => null);
+            preferredEntry =
+              snapshot?.runtimes.find((entry) => entry.runtimeId === runtimeId) ?? null;
+          }
+
+          const provider = (preferredEntry?.provider ?? "").trim().toLowerCase();
+          const isCloudProvider = provider === "instafy-cloud" || provider === "instafy_cloud";
+          const canEnsure = isCloudProvider || preferredEntry?.isLocal === false;
+
+          if (canEnsure && !runtimeEntryIsReady(preferredEntry)) {
+            await ensureRuntime({
+              projectId,
+              runtimeId,
+              provider: preferredEntry?.provider ?? "instafy-cloud",
+              displayName: runtimeDisplayName ?? preferredEntry?.displayName ?? undefined,
+              idleTtlSeconds: runtimeIdleTtlSeconds,
+              metadata: getDefaultRuntimeMetadata("chat:recover-preferred"),
+            }).catch(() => null);
+          }
+        }
         const resolveIds = (many: unknown, one: unknown) => {
           const ids = Array.isArray(many)
             ? many.filter(
@@ -422,7 +467,15 @@ export function useConversationControllerDispatch({
           jobIds: resolveIds(response.jobIds, response.jobId),
         };
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        // A turn engine's refusal shows its engine's sentence, never the
+        // controller's raw text, which can name the plumbing
+        // (docs/Local-Engine-Turns.md 5.5, 11.6).
+        const turnEngineRefusal = readTurnEngineSendRefusal(error);
+        const message = turnEngineRefusal
+          ? turnEngineRefusal.sentence
+          : error instanceof Error
+            ? error.message
+            : String(error);
         const conversationState =
           conversations.find((entry) => entry.localId === conversationId) ?? null;
         const latestMessage =
@@ -435,7 +488,7 @@ export function useConversationControllerDispatch({
           latestMessage.content === message &&
           Date.now() - latestMessage.timestamp < 15_000;
 
-        if (!duplicateRecentError) {
+        if (!duplicateRecentError && !requirements?.callerReportsErrors) {
           appendMessages(conversationId, [
             {
               ...createConversationMessage("assistant", message, null, {
@@ -445,12 +498,20 @@ export function useConversationControllerDispatch({
             },
           ]);
         }
-        return { ok: false, errorMessage: message };
+        return turnEngineRefusal
+          ? { ok: false, errorMessage: message, turnEngineRefusal }
+          : { ok: false, errorMessage: message };
+      } finally {
+        if (dispatchToken) {
+          endConversationDispatch?.(conversation.localId, dispatchToken);
+        }
       }
     },
     [
       appendMessages,
+      beginConversationDispatch,
       conversations,
+      endConversationDispatch,
       ensureControllerConversationId,
       linkRunToConversation,
       resolveProjectId,
@@ -557,7 +618,6 @@ export function useConversationControllerDispatch({
 
   return {
     resolveProjectId,
-    resolveRuntimeTarget,
     ensureConversation,
     handleCreateConversation,
     handleInputChange,

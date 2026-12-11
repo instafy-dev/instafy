@@ -47,6 +47,11 @@ function setInputValue(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+/** Enter in the address field goes, as in every browser; there is no Go button. */
+function pressEnter(input: HTMLInputElement) {
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+}
+
 describe("normalizeSharedBrowserAddress", () => {
   it.each([
     ["example.com", "https://example.com/"],
@@ -180,35 +185,27 @@ describe("SharedBrowserChrome", () => {
     expect(container.querySelector('[data-testid="browser-send-page"]')).toBeNull();
   });
 
-  it("badges Octo's tabs for everyone and offers Keep tab on one that is not kept", async () => {
-    const onKeepPage = vi.fn();
+  it("badges Octo's tabs for everyone and shows no Keep tab button", async () => {
+    // Drive, Oct 28: an unexplained "Keep tab" button sat in the address bar
+    // whenever Octo's own tab was on screen.
     const personTab = page({ id: "page-1", isActive: false });
     const octoTab = page({ id: "tab-1", url: "https://docs.example/", title: "Docs", isActive: true, openedBy: "agent" });
-    // Octo has control: the person can still keep its tab.
+    // Even a host that still hands it a keep action gets no button.
+    const legacyKeep = { onKeepPage: vi.fn() } as Record<string, unknown>;
     await act(async () => {
-      root.render(<SharedBrowserChrome {...props({ onKeepPage, interactionEnabled: false, pages: [personTab, octoTab] })} />);
+      root.render(<SharedBrowserChrome {...props({ interactionEnabled: false, pages: [personTab, octoTab] })} {...legacyKeep} />);
     });
     const options = Array.from(container.querySelectorAll("option")).map((option) => option.textContent);
     expect(options).toEqual(["Example site", "Octo's tab: Docs"]);
-    const keep = container.querySelector<HTMLButtonElement>('[data-testid="shared-browser-keep-tab"]')!;
-    expect(keep.textContent).toBe("Keep tab");
-    expect(onKeepPage).not.toHaveBeenCalled();
-    await act(async () => keep.click());
-    expect(onKeepPage).toHaveBeenCalledExactlyOnceWith("tab-1");
+    expect(container.querySelector('[data-testid="shared-browser-keep-tab"]')).toBeNull();
+    expect(container.textContent).not.toContain("Keep tab");
 
-    // A kept tab says so, and offers nothing more.
+    // A tab kept earlier still says so in the picker.
     await act(async () => {
-      root.render(<SharedBrowserChrome {...props({ onKeepPage, pages: [personTab, { ...octoTab, kept: true }] })} />);
+      root.render(<SharedBrowserChrome {...props({ pages: [personTab, { ...octoTab, kept: true }] })} />);
     });
     expect(Array.from(container.querySelectorAll("option")).map((option) => option.textContent))
       .toEqual(["Example site", "Octo's tab, kept: Docs"]);
-    expect(container.querySelector('[data-testid="shared-browser-keep-tab"]')).toBeNull();
-
-    // The person's own tab has no badge and nothing to keep.
-    await act(async () => {
-      root.render(<SharedBrowserChrome {...props({ onKeepPage, pages: [{ ...personTab, isActive: true }, { ...octoTab, isActive: false }] })} />);
-    });
-    expect(container.querySelector('[data-testid="shared-browser-keep-tab"]')).toBeNull();
   });
 
   it("shows a blank tab's address as empty, so a typed address is not appended to about:blank", async () => {
@@ -291,11 +288,8 @@ describe("SharedBrowserChrome", () => {
       inputs[1].focus();
       setInputValue(inputs[1], "instafy.dev/docs");
     });
-    await act(async () => {
-      const submit = inputs[1].form!.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-      submit.focus();
-      submit.click();
-    });
+    expect(inputs[1].form!.querySelector('button[type="submit"]')).toBeNull();
+    await act(async () => pressEnter(inputs[1]));
     expect(first.onNavigate).not.toHaveBeenCalled();
     expect(second.onNavigate).toHaveBeenCalledExactlyOnceWith("page-2", "https://instafy.dev/docs");
     expect(inputs[0].value).toBe("https://example.com/");
@@ -342,30 +336,108 @@ describe("SharedBrowserChrome", () => {
     }
   });
 
-  it("falls back to the first page and navigates from the in-field Go button", async () => {
+  it("navigates the tab in front on Enter, with no Go button", async () => {
     const onNavigate = vi.fn();
     const model = props({
-      pages: [page({ id: "fallback", isActive: false })],
+      pages: [page({ id: "front", isActive: true })],
       onNavigate,
     });
     await act(async () => root.render(<SharedBrowserChrome {...model} />));
     const input = container.querySelector<HTMLInputElement>('[data-testid="shared-browser-address"]')!;
-    const go = container.querySelector<HTMLButtonElement>('[data-testid="shared-browser-go"]')!;
-    expect(go.classList.contains("pointer-coarse:min-h-11")).toBe(true);
-    expect(go.classList.contains("pointer-coarse:min-w-11")).toBe(true);
+    expect(container.querySelector('[data-testid="shared-browser-go"]')).toBeNull();
 
     await act(async () => {
       input.focus();
       setInputValue(input, "instafy.dev/docs");
     });
-    await act(async () => {
-      go.focus();
-    });
     expect(input.value).toBe("instafy.dev/docs");
-    await act(async () => go.click());
+    await act(async () => pressEnter(input));
 
-    expect(onNavigate).toHaveBeenCalledWith("fallback", "https://instafy.dev/docs");
+    expect(onNavigate).toHaveBeenCalledWith("front", "https://instafy.dev/docs");
     expect(input.value).toBe("https://instafy.dev/docs");
+  });
+
+  // Local test, Oct 30: after a reload the browser named no tab in front,
+  // and the bar showed the address of its first tab, another chat's page.
+  it("shows no address, and acts on no tab, when no tab is named in front", async () => {
+    const onNavigate = vi.fn();
+    const onReload = vi.fn();
+    const model = props({
+      pages: [
+        page({ id: "other-chat", url: "https://www.raspberrypi.com/products/raspberry-pi-pico-2/", isActive: false }),
+        page({ id: "this-chat", url: "https://github.com/", isActive: false }),
+      ],
+      onNavigate,
+      onReload,
+    });
+    await act(async () => root.render(<SharedBrowserChrome {...model} />));
+    const input = container.querySelector<HTMLInputElement>('[data-testid="shared-browser-address"]')!;
+    expect(input.value).toBe("");
+    expect(input.disabled).toBe(true);
+    expect(container.querySelector<HTMLButtonElement>('[data-testid="shared-browser-reload"]')?.disabled).toBe(true);
+    expect(container.textContent).not.toContain("raspberrypi.com/products");
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(onReload).not.toHaveBeenCalled();
+  });
+
+  it("clears invalid-address feedback when another tab is selected", async () => {
+    const model = props();
+    await act(async () => root.render(<SharedBrowserChrome {...model} />));
+    const input = container.querySelector<HTMLInputElement>('[data-testid="shared-browser-address"]')!;
+    await act(async () => { input.focus(); setInputValue(input, "javascript:alert(1)"); });
+    await act(async () => pressEnter(input));
+    expect(container.querySelector('[data-testid="shared-browser-error"]')).not.toBeNull();
+    await act(async () => root.render(<SharedBrowserChrome {...model} pages={[page({ id: "page-2", url: "https://second.example/" })]} />));
+    expect(input.value).toBe("https://second.example/");
+    expect(input.getAttribute("aria-invalid")).not.toBe("true");
+    expect(container.querySelector('[data-testid="shared-browser-error"]')).toBeNull();
+    expect(model.onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("clears abandoned address validation when restoring the actual page address", async () => {
+    const model = props();
+    await act(async () => root.render(<SharedBrowserChrome {...model} />));
+    const input = container.querySelector<HTMLInputElement>('[data-testid="shared-browser-address"]')!;
+    await act(async () => { input.focus(); setInputValue(input, "javascript:alert(1)"); });
+    await act(async () => pressEnter(input));
+    expect(container.querySelector('[data-testid="shared-browser-error"]')?.textContent).toContain("Enter an http:// or https:// address.");
+    await act(async () => input.blur());
+    expect(input.value).toBe("https://example.com/");
+    expect(container.querySelector('[data-testid="shared-browser-error"]')).toBeNull();
+    expect(model.onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("keeps command failures visible when the address field loses focus", async () => {
+    const error = "The browser could not reload this page.";
+    const model = props({ error });
+    await act(async () => root.render(<SharedBrowserChrome {...model} />));
+    const input = container.querySelector<HTMLInputElement>('[data-testid="shared-browser-address"]')!;
+    await act(async () => input.focus());
+    await act(async () => input.blur());
+    expect(container.querySelector('[data-testid="shared-browser-error"]')?.textContent).toContain(error);
+    expect(model.onClearError).not.toHaveBeenCalled();
+  });
+
+  it("keeps a blank address empty when explicitly navigating to about:blank again", async () => {
+    const model = props({ pages: [page({ url: "about:blank" })] });
+    await act(async () => root.render(<SharedBrowserChrome {...model} />));
+    const input = container.querySelector<HTMLInputElement>('[data-testid="shared-browser-address"]')!;
+    await act(async () => { input.focus(); setInputValue(input, "about:blank"); });
+    await act(async () => pressEnter(input));
+    expect(model.onNavigate).toHaveBeenCalledExactlyOnceWith("page-1", "about:blank");
+    expect(input.value).toBe("");
+  });
+
+  it.each(["https://second.example/", "https://example.com/"])("does not carry a focused draft into another tab at %s", async (url) => {
+    const model = props();
+    await act(async () => root.render(<SharedBrowserChrome {...model} />));
+    const input = container.querySelector<HTMLInputElement>('[data-testid="shared-browser-address"]')!;
+    await act(async () => { input.focus(); setInputValue(input, "draft.example"); });
+    await act(async () => root.render(<SharedBrowserChrome {...model} pages={[page({ id: "page-2", url })]} />));
+    expect(input.value).toBe(url);
+    expect(model.onNavigate).not.toHaveBeenCalled();
+    await act(async () => pressEnter(input));
+    expect(model.onNavigate).toHaveBeenCalledExactlyOnceWith("page-2", url);
   });
 
   it("keeps an in-progress edit while focused and catches up after blur", async () => {
@@ -548,9 +620,6 @@ describe("SharedBrowserChrome", () => {
     expect(select.title).toBe("First");
     expect(select.disabled).toBe(true);
     expect(address.disabled).toBe(true);
-    expect(
-      container.querySelector<HTMLButtonElement>('[data-testid="shared-browser-go"]')?.disabled,
-    ).toBe(true);
     expect(container.querySelector<HTMLButtonElement>('[data-testid="shared-browser-back"]')?.disabled).toBe(true);
     expect(container.querySelector('[data-testid="shared-browser-pending"]')?.textContent).toContain("reload");
   });
@@ -578,9 +647,7 @@ describe("SharedBrowserChrome", () => {
     expect(
       container.querySelector('[data-testid="shared-browser-address"]')?.className,
     ).toContain("max-[540px]:h-10");
-    expect(
-      container.querySelector('[data-testid="shared-browser-go"]')?.getAttribute("aria-label"),
-    ).toBe("Go");
+    expect(container.querySelector('[data-testid="shared-browser-go"]')).toBeNull();
     expect(
       container.querySelector('[data-testid="shared-browser-page-select"]')?.getAttribute(
         "aria-label",
@@ -732,7 +799,6 @@ describe("SharedBrowserChrome", () => {
       "shared-browser-back",
       "shared-browser-forward",
       "shared-browser-reload",
-      "shared-browser-go",
     ]) {
       expect(
         container.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)?.disabled,

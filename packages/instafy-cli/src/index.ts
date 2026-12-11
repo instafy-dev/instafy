@@ -38,14 +38,17 @@ import {
   previewOpen,
   printPreviewList,
   printPreviewOpen,
+  saveCheckPicture,
   uploadCheckThumbnail,
 } from "./preview.js";
 import { configGet, configList, configPath, configSet, configUnset } from "./config-command.js";
 import { getInstafyProfileConfigPath, listInstafyProfileNames, readInstafyProfileConfig } from "./config.js";
 import { runInstafyGit, runInstafyGitSync } from "./git-wrapper.js";
 import { runBind } from "./bind.js";
+import { runMcpServer } from "./mcp.js";
 import { registerPreviewCheckCommand } from "./site-check.js";
 import { registerWebCommand } from "./web-read.js";
+import { researchSettings } from "./research-settings.js";
 import { registerWebLinkCommand } from "./web-link.js";
 import { registerWebSearchCommand } from "./web-search.js";
 import { historyConversations, historyMessages, historyRuns } from "./history.js";
@@ -217,12 +220,15 @@ program
   .description("Log in and save an access token for future CLI commands")
   .option("--studio-url <url>", "Studio web URL (default: staging or localhost)")
   .option("--server-url <url>", "Instafy server/controller URL")
-  .option("--profile <name>", "Save token under a named profile (multi-account support)")
+  .option(
+    "--profile <name>",
+    "Save the session under this profile (default: INSTAFY_PROFILE, then the folder's .instafy/space.json profile, else ~/.instafy/config.json)",
+  )
   .option("--token <token>", "Provide token directly (skips prompt)")
   .option("--email <email>", "Email for non-interactive login (requires SUPABASE_URL + SUPABASE_ANON_KEY)")
   .option("--password <password>", "Password for non-interactive login (requires SUPABASE_URL + SUPABASE_ANON_KEY)")
   .option("--no-git-setup", "Do not configure git credential helper")
-  .option("--no-store", "Do not save token to ~/.instafy/config.json")
+  .option("--no-store", "Do not save the token")
   .option("--json", "Output JSON")
   .option(
     "--wait-for-browser",
@@ -251,7 +257,10 @@ program
 program
   .command("logout")
   .description("Clear the saved CLI access token")
-  .option("--profile <name>", "Clear the token for a named profile")
+  .option(
+    "--profile <name>",
+    "Clear this profile's session (default: INSTAFY_PROFILE, then the folder's .instafy/space.json profile, else ~/.instafy/config.json)",
+  )
   .option("--json", "Output JSON")
   .action(async (opts) => {
     try {
@@ -1806,7 +1815,10 @@ addAccessTokenOptions(runtimeTokenCommand, "Instafy access token (required)");
 
 runtimeTokenCommand
   .option("--runtime-id <uuid>", "Runtime ID to bind token to")
-  .option("--scope <scope...>", "Override scopes (default agent.* + origin.*)")
+  .option(
+    "--scope <scope...>",
+    "Mint only these scopes, which renewal keeps (default agent.*, origin.*, git.*, telemetry.write, workspace.lease.read)",
+  )
   .option("--json", "Output token as JSON")
   .action(async (opts) => {
     try {
@@ -2083,6 +2095,11 @@ program
   .description("Bound sites: serve a website whose clicks run scripts and stream records back to every viewer (instafy-bind)")
   .allowUnknownOption(true);
 
+program
+  .command("mcp")
+  .description("Serve your Instafy spaces' conversations, agents and diagnostics to a local coding agent over MCP (stdio)")
+  .allowUnknownOption(true);
+
 const tunnelCommand = program
   .command("tunnel")
   .description("Create and manage shareable tunnels");
@@ -2244,16 +2261,38 @@ const previewCommand = program
 
 failWithGroupHelp(previewCommand);
 // A check of a site with an open preview refreshes the picture on its card.
-registerPreviewCheckCommand(previewCommand, { hasOpenPreview: hasOpenPreviewFor, uploadThumbnail: uploadCheckThumbnail });
+registerPreviewCheckCommand(previewCommand, {
+  hasOpenPreview: hasOpenPreviewFor,
+  uploadThumbnail: uploadCheckThumbnail,
+  savePicture: saveCheckPicture,
+});
 
-failWithGroupHelp(registerWebSearchCommand(registerWebLinkCommand(registerWebCommand(program))));
+const webCommand = registerWebSearchCommand(registerWebLinkCommand(registerWebCommand(program)));
+failWithGroupHelp(webCommand);
+const webSettingsCommand = webCommand.command("settings")
+  .description("Inspect or change the space's shared research budget for new tasks");
+addSpaceOption(webSettingsCommand, "Space UUID (defaults to .instafy/space.json or SPACE_ID)");
+addServerUrlOptions(webSettingsCommand);
+addAccessTokenOptions(webSettingsCommand, "Instafy access token");
+webSettingsCommand
+  .option("--max-page-loads <n>", "Fresh pages allowed across the parent and all helpers")
+  .option("--max-page-loads-per-site <n>", "Fresh pages allowed from one site across the task")
+  .option("--interactive", "Interactively edit the shared research budget")
+  .option("--json", "Output JSON (noninteractive)")
+  .action(async (opts) => {
+    try {
+      await researchSettings({ project: resolveSpaceIdOption(opts), controllerUrl: opts.serverUrl,
+        accessToken: opts.accessToken, maxPageLoads: opts.maxPageLoads,
+        maxPageLoadsPerSite: opts.maxPageLoadsPerSite, interactive: opts.interactive, json: opts.json });
+    } catch (error) { console.error(kleur.red(String(error))); process.exit(1); }
+  });
 
 const previewOpenCommand = previewCommand
   .command("open")
   .description(
-    "Open a private preview of a local port (exit 2: nothing listening, 3: port not allowed, 5: previews not available)",
+    "Open a private preview of a local port (exit 1: a page `instafy bind serve` serves that says \"checked <date>\" or \"seen <date>\" in typed words, or a --summary that does, which gets its check's lines and no card; 2: nothing listening, or a page that answers 404, which gets no card; 3: port not allowed or another site's; 5: previews not available)",
   )
-  .requiredOption("--port <port>", "Local port the site listens on (1024-65535)")
+  .option("--port <port>", "Local port the site listens on (1024-65535); with --start, leave it out and a free one is picked")
   .requiredOption("--title <title>", "Card title (at most 120 characters)")
   .option("--path <path>", "Path the preview opens at (default /)")
   .option("--summary <text>", "One line of facts under the card's title, e.g. \"Trip · 3 days · 14 places\" (at most 80 characters); default: the page's own meta description")
@@ -2269,11 +2308,15 @@ previewOpenCommand
   .option("--rathole-bin <path>", "Path to rathole binary (or set RATHOLE_BIN)")
   .option(
     "--serve-cmd <command>",
-    "How to start the site again when the process that started it exits, or the space sleeps, run from the current directory (one command, no shell); default: read from the process listening on the port",
+    "How to start the site, and to start it again when the process that started it exits or the space sleeps, run from the current directory (one command, no shell); {port} in it is the site's port; default: read from the process listening on the port",
   )
   .option(
     "--start",
-    "Start --serve-cmd in the background, in its own session, without Instafy credentials, logging to .instafy/agent/logs, and wait for the port (nothing is started when the port already answers)",
+    "Start --serve-cmd in the background, in its own session, without Instafy credentials, logging to .instafy/agent/logs, and wait for the port. Without --serve-cmd, in a page's folder that no other command serves (sites/<name>, with an index.html and no package.json), it starts Instafy's page server there (instafy bind serve). Without --port it picks a free port (this same site's earlier one, when it has one) and puts it in {port}. A port where this same site already runs is used as it is; one where another site runs is refused",
+  )
+  .option(
+    "--replace",
+    "Show this site on the port even when the port's open preview shows another site (another title or folder); without it that open is refused",
   )
   .option("--json", "Output JSON")
   .action(async (opts) => {
@@ -2289,6 +2332,7 @@ previewOpenCommand
         ratholeBin: opts.ratholeBin,
         serveCmd: opts.serveCmd,
         start: Boolean(opts.start),
+        replace: Boolean(opts.replace),
         summary: opts.summary,
         thumbnail: opts.thumbnail !== false,
         thumbnailFile: typeof opts.thumbnail === "string" ? opts.thumbnail : undefined,
@@ -2324,7 +2368,7 @@ previewListCommand
 
 const previewCloseCommand = previewCommand
   .command("close")
-  .description("Close a preview: stop its local client and revoke it")
+  .description("Close a preview: stop its local client and the site `open --start` started for it, and revoke it")
   .argument("<previewId>", "Preview ID (from `instafy preview list`)");
 
 addSpaceOption(previewCloseCommand, "Space UUID (defaults to .instafy/space.json or SPACE_ID)");
@@ -2345,7 +2389,7 @@ previewCloseCommand
         console.log(JSON.stringify(result, null, 2));
         return;
       }
-      console.log(kleur.green(`Preview closed: ${result.previewId}`));
+      console.log(kleur.green(`Preview closed: ${result.previewId}${result.siteStopped ? "; its site was stopped" : ""}`));
     } catch (error) {
       exitWithPreviewError(error);
     }
@@ -2852,11 +2896,22 @@ conversationShowCommand.action(async (targetParts, opts) => {
 
 
 export async function runCli(argv: string[] = process.argv) {
+  // `instafy mcp` runs each tool call as a child of this CLI and reads the child's error line from
+  // stderr. This line marks where the CLI's own output starts, after anything Node or a NODE_OPTIONS
+  // preload wrote first.
+  const stderrMark = process.env.INSTAFY_MCP_STDERR_MARK;
+  if (stderrMark) process.stderr.write(`${stderrMark}\n`);
   if (argv.length <= 2) {
     program.outputHelp();
     return;
   }
   const args = argv.slice(2);
+  if (args[0] === "mcp") {
+    // The MCP server owns stdout for JSON-RPC framing, so it is dispatched before commander, which
+    // would otherwise be free to write help or a version banner there.
+    process.exitCode = await runMcpServer(args.slice(1), pkg.version);
+    return;
+  }
   if (args[0] === "bind") {
     // Every argument after "bind" goes to the binder unchanged (its own --help, --json, --dry-run, ...).
     process.exitCode = await runBind(args.slice(1));

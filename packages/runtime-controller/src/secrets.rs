@@ -1,10 +1,15 @@
 use std::str::FromStr;
 
+#[cfg(test)]
+#[path = "secrets_initialization_tests.rs"]
+mod initialization_tests;
+
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
+use runtime_contracts::proxy_route::is_proxy_route_env_key;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use tokio_postgres::error::SqlState;
@@ -19,9 +24,14 @@ use crate::agent::{
     verify_agent_token_with_scopes,
 };
 use crate::auth::authenticate_request;
+use crate::claude_material::{
+    claude_credential_refused, is_claude_secret_value, is_refused_secret, is_reserved_secret_name,
+};
 use crate::config::PgPool;
+use crate::credential_keys::CredentialKeyRing;
 use crate::model_defaults::{resolve_agent_model_for_provider, DEFAULT_MANAGED_AI_PROVIDER_ID};
 use crate::projects::load_project_record;
+use crate::typed_sql::typed;
 use crate::{
     bad_request, ensure_project_access, ensure_project_write_access, internal_error, not_found,
     unauthorized, ApiError, AppState,
@@ -30,6 +40,10 @@ use crate::{
 /// The job secret that carries the managed chat reasoning effort to the
 /// runtime (see `apply_managed_ai_env_overrides`).
 const MANAGED_AI_REASONING_EFFORT_ENV: &str = "CODEX_MANAGED_AI_REASONING_EFFORT";
+
+/// The error code of the 400 that refuses a value under one of the proxy
+/// route's names (`runtime_contracts::proxy_route`).
+const PROXY_ROUTE_NAME_REFUSED_CODE: &str = "proxy_route_name_reserved";
 
 const SECRET_NAME_MAX_LEN: usize = 64;
 const SECRET_DESCRIPTION_MAX_LEN: usize = 800;
@@ -47,6 +61,11 @@ struct ProjectSecretListItem {
     revoked_at: Option<String>,
     created_at: String,
     updated_at: String,
+    /// Present, and true, only for a secret the credential guard refuses: its
+    /// name is reserved or its value is a Claude sign-in. Such a secret is
+    /// never delivered, and Studio asks for it to be removed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    refused: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -105,6 +124,7 @@ struct AgentSecretsResponse {
     env: JsonValue,
     inventory: Vec<AgentSecretInventoryItem>,
     runtime_settings: runtime_contracts::multi_agent::AgentRuntimeSettings,
+    research_budget_token: Option<String>,
 }
 
 pub(crate) fn router() -> Router<AppState> {
@@ -178,8 +198,104 @@ fn normalize_secret_value(value: &str) -> Result<String, (StatusCode, Json<ApiEr
     Ok(trimmed.to_string())
 }
 
-async fn ensure_project_secrets_table(pool: &PgPool) -> anyhow::Result<()> {
-    let connection = pool.get().await?;
+/// Whether the credential guard refuses a stored secret, judged as
+/// `agent_secrets` judges it. The value is opened here, inside the controller,
+/// and never returned. A row no configured key opens, or whose value is not
+/// UTF-8, is judged by its name alone and logged by its id.
+fn stored_secret_is_refused(
+    keys: Option<&CredentialKeyRing>,
+    secret_id: Uuid,
+    name: &str,
+    nonce_b64: &str,
+    ciphertext_b64: &str,
+) -> bool {
+    if is_reserved_secret_name(name) {
+        return true;
+    }
+    let Some(keys) = keys else {
+        return false;
+    };
+    let value = keys
+        .open(nonce_b64, ciphertext_b64)
+        .ok()
+        .and_then(|plaintext| String::from_utf8(plaintext).ok());
+    if value.is_none() {
+        tracing::warn!(
+            %secret_id,
+            "could not read a project secret to check it for a Claude sign-in"
+        );
+    }
+    is_refused_secret(name, value.as_deref())
+}
+
+/// Whether a project secret's name is one of the proxy route's
+/// (`runtime_contracts::proxy_route`) once `normalize_secret_name` has trimmed
+/// it, turned its spaces and hyphens into `_` and upper-cased it. A turn's
+/// model traffic and its proxy grant go wherever those variables point, so no
+/// value is saved under one of these names and a secret stored under one
+/// earlier is never delivered.
+fn is_proxy_route_secret_name(name: &str) -> bool {
+    is_proxy_route_env_key(&name.trim().replace([' ', '-'], "_"))
+}
+
+/// The 400 that refuses a value under one of the proxy route's names, which it
+/// names as `normalize_secret_name` writes it.
+fn proxy_route_name_refused(name: &str) -> (StatusCode, Json<ApiError>) {
+    let name = name.trim().replace([' ', '-'], "_").to_ascii_uppercase();
+    (
+        StatusCode::BAD_REQUEST,
+        Json(ApiError {
+            message: format!(
+                "{name} is reserved: Instafy uses it in every turn to send the AI's requests \
+                 through Instafy. Save your value under another name, such as APP_{name}."
+            ),
+            code: Some(PROXY_ROUTE_NAME_REFUSED_CODE.to_string()),
+            details: None,
+        }),
+    )
+}
+
+/// Opens a secret granted to a job, or gives `None` for one that is never
+/// delivered: one named after the proxy route, or one the credential guard
+/// refuses, which is a reserved name or a value that is Claude sign-in
+/// material. Either name is skipped before anything is decrypted. A skipped
+/// secret is logged by its id and name only.
+fn open_deliverable_secret(
+    keys: &CredentialKeyRing,
+    secret_id: Uuid,
+    name: &str,
+    nonce_b64: &str,
+    ciphertext_b64: &str,
+) -> Result<Option<String>, (StatusCode, Json<ApiError>)> {
+    if is_proxy_route_secret_name(name) {
+        tracing::debug!(
+            %secret_id,
+            secret_name = %name,
+            "not delivering a project secret named after the proxy route"
+        );
+        return Ok(None);
+    }
+    if !is_reserved_secret_name(name) {
+        let plaintext = keys.open(nonce_b64, ciphertext_b64).map_err(|error| {
+            internal_error(format!("failed to decrypt secret payload: {error}"))
+        })?;
+        let value = String::from_utf8(plaintext)
+            .map_err(|_| internal_error("secret payload must be utf-8"))?;
+        if !is_claude_secret_value(&value) {
+            return Ok(Some(value));
+        }
+    }
+    tracing::warn!(
+        %secret_id,
+        secret_name = %name,
+        "not delivering a project secret that holds a Claude sign-in"
+    );
+    Ok(None)
+}
+
+async fn ensure_project_secrets_table(
+    connection: &impl tokio_postgres::GenericClient,
+) -> anyhow::Result<()> {
     connection
         .batch_execute(
             "
@@ -197,6 +313,11 @@ async fn ensure_project_secrets_table(pool: &PgPool) -> anyhow::Result<()> {
               updated_at timestamptz not null default now()
             );
 
+            -- Acquire the strongest relation lock before CREATE INDEX's weaker
+            -- lock, so concurrent readers can finish writing without an upgrade cycle.
+            alter table project_secrets enable row level security;
+            revoke all privileges on table project_secrets from anon, authenticated;
+
             create unique index if not exists project_secrets_unique
               on project_secrets (project_id, user_id, name)
               where revoked_at is null;
@@ -204,17 +325,15 @@ async fn ensure_project_secrets_table(pool: &PgPool) -> anyhow::Result<()> {
             create unique index if not exists project_secrets_unique_project
               on project_secrets (project_id, name)
               where revoked_at is null;
-
-            alter table project_secrets enable row level security;
-            revoke all privileges on table project_secrets from anon, authenticated;
             ",
         )
         .await?;
     Ok(())
 }
 
-async fn ensure_project_secret_grants_table(pool: &PgPool) -> anyhow::Result<()> {
-    let connection = pool.get().await?;
+async fn ensure_project_secret_grants_table(
+    connection: &impl tokio_postgres::GenericClient,
+) -> anyhow::Result<()> {
     connection
         .batch_execute(
             "
@@ -233,8 +352,9 @@ async fn ensure_project_secret_grants_table(pool: &PgPool) -> anyhow::Result<()>
     Ok(())
 }
 
-async fn ensure_project_secret_handle_grants_table(pool: &PgPool) -> anyhow::Result<()> {
-    let connection = pool.get().await?;
+async fn ensure_project_secret_handle_grants_table(
+    connection: &impl tokio_postgres::GenericClient,
+) -> anyhow::Result<()> {
     connection
         .batch_execute(
             "
@@ -253,11 +373,88 @@ async fn ensure_project_secret_handle_grants_table(pool: &PgPool) -> anyhow::Res
     Ok(())
 }
 
-pub(crate) async fn ensure_secret_tables(pool: &PgPool) -> anyhow::Result<()> {
-    ensure_project_secrets_table(pool).await?;
-    ensure_project_secret_grants_table(pool).await?;
-    ensure_project_secret_handle_grants_table(pool).await?;
+async fn create_secret_tables(transaction: &tokio_postgres::Transaction<'_>) -> anyhow::Result<()> {
+    ensure_project_secrets_table(transaction).await?;
+    ensure_project_secret_grants_table(transaction).await?;
+    ensure_project_secret_handle_grants_table(transaction).await?;
     Ok(())
+}
+
+async fn lock_secret_table_initialization(
+    transaction: &tokio_postgres::Transaction<'_>,
+) -> anyhow::Result<()> {
+    transaction
+        .query_one(
+            "select pg_advisory_xact_lock(hashtextextended('instafy:secret-tables', 0))",
+            &[],
+        )
+        .await?;
+    Ok(())
+}
+
+/// Set once this process has created and hardened the secret tables for a
+/// runtime's secrets request. Every job asks for its secrets, and the schema
+/// pass takes a connection, a lock and `ALTER TABLE`'s lock on
+/// `project_secrets`: eight round trips and a moment where no request can read
+/// a secret. Once per process keeps the hardening without that cost on every turn.
+static AGENT_SECRET_TABLES_READY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+async fn ensure_secret_tables_once_for_agents(pool: &PgPool) -> anyhow::Result<()> {
+    use std::sync::atomic::Ordering;
+    if AGENT_SECRET_TABLES_READY.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    ensure_secret_tables(pool).await?;
+    AGENT_SECRET_TABLES_READY.store(true, Ordering::Release);
+    Ok(())
+}
+
+pub(crate) async fn ensure_secret_tables(pool: &PgPool) -> anyhow::Result<()> {
+    let mut connection = pool.get().await?;
+    let transaction = connection.transaction().await?;
+    lock_secret_table_initialization(&transaction).await?;
+    create_secret_tables(&transaction).await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+async fn secret_tables_exist(
+    transaction: &tokio_postgres::Transaction<'_>,
+) -> anyhow::Result<bool> {
+    // Scan the catalog: a table-free to_regclass lookup can retain negative
+    // relation-cache entries after waiting for another initializer to commit.
+    Ok(transaction
+        .query_one(
+            "select count(*) = 3 from pg_class
+             where relname in ('project_secrets', 'project_secret_agent_grants',
+                               'project_secret_agent_handle_grants')
+               and relkind in ('r', 'p') and pg_table_is_visible(oid)",
+            &[],
+        )
+        .await?
+        .get(0))
+}
+
+/// Called after project authorization and before any secret query. An undefined
+/// table aborts PostgreSQL's transaction, so creating it on another connection
+/// cannot make a retry in that transaction work. Initialize atomically here,
+/// without taking DDL locks on every request once the tables exist.
+async fn ensure_secret_tables_for_request(
+    transaction: &tokio_postgres::Transaction<'_>,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    async {
+        if !secret_tables_exist(transaction).await? {
+            lock_secret_table_initialization(transaction).await?;
+            // Another first request may have committed the schema while we waited.
+            if !secret_tables_exist(transaction).await? {
+                create_secret_tables(transaction).await?;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    }
+    .await
+    .map_err(|error| internal_error(format!("failed to initialize secret tables: {error}")))
 }
 
 fn normalize_agent_handles(values: &[String]) -> Result<Vec<String>, (StatusCode, Json<ApiError>)> {
@@ -321,39 +518,21 @@ async fn list_project_secrets(
 
     let project = load_project_record(&transaction, &project_id).await?;
     ensure_project_access(&transaction, &project, &access_context, None).await?;
+    ensure_secret_tables_for_request(&transaction).await?;
 
-    let attempt_list = || async {
-        transaction
-            .query(
-                "select id, name, description, last_used_at, revoked_at, created_at, updated_at
-                 from project_secrets
-                 where project_id = $1 and revoked_at is null
-                 order by created_at desc",
-                &[&project_id],
-            )
-            .await
-    };
+    let rows = transaction
+        .query(
+            "select id, name, description, last_used_at, revoked_at, created_at, updated_at,
+                    nonce_b64, ciphertext_b64
+             from project_secrets
+             where project_id = $1 and revoked_at is null
+             order by created_at desc",
+            &[&project_id],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to list secrets: {error}")))?;
 
-    let rows = match attempt_list().await {
-        Ok(rows) => rows,
-        Err(error) => {
-            if error
-                .as_db_error()
-                .map(|db| db.code() == &SqlState::UNDEFINED_TABLE)
-                .unwrap_or(false)
-            {
-                ensure_secret_tables(&state.pool).await.map_err(|err| {
-                    internal_error(format!("failed to create secrets table: {err}"))
-                })?;
-                attempt_list().await.map_err(|err| {
-                    internal_error(format!("failed to list secrets after ensure: {err}"))
-                })?
-            } else {
-                return Err(internal_error(format!("failed to list secrets: {error}")));
-            }
-        }
-    };
-
+    let keys = state.config.credential_keys.as_ref();
     let mut secret_ids: Vec<Uuid> = Vec::new();
     let mut base: Vec<(Uuid, ProjectSecretListItem)> = Vec::new();
     for row in rows {
@@ -364,6 +543,9 @@ async fn list_project_secrets(
         let revoked_at: Option<DateTime<Utc>> = row.get("revoked_at");
         let created_at: DateTime<Utc> = row.get("created_at");
         let updated_at: DateTime<Utc> = row.get("updated_at");
+        let nonce_b64: String = row.get("nonce_b64");
+        let ciphertext_b64: String = row.get("ciphertext_b64");
+        let refused = stored_secret_is_refused(keys, id, &name, &nonce_b64, &ciphertext_b64);
         secret_ids.push(id);
         base.push((
             id,
@@ -377,6 +559,7 @@ async fn list_project_secrets(
                 revoked_at: revoked_at.map(|dt| dt.to_rfc3339()),
                 created_at: created_at.to_rfc3339(),
                 updated_at: updated_at.to_rfc3339(),
+                refused,
             },
         ));
     }
@@ -418,39 +601,16 @@ async fn list_project_secrets(
     }
 
     // Handle grants (preferred).
-    let attempt_handle_grants = || async {
-        transaction
-            .query(
-                "select secret_id, agent_handle
-                 from project_secret_agent_handle_grants
-                 where secret_id = any($1::uuid[])
-                 order by agent_handle asc",
-                &[&secret_ids],
-            )
-            .await
-    };
-
-    let handle_grants = match attempt_handle_grants().await {
-        Ok(rows) => rows,
-        Err(error) => {
-            if error
-                .as_db_error()
-                .map(|db| db.code() == &SqlState::UNDEFINED_TABLE)
-                .unwrap_or(false)
-            {
-                ensure_secret_tables(&state.pool).await.map_err(|err| {
-                    internal_error(format!("failed to create secrets tables: {err}"))
-                })?;
-                attempt_handle_grants().await.map_err(|err| {
-                    internal_error(format!("failed to load handle grants after ensure: {err}"))
-                })?
-            } else {
-                return Err(internal_error(format!(
-                    "failed to load secret handle grants: {error}"
-                )));
-            }
-        }
-    };
+    let handle_grants = transaction
+        .query(
+            "select secret_id, agent_handle
+             from project_secret_agent_handle_grants
+             where secret_id = any($1::uuid[])
+             order by agent_handle asc",
+            &[&secret_ids],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to load secret handle grants: {error}")))?;
 
     for row in handle_grants {
         let secret_id: Uuid = row.get("secret_id");
@@ -498,6 +658,14 @@ async fn create_project_secret(
     let name = normalize_secret_name(&body.name)?;
     let description = normalize_optional_description(body.description)?;
     let value = normalize_secret_value(&body.value)?;
+    // The credential guard: no Claude sign-in is stored, under the reserved
+    // name or as any secret's value. API keys stay allowed under any other name.
+    if is_reserved_secret_name(&name) || is_claude_secret_value(&value) {
+        return Err(claude_credential_refused());
+    }
+    if is_proxy_route_secret_name(&name) {
+        return Err(proxy_route_name_refused(&name));
+    }
 
     let keys = state
         .config
@@ -521,6 +689,7 @@ async fn create_project_secret(
 
     let project = load_project_record(&transaction, &project_id).await?;
     ensure_project_write_access(&transaction, &project, &context, None).await?;
+    ensure_secret_tables_for_request(&transaction).await?;
 
     let mut agent_handles = normalize_agent_handles(&body.agent_handles)?;
     if agent_handles.is_empty() && !body.agent_ids.is_empty() {
@@ -561,90 +730,47 @@ async fn create_project_secret(
 
     let secret_id = Uuid::new_v4();
 
-    let attempt_duplicate_check = || async {
-        transaction
-            .query_opt(
-                "select id from project_secrets where project_id = $1 and name = $2 and revoked_at is null limit 1",
-                &[&project_id, &name],
-            )
-            .await
-    };
-
-    match attempt_duplicate_check().await {
-        Ok(Some(_)) => return Err(bad_request("secret name already exists")),
-        Ok(None) => {}
-        Err(error) => {
-            if error
-                .as_db_error()
-                .map(|db| db.code() == &SqlState::UNDEFINED_TABLE)
-                .unwrap_or(false)
-            {
-                ensure_secret_tables(&state.pool).await.map_err(|err| {
-                    internal_error(format!("failed to create secrets tables: {err}"))
-                })?;
-                if attempt_duplicate_check()
-                    .await
-                    .map_err(|err| {
-                        internal_error(format!("failed to check secret name after ensure: {err}"))
-                    })?
-                    .is_some()
-                {
-                    return Err(bad_request("secret name already exists"));
-                }
-            } else {
-                return Err(internal_error(format!(
-                    "failed to check secret name: {error}"
-                )));
-            }
-        }
+    if transaction
+        .query_opt(
+            "select id from project_secrets where project_id = $1 and name = $2 and revoked_at is null limit 1",
+            &[&project_id, &name],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to check secret name: {error}")))?
+        .is_some()
+    {
+        return Err(bad_request("secret name already exists"));
     }
 
-    let attempt_insert = || async {
-        transaction
-            .execute(
-                "insert into project_secrets (
-                     id, project_id, user_id, name, description, nonce_b64, ciphertext_b64
-                 ) values ($1, $2, $3, $4, $5, $6, $7)",
-                &[
-                    &secret_id,
-                    &project_id,
-                    &user_id,
-                    &name,
-                    &description,
-                    &nonce_b64,
-                    &ciphertext_b64,
-                ],
-            )
-            .await
-    };
-
-    match attempt_insert().await {
-        Ok(_) => {}
-        Err(error) => {
+    transaction
+        .execute(
+            "insert into project_secrets (
+                 id, project_id, user_id, name, description, nonce_b64, ciphertext_b64
+             ) values ($1, $2, $3, $4, $5, $6, $7)",
+            &[
+                &secret_id,
+                &project_id,
+                &user_id,
+                &name,
+                &description,
+                &nonce_b64,
+                &ciphertext_b64,
+            ],
+        )
+        .await
+        .map_err(|error| {
             if error
-                .as_db_error()
-                .map(|db| db.code() == &SqlState::UNDEFINED_TABLE)
-                .unwrap_or(false)
-            {
-                ensure_secret_tables(&state.pool).await.map_err(|err| {
-                    internal_error(format!("failed to create secrets tables: {err}"))
-                })?;
-                attempt_insert().await.map_err(|err| {
-                    internal_error(format!("failed to insert secret after ensure: {err}"))
-                })?;
-            } else if error
                 .as_db_error()
                 .map(|db| db.code() == &SqlState::UNIQUE_VIOLATION)
                 .unwrap_or(false)
             {
-                return Err(bad_request("secret name already exists"));
+                bad_request("secret name already exists")
             } else {
-                return Err(internal_error(format!("failed to insert secret: {error}")));
+                internal_error(format!("failed to insert secret: {error}"))
             }
-        }
-    }
+        })?;
 
-    let attempt_insert_grants = || async {
+    async {
         for handle in agent_handles.iter() {
             transaction
                 .execute(
@@ -656,29 +782,9 @@ async fn create_project_secret(
                 .await?;
         }
         Ok::<(), tokio_postgres::Error>(())
-    };
-
-    match attempt_insert_grants().await {
-        Ok(_) => {}
-        Err(error) => {
-            if error
-                .as_db_error()
-                .map(|db| db.code() == &SqlState::UNDEFINED_TABLE)
-                .unwrap_or(false)
-            {
-                ensure_secret_tables(&state.pool).await.map_err(|err| {
-                    internal_error(format!("failed to create secrets tables: {err}"))
-                })?;
-                attempt_insert_grants().await.map_err(|err| {
-                    internal_error(format!("failed to insert grants after ensure: {err}"))
-                })?;
-            } else {
-                return Err(internal_error(format!(
-                    "failed to insert secret grants: {error}"
-                )));
-            }
-        }
     }
+    .await
+    .map_err(|error| internal_error(format!("failed to insert secret grants: {error}")))?;
 
     transaction
         .commit()
@@ -715,6 +821,9 @@ async fn update_project_secret(
         .as_deref()
         .map(normalize_secret_value)
         .transpose()?;
+    if value.as_deref().is_some_and(is_claude_secret_value) {
+        return Err(claude_credential_refused());
+    }
 
     let keys = state
         .config
@@ -744,48 +853,50 @@ async fn update_project_secret(
 
     let project = load_project_record(&transaction, &project_id).await?;
     ensure_project_write_access(&transaction, &project, &context, None).await?;
+    ensure_secret_tables_for_request(&transaction).await?;
 
-    let attempt_update = || async {
-        transaction
+    // An update carries no name, so a new value for a secret stored under the
+    // reserved name, or under one of the proxy route's, is refused by the name
+    // already stored.
+    if value.is_some() {
+        let stored_name = transaction
             .query_opt(
-                "update project_secrets
-                 set description = case when $3 then $4 else description end,
-                     nonce_b64 = coalesce($5, nonce_b64),
-                     ciphertext_b64 = coalesce($6, ciphertext_b64),
-                     updated_at = now()
-                 where id = $1 and project_id = $2 and revoked_at is null
-                 returning id, name, description, last_used_at, revoked_at, created_at, updated_at",
-                &[
-                    &secret_id,
-                    &project_id,
-                    &description_present,
-                    &description_next,
-                    &nonce_b64,
-                    &ciphertext_b64,
-                ],
+                "select name from project_secrets
+                 where id = $1 and project_id = $2 and revoked_at is null",
+                &[&secret_id, &project_id],
             )
             .await
-    };
-
-    let updated = match attempt_update().await {
-        Ok(updated) => updated,
-        Err(error) => {
-            if error
-                .as_db_error()
-                .map(|db| db.code() == &SqlState::UNDEFINED_TABLE)
-                .unwrap_or(false)
-            {
-                ensure_secret_tables(&state.pool).await.map_err(|err| {
-                    internal_error(format!("failed to create secrets tables: {err}"))
-                })?;
-                attempt_update().await.map_err(|err| {
-                    internal_error(format!("failed to update secret after ensure: {err}"))
-                })?
-            } else {
-                return Err(internal_error(format!("failed to update secret: {error}")));
-            }
+            .map_err(|error| internal_error(format!("failed to load secret: {error}")))?
+            .map(|row| row.get::<_, String>("name"));
+        if stored_name.as_deref().is_some_and(is_reserved_secret_name) {
+            return Err(claude_credential_refused());
         }
-    };
+        if let Some(name) = stored_name.filter(|name| is_proxy_route_secret_name(name)) {
+            return Err(proxy_route_name_refused(&name));
+        }
+    }
+
+    let updated = transaction
+        .query_opt(
+            "update project_secrets
+             set description = case when $3 then $4 else description end,
+                 nonce_b64 = coalesce($5, nonce_b64),
+                 ciphertext_b64 = coalesce($6, ciphertext_b64),
+                 updated_at = now()
+             where id = $1 and project_id = $2 and revoked_at is null
+             returning id, name, description, last_used_at, revoked_at, created_at, updated_at,
+                       nonce_b64, ciphertext_b64",
+            &[
+                &secret_id,
+                &project_id,
+                &description_present,
+                &description_next,
+                &nonce_b64,
+                &ciphertext_b64,
+            ],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to update secret: {error}")))?;
 
     let Some(row) = updated else {
         return Err(not_found("secret not found"));
@@ -838,7 +949,7 @@ async fn update_project_secret(
         }
 
         // Clear both legacy and handle grants, then re-insert handle grants.
-        let attempt_update_grants = || async {
+        async {
             transaction
                 .execute(
                     "delete from project_secret_agent_grants where secret_id = $1",
@@ -862,31 +973,9 @@ async fn update_project_secret(
                     .await?;
             }
             Ok::<(), tokio_postgres::Error>(())
-        };
-
-        match attempt_update_grants().await {
-            Ok(_) => {}
-            Err(error) => {
-                if error
-                    .as_db_error()
-                    .map(|db| db.code() == &SqlState::UNDEFINED_TABLE)
-                    .unwrap_or(false)
-                {
-                    ensure_secret_tables(&state.pool).await.map_err(|err| {
-                        internal_error(format!("failed to create secrets tables: {err}"))
-                    })?;
-                    attempt_update_grants().await.map_err(|err| {
-                        internal_error(format!(
-                            "failed to update secret grants after ensure: {err}"
-                        ))
-                    })?;
-                } else {
-                    return Err(internal_error(format!(
-                        "failed to update secret grants: {error}"
-                    )));
-                }
-            }
         }
+        .await
+        .map_err(|error| internal_error(format!("failed to update secret grants: {error}")))?;
     }
 
     let mut agent_id_out: Vec<String> = Vec::new();
@@ -911,36 +1000,13 @@ async fn update_project_secret(
         }
     }
 
-    let attempt_handle_grants = || async {
-        transaction
-            .query(
-                "select agent_handle from project_secret_agent_handle_grants where secret_id = $1 order by agent_handle asc",
-                &[&secret_id],
-            )
-            .await
-    };
-
-    let handle_grants = match attempt_handle_grants().await {
-        Ok(rows) => rows,
-        Err(error) => {
-            if error
-                .as_db_error()
-                .map(|db| db.code() == &SqlState::UNDEFINED_TABLE)
-                .unwrap_or(false)
-            {
-                ensure_secret_tables(&state.pool).await.map_err(|err| {
-                    internal_error(format!("failed to create secrets tables: {err}"))
-                })?;
-                attempt_handle_grants().await.map_err(|err| {
-                    internal_error(format!("failed to load secret grants after ensure: {err}"))
-                })?
-            } else {
-                return Err(internal_error(format!(
-                    "failed to load secret grants: {error}"
-                )));
-            }
-        }
-    };
+    let handle_grants = transaction
+        .query(
+            "select agent_handle from project_secret_agent_handle_grants where secret_id = $1 order by agent_handle asc",
+            &[&secret_id],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to load secret grants: {error}")))?;
 
     for row in handle_grants {
         let handle: String = row.get("agent_handle");
@@ -962,6 +1028,11 @@ async fn update_project_secret(
     let revoked_at: Option<DateTime<Utc>> = row.get("revoked_at");
     let created_at: DateTime<Utc> = row.get("created_at");
     let updated_at: DateTime<Utc> = row.get("updated_at");
+    let nonce_b64: String = row.get("nonce_b64");
+    let ciphertext_b64: String = row.get("ciphertext_b64");
+    // A secret stored before the guard keeps its mark after an edit of its
+    // description or grants, as the listing shows it.
+    let refused = stored_secret_is_refused(Some(keys), id, &name, &nonce_b64, &ciphertext_b64);
 
     Ok(Json(ProjectSecretListItem {
         id: id.to_string(),
@@ -973,6 +1044,7 @@ async fn update_project_secret(
         revoked_at: revoked_at.map(|dt| dt.to_rfc3339()),
         created_at: created_at.to_rfc3339(),
         updated_at: updated_at.to_rfc3339(),
+        refused,
     }))
 }
 
@@ -1003,6 +1075,7 @@ async fn revoke_project_secret(
 
     let project = load_project_record(&transaction, &project_id).await?;
     ensure_project_write_access(&transaction, &project, &context, None).await?;
+    ensure_secret_tables_for_request(&transaction).await?;
 
     let updated = transaction
         .execute(
@@ -1155,9 +1228,38 @@ async fn apply_credential_default_model(
 /// Resolved per-agent runtime overrides loaded from `user_agents`. `model` is
 /// provider-resolved; `reasoning_effort` is the raw per-agent value (one of
 /// minimal|low|medium|high, already normalized on write) or None to inherit.
+/// `provider` is the provider they belong to, the agent's first AI's: its
+/// `user_agents.provider`, with `assistant` read as the default credential's.
 struct AgentRuntimeOverrides {
     model: Option<String>,
     reasoning_effort: Option<String>,
+    provider: Option<String>,
+}
+
+/// The provider of the person's connection `credential_id`, as a job on it
+/// runs it (`credentials::provider_for_credential`); None when it cannot be
+/// read.
+async fn credential_provider(
+    transaction: &tokio_postgres::Transaction<'_>,
+    credential_id: Uuid,
+) -> Option<String> {
+    match transaction
+        .query_opt(
+            "select kind, metadata from user_credentials where id = $1",
+            &[&credential_id],
+        )
+        .await
+    {
+        Ok(row) => row.map(|row| {
+            let kind: String = row.get("kind");
+            let metadata: JsonValue = row.get::<_, PgJson<JsonValue>>("metadata").0;
+            crate::credentials::provider_for_credential(&kind, &metadata)
+        }),
+        Err(error) => {
+            tracing::warn!(?error, %credential_id, "could not load the job credential's provider");
+            None
+        }
+    }
 }
 
 fn read_agent_reasoning_effort(row: &tokio_postgres::Row) -> Option<String> {
@@ -1187,6 +1289,7 @@ async fn load_agent_model(
             return Ok(AgentRuntimeOverrides {
                 model: None,
                 reasoning_effort: None,
+                provider: None,
             });
         };
         let provider: String = row.get("provider");
@@ -1201,6 +1304,7 @@ async fn load_agent_model(
         return Ok(AgentRuntimeOverrides {
             model: resolve_agent_model_for_provider(&provider, model),
             reasoning_effort,
+            provider: Some(provider),
         });
     }
 
@@ -1208,6 +1312,7 @@ async fn load_agent_model(
         return Ok(AgentRuntimeOverrides {
             model: None,
             reasoning_effort: None,
+            provider: None,
         });
     };
     let trimmed = handle.trim().trim_start_matches('@').trim();
@@ -1215,6 +1320,7 @@ async fn load_agent_model(
         return Ok(AgentRuntimeOverrides {
             model: None,
             reasoning_effort: None,
+            provider: None,
         });
     }
 
@@ -1233,6 +1339,7 @@ async fn load_agent_model(
         return Ok(AgentRuntimeOverrides {
             model: None,
             reasoning_effort: None,
+            provider: None,
         });
     };
     let provider: String = row.get("provider");
@@ -1247,6 +1354,7 @@ async fn load_agent_model(
     Ok(AgentRuntimeOverrides {
         model: resolve_agent_model_for_provider(&provider, model),
         reasoning_effort,
+        provider: Some(provider),
     })
 }
 
@@ -1307,7 +1415,7 @@ async fn agent_secrets(
         .as_ref()
         .ok_or_else(|| internal_error("credential encryption key missing"))?;
 
-    if let Err(error) = ensure_secret_tables(&state.pool).await {
+    if let Err(error) = ensure_secret_tables_once_for_agents(&state.pool).await {
         tracing::warn!(
             ?error,
             "failed to ensure secret tables before agent secrets"
@@ -1328,13 +1436,13 @@ async fn agent_secrets(
         .await?;
 
     let row = transaction
-        .query_opt(
+        .query_typed_opt(
             "select id, status, leased_by_runtime_id, lease_expires_at, payload, credential_id,
-                    intent
+                    intent, run_id, engine
              from agent_jobs
              where id = $1 and project_id = $2
              for share",
-            &[&job_id, &project_id],
+            typed![&job_id, &project_id],
         )
         .await
         .map_err(|error| internal_error(format!("failed to load agent job: {error}")))?;
@@ -1356,6 +1464,11 @@ async fn agent_secrets(
     if lease_expires_at.is_none_or(|expires_at| expires_at <= Utc::now()) {
         return Err(unauthorized("job lease is no longer active"));
     }
+    // A local-engine turn gets no project secrets, Codex model settings or
+    // research budget token (crate::claude_code_lane).
+    if row.get::<_, Option<String>>("engine").is_some() {
+        return Err(crate::claude_code_lane::takes_no_secrets());
+    }
 
     // Resolve execution policy only after exact live-job authorization. Neither
     // prompt metadata nor granted environment variables can set this value.
@@ -1365,6 +1478,9 @@ async fn agent_secrets(
             .max_native_subagents
             .try_into()
             .map_err(internal_error)?,
+        research_budget: Some(
+            crate::research_budget::job_settings(&transaction, project_id, job_id).await?,
+        ),
     };
 
     let payload: JsonValue = row.get::<_, PgJson<JsonValue>>("payload").0;
@@ -1373,6 +1489,36 @@ async fn agent_secrets(
     let touch = body.touch.unwrap_or(true);
 
     let (user_id, agent_handle_raw, agent_id) = parse_agent_job_identity(&payload);
+    // A separate narrow credential lets isolated research workers reserve pages without
+    // receiving the model-facing prompt/dispatch or runtime registration credentials.
+    let research_subject = payload
+        .get("user_id")
+        .and_then(JsonValue::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .or(state.config.service_runtime_user_id);
+    let research_budget_token = match (research_subject, row.get::<_, Option<Uuid>>("run_id")) {
+        (Some(subject), Some(run_id)) => Some(
+            crate::tokens::mint_scoped_token_with_runtime_generation(
+                &state.config,
+                crate::tokens::ScopedTokenRequest {
+                    audience: runtime_id.to_string(),
+                    subject: subject.to_string(),
+                    project_id: project_id.to_string(),
+                    origin_id: None,
+                    runtime_id: Some(runtime_id.to_string()),
+                    protocol: None,
+                    scopes: vec![runtime_contracts::research::RESEARCH_RESERVE_SCOPE.to_string()],
+                    lease_id: claims.lease_id.map(|id| id.to_string()),
+                    run_id: Some(run_id.to_string()),
+                    prefer_runtime: None,
+                    ttl_seconds: Some(state.config.agent_token_ttl_seconds.max(3600)),
+                },
+                claims.runtime_generation,
+            )?
+            .token,
+        ),
+        _ => None,
+    };
     let agent_handle = agent_handle_raw
         .as_deref()
         .map(|value| value.trim().trim_start_matches('@').trim())
@@ -1394,6 +1540,7 @@ async fn agent_secrets(
             env: JsonValue::Object(env),
             inventory: Vec::new(),
             runtime_settings,
+            research_budget_token,
         }));
     }
 
@@ -1403,6 +1550,14 @@ async fn agent_secrets(
     let mut inventory_by_secret_id: std::collections::HashMap<Uuid, AgentSecretInventoryItem> =
         std::collections::HashMap::new();
 
+    // A job dispatch sent to one of its agent's backups runs that backup's own
+    // provider (crate::sign_in_room, docs/Local-Engine-Turns.md 11.20). The
+    // agent's model and reasoning effort belong to its first AI's provider, so
+    // they go with the job only when the backup is of that provider too; on
+    // another, the job takes the backup's default model below
+    // (`apply_credential_default_model`), as a job of an agent pinned to that
+    // connection with no model of its own does.
+    let backup_credential = crate::sign_in_room::job_backup_credential(&payload, credential_id);
     if let Some(user_id) = user_id.as_ref() {
         if let Ok(overrides) = load_agent_model(
             &transaction,
@@ -1412,6 +1567,22 @@ async fn agent_secrets(
         )
         .await
         {
+            let other_provider = match backup_credential {
+                Some(backup) => match credential_provider(&transaction, backup).await {
+                    Some(provider) => overrides.provider.as_deref() != Some(provider.as_str()),
+                    None => false,
+                },
+                None => false,
+            };
+            let overrides = if other_provider {
+                AgentRuntimeOverrides {
+                    model: None,
+                    reasoning_effort: None,
+                    provider: None,
+                }
+            } else {
+                overrides
+            };
             if let Some(model) = overrides.model {
                 env.entry("CODEX_MODEL".to_string())
                     .or_insert(JsonValue::String(model));
@@ -1469,11 +1640,11 @@ async fn agent_secrets(
             let description: Option<String> = row.get("description");
             let nonce_b64: String = row.get("nonce_b64");
             let ciphertext_b64: String = row.get("ciphertext_b64");
-            let plaintext = keys.open(&nonce_b64, &ciphertext_b64).map_err(|error| {
-                internal_error(format!("failed to decrypt secret payload: {error}"))
-            })?;
-            let value = String::from_utf8(plaintext)
-                .map_err(|_| internal_error("secret payload must be utf-8"))?;
+            let Some(value) =
+                open_deliverable_secret(keys, secret_id, &name, &nonce_b64, &ciphertext_b64)?
+            else {
+                continue;
+            };
             env.insert(name.clone(), JsonValue::String(value));
             inventory_by_secret_id
                 .insert(secret_id, AgentSecretInventoryItem { name, description });
@@ -1523,11 +1694,11 @@ async fn agent_secrets(
             let description: Option<String> = row.get("description");
             let nonce_b64: String = row.get("nonce_b64");
             let ciphertext_b64: String = row.get("ciphertext_b64");
-            let plaintext = keys.open(&nonce_b64, &ciphertext_b64).map_err(|error| {
-                internal_error(format!("failed to decrypt secret payload: {error}"))
-            })?;
-            let value = String::from_utf8(plaintext)
-                .map_err(|_| internal_error("secret payload must be utf-8"))?;
+            let Some(value) =
+                open_deliverable_secret(keys, secret_id, &name, &nonce_b64, &ciphertext_b64)?
+            else {
+                continue;
+            };
             env.insert(name.clone(), JsonValue::String(value));
             inventory_by_secret_id
                 .insert(secret_id, AgentSecretInventoryItem { name, description });
@@ -1562,6 +1733,7 @@ async fn agent_secrets(
         env: JsonValue::Object(env),
         inventory,
         runtime_settings,
+        research_budget_token,
     }))
 }
 
@@ -1572,6 +1744,14 @@ mod security_tests;
 #[cfg(test)]
 #[path = "secrets_managed_model_tests.rs"]
 mod managed_model_tests;
+
+#[cfg(test)]
+#[path = "secrets_claude_material_tests.rs"]
+mod claude_material_tests;
+
+#[cfg(test)]
+#[path = "secrets_proxy_route_tests.rs"]
+mod proxy_route_tests;
 
 #[cfg(test)]
 mod tests {

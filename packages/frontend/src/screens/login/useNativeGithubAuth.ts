@@ -8,9 +8,12 @@ import {
 } from "../../lib/desktopShell";
 import { Capacitor } from "@capacitor/core";
 import {
+  claimNativeAuthCallback,
   clearNativeAuthCallbackAttemptId,
   clearPendingNativeAuthAttempt,
   createPendingNativeAuthAttempt,
+  isNativeAuthCallbackClaimed,
+  isTokenPairNativeAuthCallback,
   NATIVE_AUTH_ERROR_EVENT,
   NATIVE_AUTH_PROVIDER_LABELS,
   NATIVE_AUTH_SUCCESS_EVENT,
@@ -19,11 +22,14 @@ import {
   type NativeAuthProvider,
   parseNativeAuthCallbackUrl,
   readNativeAuthCallbackAttemptId,
+  readNativeAuthCallbackParams,
   readPendingNativeAuthAttempt,
   readNativeAuthError,
+  releaseNativeAuthCallbackUrlClaims,
   resolveSupabaseRedirectTo,
   type PendingNativeAuthAttempt,
   writeNativeAuthCallbackAttemptId,
+  writeSignInReturnPath,
   writePendingNativeAuthAttempt,
   writeNativeAuthError,
 } from "../../auth/nativeAuth";
@@ -31,7 +37,8 @@ import { hasSupabaseConfig, supabase, supabaseAnonKey } from "../../lib/supabase
 import { describeExchangeError } from "../../auth/pkce";
 import { postAuthTelemetryEvent } from "../../services/runtimeController/authTelemetry";
 
-export const OAUTH_REDIRECT_TARGET_KEY = "instafy.login.oauthRedirectTarget";
+// How many desktop callbacks wait while another is being exchanged.
+const MAX_WAITING_DESKTOP_CALLBACKS = 3;
 
 // The OAuth providers the login page offers. Everything downstream of the
 // entry function -- pending attempts, deep links, telemetry metadata -- is
@@ -132,12 +139,17 @@ export function useNativeGithubAuth({
       nextMessage: string,
       metadata: Record<string, unknown> = {},
       telemetryMessage: string = nextMessage,
+      { keepPendingAttempt = false }: { keepPendingAttempt?: boolean } = {},
     ) => {
       const pendingAttempt = readPendingNativeAuthAttempt();
       clearNativeAuthCallbackAttemptId();
-      clearPendingNativeAuthAttempt();
+      if (!keepPendingAttempt) {
+        clearPendingNativeAuthAttempt();
+      }
       clearNativeAuthLaunchState();
-      writeNativeAuthError(nextMessage);
+      // This page shows the error now; a stored copy would show it again on the
+      // next visit to the login page, after any later sign-in.
+      writeNativeAuthError(null);
       setAwaitingBrowser(null);
       setError(nextMessage);
       setPendingProvider(null);
@@ -149,7 +161,7 @@ export function useNativeGithubAuth({
 
   const completePendingGithubLoginAttempt = useCallback(
     (
-      completionMethod: "exchange_code_for_session" | "set_session",
+      completionMethod: "exchange_code_for_session",
       nextUserEmail: string | null,
     ) => {
       const pendingAttempt = readPendingNativeAuthAttempt();
@@ -215,7 +227,13 @@ export function useNativeGithubAuth({
       return;
     }
     clearNativeAuthCallbackAttemptId();
-    clearPendingNativeAuthAttempt();
+    // This page keeps no copy of a failure it shows, so a stored one now
+    // comes from the app-wide native handler or was left by an older build.
+    // On desktop it must still not end a sign-in that is pending: the code
+    // that sign-in is waiting for can still arrive.
+    if (!isDesktopShell()) {
+      clearPendingNativeAuthAttempt();
+    }
     writeNativeAuthError(null);
     setError(nativeAuthError);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -241,6 +259,9 @@ export function useNativeGithubAuth({
       clearNativeAuthCallbackAttemptId();
       clearPendingNativeAuthAttempt();
       clearNativeAuthLaunchState();
+      // AuthProvider stores the error for a login page that is not open; this
+      // one is, and shows it now.
+      writeNativeAuthError(null);
       setAwaitingBrowser(null);
       setError(message);
       setPendingProvider(null);
@@ -334,35 +355,21 @@ export function useNativeGithubAuth({
     const nativePluginsAvailable = Boolean(appPlugin && nativeAuthBridgePlugin);
 
     let cancelled = false;
-    const handled = new Set<string>();
     let inFlight = false;
+    // Desktop callbacks that arrived while another was being exchanged. The
+    // shell hands each callback over once, so one dropped here is lost.
+    const waitingDesktopCallbacks: string[] = [];
     let bridgeListener: DirectPluginListenerHandle | null = null;
     let appUrlListener: DirectPluginListenerHandle | null = null;
     let resumeListener: DirectPluginListenerHandle | null = null;
     let resumeDrainTimeout: number | null = null;
 
-    const extractAuthParam = (
-      url: URL,
-      hashParams: URLSearchParams,
-      key: string,
-    ): string | null => {
-      const fromSearch = url.searchParams.get(key);
-      if (typeof fromSearch === "string" && fromSearch.trim().length > 0) {
-        return fromSearch.trim();
-      }
-      const fromHash = hashParams.get(key);
-      if (typeof fromHash === "string" && fromHash.trim().length > 0) {
-        return fromHash.trim();
-      }
-      return null;
-    };
-
-    const handleCallbackUrl = async (rawUrl: string) => {
+    const handleCallbackUrl = async (rawUrl: string, transport: "desktop" | "native") => {
       if (cancelled) {
         return;
       }
       const trimmed = (rawUrl ?? "").trim();
-      if (!trimmed || handled.has(trimmed) || inFlight) {
+      if (!trimmed || (inFlight && transport === "native")) {
         return;
       }
 
@@ -370,27 +377,56 @@ export function useNativeGithubAuth({
       if (!parsed) {
         return;
       }
+      const { code, accessToken, refreshToken, oauthError } = readNativeAuthCallbackParams(parsed);
+      // Session tokens instead of a code: see isTokenPairNativeAuthCallback.
+      // Checked before the claim, so neither this handler nor AuthProvider's
+      // acts on it.
+      if (isTokenPairNativeAuthCallback({ code, accessToken, refreshToken, oauthError })) {
+        return;
+      }
 
       const pendingAttempt = readPendingNativeAuthAttempt();
+      // Any page or app can open instafy://auth. So on desktop a callback is
+      // acted on only while a sign-in this app started is pending, and only
+      // when it is what that sign-in returns: a PKCE code, which only this
+      // app's verifier can exchange, or the provider's refusal. A callback
+      // with no sign-in pending would let whoever opened the link sign this
+      // app in or out. It is dropped unclaimed and without a message, since
+      // its contents are the sender's.
+      if (transport === "desktop" && (!pendingAttempt || (!code && !oauthError))) {
+        return;
+      }
+      if (inFlight) {
+        // A desktop callback: keep it until the exchange in progress settles.
+        // Bounded, and the newest kept, since the person's own code is the
+        // one that arrives last.
+        if (!isNativeAuthCallbackClaimed(parsed) && !waitingDesktopCallbacks.includes(trimmed)) {
+          waitingDesktopCallbacks.push(trimmed);
+          if (waitingDesktopCallbacks.length > MAX_WAITING_DESKTOP_CALLBACKS) {
+            waitingDesktopCallbacks.shift();
+          }
+        }
+        return;
+      }
+      if (!claimNativeAuthCallback(parsed)) {
+        return;
+      }
       if (pendingAttempt?.attemptId) {
         writeNativeAuthCallbackAttemptId(pendingAttempt.attemptId);
       }
       const provider = nativeAuthAttemptProvider(pendingAttempt);
       const kind = (event: string) => `auth.login.${provider}.${event}`;
+      // On desktop a failed callback shows its error but leaves the sign-in
+      // pending, also across a reload of this page: the refusal or the code
+      // that would not exchange may come from another browser tab, or from
+      // whoever opened the link, and the code this sign-in is waiting for can
+      // still follow. The attempt ends on success, when a sign-in starts or
+      // the page resets for another way of signing in, or 30 minutes after
+      // it started.
+      const failureOptions = { keepPendingAttempt: transport === "desktop" };
 
       inFlight = true;
-      handled.add(trimmed);
       try {
-        const hash = parsed.hash.startsWith("#") ? parsed.hash.slice(1) : parsed.hash;
-        const hashParams = new URLSearchParams(hash);
-        const code = extractAuthParam(parsed, hashParams, "code");
-        const accessToken = extractAuthParam(parsed, hashParams, "access_token");
-        const refreshToken = extractAuthParam(parsed, hashParams, "refresh_token");
-        const oauthError =
-          extractAuthParam(parsed, hashParams, "error_description") ??
-          extractAuthParam(parsed, hashParams, "error") ??
-          null;
-
         postGithubAuthTelemetry(kind("callback_received"), "info", null, pendingAttempt, {
           hasCode: Boolean(code),
           hasAccessToken: Boolean(accessToken),
@@ -408,6 +444,7 @@ export function useNativeGithubAuth({
               source: "login_page_direct_plugins",
             },
             oauthError,
+            failureOptions,
           );
           return;
         }
@@ -422,31 +459,14 @@ export function useNativeGithubAuth({
                 phase: "exchange_code_for_session",
                 source: "login_page_direct_plugins",
               },
+              undefined,
+              failureOptions,
             );
             return;
           }
           completePendingGithubLoginAttempt(
             "exchange_code_for_session",
             result.data.user?.email ?? result.data.session?.user?.email ?? null,
-          );
-          return;
-        }
-
-        if (accessToken && refreshToken) {
-          const result = await supabase.auth.setSession({
-            access_token: accessToken,
-            refresh_token: refreshToken,
-          });
-          if (result.error) {
-            failPendingGithubLoginAttempt(kind("session_failed"), result.error.message, {
-              phase: "set_session",
-              source: "login_page_direct_plugins",
-            });
-            return;
-          }
-          completePendingGithubLoginAttempt(
-            "set_session",
-            result.data.session?.user?.email ?? result.data.user?.email ?? null,
           );
           return;
         }
@@ -461,12 +481,26 @@ export function useNativeGithubAuth({
         );
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        failPendingGithubLoginAttempt(kind("callback_handler_failed"), message, {
-          phase: "callback_handler",
-          source: "login_page_direct_plugins",
-        });
+        failPendingGithubLoginAttempt(
+          kind("callback_handler_failed"),
+          message,
+          {
+            phase: "callback_handler",
+            source: "login_page_direct_plugins",
+          },
+          undefined,
+          failureOptions,
+        );
       } finally {
         inFlight = false;
+        // Each waiting callback takes the full path again: after a sign-in
+        // completes, the gate drops the rest, since no attempt is pending.
+        while (!inFlight && !cancelled && waitingDesktopCallbacks.length > 0) {
+          const next = waitingDesktopCallbacks.shift();
+          if (next) {
+            void handleCallbackUrl(next, "desktop");
+          }
+        }
       }
     };
 
@@ -474,31 +508,32 @@ export function useNativeGithubAuth({
       const result = await nativeAuthBridgePlugin?.consumePendingUrl?.();
       const pendingUrl = typeof result?.url === "string" ? result.url.trim() : "";
       if (pendingUrl) {
-        await handleCallbackUrl(pendingUrl);
+        await handleCallbackUrl(pendingUrl, "native");
       }
     };
 
     // The desktop shell returns through the same instafy://auth callback, so
-    // it reuses handleCallbackUrl verbatim -- the parsing, the PKCE-or-token
-    // branch, and the telemetry are identical. Only the transport differs:
-    // an Electron IPC message rather than a Capacitor plugin event. Drain
-    // first, because the callback can land before this effect runs (the app
-    // may have been launched cold by the deep link, or been running with no
-    // window at all).
+    // it reuses handleCallbackUrl -- the parsing and the telemetry are
+    // identical. The transport differs (an Electron IPC message rather than a
+    // Capacitor plugin event), and desktop accepts less: only a code or a
+    // refusal, and only for a sign-in this app started. Drain first, because
+    // the callback can land before this effect runs (the app may have been
+    // launched cold by the deep link, or been running with no window at all).
     let desktopUnsubscribe: (() => void) | null = null;
     if (isDesktopShell() && desktopCanReceiveAuthCallback()) {
       desktopUnsubscribe = onDesktopAuthCallback((url) => {
-        void handleCallbackUrl(url);
+        void handleCallbackUrl(url, "desktop");
         // The shell parks every callback *and* sends it, so a live delivery
         // leaves a copy behind. Clear it, or the next mount of this page
         // drains a spent token and reports a failure over a good sign-in.
-        // handleCallbackUrl has already recorded the URL synchronously, so
-        // the drained value is deduplicated rather than replayed.
+        // The drained copy is discarded: handleCallbackUrl has already acted
+        // on this callback, kept it until the exchange in progress settles,
+        // or dropped it unclaimed.
         void consumeDesktopAuthCallback();
       });
       void consumeDesktopAuthCallback().then((pending) => {
         if (pending) {
-          void handleCallbackUrl(pending);
+          void handleCallbackUrl(pending, "desktop");
         }
       });
     }
@@ -509,16 +544,16 @@ export function useNativeGithubAuth({
       }
       bridgeListener = (await nativeAuthBridgePlugin.addListener?.("urlOpen", (event) => {
         const url = typeof event?.url === "string" ? event.url : "";
-        void handleCallbackUrl(url);
+        void handleCallbackUrl(url, "native");
       })) ?? null;
       await drainPendingBridgeUrl();
       const launchUrl = await appPlugin.getLaunchUrl?.();
       if (typeof launchUrl?.url === "string" && launchUrl.url.trim().length > 0) {
-        await handleCallbackUrl(launchUrl.url);
+        await handleCallbackUrl(launchUrl.url, "native");
       }
       appUrlListener = (await appPlugin.addListener?.("appUrlOpen", (event) => {
         const url = typeof event?.url === "string" ? event.url : "";
-        void handleCallbackUrl(url);
+        void handleCallbackUrl(url, "native");
       })) ?? null;
       resumeListener = (await appPlugin.addListener?.("resume", () => {
         if (resumeDrainTimeout !== null) {
@@ -568,6 +603,10 @@ export function useNativeGithubAuth({
       return;
     }
     resetNativeAuthState();
+    // A new sign-in supersedes a stored failure, so a remount of this page
+    // before the callback returns does not show it again.
+    writeNativeAuthError(null);
+    releaseNativeAuthCallbackUrlClaims();
     setError(null);
     setAwaitingBrowser(null);
     setPendingProvider(provider);
@@ -575,13 +614,9 @@ export function useNativeGithubAuth({
     try {
       const redirectTo = resolveSupabaseRedirectTo("/login");
       const queryParams = oauthLoginQueryParams(supabaseAnonKey);
-      if (redirectTarget.startsWith("/") && !redirectTarget.startsWith("//")) {
-        try {
-          window.sessionStorage?.setItem(OAUTH_REDIRECT_TARGET_KEY, redirectTarget);
-        } catch {
-          // ignore session storage failures
-        }
-      }
+      writeSignInReturnPath(redirectTarget, {
+        durable: Capacitor.isNativePlatform() || (isDesktopShell() && desktopCanReceiveAuthCallback()),
+      });
       if (Capacitor.isNativePlatform()) {
         const nativePlatform = Capacitor.getPlatform();
         nativeAttempt = createPendingNativeAuthAttempt(provider);
@@ -638,6 +673,10 @@ export function useNativeGithubAuth({
         if (!url) {
           throw new Error(`Unable to start ${providerLabel} login.`);
         }
+        // The callback returns through the handler above, which names its
+        // provider from the attempt; with none, Google was reported as GitHub.
+        nativeAttempt = createPendingNativeAuthAttempt(provider);
+        writePendingNativeAuthAttempt(nativeAttempt);
         await openDesktopExternalUrl(url);
         setAwaitingBrowser(provider);
         setPendingProvider(null);

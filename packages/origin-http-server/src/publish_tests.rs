@@ -823,7 +823,7 @@ fn n03_three_hundred_local_commits_publish_with_one_merge() {
         let index_file = sc.ws.join(".instafy/.git/n03-index");
         let env_index = index_file.to_string_lossy().to_string();
         let run = |args: &[&str], stdin: Option<&[u8]>| {
-            let mut command = std::process::Command::new("git");
+            let mut command = crate::test_support::plain_git();
             command
                 .current_dir(&sc.ws)
                 .env("GIT_INDEX_FILE", &env_index)
@@ -1422,65 +1422,6 @@ fn restoring_a_recovery_commit_keeps_a_legacy_chat_upload() {
     );
 }
 
-/// The old sync's `reset --mixed` left stale copies; a stop and a Desktop
-/// "Save as version" never publish them as reverts.
-#[test]
-fn stale_copies_from_the_old_align_are_never_published_as_reverts() {
-    for desktop in [false, true] {
-        let sc = Scenario::new(Options {
-            desktop,
-            ..Options::default()
-        });
-        // Remote moves: README edited, a file imported, logo deleted.
-        sc.push_other(
-            &[
-                (
-                    "README.md",
-                    Some(b"one\ntwo\nthree\nfour\nfive\nv2 from studio\n"),
-                ),
-                ("imported/lib.rs", Some(b"fn imported() {}\n")),
-                ("logo.bin", None),
-            ],
-            "Studio work",
-        );
-        // The old align: fetch, then reset --mixed onto the remote tip.
-        ig(&sc.ws, &["fetch", "-q", "origin"]);
-        ig(&sc.ws, &["reset", "-q", "--mixed", "origin/main"]);
-        // And a genuine edit after it.
-        sc.write("doc.md", b"alpha\nbeta\ngamma\ndelta\ngenuine\n");
-
-        if desktop {
-            let report = sc.publish(Selection::AllDirty);
-            assert_ne!(
-                report.git_sync_status,
-                SyncStatus::Unpublished,
-                "{report:?}"
-            );
-            assert!(sc.remote_file("doc.md").unwrap().contains("genuine"));
-        } else {
-            flush(&sc.ctx(true), false).unwrap();
-            refresh(&sc.ctx(true)).unwrap();
-        }
-        assert!(
-            sc.remote_file("README.md")
-                .unwrap()
-                .contains("v2 from studio"),
-            "desktop={desktop}: README reverted"
-        );
-        assert_eq!(
-            sc.remote_file("imported/lib.rs").as_deref(),
-            Some("fn imported() {}\n"),
-            "desktop={desktop}: import deleted"
-        );
-        assert!(
-            sc.remote_file("logo.bin").is_none(),
-            "desktop={desktop}: deletion undone"
-        );
-        assert!(sc.disk("README.md").unwrap().contains("v2 from studio"));
-        assert!(sc.ws.join("imported/lib.rs").exists());
-    }
-}
-
 /// A Desktop save that conflicts keeps the user's bytes in their folder.
 #[test]
 fn desktop_conflict_leaves_the_users_file_unchanged() {
@@ -1601,6 +1542,11 @@ fn single_tenant_revert_goes_through_the_index_and_stays_reverted() {
     assert_eq!(reverted.git_sync_status, SyncStatus::Published);
     assert_eq!(sc.remote_file("README.md").as_deref(), Some(README));
     assert_eq!(sc.disk("README.md").as_deref(), Some(README));
+    // History lists the Undo by the title of the version it undid.
+    assert_eq!(
+        git_in(&sc.remote, &["log", "-1", "--format=%B", "main"]).trim_end(),
+        format!("Undid \"instafy: agent sync\"\n\nThis reverts commit {commit}.")
+    );
     sc.publish(Selection::AllDirty);
     assert_eq!(sc.remote_file("README.md").as_deref(), Some(README));
     assert_eq!(
@@ -1626,6 +1572,85 @@ fn ignored_selected_paths_are_reported_and_the_rest_published() {
         .any(|entry| entry.path == "debug.log" && entry.reason == RejectReason::Ignored));
     assert_eq!(sc.remote_file("src/a.rs").as_deref(), Some("fn a() {}\n"));
     assert!(sc.remote_file("debug.log").is_none());
+}
+
+/// Files that a selection names in a nested repository are published as any
+/// other: git lists only its folder while nothing of it is saved, and one
+/// inside it makes no difference. What the selection does not name stays
+/// out, an ignored file is reported, and each `.git` stays where it is.
+#[test]
+fn selected_files_of_a_nested_repository_never_saved_are_published() {
+    let sc = Scenario::new(Options::default());
+    for folder in ["web", "web/deps/inner"] {
+        let nested = sc.ws.join(folder);
+        fs::create_dir_all(&nested).unwrap();
+        git_in(&nested, &["init", "-q", "-b", "main"]);
+    }
+    sc.write("web/.gitignore", b"*.log\n");
+    for path in [
+        "web/page.tsx",
+        "web/other.ts",
+        "web/debug.log",
+        "web/deps/inner/lib.ts",
+    ] {
+        sc.write(path, b"one\n");
+    }
+    // A selection that names none of them leaves the repository alone.
+    sc.write("notes.md", b"one\n");
+    let report = sc.publish_paths(&["notes.md"]);
+    assert_eq!(report.git_sync_status, SyncStatus::Published, "{report:?}");
+    let published = git_in(&sc.remote, &["ls-tree", "-r", "--name-only", "main"]);
+    assert!(published.contains("notes.md") && !published.contains("web"));
+    assert_eq!(sc.status(), "?? web/");
+
+    let report = sc.publish_paths(&[
+        "web/page.tsx",
+        "web/debug.log",
+        "web/deps/inner/lib.ts",
+        "web/gone.ts",
+    ]);
+    assert_eq!(report.git_sync_status, SyncStatus::Partial, "{report:?}");
+    assert!(report
+        .rejected_paths
+        .iter()
+        .any(|entry| entry.path == "web/debug.log" && entry.reason == RejectReason::Ignored));
+    let published = git_in(&sc.remote, &["ls-tree", "-r", "--name-only", "main", "web"]);
+    assert_eq!(published, "web/deps/inner/lib.ts\nweb/page.tsx");
+    for folder in ["web", "web/deps/inner"] {
+        assert!(sc.ws.join(folder).join(".git/HEAD").is_file(), "{folder}");
+    }
+    assert_eq!(sc.status(), "?? web/.gitignore\n?? web/other.ts");
+}
+
+/// The kept copy of a file in a nested repository holds it, though nothing of
+/// that repository is saved, and holds nothing else of it. That of a submodule
+/// holds its commit, as ever.
+#[test]
+fn a_kept_copy_of_a_nested_repositorys_file_holds_it() {
+    let sc = Scenario::new(Options::default());
+    for folder in ["web", "lib"] {
+        let nested = sc.ws.join(folder);
+        fs::create_dir_all(&nested).unwrap();
+        git_in(&nested, &["init", "-q", "-b", "main"]);
+        git_in(&nested, &["config", "user.name", "Fixture"]);
+        git_in(&nested, &["config", "user.email", "fixture@instafy.dev"]);
+    }
+    let lib = sc.ws.join("lib");
+    git_in(&lib, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    ig(&sc.ws, &["add", "lib"]);
+    ig(&sc.ws, &["commit", "-q", "-m", "a submodule"]);
+    git_in(&lib, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    sc.write("web/page.tsx", b"one\n");
+    sc.write("web/other.ts", b"one\n");
+    let paths = ["web/page.tsx", "lib"].map(str::to_string);
+    let kept = crate::git::keep_worktree_copies(&sc.config, &sc.ws, &paths)
+        .unwrap()
+        .expect("a kept copy");
+    let listed = ig(
+        &sc.ws,
+        &["diff-tree", "-r", "--name-only", "HEAD", &kept.rev],
+    );
+    assert_eq!(listed, "lib\nweb/page.tsx");
 }
 
 /// The publish commit never takes along what the agent staged for other
@@ -1923,7 +1948,6 @@ const PUBLISH_MODULES: &[(&str, &str)] = &[
     ("push.rs", include_str!("push.rs")),
     ("recovery.rs", include_str!("recovery.rs")),
     ("recovery_view.rs", include_str!("recovery_view.rs")),
-    ("stale_align.rs", include_str!("stale_align.rs")),
     ("tree_merge.rs", include_str!("tree_merge.rs")),
     ("working_state.rs", include_str!("working_state.rs")),
     ("publish_policy.rs", include_str!("publish_policy.rs")),
@@ -2275,9 +2299,7 @@ const WORKING_COPY_NAMES: &[&str] = &[
     "list_dirty_files",
     "lookup_apply_idempotency",
     "push_existing_head",
-    "repair_stale_checkout",
     "revert_paths",
-    "stale_align",
     "try_acquire_workspace_apply_lock",
     "workspace_fs",
     "workspace_lock",
@@ -2393,6 +2415,603 @@ async fn serve_config(
         axum::serve(listener, app).await.unwrap();
     });
     (format!("http://{address}"), handle)
+}
+
+/// Undo of a change no save took (a turn's edits a Stop left unsaved): the
+/// files go back as `HEAD` has them, and what the revert undoes is kept on
+/// an `undone` recovery ref the next publish pushes, so History lists it
+/// under Unsaved work. The process hosting the origin is told which files
+/// changed, so it can picture the site again. A revert that does not ask to
+/// keep keeps nothing, as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revert_keeps_what_it_undoes_when_asked() {
+    let sc = Scenario::new(Options::default());
+    let told = std::sync::Arc::new(std::sync::Mutex::new(
+        Vec::<crate::routes::FilesReverted>::new(),
+    ));
+    let client = reqwest::Client::new();
+    let config = std::sync::Arc::new(sc.config.clone());
+    let validator = crate::auth::TokenValidator::new(client.clone(), config.jwks_url.clone());
+    let mut state =
+        crate::routes::AppState::new(config, validator, client.clone(), sc.ws.clone(), None)
+            .expect("app state");
+    let sink = told.clone();
+    state.files_reverted = Some(std::sync::Arc::new(move |reverted| {
+        sink.lock().unwrap().push(reverted);
+    }));
+    let app = crate::routes::router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    sc.write("README.md", b"one\nBEFORE YOU GO\ntwo\n");
+    sc.write("notes/plan.md", b"made by the stopped turn\n");
+    let response = client
+        .post(format!("{base}/git/revert"))
+        .json(&serde_json::json!({ "paths": ["README.md", "notes/plan.md"], "keep": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(body["reverted"], serde_json::json!(["README.md"]), "{body}");
+    assert_eq!(
+        body["removed"],
+        serde_json::json!(["notes/plan.md"]),
+        "{body}"
+    );
+    // The files are as the saved version has them, and nothing is staged.
+    assert_eq!(sc.disk("README.md").as_deref(), Some(README));
+    assert_eq!(sc.disk("notes/plan.md"), None);
+    assert_eq!(sc.status(), "");
+    // What the revert undid is kept, locally until the next publish.
+    let kept = body["kept"]["ref"].as_str().expect("kept ref");
+    assert!(
+        kept.starts_with(&format!("{LOCAL_RECOVERY_ROOT}/")),
+        "{kept}"
+    );
+    assert!(kept.contains("-undone-"), "{kept}");
+    assert_eq!(
+        ig(&sc.ws, &["show", &format!("{kept}:README.md")]),
+        "one\nBEFORE YOU GO\ntwo"
+    );
+    assert_eq!(
+        ig(&sc.ws, &["show", &format!("{kept}:notes/plan.md")]),
+        "made by the stopped turn"
+    );
+    assert_eq!(
+        *told.lock().unwrap(),
+        vec![crate::routes::FilesReverted {
+            project_id: sc.config.project_id,
+            workspace_root: sc.ws.clone(),
+            paths: vec!["README.md".to_string(), "notes/plan.md".to_string()],
+        }]
+    );
+    // The next save pushes it, where History lists it.
+    sc.write("other.md", b"a later turn\n");
+    sc.publish_paths(&["other.md"]);
+    let pushed = sc.remote_refs("refs/instafy/recovery/");
+    assert_eq!(pushed.len(), 1, "{pushed:?}");
+    assert!(pushed[0].0.contains("-undone-"), "{pushed:?}");
+    assert_eq!(
+        sc.recovery_file(&pushed[0].0, "README.md").as_deref(),
+        Some("one\nBEFORE YOU GO\ntwo\n")
+    );
+    assert_eq!(sc.remote_file("README.md").as_deref(), Some(README));
+
+    // Without `keep`, nothing is kept.
+    sc.write("doc.md", b"an unsaved edit\n");
+    let response = client
+        .post(format!("{base}/git/revert"))
+        .json(&serde_json::json!({ "paths": ["doc.md"] }))
+        .send()
+        .await
+        .unwrap();
+    let body: serde_json::Value = response.json().await.unwrap();
+    assert!(body["kept"].is_null(), "{body}");
+    assert_eq!(
+        sc.disk("doc.md").as_deref(),
+        Some("alpha\nbeta\ngamma\ndelta\n")
+    );
+    assert_eq!(sc.local_refs(&format!("{LOCAL_RECOVERY_ROOT}/")).len(), 0);
+    // Nothing to keep when the files already read as `HEAD` has them.
+    let response = client
+        .post(format!("{base}/git/revert"))
+        .json(&serde_json::json!({ "paths": ["doc.md"], "keep": true }))
+        .send()
+        .await
+        .unwrap();
+    let body: serde_json::Value = response.json().await.unwrap();
+    assert!(body["kept"].is_null(), "{body}");
+    server.abort();
+}
+
+/// Undo of a stopped turn's unsaved change sends what the turn left in each
+/// file (`expected`, its report's blob ids). The revert puts back only work
+/// the files still hold as the turn left it: a file changed since (a later
+/// turn, a person's own edit) refuses the whole revert, and nothing moves;
+/// a file that reads as `HEAD` has it is left alone. With `keep`, a file a
+/// save never keeps is refused, not put back unkept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revert_puts_back_only_what_the_turn_left() {
+    let sc = Scenario::new(Options::default());
+    let (base, server) = serve(&sc).await;
+    let client = reqwest::Client::new();
+    let blob = crate::workspace_git::blob_oid;
+    let turn_readme = b"one\nBEFORE YOU GO\ntwo\n".as_slice();
+    let turn_plan = b"made by the stopped turn\n".as_slice();
+    let left = serde_json::json!({
+        "README.md": blob(turn_readme),
+        "notes/plan.md": blob(turn_plan),
+    });
+    let revert = |body: serde_json::Value| {
+        let client = client.clone();
+        let base = base.clone();
+        async move {
+            let response = client
+                .post(format!("{base}/git/revert"))
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            (status, response.json::<serde_json::Value>().await.unwrap())
+        }
+    };
+
+    // A later turn changed README.md after the stopped one: nothing moves.
+    sc.write("README.md", b"one\nBEFORE YOU GO\ntwo\nA LATER TURN\n");
+    sc.write("notes/plan.md", turn_plan);
+    let (status, body) = revert(serde_json::json!({
+        "paths": ["README.md", "notes/plan.md"],
+        "keep": true,
+        "expected": left,
+    }))
+    .await;
+    assert_eq!(status, reqwest::StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "head_moved", "{body}");
+    assert_eq!(body["paths"], serde_json::json!(["README.md"]), "{body}");
+    assert_eq!(
+        sc.disk("README.md").as_deref(),
+        Some("one\nBEFORE YOU GO\ntwo\nA LATER TURN\n")
+    );
+    assert_eq!(
+        sc.disk("notes/plan.md").as_deref(),
+        Some("made by the stopped turn\n")
+    );
+    assert_eq!(sc.local_refs(&format!("{LOCAL_RECOVERY_ROOT}/")).len(), 0);
+
+    // As the turn left them: both go back, and what they held is kept.
+    sc.write("README.md", turn_readme);
+    let (status, body) = revert(serde_json::json!({
+        "paths": ["README.md", "notes/plan.md"],
+        "keep": true,
+        "expected": left,
+    }))
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+    assert_eq!(body["reverted"], serde_json::json!(["README.md"]), "{body}");
+    assert_eq!(
+        body["removed"],
+        serde_json::json!(["notes/plan.md"]),
+        "{body}"
+    );
+    assert!(body["kept"]["ref"].as_str().is_some(), "{body}");
+    assert_eq!(sc.disk("README.md").as_deref(), Some(README));
+    assert_eq!(sc.disk("notes/plan.md"), None);
+
+    // Asked again, the files read as `HEAD` has them: nothing is left of
+    // the change, so nothing is put back or kept.
+    let (status, body) = revert(serde_json::json!({
+        "paths": ["README.md", "notes/plan.md"],
+        "keep": true,
+        "expected": left,
+    }))
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+    assert_eq!(body["reverted"], serde_json::json!([]), "{body}");
+    assert_eq!(body["removed"], serde_json::json!([]), "{body}");
+    assert!(body["kept"].is_null(), "{body}");
+
+    // A secret file is never put back unkept.
+    sc.write("site/.env", b"TOKEN=from-the-turn\n");
+    let (status, body) = revert(serde_json::json!({
+        "paths": ["site/.env"],
+        "keep": true,
+        "expected": { "site/.env": blob(b"TOKEN=from-the-turn\n") },
+    }))
+    .await;
+    assert_eq!(status, reqwest::StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "excluded_path", "{body}");
+    assert_eq!(
+        sc.disk("site/.env").as_deref(),
+        Some("TOKEN=from-the-turn\n")
+    );
+
+    // `expected` names every path of the revert.
+    sc.write("README.md", turn_readme);
+    let (status, _) = revert(serde_json::json!({
+        "paths": ["README.md", "doc.md"],
+        "expected": { "README.md": blob(turn_readme) },
+    }))
+    .await;
+    assert_eq!(status, reqwest::StatusCode::BAD_REQUEST);
+    assert_eq!(
+        sc.disk("README.md").as_deref(),
+        Some("one\nBEFORE YOU GO\ntwo\n")
+    );
+    server.abort();
+}
+
+/// The chat's next turn puts a stopped turn's unsaved change back before it
+/// changes anything, through the process hosting the origin and without a
+/// request: what the change's own Undo does. The files that still hold what
+/// the turn left go back as `HEAD` has them, what they held is kept on an
+/// `undone` recovery ref, and the process is told which files changed. A
+/// file the person changed since refuses the whole of it, and nothing moves;
+/// a file a save never keeps is left as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hosting_process_puts_a_stopped_turns_unsaved_change_back() {
+    let sc = Scenario::new(Options::default());
+    let told = std::sync::Arc::new(std::sync::Mutex::new(
+        Vec::<crate::routes::FilesReverted>::new(),
+    ));
+    let client = reqwest::Client::new();
+    let config = std::sync::Arc::new(sc.config.clone());
+    let validator = crate::auth::TokenValidator::new(client.clone(), config.jwks_url.clone());
+    let mut state = crate::routes::AppState::new(config, validator, client, sc.ws.clone(), None)
+        .expect("app state");
+    let sink = told.clone();
+    state.files_reverted = Some(std::sync::Arc::new(move |reverted| {
+        sink.lock().unwrap().push(reverted);
+    }));
+    let blob = crate::workspace_git::blob_oid;
+    let turn_readme = b"one\nBEFORE YOU GO\ntwo\n".as_slice();
+    let turn_plan = b"made by the stopped turn\n".as_slice();
+    let left = std::collections::BTreeMap::from([
+        ("README.md".to_string(), Some(blob(turn_readme))),
+        ("notes/plan.md".to_string(), Some(blob(turn_plan))),
+        // A secret file the turn wrote: no save keeps it, so it stays.
+        (
+            "site/.env".to_string(),
+            Some(blob(b"TOKEN=from-the-turn\n")),
+        ),
+    ]);
+    sc.write("notes/plan.md", turn_plan);
+    sc.write("site/.env", b"TOKEN=from-the-turn\n");
+
+    // The person changed README.md after the Stop: nothing moves.
+    sc.write("README.md", b"one\nBEFORE YOU GO\ntwo\nMY OWN LINE\n");
+    let refused = crate::routes::put_back_unsaved(&state, left.clone())
+        .await
+        .expect_err("a file changed since the turn left it");
+    assert!(
+        matches!(
+            &refused,
+            crate::error::OriginError::ConflictPaths { code: "head_moved", paths, .. }
+                if paths == &["README.md".to_string()]
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        sc.disk("README.md").as_deref(),
+        Some("one\nBEFORE YOU GO\ntwo\nMY OWN LINE\n")
+    );
+    assert_eq!(
+        sc.disk("notes/plan.md").as_deref(),
+        Some("made by the stopped turn\n")
+    );
+    assert_eq!(sc.local_refs(&format!("{LOCAL_RECOVERY_ROOT}/")).len(), 0);
+    assert!(told.lock().unwrap().is_empty());
+
+    // As the turn left them: both go back, and what they held is kept.
+    sc.write("README.md", turn_readme);
+    let summary = crate::routes::put_back_unsaved(&state, left.clone())
+        .await
+        .expect("put back");
+    assert_eq!(summary.reverted, ["README.md"]);
+    assert_eq!(summary.removed, ["notes/plan.md"]);
+    assert_eq!(sc.disk("README.md").as_deref(), Some(README));
+    assert_eq!(sc.disk("notes/plan.md"), None);
+    assert_eq!(
+        sc.disk("site/.env").as_deref(),
+        Some("TOKEN=from-the-turn\n")
+    );
+    let kept = sc.local_refs(&format!("{LOCAL_RECOVERY_ROOT}/"));
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0].0.contains("-undone-"), "{kept:?}");
+    assert_eq!(
+        ig(&sc.ws, &["show", &format!("{}:README.md", kept[0].0)]),
+        "one\nBEFORE YOU GO\ntwo"
+    );
+    assert_eq!(
+        ig(&sc.ws, &["show", &format!("{}:notes/plan.md", kept[0].0)]),
+        "made by the stopped turn"
+    );
+    assert_eq!(
+        *told.lock().unwrap(),
+        vec![crate::routes::FilesReverted {
+            project_id: sc.config.project_id,
+            workspace_root: sc.ws.clone(),
+            paths: vec!["README.md".to_string(), "notes/plan.md".to_string()],
+        }]
+    );
+
+    // The next turn's save holds only its own change, and pushes what was
+    // kept to where History lists it.
+    sc.write("README.md", b"one\ntwo\nthree\nfour\nfive\nTHE NEXT TURN\n");
+    sc.publish_paths(&["README.md"]);
+    assert_eq!(
+        sc.remote_file("README.md").as_deref(),
+        Some("one\ntwo\nthree\nfour\nfive\nTHE NEXT TURN\n")
+    );
+    let pushed = sc.remote_refs("refs/instafy/recovery/");
+    assert_eq!(pushed.len(), 1, "{pushed:?}");
+    assert_eq!(
+        sc.recovery_file(&pushed[0].0, "README.md").as_deref(),
+        Some("one\nBEFORE YOU GO\ntwo\n")
+    );
+
+    // Asked again, no file holds the change any more: nothing moves.
+    let summary = crate::routes::put_back_unsaved(&state, left)
+        .await
+        .expect("nothing left to put back");
+    assert!(summary.reverted.is_empty() && summary.removed.is_empty());
+    assert_eq!(told.lock().unwrap().len(), 1);
+    assert_eq!(
+        sc.disk("README.md").as_deref(),
+        Some("one\ntwo\nthree\nfour\nfive\nTHE NEXT TURN\n")
+    );
+}
+
+/// A Claude Code turn that worked in a folder of its own
+/// (docs/Local-Engine-Turns.md 11.23). The process hosting the origin keeps
+/// the turn's copies of files the working folder changed meanwhile on a
+/// `conflict` recovery ref, from the turn's folder, leaving the working
+/// folder as it is; and it puts a turn's changes into the working folder
+/// unsaved, each only while the folder still holds what the turn began from.
+/// The origin's own `.instafy/` and a secret file never reach either.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hosting_process_keeps_and_puts_a_turn_folders_changes() {
+    let sc = Scenario::new(Options::default());
+    let client = reqwest::Client::new();
+    let config = std::sync::Arc::new(sc.config.clone());
+    let validator = crate::auth::TokenValidator::new(client.clone(), config.jwks_url.clone());
+    let state = crate::routes::AppState::new(config, validator, client, sc.ws.clone(), None)
+        .expect("app state");
+    let blob = crate::workspace_git::blob_oid;
+    let turn = tempfile::tempdir().expect("turn folder");
+    write(turn.path(), "README.md", b"one\nTHE TURN'S\nthree\n");
+    write(turn.path(), "notes/new.md", b"made by the turn\n");
+    write(turn.path(), "site/.env", b"TOKEN=from-the-turn\n");
+
+    // Kept from the turn's folder: the working folder stays as it is.
+    let kept = crate::routes::keep_turn_folder_copies(
+        &state,
+        turn.path().to_path_buf(),
+        vec![
+            "README.md".to_string(),
+            "notes/new.md".to_string(),
+            ".instafy/agent/x".to_string(),
+            "site/.env".to_string(),
+        ],
+    )
+    .await
+    .expect("keep")
+    .expect("something to keep");
+    assert_eq!(kept.kind, crate::recovery::RecoveryKind::Conflict);
+    assert!(kept.reference.contains("-conflict-"), "{kept:?}");
+    assert_eq!(sc.disk("README.md").as_deref(), Some(README));
+    assert_eq!(sc.disk("notes/new.md"), None);
+    assert_eq!(
+        ig(&sc.ws, &["show", &format!("{}:README.md", kept.reference)]),
+        "one\nTHE TURN'S\nthree"
+    );
+    assert_eq!(
+        ig(
+            &sc.ws,
+            &["show", &format!("{}:notes/new.md", kept.reference)]
+        ),
+        "made by the turn"
+    );
+    let kept_paths = ig(&sc.ws, &["ls-tree", "-r", "--name-only", &kept.reference]);
+    assert!(kept_paths.contains("notes/new.md"), "{kept_paths}");
+    assert!(
+        !kept_paths.contains("site/.env"),
+        "a secret file is never kept: {kept_paths}"
+    );
+    assert!(!kept_paths.contains(".instafy"), "{kept_paths}");
+    // Tracked files and HEAD stay as they were; older git also lists the untracked `.instafy/`.
+    assert_eq!(
+        ig(&sc.ws, &["status", "--porcelain", "--untracked-files=no"]),
+        "",
+        "nothing moved"
+    );
+
+    // Put in unsaved, while the folder holds what the turn began from.
+    let put = crate::routes::put_turn_changes_unsaved(
+        &state,
+        vec![
+            (
+                "README.md".to_string(),
+                Some(b"one\nTHE TURN'S\nthree\n".to_vec()),
+            ),
+            (
+                "notes/new.md".to_string(),
+                Some(b"made by the turn\n".to_vec()),
+            ),
+            (".instafy/agent/x".to_string(), Some(b"no\n".to_vec())),
+        ],
+        std::collections::BTreeMap::from([
+            ("README.md".to_string(), Some(blob(README.as_bytes()))),
+            ("notes/new.md".to_string(), None),
+        ]),
+    )
+    .await
+    .expect("put");
+    assert_eq!(put.put, ["README.md", "notes/new.md"]);
+    assert!(put.changed.is_empty(), "{put:?}");
+    assert_eq!(
+        sc.disk("README.md").as_deref(),
+        Some("one\nTHE TURN'S\nthree\n")
+    );
+    assert_eq!(
+        sc.disk("notes/new.md").as_deref(),
+        Some("made by the turn\n")
+    );
+    assert_eq!(sc.disk(".instafy/agent/x"), None);
+
+    // A file the folder changed since is left alone; a removal goes in.
+    sc.write("README.md", b"the person's own\n");
+    let put = crate::routes::put_turn_changes_unsaved(
+        &state,
+        vec![
+            ("README.md".to_string(), Some(b"again\n".to_vec())),
+            ("notes/new.md".to_string(), None),
+        ],
+        std::collections::BTreeMap::from([
+            ("README.md".to_string(), Some(blob(README.as_bytes()))),
+            (
+                "notes/new.md".to_string(),
+                Some(blob(b"made by the turn\n")),
+            ),
+        ]),
+    )
+    .await
+    .expect("put");
+    assert_eq!(put.put, ["notes/new.md"]);
+    assert_eq!(put.changed, ["README.md"]);
+    assert_eq!(sc.disk("README.md").as_deref(), Some("the person's own\n"));
+    assert_eq!(sc.disk("notes/new.md"), None);
+}
+
+/// Undo of a saved change: the saved revert lands on canonical `main` from
+/// another origin, and `/git/revert {saved}` brings this checkout to it, so
+/// the page this machine serves loses the change at once. The checkout
+/// moves as a read-only refresh moves it: every local edit stays, a local
+/// edit in the way of the move keeps the checkout where it is, and nothing
+/// is pushed. The files the move changed are told to the process hosting
+/// the origin, which pictures their sites again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_undo_brings_the_folder_to_the_new_saved_version() {
+    let sc = Scenario::new(Options::default());
+    let told = std::sync::Arc::new(std::sync::Mutex::new(
+        Vec::<crate::routes::FilesReverted>::new(),
+    ));
+    let client = reqwest::Client::new();
+    let config = std::sync::Arc::new(sc.config.clone());
+    let validator = crate::auth::TokenValidator::new(client.clone(), config.jwks_url.clone());
+    let mut state =
+        crate::routes::AppState::new(config, validator, client.clone(), sc.ws.clone(), None)
+            .expect("app state");
+    let sink = told.clone();
+    state.files_reverted = Some(std::sync::Arc::new(move |reverted| {
+        sink.lock().unwrap().push(reverted);
+    }));
+    let app = crate::routes::router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let revert = |body: serde_json::Value| {
+        let client = client.clone();
+        let base = base.clone();
+        async move {
+            let response = client
+                .post(format!("{base}/git/revert"))
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            (status, response.json::<serde_json::Value>().await.unwrap())
+        }
+    };
+
+    // A turn's change is saved from this folder.
+    sc.write("README.md", b"one\ntwo\nBEFORE YOU GO\nthree\nfour\nfive\n");
+    sc.write("site/new.md", b"a page the turn made\n");
+    let change = sc
+        .publish_paths(&["README.md", "site/new.md"])
+        .rev
+        .expect("saved");
+    // Another chat's turn is still editing another file here.
+    sc.write("notes.md", b"a running turn's edit\n");
+    // The saved Undo lands on canonical from another origin.
+    let undone = sc.push_other(
+        &[
+            ("README.md", Some(README.as_bytes())),
+            ("site/new.md", None),
+        ],
+        "Revert",
+    );
+    assert_eq!(sc.head(), change);
+
+    // `saved` goes with neither `keep` nor `expected`.
+    let (status, _) = revert(serde_json::json!({
+        "paths": ["README.md"], "saved": undone, "keep": true,
+    }))
+    .await;
+    assert_eq!(status, reqwest::StatusCode::BAD_REQUEST);
+
+    let (status, body) = revert(serde_json::json!({
+        "paths": ["README.md", "site/new.md"],
+        "saved": undone,
+    }))
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+    assert_eq!(body["moved"], true, "{body}");
+    assert_eq!(body["reverted"], serde_json::json!(["README.md"]), "{body}");
+    assert_eq!(
+        body["removed"],
+        serde_json::json!(["site/new.md"]),
+        "{body}"
+    );
+    assert_eq!(sc.head(), undone);
+    assert_eq!(sc.disk("README.md").as_deref(), Some(README));
+    assert_eq!(sc.disk("site/new.md"), None);
+    // The running turn's edit stays, and nothing was pushed.
+    assert_eq!(
+        sc.disk("notes.md").as_deref(),
+        Some("a running turn's edit\n")
+    );
+    assert_eq!(sc.main(), undone);
+    assert_eq!(
+        *told.lock().unwrap(),
+        vec![crate::routes::FilesReverted {
+            project_id: sc.config.project_id,
+            workspace_root: sc.ws.clone(),
+            paths: vec!["README.md".to_string(), "site/new.md".to_string()],
+        }]
+    );
+
+    // A local edit in the way of the move: the checkout stays where it is
+    // and the edit is kept.
+    sc.write("README.md", b"one\ntwo\nAGAIN\nthree\nfour\nfive\n");
+    let again = sc.publish_paths(&["README.md"]).rev.expect("saved again");
+    sc.write(
+        "README.md",
+        b"one\ntwo\nAGAIN\nthree\nfour\nfive\nsomeone's edit\n",
+    );
+    let undone_again = sc.push_other(&[("README.md", Some(README.as_bytes()))], "Revert again");
+    let (status, body) = revert(serde_json::json!({
+        "paths": ["README.md"],
+        "saved": undone_again,
+    }))
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+    assert_eq!(body["moved"], false, "{body}");
+    assert_eq!(body["reverted"], serde_json::json!([]), "{body}");
+    assert_eq!(sc.head(), again);
+    assert_eq!(
+        sc.disk("README.md").as_deref(),
+        Some("one\ntwo\nAGAIN\nthree\nfour\nfive\nsomeone's edit\n")
+    );
+    assert_eq!(told.lock().unwrap().len(), 1);
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5225,110 +5844,45 @@ fn a_parked_copy_on_top_of_a_secret_is_rebuilt_before_it_is_pushed() {
     );
 }
 
-/// The old sync's reset left a local commit's files as if they were unsaved
-/// edits: the one-time repair keeps them (and a stop or a Desktop save keeps
-/// or publishes them), whether or not the remote had moved.
+/// An edit to a secret `main` tracks stays on disk only, even after `main`
+/// changed that secret: a stop with write access stores no copy holding
+/// it, and the copy of the other unsaved work it pushes keeps the secret as
+/// the checkout saved it.
 #[test]
-fn the_repair_never_drops_a_local_commit_the_old_reset_abandoned() {
-    for (desktop, remote_moved) in [(false, false), (false, true), (true, false), (true, true)] {
-        let sc = Scenario::new(Options {
-            desktop,
-            ..Options::default()
-        });
-        sc.write("doc.md", b"alpha\nbeta\ngamma\ndelta\nlocal edit\n");
-        sc.write("feature.md", b"new feature\n");
-        sc.agent_commit(&["doc.md", "feature.md"], "local work");
-        if remote_moved {
-            sc.push_other(&[("README.md", Some(b"remote readme\n"))], "remote");
-        }
-        // The old sync: fetch, then reset --mixed onto the remote tip.
-        ig(&sc.ws, &["fetch", "-q", "origin"]);
-        ig(&sc.ws, &["reset", "-q", "--mixed", "origin/main"]);
-        let case = format!("desktop={desktop} remote_moved={remote_moved}");
-
-        if desktop {
-            let report = sc.publish(Selection::AllDirty);
-            assert_ne!(
-                report.git_sync_status,
-                SyncStatus::Unpublished,
-                "{case}: {report:?}"
-            );
-            assert!(
-                sc.remote_file("doc.md").unwrap().contains("local edit"),
-                "{case}"
-            );
-            assert_eq!(
-                sc.remote_file("feature.md").as_deref(),
-                Some("new feature\n"),
-                "{case}"
-            );
-        } else {
-            let report = flush(&sc.ctx(true), false).unwrap();
-            let unsaved: Vec<_> = report
-                .recovery_refs
-                .iter()
-                .filter(|entry| entry.name.contains("-unsaved-"))
-                .collect();
-            assert_eq!(unsaved.len(), 1, "{case}: {report:?}");
-            assert_eq!(
-                sc.recovery_file(&unsaved[0].reference, "feature.md")
-                    .as_deref(),
-                Some("new feature\n"),
-                "{case}"
-            );
-            assert!(
-                sc.recovery_file(&unsaved[0].reference, "doc.md")
-                    .unwrap()
-                    .contains("local edit"),
-                "{case}"
-            );
-        }
-        assert!(sc.disk("doc.md").unwrap().contains("local edit"), "{case}");
-        assert_eq!(
-            sc.disk("feature.md").as_deref(),
-            Some("new feature\n"),
-            "{case}"
-        );
-        if remote_moved {
-            assert_eq!(
-                sc.disk("README.md").as_deref(),
-                Some("remote readme\n"),
-                "{case}: the leftover README was not repaired"
-            );
-            assert_eq!(
-                sc.remote_file("README.md").as_deref(),
-                Some("remote readme\n"),
-                "{case}"
-            );
-            assert_eq!(
-                sc.local_refs(crate::stale_align::BACKUP_REF).len(),
-                1,
-                "{case}: the replaced copy is kept locally"
-            );
-        }
-        assert!(
-            sc.remote_refs(crate::stale_align::BACKUP_REF).is_empty(),
-            "{case}"
-        );
-    }
-}
-
-/// A tracked secret the repair would park stays on disk only.
-#[test]
-fn the_repair_never_parks_a_secret() {
+fn a_stop_never_pushes_an_edit_to_a_secret_main_tracks() {
     let sc = Scenario::new(Options {
         seed: vec![(".env", b"A=1\nB=2\nC=3\n".to_vec())],
         ..Options::default()
     });
     sc.push_other(&[(".env", Some(b"A=1\nB=main\nC=3\n"))], "main changes B");
-    ig(&sc.ws, &["fetch", "-q", "origin"]);
-    ig(&sc.ws, &["reset", "-q", "--mixed", "origin/main"]);
     sc.write(".env", b"A=1\nB=SECRET-XYZ\nC=3\n");
-    flush(&sc.ctx(true), false).unwrap();
+    sc.write("doc.md", b"alpha\nbeta\ngamma\ndelta\nunsaved\n");
+    let report = flush(&sc.ctx(true), false).unwrap();
     assert!(
         !sc.anywhere_on_remote("SECRET-XYZ"),
         "a secret reached canonical"
     );
+    // A copy holding it would be rebuilt without it only at push time.
+    assert!(
+        sc.local_refs(crate::recovery::LOCAL_RECOVERY_REJECTED_ROOT)
+            .is_empty(),
+        "the stop stored a copy holding the secret"
+    );
+    let pushed: Vec<_> = report
+        .recovery_refs
+        .iter()
+        .filter(|entry| entry.pushed && entry.name.contains("-unsaved-"))
+        .collect();
+    assert_eq!(pushed.len(), 1, "{report:?}");
+    assert_eq!(
+        sc.recovery_file(&pushed[0].reference, ".env").as_deref(),
+        Some("A=1\nB=2\nC=3\n"),
+        "the copy keeps the secret as the checkout saved it"
+    );
+    assert!(sc
+        .recovery_file(&pushed[0].reference, "doc.md")
+        .unwrap()
+        .contains("unsaved"));
     assert_eq!(sc.disk(".env").as_deref(), Some("A=1\nB=SECRET-XYZ\nC=3\n"));
 }
 
@@ -7490,7 +8044,6 @@ fn a_revert_never_brings_back_a_name_main_holds_in_another_case() {
 /// compare-and-swap, and the checkout's index given the same entry without
 /// stat data.
 fn site_backend_commit(sc: &Scenario, path: &str, bytes: &[u8]) -> String {
-    use std::process::Command;
     sc.write(path, bytes);
     let head = sc.head();
     let blob = git_output(
@@ -7512,7 +8065,7 @@ fn site_backend_commit(sc: &Scenario, path: &str, bytes: &[u8]) -> String {
     let index = tmp.path().join("index");
     let git = |args: &[&str], stdin: Option<&[u8]>| -> String {
         use std::io::Write as _;
-        let mut command = Command::new("git");
+        let mut command = crate::test_support::plain_git();
         command
             .current_dir(&sc.ws)
             .args(["--git-dir", ".instafy/.git", "--work-tree", "."])

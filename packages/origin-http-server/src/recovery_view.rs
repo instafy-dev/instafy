@@ -16,10 +16,6 @@
 //! read from the remote by their exact names; locally they are never refs of
 //! their own names, which a case-insensitive disk could merge.
 
-// The hosted gateway's reads and the recovery routes call these as they land;
-// until then only the tests do.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use axum::http::StatusCode;
 use chrono::{FixedOffset, SecondsFormat, TimeZone as _};
 use git_service::policy::RECOVERY_REF_ROOT;
@@ -509,6 +505,7 @@ pub(crate) struct ObjectEntry {
 }
 
 impl ObjectEntry {
+    #[cfg(test)]
     pub(crate) fn executable(&self) -> bool {
         self.mode == "100755"
     }
@@ -1356,7 +1353,7 @@ pub(crate) enum ItemKind {
     Conflict,
     Unpublished,
     Unsaved,
-    Stale,
+    Undone,
     Unknown,
 }
 
@@ -1366,7 +1363,7 @@ impl From<RecoveryKind> for ItemKind {
             RecoveryKind::Conflict => Self::Conflict,
             RecoveryKind::Unpublished => Self::Unpublished,
             RecoveryKind::Unsaved => Self::Unsaved,
-            RecoveryKind::Stale => Self::Stale,
+            RecoveryKind::Undone => Self::Undone,
         }
     }
 }
@@ -1560,6 +1557,14 @@ const RESTORE_COMMIT_SUBJECT: &str = "Restore unsaved work";
 /// The whole message of the commit that restores `reference`.
 pub(crate) fn restore_commit_message(reference: &str) -> String {
     format!("{RESTORE_COMMIT_SUBJECT}\n\n{RESTORED_FROM_TRAILER}: {reference}\n")
+}
+
+/// The whole message of the commit an Undo or a Revert saves
+/// (`/git/revert-commit`, on a checkout and on the gateway): History lists it
+/// as `Undid "<the undone version's title>"`, and the body keeps git's own
+/// `This reverts commit <id>.` line, the mark of what it undid.
+pub(crate) fn revert_commit_message(subject: &str, commit: &str) -> String {
+    format!("Undid \"{subject}\"\n\nThis reverts commit {commit}.\n")
 }
 
 /// The whole message of a restore commit that leaves work of its ref there
@@ -2009,7 +2014,7 @@ fn recovery_kind(value: &str) -> Option<RecoveryKind> {
         RecoveryKind::Conflict,
         RecoveryKind::Unpublished,
         RecoveryKind::Unsaved,
-        RecoveryKind::Stale,
+        RecoveryKind::Undone,
     ]
     .into_iter()
     .find(|kind| kind.as_str() == value)
@@ -2089,8 +2094,10 @@ fn identity_date(identity: &str) -> Option<(i64, String)> {
         b'-' => -1,
         _ => return None,
     };
-    let hours: i32 = zone[1..3].parse().ok()?;
-    let minutes: i32 = zone[3..5].parse().ok()?;
+    // Five bytes need not be five ASCII characters: `get` gives none where a
+    // slice would panic inside one.
+    let hours: i32 = zone.get(1..3)?.parse().ok()?;
+    let minutes: i32 = zone.get(3..5)?.parse().ok()?;
     let offset = FixedOffset::east_opt(sign * (hours * 3600 + minutes * 60))?;
     let date = offset.timestamp_opt(timestamp, 0).single()?;
     Some((timestamp, date.to_rfc3339_opts(SecondsFormat::Secs, false)))
@@ -4500,5 +4507,24 @@ mod tests {
         assert_eq!(subject_only.subject, "Only a subject: here");
         assert!(subject_only.trailers.is_empty());
         assert_eq!(parse_commit(b"garbage").date, None);
+    }
+
+    /// A committer line's zone is five bytes, which need not be five ASCII
+    /// characters: sliced inside one, the list of unsaved work panicked for as
+    /// long as that commit was there.
+    #[test]
+    fn a_committer_zone_that_is_not_ascii_gives_no_date() {
+        assert_eq!(
+            identity_date("Ada <ada@example.com> 1700000000 +0100"),
+            Some((1_700_000_000, "2023-11-14T23:13:20+01:00".to_string()))
+        );
+        for zone in ["+1é2", "+é12", "é+12", "+12é"] {
+            assert_eq!(zone.len(), 5, "{zone}");
+            assert_eq!(
+                identity_date(&format!("Ada <ada@example.com> 1700000000 {zone}")),
+                None,
+                "{zone}"
+            );
+        }
     }
 }

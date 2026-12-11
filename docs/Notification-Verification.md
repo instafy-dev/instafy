@@ -116,34 +116,44 @@ The older environment-gated assistant-notification smoke was updated to expect
 durable events, account-scoped opt-in, stable tags, and generic private previews.
 That live-app smoke was not run; the isolated browser suite below was run instead.
 
-The new `playwright.notifications-ci.config.ts` browser suite passed **3/3** in
-installed Chrome at **1280×900** and **360×800**. It uses the production center,
-status queue, IndexedDB, and HTTP client with synthetic controller/authentication
-and OS-delivery boundaries. It checks a background reply envelope and exact
+A `playwright.notifications-ci.config.ts` browser suite passed **3/3** in
+installed Chrome at **1280×900** and **360×800**. Two of its cases drove the
+notification center's own bell and dialog, with the production status queue,
+IndexedDB, and HTTP client and synthetic controller/authentication and
+OS-delivery boundaries. They checked a background reply envelope and exact
 support target click, a second browser context changing from unread to read solely
 because that click uses the production authenticated destination consumer (without
 a manual **Mark read** action), resolution
 followed by reopen and a second resolution, pagination/filter transitions,
 archive/read-all, and persisted preferences. Four All/Preferences screenshots
-were visually checked for readable controls and overflow.
+were visually checked for readable controls and overflow. The suite caught a real
+regression: switching to Unread after loading extra All pages must discard
+previously loaded read items.
+
+Those two cases and that config no longer exist. The bell and dialog were removed
+on 2026-09-12, when the inbox moved into Home and the preferences into Settings;
+no CI job ran the suite, so the two cases failed unseen from then on. Unit tests
+cover the center's data and toasts, the click and its destination, Home's rows
+and the preferences (`NotificationCenter.test.tsx`, `notificationClick.test.ts`,
+`notificationClickDestination.test.ts`, `homeNotifications.test.ts`,
+`NotificationPreferencesSettings.test.tsx`), and `notification-preferences.spec.ts`
+checks the preference controls in a real browser.
 
 The third browser case uses the production conversation-read hook and HTTP service
 with an explicit synthetic transcript and backend. Actual Chromium layout,
 IntersectionObserver, and hit testing prove that a covering dialog causes no
 read writes; revealing and scrolling mark only the exact exposed messages;
 hydrating an offscreen new message and hiding the chat do not mark it read.
+It is `conversation-notification-read.spec.ts` now and runs with the required
+browser UI checks ([Testing](Testing.md)), from the repository root:
+
+```sh
+pnpm test:browser:ci browser-ui
+```
+
 The support lifecycle browser suite separately passed **2/2** at desktop and
 narrow-phone sizes. The customer CLI build, **16 support tests**, and clean
 npm-artifact install/run test also passed.
-
-The browser suite caught and now guards a real regression: switching to Unread
-after loading extra All pages must discard previously loaded read items.
-Run it from `packages/frontend` with an installed Playwright browser:
-
-```sh
-PLAYWRIGHT_BROWSER_UI_CHANNEL=chrome node node_modules/@playwright/test/cli.js \
-  test --config playwright.notifications-ci.config.ts
-```
 
 ## What these results do not establish
 

@@ -10,6 +10,8 @@ import { withoutMainOnlyCaches } from './lib/mainOnlyCacheTestBaseline.mjs';
 import { withoutSharedPrerequisiteTimeout } from './lib/sharedBrowserPrerequisitesTestBaseline.mjs';
 import { withoutBrowserUiJobBudget } from './lib/browserUiBudgetTestBaseline.mjs';
 import { withoutMergeQueue } from "./lib/mergeQueueTestBaseline.mjs";
+import { withoutRustAgentTestBudget } from "./lib/rustAgentTestBudgetTestBaseline.mjs";
+import { withoutCargoCacheCompilerKey } from "./lib/cargoCacheCompilerKeyTestBaseline.mjs";
 
 const root = path.resolve(import.meta.dirname, '..');
 const read = file => fs.readFileSync(path.join(root, '.github/workflows', file), 'utf8');
@@ -46,8 +48,10 @@ for (const [file, { sha256: hash }] of Object.entries(MANUAL_CI_BASELINES)) test
   const source = read(file);
   for (const job of MANUAL_CI_JOBS.filter(item => item.file === file)) assert.equal(source.split(manualCiBranch(job)).length, 2);
   // The main-only cache change has its own exact inverse; the baselines predate it.
-  const queued = withoutBrowserUiJobBudget(file, withoutMergeQueue(file, source));
-  const reviewed = withoutSharedPrerequisiteTimeout(file, withoutMainOnlyCaches(file, file === 'build.yml' ? withoutAddedBuildContractTests(queued) : queued));
+  // So does the compiler fingerprint in Build's Rust cargo cache keys.
+  const queued = withoutRustAgentTestBudget(file, withoutBrowserUiJobBudget(file, withoutMergeQueue(file, source)));
+  const reviewed = withoutSharedPrerequisiteTimeout(file, withoutMainOnlyCaches(file,
+    withoutCargoCacheCompilerKey(file, file === 'build.yml' ? withoutAddedBuildContractTests(queued) : queued)));
   assert.equal(createHash('sha256').update(withoutManualCiRouting(file, reviewed)).digest('hex'), hash);
 });
 for (const job of MANUAL_CI_JOBS) test(`exact-main manual selector ${job.file}/${job.key}`, () => {
@@ -104,8 +108,8 @@ for (const job of MANUAL_CI_JOBS.filter(item => item.file === 'npm-release.yml')
     e=>{e.GITHUB_REF='refs/heads/topic';},e=>{e.GITHUB_REF_PROTECTED='false';},e=>{e.GITHUB_REPOSITORY_ID='1';}])
     assert.throws(()=>execute('workflow_dispatch',mutate));
 });
-test('manual scope stays exactly 32 definitions; npm policy/publish and image routes are untouched', () => {
-  assert.equal(MANUAL_CI_JOBS.length,32);
+test('manual scope stays exactly 34 definitions; npm policy/publish and image routes are untouched', () => {
+  assert.equal(MANUAL_CI_JOBS.length,34);
   const source=read('npm-release.yml');
   for(const key of ['pull-request-policy','publish']) assert.equal(section(source,key),
     section(withoutManualCiRouting('npm-release.yml',source),key));

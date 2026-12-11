@@ -199,9 +199,10 @@ page is ready for it. `packages/instafy-bind/examples/follow-table` is the whole
 
 ## Commands
 
-`instafy bind serve <dir> [--port 4180] [--preview] [--allow-local] [--allow-env NAME] [--public-url <tunnel url>]
-[--detach [--log <file>]]` (`--preview`: no viewer token, for `instafy preview open --port <port>`; `--detach`: keeps
-serving after your turn; `--agent-executor` is the owner's own option, never yours) ·
+`instafy bind serve <dir> --port <port> [--preview] [--allow-local] [--allow-env NAME] [--public-url <tunnel url>]`
+(`--preview`: no viewer token, for the preview card; start it with `instafy preview open … --serve-cmd "instafy bind
+serve . --port {port} --preview" --start` (SKILL.md step 7), which picks the port and keeps it serving after your
+turn; `--agent-executor` is the owner's own option, never yours) ·
 `instafy bind command <dir> <name> '<json args>'` (select, highlight, toast, reload) ·
 `instafy bind init <dir> [--starter <name>] [--force]` · `instafy bind confirm <dir> <job>` · `instafy bind doctor [dir]`
 
@@ -215,17 +216,22 @@ Never a second parallel theme, a webfont, a gradient or pill buttons unless aske
 
 ## Writing the content (every starter)
 
-- Lede: the verdict, plus the biggest unknown about the title's question ("None was tested for flat feet; try
-  the Brooks first."). A row names only its own unknown. The footer ("Still to confirm") holds only what the page
-  does not already say (not the lede's unknown, not a cell's "Not listed"), each as something the reader can do
-  ("Check train times on Taiwan Railway before you book"), never how you worked ("no timetable was read").
-- `url` is the page you read and `date` the day you read it: each value cites them ("checked 17 Oct on
-  fleetfeet.com ↗"; a price "seen 17 Oct"); add `asof` when the source dates the fact itself
+- Lede: the verdict. A comparison has none of its own: under its title the compare starter names the row each `sort`
+  entry puts first, when every row shows that value. A row names only its own unknown. The footer ("Still to confirm")
+  holds only what the page does not already say (not a cell's "Not found"), each as something the reader can do
+  ("Check train times on Taiwan Railway before you book"), never how you worked ("no timetable was read"). A
+  comparison's footer first names what each row is still missing, from its cells, with each value's `note`: its
+  `unchecked` never says again that they are missing.
+- `url` is the page you read, `date` the day you read it and `viewer` how (the reader that read it, such as
+  `server fetch` or `shared browser`): each value cites them ("checked 17 Oct on fleetfeet.com ↗"; a price "seen 17
+  Oct"), and one without `viewer` shows its page alone; add `asof` when the source dates the fact itself
   (shown instead: "seen 5 Aug"; a price over 30 days old also says "may have changed"), so an old list price never
-  looks fresh. A store known to block checks gets `"readable": false` from the start (no button that will fail).
+  looks fresh. A fact only a web search gave, its page not read, keeps `"viewer": "provider search"`: it reads "from
+  a web search, 17 Oct · fleetfeet.com ↗", and no limit or sort counts it. A store known to block checks gets
+  `"readable": false` from the start (no button that will fail).
 - When every price or most of a column comes from one page on one date, the starters say it once under the list.
-- No value is a dash, "n/a" or "?": leave out `v` and say why in `note` ("no price on maker.com's page"); the page
-  reads "Unknown · why".
+- No value is a dash, "n/a" or "?": leave out `v` and say why in `note` ("price not found on maker.com's page");
+  the page reads "Unknown · why".
 - A seller's own product copy names itself as such (`"src": "Fleet Feet product page"`), so it never reads as a review;
   a feel or ride from it is the seller's words in `why` too ("the store calls it gently guided"). Plain words over
   brand names for features ("firm rails at the heel", not "GuideRails").
@@ -234,14 +240,13 @@ Never a second parallel theme, a webfont, a gradient or pill buttons unless aske
   badge, not something behind "Details".
 - An estimate you made (a leg time, a walk) names its basis: a `src` and `url` ("Estimate · Taiwan Railway ↗")
   or a route-search `url` ("Estimate · how ↗"). "Not checked" means nobody checked it; a fact with a `url` says
-  where to check. A page you read that does not give the value is `{"src", "url", "date"}` without `v`: "Not listed ·
-  checked 17 Oct on fleetfeet.com ↗". On a checklist the same reads "To confirm" ("checked" is the tick there).
+  where to check. A page you read without finding the value on it is `{"src", "url", "date"}` without `v`: "Not
+  found · checked 17 Oct on fleetfeet.com ↗". On a checklist the same reads "To confirm" ("checked" is the tick there).
 - A review site's price is its list price, `"list": true`: the row says "list price" next to the store link, so it
-  never reads as the store's price today, and the line under the list names the source once; the lede need not say
-  it again.
+  never reads as the store's price today, and the line under the list names the source once.
 - No control nobody asked for: compare shows "Sort by" only with 5+ options (otherwise rows keep the order in
-  `items`, so list them in the lede's order); one filter only from a stated constraint, and a row whose value is
-  unknown is listed apart from it ("Price unknown"), never in the lede as within it. A per-person checklist (`people`) asks "Whose list is this?" before showing any ticks.
+  `items`); one filter only from a stated constraint, and a row whose value is unknown is listed apart from it
+  ("Price unknown"), never in the lede as within it. A per-person checklist (`people`) asks "Whose list is this?" before showing any ticks.
 - Details holds only what the row does not already show. No emoji in labels or notes.
 
 ## Products and prices
@@ -271,9 +276,9 @@ Never a second parallel theme, a webfont, a gradient or pill buttons unless aske
    "$145 at Fleet Feet ↗ · seen 17 Oct" until a live check gives a record. Before the
    reply fill the grid: `instafy bind try shoes read_offer '{"url":"…","ref":"shoes:…"}' --save` per readable
    store (the records carry source and age like a click's).
-4. Serve `shoes` detached with `--preview` on port 4180 and run `instafy preview open --port 4180 --title "Running
-   shoes"` (step 7). When the user writes "show me the On", run
+4. From `shoes/`, run `instafy preview open --title 'Running shoes' --serve-cmd "instafy bind serve . --port {port}
+   --preview" --start --json` (step 7). When the user writes "show me the On", run
    `instafy bind command shoes select '{"ref":"shoes:on-cloudmonster-2"}'`.
-5. "Add the Guide 19 and drop anything over $160": edit `data.json` (and `app.js` if needed), then
-   `instafy bind command shoes reload '{}'` so every open viewer shows the new list, and reply.
+5. "Add the Guide 19 and drop anything over $160": edit `data.json` (and `app.js` if needed) and reply: every open
+   viewer shows the new list once your change is saved.
 

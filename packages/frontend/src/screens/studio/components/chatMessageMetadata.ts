@@ -1,9 +1,6 @@
 import type { ChatMessage } from "../types";
 import { getControllerConversationNoticeKind } from "./controllerConversationNotice";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+import { isRecord } from "../../../utils/isRecord";
 
 function normalizeMetadataMessageType(value: unknown): string | null {
   if (typeof value !== "string") {
@@ -63,6 +60,49 @@ export function extractMessageDetails(
   }
 
   return resolved;
+}
+
+/**
+ * Whether the message asks to be kept out of the transcript
+ * (`presentation.hidden`, at the top level or under `details`): a line
+ * nobody is shown, such as the one an Undo leaves in the chat's history. It
+ * is never a reply to read, so it is never unread and never a chat's preview.
+ */
+export function isHiddenByPresentation(message: ChatMessage): boolean {
+  const metadata = message.metadata && isRecord(message.metadata) ? message.metadata : null;
+  const presentation = metadata?.presentation;
+  if (isRecord(presentation) && presentation.hidden === true) {
+    return true;
+  }
+  const details = metadata?.details;
+  const nestedPresentation = isRecord(details) ? details.presentation : null;
+  return isRecord(nestedPresentation) && nestedPresentation.hidden === true;
+}
+
+/** Where a runtime places a status note of the turn that belongs under its reply. */
+export const REPLY_NOTE_PLACEMENT = "reply_note";
+
+/**
+ * A note the runtime placed under the turn's reply
+ * (`presentation.placement: "reply_note"`, kept under `details` by the
+ * controller), such as changes that stayed on the computer and weren't
+ * saved: it shows under the reply once the turn is done, whether Details is
+ * open or not, and is neither in Details nor a note the line counts. A turn
+ * that has one is shown as a turn row, also when it took no step
+ * (synthesizeAgentJobThreadMessages), since the chat's flat list shows no
+ * status.
+ */
+export function isTurnReplyNote(message: ChatMessage): boolean {
+  if (
+    message.role !== "assistant" ||
+    (getMessageType(message) ?? "").trim().toLowerCase() !== "status" ||
+    !message.content.trim()
+  ) {
+    return false;
+  }
+  const details = extractMessageDetails(isRecord(message.metadata) ? message.metadata : null);
+  const presentation = details && isRecord(details.presentation) ? details.presentation : null;
+  return presentation?.placement === REPLY_NOTE_PLACEMENT;
 }
 
 export function getMessageType(message: ChatMessage): string | null {

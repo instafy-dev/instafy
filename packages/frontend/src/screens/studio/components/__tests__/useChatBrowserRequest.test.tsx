@@ -16,6 +16,7 @@ import {
   forgetBrowserAutoStartsForTests,
   isBrowserAutoStartClaimed,
   markBrowserAutoStartDeclined,
+  recordBrowserAutoStart,
   type BrowserAutoStartPlan,
   type SharedBrowserPresence,
 } from "../browserAutoStart";
@@ -78,13 +79,74 @@ describe("Chat browser request handoff", () => {
     value.open = true; value.personalReady = true; value.sharedReady = true; await render(); await advance();
     expect(await attempt.result).toBeNull();
     expect(value.continueTask).toHaveBeenCalledExactlyOnceWith(transport, expect.stringContaining("Continue comparing our earlier choices."), {
-      // The chat records it as a notice naming the card, not as the person's words.
-      display: "Octo opened Instafy's browser",
+      // The chat records it as a notice naming the card, not as the person's
+      // words, and never says Octo did what the person pressed.
+      display: "Opened Instafy's browser",
       metadata: { browserRequestOf: "message:request-1" },
       // The card names no host, so it gives the browser none.
       knownHosts: [],
     });
     expect(lastState?.cardStates.get("message:request-1")).toEqual({ kind: "opened" });
+  });
+
+  it("counts the person's press on a card that names its site as their OK for that site", async () => {
+    // Drive, Oct 28: the press on a card "For www.visitlisboa.com" was
+    // followed by "Allow the AI agent to use this site? www.visitlisboa.com".
+    value.messages = [{ id: "request-1", role: "assistant", content: "Continue in browser", timestamp: 1,
+      metadata: { messageType: "action_request", details: { browserRequest: { task: TASK, location: "auto" } } } }];
+    value.transport = "shared"; await render();
+    const attempt = await begin();
+    value.open = true; value.sharedReady = true; await render(); await advance();
+    expect(await attempt.result).toBeNull();
+    expect(value.continueTask).toHaveBeenCalledExactlyOnceWith("shared", expect.stringContaining(TASK), expect.objectContaining({
+      metadata: { browserRequestOf: "message:request-1", browserCardSites: ["app.example.test"] },
+      knownHosts: ["app.example.test"],
+    }));
+  });
+
+  // Local drive, Oct 28: a question's browser turn was followed by a turn
+  // nobody asked for. Only a card Octo builds from asks for a hand-back.
+  it("marks the continuation of a card Octo builds from, and only that one", async () => {
+    value.messages = [request("auto", { continueBuilding: true })]; await render();
+    let attempt = await begin();
+    value.open = true; value.personalReady = true; await render(); await advance();
+    expect(await attempt.result).toBeNull();
+    expect(value.continueTask).toHaveBeenLastCalledWith("personal", expect.any(String),
+      expect.objectContaining({ metadata: { browserRequestOf: "message:request-1", browserHandsBack: true } }));
+
+    value.messages = [{ ...request(), id: "request-2" }]; await render();
+    attempt = await begin("request-2"); await advance();
+    expect(await attempt.result).toBeNull();
+    expect(value.continueTask).toHaveBeenLastCalledWith("personal", expect.any(String),
+      expect.objectContaining({ metadata: { browserRequestOf: "message:request-2" } }));
+  });
+
+  // A routed card the person presses goes on from their own browser turn
+  // right before its message too, by that message's job: in that turn's tab,
+  // naming its run. A card without a job asks for none.
+  it("goes on from the person's own browser turn on a routed card they press", async () => {
+    const tab = { id: "page-run", url: "https://app.example.test/settings", host: "app.example.test", label: "Settings" };
+    value.followUp = vi.fn((jobId: string) => jobId === "job-7" ? { runId: "run-7", runtimeId: "runtime-1", tab } : null);
+    value.messages = [{ id: "request-1", role: "assistant", content: "Continue in browser", timestamp: 1,
+      metadata: { messageType: "action_request", jobId: "job-7",
+        details: { browserRequest: { task: TASK, location: "auto", routed: true } } } }];
+    value.transport = "shared"; value.sharedRuntimeId = "runtime-1"; await render();
+    let attempt = await begin();
+    value.open = true; value.sharedReady = true; await render(); await advance();
+    expect(await attempt.result).toBeNull();
+    expect(value.followUp).toHaveBeenCalledWith("job-7");
+    expect(value.continueTask).toHaveBeenLastCalledWith("shared", TASK, expect.objectContaining({
+      metadata: expect.objectContaining({ browserRequestOf: "job:job-7", browserContinuesRunId: "run-7" }),
+      tab,
+    }));
+
+    value.messages = [request("auto", { routed: true })]; await render();
+    attempt = await begin(); await advance();
+    expect(await attempt.result).toBeNull();
+    expect(value.continueTask).toHaveBeenCalledTimes(2);
+    const extras = vi.mocked(value.continueTask).mock.calls[1]![2];
+    expect(extras).not.toHaveProperty("tab");
+    expect(extras.metadata).not.toHaveProperty("browserContinuesRunId");
   });
 
   it("honors an explicit Workspace request after a native default and waits for the original run to finish", async () => {
@@ -196,7 +258,7 @@ describe("Chat browser request handoff", () => {
     await advance();
     expect(await sent).toBe(true);
     expect(value.continueTask).toHaveBeenCalledExactlyOnceWith("personal", expect.stringContaining("Continue comparing our earlier choices."), {
-      display: "Octo opened Instafy's browser",
+      display: "Opened Instafy's browser",
       metadata: { retryOfMessageId: "failure-1", browserRequestOf: "message:request-1" },
       knownHosts: [],
     });
@@ -214,9 +276,11 @@ describe("Chat browser request handoff", () => {
     await act(async () => { sent = lastState!.retryContinuation(notice, { retryOfMessageId: "failure-1" }); });
     await advance();
     expect(await sent).toBe(true);
-    expect(value.continueTask).toHaveBeenCalledExactlyOnceWith("shared", expect.stringMatching(/\n\nOpen https:\/\/app\.example\.test\/settings and stop on API keys\.$/), {
-      display: "Octo opened Instafy's browser for app.example.test",
-      metadata: { retryOfMessageId: "failure-1", browserRequestOf: "job:old" },
+    // The older prompt's opening line stays behind: the task goes alone.
+    expect(value.continueTask).toHaveBeenCalledExactlyOnceWith("shared", task, {
+      display: "Opened Instafy's browser for app.example.test",
+      // Try again is the person's own press, so it is their OK for the site again.
+      metadata: { retryOfMessageId: "failure-1", browserRequestOf: "job:old", browserCardSites: ["app.example.test"] },
       knownHosts: ["app.example.test"],
     });
   });
@@ -549,7 +613,7 @@ describe("Studio starting a request_browser card by itself", () => {
     await advance(10); await render();
   }
   /** The browser opens on the host and shows its first page. */
-  async function openHost(presence: SharedBrowserPresence = KNOWN_ALONE) {
+  async function openHost(presence: SharedBrowserPresence | null = KNOWN_ALONE) {
     auto.presence = presence;
     value.transport = "shared"; value.open = true; value.sharedReady = true; value.sharedRuntimeId = HOST_ID;
     await render(); await advance(); await advance();
@@ -595,6 +659,114 @@ describe("Studio starting a request_browser card by itself", () => {
       knownHosts: ["app.example.test"],
     });
     expect(lastState?.cardStates.get("job:job-1")).toEqual({ kind: "opened" });
+  });
+
+  // A message Octo sent straight to the browser: Studio opens its card the
+  // same way, with the person's own words as the browser turn's task. The
+  // continuation keeps Octo's one line, as any card's does, never those words
+  // as what it shows: shown as them (a local test, Nov 3: 05:44:57.288 and
+  // 05:45:03.736), the copy waiting to be stored was taken for the person's
+  // own message, whose bubble left the chat for 0.2 to 0.3 s. The chat leaves
+  // that line out, since the person's own message is right above it
+  // (routedBrowserFold.ts).
+  it("opens a card the routing step sent with the person's own words as its task, kept as Octo's one line", async () => {
+    await render();
+    await advance(5_000);
+    const prompt = sendPrompt({}, "job-1", TASK);
+    const routed: ChatMessage = { ...card("job-1"), metadata: { messageType: "action_request", jobId: "job-1",
+      details: { browserRequest: { task: TASK, location: "auto", routed: true } } } };
+    value.messages = [...value.messages, prompt, routed];
+    await render();
+    await advance(10);
+    expect(value.activate).toHaveBeenCalledExactlyOnceWith("personal", PERSONAL);
+    await becomeReady();
+    expect(value.continueTask).toHaveBeenCalledExactlyOnceWith("personal", TASK, {
+      display: "Octo opened Instafy's browser for app.example.test",
+      metadata: { browserRequestOf: "job:job-1", browserAutoStarted: true },
+      knownHosts: ["app.example.test"],
+    });
+  });
+
+  // A local test, Nov 2: a message sent straight to the browser
+  // showed its card's "Open browser and continue" for the 0.4 s the routing
+  // step's run took to end, then "Opening Instafy's browser…".
+  describe("a card the routing step sent", () => {
+    function routedCard(jobId = "job-1"): ChatMessage {
+      return { ...card(jobId), metadata: { messageType: "action_request", jobId,
+        details: { browserRequest: { task: TASK, location: "auto", routed: true } } } };
+    }
+    async function routedCardLands() {
+      await render();
+      await advance(5_000);
+      const prompt = sendPrompt({}, "job-1", TASK);
+      value.messages = [...value.messages, prompt, routedCard()];
+      await render();
+      await advance(10);
+    }
+
+    it("reads as opening from the moment it lands, and opens once its run has ended", async () => {
+      auto.activeRunIds = new Set(["run-job-1", "job-1"]);
+      await routedCardLands();
+      expect(lastState?.cardStates.get("job:job-1")).toEqual({ kind: "opening", note: null });
+      // Nothing opens or is sent before that run ends.
+      expect(value.activate).not.toHaveBeenCalled();
+      auto.activeRunIds = new Set();
+      await render();
+      expect(value.activate).toHaveBeenCalledExactlyOnceWith("personal", PERSONAL);
+      expect(lastState?.cardStates.get("job:job-1")).toEqual({ kind: "opening", note: null });
+      await becomeReady();
+      expect(value.continueTask).toHaveBeenCalledTimes(1);
+      expect(lastState?.cardStates.get("job:job-1")).toEqual({ kind: "opened" });
+    });
+
+    it("reads as opening while Studio reads Instafy's browser before it opens", async () => {
+      const host = coveredHost();
+      auto.activeRunIds = new Set(["run-job-1", "job-1"]);
+      await routedCardLands();
+      expect(lastState?.cardStates.get("job:job-1")).toEqual({ kind: "opening", note: null });
+      expect(host.refreshHost).not.toHaveBeenCalled();
+      auto.activeRunIds = new Set();
+      await render();
+      // The run has ended: Studio reads the browser first, and the card still
+      // reads as opening.
+      expect(host.refreshHost).toHaveBeenCalled();
+      expect(lastState?.cardStates.get("job:job-1")).toEqual({ kind: "opening", note: null });
+      await settleReading();
+      expect(value.activate).toHaveBeenCalledTimes(1);
+      expect(lastState?.cardStates.get("job:job-1")).toEqual({ kind: "opening", note: null });
+    });
+
+    it.each([
+      ["a draft in the composer", () => { auto.blocked = { reason: null }; }],
+      ["someone else in the browser", () => { auto.heldByOther = true; }],
+      ["a browser that does not open by itself here", () => { plan.mockReturnValue({ kind: "button", reason: "Not here." }); }],
+    ] as const)("keeps its button while its run ends, with %s", async (_name, arrange) => {
+      arrange();
+      auto.activeRunIds = new Set(["run-job-1", "job-1"]);
+      await routedCardLands();
+      expect(lastState?.cardStates.get("job:job-1")).toBeUndefined();
+      expect(value.activate).not.toHaveBeenCalled();
+    });
+
+    it("goes back to its button when someone writes before its run has ended", async () => {
+      auto.activeRunIds = new Set(["run-job-1", "job-1"]);
+      await routedCardLands();
+      expect(lastState?.cardStates.get("job:job-1")).toEqual({ kind: "opening", note: null });
+      value.messages = [...value.messages, { id: "reply", role: "user", content: "Never mind", timestamp: Date.now() }];
+      await render();
+      expect(lastState?.cardStates.get("job:job-1")).toBeUndefined();
+      auto.activeRunIds = new Set();
+      await render(); await advance(1_000);
+      expect(value.activate).not.toHaveBeenCalled();
+    });
+
+    it("is never opening for another tab's prompt", async () => {
+      auto.activeRunIds = new Set(["job-1"]);
+      await render(); await advance(5_000);
+      value.messages = [routedCard()];
+      await render(); await advance(10);
+      expect(lastState?.cardStates.get("job:job-1")).toBeUndefined();
+    });
   });
 
   it("waits while the conversation is still busy", async () => {
@@ -686,7 +858,6 @@ describe("Studio starting a request_browser card by itself", () => {
     ["a host someone else controls", () => { coveredHost({ controlledByOther: true }); }, BROWSER_AUTO_START_COPY.hostInUse],
     ["a host another person's run works in", () => { coveredHost({ agentRunActive: true }); }, BROWSER_AUTO_START_COPY.hostInUse],
     ["a host someone else is starting", () => { coveredHost({ state: "starting" }); }, BROWSER_AUTO_START_COPY.hostInUse],
-    ["a failed host", () => { coveredHost({ state: "failed" }); }, BROWSER_AUTO_START_COPY.hostFailed],
     ["a poisoned host", () => { coveredHost({ state: "poisoned" }); }, BROWSER_AUTO_START_COPY.hostPoisoned],
   ] as const)("leaves the button for %s, with the reason", async (_name, arrange, reason) => {
     arrange();
@@ -714,6 +885,23 @@ describe("Studio starting a request_browser card by itself", () => {
     await cardArrives({ content: "Find the settings page for me." });
     expect(value.activate).not.toHaveBeenCalled();
     expect(lastState?.cardStates.get("job:job-1")).toEqual({ kind: "button", reason: BROWSER_AUTO_START_COPY.unseenAddress });
+  });
+
+  // A page the turn's own reader couldn't read ends in its link and one card
+  // that waits: opened by itself for an address the person wrote, the browser
+  // read with no press a page robots.txt refused Octo's reader.
+  it("leaves a card for a page Octo's reader couldn't read to the person, also for an address they wrote", async () => {
+    await render();
+    await advance(5_000);
+    const prompt = sendPrompt();
+    const waiting: ChatMessage = { ...card(), metadata: { messageType: "action_request", jobId: "job-1",
+      details: { browserRequest: { task: TASK, location: "auto", waitsForThePerson: true } } } };
+    value.messages = [...value.messages, prompt, waiting];
+    await render();
+    await advance(10);
+    await settleReading();
+    expect(value.activate).not.toHaveBeenCalled();
+    expect(lastState?.cardStates.get("job:job-1")).toEqual({ kind: "button", reason: null });
   });
 
   it("leaves a legacy browser session a button in a covered space", async () => {
@@ -846,6 +1034,29 @@ describe("Studio starting a request_browser card by itself", () => {
     expect(host.refreshHost).toHaveBeenCalledWith({ force: true });
     expect(value.continueTask).toHaveBeenCalledTimes(1);
     expect(value.onError).not.toHaveBeenCalled();
+  });
+
+  // Local drive, Oct 29: a card that opened by itself also switched to the
+  // Browser view. Now only a press does; Studio stays in Chat, where the
+  // browser's roster does not connect, and a fresh reading of the browser
+  // says who else is there.
+  it("sends the task with the person in Chat, on a fresh reading alone", async () => {
+    const host = coveredHost();
+    await cardArrives(); await settleReading();
+    await openHost(null);
+    expect(host.refreshHost).toHaveBeenCalledWith({ force: true });
+    expect(value.continueTask).toHaveBeenCalledTimes(1);
+    expect(value.onError).not.toHaveBeenCalled();
+    expect(lastState?.cardStates.get("job:job-1")).toEqual({ kind: "opened" });
+  });
+
+  it("still refuses with the person in Chat when the reading shows someone else there", async () => {
+    const host = coveredHost();
+    await cardArrives(); await settleReading();
+    host.snapshot = snapshot({ othersPresent: true });
+    await openHost(null);
+    expect(value.continueTask).not.toHaveBeenCalled();
+    expect(value.onError).toHaveBeenCalledWith(BROWSER_AUTO_START_COPY.inUse);
   });
 
   it("reads the host again, forced, when the last reading is from before the browser opened or not ready yet", async () => {
@@ -1037,7 +1248,7 @@ describe("Studio starting a request_browser card by itself", () => {
     ["a person on Instafy AI", () => {
       plan.mockReturnValue({ kind: "button", reason: BROWSER_AUTO_START_COPY.personalNeedsOwnAi });
     }, BROWSER_AUTO_START_COPY.personalNeedsOwnAi],
-    ["a failed host", () => { coveredHost({ state: "failed" }); }, BROWSER_AUTO_START_COPY.hostFailed],
+    ["a poisoned host", () => { coveredHost({ state: "poisoned" }); }, BROWSER_AUTO_START_COPY.hostPoisoned],
     ["a browser someone else is using", () => { auto.heldByOther = true; }, BROWSER_AUTO_START_COPY.inUse],
   ] as const)("never says a draft holds a card that would not open by itself: %s", async (_name, arrange, reason) => {
     arrange();
@@ -1171,5 +1382,163 @@ describe("Studio starting a request_browser card by itself", () => {
     await render();
     await advance(20_000);
     expect(reattach).not.toHaveBeenCalled();
+  });
+
+  // A message Octo sent straight to the browser right after the person's own
+  // turn there, while that browser is still open in this chat, goes on from
+  // that turn. Without this, such a "keep going" stopped at a card to press
+  // wherever Studio does not open a card by itself (a space whose browser does
+  // not run on its own machine, a browser the person closed or stopped earlier
+  // in the chat), after the routing step had charged for it, where the chat
+  // used to send it straight to the open browser.
+  describe("a message that goes on from the person's own browser turn", () => {
+    const RUN_ID = "00000000-0000-4000-8000-0000000000b2";
+    const SESSION = "session-runtime";
+    const TAB = { id: "page-run", url: "https://www.example.test/hours", host: "www.example.test", label: "Hours" };
+    const followUp = (runtimeId = SESSION) => ({ runId: RUN_ID, runtimeId, tab: TAB });
+
+    /** Instafy's browser is open in this chat, on the machine the person's last browser turn ran on. */
+    function browserOpen(runtimeId = SESSION) {
+      value.transport = "shared"; value.personalAvailable = false;
+      value.open = true; value.sharedReady = true; value.sharedRuntimeId = runtimeId;
+    }
+    /** The routing step sent the person's message to the browser: its card. */
+    async function routedCardArrives(words = "keep going", jobId = "job-2") {
+      await render(); await advance(5_000);
+      const prompt = sendPrompt({}, jobId, words);
+      value.messages = [...value.messages, prompt, { id: `card-${jobId}`, role: "assistant",
+        content: "Continue this task in Instafy's browser.", timestamp: Date.now(),
+        metadata: { messageType: "action_request", jobId,
+          details: { browserRequest: { task: words, location: "auto", routed: true } } } }];
+      await render(); await advance(10);
+    }
+
+    it.each([
+      ["whose browser runs on a separate session", { kind: "button", reason: BROWSER_AUTO_START_COPY.otherSession }],
+      ["where Studio opens no card by itself", { kind: "button", reason: null }],
+    ] as const)("goes on there by itself in a space %s, in that turn's tab, naming it", async (_name, planned) => {
+      plan.mockReturnValue(planned);
+      browserOpen();
+      value.followUp = vi.fn((jobId: string) => jobId === "job-2" ? followUp() : null);
+      await routedCardArrives();
+      // It opens nothing: the browser is open already.
+      expect(value.activate).toHaveBeenCalledExactlyOnceWith("shared", { kind: "continue", runtimeId: SESSION });
+      await advance();
+      expect(value.continueTask).toHaveBeenCalledExactlyOnceWith("shared", "keep going", {
+        display: "Octo opened Instafy's browser",
+        metadata: { browserRequestOf: "job:job-2", browserAutoStarted: true, browserContinuesRunId: RUN_ID },
+        knownHosts: [],
+        tab: TAB,
+      });
+      expect(lastState?.cardStates.get("job:job-2")).toEqual({ kind: "opened" });
+    });
+
+    it("goes on also after the person closed, paused or stopped the browser earlier in the chat, and within ten minutes of another start", async () => {
+      plan.mockReturnValue({ kind: "button", reason: null });
+      markBrowserAutoStartDeclined(IDENTITY);
+      recordBrowserAutoStart(IDENTITY);
+      browserOpen();
+      value.followUp = vi.fn(() => followUp());
+      await routedCardArrives();
+      await advance();
+      expect(value.continueTask).toHaveBeenCalledExactlyOnceWith("shared", "keep going", expect.objectContaining({
+        metadata: expect.objectContaining({ browserContinuesRunId: RUN_ID }), tab: TAB,
+      }));
+    });
+
+    // On the space's own machine it goes as any card there: after a fresh
+    // reading of that browser, which someone else holding it still holds.
+    it("attaches as any card on the conversation's machine, also after the person closed it earlier", async () => {
+      const host = coveredHost();
+      value.sharedHost = { runtimeId: HOST_ID, heldByOther: false };
+      markBrowserAutoStartDeclined(IDENTITY);
+      browserOpen(HOST_ID);
+      value.followUp = vi.fn(() => followUp(HOST_ID));
+      await routedCardArrives(); await settleReading();
+      expect(value.activate).toHaveBeenCalledExactlyOnceWith("shared", { kind: "attach", runtimeId: HOST_ID });
+      await advance(); await advance();
+      expect(host.refreshHost).toHaveBeenCalledWith({ force: true });
+      expect(value.continueTask).toHaveBeenCalledExactlyOnceWith("shared", "keep going", expect.objectContaining({
+        metadata: expect.objectContaining({ browserContinuesRunId: RUN_ID }), tab: TAB,
+      }));
+    });
+
+    // Started past an earlier close for going on from that turn, it is sent
+    // only while it still does.
+    it("sends nothing on the conversation's machine once it no longer goes on from that turn", async () => {
+      coveredHost();
+      value.sharedHost = { runtimeId: HOST_ID, heldByOther: false };
+      markBrowserAutoStartDeclined(IDENTITY);
+      browserOpen(HOST_ID);
+      let goesOn = true;
+      value.followUp = vi.fn(() => goesOn ? followUp(HOST_ID) : null);
+      await routedCardArrives(); await settleReading();
+      expect(value.activate).toHaveBeenCalledExactlyOnceWith("shared", { kind: "attach", runtimeId: HOST_ID });
+      goesOn = false;
+      await render(); await advance(); await advance();
+      expect(value.continueTask).not.toHaveBeenCalled();
+      expect(value.onError).not.toHaveBeenCalled();
+      expect(lastState?.cardStates.get("job:job-2")).toEqual({ kind: "button", reason: null });
+    });
+
+    it.each([
+      ["a draft", () => { auto.blocked = { reason: BROWSER_AUTO_START_COPY.draftHeld }; }, () => { auto.blocked = null; },
+        BROWSER_AUTO_START_COPY.draftHeld],
+      ["someone else in the browser", () => { auto.heldByOther = true; }, () => { auto.heldByOther = false; },
+        BROWSER_AUTO_START_COPY.inUse],
+    ] as const)("waits while %s holds it", async (_name, hold, release, reason) => {
+      plan.mockReturnValue({ kind: "button", reason: null });
+      browserOpen();
+      value.followUp = vi.fn(() => followUp());
+      hold();
+      await routedCardArrives();
+      expect(value.activate).not.toHaveBeenCalled();
+      expect(lastState?.cardStates.get("job:job-2")).toEqual({ kind: "button", reason });
+      release();
+      await render(); await advance();
+      expect(value.continueTask).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["the browser is closed", () => { value.open = false; }],
+      ["the browser is open on another machine", () => { value.sharedRuntimeId = "other-runtime"; }],
+      ["the person's last turn was not theirs in this browser", () => { value.followUp = vi.fn(() => null); }],
+    ] as const)("leaves the card to the person when %s", async (_name, change) => {
+      plan.mockReturnValue({ kind: "button", reason: BROWSER_AUTO_START_COPY.otherSession });
+      browserOpen();
+      value.followUp = vi.fn(() => followUp());
+      change();
+      await routedCardArrives();
+      await advance();
+      expect(value.activate).not.toHaveBeenCalled();
+      expect(value.continueTask).not.toHaveBeenCalled();
+      expect(lastState?.cardStates.get("job:job-2")).toEqual({ kind: "button", reason: BROWSER_AUTO_START_COPY.otherSession });
+    });
+
+    it("never takes a card Octo sent from its own turn for one", async () => {
+      plan.mockReturnValue({ kind: "button", reason: null });
+      browserOpen();
+      value.followUp = vi.fn(() => followUp());
+      await cardArrives({ jobId: "job-2" });
+      await advance();
+      expect(value.followUp).not.toHaveBeenCalled();
+      expect(value.continueTask).not.toHaveBeenCalled();
+    });
+
+    it("sends nothing when it no longer goes on from that turn by the time it would send", async () => {
+      plan.mockReturnValue({ kind: "button", reason: null });
+      browserOpen();
+      // It does when Studio decides; by the send, another chat took that
+      // tab, say.
+      value.followUp = vi.fn<(jobId: string) => ReturnType<typeof followUp> | null>()
+        .mockReturnValueOnce(followUp()).mockReturnValue(null);
+      await routedCardArrives();
+      await advance();
+      expect(value.activate).toHaveBeenCalledTimes(1);
+      expect(value.followUp).toHaveBeenCalledTimes(2);
+      expect(value.continueTask).not.toHaveBeenCalled();
+      expect(value.onError).not.toHaveBeenCalled();
+      expect(lastState?.cardStates.get("job:job-2")).toEqual({ kind: "button", reason: null });
+    });
   });
 });

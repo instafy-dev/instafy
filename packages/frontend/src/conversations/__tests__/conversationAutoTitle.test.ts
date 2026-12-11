@@ -67,9 +67,13 @@ function createConversation(overrides: Partial<ConversationState> = {}): Convers
 
 describe("conversationAutoTitle", () => {
   it("recognizes generated default conversation titles", () => {
+    // "New chat" for every untitled chat; "Conversation 42" as older chats were stored.
+    expect(isDefaultConversationTitle("New chat")).toBe(true);
+    expect(isDefaultConversationTitle(" new chat ")).toBe(true);
     expect(isDefaultConversationTitle("Conversation 1")).toBe(true);
     expect(isDefaultConversationTitle("Conversation 42")).toBe(true);
     expect(isDefaultConversationTitle("Build launch plan")).toBe(false);
+    expect(isDefaultConversationTitle("New chat about taxes")).toBe(false);
   });
 
   it("only auto-titles root conversations before the first user turn", () => {
@@ -342,11 +346,27 @@ describe("conversationAutoTitle", () => {
     expect(getFallbackConversationTitle("Book the March invoices")).toBe("Book the March invoices");
     expect(getFallbackConversationTitle("Plan the launch.")).toBe("Plan the launch");
     expect(getFallbackConversationTitle("Yes, that one")).toBe("Yes, that one");
+    // About 40 characters, cut at a word, and "…" says where.
     expect(getFallbackConversationTitle("Kannst du mir bei meiner Steuererklärung helfen?"))
-      .toBe("Kannst du mir bei meiner Steuererklärung");
+      .toBe("Kannst du mir bei meiner Steuererklärung…");
     const long = getFallbackConversationTitle("Internationalization considerations for multilingual onboarding documentation");
-    expect(long).toBe("Internationalization considerations");
-    expect(long!.length).toBeLessThanOrEqual(48);
+    expect(long).toBe("Internationalization considerations…");
+    expect(long!.length).toBeLessThanOrEqual(41);
+    expect(getFallbackConversationTitle("draft a launch plan for the spring sale")).toBe("Draft a launch plan for the spring sale");
+  });
+
+  // Local drive, Oct 28: "Plan 3 days in Lisbon" left the chat unnamed,
+  // because a count ended the title before it had two words.
+  it("keeps counts and years in the first line, but never a longer number", () => {
+    expect(getFallbackConversationTitle("Plan 3 days in Lisbon and make a map of the best places"))
+      .toBe("Plan 3 days in Lisbon and make a map…");
+    expect(getFallbackConversationTitle("Find 10 cafes near the office with wifi and plugs"))
+      .toBe("Find 10 cafes near the office with wifi…");
+    expect(getFallbackConversationTitle("Make the 2025 budget for the shop")).toBe("Make the 2025 budget for the shop");
+    // A longer number may be a card, an account or a code: the title ends before it.
+    expect(getFallbackConversationTitle("Compare 3 robot vacuums under 600 euros")).toBe("Compare 3 robot vacuums under");
+    expect(getFallbackConversationTitle("Order 100 more labels for the shop")).toBeNull();
+    expect(getFallbackConversationTitle("Call 0664 1234567 about the delivery")).toBeNull();
   });
 
   it("starts after greetings and requests for help, and ends at the first sentence", () => {
@@ -356,7 +376,7 @@ describe("conversationAutoTitle", () => {
       .toBe("Reconcile the bank statements");
     expect(getFallbackConversationTitle("Thanks! Now book the March invoices")).toBe("Now book the March invoices");
     expect(getFallbackConversationTitle("Bitte erstelle eine Rechnung für die Firma Müller"))
-      .toBe("Erstelle eine Rechnung für die Firma");
+      .toBe("Erstelle eine Rechnung für die Firma…");
     expect(getFallbackConversationTitle("Bitte erstelle die Rechnung für März")).toBe("Erstelle die Rechnung für März");
     // The sum is not a plain word, and "What" alone is too short.
     expect(getFallbackConversationTitle("What is 1+1? Reply with just the number.")).toBeNull();
@@ -364,9 +384,52 @@ describe("conversationAutoTitle", () => {
     expect(getFallbackConversationTitle("1. Do this 2. Do that")).toBe("Do this");
   });
 
+  // Local drive, Oct 28: "Open www.visitlisboa.com in your browser and find
+  // the Belém Tower opening hours." left its chat "New chat" in three drives:
+  // the link was taken out, and "Open" alone is no title.
+  it("keeps the name of the site a link inside a sentence points at, and nothing else of it", () => {
+    expect(getFallbackConversationTitle("Open www.visitlisboa.com in your browser and find the Belém Tower opening hours."))
+      .toBe("Open visitlisboa.com in your browser…");
+    expect(getFallbackConversationTitle("Look at https://example.com/some/page please")).toBe("Look at example.com please");
+    expect(getFallbackConversationTitle("Read https://www.shop.example.com/orders?id=4821&ref=mail#x for the order"))
+      .toBe("Read shop.example.com for the order");
+    expect(getFallbackConversationTitle("Compare https://a.example.com and https://b.example.org/prices."))
+      .toBe("Compare a.example.com and b.example.org");
+    // A site named without a link reads the same.
+    expect(getFallbackConversationTitle("Open carris.pt and find tram 15E")).toBe("Open carris.pt and find tram");
+    // A local test: "Open httpbin.org/forms/post in your browser, fill in
+    // a test pizza order…" left its chat "New chat": its address, written
+    // without "https://", was taken out as a file path, and "Open" alone is no
+    // title. Such an address is a link too.
+    expect(
+      getFallbackConversationTitle(
+        "Open httpbin.org/forms/post in your browser, fill in a test pizza order with made-up details and submit it.",
+      ),
+    ).toBe("Open httpbin.org in your browser, fill…");
+    expect(getFallbackConversationTitle("Check visitporto.travel/en-GB/search for the hours")).toBe(
+      "Check visitporto.travel for the hours",
+    );
+    // A file path is still a path, and an address that opens the sentence still goes.
+    expect(getFallbackConversationTitle("Fix the bug in src/components/Card.tsx where it overflows")).toBe("Fix the bug");
+    expect(getFallbackConversationTitle("httpbin.org/forms/post fill in a test order")).toBe("Fill in a test order");
+    // Never a sign-in, an address, a local-only name, digits or an overlong name.
+    for (const message of [
+      "Open https://user:secret@example.com/account and check it",
+      "Open http://192.168.1.1/admin and fix the router",
+      "Open http://printer.local/queue and print it",
+      "Open http://localhost:3000 and check the page",
+      "Open https://9gag.example.com and find the post",
+      "Open https://a-really-long-subdomain-name.example.com and look",
+      "Open user:secret@example.com/account and check it",
+      "Open 192.168.1.1/admin and fix the router",
+      "Open printer.local/queue and print it",
+    ]) {
+      expect(getFallbackConversationTitle(message), message).toBeNull();
+    }
+  });
+
   it("stops where a link, address, path or code was taken out instead of joining the words around it", () => {
     expect(getFallbackConversationTitle("email me at bob@example.com about the invoice")).toBe("Email me");
-    expect(getFallbackConversationTitle("Look at https://example.com/some/page please")).toBeNull();
     expect(getFallbackConversationTitle("email jane@example.com about https://example.com/invoice/42 today please"))
       .toBeNull();
     expect(getFallbackConversationTitle("Fix the bug in src/components/Card.tsx where the button overflows"))
@@ -433,8 +496,10 @@ describe("conversationAutoTitle", () => {
   });
 
   it("does not end a cut title on a dangling small word", () => {
-    expect(getFallbackConversationTitle("plan our spring launch with the design team")).toBe("Plan our spring launch");
-    expect(getFallbackConversationTitle("draft a launch plan for the spring sale")).toBe("Draft a launch plan");
+    expect(getFallbackConversationTitle("Plan our spring launch with the team and the agency"))
+      .toBe("Plan our spring launch with the team…");
+    expect(getFallbackConversationTitle("Write a short note to the team about the move to the new office"))
+      .toBe("Write a short note to the team…");
     // A whole message is kept as written.
     expect(getFallbackConversationTitle("what are you waiting for")).toBe("What are you waiting for");
   });
@@ -448,6 +513,7 @@ describe("conversationAutoTitle", () => {
     expect(getFallbackConversationTitle("https://example.com/a/b")).toBeNull();
     expect(getFallbackConversationTitle("  ...  ")).toBeNull();
     expect(getFallbackConversationTitle("conversation 7")).toBeNull();
+    expect(getFallbackConversationTitle("new chat")).toBeNull();
     expect(getFallbackConversationTitle(FREEFINANCE_IMPORT)).toBe("Connect FreeFinance");
   });
 

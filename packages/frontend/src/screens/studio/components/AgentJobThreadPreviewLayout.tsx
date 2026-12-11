@@ -1,4 +1,4 @@
-import { useId, useMemo } from "react";
+import { useId, useLayoutEffect, useMemo } from "react";
 import type { CSSProperties, ComponentType, MouseEvent, MutableRefObject } from "react";
 import {
   Activity,
@@ -11,14 +11,13 @@ import {
   WarningTriangle,
 } from "iconoir-react";
 import { IconButton } from "../../../components/Button";
-import { OctoCoin } from "../../../components/OctoCoin";
+import { Text } from "../../../components/Text";
+import { AiFace } from "../../../components/AiFace";
+import { formatAiAccessibleName } from "../../../components/AiTag";
+import { AI_TILE_SHAPE_CLASS } from "../../../components/OctoCoin";
 import { Spinner } from "../../../components/Spinner";
-import {
-  OCTO_AVATAR_SRC,
-  resolveAgentAvatarGradient,
-  resolveAgentAvatarImageSrc,
-  resolveAgentAvatarText,
-} from "../../../utils/agentAvatar";
+import { SEMANTIC_TONE_CLASSES } from "../../../theme/semanticTones";
+import { aiFaceKey, stackAiFaces } from "../../../utils/aiFace";
 import type { ChatMessage, ChatMessageCommitRange,
   ChatMessageFileChange, ChatMessageUnsavedReason } from "../types";
 import { ActionRequestOrPreviewEntry } from "./ActionRequestOrPreviewEntry";
@@ -34,12 +33,20 @@ import {
   truncate,
 } from "./chatContentHelpers";
 import {
+  readControllerStampedTurnEngine,
   resolveRetryingStatusPresentation,
   resolveRunFailurePresentation,
 } from "../../../conversations/runFailurePresentation";
+import { readAiSignInStamp } from "../../../conversations/aiSignIns";
 import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
 import { agentJobThreadAcknowledgementIds, shouldRenderLocalCapabilityStatusAsTimeline } from "./chatMessagePresentation";
-import { RunFailureMessageBody } from "./RunFailureNotice";
+import {
+  RunFailureMessageBody,
+  takeFoldedRetryFocus,
+  useRunFailureAutoRetryActive,
+  useTurnEngineSpeakerLine,
+} from "./RunFailureNotice";
+import { ChatRunStopActions } from "./ChatRunStopNotice";
 import { isCompactionStatusText } from "./assistantStatusHeuristics";
 import type { AgentThreadBranchParticipant, AgentThreadBranchRow } from "./agentThreadBranchRows";
 import {
@@ -52,16 +59,30 @@ import {
   formatProxyUpstreamErrorSummary,
   resolveProxyUpstreamErrorGuidance,
 } from "./proxyError";
+import { sitePreviewFromMessage } from "./sitePreviewRequest";
 import { isTransientThreadUpdate } from "./threadPreviewProxyError";
 import { TurnActivityDetails } from "./TurnActivityDetails";
 import { TurnActivityLine } from "./TurnActivityLine";
-import { detailsOnlySummary, type TurnActivity } from "./turnActivity";
+import { useSteadyActivityLabel } from "./useSteadyActivityLabel";
+import { detailsOnlySummary, type DetailItem, type TurnActivity } from "./turnActivity";
 import { TurnBrowserApprovalRow, type TurnBrowserApproval } from "./turnBrowserApproval";
+import { isRecord } from "../../../utils/isRecord";
 
 const COMPACTION_STATUS_LABEL = "Re-organizing my thoughts";
+const NO_EARLIER_ATTEMPTS: EarlierAttemptDetails[] = [];
+const NO_REPLY_NOTES: ChatMessage[] = [];
+const TRY_ORDINALS = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth", "Ninth", "Tenth"];
+const TRY_COUNTS = ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+/** "First try", "Second try": the label of the try at `index` in a retried turn's Details. */
+function tryLabel(index: number): string {
+  const ordinal = TRY_ORDINALS[index];
+  return ordinal ? `${ordinal} try` : `Try ${index + 1}`;
+}
+
+/** The line of a turn that ran no step itself after it was tried again: "Took two tries". */
+function retriedTurnLine(tries: number): string {
+  return `Took ${TRY_COUNTS[tries - 2] ?? tries} tries`;
 }
 
 function normalizeAgentHandle(value: unknown): string | null {
@@ -72,6 +93,28 @@ function normalizeAgentHandle(value: unknown): string | null {
   return trimmed ? `@${trimmed}` : null;
 }
 
+/**
+ * The message of this turn whose line goes under the header: the one that
+ * carries a turn engine's controller stamp (its reply or failure, which the
+ * controller stamps from the job, or another of its messages), else its
+ * reply, which may name the sign-in it ran on (docs/Local-Engine-Turns.md
+ * 11.20). The line itself says nothing for a reply that names none of the
+ * viewer's own.
+ */
+function speakerLineMessage(
+  row: ChatMessage,
+  finalSummaryMessage: ChatMessage | null,
+): ChatMessage | null {
+  const metadata = isRecord(row.metadata) ? row.metadata : null;
+  const threadMessages = Array.isArray(metadata?.threadMessages) ? metadata.threadMessages : [];
+  for (const candidate of [finalSummaryMessage, ...threadMessages]) {
+    if (isRecord(candidate) && readControllerStampedTurnEngine(candidate.metadata) !== null) {
+      return candidate as unknown as ChatMessage;
+    }
+  }
+  return finalSummaryMessage && readAiSignInStamp(finalSummaryMessage.metadata) !== null ? finalSummaryMessage : null;
+}
+
 function formatHiddenUpdateLabel(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
@@ -80,16 +123,18 @@ function resolveTerminalStatusMarker(tone: ThreadSpineTone, isCompleted: boolean
   if (!isCompleted) {
     return null;
   }
+  // The shared icon tones read at 3:1 on white, slate-50 and a hovered row in
+  // both themes; sand-500 read 1.9:1 on white.
   if (tone === "danger") {
     return {
       label: "Run failed",
-      iconClassName: "text-rose-500 dark:text-rose-300",
+      iconClassName: SEMANTIC_TONE_CLASSES.danger.icon,
     };
   }
   if (tone === "warning") {
     return {
       label: "Run needs attention",
-      iconClassName: "text-secondary-500 dark:text-secondary-300",
+      iconClassName: SEMANTIC_TONE_CLASSES.warning.icon,
     };
   }
   return null;
@@ -115,37 +160,24 @@ function normalizeInlineUpdateDedupeKey(content: string, updateType: string): st
   return `${updateType}:${normalizedContent}`;
 }
 
+// Every face in the stack fills the same 20px slot, no inset (docs/Brand.md,
+// "One rule for faces"), and the stack's 1px separator is a ring on the face
+// itself, as in the conversation roster. So it follows the face's own shape
+// (the AI tile's corners), sits outside the tile's inside hairline and draws
+// above the face's avatar coin shadow: a clean edge with the soft shadow
+// outside it. Nothing is positioned, so tree order decides which face covers
+// which.
+const BRANCH_PARTICIPANT_SLOT_CLASS = `inline-flex h-5 w-5 shrink-0 first:ml-0 -ml-1.5 ${AI_TILE_SHAPE_CLASS} *:ring-1 *:ring-white dark:*:ring-slate-950`;
+
 function BranchParticipantAvatar({ participant }: { participant: AgentThreadBranchParticipant }) {
-  const avatarImageSrc = resolveAgentAvatarImageSrc(participant);
-  const avatarText = resolveAgentAvatarText({ handle: participant.handle });
   const title = `@${participant.handle}`;
-  if (avatarImageSrc === OCTO_AVATAR_SRC) {
-    // Octo is its coin (OctoCoin, docs/Brand.md). The stack's 1px separator
-    // is a ring on the coin itself, in the room the padding leaves, so it
-    // draws above the coin's own avatar coin shadow: a clean white edge with
-    // the soft shadow outside it, like the other faces' white border.
-    return (
-      <span
-        className="inline-flex h-5 w-5 rounded-full p-px first:ml-0 -ml-1.5 *:ring-1 *:ring-white dark:*:ring-slate-950"
-        title={title}
-        aria-label={title}
-      >
-        <OctoCoin className="h-full w-full" />
-      </span>
-    );
-  }
+  // Each slot is one image named for its AI ("@ben, AI"); the tooltip keeps
+  // the handle alone. The face inside is AiFace (Octo's tile, the AI's own
+  // picture or one of Octo's hatchlings), whose root is the tile itself, so
+  // the slot's separator ring lands on it.
   return (
-    <span
-      className="inline-flex h-5 w-5 items-center justify-center overflow-hidden rounded-full border border-white bg-slate-100 text-3xs font-semibold text-white shadow-avatar-coin first:ml-0 -ml-1.5 dark:border-slate-950 dark:bg-slate-800 dark:shadow-sm"
-      style={avatarImageSrc ? undefined : { backgroundImage: resolveAgentAvatarGradient(participant.avatarSeed ?? participant.handle) }}
-      title={title}
-      aria-label={title}
-    >
-      {avatarImageSrc ? (
-        <img src={avatarImageSrc} alt="" className="h-full w-full object-cover" decoding="async" draggable={false} />
-      ) : (
-        avatarText
-      )}
+    <span role="img" className={BRANCH_PARTICIPANT_SLOT_CLASS} title={title} aria-label={formatAiAccessibleName(title)}>
+      <AiFace identity={participant} className="h-full w-full" />
     </span>
   );
 }
@@ -157,7 +189,9 @@ function AgentThreadBranchRowEntry({
   branch: AgentThreadBranchRow;
   onOpen: (threadLocalId: string) => void;
 }) {
-  const participants = branch.participants.slice(0, 3);
+  // Up to three faces, never the same one twice: a repeat (two helpers that
+  // wear one face) folds into the +N with everyone past three.
+  const participants = stackAiFaces(branch.participants, (participant) => participant, 3);
   const title = branch.title || "Thread";
   return (
     <div
@@ -171,11 +205,16 @@ function AgentThreadBranchRowEntry({
       <span className="min-w-0 flex-1 truncate font-medium text-slate-700 dark:text-slate-100" title={title}>
         {title}
       </span>
-      {participants.length > 1 ? (
-        <span className="flex flex-none items-center" aria-label={`Participants: ${participants.map((entry) => `@${entry.handle}`).join(", ")}`}>
-          {participants.map((participant) => (
-            <BranchParticipantAvatar key={participant.handle} participant={participant} />
+      {branch.participants.length > 1 ? (
+        <span role="group" className="flex flex-none items-center" aria-label={`Participants: ${branch.participants.map((entry) => `@${entry.handle}`).join(", ")}`}>
+          {participants.shown.map((participant) => (
+            <BranchParticipantAvatar key={aiFaceKey(participant)} participant={participant} />
           ))}
+          {participants.more > 0 ? (
+            <span aria-hidden="true" className="pl-1 text-xxs font-medium text-slate-600 dark:text-slate-400">
+              +{participants.more}
+            </span>
+          ) : null}
         </span>
       ) : null}
       {branch.hiddenActivityCount > 0 ? (
@@ -211,6 +250,16 @@ export type MessageContentProps = {
   projectId?: string | null;
 };
 
+/** A failed try that was tried again, as the retry's Details list it. */
+export type EarlierAttemptDetails = {
+  id: string;
+  /** The message that said the try failed, when it is in the transcript. */
+  failureId: string | null;
+  details: DetailItem[];
+  /** The attempt's raw failure reason, shown only in Details. */
+  failureText: string | null;
+};
+
 export type ChatFileChangeListProps = {
   files: ChatMessageFileChange[];
   projectId?: string | null;
@@ -218,6 +267,8 @@ export type ChatFileChangeListProps = {
   unsavedReason?: ChatMessageUnsavedReason | null;
   messageId?: string | null;
   messageTimestamp?: number | null;
+  /** The turn opened a site in a preview: files it created read as the site it made. */
+  madeSite?: boolean;
 };
 
 export type AgentJobThreadPreviewLayoutProps = {
@@ -236,16 +287,33 @@ export type AgentJobThreadPreviewLayoutProps = {
   runStatusShownInEntryHeader?: boolean;
   /** The turn's plain-language line and the steps behind its Details (turnActivity). */
   activity: TurnActivity;
+  /** The failed tries this turn replaced, oldest first, when it was tried again. */
+  earlierAttempts?: EarlierAttemptDetails[];
+  /** This failed turn's automatic resend went out, and the retry has shown nothing yet. */
+  autoRetryPending?: boolean;
   /** The run's browser prompt, when this turn waits on the viewer's answer; shown under the line. */
   browserApproval?: TurnBrowserApproval["row"];
   detailsOpen: boolean;
   /** Cards stay in the turn's default view: they ask the person for something or show what it made. */
   cards: ChatMessage[];
+  /**
+   * The notes its runtime placed under the reply (`presentation.placement:
+   * "reply_note"`), such as changes that stayed on the computer: plain lines
+   * under the reply and its files once the turn is done, Details open or not.
+   */
+  replyNotes?: ChatMessage[];
   isThreadUnresolved: boolean;
   canCancelTerminalRun: boolean;
   cancelPending: boolean;
   expandedUpdateIds: Record<string, boolean>;
   finalSummaryMessage: ChatMessage | null;
+  /** The reply the model is writing: it grows in the reply's place until the reply lands. */
+  replyDraft?: string | null;
+  /**
+   * The notice of the Stop of this turn: once the line says it stopped, who
+   * stopped it (when it was someone else) and Continue follow the line.
+   */
+  stopNotice?: ChatMessage | null;
   hasPreview: boolean;
   previewText: string;
   isCompleted: boolean;
@@ -283,12 +351,17 @@ export function AgentJobThreadPreviewLayout({
   showHeaderIdentity = true,
   runStatusShownInEntryHeader = false,
   activity,
+  earlierAttempts = NO_EARLIER_ATTEMPTS,
+  autoRetryPending = false,
   browserApproval = null,
   detailsOpen,
   cards,
+  replyNotes = NO_REPLY_NOTES,
   isThreadUnresolved,
   expandedUpdateIds,
   finalSummaryMessage,
+  replyDraft = null,
+  stopNotice = null,
   hasPreview,
   previewText,
   isCompleted,
@@ -322,6 +395,15 @@ export function AgentJobThreadPreviewLayout({
   const headerIdentityVisible = showHeaderIdentity && showHeaderAvatar;
   const threadOwnerHandle = normalizeAgentHandle(agentMetadata?.handle);
   const ownerBadge = showHeaderIdentity ? threadOwnerHandle : null;
+  // The reply stays the agent's; a turn that ran on a turn engine says so in
+  // one plain line under the header, from the controller's stamp alone
+  // (docs/Local-Engine-Turns.md 5.7), and one that ran on the viewer's own
+  // sign-in names it for them (11.20).
+  const lineMessage = useMemo(
+    () => speakerLineMessage(message, finalSummaryMessage),
+    [finalSummaryMessage, message],
+  );
+  const turnEngineSpeakerLine = useTurnEngineSpeakerLine(lineMessage);
   const terminalStatusMarker = resolveTerminalStatusMarker(finalSpineTone, isCompleted);
   const finalSummaryContent = finalSummaryMessage?.content.trim() ?? "";
   const formattedFinalSummaryContent =
@@ -358,20 +440,29 @@ export function AgentJobThreadPreviewLayout({
     finalSummaryLower.includes("retry later or switch credentials") ||
     finalSummaryLower.includes("credentials need reconnecting") ||
     finalSummaryLower.includes("quota");
-  // Failed runs render a short friendly sentence instead of the raw technical
-  // failure body; the raw text and the turn's steps stay behind its Details.
-  // Proxy/credential errors keep their existing curated guidance.
+  // Every failed turn renders one failure block: a short friendly sentence,
+  // "Try again", and the raw text and the turn's steps behind its Details. A
+  // proxy failure reads from its raw diagnostic, so the block can say whose
+  // AI it was and offer "Manage AI" when settings can fix it.
   const runFailurePresentation =
-    isCompleted &&
-    finalSpineTone === "danger" &&
-    finalSummaryMessage !== null &&
-    !finalSummaryCoversProxyError
+    isCompleted && finalSpineTone === "danger" && finalSummaryMessage !== null
       ? resolveRunFailurePresentation({
           metadata: finalSummaryMessage.metadata,
-          content: finalSummaryDisplayContent,
+          content: inheritedProxyGuidanceContent ?? finalSummaryDisplayContent,
           assumeFailed: true,
         })
       : null;
+  // While Instafy tries a failed turn again by itself, the turn is one quiet
+  // line: no failure block, no status and no red.
+  const quietRetry = useRunFailureAutoRetryActive(
+    runFailurePresentation ? finalSummaryMessage : null,
+    autoRetryPending,
+  );
+  // A turn reads its outcome once. A failed turn shows it in its failure
+  // block (or the quiet retry line), so its header carries no status; only a
+  // failure with nothing to show below keeps the marker.
+  const shownStatusMarker = runFailurePresentation === null ? terminalStatusMarker : null;
+  const spineTone: ThreadSpineTone = quietRetry ? "neutral" : finalSpineTone;
   // Octo's notes listed in Details, once each, never repeating the reply.
   const visibleUpdateIds = useMemo(() => {
     const keys = new Set<string>();
@@ -417,18 +508,66 @@ export function AgentJobThreadPreviewLayout({
   const hasDetails =
     detailItems.some(
       (item) => item.kind !== "update" || (getMessageType(item.message) ?? "").trim().toLowerCase() !== "reasoning",
-    ) || branchThreads.length > 0;
+    ) ||
+    branchThreads.length > 0 ||
+    earlierAttempts.length > 0;
   // A failed turn has one Details: the failure block's, which lists the steps.
   const activityLineOpensDetails = hasDetails && runFailurePresentation === null;
   // A done turn that ran no step but left notes, a plan or a thread still
-  // gets a line, so its Details can open: "Wrote 2 notes".
+  // gets a line, so its Details can open: "Wrote 2 notes". So does a retry
+  // whose earlier attempt Details lists.
   const activityText =
     activity.live ??
     activity.summary ??
     (activityLineOpensDetails ? detailsOnlySummary(detailItems, branchThreads.length) : null) ??
+    (activityLineOpensDetails && earlierAttempts.length > 0 ? retriedTurnLine(earlierAttempts.length + 1) : null) ??
     "";
-  const showActivityLine = activityText.length > 0;
+  // While the turn runs, a label holds until the next one has lasted: a step
+  // that ends at once, a short pause between steps, or the last step before
+  // the done line (or the failure block), never flashes past. A Stop's done
+  // line says at once that it stopped: held behind a "Thinking…" that had just
+  // come up, "Stopped" showed 1.4 s after the press (a local test, Nov 5).
+  const lineLive = activity.live !== null;
+  const lineText = useSteadyActivityLabel(activityText, lineLive, activity.stopped === true);
+  // The Stop this row's line says the turn ended on.
+  const lineStopNotice = activity.stopped === true && !lineLive ? stopNotice : null;
+  // A retry that replaced a failed turn holding focus takes it, in the same
+  // commit: its line, or its own failure block's first control.
+  useLayoutEffect(() => {
+    if (earlierAttempts.length === 0 || !takeFoldedRetryFocus(earlierAttempts.map((attempt) => attempt.failureId))) {
+      return;
+    }
+    const active = document.activeElement;
+    if (active && active !== document.body) {
+      return;
+    }
+    threadPreviewRootRef.current
+      ?.querySelector<HTMLElement>(
+        'button[data-testid="turn-activity-line"], [data-testid="run-failure-auto-retrying"], [data-testid="run-failure-retry"], [data-testid="run-failure-details-toggle"]',
+      )
+      ?.focus({ preventScroll: true });
+  }, [earlierAttempts, threadPreviewRootRef]);
+  // The turn ended and its last running label is still having its moment.
+  const holdingLastLabel = !lineLive && lineText !== activityText;
+  // A failed turn's one line is its failure block: a summary of its steps
+  // above it would read like a turn that went fine. The block takes the
+  // line's place once the last running label has held.
+  const showFailureBlock = runFailurePresentation !== null && !holdingLastLabel;
+  const showActivityLine = lineText.length > 0 && (runFailurePresentation === null || holdingLastLabel);
   const showDetailsPanel = detailsOpen && activityLineOpensDetails;
+  const activityLine = (
+    <TurnActivityLine
+      text={lineText}
+      live={lineLive}
+      animate={shouldAnimateThreadLiveState}
+      interactive={activityLineOpensDetails}
+      detailsOpen={showDetailsPanel}
+      detailsId={detailsId}
+      onToggleDetails={onToggleDetails}
+    />
+  );
+  // The turn's preview card: the files it created are that site.
+  const madeSite = cards.some((card) => sitePreviewFromMessage(card) !== null);
   const normalizeThreadPlaceholderText = (value: string) =>
     value
       .trim()
@@ -447,6 +586,12 @@ export function AgentJobThreadPreviewLayout({
   const hasUsefulPreview =
     isCompleted && hasPreview && !["", "completed", "thinking", "reasoning"].includes(normalizeThreadPlaceholderText(previewText));
   const showSummaryBody = isCompleted && (hasUsefulFinalSummary || hasUsefulPreview || terminalStatusMarker !== null);
+  const showReplyBody = showSummaryBody && (runFailurePresentation === null || showFailureBlock);
+  // The reply as the model writes it, until it lands. A failed turn whose
+  // resend writes its reply before it shows anything else keeps its "Trying
+  // again…" line (it holds focus after a press on Try again, until the turn
+  // that replaced it takes it), and the reply grows under it, in this row.
+  const showReplyDraft = replyDraft !== null && (!showReplyBody || autoRetryPending);
   // Opening Details never changes this: the line must stay under the pointer
   // that opened it, so the turn keeps its chrome either way.
   const canUseTightCompletedLayoutBase =
@@ -476,9 +621,9 @@ export function AgentJobThreadPreviewLayout({
   // row when it renders, else the outer row's speaker header when that
   // carries it; the content-level caption is the fallback for headerless
   // continuation entries (#145).
-  const showTerminalStatusInHeader = terminalStatusMarker !== null && showThreadPreviewHeader;
+  const showTerminalStatusInHeader = shownStatusMarker !== null && showThreadPreviewHeader;
   const showTerminalStatusCaption =
-    terminalStatusMarker !== null && !showTerminalStatusInHeader && !runStatusShownInEntryHeader;
+    shownStatusMarker !== null && !showTerminalStatusInHeader && !runStatusShownInEntryHeader;
   const terminalStatusTextClassName =
     finalSpineTone === "danger"
       ? "text-rose-700 dark:text-rose-200"
@@ -488,6 +633,9 @@ export function AgentJobThreadPreviewLayout({
     top: showThreadPreviewHeader ? threadPreviewRailStyle.top : "0px",
   } as CSSProperties;
 
+  // The turn's notes under its reply: once it is done, Details open or not,
+  // and not while Instafy tries a failed turn again by itself.
+  const shownReplyNotes = isCompleted && !quietRetry ? replyNotes : NO_REPLY_NOTES;
   const isEmptySettledTurn =
     !isRunning &&
     !isThreadUnresolved &&
@@ -495,9 +643,11 @@ export function AgentJobThreadPreviewLayout({
     terminalStatusMarker === null &&
     !showActivityLine &&
     !showSummaryBody &&
+    replyDraft === null &&
     cards.length === 0 &&
     (!latestFiles || latestFiles.length === 0) &&
-    branchThreads.length === 0;
+    branchThreads.length === 0 &&
+    shownReplyNotes.length === 0;
   if (isEmptySettledTurn) {
     return null;
   }
@@ -505,7 +655,7 @@ export function AgentJobThreadPreviewLayout({
   const renderThreadPreviewNotch = (offsetPx = THREAD_SPINE_DEFAULT_NOTCH_OFFSET_PX) =>
     hideThreadSpine || useTightThreadPreviewLayout ? null : (
       <ThreadSpine
-        tone={finalSpineTone}
+        tone={spineTone}
         className={`pointer-events-none absolute top-0 h-full ${threadSpineJunctionOffsetClass}`}
         notches={[{ offsetPx, maskLine: true }]}
       />
@@ -524,8 +674,14 @@ export function AgentJobThreadPreviewLayout({
       return <ActionRequestOrPreviewEntry message={card} details={cardDetails} projectId={projectId ?? null} />;
     }
     const content = card.content.trim();
+    // Give the card's clip 4px of room for an outside focus ring (the plan
+    // chips'): -ml-1 and -my-1 cancel p-1 on the left, top and bottom, and the
+    // max-width grows by the 4px taken on the left. Not on the right, where
+    // the bubble clips x flush with its edge: there the card ends 4px inside
+    // it. On touch the clip reaches 10px under the last line (the card grows
+    // by 6px), so Workstreams' and Cancel group's 44px targets stay whole.
     return (
-      <div className="min-w-0 max-w-full overflow-hidden">
+      <div className="-ml-1 -my-1 min-w-0 max-w-[calc(100%+0.25rem)] overflow-hidden p-1 pointer-coarse:pb-2.5">
         {content ? <MessageContent content={content} projectId={projectId ?? null} /> : null}
         <MultiAgentPlanEntry details={cardDetails} planMessage={card} />
       </div>
@@ -622,7 +778,7 @@ export function AgentJobThreadPreviewLayout({
             >
               <NavArrowRight
                 className={`h-3 w-3 transition-transform ${
-                  expanded ? "rotate-90 text-slate-600 dark:text-slate-200" : "text-slate-400"
+                  expanded ? "rotate-90 text-slate-600 dark:text-slate-200" : "text-slate-600 dark:text-slate-400"
                 }`}
                 aria-hidden="true"
               />
@@ -650,7 +806,7 @@ export function AgentJobThreadPreviewLayout({
                     <span
                       className={
                         item.completed
-                          ? "line-through text-slate-400 dark:text-slate-500"
+                          ? "line-through text-slate-600 dark:text-slate-400"
                           : "text-slate-600 dark:text-slate-200"
                       }
                     >
@@ -674,14 +830,52 @@ export function AgentJobThreadPreviewLayout({
         ))}
       </div>
     ) : null;
-  const stepsList = (
+  const latestSteps = (
     <TurnActivityDetails
-      id={detailsId}
+      id={earlierAttempts.length > 0 ? `${detailsId}-latest` : detailsId}
       items={detailItems}
       renderUpdate={renderUpdate}
       footer={branchThreadRows}
     />
   );
+  // A retry's Details lists the attempt it replaced first, then its own steps.
+  const stepsList =
+    earlierAttempts.length === 0 ? (
+      latestSteps
+    ) : (
+      <div id={detailsId} className="min-w-0 space-y-1 py-1" data-testid="turn-activity-attempts">
+        {earlierAttempts.map((attempt, index) => (
+          <section
+            key={attempt.id}
+            aria-labelledby={`${detailsId}-attempt-${index}-label`}
+            data-testid="turn-activity-earlier-attempt"
+            className="min-w-0"
+          >
+            <Text as="p" id={`${detailsId}-attempt-${index}-label`} variant="caption" tone="muted">
+              {tryLabel(index)}
+            </Text>
+            <TurnActivityDetails
+              id={`${detailsId}-attempt-${index}`}
+              items={attempt.details}
+              renderUpdate={renderUpdate}
+            />
+            {attempt.failureText ? (
+              <p className="whitespace-pre-wrap break-words text-xs text-slate-600 dark:text-slate-400">
+                {attempt.failureText}
+              </p>
+            ) : null}
+          </section>
+        ))}
+        {detailItems.length > 0 || branchThreads.length > 0 ? (
+          <section aria-labelledby={`${detailsId}-latest-label`} className="min-w-0">
+            <Text as="p" id={`${detailsId}-latest-label`} variant="caption" tone="muted">
+              {tryLabel(earlierAttempts.length)}
+            </Text>
+            {latestSteps}
+          </section>
+        ) : null}
+      </div>
+    );
 
   return (
     // Clip only the horizontal axis: wide previews must not widen the chat,
@@ -706,7 +900,7 @@ export function AgentJobThreadPreviewLayout({
       <div data-testid="agent-job-thread-preview" ref={threadPreviewRef} className="relative flex flex-col">
         {showThreadPreviewSpine ? (
           <ThreadSpine
-            tone={finalSpineTone}
+            tone={spineTone}
             className={`pointer-events-none absolute top-0 ${threadSpineJunctionOffsetClass}`}
             style={threadPreviewRailRenderStyle}
           />
@@ -731,40 +925,49 @@ export function AgentJobThreadPreviewLayout({
               {ownerBadge ? (
                 <span
                   data-testid="agent-thread-owner-badge"
-                  className="inline-flex max-w-28 items-center text-xxs font-medium leading-none text-slate-500 dark:text-slate-400"
+                  className="inline-flex max-w-28 items-center text-xxs font-medium leading-none text-slate-600 dark:text-slate-400"
                   title={ownerBadge}
                 >
                   <span className="truncate">{ownerBadge}</span>
                 </span>
               ) : null}
-              {showTerminalStatusInHeader && terminalStatusMarker ? (
+              {showTerminalStatusInHeader && shownStatusMarker ? (
                 <span
                   data-testid="agent-thread-terminal-status"
                   className={`inline-flex min-w-0 items-center gap-1 text-xxs font-semibold leading-none ${terminalStatusTextClassName}`}
                 >
                   <WarningTriangle
                     aria-hidden="true"
-                    className={`h-3 w-3 flex-none ${terminalStatusMarker.iconClassName}`}
+                    className={`h-3 w-3 flex-none ${shownStatusMarker.iconClassName}`}
                   />
-                  <span className="min-w-0 truncate">{terminalStatusMarker.label}</span>
+                  <span className="min-w-0 truncate">{shownStatusMarker.label}</span>
                 </span>
               ) : null}
             </div>
           </div>
         ) : null}
 
+        {turnEngineSpeakerLine ? (
+          // Words, not a badge or a logo: whose own engine ran this turn.
+          <div className="relative min-w-0 pb-0.5">
+            <Text as="p" variant="caption" tone="muted" className="break-words" data-testid="turn-engine-speaker-line">
+              {turnEngineSpeakerLine}
+            </Text>
+          </div>
+        ) : null}
+
         {showActivityLine ? (
           <div className="relative py-1">
             {renderThreadPreviewNotch()}
-            <TurnActivityLine
-              text={activityText}
-              live={activity.live !== null}
-              animate={shouldAnimateThreadLiveState}
-              interactive={activityLineOpensDetails}
-              detailsOpen={showDetailsPanel}
-              detailsId={detailsId}
-              onToggleDetails={onToggleDetails}
-            />
+            {/* A stopped turn is one row: its line, then who stopped it when
+                it was someone else, and Continue, as a failed turn's block
+                holds its Try again. */}
+            {lineStopNotice ? (
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+                {activityLine}
+                <ChatRunStopActions notice={lineStopNotice} announce />
+              </div>
+            ) : activityLine}
           </div>
         ) : null}
 
@@ -778,23 +981,16 @@ export function AgentJobThreadPreviewLayout({
 
         {showDetailsPanel ? <div className="relative min-w-0">{stepsList}</div> : null}
 
-        {cards.map((card) => (
-          <div key={card.id} className="relative py-1">
-            {renderThreadPreviewNotch()}
-            <div className="min-w-0">{renderCard(card)}</div>
-          </div>
-        ))}
-
-        {showSummaryBody ? (
+        {showReplyBody ? (
           <div
-            className={`relative ${showActivityLine || cards.length > 0 ? "pt-1" : "pt-2"} pb-0`}
+            className={`relative ${showActivityLine ? "pt-1" : "pt-2"} pb-0`}
             data-workflow-spine-notch-anchor={hideThreadSpine ? "true" : undefined}
           >
             {renderThreadPreviewNotch()}
             <div className="min-w-0">
               <div
                 className={
-                  terminalStatusMarker
+                  terminalStatusMarker && !quietRetry
                     ? `space-y-1.5 border-l-2 pl-3 ${
                         finalSpineTone === "danger"
                           ? "border-rose-200 dark:border-rose-400/30"
@@ -803,7 +999,7 @@ export function AgentJobThreadPreviewLayout({
                     : "space-y-1.5"
                 }
               >
-                {showTerminalStatusCaption && terminalStatusMarker ? (
+                {showTerminalStatusCaption && shownStatusMarker ? (
                   // Headerless fallback: when neither the preview header nor
                   // the outer speaker header carries the run status, it opens
                   // the failure block — an entry-level state label set off by
@@ -815,9 +1011,9 @@ export function AgentJobThreadPreviewLayout({
                   >
                     <WarningTriangle
                       aria-hidden="true"
-                      className={`h-3.5 w-3.5 flex-none ${terminalStatusMarker.iconClassName}`}
+                      className={`h-3.5 w-3.5 flex-none ${shownStatusMarker.iconClassName}`}
                     />
-                    <span className="min-w-0 truncate">{terminalStatusMarker.label}</span>
+                    <span className="min-w-0 truncate">{shownStatusMarker.label}</span>
                   </div>
                 ) : null}
                 {runFailurePresentation && finalSummaryMessage ? (
@@ -825,6 +1021,7 @@ export function AgentJobThreadPreviewLayout({
                     message={finalSummaryMessage}
                     presentation={runFailurePresentation}
                     steps={hasDetails ? stepsList : null}
+                    autoRetryPending={autoRetryPending}
                   />
                 ) : hasUsefulFinalSummary && finalSummaryMessage ? (
                   <MessageContent content={finalSummaryDisplayContent} projectId={projectId ?? null} />
@@ -836,6 +1033,26 @@ export function AgentJobThreadPreviewLayout({
           </div>
         ) : null}
 
+        {showReplyDraft ? (
+          // The reply as the model writes it, where the reply lands: the
+          // turn's progress from now on, in this one row.
+          <div className={`relative ${showActivityLine ? "pt-1" : "pt-2"} pb-0`} data-testid="chat-reply-draft">
+            {renderThreadPreviewNotch()}
+            <div className="min-w-0" aria-busy="true">
+              <MessageContent content={replyDraft} projectId={projectId ?? null} />
+            </div>
+          </div>
+        ) : null}
+
+        {/* A card follows the reply: what the turn says comes first, then what
+            it made or what it asks for. */}
+        {cards.map((card) => (
+          <div key={card.id} className="relative py-1">
+            {renderThreadPreviewNotch()}
+            <div className="min-w-0">{renderCard(card)}</div>
+          </div>
+        ))}
+
         {isCompleted && latestFiles ? (
           <div className="relative pt-1">
             <div className="min-w-0">
@@ -846,8 +1063,27 @@ export function AgentJobThreadPreviewLayout({
                 unsavedReason={latestUnsavedReason ?? null}
                 messageId={latestFilesMessageId ?? null}
                 messageTimestamp={latestFilesMessageTimestamp ?? null}
+                madeSite={madeSite}
               />
             </div>
+          </div>
+        ) : null}
+        {shownReplyNotes.length > 0 ? (
+          // What the turn's runtime says about the turn itself, such as
+          // changes that stayed on the computer: plain words under the reply.
+          <div className="relative min-w-0 space-y-1 pt-1" data-testid="turn-reply-notes">
+            {shownReplyNotes.map((note) => (
+              <Text
+                key={note.id}
+                as="p"
+                variant="caption"
+                tone="secondary"
+                className="whitespace-pre-wrap break-words"
+                data-testid="turn-reply-note"
+              >
+                {note.content.trim()}
+              </Text>
+            ))}
           </div>
         ) : null}
         {/* The end cap marks a settled turn. Keyed to isRunning it came and
@@ -856,7 +1092,7 @@ export function AgentJobThreadPreviewLayout({
         {!isRunning && !isThreadUnresolved && showThreadPreviewSpine ? (
           <div className="relative h-4" data-testid="agent-thread-spine-end">
             <ThreadSpine
-              tone={finalSpineTone}
+              tone={spineTone}
               className={`pointer-events-none absolute top-0 h-full ${threadSpineJunctionOffsetClass}`}
               segments={[{ topPx: THREAD_SPINE_END_SEGMENT_TOP_PX, heightPx: THREAD_SPINE_END_SEGMENT_HEIGHT_PX }]}
             />

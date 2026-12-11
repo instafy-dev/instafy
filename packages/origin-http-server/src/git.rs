@@ -22,6 +22,7 @@ use crate::error::OriginError;
 use crate::paths::is_reserved_path;
 use crate::untrusted_git::list_untrusted_worktree_status;
 use crate::workspace_fs::{WorkspaceDir, WorkspaceEntryKind};
+use crate::workspace_git::copy_index;
 
 // Git writes (e.g. remote config updates) are prone to transient lockfiles when multiple
 // HTTP requests hit the same workspace concurrently. Serialize git operations per workspace
@@ -31,6 +32,28 @@ static WORKSPACE_GIT_LOCKS: Lazy<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
 const GIT_STAGE_CHUNK_SIZE: usize = 256;
 const DISABLED_GIT_HOOKS_CONFIG: &str = "core.hooksPath=/dev/null";
 const DISABLED_GIT_HELPER: &str = "/usr/bin/false";
+
+/// Inherited environment that would point a git process at another
+/// repository, index, object store or set of refs than the one it names.
+/// git still reads most of these when a command passes `--git-dir` and
+/// `--work-tree`. git exports GIT_DIR, as an absolute path in a linked
+/// worktree, to the commands `git rebase --exec` runs and to hooks, and
+/// GIT_INDEX_FILE to commit hooks, so a process started from one would
+/// otherwise read and write the repository that started it.
+pub const REPOSITORY_ENV: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_QUARANTINE_PATH",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_SHALLOW_FILE",
+    "GIT_GRAFT_FILE",
+];
 
 /// Transfer rate, in bytes per second, below which curl counts a git HTTP
 /// transfer as stalled. It only has to separate "moving" from "stopped": a
@@ -87,10 +110,13 @@ fn http_low_speed_time_seconds() -> u32 {
 /// configuration must never be allowed to execute workspace code.
 pub(crate) fn server_git_command() -> Command {
     let mut command = Command::new(git_program());
-    // Do not inherit config injection or helper-program variables from the
-    // origin process. Explicit gitdir/worktree arguments are supplied by the
-    // caller, and the only authentication material is the scoped HTTP header
-    // added by `run_git` below.
+    // Do not inherit config injection, helper-program or repository variables
+    // from the origin process. Explicit gitdir/worktree arguments are supplied
+    // by the caller, and the only authentication material is the scoped HTTP
+    // header added by `run_git` below.
+    for key in REPOSITORY_ENV {
+        command.env_remove(key);
+    }
     for (key, _) in std::env::vars_os() {
         let key_text = key.to_string_lossy();
         if key_text.starts_with("GIT_CONFIG_")
@@ -108,6 +134,11 @@ pub(crate) fn server_git_command() -> Command {
         }
     }
     command
+        // The origin reads git's messages ("Needed a single revision",
+        // "already exists", "Another git process seems to be running"), so
+        // git answers in its own English whatever language the server runs
+        // under. Paths and file contents are bytes to git either way.
+        .env("LC_ALL", "C")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -863,14 +894,22 @@ fn commit_staged(workspace_root: &Path, message: &str) -> Result<(), OriginError
         .map_err(|error| OriginError::internal(error.to_string()))
 }
 
-/// Unstage what a sync never commits, and list what stays staged. Local
-/// git only: no credential goes with it.
+/// Unstage what a sync never commits, and list what stays staged, each name
+/// followed by a NUL. Local git only: no credential goes with it.
+///
+/// The names are asked for with `-z`: without it git prints a name that holds
+/// a letter outside ASCII in quotes, with escapes, which no reserved path
+/// matched, so such a file stayed staged and was committed.
 fn unstage_sync_reserved_paths(workspace_root: &Path) -> Result<String, OriginError> {
-    let staged = git_stdout(workspace_root, &["diff", "--cached", "--name-only"], None)
-        .map_err(|error| OriginError::internal(error.to_string()))?;
+    let staged = git_stdout(
+        workspace_root,
+        &["diff", "--cached", "--name-only", "-z"],
+        None,
+    )
+    .map_err(|error| OriginError::internal(error.to_string()))?;
     let reserved = staged
-        .lines()
-        .filter(|path| is_sync_reserved_path(path))
+        .split('\0')
+        .filter(|path| !path.is_empty() && is_sync_reserved_path(path))
         .collect::<Vec<_>>();
     if reserved.is_empty() {
         return Ok(staged);
@@ -887,8 +926,12 @@ fn unstage_sync_reserved_paths(workspace_root: &Path) -> Result<String, OriginEr
             .map_err(|error| OriginError::internal(error.to_string()))?;
     }
 
-    git_stdout(workspace_root, &["diff", "--cached", "--name-only"], None)
-        .map_err(|error| OriginError::internal(error.to_string()))
+    git_stdout(
+        workspace_root,
+        &["diff", "--cached", "--name-only", "-z"],
+        None,
+    )
+    .map_err(|error| OriginError::internal(error.to_string()))
 }
 
 pub(crate) fn looks_like_transient_http_error(stderr: &str) -> bool {
@@ -940,53 +983,69 @@ impl EmbeddedGitDirGuard {
         workspace
             .create_dir_all(staging_base)
             .context("failed to create embedded git staging dir")?;
-        let mut candidates: HashSet<String> = HashSet::new();
-
-        for path in paths {
-            let mut cursor = Path::new(path);
-            loop {
-                if cursor.as_os_str().is_empty() {
-                    break;
-                }
-
-                let candidate = format!("{}/.git", cursor.to_string_lossy().replace('\\', "/"));
-                if matches!(
-                    workspace.entry_kind(&candidate),
-                    Ok(WorkspaceEntryKind::Directory)
-                ) {
-                    candidates.insert(candidate);
-                }
-
-                match cursor.parent() {
-                    Some(parent) => cursor = parent,
-                    None => break,
-                }
-            }
-        }
-
-        let mut candidates = candidates.into_iter().collect::<Vec<_>>();
+        let mut candidates = embedded_git_dirs(&workspace, paths)
+            .into_iter()
+            .collect::<Vec<_>>();
         candidates.sort_by(|a, b| b.split('/').count().cmp(&a.split('/').count()));
 
-        let mut renames = Vec::new();
+        // The guard is there before the first one is hidden: when a later one
+        // cannot be moved, it is dropped with the error and puts the earlier
+        // ones back. Left in the staging folder, the next apply would clear
+        // them away as leftovers.
+        let mut guard = Self {
+            workspace,
+            renames: Vec::new(),
+        };
         for candidate in candidates {
             let mut hidden = format!("{staging_base}/{}", Uuid::new_v4());
             for _ in 0..8 {
-                if workspace.entry_kind(&hidden).is_err() {
+                if guard.workspace.entry_kind(&hidden).is_err() {
                     break;
                 }
                 hidden = format!("{staging_base}/{}", Uuid::new_v4());
             }
-            workspace.rename(&candidate, &hidden).with_context(|| {
-                format!(
-                    "failed to hide embedded git dir {:?} -> {:?}",
-                    candidate, hidden
-                )
-            })?;
-            renames.push((candidate, hidden));
+            guard
+                .workspace
+                .rename(&candidate, &hidden)
+                .with_context(|| {
+                    format!(
+                        "failed to hide embedded git dir {:?} -> {:?}",
+                        candidate, hidden
+                    )
+                })?;
+            guard.renames.push((candidate, hidden));
         }
 
-        Ok(Self { workspace, renames })
+        Ok(guard)
     }
+}
+
+/// The `.git` folders of the repositories nested in `workspace` that hold one
+/// of `paths`, or are one of them.
+pub(crate) fn embedded_git_dirs(workspace: &WorkspaceDir, paths: &[&str]) -> HashSet<String> {
+    let mut found = HashSet::new();
+    for path in paths {
+        let mut cursor = Path::new(path);
+        loop {
+            if cursor.as_os_str().is_empty() {
+                break;
+            }
+
+            let candidate = format!("{}/.git", cursor.to_string_lossy().replace('\\', "/"));
+            if matches!(
+                workspace.entry_kind(&candidate),
+                Ok(WorkspaceEntryKind::Directory)
+            ) {
+                found.insert(candidate);
+            }
+
+            match cursor.parent() {
+                Some(parent) => cursor = parent,
+                None => break,
+            }
+        }
+    }
+    found
 }
 
 impl Drop for EmbeddedGitDirGuard {
@@ -1007,8 +1066,6 @@ pub fn ensure_git_checkout(
 
     let workspace_root = config.workspace_root.as_path();
     validate_instafy_git_layout(workspace_root)
-        .map_err(|error| OriginError::internal(error.to_string()))?;
-    maybe_migrate_legacy_git_dir(workspace_root, &config.git_remote_name, remote_url)
         .map_err(|error| OriginError::internal(error.to_string()))?;
     let mut stale_cleanup_error: Option<String> = None;
     let instafy_git_dir_exists = WorkspaceDir::open(workspace_root)
@@ -1352,52 +1409,6 @@ pub fn cleanup_origin_staging(workspace_root: &Path) -> Result<(), OriginError> 
     Ok(())
 }
 
-fn maybe_migrate_legacy_git_dir(
-    workspace_root: &Path,
-    remote_name: &str,
-    remote_url: &str,
-) -> Result<()> {
-    let workspace = WorkspaceDir::open(workspace_root)
-        .with_context(|| format!("failed to open workspace {:?}", workspace_root))?;
-    if matches!(
-        workspace.entry_kind(".instafy/.git"),
-        Ok(WorkspaceEntryKind::Directory)
-    ) {
-        return Ok(());
-    }
-
-    if !matches!(
-        workspace.entry_kind(".git"),
-        Ok(WorkspaceEntryKind::Directory)
-    ) {
-        return Ok(());
-    }
-
-    let mut command = server_git_command();
-    pin_command_cwd(&mut command, &workspace)?;
-    let output = command
-        .args(["remote", "get-url", remote_name])
-        .output()
-        .with_context(|| format!("failed to query legacy git remote {remote_name:?}"))?;
-    if !output.status.success() {
-        return Ok(());
-    }
-
-    let legacy_remote = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if legacy_remote.trim_end_matches('/') != remote_url.trim().trim_end_matches('/') {
-        return Ok(());
-    }
-
-    workspace
-        .create_dir_all(".instafy")
-        .context("failed to create protected instafy dir")?;
-    workspace
-        .rename(".git", ".instafy/.git")
-        .context("failed to migrate legacy git dir into protected metadata")?;
-
-    Ok(())
-}
-
 /// Commit an ordinary scoped writer's files under the caller's workspace apply
 /// lock. Unlike trusted imports, this must not force newly ignored files into
 /// history. Tracked files remain editable even if an ignore pattern matches.
@@ -1624,7 +1635,7 @@ impl GitIndexSnapshot {
         let index_existed = index_metadata.is_some();
         let index_permissions = index_metadata.map(|metadata| metadata.permissions());
         if index_existed {
-            std::fs::copy(&index_path, backup.path()).map_err(|error| {
+            copy_index(&index_path, backup.path()).map_err(|error| {
                 OriginError::internal(format!("failed to snapshot git index: {error}"))
             })?;
             backup.as_file().sync_all().map_err(|error| {
@@ -1687,9 +1698,7 @@ impl GitIndexSnapshot {
                 .parent()
                 .context("git index path has no parent")?;
             let mut replacement = NamedTempFile::new_in(parent)?;
-            let mut backup = File::open(self.backup.path())?;
-            std::io::copy(&mut backup, &mut replacement)?;
-            replacement.flush()?;
+            copy_index(self.backup.path(), replacement.path())?;
             if let Some(permissions) = self.index_permissions.as_ref() {
                 replacement.as_file().set_permissions(permissions.clone())?;
             }
@@ -1810,13 +1819,12 @@ pub struct GitHistoryEntry {
     /// "assistant" for agent-made conflict resolutions).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_by: Option<String>,
-    /// The commit's first parent, when the listing asked for parents (a
-    /// revert of the commit undoes its change against this one). Absent for
-    /// a root commit and from listings that do not ask.
+    /// The commit's first parent (a revert of the commit undoes its change
+    /// against this one). Absent for a root commit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_parent: Option<String>,
-    /// How many parents the commit has, when the listing asked for parents:
-    /// more than one is a merge, which a revert needs a base for.
+    /// How many parents the commit has: more than one is a merge, which a
+    /// revert needs a base for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_count: Option<usize>,
     /// Who made the version, when the listing decides it (see
@@ -1864,40 +1872,41 @@ pub struct GitHistoryHeadRef {
     pub head_ref: Option<String>,
 }
 
-fn parse_porcelain_status_lines(
+/// The paths of `git status --porcelain=v1 -z` and their two-letter codes.
+/// With `-z` every name is printed as it is on disk and ends with a NUL;
+/// without it git prints a name that holds a space, a quote or a letter
+/// outside ASCII in quotes, with escapes. A rename's or a copy's entry is
+/// followed by a second one, the path it came from, which gets the same code.
+fn parse_porcelain_status_records(
     status: &str,
     skip: impl Fn(&str) -> bool,
 ) -> BTreeMap<String, String> {
     let mut entries: BTreeMap<String, String> = BTreeMap::new();
+    let mut records = status.split('\0');
 
-    for line in status.lines() {
-        if line.len() < 4 {
+    while let Some(record) = records.next() {
+        let (Some(code), Some(" "), Some(path)) =
+            (record.get(..2), record.get(2..3), record.get(3..))
+        else {
             continue;
-        }
-
-        let code = line[..2].to_string();
-        let raw = line[3..].trim();
-        if raw.is_empty() {
-            continue;
-        }
+        };
 
         let mut record_path = |candidate: &str| {
-            let normalized = candidate.trim().trim_end_matches('/');
+            let normalized = candidate.trim_end_matches('/');
             if normalized.is_empty() || skip(normalized) {
                 return;
             }
             entries
                 .entry(normalized.to_string())
-                .or_insert_with(|| code.clone());
+                .or_insert_with(|| code.to_string());
         };
 
-        if let Some((before, after)) = raw.split_once(" -> ") {
-            record_path(before);
-            record_path(after);
-            continue;
+        if code.contains(['R', 'C']) {
+            if let Some(source) = records.next() {
+                record_path(source);
+            }
         }
-
-        record_path(raw);
+        record_path(path);
     }
 
     entries
@@ -1960,6 +1969,7 @@ pub fn list_dirty_files(
         &[
             "status",
             "--porcelain=v1",
+            "-z",
             "--untracked-files=all",
             "--ignore-submodules=all",
         ],
@@ -1970,7 +1980,7 @@ pub fn list_dirty_files(
         return Ok(Vec::new());
     }
 
-    let mut entries = parse_porcelain_status_lines(&status, is_sync_reserved_path);
+    let mut entries = parse_porcelain_status_records(&status, is_sync_reserved_path);
     let mut embedded_roots = entries
         .keys()
         .filter_map(|path| find_embedded_repo_root(workspace_root, path))
@@ -2111,39 +2121,6 @@ pub fn summarize_dirty_files(
     }
 }
 
-pub fn list_recent_commits(
-    workspace_root: &Path,
-    limit: usize,
-    bearer_token: Option<&str>,
-) -> Result<Vec<GitHistoryEntry>, OriginError> {
-    if limit == 0 || !is_git_repo(workspace_root) {
-        return Ok(Vec::new());
-    }
-
-    let has_head =
-        git_status_success(workspace_root, &["rev-parse", "--verify", "HEAD"]).unwrap_or(false);
-    if !has_head {
-        return Ok(Vec::new());
-    }
-
-    let max_count = limit.min(25).to_string();
-    let format = HistoryFormat::new();
-    let stdout = git_stdout(
-        workspace_root,
-        &[
-            "log",
-            "--max-count",
-            max_count.as_str(),
-            "--date=iso-strict",
-            &format.pretty_arg(),
-        ],
-        bearer_token,
-    )
-    .map_err(|error| OriginError::internal(error.to_string()))?;
-
-    Ok(format.parse(&stdout))
-}
-
 /// The `git log` format of one history listing: per commit the id, short
 /// id, committer date, author name and email, subject and the
 /// `Instafy-Resolved-By` trailer.
@@ -2250,6 +2227,7 @@ pub fn list_commit_files(
             "show",
             "--format=",
             "--name-status",
+            "-z",
             "--find-renames",
             "--find-copies",
             "--end-of-options",
@@ -2259,14 +2237,13 @@ pub fn list_commit_files(
     )
     .map_err(|error| OriginError::internal(error.to_string()))?;
 
+    // With `-z` each field ends with a NUL and every name is printed as it
+    // is on disk: a status, then its path, and for a rename or a copy the
+    // path it came from first and the path it has now second.
     let mut entries = Vec::new();
-    for raw_line in stdout.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let mut fields = line.split('\t');
-        let raw_code = fields.next().map(str::trim).unwrap_or("");
+    let mut fields = stdout.split('\0');
+    while let Some(raw_code) = fields.next() {
+        let raw_code = raw_code.trim();
         if raw_code.is_empty() {
             continue;
         }
@@ -2275,10 +2252,9 @@ pub fn list_commit_files(
             .next()
             .map(|value| value.to_string())
             .unwrap_or_default();
-        let first_path = fields.next().map(str::trim).unwrap_or("");
-        let second_path = fields.next().map(str::trim).unwrap_or("");
+        let first_path = fields.next().unwrap_or("");
         let path = if raw_code.starts_with('R') || raw_code.starts_with('C') {
-            second_path
+            fields.next().unwrap_or("")
         } else {
             first_path
         };
@@ -2354,7 +2330,12 @@ const MAX_GIT_DIFF_BYTES: usize = 200_000;
 fn truncate_diff(mut diff: String) -> GitDiffOutput {
     let mut truncated = false;
     if diff.len() > MAX_GIT_DIFF_BYTES {
-        diff.truncate(MAX_GIT_DIFF_BYTES);
+        // The cut may fall inside a character, where `String::truncate` panics.
+        let mut end = MAX_GIT_DIFF_BYTES;
+        while !diff.is_char_boundary(end) {
+            end -= 1;
+        }
+        diff.truncate(end);
         diff.push_str("\n… (diff truncated)\n");
         truncated = true;
     }
@@ -2578,6 +2559,145 @@ pub struct GitRevertSummary {
     pub removed: Vec<String>,
 }
 
+/// The paths of `expected` a revert may put back: each must still hold the
+/// blob it names (`None`: nothing there), as a turn left it before it was
+/// stopped. A path that reads as `HEAD` has it holds nothing of that change
+/// any more (a save took it in, or it was put back already) and is left
+/// out. Any other path changed since then, so the revert would take back
+/// work that is not the turn's: the whole revert is refused (409
+/// `head_moved`) and nothing is put back.
+pub fn paths_still_as_expected(
+    workspace_root: &Path,
+    expected: &BTreeMap<String, Option<String>>,
+) -> Result<Vec<String>, OriginError> {
+    let internal = |error: anyhow::Error| OriginError::internal(format!("{error:#}"));
+    let workspace = WorkspaceDir::open(workspace_root)
+        .map_err(|error| OriginError::internal(format!("failed to open workspace: {error}")))?;
+    let git = crate::workspace_git::WorkspaceGit::new(workspace_root, None);
+    let paths: Vec<String> = expected.keys().cloned().collect();
+    let saved = match git.commit_id("HEAD").map_err(internal)? {
+        Some(head) => git.entries_by_path(&head, &paths).map_err(internal)?,
+        None => BTreeMap::new(),
+    };
+    let mut still = Vec::new();
+    let mut changed = Vec::new();
+    for (path, wanted) in expected {
+        // `None` when the path holds what no blob id stands for (a folder,
+        // a link): it never matches.
+        let current = crate::workspace_git::workspace_path_blob(&workspace, path).ok();
+        let as_saved = match saved.get(path) {
+            None => Some(None),
+            Some(entry)
+                if entry.kind == "blob" && matches!(entry.mode.as_str(), "100644" | "100755") =>
+            {
+                Some(Some(entry.oid.clone()))
+            }
+            Some(_) => None,
+        };
+        if current.is_some() && current == as_saved {
+            continue;
+        }
+        if current.as_ref() == Some(wanted) {
+            still.push(path.clone());
+        } else {
+            changed.push(path.clone());
+        }
+    }
+    if !changed.is_empty() {
+        return Err(OriginError::conflict_paths(
+            "head_moved",
+            "files changed since the turn left them",
+            changed,
+        ));
+    }
+    Ok(still)
+}
+
+/// Before a revert that keeps what it undoes: the work-tree copies of
+/// `paths` that differ from `HEAD`, kept on an `undone` recovery ref (local
+/// until the next publish, refresh or stop pushes it). Paths a save never
+/// publishes stay out, as a save leaves them out. `None` when nothing
+/// differs from `HEAD`, or the checkout has no commit yet.
+pub fn keep_worktree_copies(
+    config: &ServerConfig,
+    workspace_root: &Path,
+    paths: &[String],
+) -> Result<Option<crate::recovery::RecoveryRefReport>, OriginError> {
+    keep_worktree_copies_as(
+        workspace_root,
+        paths,
+        crate::workspace_git::GitIdentity::new(&config.git_author_name, &config.git_author_email),
+        config.origin_id,
+    )
+}
+
+/// [`keep_worktree_copies`], kept by `author` for the origin `origin_id`.
+fn keep_worktree_copies_as(
+    workspace_root: &Path,
+    paths: &[String],
+    author: crate::workspace_git::GitIdentity,
+    origin_id: Uuid,
+) -> Result<Option<crate::recovery::RecoveryRefReport>, OriginError> {
+    let mut kept: Vec<String> = paths
+        .iter()
+        .map(|path| path.trim().trim_end_matches('/').to_string())
+        .filter(|path| {
+            !path.is_empty()
+                && !is_sync_reserved_path(path)
+                && !crate::publish_policy::is_unpublishable(path)
+                && !crate::publish_policy::is_unsafe_path(path)
+        })
+        .collect();
+    kept.sort();
+    kept.dedup();
+    if kept.is_empty() {
+        return Ok(None);
+    }
+    let git = crate::workspace_git::WorkspaceGit::new(workspace_root, None);
+    let internal = |error: anyhow::Error| OriginError::internal(format!("{error:#}"));
+    let Some(head) = git.commit_id("HEAD").map_err(internal)? else {
+        return Ok(None);
+    };
+    crate::recovery::park_worktree_paths(
+        &git,
+        &head,
+        &kept,
+        crate::recovery::RecoveryKind::Undone,
+        author,
+        origin_id,
+    )
+    .map_err(internal)
+}
+
+/// A stopped turn's unsaved change, put back with what it held kept: what a
+/// person's Undo of it does once the folder is held (`/git/revert` with
+/// `keep` and `expected`). `expected` names what the turn left in each file.
+/// The files that still hold it go back as `HEAD` has them, after their
+/// work-tree copies went to an `undone` recovery ref, so History lists them
+/// under Unsaved work. A file that reads as `HEAD` has it is left alone, and
+/// one changed since refuses the whole of it (409 `head_moved`): nothing
+/// moves. Nothing is put back that could not be kept first.
+pub fn put_back_kept(
+    workspace_root: &Path,
+    expected: &BTreeMap<String, Option<String>>,
+    author: crate::workspace_git::GitIdentity,
+    origin_id: Uuid,
+) -> Result<GitRevertSummary, OriginError> {
+    let still = paths_still_as_expected(workspace_root, expected)?;
+    if still.is_empty() {
+        return Ok(GitRevertSummary {
+            reverted: Vec::new(),
+            removed: Vec::new(),
+        });
+    }
+    if keep_worktree_copies_as(workspace_root, &still, author, origin_id)?.is_none() {
+        return Err(OriginError::conflict(
+            "the change could not be kept, so it was not put back",
+        ));
+    }
+    revert_paths(workspace_root, &still)
+}
+
 /// Put each of `paths` back as `HEAD` has it, or remove it when `HEAD`
 /// lacks it. Local git only, so no credential goes with it, and every path
 /// reaches git on stdin as a name ([`git_literal_path`]): a request's
@@ -2606,8 +2726,16 @@ pub fn revert_paths(
     let _embedded_guard = EmbeddedGitDirGuard::hide(workspace_root, &touched_refs)
         .map_err(|error| OriginError::internal(error.to_string()))?;
 
-    let has_head =
-        git_status_success(workspace_root, &["rev-parse", "--verify", "HEAD"]).unwrap_or(false);
+    // Without a `HEAD` every path is removed, so an error here fails the
+    // discard and nothing moves. An error covers a question git could not be
+    // asked: the checks of `.instafy/.git` and its config that run first
+    // fail, or git does not start. It does not cover a git that started and
+    // failed: `git_status_success` answers `Ok(false)` for every exit but
+    // success (128 for a damaged `.instafy/.git/HEAD` or a missing git dir,
+    // none for a git killed by a signal), which reads as no `HEAD` here, and
+    // every path is removed.
+    let has_head = git_status_success(workspace_root, &["rev-parse", "--verify", "HEAD"])
+        .map_err(|error| OriginError::internal(error.to_string()))?;
 
     let mut reverted = Vec::new();
     let mut removed = Vec::new();
@@ -2897,7 +3025,6 @@ mod tests {
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
-    use std::process::Command;
     use std::time::Duration;
     use tempfile::tempdir;
 
@@ -2947,6 +3074,43 @@ mod tests {
         );
     }
 
+    /// Hiding the `.git` folders of nested repositories stops at the first one
+    /// that cannot be moved. The ones hidden before it were left in the
+    /// staging folder then, with nothing to put them back, and the next apply
+    /// clears that folder: a nested repository lost its `.git`. They go back
+    /// when hiding fails.
+    #[cfg(unix)]
+    #[test]
+    fn a_nested_git_dir_is_put_back_when_another_cannot_be_hidden() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let workspace = tempdir().expect("workspace");
+        let outer = workspace.path().join("outer");
+        fs::create_dir_all(outer.join(".git")).expect("outer gitdir");
+        fs::create_dir_all(outer.join("inner/.git")).expect("inner gitdir");
+        fs::write(outer.join("inner/.git/HEAD"), "inner\n").expect("inner git metadata");
+        // Nothing leaves a folder that cannot be written to. The deeper one
+        // is hidden first, so `outer/inner/.git` is in the staging folder
+        // when `outer/.git` cannot follow it.
+        fs::set_permissions(&outer, fs::Permissions::from_mode(0o555)).expect("read-only outer");
+
+        let hidden = EmbeddedGitDirGuard::hide(workspace.path(), &["outer/inner/file.txt"]);
+        fs::set_permissions(&outer, fs::Permissions::from_mode(0o755)).expect("writable outer");
+
+        assert!(
+            hidden.is_err(),
+            "a .git left a read-only folder: this test needs a user that one stops, not root"
+        );
+        assert_eq!(
+            fs::read_to_string(outer.join("inner/.git/HEAD")).expect("inner gitdir is back"),
+            "inner\n"
+        );
+        let staging = workspace
+            .path()
+            .join(".instafy/origin-staging/embedded-git");
+        assert_eq!(fs::read_dir(staging).expect("staging folder").count(), 0);
+    }
+
     #[cfg(unix)]
     #[test]
     fn protected_git_layout_rejects_an_outbound_instafy_symlink() {
@@ -2965,7 +3129,7 @@ mod tests {
     }
 
     fn run_git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
-        let output = Command::new("git")
+        let output = crate::test_support::plain_git()
             .current_dir(dir)
             .args(args)
             .output()
@@ -2988,7 +3152,7 @@ mod tests {
     }
 
     fn git_stdout(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
-        let output = Command::new("git")
+        let output = crate::test_support::plain_git()
             .current_dir(dir)
             .args(args)
             .output()
@@ -3018,7 +3182,7 @@ mod tests {
     }
 
     fn git_config_get(config_path: &Path, key: &str) -> anyhow::Result<String> {
-        let output = Command::new("git")
+        let output = crate::test_support::plain_git()
             .arg("config")
             .arg("--file")
             .arg(config_path)
@@ -3036,7 +3200,7 @@ mod tests {
     }
 
     fn git_config_set(config_path: &Path, key: &str, value: &str) -> anyhow::Result<()> {
-        let output = Command::new("git")
+        let output = crate::test_support::plain_git()
             .arg("config")
             .arg("--file")
             .arg(config_path)
@@ -3204,6 +3368,136 @@ mod tests {
         assert_eq!(
             git_config_get(&config_path, "core.worktree")?,
             workspace_dir.to_string_lossy()
+        );
+        Ok(())
+    }
+
+    /// A space's folder with one commit, in the layout the origin keeps
+    /// (`.instafy/.git`), holding `README.md` and `old name.md`.
+    fn committed_workspace(sandbox: &Path) -> anyhow::Result<PathBuf> {
+        let workspace_dir = sandbox.join("workspace");
+        fs::create_dir_all(&workspace_dir)?;
+        init_repo(&workspace_dir, "main")?;
+        run_git(&workspace_dir, &["config", "user.name", "Instafy Test"])?;
+        run_git(
+            &workspace_dir,
+            &["config", "user.email", "playwright@instafy.dev"],
+        )?;
+        fs::write(workspace_dir.join("README.md"), "hello\n")?;
+        fs::write(workspace_dir.join("old name.md"), "moved\n")?;
+        run_git(&workspace_dir, &["add", "-A"])?;
+        run_git(&workspace_dir, &["commit", "-m", "init"])?;
+        fs::create_dir_all(workspace_dir.join(".instafy"))?;
+        fs::rename(
+            workspace_dir.join(".git"),
+            workspace_dir.join(".instafy").join(".git"),
+        )?;
+        Ok(workspace_dir)
+    }
+
+    /// Unless it is asked for `-z`, git prints a name that holds a space, a
+    /// quote or a letter outside ASCII in quotes, with escapes
+    /// (`"my notes.md"`, `"\303\274bersicht.md"`). The dirty list named such
+    /// a file with the quotes and escapes, so nothing that looked the file up
+    /// by its path found it.
+    #[test]
+    fn list_dirty_files_names_files_as_they_are_on_disk() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let workspace_dir = committed_workspace(sandbox.path())?;
+        fs::write(workspace_dir.join("my notes.md"), "a\n")?;
+        fs::write(workspace_dir.join("übersicht.md"), "b\n")?;
+        fs::create_dir_all(workspace_dir.join("docs"))?;
+        fs::write(workspace_dir.join("docs").join("a \"quoted\" é.md"), "c\n")?;
+        // A staged rename is one entry that names both paths.
+        run_git_ok(&workspace_dir, &["mv", "old name.md", "new name.md"], None)?;
+
+        let dirty = list_dirty_files(&workspace_dir, None)?;
+        let listed = dirty
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry.code.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            listed,
+            vec![
+                ("docs/a \"quoted\" é.md", "??"),
+                ("my notes.md", "??"),
+                ("new name.md", "R "),
+                ("old name.md", "R "),
+                ("übersicht.md", "??"),
+            ]
+        );
+        Ok(())
+    }
+
+    /// A commit's files are named as they are too, a renamed one by its new
+    /// name.
+    #[test]
+    fn list_commit_files_names_files_as_they_are_on_disk() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let workspace_dir = committed_workspace(sandbox.path())?;
+        fs::write(workspace_dir.join("my notes.md"), "a\n")?;
+        fs::write(workspace_dir.join("übersicht.md"), "b\n")?;
+        run_git_ok(
+            &workspace_dir,
+            &["mv", "old name.md", "neuer näme.md"],
+            None,
+        )?;
+        run_git_ok(&workspace_dir, &["add", "-A"], None)?;
+        run_git_ok(&workspace_dir, &["commit", "-m", "second"], None)?;
+
+        let head = super::git_stdout(&workspace_dir, &["rev-parse", "HEAD"], None)?;
+        let files = list_commit_files(&workspace_dir, &head, None)?;
+        let listed = files
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry.code.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            listed,
+            vec![
+                ("my notes.md", "A"),
+                ("neuer näme.md", "R"),
+                ("übersicht.md", "A"),
+            ]
+        );
+        Ok(())
+    }
+
+    /// What a sync never commits is unstaged whatever its name: a reserved
+    /// file whose name git would quote stayed staged, and was committed.
+    #[test]
+    fn unstaging_reserved_paths_reads_names_as_they_are_on_disk() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let workspace_dir = committed_workspace(sandbox.path())?;
+        fs::create_dir_all(workspace_dir.join("node_modules").join("pkg"))?;
+        fs::write(
+            workspace_dir.join("node_modules").join("pkg").join("é.js"),
+            "x\n",
+        )?;
+        fs::write(workspace_dir.join("übersicht.md"), "b\n")?;
+        run_git_ok(
+            &workspace_dir,
+            &["add", "-f", "--", "node_modules/pkg/é.js", "übersicht.md"],
+            None,
+        )?;
+
+        let staged = unstage_sync_reserved_paths(&workspace_dir)?;
+        assert_eq!(
+            staged
+                .split('\0')
+                .filter(|path| !path.is_empty())
+                .collect::<Vec<_>>(),
+            vec!["übersicht.md"]
+        );
+        assert_eq!(
+            super::git_stdout(
+                &workspace_dir,
+                &["diff", "--cached", "--name-only", "-z"],
+                None
+            )?
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .collect::<Vec<_>>(),
+            vec!["übersicht.md"]
         );
         Ok(())
     }
@@ -3434,6 +3728,43 @@ mod tests {
         Ok(())
     }
 
+    /// A discard removes a file `HEAD` lacks, and whether there is a `HEAD`
+    /// is asked of git. A question git could not be asked was taken for a
+    /// "no": with a config git cannot read, a discard removed every file it
+    /// was to put back, as if nothing had ever been saved. It fails then,
+    /// and nothing moves.
+    #[test]
+    fn a_discard_that_cannot_ask_git_removes_nothing() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let workspace_dir = sandbox.path().join("workspace");
+        fs::create_dir_all(&workspace_dir)?;
+        init_repo(&workspace_dir, "main")?;
+        run_git(&workspace_dir, &["config", "user.name", "Instafy Test"])?;
+        run_git(
+            &workspace_dir,
+            &["config", "user.email", "playwright@instafy.dev"],
+        )?;
+        fs::write(workspace_dir.join("kept.txt"), "kept\n")?;
+        run_git(&workspace_dir, &["add", "-A"])?;
+        run_git(&workspace_dir, &["commit", "-m", "init"])?;
+        fs::create_dir_all(workspace_dir.join(".instafy"))?;
+        fs::rename(
+            workspace_dir.join(".git"),
+            workspace_dir.join(".instafy").join(".git"),
+        )?;
+        fs::write(workspace_dir.join("kept.txt"), "edited\n")?;
+        // A section that never closes: git reads none of this config, so no
+        // command of the service starts.
+        fs::write(workspace_dir.join(".instafy/.git/config"), "[core\n")?;
+
+        assert!(revert_paths(&workspace_dir, &["kept.txt".to_string()]).is_err());
+        assert_eq!(
+            fs::read_to_string(workspace_dir.join("kept.txt"))?,
+            "edited\n"
+        );
+        Ok(())
+    }
+
     #[test]
     fn commit_apply_locally_commits_only_applied_and_deleted_paths() -> anyhow::Result<()> {
         let sandbox = tempdir()?;
@@ -3617,6 +3948,7 @@ mod tests {
         let index_path = workspace_dir.join(".instafy").join(".git").join("index");
         let index_before = fs::read(&index_path)?;
         let permissions_before = fs::metadata(&index_path)?.permissions();
+        let written_before = fs::metadata(&index_path)?.modified()?;
 
         FAIL_COMMIT_APPLY_AFTER_PATH_RESET.with(|flag| flag.set(true));
         let error = commit_apply_locally(
@@ -3629,8 +3961,11 @@ mod tests {
         assert!(error.to_string().contains("injected local apply failure"));
 
         // Read the index before running another Git command so the assertion
-        // covers the exact bytes restored by the failure path.
+        // covers the exact bytes restored by the failure path. Their time goes
+        // with them: by it, git reads again a file edited in the second the
+        // index was written.
         assert_eq!(fs::read(&index_path)?, index_before);
+        assert_eq!(fs::metadata(&index_path)?.modified()?, written_before);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -4037,6 +4372,24 @@ mod tests {
 
         assert_eq!(paths, vec!["README.md"]);
         Ok(())
+    }
+
+    /// A diff is cut at 200,000 bytes. Cut inside a character, as any long
+    /// diff of text with letters outside ASCII may be, `String::truncate`
+    /// panicked and the diff came back as a 500.
+    #[test]
+    fn a_diff_cut_inside_a_character_ends_before_it() {
+        let diff = format!("{}é{}", "a".repeat(MAX_GIT_DIFF_BYTES - 1), "b".repeat(64));
+        let output = truncate_diff(diff);
+        assert!(output.truncated);
+        assert_eq!(
+            output.diff,
+            format!("{}\n… (diff truncated)", "a".repeat(MAX_GIT_DIFF_BYTES - 1))
+        );
+
+        let short = truncate_diff("é".repeat(8));
+        assert!(!short.truncated);
+        assert_eq!(short.diff, "é".repeat(8));
     }
 
     #[test]
@@ -4660,44 +5013,6 @@ mod tests {
     }
 
     #[test]
-    fn list_recent_commits_returns_latest_first() -> anyhow::Result<()> {
-        let sandbox = tempdir()?;
-        let workspace_dir = sandbox.path().join("workspace");
-        fs::create_dir_all(&workspace_dir)?;
-
-        init_repo(&workspace_dir, "main")?;
-        run_git(&workspace_dir, &["config", "user.name", "Instafy Test"])?;
-        run_git(
-            &workspace_dir,
-            &["config", "user.email", "playwright@instafy.dev"],
-        )?;
-        fs::write(workspace_dir.join("README.md"), "first\n")?;
-        run_git(&workspace_dir, &["add", "README.md"])?;
-        run_git(&workspace_dir, &["commit", "-m", "first version"])?;
-        fs::write(workspace_dir.join("README.md"), "second\n")?;
-        run_git(&workspace_dir, &["add", "README.md"])?;
-        run_git(&workspace_dir, &["commit", "-m", "second version"])?;
-
-        fs::create_dir_all(workspace_dir.join(".instafy"))?;
-        fs::rename(
-            workspace_dir.join(".git"),
-            workspace_dir.join(".instafy").join(".git"),
-        )?;
-
-        let history = list_recent_commits(&workspace_dir, 5, None)?;
-        assert_eq!(history.len(), 2);
-        assert_eq!(history[0].subject, "second version");
-        assert_eq!(history[1].subject, "first version");
-        assert_eq!(history[0].author_name, "Instafy Test");
-        assert_eq!(history[0].author_email, "playwright@instafy.dev");
-        assert!(!history[0].commit.is_empty());
-        assert!(!history[0].short_commit.is_empty());
-        assert!(!history[0].committed_at.is_empty());
-
-        Ok(())
-    }
-
-    #[test]
     fn resolve_history_head_ref_returns_current_branch() -> anyhow::Result<()> {
         let sandbox = tempdir()?;
         let workspace_dir = sandbox.path().join("workspace");
@@ -4775,11 +5090,11 @@ mod tests {
     }
 
     /// Commit text can hold any byte but NUL, including the separator bytes
-    /// the listing once split on: it can neither add a row, nor change a
-    /// field of its own or another commit, and the single-tenant listing
-    /// never carries a first parent.
+    /// the listing once split on: in a checkout's history page it can
+    /// neither add a row nor change a field of its own or another commit.
     #[test]
     fn history_rows_cannot_be_forged_by_commit_text() {
+        use crate::recovery_view::{history_page, HistoryWalk};
         use crate::workspace_git::{GitIdentity, WorkspaceGit};
         let sandbox = tempdir().unwrap();
         let ws = sandbox.path().join("workspace");
@@ -4818,7 +5133,10 @@ mod tests {
         git.update_ref("refs/heads/main", &injected, None, "test")
             .unwrap();
 
-        let entries = list_recent_commits(&ws, 10, None).unwrap();
+        let head = git.commit_id("HEAD").unwrap().unwrap();
+        let entries = history_page(&git, &head, 10, 0, HistoryWalk::All)
+            .unwrap()
+            .entries;
         let ids: Vec<&str> = entries.iter().map(|entry| entry.commit.as_str()).collect();
         assert_eq!(
             ids,
@@ -4846,13 +5164,15 @@ mod tests {
                     .map(str::trim)
                     .find(|line| !line.is_empty())
             );
-            assert_eq!(entry.first_parent, None);
+            assert_eq!(
+                entry.first_parent.as_deref(),
+                field("%P").split_whitespace().next()
+            );
         }
         assert_eq!(entries[1].author_name, format!("Mal\u{1f}lory\u{1e}{fake}"));
 
-        // An ordinary commit serializes exactly as before.
+        // An ordinary root commit serializes with exactly these fields.
         let json = serde_json::to_value(&entries).unwrap();
-        assert!(!json.to_string().contains("firstParent"), "{json}");
         assert_eq!(
             json[2],
             serde_json::json!({
@@ -4862,12 +5182,15 @@ mod tests {
                 "authorName": "Root",
                 "authorEmail": "someone@instafy.dev",
                 "subject": "root",
+                "parentCount": 0,
             })
         );
     }
 
     #[test]
-    fn list_recent_commits_surfaces_resolution_trailer() -> anyhow::Result<()> {
+    fn history_page_surfaces_resolution_trailer() -> anyhow::Result<()> {
+        use crate::recovery_view::{history_page, HistoryWalk};
+        use crate::workspace_git::WorkspaceGit;
         let sandbox = tempdir()?;
         let root = sandbox.path();
         let remote_dir = root.join("remote.git");
@@ -4892,7 +5215,11 @@ mod tests {
             ],
         )?;
 
-        let entries = list_recent_commits(&workspace_dir, 5, None)?;
+        let git = WorkspaceGit::new(&workspace_dir, None);
+        let head = git
+            .commit_id("HEAD")?
+            .context("the checkout has no commit")?;
+        let entries = history_page(&git, &head, 5, 0, HistoryWalk::All)?.entries;
         assert!(!entries.is_empty());
         let tip = &entries[0];
         assert_eq!(tip.resolved_by.as_deref(), Some("assistant"));
@@ -4913,7 +5240,7 @@ mod tests {
             workspace_dir.to_str().unwrap(),
         ];
         full_args.extend_from_slice(args);
-        let output = Command::new("git")
+        let output = crate::test_support::plain_git()
             .current_dir(workspace_dir)
             .args(&full_args)
             .output()
@@ -5101,6 +5428,34 @@ mod tests {
         let config = revert_test_config(&workspace_dir, &remote_dir)?;
         ensure_git_checkout(&config, None)?;
         Ok((workspace_dir, config))
+    }
+
+    /// The origin reads git's messages to tell an unborn branch, a remote
+    /// that exists and a busy repository from real failures, and those words
+    /// are English. A translated git under another language (a terminal with
+    /// `LANG=de_DE.UTF-8` and a git built with its translations) answers
+    /// "Benötigte einen einzelnen Commit", which matched nothing: the first
+    /// save into an empty space failed with "failed to resolve git HEAD".
+    #[test]
+    fn server_git_commands_answer_in_gits_own_english() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let output = server_git_command()
+            .env("LANG", "de_DE.UTF-8")
+            .env("LANGUAGE", "de")
+            .current_dir(sandbox.path())
+            .args(["init", "--quiet", "."])
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        let output = server_git_command()
+            .env("LANG", "de_DE.UTF-8")
+            .env("LANGUAGE", "de")
+            .current_dir(sandbox.path())
+            .args(["rev-parse", "--verify", "HEAD"])
+            .output()?;
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("Needed a single revision"), "{stderr}");
+        Ok(())
     }
 
     #[test]

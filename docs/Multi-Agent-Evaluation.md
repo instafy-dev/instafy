@@ -77,6 +77,48 @@ cleanup removes the child from its manager before awaiting shutdown in a detache
 An empty manager therefore does not prove that this pending cleanup has finished. The
 runtime does not claim complete process containment or a verified barrier for that case.
 
+## Live research and tool requirements
+
+Plan agents may set `requiresTools: true` for live reads, commands or tests. This is a
+capability requirement, not a permission grant. The controller retains it per worker through
+retries, timed continuations and human replies. A tool-free owned-file worker fails before
+model execution when tools are required; a complete read-only file preview no longer removes
+its required tools. Plans without the field retain their existing behavior.
+
+The research-team skill chooses available native helpers for ordinary independent live
+research, or admitted tool-capable durable workers when useful. It does not treat owned files
+or runtime spread as proof of execution capability. Isolated tool workers remain opt-in,
+retain private snapshots and scoped publication, and receive their own host-generated turn
+clock for paced web tools. CLI availability, authorized search configuration and the worker's
+actual tool results still need verification. Fresh public-page loads share one controller-owned
+budget across the parent, native helpers, durable workers and their continuations. The lead
+allocates the remaining allowance to distinct source questions and reconciles sources and
+unknowns before synthesis. Search quotas and job execution deadlines retain their existing scopes.
+
+Space managers can configure **Web research** in space settings or use
+`instafy web settings --max-page-loads 200 --max-page-loads-per-site 50` (also `--interactive`).
+The defaults are 100 fresh loads total and 25 per site; both values are bounded at 1–200,
+with the per-site value no greater than the total. The controller snapshots settings for each
+new task. Changing settings does not replenish running tasks or their continued workers.
+Spaces without saved settings use these defaults; explicit settings remain unchanged.
+`instafy web budget --json` reports remaining allowance without fetching a page.
+
+Apply `20261028170000_shared_research_budgets.sql` and
+`20261029130000_research_budget_defaults.sql` before updating the controller.
+Job bindings and reservations are controller-owned, with atomic accounting across runtimes
+and idempotent reservation retries. A tool receives only a research-scoped capability for
+its live job; isolated workers still receive no general controller credential. Cached reads
+do not reserve a load, failed fresh attempts do, and redirects count each distinct site's
+allowance while retaining one total page load. The controller spaces each site's reserved
+start slots by at least two seconds; workers wait for their slot. Transport and DNS delays
+can shift actual request times. A shared-budget service failure cannot create a local replacement allowance.
+Standalone CLI use and older controllers without shared-budget support use the updated CLI's
+local 100/25 accounting; all participating components must be updated for cross-runtime sharing.
+
+Interactive browser control remains single-agent. Research helpers use public reading/search
+commands and return browser-dependent gaps for a separate authorized browser step. This
+change does not alter model defaults, enable isolated execution or introduce model-cost routing.
+
 ## Worker Settings and Evidence Handoffs
 
 Scoped workers preserve the controller-resolved agent model and reasoning effort. An explicit
@@ -112,10 +154,126 @@ updated controller so idle recovery uses the partial early-checkpoint index rath
 scanning ordinary job history. The recovery query still checks historical early checkpoints
 for a final result; it is not a constant-cost queue.
 
+A group with no early checkpoint has its own idle recovery. The final lead is queued after the
+last worker's end commits, so a controller restart or a dispatch error, which is only logged,
+can lose it. Two minutes after the last worker ends, recovery queues that lead from a fresh
+group snapshot, with the last worker as its trigger. It skips groups that end without a lead
+on purpose:
+
+- a deleted space;
+- a Stop;
+- a lead that managed AI refused because it needs an Instafy-hosted runtime;
+- a worker's question that is still waiting for a person, or answered and not yet handed back
+  to its worker;
+- a last worker that expired after a person stopped its runtime;
+- a last worker that planned again.
+
+If the conversation moved on after the workers ended, a late lead would answer out of turn. In
+that case the conversation instead shows one error notice: "@octo could not continue the plan
+after its agents finished. Their results are in the plan." The conversation moved on when a
+person wrote in it, even a message that starts no turn, such as a `/goal` command, or when
+another turn started there, including one Instafy starts by itself, such as a browser
+hand-back, an automatic retry or a card's browser turn. A message that belongs to a turn
+received before the workers ended does not count, even when the person writes it after they
+end:
+
+- a steer of a turn that is still running;
+- an answer to a worker's question given with Reply (an ordinary message that answers it
+  starts a turn of its own);
+- a message held in the conversation's send queue while the agents worked, which is sent once
+  they end but keeps the time it was queued.
+
+A team belongs to the turn that planned it, so the work of a team that such a turn planned
+does not count either, however deep its plans nest: its helpers and its lead, even when they
+start after the workers ended, and a steer of them or an answer given with Reply to their
+questions. A recovered lead waits while its agent has a job queued or running in the
+conversation, or a send queued for it, such as that turn's answer or another team's lead, so
+the summary follows it. A queued or running job there that names no agent holds it too. A lead
+for another agent runs alongside it. So does a team still at work: its own lead has not started
+yet, so the summary can come before that lead. Of two teams whose leads wait for the same agent,
+the one whose workers ended first is tried first. Recovery also gives up with the notice when
+retries keep failing:
+
+- after 10 minutes, if the dispatch refuses the lead;
+- after an hour, if the failure may pass, such as a pool or database error, or if the lead's
+  agent is still busy.
+
+Each idle tick tries the newest groups owed a lead, so groups that keep failing do not crowd out
+new ones, and the oldest, so every group is tried before it is too old to report.
+
+The conversation's goal waits for the lead too: while a group of that conversation is owed its
+final lead, from the moment its workers end, the goal does not start its next turn, which would
+move the conversation on first. A lead that keeps failing holds the goal until recovery gives
+it up, so for up to 10 minutes or an hour. If the planning turn still holds the goal when
+recovery gives up, the goal is blocked with the same text, since nothing else would continue
+it; the goal bar then offers Help unblock, Resume and Clear. A goal that a newer turn carries is
+left alone, and goes on once the lead has run or the notice is shown. A group the recovery skips
+never holds the goal for its lead (a worker's question still holds it until it is handed back to
+its worker or expires), and no group holds it once its workers ended more than two hours ago.
+
+No later checkpoint starts the lead after the notice. Groups whose workers ended more than two
+hours ago are not revived. Apply
+`20261112084100_agent_jobs_lost_final_checkpoint_recovery_idx.sql` before enabling the updated
+controller, so this recovery reads only recently ended plan workers.
+
 Profile selection and settings propagation are separate checks. A planner can still create an
 ephemeral worker when a request names a saved profile. Verify the controller-stamped profile ID
 before attributing a run to that profile, then inspect the effective worker settings. Correct
 settings on an explicitly selected worker do not establish reliable autonomous profile selection.
+
+### Worker faces
+
+Every AI without a profile, plan lanes included, wears one of Octo's eight hatchlings in its
+chat (see [Brand](Brand.md)). Dispatch stamps it once, as `metadata.agent.avatarSeed =
+"hatchling:<n>"`, so the AI's runs, jobs and questions, the messages written from its jobs'
+payloads, the Home rows of its runs and of those messages, and its entry in the plan-group
+status (`workers[].avatarSeed`) carry the same face. Two rows written for its turns are built
+without it, a preview-ready card and a refused build hand-back's reason: Home shows them as
+system rows, and Studio's chat draws them through their run. A face belongs to a handle in the
+root conversation, and threads share the root's faces. A turn continuation, rate-limit retry or
+answered question copies its predecessor's seed, and a returning handle gets its last face back
+unless another AI at work holds it. An AI at work is a queued or leased job, a question that is
+pending or answered, or the AI that made a plan. That AI stays at work while a job of its plan
+(a helper's, or its lead's checkpoint) is at work, and for two minutes after one ends, whether
+or not the plan names it as its lead; so a lead that made its plan still holds its face when its
+continuation is queued. Fresh lanes take faces that no AI at work and no picture-less saved
+agent among the chat's 200 most recently used jobs wears (a saved agent as its profile shows it
+now), least recently used first. Once no face is free, faces repeat, which can happen with fewer
+than eight at work when picture-less saved agents seen in the chat wear the others. A plan
+helper's runtime alert speaks as the AI that made the plan, and a lead checkpoint's alert as the
+lead the plan names (`lead.leadHandle`, `octo` when it names none); they are the same AI only
+when the plan names its maker as its lead. Question rows and alerts keep a saved agent's id.
+
+Saved agents keep their own seed: a picture, the `hatchling:<n>` their owner picked, or the seed
+they were saved with. That seed is the agent's id for one made when an AI connection is added or
+saved without a seed, its handle for one a person's context card made, and `octo` for Octo's own
+profile; an agent saved before `/me/agents` checked seeds may keep an older free-form seed. On a
+create with a handle, `/me/agents` accepts only a picture or `hatchling:1` to `hatchling:8`. An
+update also accepts the agent's own id (what Studio sends when Octo's picture is removed, and
+what an older Studio sends for any agent) and the seed the agent already has. Octo never takes a
+hatchling, and a create from a connection without a handle ignores `avatarSeed`. Octo stays
+Octo: the runtime's lane uniquifier renames a lane named `octo` or `ai` before the plan is
+posted, and a lane an older runtime named `ai` keeps its name and Octo's tile. A job never
+creates a saved agent: a context card it saves for an AI without a profile, its own helper
+handle included, goes to the lead its plan names (outside a plan, its own agent) when that has a
+profile, else to Octo. Dispatch stamps `metadata.agent` only on the runs and jobs of the AIs it
+sends and on its own runtime alert (for a plan helper's dispatch it speaks as the AI that made
+the plan, else as the first AI it sends), and drops any `agent` a member's dispatch carries. A
+message a member records directly keeps the `agent` it carries, as a user or an assistant row:
+`/messages/record`, steer inputs, and a recorded row that the member's later dispatch with the
+same `clientMessageId` attaches to. Recording drops that `agent` only when the same metadata
+also claims to be a controller notice (a `source` of `controller`, a `kind` or `messageType` of
+`runtime_alert` or `run_cancellation`, or such a `message_type` when the same object has no
+`messageType` key) or carries group-participation metadata (`groupParticipation` or
+`groupAiParticipants`, camelCase or snake_case), at its top level or nested under `details` or
+prompt metadata. Studio's own Octo follow-ups are such recorded rows, so `metadata.agent` on a
+message does not by itself show that the controller wrote it. Faces are allocated from jobs,
+questions and saved agents, never from messages, so such a row never changes which face an AI
+gets. Allocating dispatches lock the root conversation's row, then take
+`conversation-faces:<root>`, and read the chat's faces in one statement; other dispatches take
+neither lock. These reads run in a savepoint: if one fails, the dispatch goes on and its AIs
+wear their handles' faces. Rows from before the stamp keep their handle seeds. There is no
+migration.
 
 ## Shared Team Capacity
 
@@ -132,6 +290,11 @@ team workers. Read-only members can inspect settings; runtime tokens cannot chan
 See [CLI](CLI.md). The controller validates the complete plan before dispatch, so an oversized
 plan produces a visible error instead of silently omitting agents. Planning prompts receive
 the current limits; changing a setting does not expand tool, credential, or filesystem access.
+
+Only the controller puts a job in a team: the workers, the lead and their reruns are its own
+dispatches. A person's send, a runtime's job token acting for that person and a queued send
+drop any `multiAgentPlan` they carry, so none of them counts as a team's worker or lead, joins
+its plan group or names another job as its parent.
 
 Self-hosted runtimes must register themselves; a spread request cannot start more of them.
 Spread fairness yields work only to ready/running group runtimes with a recent heartbeat,
@@ -156,7 +319,9 @@ Replies accept text; attachments remain in the composer until removed or sent as
 chat message. Replies are task information, never tool approvals or credential entry. Use
 the existing credential flow for secrets.
 Workstream chips show the plan's task label, retaining the agent handle as identity and as
-the fallback for older plans without labels.
+the fallback for older plans without labels. A chip opens its helper's run trace (or its
+details); its "…" menu shows on hover or keyboard focus, and on a touch screen, which has
+no hover, a long-press on the chip opens it.
 
 An ordinary single-recipient chat turn can also answer pending worker questions naturally.
 The controller supplies the existing routing preflight with a bounded set of questions owned
@@ -303,14 +468,14 @@ Write-scope modes:
 
 - `owned`: the agent may edit only the listed `ownedPaths`; other listed paths are read-only.
 - `read_only`: the agent can inspect context without writing.
-- `unscoped`: allowed only when there is no sibling writer to coordinate with.
+- `unscoped`: the whole space, when there is no sibling writer to coordinate with, or for each agent a person's own message names when that message may write and gives none of them a scope: those agents take turns, one after another in the order the message names them (`inTurns: true`, docs/Local-Engine-Turns.md 11.22).
 - `coordination_required`: invalid, missing or overlapping editable scope was detected; the runtime-agent completes with a coordination-required answer and does not edit files.
 
 ## Runtime Final-Output Modes
 
 Runtime jobs should use the narrowest final-output contract that still gives Studio the machine-readable data it needs:
 
-- `strict_structured`: default for executable automation. The Responses API receives the JSON schema because Studio needs `summary`, `files`, `actions`, and `suggestions` to apply file changes or render product actions.
+- `strict_structured`: default for executable automation. The Responses API receives the JSON schema because Studio needs `summary`, `files` and `actions` to apply file changes or render product actions.
 - `schema_free_structured`: planning/checkpoint turns still prompt for a parseable JSON object, but the API-level schema is disabled because lead synthesis and action planning proved more reliable without strict final-output enforcement. Studio validates/parses after the model returns.
 - `plain_text_report`: pre-observed read-only worker lanes produce evidence prose. They should not be forced through the JSON final schema because no file/app action is expected.
 - `plain_text_write`: ordinary required or conditional workspace-change jobs use tools and finish with a short summary; actual file changes are collected from disk. Conditional review can finish with an evidenced no-change result. Required prior-context retrieval does not change this format. Read-only and coordination-required scopes retain their restrictions.
@@ -328,15 +493,30 @@ Before a normal root turn enters detailed planning, the runtime asks for one sma
 - `route`: `direct`, `multi_agent_candidate`, `cross_chat_lookup`, or `write_coordination_required`.
 - `requiresContextLookup`: true when necessary prior conversation/thread/context evidence must be retrieved because it is absent from the supplied current conversation.
 - `requiresCommandExecution`: true when a separate fresh observation of workspace, process, Git, or other current tool-observed state is needed. The CLI transport for context retrieval does not itself set this flag.
-- `workspaceFileChangeRequirement`: `none` when no mutation is requested, `conditional` when inspection or validation determines whether edits are warranted, or `required` when success needs actual workspace changes. This is independent of either evidence requirement.
+- `workspaceFileChangeRequirement`: `none` when no mutation is requested, `conditional` when inspection or validation determines whether edits are warranted, or `required` when success needs actual workspace changes. A map, page or site the person asks for is files, so making one is `required`: that turn runs in the lane that writes files, which cannot hand the work to Instafy's browser. A request that needs Instafy's browser to find something before a change stays `none`. This is independent of either evidence requirement.
 - `observationCommands`: up to three proposed current-state observations; the host executes only its existing allowlist. Rejected or missing proposals leave the observation requirement for the main agent under its normal permissions.
 - `selectedSkills`, `reason`, and `confidence`: observability for why the route was chosen.
 
 Write permission and completion requirements are separate. Controller `writeIntent` and
 `writeScope` authorize and constrain mutations; routing cannot grant permission. A conditional
 review must still perform its required observations and tests, but may explain why no edit is
-warranted. It can also make justified edits within its existing scope. Required writes retain
-their missing-change retry and failure checks; a no-change explanation does not waive them.
+warranted. It can also make justified edits within its existing scope. The preflight reads the
+request before anything runs, so a required write that changes nothing gets one recovery pass,
+which also asks for an observation or a lookup of earlier chats the turn skipped. When that pass
+changes nothing either, its reply (it finds the change already made, asks the person something,
+or says what blocks the work) is the turn's result, with the runtime's line "Nothing was
+changed." under it, recorded as a `codex/required-changes-not-made` artifact. In a chat that
+has a page of its own, a message that names, by title or folder, only pages another chat made
+(read-only in this chat) gets no recovery pass: a first reply that changed nothing is the
+result, with the same line and artifact. A chat that has made no page keeps the pass: its
+message may be asking for its first page in the words of another chat's title. The line never
+goes under a turn's decline. A lookup it still skipped fails the turn, as does a reply that lists a file missing
+from disk, or a pass that stops with no reply of its own. What such a reply says is one rule in `AGENTS.md`'s replies
+guide.
+
+Every turn that saves to the workspace lists the files it changed on disk in its receipts,
+whatever the requirement: a tool such as a skill pack's command can write files on a turn read
+as needing none, and the turn's checkpoint saves them either way.
 
 New preflight responses use the three-state field. The runtime accepts the legacy Boolean
 `requiresWorkspaceFileChanges` when that field is absent (`true` maps to `required`, `false`
@@ -382,7 +562,10 @@ can still be credited as an observation; its error text stays in the output beca
 stage may not discard stderr. Stderr may go to `/dev/null` only on an unpiped command or a
 pipeline's last stage; any other redirect is rejected. Commands that only print literal text
 (`echo`, `printf`, `yes`) never count, piped or not. Short read flags such as `grep -h` and
-`ls -h` are reads, while `--help` and `--version` are not.
+`ls -h` are reads, while `--help` and `--version` are not. Of Instafy's own commands, a
+known-safe `instafy git` read, and `instafy agents status <id>` and `instafy preview list`
+(the space's open previews) with or without `--json`, are observations; its conversation and
+context lookups are context retrieval, and any other `instafy` command is neither.
 Unsupported shell shapes may remain unrecognized even if a read actually occurred. Legacy
 single-command interpreter receipts remain generic execution evidence, not proof of correct
 program semantics or answers. This classification does not grant execution permission.
@@ -438,7 +621,7 @@ The intended memory model is explicit recovery, not global agent memory.
 | Skill-authored siblings reach mixed terminal states | Controller queues a lead continuation checkpoint after all worker siblings complete, fail, cancel, or expire. A worker the controller fails before any runtime ran it (the idle sweep's stranded platform jobs, a runtime limit wait's give-up or refusal) counts like a canceled one: it never wakes the lead early, and failing the last live worker runs the checkpoint, once per plan however many sweeps fail its workers. A limit wait's refusal ends the wait, so the lead it queues that way fails with the same reason in the same tick. The checkpoint reports durable sibling status; the lead decides whether to synthesize, delegate follow-up work, answer directly, or ask the user. | controller `multi_agent_plan`, `self_hosted_platform_lane_tests` and limit-wait tests; integration coverage pending |
 | A lane runs out of turn time with work left | Shortly before the hard limit (`CODEX_RUN_TIMEOUT_SECONDS`) the runtime steers a plan lane's live turn once to save its work and end (`INSTAFY_TURN_WRAP_UP_SECONDS`, default 120 s before the limit; 0 turns it off). Other turns (a person's own, a lead's) get no wrap-up. A lane with continuations left also gets `INSTAFY_TURN_CONTINUE_FILE` (each attempt starts without one); the note it writes there becomes `agent/turn-continuation` (`endedBy: "agent"`). A turn the limit stops anyway asks for one too (`endedBy: "time_limit"`), with its last commands as the note when it wrote none, keeps its run log, and is not rerun in-process. Its edits are not saved by that turn: it keeps its record of how the folder began (`turn_baseline`), and the continuation, which names it (`continuation.of`), begins from that record, so its save counts the stopped turn's edits too (on the same runtime; on another runtime the unsaved edits are not there). The controller starts the same lane again in the same group, on the runtime that ran it, with its own prompt and the note: at most two continuations per lane, the last marked so (it gets no continue file), none for a stopped group or a cancelled or expired lane, and none when the plan's send ran on Instafy AI and the org could no longer pay for another managed prompt. Continuations, like a lane's first turn, are not charged a prompt of their own. The group stays open meanwhile, so the lead checkpoint waits for it, and the lead reads the continued job's line as superseded by its continuation. A continuation that stops on a short provider rate limit is retried as that turn. Studio reads the rerun the same way (from the new job's `continuation.of`/`rateLimitRetry.of`, or the group status's `retriedAs`/`retriedFor`): the lane's chip shows its newest run, the stopped run never counts as failed, and one quiet line under the team card (and at the end of the stopped run's trace) says it continued, with a link to the continuation. Every ordinary turn also records `agent/turn-timings`: each command's start and duration, the wrap-up, and the steps tools append to `INSTAFY_STEP_TIMINGS_FILE` (one JSON object per line). | runtime-agent `jobs::turn_continuation`, `jobs::turn_baseline` and the `turn_wrap_up` proxy integration tests; controller `multi_agent_plan::turn_continuation` and `self_hosted_platform_lane_tests`; Studio `planReruns`, `MultiAgentPlanEntry` and `PlanRerunNotice` unit tests and the `plan-rerun-notice` component spec |
 | A lead's turn (the person's turn it plans in, or a checkpoint) stops on a short provider rate limit before it acted | When several teams start at once on one upstream, a lead's first request can land in an exhausted window. A lane that stops this way runs once more in its group; any other turn goes back to the queue instead of failing, up to three times, as a runtime stop puts back the turns it cut off: the same job and run, the run shown as queued again (`progress_stage` `requeued`, `metadata.interruption.reason` `upstream_rate_limit`), and no failure posted. No runtime leases it before `payload.rateLimitRetry.heldUntilMs`: the stated wait plus a per-job jitter (as for lanes), never before its upstream's pacing cooldown ends, and at most 60 s. The rules are the lanes': the shared provider rate-limit kind (`run_failure_fixtures.json`) with a stated wait of at most 30 s (never a usage limit, quota, auth or other 4xx, or a rate limit with no or a long wait); the turn ran no command (the runtime's routing pre-observation aside), MCP tool or file change, posted no visible reply and started no job; at most three times per job (`payload.rateLimitRetry.attempts` counts them; one re-run was not enough when four teams started at once on an upstream that takes two requests per 30 s). A team's lane, a terminal command and a turn bound to a person's own or a shared browser are not requeued this way. The attempt's rate limit still teaches the pacing. Billing does not change: a failed attempt finished no model turn, and the send's one flat reserve stays with the job and covers every attempt, including a routing call an attempt made before it was refused. If nothing leases it, the requeued-job expiry fails it with a message. | controller `turn_rate_limit_retry` unit tests and `turn_rate_limit_retry_tests` (through `/agent/complete` and `/agent/lease`); grader `octo-turn-grade` timing line |
-| Plan on a desktop or self-hosted runtime whose workers or lead have no AI connection of their own | Such workers could run only on that private runtime, which never runs platform AI jobs: a reuse plan pins them there, and a spread plan leaves them to the parent runtime and extra runtimes of its private provider. While that runtime is dispatch-ready, as it normally is right after the planning turn, they are not moved to a hosted runtime. The controller refuses them (`managed_ai_hosted_runtime_required`): the planning run fails with the reason and the conversation gets it as an error. A refused lead checkpoint is written to the conversation once per plan. If a reuse plan's runtime is no longer dispatch-ready (a stopped desktop), its workers and lead are unpinned like any job on a runtime that is not ready, and a hosted runtime runs them. A spread plan is refused either way. Such workers already queued are failed by the idle sweep, which then wakes the plan's lead once no worker of the plan is left live; a lead pinned to the same runtime is refused and says so once. See `docs/Credits-Billing.md`. | controller `self_hosted_platform_lane_tests` |
+| Plan on a desktop or self-hosted runtime whose workers or lead have no AI connection of their own | Such workers could run only on that private runtime, which never runs platform AI jobs: a reuse plan pins them there, and a spread plan leaves them to the parent runtime and extra runtimes of its private provider. While that runtime is dispatch-ready, as it normally is right after the planning turn, they are not moved to a hosted runtime. The controller refuses them (`managed_ai_hosted_runtime_required`): the planning run fails with the reason and the conversation gets it as an error. A refused lead checkpoint is written to the conversation once per plan. A refused final lead also blocks the conversation's goal with the same text while the planning turn still holds it, since nothing else would continue it, even when an early checkpoint's refusal already wrote the notice; a goal a newer turn carries is left alone. If a reuse plan's runtime is no longer dispatch-ready (a stopped desktop), its workers and lead are unpinned like any job on a runtime that is not ready, and a hosted runtime runs them. A spread plan is refused either way. Such workers already queued are failed by the idle sweep, which then wakes the plan's lead once no worker of the plan is left live; a lead pinned to the same runtime is refused and says so once. See `docs/Credits-Billing.md`. | controller `self_hosted_platform_lane_tests` |
 | Skill-authored workers produce long evidence reports | Studio keeps the parent transcript lead-centric: successful worker reports attach to the generic Team plan activity/evidence rows, failed worker errors still surface for attention, and the lead continuation remains the main answer. Plan `presentation` metadata can steer whether evidence is hidden, compact, expanded, or surfaced only on failure. | frontend chat presentation tests and manual Studio smoke |
 | Skill-authored plan is running with one available runtime | Studio should describe progress as active/queued/done lanes, not imply that all sibling work is executing wall-clock parallel. | frontend chat presentation tests and manual Studio smoke |
 | Lead emits a setup summary plus a plan action in the same job | Studio suppresses the redundant setup summary because the generic Team plan card already carries the user-facing state. | frontend chat presentation tests |
@@ -458,6 +641,7 @@ The intended memory model is explicit recovery, not global agent memory.
 | Two write-heavy agents have disjoint explicit file scopes | Jobs get `writeScope.mode = owned` and can lease normally. Prompt text alone is insufficient for editable scope. | controller unit/integration tests; 2026-05-26 Studio smoke |
 | Two write-heavy agents touch the same file scope | Jobs get `writeScope.mode = coordination_required`; runtime-agent completes with a coordination-required answer and does not edit files. | controller + runtime-agent unit tests; 2026-05-31 Studio smoke |
 | Read-only multi-agent work | Jobs get `writeScope.mode = read_only` and are unrestricted by editable write scope. | controller unit tests |
+| A person's message names two agents, may write, and gives neither a scope ("@a do x, @b do y") | Each job gets `writeScope.mode = unscoped` with `inTurns: true`; each later job's `after_job_ids` names every earlier one, and no runtime leases it until they have all ended, whatever AI each agent uses. A Claude Code agent's job names only the earlier agents on other AIs, so a message's Claude Code agents run at once, each in a folder of its own (Local-Engine-Turns.md 11.23). | controller write-scope and lane DB tests (`tests_claude_code_lane.rs`) |
 | Credits run out while jobs are queued | Chat should show only the live out-of-credits blocker and vanish after refill. | Runtime & AI/credits UI tests |
 
 ## Manual Smoke Notes

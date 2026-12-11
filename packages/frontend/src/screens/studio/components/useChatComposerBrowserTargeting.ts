@@ -1,14 +1,26 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import type { ChatMessage } from "../types";
+import { useCallback, useEffect, useState } from "react";
 import type { StatusIntent } from "../../../status/useStatus";
-import {
-  browserSessionPageIsPlaceholder,
-  resolveBrowserSessionPages,
-  resolvePreferredBrowserSessionPage,
-  type BrowserSessionPage,
-} from "./browserSessionPages";
+import type { SharedBrowserPresence } from "./browserAutoStart";
 import { useBrowserSessionPages } from "./useBrowserSessionPages";
 import type { BrowserTransport } from "./usePersonalBrowserBridge";
+
+/**
+ * Whether the browser's tabs are read at the fast pace (every 2.5 s, also
+ * with its view off screen, `sharedBrowserPagesPollFast`): while work runs in
+ * the space, while a card opens the browser (its turn goes out as soon as the
+ * browser lists a tab, with the person in Chat too), and while someone else
+ * controls the browser or is in it.
+ */
+export function sharedBrowserPagesFast(input: {
+  runActive: boolean;
+  cardOpening: boolean;
+  presence: SharedBrowserPresence | null;
+}): boolean {
+  return input.runActive ||
+    input.cardOpening ||
+    input.presence?.remoteController === true ||
+    input.presence?.othersPresent === true;
+}
 
 type UseChatComposerBrowserTargetingOptions = {
   activeConversationId: string | null;
@@ -19,7 +31,6 @@ type UseChatComposerBrowserTargetingOptions = {
   browserTransport: BrowserTransport;
   focusInput: (options?: { force?: boolean }) => void;
   hasHiddenBrowserSession: boolean;
-  messages: ChatMessage[];
   onHiddenBrowserSessionUnavailable: () => void;
   openBrowserSession: (runtimeId: string | null) => void;
   preferredBrowserRuntimeId: string | null;
@@ -31,7 +42,7 @@ type UseChatComposerBrowserTargetingOptions = {
    * hidden one): only then are its pages read.
    */
   sharedBrowserPagesActive?: boolean;
-  /** A run is active, someone else controls, or others are in the browser. */
+  /** A run is active, a card is opening the browser, someone else controls, or others are in the browser. */
   sharedBrowserPagesPollFast?: boolean;
   /** The browser surface is on screen. */
   sharedBrowserSurfaceVisible?: boolean;
@@ -46,7 +57,6 @@ export function useChatComposerBrowserTargeting({
   browserTransport,
   focusInput,
   hasHiddenBrowserSession,
-  messages,
   onHiddenBrowserSessionUnavailable,
   openBrowserSession,
   preferredBrowserRuntimeId,
@@ -58,7 +68,6 @@ export function useChatComposerBrowserTargeting({
   sharedBrowserSurfaceVisible = true,
 }: UseChatComposerBrowserTargetingOptions) {
   const sharedBrowserTargetingEnabled = browserTransport === "shared";
-  const inferredBrowserSessionPages = useMemo(() => resolveBrowserSessionPages(messages), [messages]);
   const [pendingBrowserLaunchMode, setPendingBrowserLaunchMode] = useState<"new_page" | null>(null);
   const effectivePendingBrowserLaunchMode = sharedBrowserTargetingEnabled
     ? pendingBrowserLaunchMode
@@ -79,6 +88,7 @@ export function useChatComposerBrowserTargeting({
     goForward: goForwardInSharedBrowser,
     reloadPage: reloadSharedBrowserPage,
     focusPage: focusBrowserSessionPage,
+    openPage: openSharedBrowserPage,
     keepPage: keepSharedBrowserPage,
   } = useBrowserSessionPages({
     enabled:
@@ -95,51 +105,12 @@ export function useChatComposerBrowserTargeting({
     pollFast: sharedBrowserPagesPollFast,
     surfaceVisible: sharedBrowserSurfaceVisible,
   });
-  const targetableLiveBrowserSessionPages = useMemo(
-    () => liveBrowserSessionPages.filter((page) => !browserSessionPageIsPlaceholder(page)),
-    [liveBrowserSessionPages],
-  );
-  const browserSessionPages =
-    sharedBrowserTargetingEnabled && liveBrowserSessionPagesResolved
-      ? targetableLiveBrowserSessionPages
-      : [];
-  const preferredBrowserPage = useMemo<BrowserSessionPage | null>(
-    () =>
-      sharedBrowserTargetingEnabled
-          ? resolvePreferredBrowserSessionPage(
-            liveBrowserSessionPagesResolved
-              ? targetableLiveBrowserSessionPages
-              : inferredBrowserSessionPages,
-          )
-        : null,
-    [
-      inferredBrowserSessionPages,
-      liveBrowserSessionPagesResolved,
-      sharedBrowserTargetingEnabled,
-      targetableLiveBrowserSessionPages,
-    ],
-  );
-  // The live tab a browser task runs in, blank or not. A browser that just
-  // started (or came back with its machine) shows only a blank tab. The agent
-  // can still drive it, so a task binds to it, while only a real page
-  // (preferredBrowserPage) is ever named in the message.
-  const sharedBrowserBindingPage = useMemo<BrowserSessionPage | null>(
-    () =>
-      preferredBrowserPage ??
-      (sharedBrowserTargetingEnabled && liveBrowserSessionPagesResolved
-        ? resolvePreferredBrowserSessionPage(liveBrowserSessionPages)
-        : null),
-    [
-      liveBrowserSessionPages,
-      liveBrowserSessionPagesResolved,
-      preferredBrowserPage,
-      sharedBrowserTargetingEnabled,
-    ],
-  );
+  // The person picks a tab: whether it is the tab on screen now (a browser
+  // someone else drives refuses the pick, and says so).
   const handleSelectBrowserSessionPage = useCallback(
-    async (pageId: string) => {
+    async (pageId: string): Promise<boolean> => {
       if (!sharedBrowserTargetingEnabled) {
-        return;
+        return false;
       }
       if (hasHiddenBrowserSession || !browserSessionOpen) {
         openBrowserSession(resolvedBrowserRuntimeId ?? preferredBrowserRuntimeId);
@@ -150,9 +121,11 @@ export function useChatComposerBrowserTargeting({
         if (!focused) {
           showStatus("Unable to focus that browser tab right now.", "error", 3500);
         }
+        return focused;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         showStatus(message || "Unable to focus that browser tab right now.", "error", 4000);
+        return false;
       }
     },
     [
@@ -227,15 +200,12 @@ export function useChatComposerBrowserTargeting({
   );
 
   return {
-    browserSessionPages,
     clearPendingBrowserLaunchMode,
     handleClearPendingNewBrowserSession,
     handleOpenBrowserFromLauncher,
     handlePrepareNewBrowserSession,
     handleSelectBrowserSessionPage,
     pendingBrowserLaunchMode: effectivePendingBrowserLaunchMode,
-    preferredBrowserPage,
-    sharedBrowserBindingPage,
     sharedBrowserCapabilities,
     sharedBrowserCapabilitiesResolved,
     sharedBrowserCapabilitiesUnsupported,
@@ -251,6 +221,19 @@ export function useChatComposerBrowserTargeting({
     goForwardInSharedBrowser,
     reloadSharedBrowserPage,
     keepSharedBrowserPage,
+    /** Opens a blank tab behind the one on screen (a chat's own tab); null when it cannot. */
+    openSharedBrowserPage,
+    /**
+     * Whether this browser opens such a tab: false for an older one that does
+     * not, null until it said (a reading that failed is not a "no").
+     */
+    sharedBrowserCanOpenPage: sharedBrowserCapabilitiesUnsupported
+      ? false
+      : sharedBrowserCapabilities
+        ? sharedBrowserCapabilities.controls.newPage === true
+        : null,
+    /** Brings a tab to the front without a word when it cannot: Studio's own focus, not the person's pick. */
+    focusSharedBrowserPageQuietly: focusBrowserSessionPage,
     setPendingBrowserLaunchMode: updatePendingBrowserLaunchMode,
   };
 }

@@ -37,6 +37,9 @@ codex-shell-command = { path = "../../codex/codex-rs/shell-command" }
 tree-sitter = "0.25.10"
 codex-utils-absolute-path = { path = "../../codex/codex-rs/utils/absolute-path" }
 codex-utils-path-uri = { path = "../../codex/codex-rs/utils/path-uri" }
+codex-web-search-extension = { path = "../../codex/codex-rs/ext/web-search" }
+# The tool types a wrapped search tool passes on (managed_web_search).
+codex-tools = { path = "../../codex/codex-rs/tools" }
 parking_lot = "0.12"
 base64 = "0.21"
 tempfile = "3"
@@ -52,9 +55,19 @@ origin-http-server = { path = "../origin-http-server" }
 jsonwebtoken = { version = "9", default-features = false, features = ["use_pem"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 sysinfo = "0.30"
-zip = { version = "1", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
+# Picks zip's deflate backend: miniz_oxide, as zip 1.x's "deflate" did. zip 9's own
+# "deflate" feature would switch to zlib-rs and add zopfli.
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 unicode-normalization = "0.1"
-rmcp = { version = "1.7.0", default-features = false, features = ["server", "transport-async-rw"] }
+# The query rules a person's own search's words pass before the room names them (search_query):
+# the proxy's patterns. The version Codex's workspace already locks.
+regex = "1"
+# A local-engine turn's pre-flight and save filter compare names as a Mac's folder does
+# (claude_code::saves::name_key): Unicode case folding. The version Codex's workspace already locks.
+caseless = "0.2"
+# The rmcp revision Codex's workspace pins, so the lock holds one rmcp.
+rmcp = { git = "https://github.com/modelcontextprotocol/rust-sdk", rev = "98a54789b80110ad210495c4ad845c89e1980471", version = "=3.5.1", default-features = false, features = ["server", "transport-async-rw"] }
 # The Shared Browser window watch: target discovery on the browser's loopback
 # DevTools socket. The same version origin-http-server already uses.
 tokio-tungstenite = "0.24"
@@ -72,6 +85,20 @@ code-mode-host = ["dep:codex-code-mode-host"]
 [lib]
 name = "runtime_agent"
 path = "src/lib.rs"
+
+# Codex starts this binary as the Shared Browser MCP server of a Shared Browser turn, which a
+# libtest binary cannot serve.
+[[test]]
+name = "run_instructions"
+path = "tests/run_instructions.rs"
+harness = false
+
+# The routing check's command (docs/Octo-Turn-Eval.md, "Routing check"). With no arguments it
+# runs offline and spends nothing; asking a real model is opt-in, and CI never runs it.
+[[test]]
+name = "routing_check"
+path = "tests/routing_check.rs"
+harness = false
 
 [dev-dependencies]
 axum = { version = "0.7", default-features = false, features = ["json", "tokio", "http1"] }

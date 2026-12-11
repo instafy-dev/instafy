@@ -41,6 +41,13 @@ export interface RuntimeStoreState {
    * a commit, and this tells the two apart.
    */
   desktopOriginProjectId: string | null;
+  /**
+   * The project whose default origin the controller has answered for, with an
+   * origin or with none; null until then. While it names another project, an
+   * empty `desktopOrigin` means the origin is still loading, not that the
+   * space has none.
+   */
+  desktopOriginAnsweredProjectId: string | null;
   runtimeStatuses: ControllerRuntimeStatusEntry[];
   preferredRuntimeId: string | null;
   /**
@@ -126,6 +133,7 @@ export function createInitialRuntimeStoreState(): RuntimeStoreState {
     localWorkspace: null,
     desktopOrigin: null,
     desktopOriginProjectId: null,
+    desktopOriginAnsweredProjectId: null,
     runtimeStatuses: [],
     preferredRuntimeId: null,
     sharedBrowserHostPolicy: null,
@@ -389,10 +397,10 @@ function isStaleRunRecord(
   if (stored === null) {
     return false;
   }
-  // Cancel is final for this run ID. A lease/progress callback can publish
-  // after the stop committed and carry a newer send timestamp; it must not
-  // revive the turn or replace cancel with success. Continue creates a new
-  // run, while a machine stop uses the separate queued/requeued lifecycle.
+  // Cancel is final for this run ID. A lease or another late lifecycle event
+  // can publish after the stop committed and carry a newer send timestamp; it
+  // must not revive the turn or replace cancel with success. Continue creates
+  // a new run, while a machine stop uses the separate queued/requeued lifecycle.
   if (stored.status === "canceled" && incoming.status !== "canceled") {
     return true;
   }
@@ -680,6 +688,9 @@ export function runtimeReducer(
         ...state,
         desktopOrigin: nextOrigin,
         desktopOriginProjectId: nextOrigin ? (action.projectId ?? null) : null,
+        // A summary for a project is the controller's answer for it; one
+        // without a project forgets the origin until the next answer.
+        desktopOriginAnsweredProjectId: action.projectId ?? null,
         localWorkspace: nextWorkspace,
       };
     }

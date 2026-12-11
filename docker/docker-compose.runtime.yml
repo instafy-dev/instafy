@@ -119,6 +119,13 @@ services:
       PROXY_PINNED_MODEL: ${PROXY_PINNED_MODEL-${MANAGED_AI_MODEL_ID:-}}
       # openai (unset), all or none: see docker-compose.runtime.provider.yml.
       PROXY_PLATFORM_SERVICE_TIER_ENDPOINTS: ${PROXY_PLATFORM_SERVICE_TIER_ENDPOINTS:-}
+      # Native search for managed runs, off unless set where compose runs; see
+      # "Native search for managed runs" in packages/openai-proxy-server/README.md.
+      PROXY_MANAGED_NATIVE_WEB_SEARCH: ${PROXY_MANAGED_NATIVE_WEB_SEARCH:-}
+      PROXY_MANAGED_WEB_SEARCH_MODEL: ${PROXY_MANAGED_WEB_SEARCH_MODEL:-}
+      # Whether this proxy's own OPENAI_API_KEY or auth.json serve managed
+      # runs; see docker-compose.runtime.provider.yml.
+      PROXY_STATIC_PLATFORM_CREDENTIALS: ${PROXY_STATIC_PLATFORM_CREDENTIALS:-}
       # Where the proxy sends a ChatGPT login's or an API key's requests; empty
       # is the provider itself. Separate names, because CODEX_PROXY_CHATGPT_ENDPOINT
       # in docker/.env.local points the runtime at this proxy. Used to put
@@ -143,6 +150,9 @@ services:
       dockerfile: docker/runtime/Dockerfile
       target: ${RUNTIME_AGENT_BUILD_TARGET:-runtime-webdev}
     image: ${RUNTIME_AGENT_IMAGE:-instafy-runtime-agent:webdev-local}
+    # An init as PID 1 reaps what the agent's tools leave behind (git's helpers,
+    # the browser's); runtime-agent runs under it and still gets the stop signal.
+    init: true
     cpus: ${RUNTIME_CPU_LIMIT:-2}
     mem_limit: ${RUNTIME_MEMORY_LIMIT:-4g}
     cap_drop:

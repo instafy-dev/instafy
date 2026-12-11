@@ -10,9 +10,12 @@ import {
 } from "../../../../conversations/conversationMessageUtils";
 import {
   classTokens,
+  expectAiTile,
   expectAvatarCoinLightEdge,
   expectCanonicalOctoCoin,
+  expectHatchling,
 } from "../../../../components/__tests__/octoCoinExpectations";
+import { AI_TILE_SHAPE_CLASS } from "../../../../components/OctoCoin";
 import { getSitePreview } from "../../../../services/runtimeController/previews";
 import { ConversationPreviewContext } from "../../../../workspace/ConversationPreviewContext";
 import type { ChatMessage } from "../../types";
@@ -22,8 +25,10 @@ import {
   type ChatFileChangeListProps,
 } from "../AgentJobThreadPreviewLayout";
 import { RunFailureRetryProvider } from "../RunFailureNotice";
+import { ChatRuntimeActivityContext } from "../chatRuntimeActivityContext";
 import type { TurnActivity } from "../turnActivity";
 import { useAgentJobThreadPreviewState } from "../useAgentJobThreadPreviewState";
+import { THINKING_LABEL_DELAY_MS } from "../useSteadyActivityLabel";
 
 const JOB_ID = "0d4c9c1e-49af-4b1d-9a63-5b8f6f4f2f10";
 
@@ -80,6 +85,8 @@ function ChatFileChangeList() {
 const CONTROLLER_CREDENTIAL_REFRESH_TOKEN_REUSED_ERROR = `unexpected status 401 Unauthorized: controller credential fetch failed: controller credentials returned 500 Internal Server Error: {
   "message": "Codex OAuth refresh failed: Your refresh token has already been used to generate a new access token. Please try signing in again."
 }`;
+
+const SIGN_IN = "Your AI connection needs you to sign in again.";
 
 const CONTROLLER_CREDENTIAL_REFRESH_INVALID_ERROR =
   'unexpected status 401 Unauthorized: controller credential fetch failed: controller credentials returned 500 Internal Server Error: {"message":"Codex OAuth refresh failed: Could not validate your refresh token. Please try signing in again."}, url: http://proxy:8789/v1/responses';
@@ -248,6 +255,81 @@ describe("AgentJobThreadPreviewLayout", () => {
   });
 
 
+  // A local test: after a reload whose page of history began in the middle
+  // of a map turn, its line read only what the loaded steps said.
+  it("reads a finished turn's line from the steps stored with its reply, whatever part of the turn loaded", async () => {
+    const now = Date.now();
+    const turnSteps = {
+      v: 1,
+      activities: [ADD_POINT_ACTIVITY, WEB_READ_ACTIVITY],
+      steps: [
+        { type: "command_execution", status: "completed", exitCode: 0, activity: 0 },
+        { type: "command_execution", status: "completed", exitCode: 0, activity: 0 },
+        { type: "command_execution", status: "completed", exitCode: 0, activity: 0 },
+        { type: "command_execution", status: "completed", exitCode: 0, activity: 1 },
+      ],
+    };
+    // Only the turn's last step loaded.
+    const message = threadMessage([
+      commandStep("three", WEB_READ_ACTIVITY, { timestamp: now - 2_000 }),
+      {
+        id: "reply",
+        role: "assistant",
+        authorId: null,
+        content: "Here's your Lisbon weekend.",
+        timestamp: now - 1_000,
+        files: null,
+        metadata: { jobId: JOB_ID, source: "agent", kind: "result", outcome: "success", turnSteps },
+      },
+    ]);
+
+    await act(async () => {
+      root.render(<LiveAgentJobThreadPreview message={message} />);
+    });
+
+    const line = container.querySelector<HTMLButtonElement>('[data-testid="turn-activity-line"]');
+    expect(line?.textContent).toBe("Read 6 pages, looked up 3 places");
+  });
+
+  // A browser turn whose findings go back to a build posts a reply with no
+  // words (runtime-agent `move_findings_into_details`): the chat shows only
+  // its line. The steps the controller stored with that reply still give the
+  // line after a reload whose page of history began in the middle of the
+  // turn, which a turn that reads many pages fills.
+  it("reads a finished turn's line from the steps stored with a reply that has no words", async () => {
+    const now = Date.now();
+    const turnSteps = {
+      v: 1,
+      activities: [ADD_POINT_ACTIVITY, WEB_READ_ACTIVITY],
+      steps: [
+        { type: "command_execution", status: "completed", exitCode: 0, activity: 0 },
+        { type: "command_execution", status: "completed", exitCode: 0, activity: 0 },
+        { type: "command_execution", status: "completed", exitCode: 0, activity: 0 },
+        { type: "command_execution", status: "completed", exitCode: 0, activity: 1 },
+      ],
+    };
+    // Only the turn's last step loaded.
+    const message = threadMessage([
+      commandStep("three", WEB_READ_ACTIVITY, { timestamp: now - 2_000 }),
+      {
+        id: "reply",
+        role: "assistant",
+        authorId: null,
+        content: "",
+        timestamp: now - 1_000,
+        files: null,
+        metadata: { jobId: JOB_ID, source: "agent", kind: "result", outcome: "succeeded", turnSteps },
+      },
+    ]);
+
+    await act(async () => {
+      root.render(<LiveAgentJobThreadPreview message={message} />);
+    });
+
+    const line = container.querySelector<HTMLButtonElement>('[data-testid="turn-activity-line"]');
+    expect(line?.textContent).toBe("Read 6 pages, looked up 3 places");
+  });
+
   it("shows the turn's plain-language line instead of the run rail, chips and command surface", async () => {
     const now = Date.now();
     const message = threadMessage([
@@ -271,7 +353,7 @@ describe("AgentJobThreadPreviewLayout", () => {
 
     const line = container.querySelector<HTMLButtonElement>('[data-testid="turn-activity-line"]');
     expect(line?.tagName).toBe("BUTTON");
-    expect(line?.textContent).toBe("Looked up 2 places, read 6 pages" + "Details");
+    expect(line?.textContent).toBe("Read 6 pages, looked up 2 places");
     expect(line?.getAttribute("aria-expanded")).toBe("false");
     expect(container.textContent).toContain("Here's your Lisbon weekend.");
     for (const retired of [
@@ -301,7 +383,7 @@ describe("AgentJobThreadPreviewLayout", () => {
     });
 
     const line = container.querySelector<HTMLButtonElement>('[data-testid="turn-activity-line"]');
-    expect(line?.textContent).toBe("Looking up places…" + "Details");
+    expect(line?.textContent).toBe("Looking up places…");
     expect(line?.querySelector("[data-sweep-text]")?.className).toContain("instafy-status-sweep");
     expect(container.querySelector('[data-testid="turn-activity-announcement"]')?.getAttribute("aria-live")).toBe(
       "polite",
@@ -316,7 +398,7 @@ describe("AgentJobThreadPreviewLayout", () => {
     const details = container.querySelector('[data-testid="turn-activity-details"]');
     expect(line?.getAttribute("aria-expanded")).toBe("true");
     expect(line?.getAttribute("aria-controls")).toBe(details?.id);
-    expect(line?.textContent).toBe("Looking up places…" + "Hide details");
+    expect(line?.textContent).toBe("Looking up places…");
     expect(details?.querySelector('[role="list"]')?.getAttribute("aria-label")).toBe("Steps");
     const commands = details?.querySelectorAll('[data-testid="turn-activity-command"]') ?? [];
     expect(commands).toHaveLength(2);
@@ -346,7 +428,8 @@ describe("AgentJobThreadPreviewLayout", () => {
   // for good. The line that replaced it must open, close and reopen Details,
   // and opening Details must not move it: a short settled reply drops the
   // turn's chrome, and bringing that chrome back on open pushed the line down
-  // from under the pointer.
+  // from under the pointer. The line says only what the turn did: its own
+  // words are what the person presses.
   it("opens, closes and reopens Details from the line, which stays where it was", async () => {
     const now = Date.now();
     const message = threadMessage([
@@ -376,11 +459,14 @@ describe("AgentJobThreadPreviewLayout", () => {
 
       for (const expectedOpen of [true, false, true, false, true]) {
         await act(async () => {
-          line?.click();
+          line?.querySelector<HTMLElement>("[data-sweep-text]")?.click();
         });
         expect(container.querySelector('[data-testid="turn-activity-line"]'), String(showHeaderAvatar)).toBe(line);
         expect(line?.getAttribute("aria-expanded")).toBe(String(expectedOpen));
-        expect(line?.textContent).toBe(`Looked up a place, read 6 pages${expectedOpen ? "Hide details" : "Details"}`);
+        expect(line?.getAttribute("aria-label")).toBe(
+          `Read 6 pages, looked up a place, ${expectedOpen ? "hide" : "show"} details`,
+        );
+        expect(line?.textContent).toBe("Read 6 pages, looked up a place");
         expect(details() !== null).toBe(expectedOpen);
         expect({ header: header(), spine: spine() }, `header avatar ${showHeaderAvatar}`).toEqual(closedChrome);
       }
@@ -388,7 +474,15 @@ describe("AgentJobThreadPreviewLayout", () => {
     }
   });
 
-  it("says Thinking once the model has started, before its first step", async () => {
+  // A local test: every turn opened with three labels inside 1.1 s. The line says
+  // one word until the model has worked a moment with no step.
+  // A local test: a turn showed "Starting…" and then "Thinking…" before its
+  // first step; another showed nothing at all for 37 s.
+  it("says Thinking… until its first step, however long the model works before it", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const message = threadMessage([
       {
         id: "octo-reasoning",
@@ -409,7 +503,62 @@ describe("AgentJobThreadPreviewLayout", () => {
     const line = container.querySelector('[data-testid="turn-activity-line"]');
     expect(line?.tagName).toBe("DIV");
     expect(line?.textContent).toBe("Thinking…");
+    await act(async () => {
+      vi.advanceTimersByTime(THINKING_LABEL_DELAY_MS * 12);
+    });
+    expect(line?.textContent).toBe("Thinking…");
+    expect(container.textContent).not.toContain("Starting");
     expect(container.textContent).not.toContain("Planning the Lisbon weekend");
+  });
+
+  // Every turn used to open with "Starting…", also on a machine that was
+  // already running. The line reads the chat's live start (ChatPanel's
+  // workspaceStarting), so it and the typing row before it say the same word.
+  it("says Starting… only while the space's machine starts, and Thinking… once the model began", async () => {
+    // The turn is on its way (a status of its own, just now) and the model has not begun.
+    const onItsWay: ChatMessage = {
+      id: "octo-status",
+      role: "assistant",
+      authorId: null,
+      content: "Preparing the workspace",
+      timestamp: Date.now() - 500,
+      files: null,
+      messageType: "status",
+      metadata: { messageType: "status", status: "in_progress", jobId: JOB_ID, source: "agent" },
+    };
+    const reasoning: ChatMessage = {
+      id: "octo-reasoning",
+      role: "assistant",
+      authorId: null,
+      content: "**Planning the Lisbon weekend**",
+      timestamp: Date.now() - 400,
+      files: null,
+      messageType: "reasoning",
+      metadata: { messageType: "reasoning", status: "in_progress", jobId: JOB_ID, source: "agent" },
+    };
+    const render = async (message: ChatMessage, workspaceStarting: boolean) => {
+      await act(async () => {
+        root.render(
+          <ChatRuntimeActivityContext.Provider value={{ workspaceStarting, workspaceStartingSince: workspaceStarting ? Date.now() : null }}>
+            <LiveAgentJobThreadPreview message={message} />
+          </ChatRuntimeActivityContext.Provider>,
+        );
+      });
+      return container.querySelector('[data-testid="turn-activity-line"]')?.textContent ?? null;
+    };
+
+    expect(await render(threadMessage([onItsWay]), true)).toBe("Starting…");
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    expect(await render(threadMessage([onItsWay]), false)).toBe("Thinking…");
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    // The model began, so its machine is up, whatever the chat last read.
+    expect(await render(threadMessage([onItsWay, reasoning]), true)).toBe("Thinking…");
   });
 
   it("gives a done turn with notes but no steps a neutral line, so its Details opens", async () => {
@@ -445,7 +594,7 @@ describe("AgentJobThreadPreviewLayout", () => {
     const line = container.querySelector<HTMLButtonElement>('[data-testid="turn-activity-line"]');
     expect(line?.tagName).toBe("BUTTON");
     // Counts only: never the notes' own words.
-    expect(line?.textContent).toBe("Wrote 2 notes" + "Details");
+    expect(line?.textContent).toBe("Wrote 2 notes");
     expect(line?.textContent).not.toContain("hotel");
     await act(async () => {
       line?.click();
@@ -475,7 +624,7 @@ describe("AgentJobThreadPreviewLayout", () => {
       root.render(<LiveAgentJobThreadPreview message={message} />);
     });
 
-    expect(container.querySelector('[data-testid="turn-activity-line"]')?.textContent).toBe("Thinking…" + "Details");
+    expect(container.querySelector('[data-testid="turn-activity-line"]')?.textContent).toBe("Thinking…");
     expect(container.textContent).not.toContain("Clarifying whitespace handling");
     expect(container.textContent).not.toContain("evil.example");
   });
@@ -505,7 +654,7 @@ describe("AgentJobThreadPreviewLayout", () => {
     });
 
     const line = container.querySelector<HTMLButtonElement>('[data-testid="turn-activity-line"]');
-    expect(line?.textContent).toBe("Thinking…" + "Details");
+    expect(line?.textContent).toBe("Thinking…");
     expect(container.textContent).not.toContain("Choosing where to stay");
 
     await act(async () => {
@@ -519,7 +668,7 @@ describe("AgentJobThreadPreviewLayout", () => {
       expect.stringContaining("Read 6 pages"),
     ]);
     expect(rows[1]?.querySelector('[data-testid="agent-thread-inline-update-row"]')).not.toBeNull();
-    expect(line?.textContent).toBe("Thinking…" + "Hide details");
+    expect(line?.textContent).toBe("Thinking…");
   });
 
   it("gives a failed turn one Details, the failure block's, and lists the steps there", async () => {
@@ -551,10 +700,10 @@ describe("AgentJobThreadPreviewLayout", () => {
       );
     });
 
-    const line = container.querySelector('[data-testid="turn-activity-line"]');
-    expect(line?.tagName).toBe("DIV");
-    expect(line?.textContent).toBe("Looked up a place");
-    expect(line?.hasAttribute("aria-expanded")).toBe(false);
+    // The failure block is the turn's one line: a summary of its steps above
+    // it would read like a turn that went fine.
+    expect(container.querySelector('[data-testid="turn-activity-line"]')).toBeNull();
+    expect(container.textContent).not.toContain("Looked up a place");
     expect(container.querySelectorAll('[data-testid="run-failure-details-toggle"]')).toHaveLength(1);
     expect(container.querySelector('[data-testid="turn-activity-details"]')).toBeNull();
 
@@ -566,6 +715,272 @@ describe("AgentJobThreadPreviewLayout", () => {
     expect(failureBody?.querySelector('[data-testid="run-failure-details"]')).not.toBeNull();
     expect(failureBody?.querySelector('[data-testid="turn-activity-details"]')).not.toBeNull();
     expect(failureBody?.querySelectorAll('[data-testid="turn-activity-command"]')).toHaveLength(1);
+  });
+
+  describe("a turn Instafy tried again by itself", () => {
+    const FAILED_JOB = "a00e3297-00b0-42d2-b168-40115fccf8ea";
+    const RAW_FAILURE = "Codex did not apply any workspace changes for a file-modifying request.";
+
+    function failedAttempt(now: number): ChatMessage[] {
+      return [
+        {
+          id: "first-retry-status",
+          role: "assistant",
+          authorId: null,
+          content: "Retrying: accepted execution evidence is still missing.",
+          timestamp: now - 20_000,
+          files: null,
+          messageType: "status",
+          metadata: { jobId: FAILED_JOB, source: "agent", messageType: "status", kind: "codex_retry" },
+        },
+        {
+          ...commandStep("first-pwd", null, { timestamp: now - 19_000, output: "/workspace" }),
+          metadata: {
+            ...(commandStep("first-pwd", null).metadata as Record<string, unknown>),
+            jobId: FAILED_JOB,
+          },
+        },
+        {
+          id: "first-failure",
+          role: "assistant",
+          authorId: null,
+          content: RAW_FAILURE,
+          timestamp: now - 18_000,
+          files: null,
+          messageType: "error",
+          metadata: { jobId: FAILED_JOB, source: "agent", outcome: "failed", messageType: "error" },
+        },
+      ];
+    }
+
+    function retriedTurn(threadMessages: ChatMessage[], now: number): ChatMessage {
+      const base = createMessage();
+      return createMessage({
+        metadata: { ...base.metadata, threadMessages, earlierAttempts: [failedAttempt(now)] },
+      });
+    }
+
+    const reply = (now: number): ChatMessage => ({
+      id: "retry-reply",
+      role: "assistant",
+      authorId: null,
+      content: "I can't try www.roborock.com in this run, so I left the comparison page unbuilt.",
+      timestamp: now - 1_000,
+      files: null,
+      metadata: { jobId: JOB_ID, source: "agent", kind: "result", outcome: "success" },
+    });
+
+    it("reads as a normal success, with the first try in Details", async () => {
+      const now = Date.now();
+      const message = retriedTurn([commandStep("retry-pwd", null, { timestamp: now - 2_000 }), reply(now)], now);
+
+      await act(async () => {
+        root.render(<LiveAgentJobThreadPreview message={message} />);
+      });
+
+      // One plain line and the reply: no failure, no status, no retry chip.
+      const line = container.querySelector<HTMLButtonElement>('[data-testid="turn-activity-line"]');
+      expect(line?.textContent).toBe("Ran a command");
+      expect(container.textContent).toContain("I can't try www.roborock.com in this run");
+      for (const absent of ["run-failure-body", "run-failure-auto-retry", "agent-thread-terminal-status", "run-failure-retried"]) {
+        expect(container.querySelector(`[data-testid="${absent}"]`), absent).toBeNull();
+      }
+      expect(container.textContent).not.toMatch(/Run failed|Retried|codex|workspace|request/i);
+
+      await act(async () => {
+        line?.click();
+      });
+      const attempts = container.querySelector('[data-testid="turn-activity-attempts"]');
+      expect(line?.getAttribute("aria-controls")).toBe(attempts?.id);
+      const firstTry = attempts?.querySelector('[data-testid="turn-activity-earlier-attempt"]');
+      expect(firstTry?.textContent).toContain("First try");
+      expect(firstTry?.querySelectorAll('[data-testid="turn-activity-command"]')).toHaveLength(1);
+      // The runtime retrying its request was no step of the turn.
+      expect(firstTry?.textContent).not.toContain("Trying again");
+      expect(firstTry?.textContent).not.toContain("Retrying");
+      // The runtime's own sentence lives only here.
+      expect(firstTry?.textContent).toContain(RAW_FAILURE);
+      expect(attempts?.textContent).toContain("Second try");
+      expect(attempts?.querySelectorAll('[data-testid="turn-activity-command"]')).toHaveLength(2);
+    });
+
+    it("gives a retry that only replied a line that opens the first try", async () => {
+      const now = Date.now();
+      const message = retriedTurn([reply(now)], now);
+
+      await act(async () => {
+        root.render(<LiveAgentJobThreadPreview message={message} />);
+      });
+
+      const line = container.querySelector<HTMLButtonElement>('[data-testid="turn-activity-line"]');
+      expect(line?.textContent).toBe("Took two tries");
+      await act(async () => {
+        line?.click();
+      });
+      expect(container.querySelector('[data-testid="turn-activity-earlier-attempt"]')?.textContent).toContain(
+        "First try",
+      );
+      expect(container.textContent).not.toContain("Second try");
+    });
+
+    // Try again pressed on a retry that failed too: three tries, each named.
+    it("names every try when a retry failed and was tried again", async () => {
+      const now = Date.now();
+      const secondTry = failedAttempt(now).map((entry) => ({
+        ...entry,
+        id: `second-${entry.id}`,
+        metadata: { ...(entry.metadata as Record<string, unknown>), jobId: "second-job" },
+      }));
+      const base = createMessage();
+      const turn = (threadMessages: ChatMessage[]) =>
+        createMessage({
+          metadata: { ...base.metadata, threadMessages, earlierAttempts: [failedAttempt(now), secondTry] },
+        });
+
+      await act(async () => {
+        root.render(<LiveAgentJobThreadPreview message={turn([reply(now)])} />);
+      });
+      const line = container.querySelector<HTMLButtonElement>('[data-testid="turn-activity-line"]');
+      expect(line?.textContent).toBe("Took three tries");
+      await act(async () => {
+        line?.click();
+      });
+      expect(
+        [...container.querySelectorAll('[data-testid="turn-activity-earlier-attempt"] > p:first-child')].map(
+          (label) => label.textContent,
+        ),
+      ).toEqual(["First try", "Second try"]);
+
+      await act(async () => {
+        root.render(
+          <LiveAgentJobThreadPreview
+            message={turn([commandStep("retry-pwd", null, { timestamp: now - 2_000 }), reply(now)])}
+          />,
+        );
+      });
+      expect(container.querySelector('[data-testid="turn-activity-attempts"]')?.textContent).toContain("Third try");
+    });
+
+    it("shows the failure block only when the retry fails too, with both tries behind its Details", async () => {
+      const now = Date.now();
+      const message = retriedTurn(
+        [
+          {
+            id: "retry-failure",
+            role: "assistant",
+            authorId: null,
+            content: RAW_FAILURE,
+            timestamp: now - 1_000,
+            files: null,
+            messageType: "error",
+            metadata: { jobId: JOB_ID, source: "agent", outcome: "failed", messageType: "error" },
+          },
+        ],
+        now,
+      );
+
+      await act(async () => {
+        root.render(<LiveAgentJobThreadPreview message={message} />);
+      });
+
+      expect(container.querySelector('[data-testid="run-failure-body"] p')?.textContent).toBe(
+        "Octo didn't finish the changes.",
+      );
+      expect(container.querySelector('[data-testid="turn-activity-line"]')).toBeNull();
+      expect(container.textContent).not.toContain("Run failed");
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('[data-testid="run-failure-details-toggle"]')?.click();
+      });
+      expect(container.querySelector('[data-testid="turn-activity-earlier-attempt"]')?.textContent).toContain(
+        "First try",
+      );
+    });
+
+    it("is one quiet line while its resend is out and the retry has shown nothing", async () => {
+      const now = Date.now();
+      const base = createMessage();
+      const message = createMessage({
+        metadata: { ...base.metadata, threadMessages: failedAttempt(now).map((entry) => ({
+          ...entry,
+          metadata: { ...(entry.metadata as Record<string, unknown>), jobId: JOB_ID },
+        })), autoRetryPending: true },
+      });
+
+      await act(async () => {
+        root.render(
+          <RunFailureRetryProvider value={{ pendingRetryKey: null, requestRetry: vi.fn(), autoRetryingKey: null }}>
+            <LiveAgentJobThreadPreview message={message} />
+          </RunFailureRetryProvider>,
+        );
+      });
+
+      expect(container.querySelector('[data-testid="run-failure-auto-retrying"]')?.textContent).toContain(
+        "Trying again…",
+      );
+      for (const absent of [
+        "run-failure-body",
+        "run-failure-retry",
+        "run-failure-retried",
+        "run-failure-details-toggle",
+        "agent-thread-terminal-status",
+      ]) {
+        expect(container.querySelector(`[data-testid="${absent}"]`), absent).toBeNull();
+      }
+      // No failure styling: no red rule beside the line.
+      expect(container.querySelector(".border-rose-200")).toBeNull();
+      expect(container.textContent).not.toMatch(/Run failed|didn't finish|codex|workspace/i);
+    });
+
+    // The failed turn folds away once its retry shows something. A keyboard or
+    // screen reader user resting on it (after Try again or Cancel) lands on
+    // the turn that replaced it, never on the page.
+    it("hands focus from the folded failed turn to the turn that replaced it", async () => {
+      const now = Date.now();
+      const base = createMessage();
+      const failedTurn = createMessage({
+        id: "agent-job-thread:failed",
+        metadata: { ...base.metadata, jobId: "failed-job", threadMessages: failedAttempt(now), autoRetryPending: true },
+      });
+      const retryTurn = createMessage({
+        id: "agent-job-thread:retry",
+        metadata: {
+          ...base.metadata,
+          threadMessages: [commandStep("retry-pwd", null, { timestamp: now - 2_000 }), reply(now)],
+          earlierAttempts: [failedAttempt(now)],
+        },
+      });
+      const transcript = (rows: ChatMessage[]) => (
+        <RunFailureRetryProvider value={{ pendingRetryKey: null, requestRetry: vi.fn(), autoRetryingKey: null }}>
+          {rows.map((row) => (
+            <LiveAgentJobThreadPreview key={row.id} message={row} />
+          ))}
+        </RunFailureRetryProvider>
+      );
+
+      for (const focused of [true, false]) {
+        await act(async () => {
+          root.render(transcript([failedTurn]));
+        });
+        const quietLine = container.querySelector<HTMLElement>('[data-testid="run-failure-auto-retrying"]');
+        expect(quietLine).not.toBeNull();
+        if (focused) {
+          quietLine?.focus();
+          expect(document.activeElement).toBe(quietLine);
+        }
+        await act(async () => {
+          root.render(transcript([retryTurn]));
+        });
+
+        const line = container.querySelector<HTMLButtonElement>('[data-testid="turn-activity-line"]');
+        expect(line?.textContent).toBe("Ran a command");
+        // Only focus that was on the failed turn moves.
+        expect(document.activeElement).toBe(focused ? line : document.body);
+        line?.blur();
+        await act(async () => {
+          root.render(transcript([]));
+        });
+      }
+    });
   });
 
   it("keeps cards in the turn's default view, outside Details", async () => {
@@ -681,7 +1096,7 @@ describe("AgentJobThreadPreviewLayout", () => {
 
     expect(container.textContent).not.toContain("Status unavailable");
     expect(container.querySelector('[data-testid="run-failure-body"] p')?.textContent).toBe(
-      "The AI provider is limiting requests right now, so this turn stopped. Wait a little, then try again. If it keeps happening, the provider account may have reached its usage limit.",
+      "The AI is busy right now, so this turn stopped. Wait a little, then try again. If it keeps happening, its usage limit may have been reached.",
     );
     const retryButton = container.querySelector(
       '[data-testid="run-failure-retry"]',
@@ -735,9 +1150,9 @@ describe("AgentJobThreadPreviewLayout", () => {
       );
     });
 
-    expect(container.querySelector('[data-testid="agent-thread-terminal-status"]')?.textContent).toBe(
-      "Run failed",
-    );
+    // The failure block says what happened; no second "Run failed" status.
+    expect(container.querySelector('[data-testid="agent-thread-terminal-status"]')).toBeNull();
+    expect(container.textContent).not.toContain("Run failed");
     expect(container.querySelector('[data-testid="run-failure-body"] p')?.textContent).toBe(
       "This turn was stopped and didn't pick up again in time. Try again to continue.",
     );
@@ -795,35 +1210,7 @@ describe("AgentJobThreadPreviewLayout", () => {
     expect(container.textContent).toContain("Completed step.");
     expect(container.querySelector('button[aria-label*="Stop"], [data-testid="chat-command-stop-button"]')).toBeNull();
   });
-  it("marks failed completed run traces with an explicit terminal status", async () => {
-    await act(async () => {
-      root.render(
-        <AgentJobThreadPreviewLayout
-          {...createProps({
-            finalSpineTone: "danger",
-            finalSummaryMessage: createMessage({
-              id: "error-summary",
-              content: "Codex completed without returning a final assistant message after retry.",
-            }),
-          })}
-        />,
-      );
-    });
-
-    expect(container.querySelector('[data-testid="agent-thread-terminal-status"]')?.textContent).toBe(
-      "Run failed",
-    );
-    expect(container.textContent).toContain(
-      "The reply didn't come through — this is usually a temporary provider hiccup.",
-    );
-    expect(container.textContent).not.toContain(
-      "Codex completed without returning a final assistant message after retry.",
-    );
-    expect(container.querySelector('[data-testid="agent-thread-preview-header"]')).toBeNull();
-    expect(container.querySelector('[data-testid="thread-spine"]')).toBeNull();
-  });
-
-  it("folds the terminal status into the preview header when the header renders", async () => {
+  it("reads a failed turn's outcome once, in its failure block", async () => {
     await act(async () => {
       root.render(
         <AgentJobThreadPreviewLayout
@@ -839,6 +1226,36 @@ describe("AgentJobThreadPreviewLayout", () => {
       );
     });
 
+    // No "Run failed" beside the failure block, and no summary line above it.
+    expect(container.querySelector('[data-testid="agent-thread-terminal-status"]')).toBeNull();
+    expect(container.textContent).not.toContain("Run failed");
+    expect(container.querySelector('[data-testid="turn-activity-line"]')).toBeNull();
+    expect(container.textContent).toContain(
+      "The reply didn't come through. This is usually temporary.",
+    );
+    expect(container.textContent).not.toContain(
+      "Codex completed without returning a final assistant message after retry.",
+    );
+    expect(container.querySelector('[data-testid="agent-thread-preview-header"]')).toBeNull();
+    expect(container.querySelector('[data-testid="thread-spine"]')).toBeNull();
+  });
+
+  it("keeps the run status in the header for a failed turn with no failure block to show", async () => {
+    await act(async () => {
+      root.render(
+        <AgentJobThreadPreviewLayout
+          {...createProps({
+            finalSpineTone: "danger",
+            activity: activityWithUpdates([]),
+            finalSummaryMessage: null,
+            hasPreview: false,
+            previewText: "",
+          })}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="run-failure-body"]')).toBeNull();
     const statusMarkers = container.querySelectorAll('[data-testid="agent-thread-terminal-status"]');
     expect(statusMarkers).toHaveLength(1);
     expect(statusMarkers[0]?.textContent).toBe("Run failed");
@@ -867,7 +1284,7 @@ describe("AgentJobThreadPreviewLayout", () => {
 
     expect(container.querySelector('[data-testid="agent-thread-terminal-status"]')).toBeNull();
     expect(container.textContent).toContain(
-      "The reply didn't come through — this is usually a temporary provider hiccup.",
+      "The reply didn't come through. This is usually temporary.",
     );
   });
 
@@ -887,7 +1304,9 @@ describe("AgentJobThreadPreviewLayout", () => {
       );
     });
 
-    expect(container.textContent).toContain("The file changes didn't come through.");
+    // Plain words up front; the runtime's own sentence only behind Details.
+    expect(container.textContent).toContain("Octo didn't finish the changes.");
+    expect(container.textContent).not.toMatch(/codex|workspace|request/i);
     expect(container.querySelector('[data-testid="run-failure-details"]')).toBeNull();
     // Without a retry provider (read-only surfaces) the resend affordance stays hidden.
     expect(container.querySelector('[data-testid="run-failure-retry"]')).toBeNull();
@@ -896,12 +1315,20 @@ describe("AgentJobThreadPreviewLayout", () => {
       '[data-testid="run-failure-details-toggle"]',
     ) as HTMLButtonElement | null;
     expect(detailsToggle).not.toBeNull();
+    expect(detailsToggle?.textContent).toBe("Details");
     expect(detailsToggle?.getAttribute("aria-expanded")).toBe("false");
     await act(async () => {
       detailsToggle?.click();
     });
 
+    // The toggle says it is open, and names what it opened.
+    expect(detailsToggle?.textContent).toBe("Hide details");
     expect(detailsToggle?.getAttribute("aria-expanded")).toBe("true");
+    const controlled = detailsToggle?.getAttribute("aria-controls") ?? "";
+    expect(controlled).not.toBe("");
+    expect(container.querySelector(`[id="${controlled}"]`)?.contains(
+      container.querySelector('[data-testid="run-failure-details"]'),
+    )).toBe(true);
     expect(container.querySelector('[data-testid="run-failure-details"]')?.textContent).toBe(
       "Codex did not apply any workspace changes for a file-modifying request.",
     );
@@ -909,6 +1336,7 @@ describe("AgentJobThreadPreviewLayout", () => {
     await act(async () => {
       detailsToggle?.click();
     });
+    expect(detailsToggle?.textContent).toBe("Details");
     expect(container.querySelector('[data-testid="run-failure-details"]')).toBeNull();
   });
 
@@ -984,7 +1412,7 @@ describe("AgentJobThreadPreviewLayout", () => {
             finalSpineTone: "danger",
             finalSummaryMessage: createMessage({
               id: "error-summary",
-              content: "Codex run hit an unexpected internal state.",
+              content: "The map service stopped answering.",
               metadata: { source: "agent", outcome: "failed", messageType: "error", jobId: JOB_ID },
             }),
           })}
@@ -993,13 +1421,11 @@ describe("AgentJobThreadPreviewLayout", () => {
     });
 
     // The uninformative canned sentence is gone; the actual failure reason is
-    // shown inline instead of only behind Details.
-    expect(container.textContent).toContain("Codex run hit an unexpected internal state.");
-    expect(container.textContent).not.toContain("Something went wrong finishing this run.");
-    // Status stays present as the entry-level header.
-    expect(container.querySelector('[data-testid="agent-thread-terminal-status"]')?.textContent).toBe(
-      "Run failed",
+    // shown inline instead of only behind Details, and is the turn's one status.
+    expect(container.querySelector('[data-testid="run-failure-body"] p')?.textContent).toBe(
+      "The map service stopped answering.",
     );
+    expect(container.querySelector('[data-testid="agent-thread-terminal-status"]')).toBeNull();
   });
 
   it("keeps reconnect guidance for a terminal credential-refresh failure", async () => {
@@ -1024,11 +1450,82 @@ describe("AgentJobThreadPreviewLayout", () => {
       );
     });
 
-    expect(container.textContent).toContain(
-      "ChatGPT login needs reconnecting. Reconnect AI credentials, then retry the message.",
-    );
-    expect(container.textContent).not.toContain("Something went wrong finishing this run.");
+    expect(container.querySelector('[data-testid="run-failure-body"] p')?.textContent).toBe(SIGN_IN);
+    expect(container.textContent).not.toContain("Something went wrong");
     expect(container.textContent).not.toContain("controller credential fetch failed");
+  });
+
+  describe("the proxy's 424 when its sign-in could not be renewed", () => {
+    // What Codex stores for the proxy's 424: the status and the envelope's
+    // message, without its code.
+    const REFRESH_424 =
+      "unexpected status 424 Failed Dependency: Upstream credentials could not be refreshed., url: http://proxy:8789/v1/responses";
+
+    async function renderFailure(aiAccessMode: string | null) {
+      const requestRetry = vi.fn();
+      const onConnectAi = vi.fn();
+      await act(async () => {
+        root.render(
+          <RunFailureRetryProvider
+            value={{ pendingRetryKey: null, requestRetry, autoRetryingKey: null, onConnectAi }}
+          >
+            <AgentJobThreadPreviewLayout
+              {...createProps({
+                finalSpineTone: "danger",
+                finalSummaryMessage: createMessage({
+                  id: "refresh-424",
+                  content: REFRESH_424,
+                  messageType: "error",
+                  metadata: {
+                    source: "agent",
+                    outcome: "failed",
+                    messageType: "error",
+                    jobId: JOB_ID,
+                    errorMessage: REFRESH_424,
+                    ...(aiAccessMode ? { aiAccessMode } : {}),
+                  },
+                }),
+              })}
+            />
+          </RunFailureRetryProvider>,
+        );
+      });
+      return { requestRetry, onConnectAi };
+    }
+
+    it("shows the failure block on Instafy AI, without sign-in talk", async () => {
+      const { requestRetry } = await renderFailure("managed");
+      const body = container.querySelector('[data-testid="run-failure-body"]');
+      expect(body?.querySelector("p")?.textContent).toBe("Instafy AI isn't answering right now.");
+      expect(container.querySelector('[data-testid="run-failure-manage-ai"]')).toBeNull();
+      expect(container.textContent).not.toMatch(/upstream|provider|credential|switch|sign in/i);
+      const retry = container.querySelector<HTMLButtonElement>('[data-testid="run-failure-retry"]');
+      expect(retry?.textContent).toBe("Try again");
+      await act(async () => retry?.click());
+      expect(requestRetry).toHaveBeenCalledTimes(1);
+
+      // The diagnostic sits behind Details only, with its status and without
+      // the proxy's own address.
+      expect(container.querySelector('[data-testid="run-failure-details"]')).toBeNull();
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('[data-testid="run-failure-details-toggle"]')?.click();
+      });
+      expect(container.querySelector('[data-testid="run-failure-details"]')?.textContent).toBe(
+        "unexpected status 424 Failed Dependency: Upstream credentials could not be refreshed.",
+      );
+    });
+
+    it.each(["byoc", null])("asks the person to sign in again on their own AI (%s)", async (aiAccessMode) => {
+      const { onConnectAi } = await renderFailure(aiAccessMode);
+      expect(container.querySelector('[data-testid="run-failure-body"] p')?.textContent).toBe(SIGN_IN);
+      const manageAi = container.querySelector<HTMLButtonElement>('[data-testid="run-failure-manage-ai"]');
+      expect(manageAi?.textContent).toBe("Manage AI");
+      expect(container.querySelector('[data-testid="run-failure-retry"]')?.textContent).toBe("Try again");
+      expect(container.querySelector('[data-testid="run-failure-details-toggle"]')).not.toBeNull();
+      expect(container.textContent).not.toContain("Upstream credentials");
+      await act(async () => manageAi?.click());
+      expect(onConnectAi).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("proxy errors from the live thread", () => {
@@ -1120,12 +1617,9 @@ describe("AgentJobThreadPreviewLayout", () => {
       ]);
 
       expect(state?.finalSpineTone).toBe("danger");
-      expect(container.querySelector('[data-testid="agent-thread-terminal-status"]')?.textContent).toBe(
-        "Run failed",
-      );
-      expect(container.textContent).toContain(
-        "ChatGPT login needs reconnecting. Reconnect AI credentials, then retry the message.",
-      );
+      // The failure block is the turn's one status.
+      expect(container.querySelector('[data-testid="agent-thread-terminal-status"]')).toBeNull();
+      expect(container.querySelector('[data-testid="run-failure-body"] p')?.textContent).toBe(SIGN_IN);
     });
 
     it("shows a run that ran out of retries on a proxy 502 as failed, without blaming credentials", async () => {
@@ -1145,13 +1639,11 @@ describe("AgentJobThreadPreviewLayout", () => {
       ]);
 
       expect(state?.finalSpineTone).toBe("danger");
-      expect(container.querySelector('[data-testid="agent-thread-terminal-status"]')?.textContent).toBe(
-        "Run failed",
+      // The failure block is the turn's one status.
+      expect(container.querySelector('[data-testid="agent-thread-terminal-status"]')).toBeNull();
+      expect(container.querySelector('[data-testid="run-failure-body"] p')?.textContent).toBe(
+        "The connection to the AI dropped. This is usually temporary.",
       );
-      expect(container.textContent).toContain(
-        "Connection to the AI provider dropped. This is usually temporary.",
-      );
-      expect(container.textContent).not.toContain("switch credentials");
     });
   });
 
@@ -1189,7 +1681,7 @@ describe("AgentJobThreadPreviewLayout", () => {
       );
     });
 
-    expect(container.textContent).toContain("Taking another pass…");
+    expect(container.textContent).toContain("Trying again…");
     expect(container.textContent).not.toContain(rawRetryLine);
     expect(container.querySelector(`[title="${rawRetryLine}"]`)).not.toBeNull();
   });
@@ -1220,8 +1712,11 @@ describe("AgentJobThreadPreviewLayout", () => {
       );
     });
 
-    expect(container.textContent).toContain("Run failed");
-    expect(container.textContent).toContain("Upstream 429 rejected the AI request (insufficient_quota).");
+    // The failure block is the turn's one status.
+    expect(container.textContent).not.toContain("Run failed");
+    expect(container.querySelector('[data-testid="run-failure-body"] p')?.textContent).toBe(
+      "Your AI account has reached its limit.",
+    );
     expect(container.textContent).not.toContain(
       "The upstream provider rejected the AI request. Retry later or switch credentials.",
     );
@@ -1275,9 +1770,7 @@ describe("AgentJobThreadPreviewLayout", () => {
       );
     });
 
-    expect(container.textContent).toContain(
-      "ChatGPT login needs reconnecting. Reconnect AI credentials, then retry the message.",
-    );
+    expect(container.textContent).toContain(SIGN_IN);
     expect(container.textContent).not.toContain("controller credential fetch failed");
   });
 
@@ -1313,7 +1806,7 @@ describe("AgentJobThreadPreviewLayout", () => {
     });
 
     const renderedText = container.textContent ?? "";
-    const summary = "ChatGPT login needs reconnecting. Reconnect AI credentials, then retry the message.";
+    const summary = SIGN_IN;
     expect(renderedText.split(summary)).toHaveLength(2);
     expect(renderedText).toContain("Codex run timed out");
     expect(container.querySelector('[data-testid="agent-thread-inline-update-row"]')?.className).toContain(
@@ -1346,7 +1839,7 @@ describe("AgentJobThreadPreviewLayout", () => {
     });
 
     const renderedText = container.textContent ?? "";
-    const summary = "ChatGPT login needs reconnecting. Reconnect AI credentials, then retry the message.";
+    const summary = SIGN_IN;
     expect(renderedText.split(summary)).toHaveLength(2);
     expect(renderedText).not.toContain("controller credential fetch failed");
   });
@@ -1576,6 +2069,41 @@ describe("AgentJobThreadPreviewLayout", () => {
     expect(bubble?.querySelector('[data-testid="mock-file-change-list"]')).not.toBeNull();
   });
 
+  it("gives a plan card's clip room for its chips' outside focus ring and their touch targets", async () => {
+    // The chips' ring is 2px with a 2px offset, outside the chip. A clip
+    // flush with the row cut it on the row's left edge and last line, so the
+    // card's wrapper pads its clip by 4px and takes the 4px back on the left,
+    // top and bottom (-ml-1, -my-1). Not on the right: the bubble clips x
+    // flush with its right edge (no padding there), so a chip as wide as the
+    // row, or one ending at its right end, lost its ring's right side when
+    // the wrapper reached out there too. On touch the clip also keeps 10px
+    // under the last line for Workstreams' and Cancel group's 44px targets.
+    const card = createMessage({
+      id: "team-plan",
+      messageType: "multi_agent_plan",
+      content: "I'm splitting this into workstreams.",
+      metadata: {
+        messageType: "multi_agent_plan",
+        details: {
+          mode: "read_only",
+          agents: [{ handle: "front", label: "Frontend", writeScope: { mode: "read_only" } }],
+          lead: { leadHandle: "octo", continuationPrompt: "Review sibling outputs." },
+        },
+      },
+    });
+    await act(async () => {
+      root.render(<AgentJobThreadPreviewLayout {...createProps({ cards: [card] })} />);
+    });
+
+    const wrapper = container.querySelector('[data-testid="multi-agent-inline-status"]')?.parentElement;
+    expect(classTokens(wrapper)).toEqual(
+      expect.arrayContaining(["overflow-hidden", "p-1", "-ml-1", "-my-1", "max-w-[calc(100%+0.25rem)]", "pointer-coarse:pb-2.5"]),
+    );
+    for (const outward of ["max-w-full", "-m-1", "-mx-1", "-mr-1"]) {
+      expect(classTokens(wrapper)).not.toContain(outward);
+    }
+  });
+
   it("hides stale or completed reasoning-only run chrome with no useful summary", async () => {
     await act(async () => {
       root.render(
@@ -1631,6 +2159,7 @@ describe("AgentJobThreadPreviewLayout", () => {
         participants: [
           { handle: "octo", avatarSeed: "octo" },
           { handle: "ben", avatarSeed: "ben" },
+          { handle: "pia", avatarSeed: "https://images.example/pia.png" },
         ],
       },
     ];
@@ -1666,21 +2195,41 @@ describe("AgentJobThreadPreviewLayout", () => {
     expect(container.querySelector('[data-testid="agent-thread-branch-row"]')?.textContent).toContain(
       "Preview cleanup smoke",
     );
-    const participantStack = container.querySelector('[aria-label="Participants: @octo, @ben"]');
-    expect(participantStack).not.toBeNull();
-    // Octo is its coin (OctoCoin), never the static avatar file as an <img>.
-    expect(participantStack?.querySelector("img")).toBeNull();
-    expectCanonicalOctoCoin(participantStack?.querySelector('[aria-label="@octo"] > [data-octo-coin]'));
-    expect(participantStack?.querySelector('[aria-label="@ben"]')?.textContent).toBe("B");
-    // Every face carries the shared coin shadow outside a clean white
-    // separator: Ben's face as its own white border, Octo's as a ring on the
-    // coin that draws above the coin's shadow. Neither slot is positioned, so
-    // tree order decides the overlap.
-    const octoSlot = participantStack?.querySelector('[aria-label="@octo"]');
-    expect(classTokens(octoSlot)).toEqual(expect.arrayContaining(["p-px", "*:ring-1", "*:ring-white", "dark:*:ring-slate-950"]));
-    expect(classTokens(octoSlot).filter((token) => /^(border|shadow|relative|absolute|z-)/.test(token))).toEqual([]);
-    const benTokens = expectAvatarCoinLightEdge(participantStack?.querySelector('[aria-label="@ben"]'), ["border", "border-white"]);
-    expect(benTokens).toEqual(expect.arrayContaining(["dark:border-slate-950", "dark:shadow-sm"]));
+    const participantStack = container.querySelector('[aria-label="Participants: @octo, @ben, @pia"]');
+    expect(participantStack?.getAttribute("role")).toBe("group");
+    // Octo is its tile (OctoCoin), never the static avatar file as an <img>;
+    // the only picture is Pia's own upload.
+    expect(Array.from(participantStack?.querySelectorAll("img") ?? [], (img) => img.getAttribute("src"))).toEqual([
+      "https://images.example/pia.png",
+    ]);
+    // Each face is an image whose accessible name says it is an AI (a role,
+    // so the name is announced at all); the tooltip keeps the handle.
+    const octoSlot = participantStack?.querySelector('[aria-label="@octo, AI"]');
+    const benSlot = participantStack?.querySelector('[aria-label="@ben, AI"]');
+    const piaSlot = participantStack?.querySelector('[aria-label="@pia, AI"]');
+    for (const slot of [octoSlot, benSlot, piaSlot]) expect(slot?.getAttribute("role")).toBe("img");
+    expect(benSlot?.getAttribute("title")).toBe("@ben");
+    expectCanonicalOctoCoin(octoSlot?.querySelector(":scope > [data-octo-coin]"));
+    // @ben wears its hatchling (ben is 3), never an initial.
+    expect(expectHatchling(benSlot?.firstElementChild)).toBe("3");
+    // One rule for faces: every face in the stack is an AI tile (Octo's, Ben's
+    // hatchling and Pia's picture clipped to it) filling its 20px slot with no
+    // inset, carrying the shared coin shadow outside a clean separator: a ring
+    // on the face that draws above the face's shadow and follows its corners.
+    // No slot is positioned, so tree order decides the overlap.
+    for (const slot of [octoSlot, benSlot, piaSlot]) {
+      expect(classTokens(slot)).toEqual(
+        expect.arrayContaining(["h-5", "w-5", AI_TILE_SHAPE_CLASS, "*:ring-1", "*:ring-white", "dark:*:ring-slate-950"]),
+      );
+      expect(classTokens(slot).filter((token) => /^(p-|border|shadow|relative|absolute|z-|rounded-full)/.test(token))).toEqual([]);
+      const face = slot?.firstElementChild;
+      expectAiTile(face);
+      expect(classTokens(face)).toEqual(expect.arrayContaining(["h-full", "w-full"]));
+      expectAvatarCoinLightEdge(face);
+      expect(classTokens(face).filter((token) => /^dark:(border|shadow)/.test(token))).toEqual([]);
+    }
+    expect(classTokens(piaSlot?.firstElementChild)).toContain("overflow-hidden");
+    expect(piaSlot?.querySelector("img")).not.toBeNull();
     const hiddenActivityIndicator = container.querySelector(
       '[aria-label="3 child thread updates"]',
     ) as HTMLElement | null;
@@ -1696,6 +2245,38 @@ describe("AgentJobThreadPreviewLayout", () => {
       openButton?.click();
     });
     expect(openBranchThread).toHaveBeenCalledWith("child-thread-local");
+  });
+
+  it("never draws one face twice in a branch row: a repeat folds into +N with everyone past three", async () => {
+    const participants = [
+      { handle: "octo", avatarSeed: "octo" },
+      // ben and reviewer both hash to 3: two helpers, one face.
+      { handle: "ben", avatarSeed: "ben" },
+      { handle: "reviewer", avatarSeed: "reviewer" },
+      { handle: "scout", avatarSeed: "hatchling:6" },
+      { handle: "medic", avatarSeed: "hatchling:1" },
+    ];
+    await act(async () => {
+      root.render(
+        <AgentJobThreadPreviewLayout
+          {...createProps({
+            branchThreads: [{ threadLocalId: "child", title: "Team", hiddenActivityCount: 0, isRunning: false, participants }],
+            onOpenBranchThread: vi.fn(),
+            activity: activityWithUpdates([]),
+            detailsOpen: true,
+          })}
+        />,
+      );
+    });
+    // Everyone is named; three distinct faces are drawn and the rest counted.
+    const stack = container.querySelector('[aria-label="Participants: @octo, @ben, @reviewer, @scout, @medic"]');
+    expect(Array.from(stack?.querySelectorAll(':scope > [role="img"]') ?? [], (slot) => slot.getAttribute("aria-label"))).toEqual([
+      "@octo, AI",
+      "@ben, AI",
+      "@scout, AI",
+    ]);
+    expect(stack?.lastElementChild?.textContent).toBe("+2");
+    expect(stack?.lastElementChild?.getAttribute("aria-hidden")).toBe("true");
   });
 
   it.each([

@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ControllerApiError } from "../../../../services/runtimeController/core";
 import { NO_MOUNTED_SITE_PREVIEWS, SITE_PREVIEW_HEALTH_POLL_MS, SITE_PREVIEW_HEARTBEAT_MS, SitePreviewPane, nextMountedSitePreviews } from "../SitePreviewPane";
 import { withHostQuery } from "../previewHost/hostMessages";
+import { SITE_LAYOUT_ANSWER_WAIT_MS } from "../previewHost/useSiteHost";
+import { waitForSitePreviewPage } from "../SitePreviewCard";
+import { resetFollowStoreForTests, setFollowPresence } from "../previewHost/followStore";
 
 const PREVIEW_ID = "11111111-1111-4111-8111-111111111111";
 const FIRST = "https://p-aaaaaaaaaaaaaaaaaaaaaaaaaa--11111111111141118111111111111111.preview.localhost/";
@@ -106,6 +109,320 @@ describe("SitePreviewPane", () => {
     expect(JSON.stringify({ ...localStorage })).not.toContain("p-aaaa");
   });
 
+  it("is one row on a phone: Present and Open in new tab sit beside the title, never on a row of their own", async () => {
+    const bar = () => container.querySelector<HTMLElement>("[data-testid=site-preview-chrome]")!;
+    const contextRow = () => bar().querySelector<HTMLElement>("[data-testid=browser-chrome-context-row]")!;
+    const viewport = (wide: boolean) => vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: wide, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false,
+    }));
+    try {
+      // a phone (narrower than 640 px): the bar never wraps its controls onto a second row
+      viewport(false);
+      await render();
+      expect(bar().className).not.toContain("flex-wrap");
+      expect(contextRow().className).not.toContain("basis-full");
+      expect(contextRow().querySelector('[aria-label="Open in new tab"]')).not.toBeNull();
+      // a wider screen keeps the bar it had
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      viewport(true);
+      await render();
+      expect(bar().className).toContain("max-[540px]:flex-wrap");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps a phone's follow chip on a row of its own: beside the title it squeezed the title out and pushed Open in new tab off a narrow screen", async () => {
+    const contextRow = () => container.querySelector<HTMLElement>("[data-testid=site-preview-chrome] [data-testid=browser-chrome-context-row]")!;
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false,
+    }));
+    try {
+      // Kim presents this site: the bar shows "Kim is presenting · Follow" and "Present instead"
+      setFollowPresence(PREVIEW_ID, { presentationId: "presentation-1", presenter: { id: "kim", name: "Kim" }, state: "live", followers: 0 });
+      await render();
+      expect(container.querySelector("[data-testid=follow-bar-chip]")?.textContent).toContain("Kim is presenting");
+      expect(contextRow().className).toContain("max-[540px]:basis-full");
+      expect(contextRow().querySelector('[aria-label="Open in new tab"]')).not.toBeNull();
+      // nobody presents any more: one row again
+      await act(async () => setFollowPresence(PREVIEW_ID, null));
+      await flush();
+      expect(container.querySelector("[data-testid=follow-bar-chip]")).toBeNull();
+      expect(contextRow().className).not.toContain("basis-full");
+    } finally {
+      vi.unstubAllGlobals();
+      resetFollowStoreForTests();
+    }
+  });
+
+  it("shows one loading signal while opening: the line in the pane, its pill for screen readers only", async () => {
+    mocks.createSitePreviewViewer.mockImplementation(() => new Promise(() => {}));
+    await render();
+    expect(pane().dataset.state).toBe("opening");
+    expect(container.querySelector("[data-testid=site-preview-progress]")?.textContent).toContain("Opening Docs site…");
+    const pill = container.querySelector<HTMLElement>("[data-testid=site-preview-status]")!;
+    expect(pill.classList.contains("sr-only")).toBe(true);
+    expect(pill.getAttribute("role")).toBe("status");
+    expect(pill.textContent).toBe("Starting…");
+  });
+
+  // Local test, Oct 31: after the map card's press the bar's pill read
+  // "Starting…" beside the pane's "Opening Seville in 3 days…", though nothing
+  // was started: the pill says "Starting…" for a site still being checked
+  // (its tunnel's probe not in yet), whose page or opening line is on screen.
+  // Review: hidden from sight, it still told screen readers "Starting…".
+  it("says nothing is starting while the site is being checked, to anyone: its page, or the line opening it, is the one signal", async () => {
+    mocks.getSitePreview.mockResolvedValue(record({ health: null }));
+    const pill = () => container.querySelector<HTMLElement>("[data-testid=site-preview-status]");
+    const starting = () => Array.from(container.querySelectorAll<HTMLElement>("[role=status]"))
+      .some((status) => `${status.getAttribute("aria-label") ?? ""} ${status.textContent ?? ""}`.includes("Starting"));
+    await render();
+    expect(pane().dataset.state).toBe("checking");
+    expect(frame()).not.toBeNull();
+    expect(container.querySelector("[data-testid=site-preview-progress]")?.textContent).toContain("Opening Docs site…");
+    expect(pill()).toBeNull();
+    expect(starting()).toBe(false);
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    await advance(SITE_LAYOUT_ANSWER_WAIT_MS);
+    // The page is on screen, and still nothing says it is starting.
+    expect(container.querySelector("[data-testid=site-preview-progress]")).toBeNull();
+    expect(pill()).toBeNull();
+    expect(starting()).toBe(false);
+  });
+
+  // A local test: a restarted site's pane was blank for 16 to 26 s, and the
+  // map's for 5 to 18 s, with nothing said. Local test, Oct 30: after a
+  // press the pane said "Opening …", then "Loading…", then went blank: the
+  // line it opened with now stays until the site's first page.
+  it("says it is opening the site until its first page loads, Loading… after that, and tells the cards once it has", async () => {
+    const shown = vi.fn();
+    const stop = waitForSitePreviewPage(PREVIEW_ID, shown);
+    await render();
+    expect(pane().dataset.state).toBe("live");
+    expect(frame()).not.toBeNull();
+    expect(container.querySelector("[data-testid=site-preview-progress]")?.textContent).toContain("Opening Docs site…");
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    expect(shown).toHaveBeenCalledOnce();
+    // A page that never answers the layout sent at its load shows a moment later.
+    await advance(SITE_LAYOUT_ANSWER_WAIT_MS);
+    expect(container.querySelector("[data-testid=site-preview-progress]")).toBeNull();
+    // Reload loads a new frame: blank again until its page loads.
+    await click("[data-testid=site-preview-reload]");
+    expect(container.querySelector("[data-testid=site-preview-progress]")?.textContent).toContain("Loading…");
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    await advance(SITE_LAYOUT_ANSWER_WAIT_MS);
+    expect(container.querySelector("[data-testid=site-preview-progress]")).toBeNull();
+    stop();
+  });
+
+  // Seen Oct 30: after the map card's press the pane was dark and
+  // empty for 2 to 5 s with nothing said. The line went at the frame's load,
+  // and the map draws itself after its page loads. A page like that says so
+  // in its layout-ack and says `ready` once drawn; the line stays until then.
+  it("goes on saying it is opening the site until a page that draws itself after it loads has drawn", async () => {
+    const progress = () => container.querySelector("[data-testid=site-preview-progress]")?.textContent ?? null;
+    const origin = new URL(FIRST).origin;
+    await render();
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    await post({ source: "site-kit", v: 1, type: "layout-ack", payload: { supports: ["view", "ready"] } }, origin, frame()!.contentWindow);
+    await advance(5_000);
+    expect(progress()).toContain("Opening Docs site…");
+    // From another window it counts for nothing.
+    await post({ source: "site-kit", v: 1, type: "ready" }, origin, window);
+    expect(progress()).toContain("Opening Docs site…");
+    await post({ source: "site-kit", v: 1, type: "ready" }, origin, frame()!.contentWindow);
+    expect(progress()).toBeNull();
+    // Reload: the new page draws again, under "Loading…".
+    await click("[data-testid=site-preview-reload]");
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    await post({ source: "site-kit", v: 1, type: "layout-ack", payload: { supports: ["ready"] } }, origin, frame()!.contentWindow);
+    expect(progress()).toContain("Loading…");
+    await post({ source: "site-kit", v: 1, type: "ready" }, origin, frame()!.contentWindow);
+    expect(progress()).toBeNull();
+  });
+
+  // Review: a comparison's page shows its own placeholder rows and "Loading…"
+  // while it fetches its data, so the pane's line over it made two loading
+  // signals, the line on top of the page's own. Until a page that says it
+  // draws itself after it loads has drawn, it stays under the line, out of
+  // sight: the line is the one signal. A page that never said so shows under
+  // the line as it loads, as before.
+  it("keeps a page that draws itself after it loads out of sight under its line until it has drawn", async () => {
+    const progress = () => container.querySelector<HTMLElement>("[data-testid=site-preview-progress]");
+    const covers = () => progress()?.classList.contains("bg-white") ?? false;
+    const origin = new URL(FIRST).origin;
+    await render();
+    expect(progress()?.textContent).toContain("Opening Docs site…");
+    expect(covers()).toBe(false);
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    expect(covers()).toBe(false);
+    await post({ source: "site-kit", v: 1, type: "layout-ack", payload: { supports: ["view", "ready"] } }, origin, frame()!.contentWindow);
+    expect(progress()?.textContent).toContain("Opening Docs site…");
+    expect(covers()).toBe(true);
+    await post({ source: "site-kit", v: 1, type: "ready" }, origin, frame()!.contentWindow);
+    expect(progress()).toBeNull();
+    // Reload: the new page is out of sight under "Loading…" until it has drawn.
+    await click("[data-testid=site-preview-reload]");
+    expect(covers()).toBe(false);
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    await post({ source: "site-kit", v: 1, type: "layout-ack", payload: { supports: ["ready"] } }, origin, frame()!.contentWindow);
+    expect(progress()?.textContent).toContain("Loading…");
+    expect(covers()).toBe(true);
+    await post({ source: "site-kit", v: 1, type: "ready" }, origin, frame()!.contentWindow);
+    expect(progress()).toBeNull();
+    // One that never says it has drawn shows once the pane stops waiting.
+    await click("[data-testid=site-preview-reload]");
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    await post({ source: "site-kit", v: 1, type: "layout-ack", payload: { supports: ["ready"] } }, origin, frame()!.contentWindow);
+    expect(covers()).toBe(true);
+    await advance(15_000);
+    expect(progress()).toBeNull();
+  });
+
+  it("shows a page that never said it draws later at its load, and stops waiting for one that never says it has", async () => {
+    const progress = () => container.querySelector("[data-testid=site-preview-progress]");
+    const origin = new URL(FIRST).origin;
+    await render();
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    await post({ source: "site-kit", v: 1, type: "layout-ack", payload: { supports: ["view", "tap"] } }, origin, frame()!.contentWindow);
+    expect(progress()).toBeNull();
+    await click("[data-testid=site-preview-reload]");
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    await post({ source: "site-kit", v: 1, type: "layout-ack", payload: { supports: ["ready"] } }, origin, frame()!.contentWindow);
+    expect(progress()).not.toBeNull();
+    await advance(14_000);
+    expect(progress()).not.toBeNull();
+    await advance(1_000);
+    expect(progress()).toBeNull();
+  });
+
+  // A page can draw before its frame's load event fires (its first view is
+  // up while a picture or a font on it still loads): the `ready` it said then
+  // is its own, so the pane never goes back to saying it is opening it.
+  it("keeps a ready the page said before its frame finished loading", async () => {
+    const progress = () => container.querySelector("[data-testid=site-preview-progress]")?.textContent ?? null;
+    const origin = new URL(FIRST).origin;
+    const site = (data: Record<string, unknown>) => post({ source: "site-kit", v: 1, ...data }, origin, frame()!.contentWindow);
+    await render();
+    await site({ type: "layout-ack", payload: { supports: ["ready"] } });
+    await site({ type: "ready" });
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    // The page acknowledges the layout Studio sends at the load.
+    await site({ type: "layout-ack", payload: { supports: ["ready"] } });
+    expect(progress()).toBeNull();
+    await advance(10_000);
+    expect(progress()).toBeNull();
+  });
+
+  it("goes on saying it is opening the site through the frame's load for a page that said before it that it draws later", async () => {
+    const progress = () => container.querySelector("[data-testid=site-preview-progress]")?.textContent ?? null;
+    const origin = new URL(FIRST).origin;
+    const site = (data: Record<string, unknown>) => post({ source: "site-kit", v: 1, ...data }, origin, frame()!.contentWindow);
+    await render();
+    await site({ type: "layout-ack", payload: { supports: ["ready"] } });
+    expect(progress()).toContain("Opening Docs site…");
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    // Before the page acknowledges the layout sent at the load: no blink.
+    expect(progress()).toContain("Opening Docs site…");
+    await site({ type: "layout-ack", payload: { supports: ["ready"] } });
+    expect(progress()).toContain("Opening Docs site…");
+    await site({ type: "ready" });
+    expect(progress()).toBeNull();
+  });
+
+  // Checked in a browser: at the frame's load the line went off for a frame,
+  // then came back when the page answered the layout sent at the load and
+  // said it draws later. The line now stays until that answer, so it shows
+  // from the press to the first draw without a gap.
+  it("keeps the line through the frame's load until the page answers the layout sent then", async () => {
+    const progress = () => container.querySelector("[data-testid=site-preview-progress]")?.textContent ?? null;
+    const origin = new URL(FIRST).origin;
+    const site = (data: Record<string, unknown>) => post({ source: "site-kit", v: 1, ...data }, origin, frame()!.contentWindow);
+    await render();
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    expect(progress()).toContain("Opening Docs site…");
+    await site({ type: "layout-ack", payload: { supports: ["ready"] } });
+    expect(progress()).toContain("Opening Docs site…");
+    await site({ type: "ready" });
+    expect(progress()).toBeNull();
+  });
+
+  it("shows a page that never answers a moment after its load, and a page moving on inside the frame as it loads", async () => {
+    const progress = () => container.querySelector("[data-testid=site-preview-progress]");
+    await render();
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    expect(progress()).not.toBeNull();
+    await advance(SITE_LAYOUT_ANSWER_WAIT_MS - 1);
+    expect(progress()).not.toBeNull();
+    await advance(1);
+    expect(progress()).toBeNull();
+    // A link inside the site: no line over the page it opens.
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    expect(progress()).toBeNull();
+  });
+
+  // The pane waits for a site's first draw once each time it loads it fresh
+  // (the press, Reload). A site that then moves on inside the frame (it
+  // reloads itself in place, or opens its next page) shows as it loads, as
+  // before, never under "Loading…" once it has drawn.
+  it("never says Loading… over a site that moved on inside the frame after it had drawn", async () => {
+    const progress = () => container.querySelector("[data-testid=site-preview-progress]")?.textContent ?? null;
+    const origin = new URL(FIRST).origin;
+    const site = (data: Record<string, unknown>) => post({ source: "site-kit", v: 1, ...data }, origin, frame()!.contentWindow);
+    await render();
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    await site({ type: "layout-ack", payload: { supports: ["ready"] } });
+    await site({ type: "ready" });
+    expect(progress()).toBeNull();
+    // The site reloads itself in place, and its new page draws before its load event fires.
+    await site({ type: "ready" });
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    await site({ type: "layout-ack", payload: { supports: ["ready"] } });
+    expect(progress()).toBeNull();
+    await advance(10_000);
+    expect(progress()).toBeNull();
+  });
+
+  // The frame of a site that stopped answering goes, and a new one loads when
+  // it answers again: at the same address, so the page that loaded in the
+  // frame before is no sign this one has.
+  it("says Loading… over the new frame of a site that answers again, until its page loads", async () => {
+    await render();
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    await advance(SITE_LAYOUT_ANSWER_WAIT_MS);
+    expect(container.querySelector("[data-testid=site-preview-progress]")).toBeNull();
+    mocks.getSitePreview.mockResolvedValue(record({ health: { listening: false, status: null } }));
+    await advance(SITE_PREVIEW_HEALTH_POLL_MS);
+    expect(frame()).toBeNull();
+    mocks.getSitePreview.mockResolvedValue(record());
+    await advance(SITE_PREVIEW_HEALTH_POLL_MS);
+    expect(frame()?.getAttribute("src")).toBe(withHostQuery(FIRST));
+    expect(container.querySelector("[data-testid=site-preview-progress]")?.textContent).toContain("Loading…");
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    await advance(SITE_LAYOUT_ANSWER_WAIT_MS);
+    expect(container.querySelector("[data-testid=site-preview-progress]")).toBeNull();
+  });
+
+  // A card that started the site waits for its page in a pane: a pane that
+  // shows it already, or closes before it loads, ends that wait.
+  it("tells the cards when it already shows the page, and when it closes before the page loads", async () => {
+    await render();
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    const shownAlready = vi.fn();
+    const stopShownAlready = waitForSitePreviewPage(PREVIEW_ID, shownAlready);
+    expect(shownAlready).toHaveBeenCalledOnce();
+    stopShownAlready();
+    await click("[data-testid=site-preview-reload]");
+    const closed = vi.fn();
+    const stopClosed = waitForSitePreviewPage(PREVIEW_ID, closed);
+    expect(closed).not.toHaveBeenCalled();
+    await act(async () => root.unmount());
+    expect(closed).toHaveBeenCalledOnce();
+    stopClosed();
+    root = createRoot(container);
+  });
+
   it("reads only the broker's status message, only from its own frame and origin", async () => {
     await render();
     const target = frame()!.contentWindow!;
@@ -120,7 +437,36 @@ describe("SitePreviewPane", () => {
     expect(mocks.createSitePreviewViewer).toHaveBeenCalledTimes(1);
     await post({ type: "instafy-preview", status: 502 }, origin, target);
     expect(pane().dataset.state).toBe("not_responding");
-    expect(container.querySelector("[data-testid=site-preview-problem]")?.textContent).toContain("Not responding on port 4173");
+  });
+
+  // Local drive, Oct 28: the stopped pane said "Not responding on port 4173", the broker's own error page showed
+  // through its message ("This p… …nding."), and a red Unavailable pill said it a third time.
+  it("says a site that stopped answering is stopped, once: no port, no frame behind it, no pill", async () => {
+    await render();
+    await post({ type: "instafy-preview", status: 502 }, new URL(FIRST).origin, frame()!.contentWindow);
+    expect(pane().dataset.state).toBe("not_responding");
+    expect(problemText()).toBe("This site is stopped. Ask Octo to start it again.");
+    expect(frame()).toBeNull();
+    expect(container.querySelector("[data-testid=site-preview-status]")).toBeNull();
+    expect(pane().textContent).not.toContain("4173");
+    expect(pane().textContent).not.toMatch(/not responding|unavailable/i);
+    // Its message is the status a screen reader hears.
+    expect(container.querySelector("[data-testid=site-preview-problem] [role=status]")?.textContent).toBe(problemText());
+    // The toolbar's Reload stays; the message has no second one.
+    expect(container.querySelector("[data-testid=site-preview-problem] button")).toBeNull();
+  });
+
+  it("loads the site again, in a new frame, once it answers again", async () => {
+    await render();
+    mocks.getSitePreview.mockResolvedValue(record({ health: { listening: false, status: null } }));
+    await advance(SITE_PREVIEW_HEALTH_POLL_MS);
+    expect(pane().dataset.state).toBe("not_responding");
+    expect(frame()).toBeNull();
+    mocks.getSitePreview.mockResolvedValue(record());
+    await advance(SITE_PREVIEW_HEALTH_POLL_MS);
+    expect(pane().dataset.state).toBe("live");
+    expect(frame()?.getAttribute("src")).toBe(withHostQuery(FIRST));
+    expect(problemText()).toBe("");
   });
 
   it("re-mints once on a 401 from the frame, revoking the old session, then ends on a second", async () => {

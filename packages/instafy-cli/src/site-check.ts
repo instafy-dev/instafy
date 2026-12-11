@@ -3,8 +3,9 @@
 // `instafy preview check`: let the agent look at a site it is serving in this space before the person sees it.
 // Any site, nothing site-specific: it loads http://127.0.0.1:<port><path> (or [::1]) in a headless Chromium, waits
 // for it to settle, and reports the page title, console and page errors, failed requests and a blank page. It writes
-// a desktop and a phone screenshot the agent can open. `--framed` loads the site inside a frame on another origin
-// instead, for a caller that will show it that way. It is local only: it calls no Instafy server.
+// a desktop screenshot in dark mode and a phone one in light mode, which the agent can open. `--framed` loads the site
+// inside a frame on another origin instead, for a caller that will show it that way. It is local only: it calls no
+// Instafy server.
 //
 // What the page may load is Instafy's decision, not the page's: the site's own origin directly; every other public
 // address through the runtime image's egress proxy (public addresses on ports 80 and 443 only, connected to the address
@@ -26,7 +27,7 @@ import net, { type AddressInfo } from "node:net";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import type { Command } from "commander";
+import { Option, type Command } from "commander";
 import { isLocalHostName, isPrivateAddress } from "@instafy/bind/net";
 import { defaultSkillRoots, listedSite, loadLinkOnlyGuard, type LinkOnlyGuard } from "./web-read.js";
 import {
@@ -49,6 +50,8 @@ export const CHECK_EXIT_INTERNAL = 70;
 const MAX_PATH_LENGTH = 512;
 const MAX_LIST = 20;
 const MAX_TEXT = 300;
+/** The most of a page's drawn text `--text` gives back, per size. */
+const MAX_PAGE_TEXT = 200_000;
 // With --framed, the frame page comes from a throwaway server on loopback, opened as http://localhost:<its port> while
 // the site is http://127.0.0.1:<port>: another origin, and both loopback, so Chromium's local-network-access
 // checks let the frame load (a page answered from memory counts as public and may not frame a loopback site).
@@ -60,16 +63,30 @@ const SOFTWARE_GL_NOISE =
 const PHONE_UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
 
+export type ColorScheme = "light" | "dark";
+
+/**
+ * The mode a preview card's picture shows the site in (`prefers-color-scheme`). A preview keeps one picture, which
+ * Studio shows in its light and dark themes alike, so it is taken in dark mode: a light picture of a page that follows
+ * the person's mode was a bright block in a dark Studio. A page with no dark look of its own is pictured light, as it
+ * shows.
+ */
+export const THUMBNAIL_COLOR_SCHEME: ColorScheme = "dark";
+
 export type CheckViewport = {
   name: "desktop" | "phone";
   width: number;
   height: number;
   mobile: boolean;
+  /** the mode the page is loaded in */
+  colorScheme: ColorScheme;
 };
 
+// One check shows both looks: the desktop size in the mode the card's picture is taken in (it comes from that size),
+// the phone size in light.
 export const VIEWPORTS: CheckViewport[] = [
-  { name: "desktop", width: 1280, height: 800, mobile: false },
-  { name: "phone", width: 390, height: 844, mobile: true },
+  { name: "desktop", width: 1280, height: 800, mobile: false, colorScheme: THUMBNAIL_COLOR_SCHEME },
+  { name: "phone", width: 390, height: 844, mobile: true, colorScheme: "light" },
 ];
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -612,6 +629,36 @@ export async function readPageDescription(frame: any): Promise<string | null> {
 }
 
 /**
+ * The page's own ready mark. A page that draws itself after it loads (a map fetching its tiles, a chart, a page filled
+ * from data) can say when it is ready to be looked at: `data-instafy-ready="false"` on its `<html>` element while it
+ * draws (in the HTML, or set by a script before the page's load event), then `"true"`. A check and a card's picture
+ * wait for "true"; a page without the mark is taken once its network is quiet, as before.
+ */
+export const READY_MARK_ATTRIBUTE = "data-instafy-ready";
+/** How long a page with the mark may take to say it is ready, from the start of a capture. */
+export const READY_MARK_WAIT_MS = 30_000;
+
+/**
+ * Waits up to `timeoutMs` for the frame's ready mark: "none" when the page has no mark, "ready" once it says so,
+ * "late" when it still says it is drawing.
+ */
+export async function waitForReadyMark(frame: any, timeoutMs: number): Promise<"none" | "ready" | "late"> {
+  const mark = await frame
+    .evaluate((name: string) => document.documentElement?.getAttribute(name) ?? null, READY_MARK_ATTRIBUTE)
+    .catch(() => null);
+  if (mark === null) return "none";
+  if (mark === "true") return "ready";
+  if (timeoutMs <= 0) return "late";
+  return frame
+    .waitForFunction((name: string) => document.documentElement?.getAttribute(name) === "true", READY_MARK_ATTRIBUTE, {
+      timeout: timeoutMs,
+      polling: 100,
+    })
+    .then(() => "ready" as const)
+    .catch(() => "late" as const);
+}
+
+/**
  * What the page shows now as a 640×400 JPEG: the viewport at half size, quality 70, or 50 when that is over 256 KiB.
  * `skipped` says why there is none.
  */
@@ -649,6 +696,7 @@ export type ViewportReport = {
   name: CheckViewport["name"];
   width: number;
   height: number;
+  colorScheme: ColorScheme;
   screenshot: string | null;
   title: string;
   status: number | null;
@@ -658,6 +706,8 @@ export type ViewportReport = {
   warnings: string[];
   /** requests Instafy did not let the page make, with the reason; never page errors */
   blocked: string[];
+  /** with `text`: the text the page drew at this size, as a person reads it (the site's own frame when framed) */
+  text?: string;
 };
 
 export type SiteCheckReport = {
@@ -670,8 +720,11 @@ export type SiteCheckReport = {
   problems: number;
   /** where requests off the site went: through the egress proxy, or nowhere (this machine has none) */
   offSite: "proxy" | "blocked";
-  /** the card's picture: uploaded for the open preview on this port and path, or why not */
-  thumbnail?: "uploaded" | "skipped" | "failed";
+  /**
+   * the card's picture: uploaded for the open preview on this port and path, saved to `--picture-to` for Instafy's
+   * runtime to send, or why not
+   */
+  thumbnail?: "uploaded" | "saved" | "skipped" | "failed";
   thumbnailReason?: string;
 };
 
@@ -679,6 +732,8 @@ export type SiteCheckOptions = {
   port: number;
   path?: string;
   phone?: boolean;
+  /** only the desktop size; with `phone` too, both */
+  desktop?: boolean;
   /** load the site inside a frame on another origin instead of as the page itself */
   framed?: boolean;
   outDir?: string;
@@ -694,6 +749,8 @@ export type SiteCheckOptions = {
   thumbnail?: boolean;
   /** test hook: send requests off the site to this proxy instead of the image's egress proxy */
   proxyServer?: string;
+  /** give back the text each size drew (`instafy bind check` looks for what its files don't say in it) */
+  text?: boolean;
 };
 
 export function parseCheckPath(raw: string | undefined): string {
@@ -858,6 +915,7 @@ async function checkViewport(
   waitMs: number,
   network: ViewportNetwork,
   takeThumbnail: boolean,
+  wantText = false,
 ): Promise<ViewportReport & { thumbnail?: CheckThumbnail }> {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -874,6 +932,7 @@ async function checkViewport(
     isMobile: vp.mobile,
     hasTouch: vp.mobile,
     ...(vp.mobile ? { userAgent: PHONE_UA } : {}),
+    colorScheme: vp.colorScheme,
     reducedMotion: "reduce",
     serviceWorkers: "block",
     acceptDownloads: false,
@@ -937,20 +996,33 @@ async function checkViewport(
     });
 
     await page.goto(target.pageUrl, { waitUntil: "load", timeout: timeoutMs });
-    await page.waitForLoadState("networkidle", { timeout: Math.min(8_000, timeoutMs) }).catch(() => {
-      warnings.push("the network was still busy after 8 s (screenshot taken anyway)");
-    });
-    const frame = target.framed
-      ? page.frames().find((f: any) => f !== page.mainFrame() && isSiteUrl(String(f.url()), siteOrigin))
-      : page.mainFrame();
+    const siteFrame = () =>
+      target.framed
+        ? page.frames().find((f: any) => f !== page.mainFrame() && isSiteUrl(String(f.url()), siteOrigin))
+        : page.mainFrame();
+    // A page with its own ready mark is looked at once it says it is ready; any other once its network is quiet.
+    const readiness = await waitForReadyMark(
+      siteFrame() ?? page.mainFrame(),
+      Math.max(0, Math.min(READY_MARK_WAIT_MS, timeoutMs) - (Date.now() - t0)),
+    );
+    if (readiness === "none") {
+      await page.waitForLoadState("networkidle", { timeout: Math.min(8_000, timeoutMs) }).catch(() => {
+        warnings.push("the network was still busy after 8 s (screenshot taken anyway)");
+      });
+    } else if (readiness === "late") {
+      warnings.push(`the page still said it was drawing (${READY_MARK_ATTRIBUTE}) after ${Math.round((Date.now() - t0) / 1000)} s; screenshot taken anyway`);
+    }
+    const frame = siteFrame();
     let framed: "ok" | "refused" | "missing" = "ok";
     let snap = { text: 0, media: 0, elements: 0, title: "" };
+    let drawn = "";
     if (refused) framed = "refused";
     else if (!frame) framed = "missing";
     else {
       await frame.evaluate(() => (document as Document & { fonts?: { ready: Promise<unknown> } }).fonts?.ready).catch(() => {});
       await page.waitForTimeout(waitMs);
       snap = await frame.evaluate(FRAME_SNAPSHOT).catch(() => snap);
+      if (wantText) drawn = String(await frame.evaluate(() => document.body?.innerText ?? "").catch(() => "")).slice(0, MAX_PAGE_TEXT);
     }
     if (status !== null && status >= 400) framed = "missing";
     const file = path.join(outDir, `${vp.name}.png`);
@@ -979,6 +1051,8 @@ async function checkViewport(
         ? { skipped: `a redirect led to ${firstUnstopped[0].slice(0, 200)} (${firstUnstopped[1]}), which a picture never shows` }
         : blank.blank
         ? { skipped: "the page looked blank" }
+        : readiness === "late"
+        ? { skipped: "the page never said it was ready, so the card keeps its picture" }
         : await pageThumbnail(page, context)
             .then(async (shot) => ("image" in shot ? { image: shot.image, description: await readPageDescription(page.mainFrame()) } : shot))
             .catch((error: unknown) => ({ skipped: `the picture could not be taken: ${firstLine(error)}` }));
@@ -987,6 +1061,7 @@ async function checkViewport(
       name: vp.name,
       width: vp.width,
       height: vp.height,
+      colorScheme: vp.colorScheme,
       screenshot: file,
       title: snap.title.slice(0, 200),
       status,
@@ -995,6 +1070,7 @@ async function checkViewport(
       errors: [...new Set(errors)].slice(0, MAX_LIST),
       warnings: [...new Set(warnings)].slice(0, MAX_LIST),
       blocked: blockedList(),
+      ...(wantText ? { text: drawn } : {}),
       ...(thumbnail ? { thumbnail } : {}),
     };
   } catch (error) {
@@ -1003,6 +1079,7 @@ async function checkViewport(
       name: vp.name,
       width: vp.width,
       height: vp.height,
+      colorScheme: vp.colorScheme,
       screenshot: null,
       title: "",
       status,
@@ -1011,6 +1088,7 @@ async function checkViewport(
       errors: [...new Set(errors)].slice(0, MAX_LIST),
       warnings: [...new Set(warnings)].slice(0, MAX_LIST),
       blocked: blockedList(),
+      ...(wantText ? { text: "" } : {}),
       ...(takeThumbnail ? { thumbnail: { skipped: "the page did not load" } } : {}),
     };
   } finally {
@@ -1025,7 +1103,10 @@ export async function runSiteCheck(
   const port = parsePreviewPort(opts.port, env);
   const sitePath = parseCheckPath(opts.path);
   const timeoutMs = opts.timeoutMs ?? 30_000;
-  const viewports = VIEWPORTS.filter((v) => !opts.phone || v.name === "phone");
+  // `--phone` and `--desktop` each name a size to load; neither means both.
+  const viewports = VIEWPORTS.filter((v) =>
+    !opts.phone && !opts.desktop ? true : (opts.phone && v.name === "phone") || (opts.desktop && v.name === "desktop"),
+  );
   let outDir: string | null = null;
   if (opts.outDir !== undefined) {
     outDir = path.resolve(opts.outDir);
@@ -1082,7 +1163,7 @@ export async function runSiteCheck(
       // The card shows the site as a page of its own, so only the plain desktop load is pictured.
       const takeThumbnail = Boolean(opts.thumbnail) && vp.name === "desktop" && !opts.framed;
       const { thumbnail: shot, ...report } = await checkViewport(
-        launched.browser, target, vp, siteOrigin, shots, timeoutMs, opts.waitMs ?? 600, { rules, gate }, takeThumbnail,
+        launched.browser, target, vp, siteOrigin, shots, timeoutMs, opts.waitMs ?? 600, { rules, gate }, takeThumbnail, Boolean(opts.text),
       );
       if (shot) thumbnail = shot;
       reports.push(report);
@@ -1111,7 +1192,7 @@ export function formatSiteCheck(report: SiteCheckReport): string {
   lines.push(`${report.ok ? "✓" : "✗"} ${report.url}${report.framed ? " (framed)" : ""} · "${report.title || "(no title)"}"`);
   for (const r of report.viewports) {
     const timing = `${(r.ms / 1000).toFixed(1)} s${r.status ? `, HTTP ${r.status}` : ""}`;
-    lines.push(`${r.errors.length ? "✗" : "✓"} ${r.name} ${r.width}×${r.height}: ${r.screenshot ?? "no screenshot"} (${timing})`);
+    lines.push(`${r.errors.length ? "✗" : "✓"} ${r.name} ${r.width}×${r.height}, ${r.colorScheme} mode: ${r.screenshot ?? "no screenshot"} (${timing})`);
     for (const e of r.errors) lines.push(`    error: ${e}`);
     for (const w of r.warnings.slice(0, 8)) lines.push(`    warn:  ${w}`);
     for (const b of r.blocked.slice(0, 8)) lines.push(`    blocked: ${b}`);
@@ -1120,26 +1201,62 @@ export function formatSiteCheck(report: SiteCheckReport): string {
     lines.push("Blocked requests are Instafy's rule for this check, not the site's errors: people opening the preview reach only the site itself and public addresses.");
   }
   if (report.thumbnail === "uploaded") lines.push("The preview card's picture was updated.");
+  else if (report.thumbnail === "saved") lines.push("The preview card's picture was saved for Instafy to send.");
   else if (report.thumbnail) lines.push(`The preview card's picture was not updated (${report.thumbnailReason ?? report.thumbnail}).`);
   lines.push(
     report.ok
-      ? "No problems found. Open the screenshots and check layout, legibility and overlap on both sizes."
+      ? loadedWithoutErrors(report.viewports)
       : "Fix every error above, reload the site, and run the check again. Open the screenshots either way.",
   );
   return lines.join("\n");
+}
+
+/**
+ * The last line of a check that found nothing wrong: what was checked, and that how the page looks was not. A turn
+ * read "No problems found. Open the screenshots…" as the page displaying correctly, and replied so without opening
+ * them.
+ */
+function loadedWithoutErrors(viewports: readonly Pick<ViewportReport, "name">[]): string {
+  const [only] = viewports;
+  return viewports.length === 1 && only
+    ? `Loaded on the ${only.name} size with no errors; how it looks isn't checked until someone opens the screenshot.`
+    : "Loaded on both sizes with no errors; how it looks isn't checked until someone opens the screenshots.";
 }
 
 export type PreviewCheckCliOptions = {
   port?: string;
   path?: string;
   phone?: boolean;
+  desktop?: boolean;
   framed?: boolean;
   workspacePlaywright?: boolean;
   out?: string;
   timeout?: string;
   wait?: string;
   json?: boolean;
+  /** `instafy bind check` only: with --json, the text each size drew */
+  text?: boolean;
+  /**
+   * Instafy's runtime only: save the picture for the card of the preview open on this port and path to this file
+   * instead of sending it, with what the card needs beside it (see `CheckPictureSaver`). The runtime sends it with its
+   * own credential, so the check itself needs none.
+   */
+  pictureTo?: string;
 };
+
+/**
+ * Keeps the check's desktop picture for the card of the preview open on that port and path in `file`, when there is
+ * one, for Instafy's runtime to send: `null` when no preview is open there.
+ */
+export type CheckPictureSaver = (input: {
+  port: number;
+  path: string;
+  image: Buffer;
+  description: string | null;
+  /** when the check began loading the page the picture is of (ms since the epoch) */
+  takenAt: number;
+  file: string;
+}) => Promise<{ status: "saved" | "skipped" | "failed"; reason?: string } | null>;
 
 /**
  * Gives the check's desktop picture to the card of the preview open on that port and path, when there is one: `null`
@@ -1150,6 +1267,8 @@ export type CheckThumbnailUploader = (input: {
   path: string;
   image: Buffer;
   description: string | null;
+  /** when the check began loading the page the picture is of (ms since the epoch) */
+  takenAt?: number;
 }) => Promise<{ status: "uploaded" | "skipped" | "failed"; reason?: string } | null>;
 
 export type PreviewCheckIo = {
@@ -1159,6 +1278,8 @@ export type PreviewCheckIo = {
   /** whether a preview is open on this port and path, so a picture is worth taking */
   hasOpenPreview?: (port: number, path: string) => boolean;
   uploadThumbnail?: CheckThumbnailUploader;
+  /** `--picture-to`: keeps the picture in a file instead of uploading it */
+  savePicture?: CheckPictureSaver;
   /** test hook: see SiteCheckOptions.proxyServer */
   proxyServer?: string;
 };
@@ -1176,15 +1297,30 @@ export async function runPreviewCheckCli(opts: PreviewCheckCliOptions, io: Previ
     if (opts.port === undefined) throw new PreviewCommandError("--port <port> is required.", CHECK_EXIT_USAGE);
     const port = parsePreviewPort(opts.port, env);
     const sitePath = parseCheckPath(opts.path);
-    const wantsThumbnail = Boolean(io.uploadThumbnail && io.hasOpenPreview?.(port, sitePath));
+    // `--picture-to` keeps the card's picture in a file for Instafy's runtime to send; otherwise it is uploaded.
+    const pictureTo = opts.pictureTo?.trim() ? path.resolve(opts.pictureTo.trim()) : null;
+    if (opts.pictureTo !== undefined && !pictureTo) throw new PreviewCommandError("--picture-to needs a file.", CHECK_EXIT_USAGE);
+    const savePicture = io.savePicture;
+    const deliver:
+      | ((
+          input: Parameters<CheckThumbnailUploader>[0],
+        ) => Promise<{ status: NonNullable<SiteCheckReport["thumbnail"]>; reason?: string } | null>)
+      | undefined = pictureTo
+      ? savePicture && ((input) => savePicture({ ...input, takenAt: input.takenAt ?? Date.now(), file: pictureTo }))
+      : io.uploadThumbnail;
+    const wantsThumbnail = Boolean(deliver && io.hasOpenPreview?.(port, sitePath));
+    // The picture shows the site as it was when the check began loading it.
+    const takenAt = Date.now();
     const result = await runSiteCheck({
       port,
       path: opts.path,
       thumbnail: wantsThumbnail,
       proxyServer: io.proxyServer,
       phone: opts.phone,
+      desktop: opts.desktop,
       framed: opts.framed,
       workspacePlaywright: opts.workspacePlaywright,
+      text: opts.text,
       outDir: opts.out,
       timeoutMs: num(opts.timeout, "--timeout", 1_000, 120_000),
       waitMs: num(opts.wait, "--wait", 0, 30_000),
@@ -1195,14 +1331,16 @@ export async function runPreviewCheckCli(opts: PreviewCheckCliOptions, io: Previ
       else io.err(result.message ?? "check failed");
       return result.code;
     }
-    if (wantsThumbnail && result.thumbnail && io.uploadThumbnail) {
+    if (wantsThumbnail && result.thumbnail && deliver) {
       // The picture never changes the check's exit code.
       const shot = result.thumbnail;
+      // A picture the check could not take (a blank page, one that never said it was ready) is not recorded: the card
+      // still shows the site as it was, so the end of a turn that changed the site checks it again, and drops that
+      // picture when it can take none either.
       const outcome =
         "skipped" in shot
           ? { status: "skipped" as const, reason: shot.skipped }
-          : await io
-              .uploadThumbnail({ port, path: sitePath, image: shot.image, description: shot.description })
+          : await deliver({ port, path: sitePath, image: shot.image, description: shot.description, takenAt })
               .catch((error: unknown) => ({ status: "failed" as const, reason: firstLine(error) }));
       if (outcome) {
         result.report.thumbnail = outcome.status;
@@ -1225,25 +1363,30 @@ export async function runPreviewCheckCli(opts: PreviewCheckCliOptions, io: Previ
 /** `instafy preview check`, registered under the `preview` command group. */
 export function registerPreviewCheckCommand(
   preview: Command,
-  card: Pick<PreviewCheckIo, "hasOpenPreview" | "uploadThumbnail"> = {},
+  card: Pick<PreviewCheckIo, "hasOpenPreview" | "uploadThumbnail" | "savePicture"> = {},
 ): Command {
   return preview
     .command("check")
     .description(
       "Load a local site in a headless browser and report its title, errors, failed requests and a blank page; " +
-        "writes desktop and phone screenshots, and refreshes the picture on the card of a preview open on that port " +
-        "(exit 1: problems, 2: nothing answering, 3: port not allowed, 4: no browser, 64: bad options, " +
-        "70: the check itself failed)",
+        "writes desktop (dark mode) and phone (light mode) screenshots, and refreshes the picture on the card of a " +
+        "preview open on that port (exit 1: problems, 2: nothing answering, 3: port not allowed, 4: no browser, " +
+        "64: bad options, 70: the check itself failed)",
     )
     .option("--port <port>", "Local port the site listens on (1024-65535)")
     .option("--path <path>", "Path to load (default /); a ?query and #hash are fine")
-    .option("--phone", "Only the phone size (390×844); default: desktop 1280×800 and phone")
+    .option("--phone", "Only the phone size (390×844, light mode); default: desktop 1280×800 in dark mode and phone")
+    .option("--desktop", "Only the desktop size (1280×800, dark mode), the one the card's picture is taken from")
     .option("--framed", "Load the site inside a frame on another origin, and report a site that refuses to be framed")
     .option("--workspace-playwright", "Also look for Playwright in this project's node_modules (runs the project's own copy)")
     .option("--out <dir>", "Folder for desktop.png and phone.png (default: a new private folder under the temp folder each run; the report names it)")
     .option("--timeout <ms>", "Page load timeout in ms (default 30000)")
     .option("--wait <ms>", "Extra settle time after load in ms (default 600)")
     .option("--json", "Output JSON")
+    // Instafy's runtime takes a card's picture at a turn's end this way and sends it itself.
+    .addOption(new Option("--picture-to <file>").hideHelp())
+    // `instafy bind check` looks in the page as drawn for what its files don't say.
+    .addOption(new Option("--text").hideHelp())
     .action(async (opts: PreviewCheckCliOptions) => {
       process.exitCode = await runPreviewCheckCli(opts, { out: console.log, err: console.error, ...card });
     });

@@ -105,7 +105,8 @@ test("the example data is neutral and in the one fact shape; bound.json files ar
   };
   for (const name of ["compare", "ranked", "timeline", "checklist"]) {
     const data = JSON.parse(fs.readFileSync(path.join(STARTERS_DIR, name, "data.json"), "utf8"));
-    assert.ok(data.title && data.lede, `${name}: title and lede`);
+    // a comparison's line under its title is its own, from its cells: its data has no lede
+    assert.ok(data.title && (name === "compare" ? !("lede" in data) : data.lede), `${name}: title and lede`);
     const text = strings(data).join("\n");
     assert.doesNotMatch(text, /shoe|sneaker|running|flight|hotel|airport|travel|trip|itinerary/i, `${name}: not shoes or travel`);
     assert.doesNotMatch(text, BANNED, `${name}: plain words`);
@@ -117,7 +118,9 @@ test("the example data is neutral and in the one fact shape; bound.json files ar
   for (const item of compare.items) {
     assert.match(item.ref, /^[a-z][a-z0-9-]{0,23}:[a-z0-9-]{1,50}$/);
     for (const fact of Object.values(item.facts)) {
-      for (const key of Object.keys(fact)) assert.ok(["v", "n", "src", "url", "date", "est", "note"].includes(key), `fact key ${key}`);
+      for (const key of Object.keys(fact)) assert.ok(["v", "n", "src", "url", "date", "viewer", "est", "note"].includes(key), `fact key ${key}`);
+      // a value read on its page says how it was read, so the page says "checked" on it
+      if (fact.src && fact.date) assert.equal(fact.viewer, "server fetch", `${item.ref}: how it was read`);
     }
   }
   for (const name of ["compare", "ranked", "checklist"]) {
@@ -199,7 +202,7 @@ test("read_offer reads the row's store page from data.json: an offer with the st
 
     const none = await tryIntent(dir, "read_offer", '{"ref":"option:option-c"}', { allowLocal: true });
     assert.equal(none.accepted[0].status, "uncertain");
-    assert.match(none.accepted[0].note, /no price on the 127\.0\.0\.1 page/);
+    assert.match(none.accepted[0].note, /price not found on the 127\.0\.0\.1 page/);
 
     const unknown = await tryIntent(dir, "read_offer", '{"ref":"option:other"}', { allowLocal: true });
     assert.equal(unknown.exit, 1);

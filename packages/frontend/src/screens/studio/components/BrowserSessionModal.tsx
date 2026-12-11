@@ -9,15 +9,18 @@ import {
 } from "react";
 import { Expand, Safari, Xmark } from "iconoir-react";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
-import { Button, IconButton } from "../../../components/Button";
+import { IconButton } from "../../../components/Button";
 import { StudioMenuSeparator } from "../../../components/aria/StudioMenu";
-import { Spinner } from "../../../components/Spinner";
+import { LoadingStatus } from "../../../components/LoadingStatus";
+import { Surface } from "../../../components/Surface";
 import { Text } from "../../../components/Text";
 import {
   controllerClient,
   type RuntimeBrowserSessionCapabilities,
+  type RuntimeSharedBrowserApprovalRequest,
 } from "../../../sdk/instafy";
 import { beginBrowserRuntimeClaim } from "../../../runtime/browserRuntimeClaimRegistry";
+import { hostedMachineOwnName } from "../../../runtime/runtimeLabels";
 import {
   hostedRuntimeLimitDetailsFromError,
   parseHostedRuntimeLimitError,
@@ -36,17 +39,25 @@ import {
   type BrowserOriginSocketPath,
 } from "./browserOriginUrls";
 import type { StatusIntent } from "../../../status/useStatus";
+import { useToastClearanceRef } from "../../../status/toastClearance";
 import { useBrowserSessionActions } from "./useBrowserSessionActions";
+import { useEndStoppedBrowserPause } from "./useEndStoppedBrowserPause";
 import { useExpandedBrowserViewport } from "./useExpandedBrowserViewport";
 import { BrowserCursorOverlay } from "./BrowserCursorOverlay";
 import { observeBrowserRfbFrames } from "./browserSessionRfbFrame";
+import { browserSessionPageIsBlank } from "./browserSessionPages";
 import { BrowserExpandButton } from "./BrowserExpandButton";
-import { BrowserHumanInputStatus } from "./BrowserHumanInputControls";
+import {
+  BrowserHumanInputContinue,
+  BrowserHumanInputStatus,
+  canLetOctoContinue,
+  sharedBrowserSignInNote,
+} from "./BrowserHumanInputControls";
 import { RemoteControlSurface } from "./RemoteControlSurface";
 import { useBrowserHumanInput } from "./useBrowserHumanInput";
 import { BrowserReadingRow } from "./BrowserReadingRow";
-import { resolveAgentReadingPages } from "./browserAgentTabs";
-import { browserPageOrigin, selectSharedBrowserHumanInput } from "./browserHandoffRouting";
+import { browserPageAnswered, browserReadingHost, resolveAgentReadingPages } from "./browserAgentTabs";
+import { browserPageOrigin, selectSharedBrowserHumanInput, sharedBrowserHumanInputStopped } from "./browserHandoffRouting";
 import { ActionTicker } from "./ActionTicker";
 import { SharedBrowserCollaborationControls } from "./SharedBrowserCollaborationControls";
 import { SharedBrowserDataClearAction } from "./SharedBrowserDataClearAction";
@@ -55,11 +66,16 @@ import { SharedBrowserProfileStatus } from "./SharedBrowserProfileStatus";
 import { buildSharedBrowserResumeUrl } from "./sharedBrowserResume";
 import { resolvePublicAppUrl } from "../../../utils/publicAppUrl";
 import { SharedBrowserParticipantPointers } from "./SharedBrowserParticipantPointers";
-import { collaborationSelfOwnsControl } from "./sharedBrowserCollaboration";
+import { collaborationSelfOwnsControl, collaborationSelfParticipant } from "./sharedBrowserCollaboration";
 import { useSharedBrowserCollaboration } from "./useSharedBrowserCollaboration";
+import { useSustainedFlag } from "./useSustainedFlag";
+import type { ChatBrowserTabOpening } from "./useChatBrowserView";
 import { BrowserIdentityBadge } from "./BrowserIdentityBadge";
-import { BrowserUnavailableNotice } from "./BrowserUnavailableNotice";
+import { BrowserStateBadge } from "./BrowserStateBadge";
+import { BrowserSessionArrival, BrowserSessionRecovery, BrowserSessionReconnecting } from "./BrowserSessionRecovery";
+import { browserArrivalNote, type BrowserTurnArrival } from "./browserTurnArrival";
 import {
+  BROWSER_LIVE_STAGE_CLASS,
   shouldForceDockedBrowserFullscreen,
   shouldRenderBrowserSessionFullscreen,
 } from "./browserSessionLayout";
@@ -145,6 +161,7 @@ type DockedBrowserLayoutMetrics = {
 type BrowserSessionRfbLike = {
   _canvas?: HTMLCanvasElement;
   addEventListener?: (type: "connect" | "disconnect", listener: () => void) => void;
+  background?: string;
   clipViewport?: boolean;
   disconnect?: () => void;
   dragViewport?: boolean;
@@ -199,6 +216,12 @@ export const SHARED_BROWSER_LOST_CONNECTION_REASON = "connection lost and its re
  * before it says it lost the connection and offers Retry.
  */
 export const SHARED_BROWSER_RECONNECT_TIMEOUT_MS = 60_000;
+/**
+ * How long a live view must have lost its picture before it says
+ * "Reconnecting…". An automatic reconnect that is back sooner (a viewer
+ * swap, a cached grant, a socket blip) shows nothing at all.
+ */
+export const RECONNECTING_GRACE_MS = 1_500;
 const DOCKED_BROWSER_ASPECT_RATIO = 1280 / 720;
 const connectedBrowserSessionScopes = new Set<string>();
 const BROWSER_SESSION_SAFE_ZONE_SELECTOR = "[data-browser-session-safe-zone='true']";
@@ -300,6 +323,21 @@ function resolveBrowserViewportMode(params: {
   return "fit";
 }
 
+// One load of the viewer's code, shared by the viewers that start at once
+// (one lane closing as another opens, such as when Octo takes control). A
+// failed load is tried again by the next viewer.
+let browserRfbModule: Promise<unknown> | null = null;
+function loadBrowserRfbModule(): Promise<unknown> {
+  if (!browserRfbModule) {
+    const loading: Promise<unknown> = import("@novnc/novnc/lib/rfb");
+    browserRfbModule = loading;
+    loading.catch(() => {
+      if (browserRfbModule === loading) browserRfbModule = null;
+    });
+  }
+  return browserRfbModule;
+}
+
 function resolveBrowserSessionRfbConstructor(mod: unknown): BrowserSessionRfbConstructor {
   if (typeof mod === "function") {
     return mod as BrowserSessionRfbConstructor;
@@ -345,24 +383,29 @@ function BrowserSessionStatusPill({
   status,
   view,
   compact = false,
+  waitingForYou = false,
 }: {
   status: BrowserSessionStatus;
   view: HostedBrowserViewState;
   compact?: boolean;
+  /** A pause waits for this person, who holds the browser, to let Octo continue. */
+  waitingForYou?: boolean;
 }) {
   if (status === "selecting") {
-    return <span className={`inline-flex h-7 shrink-0 items-center rounded-full border border-slate-300/80 bg-slate-100/80 text-xxs font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-900/70 dark:text-slate-300 ${compact ? "px-1.5" : "px-2"}`}
-      data-testid="browser-session-status" role="status" aria-live="polite">Choose session</span>;
+    return <BrowserStateBadge compact={compact}
+      data-testid="browser-session-status" role="status" aria-live="polite">Choose session</BrowserStateBadge>;
   }
   // A neutral label; the card says why in its one sentence.
   const state: BrowserChromeState =
-    view.kind === "live" ? "ready" : view.kind === "opening" ? "starting" : "off";
-  const detail = view.kind === "live" ? "Instafy's browser is open." : view.sentence;
+    view.kind === "live" ? (waitingForYou ? "waiting" : "ready") : view.kind === "opening" ? "starting" : "off";
+  const detail = state === "waiting" ? null : view.kind === "live" ? "Instafy's browser is open." : view.sentence;
   return (
     <BrowserStatusPill
       compact={compact}
       detail={detail}
       state={state}
+      // While opening, the view shows its own centered "Opening Instafy's browser…".
+      startingShownInView
       testId="browser-session-status"
     />
   );
@@ -375,15 +418,15 @@ function SharedBrowserControlOwnerPill({
 }) {
   const label = `${controlOwner.displayName} has control`;
   return (
-    <span
+    <BrowserStateBadge tone="agent"
       aria-live="polite"
-      className="inline-flex h-7 max-w-40 shrink-0 items-center rounded-full border border-violet-500/30 bg-violet-500/10 px-2 text-xxs font-medium text-violet-700 dark:text-violet-300"
+      className="max-w-40"
       data-testid="shared-browser-control-owner"
       role="status"
       title={label}
     >
       <span className="truncate">{label}</span>
-    </span>
+    </BrowserStateBadge>
   );
 }
 
@@ -397,12 +440,13 @@ function buildBrowserWebSocketUrl(params: {
   return buildBrowserOriginWebSocketUrl({ ...params, controllerBaseUrl });
 }
 
-function buildVncWebSocketUrl(params: {
+function buildVncWebSocketUrl({ viewOnly = false, ...params }: {
   endpoint: string;
   token: string;
   originId?: string | null;
+  viewOnly?: boolean;
 }): string {
-  return buildBrowserWebSocketUrl({ ...params, browserPath: "vnc" });
+  return buildBrowserWebSocketUrl({ ...params, browserPath: viewOnly ? "vnc/view" : "vnc" });
 }
 
 function buildBrowserHttpUrl(params: {
@@ -430,6 +474,7 @@ export function BrowserSessionModal({
   onViewStateChange = null,
   fillContainer = false,
   toolbarLeading,
+  locationOptions,
   transportActive = true,
   canControlBrowser = false,
   canClearBrowserData = false,
@@ -443,11 +488,11 @@ export function BrowserSessionModal({
   sharedBrowserCapabilitiesAvailable = true,
   sharedBrowserCapabilitiesUnsupported = false,
   sharedBrowserAvailableViewerKinds = DEFAULT_SHARED_BROWSER_VIEWER_KINDS,
-  sharedBrowserRoutineApprovalAvailable = false,
   humanInputIdentityKey,
   humanInputRunIds = null,
+  humanInputStoppedRunIds = null,
+  pausedPageId = null,
   currentUserId = null,
-  activeBrowserRunId = null,
   onTakeOverAgent,
   onContinueAfterHumanInput,
   sharedBrowserRfbCapabilities = null,
@@ -459,6 +504,12 @@ export function BrowserSessionModal({
   openedByPerson = true,
   spaceBusy = false,
   runApproval = null,
+  conversationId = null,
+  chatPageIds = null,
+  chatTabOpening = null,
+  anotherChatTurn = false,
+  agentArrival = null,
+  spaceHasTeammates = false,
 }: {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
@@ -489,6 +540,8 @@ export function BrowserSessionModal({
   onViewStateChange?: ((state: HostedBrowserViewKind | null) => void) | null;
   fillContainer?: boolean;
   toolbarLeading?: ReactNode;
+  /** Where the browser runs (`BrowserLocationOptions`), shown in its Options menu. */
+  locationOptions?: ReactNode;
   transportActive?: boolean;
   canControlBrowser?: boolean;
   canClearBrowserData?: boolean;
@@ -506,11 +559,17 @@ export function BrowserSessionModal({
   sharedBrowserCapabilitiesAvailable?: boolean;
   sharedBrowserCapabilitiesUnsupported?: boolean;
   sharedBrowserAvailableViewerKinds?: SupportedSharedBrowserViewerKind[];
-  sharedBrowserRoutineApprovalAvailable?: boolean;
   humanInputIdentityKey?: string;
   humanInputRunIds?: ReadonlySet<string> | null;
+  /** The chat's runs a person's Stop ended (`runIdsEndedByStop`): a pause of one of them is over. */
+  humanInputStoppedRunIds?: ReadonlySet<string> | null;
+  /**
+   * The tab of a pause that still waits for this person (openBrowserPause).
+   * Once the browser no longer lists it, the empty stage says the page has
+   * closed, and how to start over.
+   */
+  pausedPageId?: string | null;
   currentUserId?: string | null;
-  activeBrowserRunId?: string | null;
   /**
    * Take over. `agentHoldsBrowser`: the browser reports the agent's control,
    * which spans every tab, so the run is stopped from whichever tab is on
@@ -549,10 +608,43 @@ export function BrowserSessionModal({
    * (see useChatSharedBrowserApproval) and its machine, lowercased.
    */
   runApproval?: { runtimeId: string; approval: SharedBrowserApprovalState } | null;
+  /**
+   * The chat this browser view belongs to. A still picture kept from one chat
+   * never shows in another.
+   */
+  conversationId?: string | null;
+  /**
+   * The tabs this chat's view shows (chatBrowserTab.ts's `useChatViewTabs`):
+   * the chat's own tab and Octo's tabs of its turns while the browser lists
+   * them as Octo's. The stage draws a picture, and the address bar an
+   * address, only while one of them is in front; any other tab (another
+   * chat's page, or none named in front) leaves the stage blank. Its prompts
+   * are only those of these tabs. Null for a view that is not a chat's own
+   * (an older browser that cannot give a chat a tab): it shows the tab in
+   * front.
+   */
+  chatPageIds?: readonly string[] | null;
+  /** Opening this chat's own tab, including an explicit retry when that fails. */
+  chatTabOpening?: ChatBrowserTabOpening | null;
+  /**
+   * A browser turn of another chat holds the browser: the view shows none of
+   * it, not even its prompts, only that Octo is working in another chat.
+   */
+  anotherChatTurn?: boolean;
+  /**
+   * A browser turn of this chat on its way, with the site its card named:
+   * over a blank tab the stage says where Octo is going until its first page.
+   */
+  agentArrival?: BrowserTurnArrival | null;
+  /** Other people can open this space, and with it this browser's sign-ins. */
+  spaceHasTeammates?: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [containerNode, setContainerNode] = useState<HTMLDivElement | null>(null);
   const [mobileKeyboardOccupiedHeight, setMobileKeyboardOccupiedHeight] = useState(0);
+  // The toolbar's place for the touch keyboard's icon: its bar opens over the
+  // bottom of the page, and nothing floats over the page while it is closed.
+  const [mobileKeyboardTriggerSlot, setMobileKeyboardTriggerSlot] = useState<HTMLElement | null>(null);
   const dockedRootRef = useRef<HTMLElement | null>(null);
   const rfbRef = useRef<BrowserSessionRfbLike | null>(null);
   const generatedBrowserSessionId = useMemo(() => generateUUID(), []);
@@ -564,16 +656,42 @@ export function BrowserSessionModal({
   const [collaborationConnectionKey, setCollaborationConnectionKey] =
     useState<string | null>(null);
   const sharedBrowserViewportOnly = sharedBrowserChrome !== null;
-  const sharedBrowserPageId =
-    sharedBrowserChrome?.pages.find((page) => page.isActive)?.id ??
-    sharedBrowserChrome?.pages[0]?.id ??
-    null;
+  // The tab in front, when the browser names one; never its first tab in its
+  // place, which is whichever chat's page opened first.
+  const sharedBrowserActivePage =
+    sharedBrowserChrome?.pages.find((page) => page.isActive) ?? null;
+  const sharedBrowserPageId = sharedBrowserActivePage?.id ?? null;
+  // A chat's view shows only that chat's own tabs (`chatPageIds`), and none
+  // during another chat's turn: otherwise its stage is blank, with no
+  // address above it, and says what Octo is doing in one line.
+  const chatPageInFront = !sharedBrowserViewportOnly || chatPageIds === null ||
+    (sharedBrowserActivePage !== null && chatPageIds.includes(sharedBrowserActivePage.id));
+  const stageShowsPage = chatPageInFront && !anotherChatTurn;
+  // The address bar's tab list names only the chat's own tabs: another
+  // chat's page (in a team space, maybe another person's) is never listed,
+  // not even by its title, so with one tab there is no list. Over a blank
+  // stage the address bar shows no address, and its history, reload and Send
+  // page have no page to act on.
+  const shownChromePages = useMemo(() => {
+    const pages = sharedBrowserChrome?.pages ?? [];
+    const chatPages = chatPageIds === null ? pages : pages.filter((page) => chatPageIds.includes(page.id));
+    return stageShowsPage ? chatPages : chatPages.map((page) => (page.isActive ? { ...page, isActive: false } : page));
+  }, [chatPageIds, sharedBrowserChrome, stageShowsPage]);
+  // Where the page on screen is now. A still picture of it is kept only
+  // while it stays there: a picture of another address, such as the page an
+  // earlier turn left, is never shown under this one.
+  const sharedBrowserPageUrl = sharedBrowserActivePage?.url ?? null;
+  // The roster belongs to the browser, not to a tab: it stays connected while
+  // Studio's tab list is empty or reloading (a page id follows by heartbeat).
+  // Tying it to the list made a loop: a view that showed an error emptied the
+  // list, the roster closed, its absence read as "connecting", the list came
+  // back, the roster opened, and the error came back, ten times a second.
   const collaboration = useSharedBrowserCollaboration({
     active:
       isOpen &&
       transportActive &&
       !browserDataClearInFlight &&
-      Boolean(sharedBrowserPageId),
+      sharedBrowserViewportOnly,
     pageId: sharedBrowserPageId,
     sessionId: browserSessionId,
     wsUrl: collaborationWsUrl,
@@ -599,14 +717,18 @@ export function BrowserSessionModal({
     (participant) => participant.id !== collaboration.client.participantId,
   ));
   const remoteControllerPresent = remoteController !== null;
+  const selfControls = collaborationSelfOwnsControl(collaboration.client);
   useEffect(() => {
-    onPresenceChange?.({ status: presenceStatus, othersPresent, remoteController: remoteControllerPresent });
-  }, [onPresenceChange, othersPresent, presenceStatus, remoteControllerPresent]);
+    onPresenceChange?.({ status: presenceStatus, othersPresent, remoteController: remoteControllerPresent, selfControls });
+  }, [onPresenceChange, othersPresent, presenceStatus, remoteControllerPresent, selfControls]);
   useEffect(() => () => onPresenceChange?.(null), [onPresenceChange]);
   const humanOwnsBrowserControl =
     canControlBrowser && collaborationSelfOwnsControl(collaboration.client) && controlOwner.kind === "human";
   const humanInputEnabled =
     humanOwnsBrowserControl && sharedBrowserHumanInputEnabled({ controlOwner, transportActive });
+  // Input reaches the page only while the stage shows it: never a tab that is
+  // not this chat's, under a blank stage.
+  const stageInputEnabled = humanInputEnabled && stageShowsPage;
   const inputAuthorityKey = effectiveAgentControlOwner
     ? `agent:${effectiveAgentControlOwner.displayName}`
     : collaboration.client.state?.controlOwner?.kind === "human"
@@ -667,8 +789,9 @@ export function BrowserSessionModal({
   const [browserRestarting, setBrowserRestarting] = useState(false);
   const [runtimeLimitDetails, setRuntimeLimitDetails] =
     useState<HostedRuntimeLimitErrorDetails | null>(null);
+  // `viewOnly`: an RFB address is for its view-only lane (see rfbViewOnlyLane).
   const [resolvedViewerUrl, setResolvedViewerUrl] = useState<{
-    kind: SupportedSharedBrowserViewerKind; url: string | null;
+    kind: SupportedSharedBrowserViewerKind; url: string | null; viewOnly: boolean;
   } | null>(null);
   const wsUrl = resolvedViewerUrl?.url ?? null;
   const [browserInputWsUrl, setBrowserInputWsUrl] = useState<string | null>(null);
@@ -680,7 +803,7 @@ export function BrowserSessionModal({
   const webRtcConnectionRef = useRef<WebRtcBrowserConnection | null>(null);
   const webRtcProjectIdRef = useRef<string | null>(null);
   const preferRuntimeIdRef = useRef(preferRuntimeId);
-  const humanInputEnabledRef = useRef(humanInputEnabled);
+  const stageInputEnabledRef = useRef(stageInputEnabled);
   const ensureSpaceMachineRef = useRef(ensureSpaceMachine);
   const conversationRuntimeIdRef = useRef(conversationRuntimeId);
   const attachOnlyRef = useRef(attachOnly);
@@ -700,7 +823,7 @@ export function BrowserSessionModal({
   attachOnlyRef.current = attachOnly;
   openedByPersonRef.current = openedByPerson;
   preferRuntimeIdRef.current = preferRuntimeId;
-  humanInputEnabledRef.current = humanInputEnabled;
+  stageInputEnabledRef.current = stageInputEnabled;
   webRtcConnectionRef.current = webRtcConnection;
   browserOriginConnectionRef.current = browserOriginConnection;
   const [viewerOverride, setViewerOverride] =
@@ -833,10 +956,23 @@ export function BrowserSessionModal({
     frameRuntimeId, frameOriginId, sharedBrowserPageId]);
   const frameScopeRef = useRef(frameScope);
   frameScopeRef.current = frameScope;
+  // A still is shown only for the chat and the address it was taken on, so
+  // a page an earlier chat or step left never shows under another one. The
+  // surface that painted stays a source for a new still: a screencast keeps
+  // its connection while its tab moves on.
+  const stillScope = JSON.stringify([frameScope, conversationId, sharedBrowserPageUrl]);
+  const stillScopeRef = useRef(stillScope);
+  stillScopeRef.current = stillScope;
   const retainFrameRef = useRef(isOpen);
   retainFrameRef.current = isOpen && !browserDataClearInFlight;
-  const frozenFrameUrl = isOpen && capturedFrameScopeRef.current === frameScope ? capturedFrameUrl : null;
+  const frozenFrameUrl = isOpen && capturedFrameScopeRef.current === stillScope ? capturedFrameUrl : null;
   useEffect(clearRetainedBrowserFrame, [clearRetainedBrowserFrame, frameScope, isOpen]);
+  useEffect(() => {
+    if (capturedFrameScopeRef.current !== null && capturedFrameScopeRef.current !== stillScope) {
+      capturedFrameScopeRef.current = null;
+      setFrozenFrameUrl(null);
+    }
+  }, [stillScope]);
 
   // The conversation's own approval lane, keyed on its running job's machine
   // and page, stands in for this view's own poll when it is for this view's
@@ -845,11 +981,24 @@ export function BrowserSessionModal({
   // settles both.
   const viewRuntimeId = (browserOriginConnection?.runtimeId ?? selectedSessionRuntimeId)?.toLowerCase() ?? null;
   const runApprovalApplies = Boolean(runApproval) && (!viewRuntimeId || viewRuntimeId === runApproval?.runtimeId);
+  // A chat's view shows and answers only its own chat's prompts, those of a
+  // step on one of the chat's tabs, as the chat's own row keeps only its
+  // run's. The origin gives a prompt to the person who started the run in
+  // any of their chats, so another chat's prompt (its address, its fields,
+  // Deny and Allow) would show here, light this chat's Approve, and an
+  // answer here would settle that chat's step. A view that is not a chat's
+  // own keeps the prompt of the tab it shows.
+  const promptOnChatTab = useCallback(
+    (request: RuntimeSharedBrowserApprovalRequest) => chatPageIds === null || chatPageIds.includes(request.browserPageId),
+    [chatPageIds],
+  );
   const ownSharedBrowserApproval = useSharedBrowserApproval({
     // The signed origin marker/request remains authoritative even if the user
-    // switches conversations or hides the Shared transport. The endpoint is
-    // initiator-scoped, so a writable mounted surface can safely keep polling.
-    active: isOpen && canControlBrowser && !browserDataClearInFlight && !runApprovalApplies,
+    // switches views or hides the Shared transport, so a writable mounted
+    // view keeps polling. It reads the prompt of the tab in front, so only
+    // while its stage shows a tab of its chat: never during another chat's
+    // turn, nor while another chat's page is in front.
+    active: isOpen && canControlBrowser && !browserDataClearInFlight && !runApprovalApplies && stageShowsPage,
     // Prompts are raised only inside a run; with none, a slow safety read.
     runActive: spaceBusy || effectiveAgentControlOwner !== null,
     projectId: browserOriginConnection?.projectId ?? projectId,
@@ -858,6 +1007,7 @@ export function BrowserSessionModal({
     browserPageId: sharedBrowserPageId,
     originEndpoint: browserOriginConnection?.endpoint ?? null,
     originAccessToken: browserOriginConnection?.accessToken ?? null,
+    acceptsRequest: promptOnChatTab,
   });
   const sharedBrowserApproval =
     runApprovalApplies && runApproval && canControlBrowser && !browserDataClearInFlight
@@ -909,12 +1059,15 @@ export function BrowserSessionModal({
     setForcedRuntimeId(generateUUID());
     startAttempt();
   }, [attachMode, canControlBrowser, projectId, selectionScope, startAttempt]);
+  // The runtime serves RFB's view-only lane: a person who does not drive
+  // still watches the page over RFB, with their input dropped by the origin.
+  const rfbViewOnlyAvailable = sharedBrowserRfbCapabilities?.viewOnly === true;
   const permittedSharedBrowserViewerKinds = useMemo(
     () =>
-      humanOwnsBrowserControl
+      humanOwnsBrowserControl || rfbViewOnlyAvailable
         ? sharedBrowserAvailableViewerKinds
         : sharedBrowserAvailableViewerKinds.filter((kind) => kind !== "rfb"),
-    [humanOwnsBrowserControl, sharedBrowserAvailableViewerKinds],
+    [humanOwnsBrowserControl, rfbViewOnlyAvailable, sharedBrowserAvailableViewerKinds],
   );
   const requestedSharedBrowserViewerKind = viewerOverride ?? sharedBrowserViewerKind;
   const participantViewerKind = resolveSharedBrowserViewerForParticipant({
@@ -922,6 +1075,7 @@ export function BrowserSessionModal({
     available: sharedBrowserAvailableViewerKinds,
     // Hiding the surface disables input; it does not change who owns the page.
     humanOwnsControl: humanOwnsBrowserControl,
+    rfbViewOnly: rfbViewOnlyAvailable,
   });
   // The collaboration roster intentionally disconnects while hidden. Its idle
   // state must not select another renderer behind the retained view. Input and
@@ -931,11 +1085,48 @@ export function BrowserSessionModal({
     retainedViewerRef.current = { scope: frameScope, kind: participantViewerKind };
   }
   const activeSharedBrowserViewerKind = transportActive ? participantViewerKind : retainedViewerRef.current.kind;
+  // RFB for a person who does not drive (Octo, or another person, does): the
+  // view-only lane, which follows the tab Octo works in. Like the driver's
+  // lane, it is open only while the view is shown.
+  const rfbViewOnlyLane = transportActive &&
+    activeSharedBrowserViewerKind === "rfb" && rfbViewOnlyAvailable && !humanInputEnabled;
+  const rfbViewOnlyLaneRef = useRef(rfbViewOnlyLane);
+  rfbViewOnlyLaneRef.current = rfbViewOnlyLane;
+  // RFB and WebRTC send the browser's whole screen, whatever tab is in front,
+  // with no page of their own, so someone else in control (another person,
+  // or this person's other window) can bring another tab forward before the
+  // tab list is read again. Their view says which tab it shows: while that
+  // is none of the chat's tabs, or it names none, the stage draws no
+  // picture, and none is kept as the chat's.
+  const collaborationOwner = collaboration.client.connectionStatus === "connected"
+    ? collaboration.client.state?.controlOwner ?? null
+    : null;
+  const remoteHumanPageId = collaborationOwner?.kind === "human" && collaboration.client.participantId &&
+    collaborationOwner.participantId !== collaboration.client.participantId
+    ? collaboration.client.state?.participants.find((participant) => participant.id === collaborationOwner.participantId)?.pageId ?? null
+    : undefined;
+  const screenShowsAnotherTab = (activeSharedBrowserViewerKind === "rfb" || activeSharedBrowserViewerKind === "webrtc") &&
+    sharedBrowserViewportOnly &&
+    chatPageIds !== null && remoteHumanPageId !== undefined &&
+    (remoteHumanPageId === null || !chatPageIds.includes(remoteHumanPageId));
+  const screenShowsAnotherTabRef = useRef(screenShowsAnotherTab);
+  screenShowsAnotherTabRef.current = screenShowsAnotherTab;
+  // The view asks for a picture only while its stage draws the chat's page.
+  // Otherwise (another chat's turn, a tab that is none of the chat's in
+  // front, or with RFB or WebRTC someone else in control showing another
+  // tab) no viewer is connected, so no frame of another chat's page reaches
+  // this view, not even under a hidden surface. No still is taken then
+  // either: a whole-screen picture may already show that other tab.
+  const stageDrawsChatPage = stageShowsPage && !screenShowsAnotherTab;
+  const stageDrawsChatPageRef = useRef(stageDrawsChatPage);
+  stageDrawsChatPageRef.current = stageDrawsChatPage;
   const sharedBrowserConnectionPageId =
     activeSharedBrowserViewerKind === "rfb" ? null : sharedBrowserPageId;
   // URL resolution follows renderer selection in an effect. Never mount the
-  // newly selected protocol with the previous renderer's URL in between.
-  const resolvedSharedBrowserViewerKind = resolvedViewerUrl?.kind === activeSharedBrowserViewerKind
+  // newly selected protocol with the previous renderer's URL in between, nor
+  // one RFB lane with the other's: control changing hands switches the lane.
+  const resolvedSharedBrowserViewerKind = resolvedViewerUrl?.kind === activeSharedBrowserViewerKind &&
+    (activeSharedBrowserViewerKind !== "rfb" || resolvedViewerUrl.viewOnly === rfbViewOnlyLane)
     ? activeSharedBrowserViewerKind : null;
   // The viewer this render mounts (its kind and URL), or null when none is.
   const mountedViewerTargetRef = useRef<string | null>(null);
@@ -951,21 +1142,24 @@ export function BrowserSessionModal({
   // Instafy's browser on the space's own machine never takes over another
   // machine's slot, so attach mode has no limit takeover.
   const limitReached = !attachMode && limitDetails.limitReached;
-  const blockerRuntimeLabel =
-    limitDetails.blockerRuntimeLabel ?? "Active runtime";
+  // The blocker is a hosted machine. It is quoted by a name of its own; with
+  // only the generic one (the stored "Hosted Runtime", or no name) it is "a
+  // hosted machine".
+  const blockerMachineName = hostedMachineOwnName(limitDetails.blockerRuntimeLabel);
+  const blockerMachineCopy = blockerMachineName ? `“${blockerMachineName}”` : "A hosted machine";
   const blockerProjectLabel = limitDetails.blockerProjectLabel?.trim() || null;
   const blockerProjectCopy = blockerProjectLabel
-    ? `“${blockerRuntimeLabel}” is running in “${blockerProjectLabel}”.`
+    ? `${blockerMachineCopy} is running in “${blockerProjectLabel}”.`
     : limitDetails.blockerProjectId
-      ? `“${blockerRuntimeLabel}” is running in another space.`
+      ? `${blockerMachineCopy} is running in another space.`
       : null;
   const runtimeSlotSummary =
     typeof limitDetails.activeCount === "number" &&
     typeof limitDetails.maxActiveCount === "number"
       ? limitDetails.maxActiveCount === 1
-        ? "The team's Instafy Cloud runtime is already in use."
-        : `All ${limitDetails.maxActiveCount} Instafy Cloud runtimes for this team are in use.`
-      : "All Instafy Cloud runtime slots are in use.";
+        ? "This team's hosted machine is already in use."
+        : `All ${limitDetails.maxActiveCount} hosted machines for this team are in use.`
+      : "All hosted machines for this team are in use.";
   const hasTakeoverBlocker = !attachMode && Boolean(limitDetails.blockerRuntimeId);
   const setContainerElement = useCallback((node: HTMLDivElement | null) => {
     containerRef.current = node;
@@ -1022,6 +1216,11 @@ export function BrowserSessionModal({
     transportActive,
   });
   const expandedViewportStyle = useExpandedBrowserViewport(isOpen && renderFullscreen);
+  // While the view's address bar waits for the browser's controls, the bar
+  // standing in its place keeps toasts below it, at its height: a toast on
+  // screen sits clear of it from the view's first frame and stays put when
+  // the address bar comes (before, it drew over this bar, then moved down).
+  const startingBarToastClearance = useToastClearanceRef<HTMLDivElement>(fillContainer);
   const isInlineDocked = presentation === "docked" && !renderFullscreen;
   const shouldViewportCollapseDocked =
     isInlineDocked && !fillContainer && (viewportHeight < 760 || smallViewport);
@@ -1043,6 +1242,16 @@ export function BrowserSessionModal({
   const viewLive = viewState.kind === "live";
   const viewKindRef = useRef(viewState.kind);
   viewKindRef.current = viewState.kind;
+  // Back in a chat whose browser this page showed before, restored rather
+  // than opened by a press, with no turn of the chat on its way: the view
+  // finds that browser again in a moment. For that moment it says nothing,
+  // neither "Opening Instafy's browser…" nor "Starting…", as nothing is
+  // starting; only when finding it takes longer does it say it is opening,
+  // as a picture on its way does (RECONNECTING_GRACE_MS).
+  const reattaching = isOpen && !openedByPerson && hasConnectedHint && agentArrival === null &&
+    failure === null && viewState.kind === "opening" && !machineStartSlow && !browserRestarting;
+  const reattachTakesLong = useSustainedFlag(reattaching, RECONNECTING_GRACE_MS);
+  const quietReattach = reattaching && !reattachTakesLong;
   const shouldCollapseDocked =
     displayStatus !== "selecting" &&
     (shouldUseDesktopDockedCard || (shouldViewportCollapseDocked && displayStatus !== "connected"));
@@ -1050,7 +1259,7 @@ export function BrowserSessionModal({
   // the AI cursor and caption what it's doing. Gated to match where the overlay
   // renders (connected and not collapsed) so a hidden/collapsed session doesn't
   // keep polling. Uses the same runtime the VNC stream resolved to.
-  const { actions: browserActions, latestClick: browserLatestClick } = useBrowserSessionActions({
+  const { actions: browserActions, latestClick: browserLatestClick, logSeq: browserLogSeq } = useBrowserSessionActions({
     enabled:
       isOpen &&
       !browserDataClearInFlight &&
@@ -1064,22 +1273,81 @@ export function BrowserSessionModal({
     // Only the agent writes the log: tail it every second only while it may.
     agentActive: spaceBusy || effectiveAgentControlOwner !== null,
   });
+  // The caption of Octo's latest step shows only while Octo holds the
+  // browser, and only for steps of this hold: never a step an earlier turn
+  // left in the log, and never once the turn has ended. The floor is the
+  // newest step in the log before the hold, or, when this view first reads
+  // the log during the hold (it opened then), the newest step it found.
+  const agentActionFloorRef = useRef<number | null>(null);
+  if (!effectiveAgentControlOwner || agentActionFloorRef.current === null) {
+    agentActionFloorRef.current = browserLogSeq ?? null;
+  }
+  const agentActionFloor = agentActionFloorRef.current;
+  // The ticker keys on its latest action, which filtering keeps as the same
+  // object, so a re-render does not re-arm it.
+  const agentTurnActions = effectiveAgentControlOwner && agentActionFloor !== null
+    ? browserActions.filter((action) => action.seq > agentActionFloor)
+    : [];
+  const sharedBrowserPageOrigin =
+    browserPageOrigin(sharedBrowserChrome?.pages.find((page) => page.id === sharedBrowserPageId)?.url);
+  const sharedHumanInputRequest = selectSharedBrowserHumanInput(
+    browserActions, currentUserId, sharedBrowserPageId, sharedBrowserPageOrigin, humanInputRunIds,
+  );
+  const browserHumanInputIdentity =
+    `${humanInputIdentityKey ?? ""}:${browserSessionId}:${forcedRuntimeId ?? preferRuntimeId}:${sharedBrowserPageId}`;
+  // The pause this view last showed on this page. A pause outlasts its
+  // request, as its row does: the sign-in goes to another site, the request
+  // runs out, and a view behind Chat reads no log.
+  const shownPauseRef = useRef<{ identity: string; request: NonNullable<typeof sharedHumanInputRequest> } | null>(null);
+  if (sharedHumanInputRequest) {
+    shownPauseRef.current = { identity: browserHumanInputIdentity, request: sharedHumanInputRequest };
+  }
+  const shownPause = shownPauseRef.current?.identity === browserHumanInputIdentity ? shownPauseRef.current.request : null;
+  // A Stop ended the turn that paused: its pause ends with it, here and on
+  // the page, and the chat's Continue under the stopped turn is the way on.
+  const stoppedPause = sharedBrowserHumanInputStopped(shownPause, humanInputStoppedRunIds) ? shownPause : null;
+  useEndStoppedBrowserPause({
+    // The outlines are on the pause's own site: a page that has gone on to
+    // another has none, and is sent nothing.
+    request: stoppedPause?.origin === sharedBrowserPageOrigin ? stoppedPause : null,
+    projectId,
+    browserSessionId,
+    preferRuntimeId: forcedRuntimeId ?? preferRuntimeId,
+  });
   const browserHumanInputOptions = {
-    identityKey: `${humanInputIdentityKey ?? ""}:${browserSessionId}:${forcedRuntimeId ?? preferRuntimeId}:${sharedBrowserPageId}`,
-    request: selectSharedBrowserHumanInput(
-      browserActions, currentUserId, sharedBrowserPageId,
-      browserPageOrigin(sharedBrowserChrome?.pages.find((page) => page.id === sharedBrowserPageId)?.url),
-      humanInputRunIds,
-    ),
+    identityKey: browserHumanInputIdentity,
+    request: sharedHumanInputRequest,
+    stoppedHandoffId: stoppedPause?.handoffId ?? null,
     canTakeOver: transportActive && canControlBrowser && Boolean(effectiveAgentControlOwner && onTakeOverAgent),
     humanControlConfirmed: humanInputEnabled,
     canContinue: transportActive && Boolean(onContinueAfterHumanInput),
+    // Nobody holds the browser (after Release, say): Let Octo continue takes
+    // control first, with Take control's call.
+    takeControl: transportActive && canControlBrowser && effectiveAgentControlOwner === null &&
+      collaboration.client.state !== null && collaboration.client.state.controlOwner === null &&
+      collaborationSelfParticipant(collaboration.client)?.canControl === true
+      ? () => collaboration.takeControl()
+      : null,
     onTakeOver: async () => onTakeOverAgent
       ? onTakeOverAgent({ agentHoldsBrowser: effectiveAgentControlOwner !== null })
       : false,
     onContinue: async (message: string) => onContinueAfterHumanInput ? onContinueAfterHumanInput(message) : false,
   };
   const browserHumanInputState = useBrowserHumanInput(browserHumanInputOptions);
+  // A pause that asked this person for something (a sign-in, a code, a cookie
+  // notice): a take-over they chose asks them for nothing. It outlasts its
+  // request, as its row does (a sign-in may go to another site, and the
+  // request runs out), and is over once the row is, or once Octo drives
+  // again because they wrote to it instead.
+  const pauseAskedRef = useRef<string | null>(null);
+  if (browserHumanInputState.request) {
+    pauseAskedRef.current = browserHumanInputOptions.identityKey;
+  } else if (!browserHumanInputState.active || effectiveAgentControlOwner !== null) {
+    pauseAskedRef.current = null;
+  }
+  const pauseAsked = pauseAskedRef.current === browserHumanInputOptions.identityKey;
+  // A sign-in in this browser stays in the space's one browser profile.
+  const signInNote = sharedBrowserSignInNote(spaceHasTeammates);
   // The pages the agent is reading while it holds this browser: its own tabs
   // and the tab its run is bound to. Take over there is the same action as
   // the toolbar's, and the origin's runtime-wide agent marker it ends covers
@@ -1098,6 +1366,7 @@ export function BrowserSessionModal({
         ? "connected"
       : "connecting"
     : null;
+  const compactRecovery = collapsedCardMode === "error" || collapsedCardMode === "limit";
   const renderCollapsedConnectedIntoShelf =
     shouldUseDesktopDockedCard &&
     collapsedCardMode === "connected" &&
@@ -1156,7 +1425,10 @@ export function BrowserSessionModal({
   }, [forceViewportFullscreenDocked]);
   const freezeCurrentBrowserFrame = useCallback(() => {
     const frameScope = frameScopeRef.current;
-    if (!retainFrameRef.current ||
+    // Never while the stage draws none of the chat's page: when a viewer
+    // closes because someone else in control brought another tab forward,
+    // its last whole-screen picture may already be that tab.
+    if (!retainFrameRef.current || !stageDrawsChatPageRef.current ||
         paintedFrameScopeRef.current !== frameScope || browserDataClearInFlightRef.current) return;
     // A fallback can mount a new blank surface for the same page. Only the
     // exact renderer that supplied pixels may replace the retained picture.
@@ -1183,7 +1455,7 @@ export function BrowserSessionModal({
     try {
       context.drawImage(surface, 0, 0, width, height);
       const url = snapshot.toDataURL("image/jpeg", 0.78);
-      capturedFrameScopeRef.current = frameScope;
+      capturedFrameScopeRef.current = stillScopeRef.current;
       setFrozenFrameUrl(url);
     } catch {
       // A frozen frame is a visual optimization; transport fallback still works
@@ -1435,8 +1707,8 @@ export function BrowserSessionModal({
       fail(
         "notice",
         message
-          ? `Unable to stop the blocking runtime. ${message}`
-          : "Unable to stop the blocking runtime.",
+          ? `Couldn't stop the blocking machine. ${message}`
+          : "Couldn't stop the blocking machine.",
       );
       setRuntimeLimitDetails(null);
     } finally {
@@ -1550,7 +1822,6 @@ export function BrowserSessionModal({
       const statusEntries = Array.isArray(statusSnapshot?.runtimes) ? statusSnapshot.runtimes : [];
       if (!statusSnapshot) {
         fail("failed", "Could not discover Shared sessions. Refresh sessions to retry.");
-        setSessionChooserOpen(sessionControlsVisibleRef.current);
         setSessionChoices({ scope: selectionScope, candidates: [], loading: false, error: "Session discovery is unavailable; no new browser was started." });
         return;
       }
@@ -1649,7 +1920,11 @@ export function BrowserSessionModal({
             fail("notice", message);
           }
           setSessionChoices({ scope: selectionScope, candidates, loading: false, error: message });
-          setSessionChooserOpen(sessionControlsVisibleRef.current);
+          // A browser this open did not name, or one that is gone: the
+          // choice is the only way on, so Browser options opens with it. An
+          // open that names a live machine (a press on a card, or Studio
+          // opening one by itself) is selected above and never gets here.
+          if (selection.kind !== "new") setSessionChooserOpen(sessionControlsVisibleRef.current);
           return;
         }
         if (selection.kind === "selected") {
@@ -1682,7 +1957,7 @@ export function BrowserSessionModal({
         // Studio opened this by itself, or it reconnects by itself: it never
         // ensures a browser runtime.
         releaseBrowserRuntimeClaim();
-        fail("off", "no browser runtime is running; nothing starts one by itself");
+        fail("off", "no machine with a browser is running; nothing starts one by itself");
         return;
       }
 
@@ -1864,14 +2139,14 @@ export function BrowserSessionModal({
             return;
           }
           const message = err instanceof Error ? err.message : String(err);
-          fail("failed", message || "Unable to start a runtime for the browser session.");
+          fail("failed", message || "Couldn't start a hosted machine for Shared Browser.");
           setRuntimeLimitDetails(hostedRuntimeLimitDetailsFromError(err));
           return;
         }
       }
 
       if (!runtimeId) {
-        fail("failed", "Browser session is unavailable (runtime id missing).");
+        fail("failed", "Browser session is unavailable (machine id missing).");
         return;
       }
 
@@ -1902,7 +2177,7 @@ export function BrowserSessionModal({
         return;
       }
       if (!originId) {
-        fail("failed", "Browser session is unavailable (runtime origin not ready yet).");
+        fail("failed", "Browser session is unavailable (its machine isn't ready yet).");
         return;
       }
       // The machine started again under a new origin: the connection this
@@ -2105,12 +2380,25 @@ export function BrowserSessionModal({
 
   useEffect(() => {
     const connection = browserOriginConnection;
+    // WebRTC sends the browser's whole screen, as RFB does, so like RFB it is
+    // connected only while the view is shown: behind Chat nobody sees which
+    // tab is in front. A still of the chat's page stands in until it is back.
+    // A screencast asks for the chat's page alone, so it keeps its picture.
+    const wholeScreenBehindChat = activeSharedBrowserViewerKind === "webrtc" && !transportActive;
     if (
       !isOpen ||
       browserDataClearInFlight ||
       !connection ||
-      !activeSharedBrowserViewerKind
+      !activeSharedBrowserViewerKind ||
+      // No picture while the stage draws no page of the chat: the viewer
+      // closes, and connects again once the chat's page is in front.
+      !stageDrawsChatPage ||
+      wholeScreenBehindChat
     ) {
+      if (wholeScreenBehindChat) freezeCurrentBrowserFrame();
+      // A picture closed because the stage draws none of the chat's page
+      // (another chat's turn) is not held: the chat's next one is its first.
+      if (!stageDrawsChatPage) paintedFrameScopeRef.current = null;
       setResolvedViewerUrl(null);
       setBrowserInputWsUrl(null);
       setWebRtcConnection(null);
@@ -2144,6 +2432,7 @@ export function BrowserSessionModal({
               endpoint: connection.endpoint,
               token: connection.accessToken,
               originId: connection.originId,
+              viewOnly: rfbViewOnlyLane,
             });
 
     runtimeDebugLog("browser-session:resolved-ws-url", {
@@ -2175,7 +2464,11 @@ export function BrowserSessionModal({
       setStatus("connecting");
       setFailure(null);
     }
-    setResolvedViewerUrl({ kind: activeSharedBrowserViewerKind, url });
+    setResolvedViewerUrl({
+      kind: activeSharedBrowserViewerKind,
+      url,
+      viewOnly: activeSharedBrowserViewerKind === "rfb" && rfbViewOnlyLane,
+    });
     setBrowserInputWsUrl(inputUrl);
 
     if (activeSharedBrowserViewerKind === "webrtc") {
@@ -2202,9 +2495,25 @@ export function BrowserSessionModal({
     browserOriginConnection,
     browserDataClearInFlight,
     canControlBrowser,
+    freezeCurrentBrowserFrame,
     isOpen,
+    rfbViewOnlyLane,
     sharedBrowserConnectionPageId,
+    stageDrawsChatPage,
+    transportActive,
   ]);
+  // Without a page of the chat to draw, the view asks for no picture: once it
+  // has its connection it is open, with a blank stage or "Octo is working in
+  // another chat", never "Opening Instafy's browser…" for a picture it does
+  // not want. That never counts as a picture drawn: a view that has drawn
+  // none says "Opening Instafy's browser…" while the chat's first one loads,
+  // never "Reconnecting…".
+  const pictureWithheld = isOpen && !browserDataClearInFlight && browserOriginConnection !== null &&
+    activeSharedBrowserViewerKind !== null && !stageDrawsChatPage;
+  useEffect(() => {
+    if (!pictureWithheld || status !== "connecting") return;
+    setStatus("connected");
+  }, [pictureWithheld, status]);
 
   // The grant refresh does not run while the view shows an error (each
   // error drops the connection anyway).
@@ -2328,9 +2637,13 @@ export function BrowserSessionModal({
   ]);
 
   // Once this browser has its connection, the wait for its roster (which
-  // says which viewer this participant may use) is bounded.
+  // says which viewer this participant may use) is bounded. The roster
+  // connects only while the view is on screen, so the wait runs only then: a
+  // view Studio opened by itself with the person in Chat stays opening while
+  // the card's turn goes on there.
   const viewerWaiting =
     isOpen &&
+    transportActive &&
     !browserDataClearInFlight &&
     activeSharedBrowserViewerKind === null &&
     sharedBrowserCapabilitiesResolved &&
@@ -2371,13 +2684,23 @@ export function BrowserSessionModal({
       setFailure(null);
       return;
     }
+    if (sharedBrowserCapabilitiesAvailable && canControlBrowser && remoteControllerPresent) {
+      // Octo or another person drives a browser whose only viewer is the
+      // controller's own lane. The browser is open and working; this person
+      // has no picture until control comes back, so the view stays live with
+      // the last frame and says who has control (Take over), as it does over
+      // a picture.
+      setStatus("connected");
+      setFailure(null);
+      return;
+    }
     if (sharedBrowserCapabilitiesAvailable && canControlBrowser) {
       // Its roster is known: the person can ask for control with the
       // collaboration controls, so the connection stays.
       setStatus("error");
       setFailure({
         kind: "notice",
-        reason: "This runtime's RFB renderer is available only to the current controller. Request control to view and interact with it.",
+        reason: "This browser shows its page only to the person in control. Take control to see and use it.",
       });
       return;
     }
@@ -2392,7 +2715,7 @@ export function BrowserSessionModal({
         kind: "notice",
         reason: sharedBrowserCapabilitiesUnsupported
           ? "This Shared Browser viewer requires a newer version of Instafy."
-          : "This Shared Browser runtime does not provide a safe view-only renderer.",
+          : "This Shared Browser doesn't offer a safe view-only mode.",
       });
     }
   }, [
@@ -2404,6 +2727,7 @@ export function BrowserSessionModal({
     dropConnection,
     fail,
     isOpen,
+    remoteControllerPresent,
     sharedBrowserCapabilitiesAvailable,
     sharedBrowserCapabilitiesResolved,
     sharedBrowserCapabilitiesUnsupported,
@@ -2528,6 +2852,20 @@ export function BrowserSessionModal({
     return () => window.clearTimeout(timer);
   }, [fail, projectId, reconnectingShown]);
 
+  // On screen only once the picture has been gone for the grace period, and
+  // only over a picture of the chat's page this view drew (or its still): its
+  // first picture (after a reload, another chat's turn or a switch to another
+  // of its tabs) is never a reconnect, even when its first frame takes long
+  // or fails. Over the blank stage the view says then that it is opening, as
+  // a view does before its first picture, so it never stays blank and silent.
+  const pictureOnItsWay = !shouldCollapseDocked && viewLive && status === "connecting";
+  const holdsChatPicture = paintedFrameScopeRef.current === frameScope || Boolean(frozenFrameUrl && stageShowsPage);
+  const reconnectingNoteShown = useSustainedFlag(pictureOnItsWay && holdsChatPicture, RECONNECTING_GRACE_MS);
+  const firstPictureOpeningShown = useSustainedFlag(
+    pictureOnItsWay && stageDrawsChatPage && !holdsChatPicture,
+    RECONNECTING_GRACE_MS,
+  );
+
   // The card on a chat message says what this browser says.
   const shownError = isOpen && error ? viewState.sentence : null;
   useEffect(() => {
@@ -2619,7 +2957,7 @@ export function BrowserSessionModal({
       return;
     }
 
-    if (!humanInputEnabled) {
+    if (!humanInputEnabled && !rfbViewOnlyLane) {
       return;
     }
 
@@ -2639,12 +2977,16 @@ export function BrowserSessionModal({
 
     void (async () => {
       try {
-        const mod = await import("@novnc/novnc/lib/rfb");
+        const mod = await loadBrowserRfbModule();
         if (cancelled) {
           return;
         }
         const RFB = resolveBrowserSessionRfbConstructor(mod);
         rfb = new RFB(container, wsUrl, {});
+        // noVNC fills its screen with dark grey around the page; the stage
+        // under it follows the theme (BROWSER_LIVE_STAGE_CLASS), so the bands
+        // a page leaves above and below it on a phone are light in light mode.
+        rfb.background = "transparent";
         rfbRef.current = rfb;
         const markFrameConnected = () => {
           setHasConnectedOnce(true);
@@ -2655,11 +2997,13 @@ export function BrowserSessionModal({
         disposeFrameObserver = observeBrowserRfbFrames(rfb, () => {
           if (cancelled || !retainFrameRef.current || browserDataClearInFlightRef.current) return;
           painted = true;
-          paintedFrameScopeRef.current = frameScopeRef.current;
+          // A picture of a tab someone else brought forward is never kept as
+          // the chat's page (screenShowsAnotherTab).
+          paintedFrameScopeRef.current = screenShowsAnotherTabRef.current ? null : frameScopeRef.current;
           paintedFrameSurfaceRef.current = rfb?._canvas ?? null;
           markFrameConnected();
         }, () => `${framePaintEpochRef.current}:${frameScopeRef.current}`);
-        applySharedBrowserRfbHumanInput(rfb, humanInputEnabledRef.current);
+        applySharedBrowserRfbHumanInput(rfb, stageInputEnabledRef.current);
         const scaledResizeInstalled = installBrowserRfbScaledResize(rfb, {
           renderScale: rfbRenderScale,
           maxFramebufferPixels: rfbMaxFramebufferPixels,
@@ -2667,7 +3011,9 @@ export function BrowserSessionModal({
         if (!scaledResizeInstalled && rfbRenderScale > 1) {
           throw new Error("Unable to initialize the HiDPI Shared Browser viewer.");
         }
-        applyBrowserViewportMode(rfb, viewportMode, sharedBrowserViewportOnlyRef.current);
+        // A viewer never resizes the screen the driver uses: the view-only
+        // lane scales the picture to fit instead.
+        applyBrowserViewportMode(rfb, viewportMode, sharedBrowserViewportOnlyRef.current && !rfbViewOnlyLane);
         const initialRect = container.getBoundingClientRect();
         const initialFramebuffer = resolveBrowserRfbFramebufferSize({
           logicalWidth: initialRect.width,
@@ -2791,6 +3137,7 @@ export function BrowserSessionModal({
     presentation,
     rfbMaxFramebufferPixels,
     rfbRenderScale,
+    rfbViewOnlyLane,
     scheduleReconnectAttempt,
     resolvedSharedBrowserViewerKind,
     connectAttempt,
@@ -2799,8 +3146,8 @@ export function BrowserSessionModal({
   ]);
 
   useLayoutEffect(() => {
-    applySharedBrowserRfbHumanInput(rfbRef.current, humanInputEnabled);
-    if (!humanInputEnabled) {
+    applySharedBrowserRfbHumanInput(rfbRef.current, stageInputEnabled);
+    if (!stageInputEnabled) {
       const activeElement = document.activeElement;
       if (
         activeElement instanceof HTMLElement &&
@@ -2809,7 +3156,7 @@ export function BrowserSessionModal({
         activeElement.blur();
       }
     }
-  }, [containerNode, humanInputEnabled]);
+  }, [containerNode, stageInputEnabled]);
 
   useEffect(() => {
     if (!isOpen || !transportActive || !sharedBrowserPageId || !containerNode) {
@@ -2880,7 +3227,8 @@ export function BrowserSessionModal({
       }
       try {
         if (sharedBrowserViewportOnly) {
-          applyBrowserViewportMode(rfb, viewportMode, true);
+          // The view-only lane never resizes the screen the driver uses.
+          applyBrowserViewportMode(rfb, viewportMode, !rfbViewOnlyLaneRef.current);
         } else if (viewportMode === "fit") {
           // noVNC recalculates viewport scaling when this flag is toggled.
           rfb.scaleViewport = false;
@@ -2945,11 +3293,11 @@ export function BrowserSessionModal({
       return;
     }
     try {
-      applyBrowserViewportMode(rfb, viewportMode, sharedBrowserViewportOnly);
+      applyBrowserViewportMode(rfb, viewportMode, sharedBrowserViewportOnly && !rfbViewOnlyLane);
     } catch {
       // ignore viewport mode updates when session is reconnecting
     }
-  }, [isOpen, sharedBrowserViewportOnly, viewportMode]);
+  }, [isOpen, rfbViewOnlyLane, sharedBrowserViewportOnly, viewportMode]);
 
   const handleCdpScreencastConnected = useCallback(() => {
     if (browserDataClearInFlightRef.current) {
@@ -3094,177 +3442,137 @@ export function BrowserSessionModal({
     [fail, fallBackFromViewer],
   );
 
+  // While the view reconnects, its surface keeps what it last drew. That is
+  // kept on screen only when it was drawn with the chat's page in front as it
+  // is now (`paintedFrameScopeRef`); a picture of another tab, such as
+  // another chat's page shown before, is dropped, and only a still of the
+  // page in front (frozenFrameUrl, kept for that page alone) stands in.
+  const heldPictureIsChats = paintedFrameScopeRef.current === frameScope;
+  const liveSurfaceShown = stageDrawsChatPage &&
+    (heldPictureIsChats || !(status === "connecting" && displayStatus === "connected"));
+  // While Octo drives, the stage shows the page it is on: the live picture
+  // (a viewer that may watch, such as RFB's view-only lane), else a still
+  // of that same page, else one plain line saying where Octo is. Never an
+  // empty black stage.
+  const agentPictureShown = (stageShowsPage && Boolean(frozenFrameUrl)) ||
+    (liveSurfaceShown && activeSharedBrowserViewerKind !== null && displayStatus === "connected");
+  const agentPage = effectiveAgentControlOwner
+    ? agentReadingPages.find((page) => page.id === sharedBrowserPageId) ?? agentReadingPages[0] ?? null
+    : null;
+  // Over a blank stage, or the blank tab a turn of this chat is on its way
+  // to: where Octo is going, or that it is working in another chat.
+  const agentArrivalNote = viewLive
+    ? browserArrivalNote(agentArrival, stageShowsPage ? sharedBrowserActivePage : null,
+      effectiveAgentControlOwner?.displayName ?? "Octo", { anotherChatTurn })
+    : null;
+  // A page that has not arrived yet is one Octo is opening, as the row of
+  // pages above says.
+  const agentWhereabouts = effectiveAgentControlOwner && viewLive && !agentPictureShown && !agentArrivalNote
+    ? agentPage
+      ? browserPageAnswered(agentPage)
+        ? `${effectiveAgentControlOwner.displayName} is on ${browserReadingHost(agentPage)}`
+        : `${effectiveAgentControlOwner.displayName} is opening ${browserReadingHost(agentPage)}…`
+      : `${effectiveAgentControlOwner.displayName} is using the browser`
+    : null;
+  // A blank tab in front, with nobody on the way to a page: the stage says so
+  // in its own colours, never with the browser's white blank page. Not a tab
+  // listed with no address: it is on its way to a page, which may have
+  // arrived already, and a cover over it took the person's first click.
+  const blankPageShown = viewLive && stageShowsPage && sharedBrowserActivePage !== null &&
+    browserSessionPageIsBlank(sharedBrowserActivePage) && !agentArrivalNote && !agentWhereabouts;
+  // A pause that still waits for this person, on a tab the browser no longer
+  // lists: the browser stopped, and its tabs went with it. The empty stage
+  // says so, and how to start over, rather than only that no page is open.
+  const pausedPageClosed = pausedPageId !== null && sharedBrowserChrome !== null && sharedBrowserChrome.resolved &&
+    !sharedBrowserChrome.pages.some((page) => page.id === pausedPageId);
+  // Around a live page the stage follows the theme like the chrome above it
+  // and the composer below: black under a page in light mode read as dark
+  // chrome on a phone, where the page leaves bands above and below it.
+  // Without this chat's page, use the same neutral surface as other recovery states.
   const viewportSurfaceClass =
-    viewLive
-      ? "bg-black"
+    viewLive && stageShowsPage && !agentWhereabouts
+      ? BROWSER_LIVE_STAGE_CLASS
       : "bg-slate-100 dark:bg-slate-950";
-  const disconnectedCardClass =
-    "border border-slate-200 bg-white text-left text-slate-700 dark:border-[color:var(--color-studio-dark-panel-border)] dark:bg-[var(--color-studio-dark-panel)] dark:text-slate-200";
-  const compactCardBody = shouldCollapseDocked ? (
-    <div
-      className={[
-        "absolute inset-0 rounded-[1.35rem] border shadow-sm",
-        collapsedCardMode === "limit"
-          ? "border-amber-300/70 bg-amber-50/90 dark:border-amber-500/30 dark:bg-amber-500/10"
-          : collapsedCardMode === "error"
-            ? "border-rose-200/80 bg-rose-50/90 dark:border-rose-500/30 dark:bg-rose-500/10"
-            : "border-slate-200/70 bg-white/96 dark:border-slate-800 dark:bg-slate-950/95",
-      ].join(" ")}
+  // The row of pages Octo reads, with its one Take over, above the stage.
+  const readingRowShown = !shouldCollapseDocked && fillContainer && sharedBrowserChrome !== null &&
+    viewLive && !anotherChatTurn && effectiveAgentControlOwner !== null && agentReadingPages.length > 0;
+  const readingRowCanTakeOver = browserHumanInputOptions.canTakeOver &&
+    (!browserHumanInputState.active || browserHumanInputState.busy === "takeover");
+  const recoveryRuntimeLimit = error && limitReached ? {
+    summary: runtimeSlotSummary,
+    blockerProjectCopy,
+    busy: runtimeLimitActionBusy,
+    onTakeOver: hasTakeoverBlocker ? handleRuntimeLimitTakeover : undefined,
+  } : undefined;
+  const compactCardBody = shouldCollapseDocked ? compactRecovery ? (
+    <BrowserSessionRecovery presentation="compact" viewState={viewState} reason={error}
+      runtimeLimit={recoveryRuntimeLimit} onRetry={retryConnection} onHide={closeBrowserSession} />
+  ) : (
+    <Surface
+      tone="default"
+      radius="2xl"
+      shadow="none"
+      className="absolute inset-0 flex items-center"
       data-testid="browser-session-collapsed-card"
     >
-          {collapsedCardMode === "limit" ? (
-            <div className="space-y-3 px-3.5 py-3">
-              <div className="min-w-0 space-y-1">
-                <Text as="p" variant="bodyStrong" tone="primary">
-                  Cloud runtime already in use
-                </Text>
-                <Text as="p" variant="caption" tone="muted" className="leading-snug">
-                  {runtimeSlotSummary}
-                </Text>
-                {blockerProjectCopy ? (
-                  <Text as="p" variant="caption" tone="muted" className="leading-snug">
-                    {blockerProjectCopy}
-                  </Text>
-                ) : null}
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {hasTakeoverBlocker ? (
-                  <Button
-                    onPress={handleRuntimeLimitTakeover}
-                    variant="primary"
-                    size="sm"
-                    radius="full"
-                    isDisabled={runtimeLimitActionBusy}
-                  >
-                    {runtimeLimitActionBusy ? "Opening here..." : "Stop and open here"}
-                  </Button>
-                ) : null}
-                <Button
-                  onPress={retryConnection}
-                  variant="ghost"
-                  size="sm"
-                  radius="full"
-                  isDisabled={runtimeLimitActionBusy}
-                >
-                  Try again
-                </Button>
-              </div>
-            </div>
-          ) : collapsedCardMode === "error" ? (
-            <div className="space-y-3 px-3.5 py-3" data-view-state={viewState.kind}>
-              <BrowserUnavailableNotice sentence={viewState.sentence ?? ""} reason={error} compact />
-              <div className="flex items-center gap-2">
-                {viewState.action ? (
-                  <Button onPress={retryConnection} variant="ghost" size="sm" radius="full">
-                    {viewState.action}
-                  </Button>
-                ) : null}
-                <Button onPress={closeBrowserSession} variant="ghost" size="sm" radius="full">
-                  Hide
-                </Button>
-              </div>
-            </div>
-          ) : collapsedCardMode === "connecting" ? (
-            <div
-              className="flex items-center justify-between gap-3 px-3.5 py-3"
-              role={shouldUseDesktopDockedCard ? "button" : undefined}
-              tabIndex={shouldUseDesktopDockedCard ? 0 : undefined}
-              onClick={shouldUseDesktopDockedCard ? expandDockedViewer : undefined}
-              onKeyDown={
-                shouldUseDesktopDockedCard
-                  ? (event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        expandDockedViewer();
-                      }
-                    }
-                  : undefined
-              }
+      <div
+        className={[
+          "flex w-full items-center justify-between gap-3 p-3",
+          shouldUseDesktopDockedCard ? "cursor-pointer" : "",
+        ].join(" ")}
+        role={shouldUseDesktopDockedCard ? "button" : undefined}
+        tabIndex={shouldUseDesktopDockedCard ? 0 : undefined}
+        onClick={shouldUseDesktopDockedCard ? expandDockedViewer : undefined}
+        onKeyDown={shouldUseDesktopDockedCard ? (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            expandDockedViewer();
+          }
+        } : undefined}
+      >
+        <div className="flex min-w-0 items-center gap-3">
+          <Surface tone="muted" radius="xl" shadow="none" className="flex h-10 w-10 flex-none items-center justify-center">
+            <Safari className="h-4 w-4" aria-hidden="true" />
+          </Surface>
+          <div className="min-w-0">
+            {collapsedCardMode === "connecting" ? (
+              <LoadingStatus>{viewState.sentence}</LoadingStatus>
+            ) : <>
+              <Text variant="bodyStrong" tone="primary" className="truncate">Browser</Text>
+              <Text as="span" variant="caption" tone="success" className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-current" aria-hidden="true" />
+                Connected
+              </Text>
+            </>}
+          </div>
+        </div>
+        <div className="flex flex-none items-center gap-2">
+          {collapsedCardMode === "connected" ? (
+            <IconButton
+              variant="ghost"
+              size="sm"
+              onPress={closeBrowserSession}
+              aria-label="Hide browser session"
+              title="Hide browser session"
+              tone="muted"
+              onClick={(event) => event.stopPropagation()}
             >
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="inline-flex h-10 w-10 flex-none items-center justify-center rounded-2xl border border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200">
-                  <Safari className="h-4.5 w-4.5" aria-hidden="true" />
-                </span>
-                <div className="min-w-0">
-                  <Text as="p" variant="bodyStrong" tone="primary" className="flex items-center gap-1.5">
-                    <Spinner aria-hidden="true" tone="slate" size="xs" />
-                    <span>{viewState.sentence}</span>
-                  </Text>
-                </div>
-              </div>
-              <IconButton
-                variant="primary"
-                size="sm"
-                onPress={() => setFullscreen(true)}
-                aria-label="Open browser fullscreen"
-                title="Open browser fullscreen"
-                elevation="none"
-                onClick={(event) => event.stopPropagation()}
-              >
-                <Expand className="h-4 w-4" aria-hidden="true" />
-              </IconButton>
-            </div>
-          ) : (
-            <div
-              className={[
-                "flex items-center justify-between gap-3 px-3.5 py-2.5",
-                shouldUseDesktopDockedCard ? "cursor-pointer" : "",
-              ].join(" ")}
-              role={shouldUseDesktopDockedCard ? "button" : undefined}
-              tabIndex={shouldUseDesktopDockedCard ? 0 : undefined}
-              onClick={shouldUseDesktopDockedCard ? expandDockedViewer : undefined}
-              onKeyDown={
-                shouldUseDesktopDockedCard
-                  ? (event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        expandDockedViewer();
-                      }
-                    }
-                  : undefined
-              }
-            >
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="inline-flex h-10 w-10 flex-none items-center justify-center rounded-2xl border border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200">
-                  <Safari className="h-4.5 w-4.5" aria-hidden="true" />
-                </span>
-                <div className="min-w-0">
-                  <Text as="p" variant="bodyStrong" tone="primary" className="truncate">
-                    Browser
-                  </Text>
-                  <span className="inline-flex items-center gap-1.5 text-xxs font-medium text-emerald-600 dark:text-emerald-400">
-                    <span className="inline-flex h-2 w-2 rounded-full bg-emerald-500 dark:bg-emerald-400" />
-                    <span>Connected</span>
-                  </span>
-                </div>
-              </div>
-              <div className="flex flex-none items-center gap-1.5">
-                <IconButton
-                  variant="ghost"
-                  size="sm"
-                  onPress={closeBrowserSession}
-                  aria-label="Hide browser session"
-                  title="Hide browser session"
-                  tone="muted"
-                  onClick={(event) => event.stopPropagation()}
-                >
-                  <Xmark className="h-4 w-4" aria-hidden="true" />
-                </IconButton>
-                <IconButton
-                  variant="primary"
-                  size="sm"
-                  onPress={() => setFullscreen(true)}
-                  aria-label="Open browser fullscreen"
-                  title="Open browser fullscreen"
-                  elevation="none"
-                  onClick={(event) => event.stopPropagation()}
-                >
-                  <Expand className="h-4 w-4" aria-hidden="true" />
-                </IconButton>
-              </div>
-            </div>
-          )}
-    </div>
+              <Xmark className="h-4 w-4" aria-hidden="true" />
+            </IconButton>
+          ) : null}
+          <IconButton
+            variant="ghost"
+            size="sm"
+            onPress={() => setFullscreen(true)}
+            aria-label="Open browser fullscreen"
+            title="Open browser fullscreen"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <Expand className="h-4 w-4" aria-hidden="true" />
+          </IconButton>
+        </div>
+      </div>
+    </Surface>
   ) : null;
 
   const renderSessionControls = (actions?: ReactNode) => !shouldCollapseDocked && projectId ? (
@@ -3272,6 +3580,7 @@ export function BrowserSessionModal({
       runtimeId={selectedSessionRuntimeId ?? chosenRuntimeId ?? resumeRuntimeId}
       resumeUrl={sessionResumeUrl}
       actions={actions}
+      location={locationOptions}
       open={sessionControlsVisible && sessionChooserOpen}
       busy={sessionChoices.scope === selectionScope && sessionChoices.loading}
       candidates={sessionChoices.scope === selectionScope ? sessionChoices.candidates : []}
@@ -3315,25 +3624,32 @@ export function BrowserSessionModal({
       client={collaboration.client}
       compact={sharedBrowserChrome?.compact ?? false}
       localControlOwner={effectiveAgentControlOwner ?? controlOwner}
-      onGrantControl={(participantId) => {
-        collaboration.grantControl(participantId);
-      }}
-      onReleaseControl={() => {
-        collaboration.releaseControl();
-      }}
-      onRequestControl={() => {
-        collaboration.requestControl();
-      }}
-      onTakeControl={() => {
-        collaboration.takeControl();
-      }}
+      onGrantControl={(participantId) => collaboration.grantControl(participantId)}
+      onReleaseControl={() => collaboration.releaseControl()}
+      onRequestControl={() => collaboration.requestControl()}
+      onTakeControl={() => collaboration.takeControl()}
     >
       {controls}
     </SharedBrowserCollaborationControls>
   );
 
+  // The turn that paused on this person's fields or step holds the browser
+  // until it ends, and it writes its reply meanwhile, for seconds. Not a
+  // newer turn of the chat (they wrote to Octo instead), nor another chat's.
+  const pauseRequest = browserHumanInputState.request ? browserHumanInputOptions.request : null;
+  const pauseTurnEnding = effectiveAgentControlOwner !== null && pauseRequest !== null && !anotherChatTurn &&
+    (controlOwner.kind !== "agent" || controlOwner.runId === pauseRequest.runId);
+  // While a pause or take-over waits and Octo has let go, Let Octo continue
+  // sits in a row under the toolbar, which a narrow view folds into a menu.
+  // A pause's row shows from the pause, while its turn ends.
+  const humanInputRowShown = !shouldCollapseDocked && Boolean(humanInputIdentityKey) &&
+    browserHumanInputState.active && (effectiveAgentControlOwner === null || pauseTurnEnding);
+  const humanInputCanContinue = canLetOctoContinue({ ...browserHumanInputOptions, state: browserHumanInputState });
+  // Through a pause this person can end, the toolbar says who it waits for,
+  // in the reading row's words for a prompt, until they let Octo continue.
+  const pauseWaitsForYou = humanInputRowShown && humanInputCanContinue && pauseAsked;
   const humanInputControls = !shouldCollapseDocked && humanInputIdentityKey
-    ? <BrowserHumanInputStatus {...browserHumanInputOptions} state={browserHumanInputState} /> : null;
+    ? <BrowserHumanInputStatus {...browserHumanInputOptions} state={browserHumanInputState} continueInRow={humanInputRowShown} /> : null;
   const panelContent = renderCollapsedConnectedIntoShelf ? (
     <div aria-hidden="true" className="pointer-events-none h-px w-px overflow-hidden opacity-0">
       <div ref={setContainerElement} className="h-full w-full overflow-hidden" />
@@ -3342,9 +3658,11 @@ export function BrowserSessionModal({
     <div className={isInlineDocked && !fillContainer ? "flex flex-col" : "flex h-full min-h-0 flex-col"}>
       {!shouldCollapseDocked && !(fillContainer && sharedBrowserChrome) ? (
         <div
+          ref={fillContainer ? startingBarToastClearance : undefined}
+          data-testid="browser-session-toolbar"
           className={
             fillContainer
-              ? "flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-2 py-0.5 dark:border-slate-800 dark:bg-slate-950 sm:px-3"
+              ? "flex min-h-11 items-center justify-between gap-2 border-b border-slate-200 bg-white px-2 py-0.5 dark:border-slate-800 dark:bg-slate-950 sm:px-3"
               : "flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-950 sm:px-4"
           }
           data-browser-session-safe-zone="true"
@@ -3366,15 +3684,16 @@ export function BrowserSessionModal({
             ) : null}
             {effectiveAgentControlOwner ? (
               <SharedBrowserControlOwnerPill controlOwner={effectiveAgentControlOwner} />
-            ) : (
-              <BrowserSessionStatusPill status={displayStatus} view={viewState} />
+            ) : quietReattach ? null : (
+              <BrowserSessionStatusPill status={displayStatus} view={viewState} waitingForYou={pauseWaitsForYou} />
             )}
-            {toolbarLeading ? null : (
+            {toolbarLeading || locationOptions ? null : (
               <BrowserIdentityBadge className={fillContainer ? "inline-flex" : "hidden sm:inline-flex"} />
             )}
           </div>
           <div className="flex flex-none items-center gap-2">
             {humanInputControls}
+            <span ref={setMobileKeyboardTriggerSlot} className="contents" />
             {renderSessionControls()}
             {!forceViewportFullscreenDocked ? (
               <BrowserExpandButton
@@ -3399,6 +3718,7 @@ export function BrowserSessionModal({
       {!shouldCollapseDocked && fillContainer && sharedBrowserChrome ? (
         <SharedBrowserChrome
           {...sharedBrowserChrome}
+          pages={shownChromePages}
           // Outside live the address field is empty and disabled: the card
           // says why.
           resolved={viewLive && sharedBrowserChrome.resolved}
@@ -3410,8 +3730,10 @@ export function BrowserSessionModal({
             <>
               {humanInputIdentityKey ? (
                 <BrowserHumanInputStatus {...browserHumanInputOptions} state={browserHumanInputState}
+                  continueInRow={humanInputRowShown}
                   renderControls={collaborationControlsShown ? renderCollaborationControls : undefined} />
               ) : collaborationControlsShown ? renderCollaborationControls(null) : null}
+              <span ref={setMobileKeyboardTriggerSlot} className="contents" />
               {renderSessionControls(sharedBrowserChrome.compact ? <>
                 {compactNavigation}
                 {!forceViewportFullscreenDocked ? <BrowserExpandButton expanded={fullscreen} showLabel
@@ -3424,29 +3746,40 @@ export function BrowserSessionModal({
             </>
           )}
           toolbarLeading={toolbarLeading}
-          toolbarStatus={
+          toolbarStatus={quietReattach ? null : (
             <span className={sharedBrowserChrome.compact ? "sr-only" : undefined}>
-              <BrowserSessionStatusPill status={displayStatus} view={viewState} />
+              <BrowserSessionStatusPill status={displayStatus} view={viewState} waitingForYou={pauseWaitsForYou} />
             </span>
-          }
+          )}
         />
       ) : null}
 
-      {!shouldCollapseDocked && fillContainer && sharedBrowserChrome && viewLive && effectiveAgentControlOwner ? (
+      {readingRowShown && effectiveAgentControlOwner ? (
         <BrowserReadingRow
           pages={agentReadingPages}
           agentName={effectiveAgentControlOwner.displayName}
-          canTakeOver={browserHumanInputOptions.canTakeOver &&
-            (!browserHumanInputState.active || browserHumanInputState.busy === "takeover")}
+          // The prompt sheet below asks this viewer, who can answer it.
+          waitingForYou={sharedBrowserApprovalRequest !== null}
+          canTakeOver={readingRowCanTakeOver}
           takingOver={browserHumanInputState.busy === "takeover"}
           // The toolbar's take-over controls already say why a take-over failed.
           error={humanInputIdentityKey ? null : browserHumanInputState.error}
           onTakeOver={() => void browserHumanInputState.takeOver()}
         />
       ) : null}
-      {sharedBrowserApproval.routineApprovedRunId && sharedBrowserApproval.routineApprovedRunId === activeBrowserRunId ? (
-        <div className="shrink-0 border-b border-slate-200 px-3 py-1 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400" role="status" data-testid="shared-browser-routine-status">
-          Routine browsing allowed for this turn · Take over or stop the turn to revoke.
+      {humanInputRowShown && (browserHumanInputState.request || humanInputCanContinue) ? (
+        // Outside the toolbar, which a narrow view folds into a menu: the
+        // person reads the note before they sign in, and lets Octo continue
+        // from here at every width.
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 border-b border-slate-200 px-3 py-1 dark:border-slate-800"
+          data-browser-session-safe-zone="true" data-testid="browser-human-input-row">
+          {browserHumanInputState.request && browserHumanInputState.request.kind !== "cookies" ? (
+            <Text as="p" variant="caption" tone="muted" role="status" className="min-w-0 flex-1"
+              data-testid="browser-human-input-sign-in-note">
+              {signInNote}
+            </Text>
+          ) : null}
+          <BrowserHumanInputContinue {...browserHumanInputOptions} state={browserHumanInputState} turnEnding={pauseTurnEnding} />
         </div>
       ) : null}
       <div
@@ -3477,7 +3810,7 @@ export function BrowserSessionModal({
                 : "relative h-full w-full overflow-hidden rounded-lg"
               : isInlineDocked
               ? shouldCollapseDocked
-                ? "relative w-full overflow-hidden rounded-[1.15rem] border border-slate-200/70 bg-slate-950/92 shadow-modal dark:border-slate-800 dark:bg-slate-950/96"
+                ? "relative min-w-0 w-full"
                 : "relative w-full overflow-hidden rounded-none border-0 bg-transparent shadow-none"
               : "relative h-full w-full"
           }
@@ -3488,7 +3821,8 @@ export function BrowserSessionModal({
               ? {
                   ...(shouldCollapseDocked
                     ? {
-                        height: `${dockedStageHeight}px`,
+                        // Recovery copy and touch actions determine their own height.
+                        height: compactRecovery ? undefined : `${dockedStageHeight}px`,
                         maxWidth: `${dockedStageMaxWidth}px`,
                       }
                     : {
@@ -3503,11 +3837,21 @@ export function BrowserSessionModal({
           data-shared-browser-viewer={activeSharedBrowserViewerKind ?? "unsupported"}
           data-human-input-enabled={humanInputEnabled ? "true" : "false"}
         >
-          {frozenFrameUrl ? (
+          {!shouldCollapseDocked && agentArrivalNote ? <BrowserSessionArrival note={agentArrivalNote} /> : null}
+          {!shouldCollapseDocked && agentWhereabouts ? (
+            <div
+              className="absolute inset-0 flex items-center justify-center p-4 text-center"
+              data-testid="browser-session-agent-whereabouts"
+              role="status"
+            >
+              <Text variant="body" tone="muted">{agentWhereabouts}</Text>
+            </div>
+          ) : null}
+          {frozenFrameUrl && stageShowsPage ? (
             <img
               alt=""
               aria-hidden="true"
-              className="absolute inset-0 h-full w-full bg-black object-contain"
+              className={`absolute inset-0 h-full w-full object-contain ${BROWSER_LIVE_STAGE_CLASS}`}
               data-testid="browser-session-frozen-frame"
               src={frozenFrameUrl}
             />
@@ -3522,6 +3866,10 @@ export function BrowserSessionModal({
                   ? "absolute inset-0 overflow-auto touch-pan-x touch-pan-y touch-pinch-zoom"
                   : "absolute inset-0 overflow-hidden",
               frozenFrameUrl ? "opacity-0" : "",
+              // Its viewer is connected only while the stage draws the chat's
+              // page (stageDrawsChatPage); it stays hidden while it holds no
+              // picture of that page yet.
+              liveSurfaceShown ? "" : "invisible",
             ].join(" ")}
           >
             {resolvedSharedBrowserViewerKind === "webrtc" && webRtcConnection ? (
@@ -3536,13 +3884,14 @@ export function BrowserSessionModal({
                 renderScale={rfbRenderScale}
                 active={
                   transportActive &&
+                  liveSurfaceShown &&
                   webRtcInputTargetsActivePage(
                     webRtcConnection.pageId,
                     sharedBrowserConnectionPageId,
                   )
                 }
                 inputEnabled={
-                  humanInputEnabled &&
+                  stageInputEnabled &&
                   webRtcInputTargetsActivePage(
                     webRtcConnection.pageId,
                     sharedBrowserConnectionPageId,
@@ -3560,15 +3909,15 @@ export function BrowserSessionModal({
                 inputAvailable={canControlBrowser}
                 inputAuthorityKey={inputAuthorityKey}
                 connectionGeneration={connectAttempt}
-                active={transportActive}
-                inputEnabled={humanInputEnabled}
+                active={transportActive && liveSurfaceShown}
+                inputEnabled={stageInputEnabled}
                 onConnected={handleCdpScreencastConnected}
                 onDisconnected={handleCdpScreencastDisconnected}
                 onTransportError={handleCdpScreencastError}
               />
             ) : null}
           </div>
-          {!shouldCollapseDocked && displayStatus === "connected" ? (
+          {!shouldCollapseDocked && displayStatus === "connected" && stageShowsPage ? (
             <>
               {remoteController && transportActive ? (
                 <div
@@ -3576,7 +3925,10 @@ export function BrowserSessionModal({
                   data-testid={remoteController.kind === "agent" ? "shared-browser-agent-control-overlay" : "shared-browser-participant-control-overlay"}
                 >
                   <RemoteControlSurface controller={remoteController.displayName} working={!browserHumanInputState.active}
-                    onTakeOver={browserHumanInputOptions.canTakeOver ? browserHumanInputState.requestTakeOver : undefined} />
+                    // One Take over: the reading row's, when it shows one.
+                    onTakeOver={browserHumanInputOptions.canTakeOver &&
+                      !(remoteController.kind === "agent" && readingRowShown && readingRowCanTakeOver)
+                      ? browserHumanInputState.requestTakeOver : undefined} />
                 </div>
               ) : null}
               <BrowserCursorOverlay
@@ -3590,130 +3942,56 @@ export function BrowserSessionModal({
                 participants={collaboration.client.state?.participants ?? []}
                 selfParticipantId={collaboration.client.participantId}
               />
-              <ActionTicker actions={browserActions} />
+              {effectiveAgentControlOwner ? <ActionTicker actions={agentTurnActions} /> : null}
               <RemoteBrowserMobileKeyboard
                 enabled={
-                  humanInputEnabled && activeSharedBrowserViewerKind !== "rfb"
+                  stageInputEnabled && activeSharedBrowserViewerKind !== "rfb"
                 }
+                triggerPortalTarget={mobileKeyboardTriggerSlot}
                 onMessage={dispatchMobileBrowserInput}
                 onOccupiedHeightChange={setMobileKeyboardOccupiedHeight}
               />
             </>
           ) : null}
-          {!shouldCollapseDocked && viewLive && status === "connecting" ? (
+          {!shouldCollapseDocked && blankPageShown ? (
             <div
-              className="pointer-events-none absolute right-3 top-3 rounded-full border border-white/15 bg-slate-950/80 px-2.5 py-1 text-xs font-medium text-white shadow-sm backdrop-blur"
-              data-testid="browser-session-reconnecting"
-              role="status"
+              className="absolute inset-0 flex items-center justify-center bg-slate-100 p-4 text-center dark:bg-slate-950"
+              data-testid="browser-session-blank-page"
             >
-              Reconnecting…
+              <Text variant="body" tone="muted" className="max-w-sm">
+                {pausedPageClosed
+                  ? "The page Octo paused on is no longer open in Instafy's browser. Send your request again to start over."
+                  : "No page open"}
+              </Text>
             </div>
           ) : null}
+          {!shouldCollapseDocked && viewLive && !stageShowsPage && !anotherChatTurn &&
+            !agentArrivalNote && !agentWhereabouts && chatTabOpening ? (
+            <BrowserSessionRecovery
+              viewState={{
+                kind: chatTabOpening.pending ? "opening" : "failed",
+                sentence: chatTabOpening.pending ? "Opening this chat’s tab…" : chatTabOpening.error,
+                action: chatTabOpening.pending ? null : "Try again",
+              }}
+              reason={chatTabOpening.error}
+              onRetry={chatTabOpening.onRetry}
+            />
+          ) : null}
+          {reconnectingNoteShown ? <BrowserSessionReconnecting /> : null}
+          {/* Where Octo is going, or that it is on a site, already says what the stage waits for. */}
+          {firstPictureOpeningShown && !agentArrivalNote && !agentWhereabouts ? (
+            <BrowserSessionRecovery reason={null} onRetry={retryConnection}
+              viewState={hostedBrowserViewState({ status: "connecting", failure: null, hasConnection: true, machineStartSlow, browserRestarting })} />
+          ) : null}
           {compactCardBody}
-          {!shouldCollapseDocked && displayStatus !== "selecting" && !viewLive ? (
-            <div
-              className={[
-                "pointer-events-none absolute inset-0 flex items-center justify-center p-6",
-                error && limitReached ? "bg-slate-950/15 backdrop-blur-[1px]" : "",
-              ].join(" ")}
-              data-testid={error && limitReached ? "browser-runtime-limit-scrim" : undefined}
-            >
-              <div
-                className={[
-                  "pointer-events-auto w-full max-w-md rounded-2xl p-4 text-sm shadow-xl",
-                  disconnectedCardClass,
-                ].join(" ")}
-                data-testid={
-                  error && limitReached
-                    ? "browser-runtime-limit-card"
-                    : "browser-session-state-card"
-                }
-              >
-                {error ? (
-                  limitReached ? (
-                    <div className="space-y-3" data-testid="browser-runtime-limit-notice">
-                      <Text as="p" variant="bodyStrong" tone="primary">
-                        Cloud runtime already in use
-                      </Text>
-                      <Text as="p" variant="body" tone="secondary" className="leading-snug">
-                        {runtimeSlotSummary}
-                      </Text>
-                      {blockerProjectCopy ? (
-                        <Text as="p" variant="body" tone="secondary" className="leading-snug">
-                          {blockerProjectCopy}
-                        </Text>
-                      ) : null}
-                      <Text as="p" variant="caption" tone="muted" className="leading-snug">
-                        {hasTakeoverBlocker
-                          ? "Stop it to free the slot and open Shared Browser here. This can interrupt work running there."
-                          : "Stop another cloud runtime, then try again."}
-                      </Text>
-                      <div className="flex flex-col gap-2 pt-1 sm:flex-row sm:items-center">
-                        {hasTakeoverBlocker ? (
-                          <Button
-                            onPress={handleRuntimeLimitTakeover}
-                            variant="primary"
-                            size="sm"
-                            radius="full"
-                            isDisabled={runtimeLimitActionBusy}
-                            data-testid="browser-runtime-limit-takeover"
-                          >
-                            {runtimeLimitActionBusy
-                              ? "Opening here..."
-                              : "Stop and open here"}
-                          </Button>
-                        ) : null}
-                        <Button
-                          onPress={retryConnection}
-                          variant="secondary"
-                          size="sm"
-                          radius="full"
-                          isDisabled={runtimeLimitActionBusy}
-                          data-testid="browser-runtime-limit-retry"
-                        >
-                          Try again
-                        </Button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="space-y-3" data-testid="browser-session-error-notice" data-view-state={viewState.kind}>
-                      <BrowserUnavailableNotice sentence={viewState.sentence ?? ""} reason={error} />
-                      {viewState.action ? (
-                        <div className="flex items-center">
-                          <Button
-                            onPress={retryConnection}
-                            variant="secondary"
-                            size="sm"
-                            radius="full"
-                            data-testid="browser-session-error-retry"
-                          >
-                            {viewState.action}
-                          </Button>
-                        </div>
-                      ) : null}
-                    </div>
-                  )
-                ) : (
-                  <div
-                    className="flex items-center gap-3"
-                    data-testid="browser-session-loading-notice"
-                    data-view-state={viewState.kind}
-                    role="status"
-                  >
-                    <Spinner aria-hidden="true" tone="slate" size="sm" />
-                    <Text as="p" variant="body" tone="primary" className="min-w-0 leading-snug"
-                      data-testid="browser-session-view-sentence">
-                      {viewState.sentence}
-                    </Text>
-                  </div>
-                )}
-              </div>
-            </div>
+          {!shouldCollapseDocked && displayStatus !== "selecting" && !viewLive && !quietReattach ? (
+            <BrowserSessionRecovery viewState={viewState} reason={error}
+              runtimeLimit={recoveryRuntimeLimit} onRetry={retryConnection} />
           ) : null}
           {!shouldCollapseDocked && sharedBrowserApprovalRequest ? (
             <SharedBrowserApprovalPrompt
               active={transportActive}
-              routineApprovalAvailable={sharedBrowserRoutineApprovalAvailable}
+              agentName={effectiveAgentControlOwner?.displayName ?? "Octo"}
               error={sharedBrowserApproval.error}
               onDecision={(decision) => {
                 // The prompt this sheet shows, not whatever was polled since.

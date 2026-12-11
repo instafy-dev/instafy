@@ -5,14 +5,15 @@ import {
   composeRenderProps,
   type ButtonProps as AriaButtonProps
 } from "react-aria-components";
+import { AI_TILE_SHAPE_CLASS } from "./OctoCoin";
 import { Spinner, type SpinnerSize } from "./Spinner";
 
 type ButtonVariant = "primary" | "secondary" | "outline" | "ghost" | "text" | "danger";
 type ButtonTone = "neutral" | "muted" | "danger" | "accent";
 type ButtonSize = "xs" | "sm" | "md" | "lg" | "icon";
-type ButtonRadius = "none" | "md" | "lg" | "xl" | "2xl" | "full";
+type ButtonRadius = "none" | "md" | "lg" | "xl" | "2xl" | "full" | "aiTile";
 type ButtonElevation = "none" | "raised";
-export type ButtonPreset = "inline" | "form" | "toolbar";
+export type ButtonPreset = "inline" | "form" | "toolbar" | "toolbarLabel";
 
 // Task-level presets own geometry and elevation; callers still choose importance
 // with variant/tone. Pointer adaptation remains shared by every button.
@@ -20,6 +21,7 @@ const BUTTON_PRESETS = {
   inline: { size: "sm", radius: "xl", elevation: "none" },
   form: { size: "md", radius: "xl", elevation: "none" },
   toolbar: { size: "sm", radius: "lg", elevation: "none" },
+  toolbarLabel: { size: "sm", radius: "lg", elevation: "none" },
 } as const satisfies Record<ButtonPreset, { size: ButtonSize; radius: ButtonRadius; elevation: ButtonElevation }>;
 
 // The press nudge is a translate. Tailwind v4 translate utilities share one
@@ -47,10 +49,13 @@ const RAISED_CLASSES = {
 
 // Quiet actions select one complete palette rather than competing with the
 // neutral variant through caller classes. Filled variants retain their palette.
+// Muted takes the muted text grey (textTones.muted), so a quiet action never
+// reads fainter than the prose beside it: slate-600 is 4.6:1 on slate-50.
+// Danger starts at rose-700, 5.5:1 on slate-100, where rose-600 reads 4.1:1.
 const TONE_CLASSES: Record<ButtonTone, string> = {
   neutral: "text-slate-700 hover:text-slate-900 data-[hovered]:text-slate-900 data-[pressed]:text-slate-900 dark:text-slate-200 dark:hover:text-slate-50 dark:data-[hovered]:text-slate-50 dark:data-[pressed]:text-slate-50",
-  muted: "text-slate-500 hover:text-slate-800 data-[hovered]:text-slate-800 data-[pressed]:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 dark:data-[hovered]:text-slate-100 dark:data-[pressed]:text-slate-50",
-  danger: "text-rose-600 hover:text-rose-700 data-[hovered]:text-rose-700 data-[pressed]:text-rose-800 dark:text-rose-300 dark:hover:text-rose-200 dark:data-[hovered]:text-rose-200 dark:data-[pressed]:text-rose-100",
+  muted: "text-slate-600 hover:text-slate-800 data-[hovered]:text-slate-800 data-[pressed]:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 dark:data-[hovered]:text-slate-100 dark:data-[pressed]:text-slate-50",
+  danger: "text-rose-700 hover:text-rose-800 data-[hovered]:text-rose-800 data-[pressed]:text-rose-900 dark:text-rose-300 dark:hover:text-rose-200 dark:data-[hovered]:text-rose-200 dark:data-[pressed]:text-rose-100",
   accent: "text-primary-600 hover:text-primary-700 data-[hovered]:text-primary-700 data-[pressed]:text-primary-800 dark:text-primary-300 dark:hover:text-primary-200 dark:data-[hovered]:text-primary-200 dark:data-[pressed]:text-primary-100",
 };
 const QUIET_SURFACE_CLASSES: Record<ButtonTone, string> = {
@@ -97,14 +102,17 @@ const PRESET_OUTLINE_SIZE_CLASSES: Record<ButtonPreset, string> = {
   inline: "px-2.5 py-[calc(0.375rem-1px)] text-sm",
   form: "px-3.5 py-[calc(0.5rem-1px)] text-sm",
   toolbar: "min-h-8 min-w-8 px-[calc(0.25rem-1px)] py-[calc(0.25rem-1px)] text-sm",
+  toolbarLabel: "min-h-8 min-w-8 px-[calc(0.625rem-1px)] py-[calc(0.25rem-1px)] text-sm",
 };
 
 // Compound utilities (avatar stacks, icon + chevron) share icon-button density
-// while allowing their width to grow. Keep the coarse target in TARGET_CLASSES.
+// while allowing their width to grow. Visible word labels get more horizontal
+// room without changing toolbar height. Keep coarse targets in TARGET_CLASSES.
 const PRESET_SIZE_CLASSES: Record<ButtonPreset, string> = {
   inline: SIZE_CLASSES.sm,
   form: SIZE_CLASSES.md,
   toolbar: "min-h-8 min-w-8 p-1 text-sm",
+  toolbarLabel: "min-h-8 min-w-8 px-2.5 py-1 text-sm",
 };
 
 const RADIUS_CLASSES: Record<ButtonRadius, string> = {
@@ -113,19 +121,31 @@ const RADIUS_CLASSES: Record<ButtonRadius, string> = {
   lg: "rounded-lg",
   xl: "rounded-xl",
   "2xl": "rounded-2xl",
-  full: "rounded-full"
+  full: "rounded-full",
+  // A button that wraps an AI face alone takes the face's own corners, so its
+  // hover fill and focus ring follow the tile (docs/Brand.md, "One rule for
+  // faces"), as `full` does for a person's circle.
+  aiTile: AI_TILE_SHAPE_CLASS,
 };
 
 // The pending glyph takes the leading icon's place at the icon's size. A button
 // without an icon keeps its label in place (and in its accessible name) but
-// fades it out under a centred spinner. Either way nothing moves or resizes
-// when a press starts waiting.
+// fades it out under a centred spinner, unless it asks to keep its label in
+// view beside the spinner (`pendingLabel="beside"`). Either way the button
+// never resizes when a press starts waiting.
 const PENDING_SPINNER_SIZE: Record<ButtonSize, SpinnerSize> = {
   xs: "xs",
   sm: "md",
   md: "md",
   lg: "md",
   icon: "md"
+};
+// The room a spinner and its gap (gap-2) take beside a label, split around
+// the idle label: an xs spinner is 0.75rem, md 1rem, and the gap 0.5rem.
+const PENDING_ROOM_CLASSES: Record<SpinnerSize, string> = {
+  xs: "px-2.5",
+  sm: "px-[0.6875rem]",
+  md: "px-3",
 };
 
 /**
@@ -141,6 +161,15 @@ const PENDING_SPINNER_SIZE: Record<ButtonSize, SpinnerSize> = {
 export type ButtonProps = Omit<AriaButtonProps, "className"> & {
   /** Leading glyph, replaced by the pending spinner while `isPending`. */
   icon?: ReactNode;
+  /**
+   * Where a label without an icon goes while `isPending`: faded under a
+   * centred spinner (`under`, the default), or kept in view with the spinner
+   * beside it (`beside`), for a button whose word the person still reads
+   * while it waits, such as Deny and Allow on a prompt. A `beside` button
+   * keeps the spinner's room around its idle label, so it is as wide while it
+   * waits as before, and nothing next to it moves.
+   */
+  pendingLabel?: "under" | "beside";
   variant?: ButtonVariant;
   /** Palette for ghost, outline and text actions; filled variants own their tone. */
   tone?: ButtonTone;
@@ -149,7 +178,7 @@ export type ButtonProps = Omit<AriaButtonProps, "className"> & {
   title?: string;
 } & (
   | {
-      /** Shared geometry for contextual actions, forms and compound toolbar controls. */
+      /** Shared geometry for contextual actions, forms, and labelled or compound toolbar controls. */
       preset: ButtonPreset;
       size?: never;
       radius?: never;
@@ -194,6 +223,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     className,
     title,
     icon,
+    pendingLabel = "under",
     children,
     ...props
   },
@@ -250,6 +280,18 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
         );
         if (size === "icon") {
           return isPending ? pendingGlyph() : content;
+        }
+        if (pendingLabel === "beside" && !icon) {
+          // Idle, the spinner's room sits around the label; waiting, the
+          // spinner takes it, beside the word.
+          return isPending ? (
+            <span className="inline-flex items-center gap-2">
+              {pendingGlyph()}
+              {content}
+            </span>
+          ) : (
+            <span className={`inline-flex items-center gap-2 ${PENDING_ROOM_CLASSES[PENDING_SPINNER_SIZE[size]]}`}>{content}</span>
+          );
         }
         if (isPending && !icon) {
           return (

@@ -13,7 +13,6 @@ import type { ChatMessage } from "../screens/studio/types";
 import { useRuntime } from "../runtime/useRuntime";
 import { useProject } from "../projects/useProject";
 import { useAuth } from "../providers/AuthProvider";
-import { useStatus } from "../status/useStatus";
 import { controllerClient } from "../sdk/instafy";
 import { isAppInForeground } from "../notifications/assistantMessageNotifications";
 import { isUuid } from "./conversationMessageUtils";
@@ -32,6 +31,7 @@ import {
   conversationsReducer,
   createInitialState,
   makeConversationId,
+  NEW_CHAT_TITLE,
   type ConversationState,
   type ConversationsState,
   type CreateConversationOptions,
@@ -43,8 +43,6 @@ import {
   useConversationRunEffects,
   usePendingConversationEffects,
 } from "./useConversationProviderEffects";
-import { useConversationControllerDispatch } from "./useConversationControllerDispatch";
-import { useConversationGoalContinuationEffects } from "./useConversationGoalContinuationEffects";
 import { ConversationMessageMetadataProvider } from "./ConversationMessageMetadata";
 import { studioPerformance } from "../telemetry/studioPerformance";
 import { restoreConversationDrafts, saveConversationDrafts } from "./conversationDraftStorage";
@@ -104,6 +102,8 @@ interface ConversationsContextValue {
   removeConversationAgentHandle: (conversationId: string, handle: string) => void;
   appendMessages: (conversationId: string, messages: ChatMessage[]) => void;
   replaceMessages: (conversationId: string, messages: ChatMessage[]) => void;
+  /** Takes the person's own message the controller refused to take, which it never recorded, out of the chat. */
+  removeUnsentMessage: (conversationId: string, clientMessageId: string) => void;
   updateMessage: (
     conversationId: string,
     messageId: string,
@@ -111,9 +111,13 @@ interface ConversationsContextValue {
   ) => void;
   setConversationControllerId: (conversationId: string, controllerId: string | null) => void;
   setConversationTitle: (conversationId: string, title: string) => void;
-  setConversationGoal: (conversationId: string, goal: ConversationGoal | null) => void;
+  setConversationGoal: (conversationId: string, goal: ConversationGoal | null, expectedGoal?: ConversationGoal | null) => void;
   markConversationRead: (conversationId: string) => void;
   linkRunToConversation: (runId: string, conversationId: string) => void;
+  /** A send of the chat left for the controller: the typing row shows from now (`dispatchingSince`). */
+  beginConversationDispatch: (conversationId: string, token: string) => void;
+  /** The controller answered that send, or it failed: its run, if any, carries the row from here. */
+  endConversationDispatch: (conversationId: string, token: string) => void;
   unlinkRunFromConversation: (runId: string) => void;
   resolveConversationForRun: (runId: string, options?: { remove?: boolean }) => string | null;
   resolveConversationByController: (controllerId: string | null | undefined) => ConversationState | null;
@@ -153,7 +157,6 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
   const pendingLeaseSweepTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { activeProjectId, projectAccessPending, projectAccessBlocked } = useProject();
   const { user } = useAuth();
-  const { showStatus } = useStatus();
   const runtimeContext = useRuntime();
   const {
     runs,
@@ -276,9 +279,7 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
     pendingLeaseSweepEpoch,
     bumpPendingLeaseSweepEpoch,
     pendingLeaseSweepTimeoutRef,
-    currentUserId,
     dispatch,
-    updateControllerConversationMetadata,
   });
 
   usePendingConversationEffects({
@@ -295,13 +296,11 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
     lastBackgroundAtRef,
     notifiedMessageIdsRef,
     dispatch,
-    updateControllerConversationMetadata,
   });
 
   const {
     setConversationLifecycleStatus,
     persistConversationRoutingPreferences,
-    persistConversationGoal,
   } =
     useConversationMetadataPersistence({
       latestStateRef,
@@ -315,7 +314,7 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
       const initialMessages = options?.messages ?? [];
       const conversation: ConversationState = {
         localId: options?.localId ?? makeConversationId(),
-        title: options?.title ?? `Conversation ${state.sequence}`,
+        title: options?.title ?? NEW_CHAT_TITLE,
         visibility: options?.visibility ?? "public",
         lifecycleStatus: "active",
         controllerId: options?.controllerId ?? null,
@@ -345,7 +344,7 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
       dispatch({ type: "CREATE", conversation, select: options?.select !== false });
       return conversation;
     },
-    [state.sequence]
+    []
   );
 
   const selectConversation = useCallback((conversationId: string) => {
@@ -416,6 +415,10 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
     dispatch({ type: "REPLACE", id: conversationId, messages });
   }, []);
 
+  const removeUnsentMessage = useCallback((conversationId: string, clientMessageId: string) => {
+    dispatch({ type: "REMOVE_UNSENT_MESSAGE", id: conversationId, clientMessageId });
+  }, []);
+
   const updateMessage = useCallback(
     (conversationId: string, messageId: string, updater: (message: ChatMessage) => ChatMessage) => {
       dispatch({ type: "UPDATE_MESSAGE", conversationId, messageId, updater });
@@ -432,11 +435,12 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
   }, []);
 
   const setConversationGoal = useCallback(
-    (conversationId: string, goal: ConversationGoal | null) => {
-      dispatch({ type: "SET_GOAL", id: conversationId, goal });
-      persistConversationGoal(conversationId, goal);
+    (conversationId: string, goal: ConversationGoal | null, expectedGoal?: ConversationGoal | null) => {
+      // An optimistic command can restore only its own snapshot after a failed save.
+      // Explicit commands own the controller write; this only projects local state.
+      dispatch({ type: "SET_GOAL", id: conversationId, goal, expectedGoal });
     },
-    [persistConversationGoal],
+    [],
   );
 
   const markConversationRead = useCallback((conversationId: string) => {
@@ -487,6 +491,14 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
     dispatch({ type: "LINK_RUN", runId, conversationId });
   }, []);
 
+  const beginConversationDispatch = useCallback((conversationId: string, token: string) => {
+    dispatch({ type: "BEGIN_DISPATCH", conversationId, token, at: Date.now() });
+  }, []);
+
+  const endConversationDispatch = useCallback((conversationId: string, token: string) => {
+    dispatch({ type: "END_DISPATCH", conversationId, token });
+  }, []);
+
   const unlinkRunFromConversation = useCallback((runId: string) => {
     dispatch({ type: "UNLINK_RUN", runId });
   }, []);
@@ -516,35 +528,6 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
     return state.conversations.find((conversation) => conversation.localId === state.activeId) ?? null;
   }, [state.activeId, state.conversations]);
 
-  const { sendPromptToController } = useConversationControllerDispatch({
-    conversations: state.conversations,
-    activeConversation,
-    activeProjectId,
-    currentUserId,
-    preferredRuntimeId: runtimeContext.preferredRuntimeId,
-    runtimeStatuses: runtimeContext.runtimeStatuses,
-    effectiveRuntimeId: runtimeContext.effectiveRuntimeId,
-    effectiveRuntimeSource: runtimeContext.effectiveRuntimeSource,
-    showStatus,
-    createConversation,
-    selectConversation,
-    markConversationRead,
-    setConversationDraft,
-    setConversationControllerId,
-    appendMessages,
-    linkRunToConversation,
-  });
-
-  useConversationGoalContinuationEffects({
-    conversations: state.conversations,
-    runs,
-    currentUserId,
-    setConversationGoal,
-    appendMessages,
-    sendPromptToController,
-    updateControllerConversationMetadata,
-  });
-
   const value = useMemo<ConversationsContextValue>(
     () => ({
       projectKey: state.projectKey,
@@ -564,12 +547,15 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
       removeConversationAgentHandle,
       appendMessages,
       replaceMessages,
+      removeUnsentMessage,
       updateMessage,
       setConversationControllerId,
       setConversationTitle,
       setConversationGoal,
       markConversationRead,
       linkRunToConversation,
+      beginConversationDispatch,
+      endConversationDispatch,
       unlinkRunFromConversation,
       resolveConversationForRun,
       resolveConversationByController
@@ -592,12 +578,15 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
       removeConversationAgentHandle,
       appendMessages,
       replaceMessages,
+      removeUnsentMessage,
       updateMessage,
       setConversationControllerId,
       setConversationTitle,
       setConversationGoal,
       markConversationRead,
       linkRunToConversation,
+      beginConversationDispatch,
+      endConversationDispatch,
       unlinkRunFromConversation,
       resolveConversationForRun,
       resolveConversationByController

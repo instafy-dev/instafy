@@ -518,6 +518,12 @@ export function useChatVoiceComposerController({
   useEffect(() => {
     const transcript = voiceInputTranscript.trim();
     const activeTurn = voiceConversationTurnRef.current;
+    if (manualSubmitOnly && activeTurn) {
+      // Held once for the person's own Send, the turn never sends itself
+      // later, whatever then ends the hold, such as the worker reply sent
+      // or cancelled.
+      activeTurn.autoSubmit = false;
+    }
     if (
       manualSubmitOnly || !activeTurn?.autoSubmit ||
       activeTurn.submitted ||

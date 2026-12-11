@@ -181,7 +181,7 @@ async function waitUntil(predicate, label) {
     if (predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  assert.fail(label);
+  assert.fail(typeof label === "function" ? label() : label);
 }
 
 test("a started host reports ready, keeps a persisted profile and stops every child on SIGTERM", withFixture(async (fixture, bin) => {
@@ -230,6 +230,8 @@ test("a started host reports ready, keeps a persisted profile and stops every ch
   const xArgs = read(fixture, "Xtigervnc.args").trim().split("\n");
   assert.deepEqual(xArgs.slice(0, 3), [":47", "-rfbport", env.INSTAFY_BROWSER_HOST_VNC_PORT]);
   assert.ok(xArgs.includes("-localhost"));
+  // Text copied or selected in the browser never reaches a viewer.
+  assert.ok(xArgs.includes("-SendCutText=0"));
   assert.equal(envOf(fixture, "browser-egress-proxy").get("INSTAFY_BROWSER_EGRESS_PROXY_BIND"), `127.0.0.1:${env.INSTAFY_BROWSER_HOST_EGRESS_PORT}`);
 
   // Every helper gets the positive allowlist and this host's HOME and display.
@@ -243,6 +245,11 @@ test("a started host reports ready, keeps a persisted profile and stops every ch
   assert.equal(envOf(fixture, "chromium").get("DISPLAY"), ":47");
   // The window manager's settings live under the host's HOME, never /root.
   assert.match(read(fixture, "host-home/.fluxbox/init"), /^session\.screen0\.rootCommand: \/bin\/true$/mu);
+  // Its style leaves the root window alone: any background it sets runs
+  // fbsetbg, which fluxbox never waits for, so a machine kept that finished
+  // process for its life (a local test, Nov 5).
+  assert.match(read(fixture, "host-home/.fluxbox/init"), /^session\.styleFile: .*\/state\/fluxbox-style$/mu);
+  assert.equal(read(fixture, "state/fluxbox-style"), "background: unset\n");
   // On Linux the host leads its own process group and runs the browser at
   // nice 10; other platforms have no setsid or portable niceness probe.
   if (process.platform === "linux") {
@@ -353,16 +360,28 @@ test("a profile that a running Chromium on this machine holds is refused", withF
   const env = hostEnvironment(fixture, bin);
   fs.mkdirSync(env.INSTAFY_BROWSER_HOST_PROFILE_DIR, { recursive: true });
   // A process named like Chromium on this host holds the lock. The kernel
-  // names a process after the file it runs, so run sleep through a link.
-  const holder = spawn("bash", ["-c", 'ln -s "$(command -v sleep)" "$1/chromium" && exec "$1/chromium" 30', "holder", fixture], { stdio: "ignore" });
+  // names a process after the file it runs, so the holder is this test's own
+  // node run through a link named chromium. Node runs under any name; a
+  // multi-call coreutils does not (uutils, Ubuntu 26.04's, refuses to run
+  // `sleep` as `chromium`).
+  const chromium = path.join(fixture, "chromium");
+  fs.symlinkSync(process.execPath, chromium);
+  const holder = spawn(chromium, ["-e", "setTimeout(() => {}, 30000)"], { stdio: ["ignore", "ignore", "pipe"] });
+  let stderr = "";
+  let exited = null;
+  let comm = null;
+  holder.stderr.on("data", (chunk) => { stderr += chunk; });
+  holder.on("exit", (code, signal) => { exited = { code, signal }; });
   try {
     await waitUntil(() => {
       try {
-        return fs.readFileSync(`/proc/${holder.pid}/comm`, "utf8").startsWith("chrom");
-      } catch {
+        comm = fs.readFileSync(`/proc/${holder.pid}/comm`, "utf8").trim();
+        return comm.startsWith("chrom");
+      } catch (error) {
+        comm = error.code;
         return false;
       }
-    }, "holder process did not start");
+    }, () => `holder process did not start: ${JSON.stringify({ comm, exited, stderr: stderr.slice(0, 400) })}`);
     fs.symlinkSync(`${os.hostname()}-${holder.pid}`, path.join(env.INSTAFY_BROWSER_HOST_PROFILE_DIR, "SingletonLock"));
     const host = startHost(env);
     assert.equal(await host.firstStatus, "instafy-browser-host: failed profile_in_use");
@@ -480,4 +499,17 @@ test("the boot-time and on-demand Chromium share one flag list", () => {
   const launches = [...entrypoint.matchAll(/env -i "\$\{MODEL_SAFE_ENV\[@\]\}" "\$\{chrome_path\}" \\\n {4}"\$\{CHROMIUM_LAUNCH_FLAGS\[@\]\}" \\\n/gu)];
   assert.equal(launches.length, 2);
   assert.equal([...entrypoint.matchAll(/--no-sandbox/gu)].length, 1);
+});
+
+// The display sends every RFB viewer the text copied or selected in the
+// browser (the X clipboard and selection) unless told not to, and everyone who
+// may watch the browser has an RFB lane: the view-only one needs only
+// browser.view. No Instafy viewer reads that text, so no display sends it.
+test("no display sends the browser's copied or selected text to its viewers", () => {
+  // Each launch, with its flag lines up to the redirection.
+  const launches = [...entrypoint.matchAll(/ Xtigervnc "\$\{DISPLAY\}" \\\n((?:[ \t]+-[^\n]*\\\n)+)/gu)];
+  assert.equal(launches.length, 2);
+  for (const [, flags] of launches) {
+    assert.ok(flags.split("\n").map((line) => line.trim()).includes("-SendCutText=0 \\"), flags);
+  }
 });

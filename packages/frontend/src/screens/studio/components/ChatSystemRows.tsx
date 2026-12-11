@@ -14,7 +14,7 @@ import type { WorkspaceFileStaleNotice } from "./workspaceFileStaleNoticeStore";
 import { SAVE_COPY } from "./versioningCopy";
 import type { UnsavedWorkNotice } from "./useUnsavedWorkNotice";
 
-const CHAT_LEFT_SPINE_OFFSET_CLASS = "left-[-26px]";
+const CHAT_LEFT_SPINE_OFFSET_CLASS = "chat-message-gutter-spine left-[-26px]";
 const ASSISTANT_AVATAR_GUTTER_PLACEHOLDER = (
   <span aria-hidden="true" className="h-8 w-8 shrink-0 pointer-events-none" />
 );
@@ -133,7 +133,7 @@ function workspaceStartStalledDescription({
 }
 
 /**
- * Stands in for the "starting its workspace…" status once a hosted launch has
+ * Stands in for the "Starting…" status once a hosted launch has
  * gone five minutes without coming up. Try again asks the controller to
  * replace the launch; a new one's fresh start time clears this row.
  */
@@ -307,8 +307,6 @@ export function ChatPostTranscriptAuxiliaryRows({
   aiOnboardingOpen,
   credentialGateDetail,
   credentialsBusy,
-  canUseDesktopConnect,
-  aiConnectWizardStorageKey,
   activeAiCredentials,
   defaultCredentialId,
   managedAi,
@@ -318,10 +316,6 @@ export function ChatPostTranscriptAuxiliaryRows({
   onConnectAi,
   hasTeammates,
   onCloseAiOnboarding,
-  onStashDraftForCredentials,
-  onConnectDesktop,
-  onUploadAuthJson,
-  onSaveApiKey,
   onRetryCredentials,
   renderAssistantAvatar,
 }: {
@@ -340,8 +334,6 @@ export function ChatPostTranscriptAuxiliaryRows({
   aiOnboardingOpen: boolean;
   credentialGateDetail: string | null;
   credentialsBusy: boolean;
-  canUseDesktopConnect: boolean;
-  aiConnectWizardStorageKey: string | null;
   activeAiCredentials: ControllerCredentialListItem[];
   defaultCredentialId: string | null;
   managedAi: {
@@ -362,13 +354,6 @@ export function ChatPostTranscriptAuxiliaryRows({
   // Gates the gate's "turn the assistant off" caption on a real second member.
   hasTeammates: boolean;
   onCloseAiOnboarding: () => void;
-  onStashDraftForCredentials: () => void;
-  onConnectDesktop: () => void;
-  onUploadAuthJson: (file: File) => void;
-  onSaveApiKey: (
-    apiKey: string,
-    provider: "openai" | "deepseek" | "zai" | "gemini",
-  ) => Promise<{ success: boolean; error?: string }>;
   onRetryCredentials: () => void;
   renderAssistantAvatar: AssistantAvatarRenderer;
 }) {
@@ -458,8 +443,6 @@ export function ChatPostTranscriptAuxiliaryRows({
             intent={aiOnboardingOpen ? "connect" : "gate"}
             detail={credentialGateDetail}
             isBusy={credentialsBusy}
-            canUseDesktopConnect={canUseDesktopConnect}
-            storageKey={aiConnectWizardStorageKey}
             connectedCredentials={activeAiCredentials}
             defaultCredentialId={defaultCredentialId}
             managedAi={managedAi}
@@ -469,10 +452,6 @@ export function ChatPostTranscriptAuxiliaryRows({
             onConnectAi={onConnectAi}
             hasTeammates={hasTeammates}
             onClose={onCloseAiOnboarding}
-            onStashDraft={onStashDraftForCredentials}
-            onConnectDesktop={onConnectDesktop}
-            onUploadAuthJson={onUploadAuthJson}
-            onSaveApiKey={onSaveApiKey}
             onRetry={() => void onRetryCredentials()}
           />
         </ChatBubbleRow>

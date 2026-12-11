@@ -99,6 +99,11 @@ export function selectConversationView(state: ConversationSurfaces, id: string):
   return { ...state, activeId: id, resourceId: id === "chat" ? state.resourceId : id };
 }
 
+/** A browser prompt shows in Chat and in Browser: either stays in front, anything else gives way to Chat. */
+export function showPromptView(state: ConversationSurfaces): ConversationSurfaces {
+  return state.activeId === "chat" || state.activeId === "browser" ? state : selectConversationView(state, "chat");
+}
+
 export function openConversationFile(state: ConversationSurfaces, file: ConversationFileView): ConversationSurfaces {
   return {
     ...selectConversationView(state, file.id),
@@ -145,6 +150,19 @@ export function closeConversationPreview(state: ConversationSurfaces, id: string
     activeId: state.activeId === id ? nextId : state.activeId,
     resourceId: state.resourceId === id ? nextId : state.resourceId,
   };
+}
+
+/**
+ * The person closed the Browser view (its browser goes on; the chat keeps the
+ * view closed until the browser opens again). Chat comes forward when Browser
+ * was in front, and the first file, then the first preview, takes its place
+ * beside Chat. With neither, the choice stays Browser for its next open.
+ */
+export function closeConversationBrowser(state: ConversationSurfaces): ConversationSurfaces {
+  const activeId = state.activeId === "browser" ? "chat" : state.activeId;
+  const resourceId = state.resourceId === "browser"
+    ? state.files[0]?.id ?? state.previews[0]?.id ?? "browser" : state.resourceId;
+  return activeId === state.activeId && resourceId === state.resourceId ? state : { ...state, activeId, resourceId };
 }
 
 /**

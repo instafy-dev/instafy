@@ -6,6 +6,11 @@ export type RuntimeBrowserSessionPage = {
   host: string;
   label: string;
   title: string | null;
+  /**
+   * The tab is still on its way to `url`, when the browser says so: absent
+   * from a browser that does not.
+   */
+  loading?: boolean;
   isActive: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -26,7 +31,14 @@ export type RuntimeBrowserSessionPage = {
    * no number, and not one Octo is reading.
    */
   leftover?: boolean;
+  /**
+   * The run that left this ordinary tab open as its chat's page: the tab of
+   * its own Octo read in last.
+   */
+  leftByRun?: string;
 };
+
+const RUN_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** The highest number a Shared Browser run gives one of Octo's tabs. */
 const MAX_AGENT_TAB_NUMBER = 999;
@@ -55,6 +67,11 @@ export type RuntimeBrowserSessionCapabilities = {
   rfb: {
     renderScale: number;
     maxFramebufferPixels: number;
+    /**
+     * The runtime serves a view-only RFB lane (`browser/vnc/view`): a person
+     * who does not drive still sees the page, with their input dropped.
+     */
+    viewOnly?: boolean;
   } | null;
   webrtc: {
     relayOnly: boolean;
@@ -69,6 +86,11 @@ export type RuntimeBrowserSessionCapabilities = {
     history: boolean;
     reload: boolean;
     focusPage: boolean;
+    /**
+     * `POST /browser/pages/new` opens a blank tab, a chat's own tab. Absent on
+     * an older browser, which binds a chat's turn to the tab on screen.
+     */
+    newPage?: boolean;
   };
 };
 
@@ -95,6 +117,8 @@ export type RuntimeBrowserHumanInputRequest = {
   origin: string;
   createdAtMs: number;
   expiresAtMs: number;
+  /** A pause on a cookie notice the browser could not decline: the person answers its highlighted buttons. */
+  kind?: "cookies";
   fields: Array<{ label: string }>;
 };
 
@@ -292,7 +316,11 @@ export function mapRuntimeBrowserSessionPagesPayload(payload: unknown): RuntimeB
             ? null
             : null;
       const isActive = record.isActive === true;
-      if (!id || !url || !label) {
+      // A tab listed with no address is still open: Chrome can list one that
+      // way for a moment while it goes to a page. Leaving it out made the
+      // chat whose tab it was lose it for that read, open a new blank tab and
+      // show that one instead of the page that arrived.
+      if (!id || !label) {
         return null;
       }
       const openedBy = parseBrowserTabOpener(record.openedBy);
@@ -303,6 +331,7 @@ export function mapRuntimeBrowserSessionPagesPayload(payload: unknown): RuntimeB
         host,
         label,
         title: title && title.length > 0 ? title : null,
+        ...(typeof record.loading === "boolean" ? { loading: record.loading } : {}),
         isActive,
         canGoBack: record.canGoBack === true,
         canGoForward: record.canGoForward === true,
@@ -310,6 +339,9 @@ export function mapRuntimeBrowserSessionPagesPayload(payload: unknown): RuntimeB
         ...(openedBy === "agent" && record.kept === true ? { kept: true } : {}),
         ...(agentTabNumber ? { agentTabNumber } : {}),
         ...(openedBy === "agent" && record.leftover === true ? { leftover: true } : {}),
+        ...(openedBy !== "agent" && typeof record.leftByRun === "string" && RUN_ID_PATTERN.test(record.leftByRun)
+          ? { leftByRun: record.leftByRun }
+          : {}),
       } satisfies RuntimeBrowserSessionPage;
     })
     .filter((page): page is RuntimeBrowserSessionPage => Boolean(page));
@@ -435,7 +467,7 @@ export function mapRuntimeBrowserSessionCapabilitiesPayload(
     viewportOnly: record.viewportOnly === true,
     rfb:
       renderScale && maxFramebufferPixels
-        ? { renderScale, maxFramebufferPixels }
+        ? { renderScale, maxFramebufferPixels, ...(rawRfb?.viewOnly === true ? { viewOnly: true } : {}) }
         : null,
     webrtc: iceServers && relayOnly !== null ? { iceServers, relayOnly } : null,
     controls: {
@@ -443,6 +475,7 @@ export function mapRuntimeBrowserSessionCapabilitiesPayload(
       history: rawControls.history === true,
       reload: rawControls.reload === true,
       focusPage: rawControls.focusPage === true,
+      ...(rawControls.newPage === true ? { newPage: true } : {}),
     },
   };
 }
@@ -1027,6 +1060,86 @@ export async function focusRuntimeBrowserSessionPage(params: {
   return true;
 }
 
+const BROWSER_SESSION_PAGE_ID_PATTERN = /^[A-Za-z0-9_-]{1,256}$/;
+
+/** Why Instafy's browser did not open a chat's tab, in words the person can act on. */
+export const BROWSER_TAB_REFUSED_COPY = {
+  /**
+   * It has as many tabs as it opens, and none can make room (the tab used
+   * least recently takes the new one's place unless it is on screen or
+   * Octo's). Nobody can close a tab by hand, so this never asks them to.
+   */
+  limit: "Instafy's browser has too many tabs open to give this chat one of its own.",
+  /**
+   * Octo works in it for another task. A tab that appeared during one of its
+   * steps would be taken for a window the step opened, closed, and fail the
+   * step, so the browser opens none until that task is done.
+   */
+  inUse: "Instafy's browser is busy with another task. Try again once it is done.",
+} as const;
+
+/** Instafy's browser refused a new tab, with a plain reason (BROWSER_TAB_REFUSED_COPY). */
+export class BrowserTabRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BrowserTabRefusedError";
+  }
+}
+
+/**
+ * Opens one blank tab in Instafy's browser, behind the tab on screen, and
+ * returns its id: a chat's own tab, for a chat whose browser turn has none
+ * yet. Null when the browser cannot open one now (it is not running, or an
+ * older browser has no such route).
+ */
+export async function openRuntimeBrowserSessionPage(params: {
+  projectId: string;
+  browserSessionId: string;
+  preferRuntimeId?: string | null;
+  accessToken?: string | null;
+}): Promise<string | null> {
+  const token = await requestOriginAccessToken({
+    projectId: params.projectId,
+    protocol: "http",
+    scopes: ["browser.control"],
+    preferRuntime: params.preferRuntimeId ?? null,
+    accessToken: params.accessToken ?? null,
+    browserSessionId: params.browserSessionId,
+  });
+
+  if (!token) {
+    return null;
+  }
+
+  const response = await fetch(buildOriginEndpointUrl(token.endpoint, "/browser/pages/new"), {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token.token}`,
+      accept: "application/json",
+    },
+  });
+
+  if (browserSessionStatusIndicatesUnavailable(response.status) || response.status === 405) {
+    return null;
+  }
+
+  if (response.status === 409) {
+    const refusal = (await response.json().catch(() => null)) as { code?: unknown } | null;
+    throw new BrowserTabRefusedError(
+      refusal?.code === "browser_in_use" ? BROWSER_TAB_REFUSED_COPY.inUse : BROWSER_TAB_REFUSED_COPY.limit,
+    );
+  }
+
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new Error(`Opening a browser tab failed (${response.status}): ${text}`);
+  }
+
+  const payload = (await response.json().catch(() => null)) as { id?: unknown } | null;
+  const id = typeof payload?.id === "string" ? payload.id.trim() : "";
+  return BROWSER_SESSION_PAGE_ID_PATTERN.test(id) ? id : null;
+}
+
 /**
  * Keep tab: one of Octo's tabs stays open when its turn ends, as an ordinary
  * tab. It gives nobody any access.
@@ -1083,6 +1196,55 @@ export async function keepRuntimeBrowserSessionPage(params: {
   return true;
 }
 
+/**
+ * Ends a pause a Stop ended: the outlines it drew on the person's fields are
+ * on the page itself, so Instafy's browser takes them off. It sends the page
+ * nothing else and reads nothing of it. False when nothing was ended: the
+ * browser cannot be reached, it has no such call (an older one keeps the
+ * outlines until the page is next read), or the pause is no longer the
+ * page's latest or is not this person's.
+ */
+export async function endRuntimeBrowserSessionHumanInput(params: {
+  projectId: string;
+  browserSessionId: string;
+  pageId: string;
+  handoffId: string;
+  preferRuntimeId?: string | null;
+  accessToken?: string | null;
+}): Promise<boolean> {
+  const pageId = params.pageId.trim();
+  if (!pageId || !params.handoffId) {
+    return false;
+  }
+
+  const token = await requestOriginAccessToken({
+    projectId: params.projectId,
+    protocol: "http",
+    scopes: ["browser.control"],
+    preferRuntime: params.preferRuntimeId ?? null,
+    accessToken: params.accessToken ?? null,
+    browserSessionId: params.browserSessionId,
+  });
+
+  if (!token) {
+    return false;
+  }
+
+  const response = await fetch(
+    buildOriginEndpointUrl(token.endpoint, `/browser/pages/${encodeURIComponent(pageId)}/end-pause`),
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ handoffId: params.handoffId }),
+    },
+  );
+
+  return response.ok;
+}
+
 function toFiniteNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
@@ -1103,8 +1265,13 @@ function mapBrowserHumanInputRequest(value: unknown): RuntimeBrowserHumanInputRe
     return null;
   }
   const row = value as Record<string, unknown>;
+  // A pause on a cookie notice also says so (`kind`); a pause on fields does not.
+  const notice = Object.hasOwn(row, "kind");
+  if (notice && row.kind !== "cookies") {
+    return null;
+  }
   const keys = ["version", "handoffId", "runId", "initiatorUserId", "browserPageId", "origin", "createdAtMs", "expiresAtMs", "fields"];
-  if (Object.keys(row).length !== keys.length || !keys.every((key) => Object.hasOwn(row, key))) {
+  if (Object.keys(row).length !== keys.length + (notice ? 1 : 0) || !keys.every((key) => Object.hasOwn(row, key))) {
     return null;
   }
   if (row.version !== 1
@@ -1150,6 +1317,7 @@ function mapBrowserHumanInputRequest(value: unknown): RuntimeBrowserHumanInputRe
     origin: row.origin,
     createdAtMs: row.createdAtMs,
     expiresAtMs: row.expiresAtMs,
+    ...(notice ? { kind: "cookies" as const } : {}),
     fields,
   };
 }

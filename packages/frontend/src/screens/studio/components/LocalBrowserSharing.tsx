@@ -5,6 +5,7 @@ import type { LocalTabControlState } from "../../../services/runtimeController/l
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BrowserToolsOverlayContext, BrowserToolsPopover } from "./BrowserToolsPopover";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
+import { StudioDialogBody } from "../../../components/aria/StudioDialogLayout";
 import { SharedLocalTabViewer } from "./SharedLocalTabViewer";
 import { Checkbox } from "../../../components/Checkbox";
 import { Select } from "../../../components/Select";
@@ -12,6 +13,7 @@ import { Input } from "../../../components/Input";
 import { Button, IconButton } from "../../../components/Button";
 import { Badge } from "../../../components/Badge";
 import { Text } from "../../../components/Text";
+import { InlineNotice } from "../../../components/InlineNotice";
 import { StudioMenuSeparator } from "../../../components/aria/StudioMenu";
 import { useGatedInterval } from "../../../runtime/pollingGate";
 import { browserShareClient, publishLocalBrowserTab, type BrowserShare, type LocalTabPublication, type BrowserShareAudience, type BrowserSharePerson, type BrowserShareViewer } from "../../../services/runtimeController/browserShares";
@@ -160,14 +162,16 @@ function ParticipantTakeBack({ requestId, controlId, revoke }: { requestId?: str
     finally { setBusy(false); }
   }
   return <StudioDialogModal isOpen={open} onOpenChange={next => { if (!next) dismiss(); }} isDismissable={!busy} isKeyboardDismissDisabled={busy}
-    dialogAriaLabel="Take back control" modalClassName="!max-w-sm" dialogClassName="p-5" data-browser-session-safe-zone="true">
-    <h2 className="text-base font-semibold">Take back control?</h2>
-    <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">Another participant is using your tab. They can keep watching when you take back control.</p>
-    {error ? <p role="alert" className="mt-3 text-sm text-rose-600">{error}</p> : null}
-    <div className="mt-5 flex justify-end gap-2">
-      <Button className="min-h-10 pointer-coarse:min-h-11" variant="ghost" isDisabled={busy} onPress={dismiss}>Keep watching</Button>
-      <Button className="min-h-10 pointer-coarse:min-h-11" isDisabled={busy} onPress={() => void takeBack()}>{busy ? "Taking back…" : "Take back"}</Button>
-    </div>
+    dialogAriaLabel="Take back control" size="sm" gutter="responsive" layout="editor" data-browser-session-safe-zone="true">
+    <StudioDialogBody scrollable>
+      <Text as="h2" variant="subtitle" tone="primary">Take back control?</Text>
+      <Text as="p" variant="body" tone="muted" className="mt-2">Another participant is using your tab. They can keep watching when you take back control.</Text>
+      {error ? <InlineNotice tone="danger" appearance="inline" role="alert" className="mt-3">{error}</InlineNotice> : null}
+      <div className="mt-5 flex flex-wrap justify-end gap-2">
+        <Button preset="form" variant="ghost" isDisabled={busy} onPress={dismiss}>Keep watching</Button>
+        <Button preset="form" isDisabled={busy} onPress={() => void takeBack()}>{busy ? "Taking back…" : "Take back"}</Button>
+      </div>
+    </StudioDialogBody>
   </StudioDialogModal>;
 }
 
@@ -211,6 +215,12 @@ export function LocalBrowserTabPublisher({ projectId, userId, ownerId, canShare,
 
 export const INCOMING_SHARES_POLL_ACTIVE_MS = 5_000;
 export const INCOMING_SHARES_POLL_IDLE_MS = 60_000;
+/**
+ * Showing the chat again reads the list at once only when the last read is
+ * at least this old, so a surface that is shown and hidden quickly does not
+ * read it on every change.
+ */
+export const INCOMING_SHARES_SHOW_MIN_GAP_MS = INCOMING_SHARES_POLL_ACTIVE_MS;
 
 /** Incoming shares belong to the conversation, not the device/browser selector. */
 export function LocalBrowserSharing({ projectId, userId, active = true }: { projectId: string; userId: string; active?: boolean }) {
@@ -222,12 +232,16 @@ export function LocalBrowserSharing({ projectId, userId, active = true }: { proj
     setShares(current => current.filter(share => share.id !== id));
   }, []);
   const refreshRef = useRef<(() => void) | null>(null);
+  // When the list was last asked for (0: not yet for this project and account).
+  const lastReadAtRef = useRef(0);
   useEffect(() => {
     let disposed = false;
     let inFlight = false;
+    lastReadAtRef.current = 0;
     async function refresh() {
       if (disposed || inFlight) return;
       inFlight = true;
+      lastReadAtRef.current = Date.now();
       try {
         const entries = await (await browserShareClient(projectId)).list();
         if (!disposed) setShares(entries.filter(share => !retired.current.has(share.id)));
@@ -242,7 +256,7 @@ export function LocalBrowserSharing({ projectId, userId, active = true }: { proj
   // kept running in hidden chats, background tabs and idle windows, which made
   // it the single largest source of Studio requests.
   useEffect(() => {
-    if (active) refreshRef.current?.();
+    if (active && Date.now() - lastReadAtRef.current >= INCOMING_SHARES_SHOW_MIN_GAP_MS) refreshRef.current?.();
   }, [active, projectId, userId]);
   // Every 5 s while someone is using the tab, every minute once idle, never
   // while hidden or while the chat surface is not shown; once on wake.

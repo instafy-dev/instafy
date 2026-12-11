@@ -17,10 +17,15 @@ function resolveCredentialSource(credential: Pick<ControllerCredentialListItem, 
   return typeof source === "string" ? source.trim().toLowerCase() : "";
 }
 
-export function isLocalCodexCredential(
+/**
+ * A ChatGPT sign-in made in the browser with a device code, which can be made
+ * again the same way. An uploaded or imported auth.json is a login session
+ * instead (`codex_cli`), even when it holds the same ChatGPT login.
+ */
+export function isChatGptDeviceSignIn(
   credential: Pick<ControllerCredentialListItem, "kind" | "metadata">,
 ): boolean {
-  return credential.kind === "codex_auth_json" && resolveCredentialSource(credential) === "codex_cli";
+  return credential.kind === "codex_auth_json" && resolveCredentialSource(credential) === "device_code";
 }
 
 export function formatCredentialKind(
@@ -84,45 +89,36 @@ export function resolveCredentialLabel(credential: ControllerCredentialListItem)
   return `Credential ${credential.id.slice(0, 8)}`;
 }
 
+/**
+ * The ChatGPT account a sign-in belongs to, as the end of its account id, so
+ * two sign-ins with the same label (each device sign-in is "ChatGPT") read
+ * differently wherever they are listed.
+ */
+function resolveCredentialAccountIdHint(
+  credential: Pick<ControllerCredentialListItem, "kind" | "metadata">,
+): string | null {
+  const metadata = credential.metadata as Record<string, unknown> | null | undefined;
+  const accountId = typeof metadata?.account_id === "string" ? metadata.account_id.trim() : "";
+  return credential.kind === "codex_auth_json" && accountId ? `acct …${accountId.slice(-6)}` : null;
+}
+
+/** What tells a credential apart in Your AI: its ChatGPT account, else for a sign-in its own id. */
+export function resolveCredentialAccountHint(
+  credential: Pick<ControllerCredentialListItem, "kind" | "id" | "metadata">,
+): string | null {
+  const accountHint = resolveCredentialAccountIdHint(credential);
+  if (accountHint) {
+    return accountHint;
+  }
+  if (credential.kind === "codex_auth_json") {
+    return `id …${credential.id.slice(0, 6)}`;
+  }
+  return null;
+}
+
 export function formatCredentialOptionLabel(credential: ControllerCredentialListItem): string {
   const label = resolveCredentialLabel(credential);
   const kind = formatCredentialKind(credential);
-  return `${label} · ${kind}`;
-}
-
-export function formatCredentialLastUsed(
-  credential: Pick<ControllerCredentialListItem, "lastUsedAt">,
-  nowMs = Date.now(),
-): string | null {
-  if (!credential.lastUsedAt) {
-    return null;
-  }
-  const usedMs = Date.parse(credential.lastUsedAt);
-  if (!Number.isFinite(usedMs)) {
-    return null;
-  }
-  const elapsedMs = Math.max(0, nowMs - usedMs);
-  const minuteMs = 60_000;
-  const hourMs = 60 * minuteMs;
-  const dayMs = 24 * hourMs;
-  if (elapsedMs < minuteMs) {
-    return "Last used just now";
-  }
-  if (elapsedMs < hourMs) {
-    const minutes = Math.max(1, Math.floor(elapsedMs / minuteMs));
-    return `Last used ${minutes}m ago`;
-  }
-  if (elapsedMs < dayMs) {
-    const hours = Math.max(1, Math.floor(elapsedMs / hourMs));
-    return `Last used ${hours}h ago`;
-  }
-  return `Last used ${new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(
-    new Date(usedMs),
-  )}`;
-}
-
-export function formatCredentialRuntimeDetail(
-  credential: Pick<ControllerCredentialListItem, "kind" | "metadata" | "lastUsedAt">,
-): string {
-  return [formatCredentialKind(credential), formatCredentialLastUsed(credential)].filter(Boolean).join(" · ");
+  const accountHint = resolveCredentialAccountIdHint(credential);
+  return accountHint ? `${label} · ${kind} · ${accountHint}` : `${label} · ${kind}`;
 }

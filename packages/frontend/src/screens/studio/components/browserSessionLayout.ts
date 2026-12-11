@@ -51,18 +51,6 @@ export function shouldRenderBrowserSessionFullscreen({
   return transportActive && (fullscreen || forceViewportFullscreen);
 }
 
-export function getVisualViewportBottomInset({
-  layoutViewportHeight,
-  visualViewportHeight,
-  visualViewportOffsetTop,
-}: {
-  layoutViewportHeight: number;
-  visualViewportHeight: number;
-  visualViewportOffsetTop?: number;
-}): number {
-  return Math.max(0, Math.ceil(layoutViewportHeight - (visualViewportHeight + (visualViewportOffsetTop ?? 0))));
-}
-
 export function getChatScrollObstructionPaddingPx({
   scrollContainerBottom,
   composerOverlayTop,
@@ -100,3 +88,11 @@ export function shouldPinChatMessagesToBottom(options: {
   void options;
   return true;
 }
+
+/**
+ * The stage around a live page: the chat's light surface in light mode, black
+ * only in dark mode, so the Browser view follows the theme like its chrome and
+ * the composer. On a phone the page leaves bands above and below it, and
+ * black ones there read as dark chrome in light mode.
+ */
+export const BROWSER_LIVE_STAGE_CLASS = "bg-slate-100 dark:bg-black";

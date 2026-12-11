@@ -39,6 +39,12 @@ export interface SubmitConversationOptions {
    * for the prompt or put it in the conversation's send queue.
    */
   requireDispatch?: boolean;
+  /**
+   * The caller says in its own words what became of a send the controller
+   * refused (a hand-back), so the refusal adds no error row to the chat.
+   * Only with `requireDispatch`, which rejects with the refusal.
+   */
+  callerReportsDispatchErrors?: boolean;
   /** Local-only scope fence, rechecked after preflight immediately before send. */
   assertDispatchCurrent?: () => void;
 }
@@ -67,12 +73,18 @@ export interface UseConversationSubmitFlowArgs {
   ) => void;
   setConversationControllerId: (conversationId: string, controllerId: string | null) => void;
   setConversationTitle: (conversationId: string, title: string) => void;
-  setConversationGoal: (conversationId: string, goal: ConversationGoal | null) => void;
+  setConversationGoal: (conversationId: string, goal: ConversationGoal | null, expectedGoal?: ConversationGoal | null) => void;
   appendMessages: (conversationId: string, messages: ChatMessage[]) => void;
+  /** Takes the person's own message the controller refused to take, which it never recorded, out of the chat. */
+  removeUnsentMessage: (conversationId: string, clientMessageId: string) => void;
   updateMessage: (
     conversationId: string,
     messageId: string,
     updater: (message: ChatMessage) => ChatMessage,
   ) => void;
   linkRunToConversation: (runId: string, conversationId: string) => void;
+  /** Marks a send on its way to the controller, so the typing row shows from the press of Send. */
+  beginConversationDispatch?: (conversationId: string, token: string) => void;
+  /** Ends that mark once the controller answered or the send failed. */
+  endConversationDispatch?: (conversationId: string, token: string) => void;
 }

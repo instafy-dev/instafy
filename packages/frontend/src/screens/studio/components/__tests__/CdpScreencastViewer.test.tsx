@@ -105,6 +105,27 @@ function emitInputReady(socket: FakeWebSocket | undefined) {
   );
 }
 
+/** The origin's answer to a resize it took: the page has that size now. */
+function answerResizes(socket: FakeWebSocket) {
+  for (const sent of socket.sent.map((value) => JSON.parse(value))) {
+    if (sent.type !== "resize") continue;
+    socket.emit(
+      "message",
+      Object.assign(new Event("message"), {
+        data: JSON.stringify({
+          type: "viewport",
+          pageId: "PAGE",
+          width: sent.width,
+          height: sent.height,
+          dpr: sent.dpr,
+          deviceWidth: Math.round(sent.width * sent.dpr),
+          deviceHeight: Math.round(sent.height * sent.dpr),
+        }),
+      }),
+    );
+  }
+}
+
 function socketsMatching(path: string): FakeWebSocket[] {
   return FakeWebSocket.instances.filter((socket) => socket.url.includes(path));
 }
@@ -469,6 +490,80 @@ describe("CdpScreencastViewer", () => {
     expect(canvas.dataset.inputReady).toBe("true");
   });
 
+  // Seen Oct 30: a chat's Browser view moved its picture between two tabs
+  // three times in a fifth of a second. The browser allows each viewer two
+  // picture streams, and counts one it closed until it has set it up, so it
+  // refused the third; the view then gave up its picture for another viewer
+  // that showed nothing. A picture the view asks for right after it closed
+  // its last one, and that ends before it said anything, is asked for once
+  // more a second later.
+  describe("a picture refused right after the view moved it to another tab", () => {
+    const viewer = (page: string, callbacks: { onConnected: () => void; onDisconnected: () => void; onTransportError: () => void }) => (
+      <CdpScreencastViewer
+        wsUrl={`wss://runtime.test/browser/screencast?pageId=${page}`}
+        connectionGeneration={0}
+        active
+        inputEnabled={false}
+        {...callbacks}
+      />
+    );
+    const refuse = (socket: FakeWebSocket) => {
+      socket.readyState = 3;
+      socket.emit("error");
+      socket.emit("close", Object.assign(new Event("close"), { code: 1006, reason: "" }));
+    };
+    const answer = async (socket: FakeWebSocket) => {
+      socket.emit("message", Object.assign(new Event("message"), {
+        data: JSON.stringify({ type: "ready", pageId: "PAGE", width: 640, height: 360, dpr: 1, deviceWidth: 640, deviceHeight: 360 }),
+      }));
+      emitFrame(socket, 1);
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    it("is asked for once more a second later, and the view never counts it as failed", async () => {
+      vi.useFakeTimers();
+      const callbacks = { onConnected: vi.fn(), onDisconnected: vi.fn(), onTransportError: vi.fn() };
+      await act(async () => root.render(viewer("OTHER", callbacks)));
+      await act(async () => root.render(viewer("CHAT", callbacks)));
+      expect(socketsMatching("pageId=OTHER")[0]?.readyState).toBe(3);
+      await act(async () => refuse(socketsMatching("pageId=CHAT")[0]!));
+      expect(callbacks.onTransportError).not.toHaveBeenCalled();
+      expect(callbacks.onDisconnected).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(999); });
+      expect(socketsMatching("pageId=CHAT")).toHaveLength(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      const asked = socketsMatching("pageId=CHAT");
+      expect(asked).toHaveLength(2);
+      await act(async () => answer(asked[1]!));
+      expect(callbacks.onConnected).toHaveBeenCalledOnce();
+      expect(callbacks.onTransportError).not.toHaveBeenCalled();
+      expect(callbacks.onDisconnected).not.toHaveBeenCalled();
+    });
+
+    it("counts as failed when it is refused again, as the view's first picture does at once", async () => {
+      vi.useFakeTimers();
+      const callbacks = { onConnected: vi.fn(), onDisconnected: vi.fn(), onTransportError: vi.fn() };
+      await act(async () => root.render(viewer("CHAT", callbacks)));
+      // The view's first picture: no stream of this view to wait out.
+      await act(async () => refuse(socketsMatching("pageId=CHAT")[0]!));
+      expect(callbacks.onTransportError).toHaveBeenCalledWith("Shared Browser renderer connection failed.", true);
+      expect(callbacks.onDisconnected).toHaveBeenCalledWith({ connected: false, reason: "WebSocket closed (1006)" });
+
+      await act(async () => root.render(viewer("OTHER", callbacks)));
+      callbacks.onTransportError.mockClear();
+      callbacks.onDisconnected.mockClear();
+      await act(async () => root.render(viewer("CHAT", callbacks)));
+      await act(async () => refuse(socketsMatching("pageId=CHAT")[1]!));
+      expect(callbacks.onTransportError).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      await act(async () => refuse(socketsMatching("pageId=CHAT")[2]!));
+      expect(callbacks.onTransportError).toHaveBeenCalledOnce();
+      expect(callbacks.onDisconnected).toHaveBeenCalledOnce();
+      expect(callbacks.onConnected).not.toHaveBeenCalled();
+    });
+  });
+
   it("fails closed when the socket never produces a ready message or frame", async () => {
     vi.useFakeTimers();
     const onTransportError = vi.fn();
@@ -657,6 +752,80 @@ describe("CdpScreencastViewer", () => {
     ).toEqual([]);
   });
 
+  // Local drive, Oct 29: after a check at phone size, the remote page stayed
+  // phone-sized on the desktop, a narrow column in the middle. The resize
+  // came while this view could not drive, and the same driver's return sent
+  // nothing.
+  it("sends the size the view has now when the same driver gets its input back", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      callback(0);
+      return 1;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => undefined);
+    const renderViewer = (active: boolean, inputEnabled: boolean) => (
+      <CdpScreencastViewer
+        wsUrl="wss://runtime.test/browser/screencast"
+        connectionGeneration={0}
+        inputWsUrl="wss://runtime.test/browser/input"
+        inputAvailable
+        inputAuthorityKey="human:owner"
+        active={active}
+        inputEnabled={inputEnabled}
+        onConnected={vi.fn()}
+        onDisconnected={vi.fn()}
+        onTransportError={vi.fn()}
+      />
+    );
+    canvasRect = { ...canvasRect, width: 375, height: 640 } as DOMRect;
+    await act(async () => root.render(renderViewer(true, true)));
+    const [inputSocket] = socketsMatching("/browser/input");
+    await act(async () => {
+      inputSocket.emit(
+        "message",
+        Object.assign(new Event("message"), {
+          data: JSON.stringify({ type: "ready", pageId: "PAGE", width: 375, height: 640, dpr: 1, deviceWidth: 375, deviceHeight: 640 }),
+        }),
+      );
+    });
+    const resizes = () =>
+      inputSocket.sent.map((value) => JSON.parse(value)).filter((value) => value.type === "resize");
+    expect(resizes()).toEqual([]);
+
+    // The window grows back to a desktop while this view cannot drive.
+    await act(async () => root.render(renderViewer(true, false)));
+    canvasRect = { ...canvasRect, width: 1024, height: 600 } as DOMRect;
+    FakeResizeObserver.instances[0]?.trigger();
+    await act(async () => {
+      vi.advanceTimersByTime(120);
+    });
+    expect(resizes()).toEqual([]);
+
+    // Its input comes back, for the same driver: the page gets the new size.
+    await act(async () => root.render(renderViewer(true, true)));
+    expect(resizes()).toEqual([{ type: "resize", width: 1024, height: 600, dpr: 1 }]);
+    await act(async () => answerResizes(inputSocket));
+
+    // Off screen and back, nothing changed: nothing is sent again.
+    await act(async () => root.render(renderViewer(false, true)));
+    await act(async () => root.render(renderViewer(true, true)));
+    expect(resizes()).toHaveLength(1);
+
+    // Resized while off screen: shown again, the page follows.
+    await act(async () => root.render(renderViewer(false, true)));
+    canvasRect = { ...canvasRect, width: 1280, height: 720 } as DOMRect;
+    FakeResizeObserver.instances[0]?.trigger();
+    await act(async () => {
+      vi.advanceTimersByTime(120);
+    });
+    expect(resizes()).toHaveLength(1);
+    await act(async () => root.render(renderViewer(true, true)));
+    expect(resizes()).toEqual([
+      { type: "resize", width: 1024, height: 600, dpr: 1 },
+      { type: "resize", width: 1280, height: 720, dpr: 1 },
+    ]);
+  });
+
   it("resizes once for a real control-owner change but not a same-owner reconnect", async () => {
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
       callback(0);
@@ -700,6 +869,7 @@ describe("CdpScreencastViewer", () => {
     expect(
       inputSocket.sent.map((value) => JSON.parse(value)).filter((value) => value.type === "resize"),
     ).toHaveLength(1);
+    await act(async () => answerResizes(inputSocket));
 
     await act(async () => root.render(renderViewer(false, null)));
     await act(async () => root.render(renderViewer(true, "human:member")));
@@ -712,5 +882,92 @@ describe("CdpScreencastViewer", () => {
     expect(
       inputSocket.sent.map((value) => JSON.parse(value)).filter((value) => value.type === "resize"),
     ).toHaveLength(2);
+  });
+
+  // A view that could not drive yet when its input connected: the origin
+  // echoes the size it asked for without setting it. Once this view drives,
+  // the page takes its size; before, a phone kept the desktop's page, tiny
+  // and letterboxed.
+  it("sets the page to this view's size when it could not drive yet as its input connected", async () => {
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      callback(0);
+      return 1;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => undefined);
+    const renderViewer = (inputEnabled: boolean) => (
+      <CdpScreencastViewer
+        wsUrl="wss://runtime.test/browser/screencast"
+        connectionGeneration={0}
+        inputWsUrl="wss://runtime.test/browser/input"
+        inputAvailable
+        inputAuthorityKey="human:owner"
+        active
+        inputEnabled={inputEnabled}
+        onConnected={vi.fn()}
+        onDisconnected={vi.fn()}
+        onTransportError={vi.fn()}
+      />
+    );
+    canvasRect = { ...canvasRect, width: 375, height: 640 } as DOMRect;
+    await act(async () => root.render(renderViewer(false)));
+    const [inputSocket] = socketsMatching("/browser/input");
+    const resizes = () =>
+      inputSocket.sent.map((value) => JSON.parse(value)).filter((value) => value.type === "resize");
+    // This view gets to drive before the origin's ready arrives.
+    await act(async () => root.render(renderViewer(true)));
+    await act(async () => {
+      inputSocket.emit(
+        "message",
+        Object.assign(new Event("message"), {
+          data: JSON.stringify({ type: "ready", pageId: "PAGE", width: 375, height: 640, dpr: 1, deviceWidth: 375, deviceHeight: 640 }),
+        }),
+      );
+    });
+    expect(resizes()).toEqual([{ type: "resize", width: 375, height: 640, dpr: 1 }]);
+  });
+
+  // A size sent while control was changing hands that the browser never took
+  // (no answer) goes again when the view is back on screen with its input.
+  it("sends this view's size again when the browser never took it", async () => {
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      callback(0);
+      return 1;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    const renderViewer = (active: boolean) => (
+      <CdpScreencastViewer
+        wsUrl="wss://runtime.test/browser/screencast"
+        connectionGeneration={0}
+        inputWsUrl="wss://runtime.test/browser/input"
+        inputAvailable
+        inputAuthorityKey="human:owner"
+        active={active}
+        inputEnabled
+        onConnected={vi.fn()}
+        onDisconnected={vi.fn()}
+        onTransportError={vi.fn()}
+      />
+    );
+    await act(async () => root.render(renderViewer(true)));
+    const [inputSocket] = socketsMatching("/browser/input");
+    await act(async () => emitInputReady(inputSocket));
+    const resizes = () =>
+      inputSocket.sent.map((value) => JSON.parse(value)).filter((value) => value.type === "resize");
+    canvasRect = { ...canvasRect, width: 375, height: 640 } as DOMRect;
+    FakeResizeObserver.instances[0]?.trigger();
+    await act(async () => {
+      vi.advanceTimersByTime(120);
+    });
+    expect(resizes()).toEqual([{ type: "resize", width: 375, height: 640, dpr: 1 }]);
+    // No answer came. Off screen and back: the page gets this size again.
+    await act(async () => root.render(renderViewer(false)));
+    await act(async () => root.render(renderViewer(true)));
+    expect(resizes()).toHaveLength(2);
+    // Once the browser took it, coming back sends nothing.
+    await act(async () => answerResizes(inputSocket));
+    await act(async () => root.render(renderViewer(false)));
+    await act(async () => root.render(renderViewer(true)));
+    expect(resizes()).toHaveLength(2);
   });
 });

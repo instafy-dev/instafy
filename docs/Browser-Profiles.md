@@ -13,11 +13,12 @@ and Personal Browser uses a runtime-agent that runs locally on your device.
 | **Workspace browser** | Chromium in the managed project runtime | Project members viewing that same browser, including from web, mobile, and Desktop. Input still requires control permission. |
 | **Fresh — no saved logins** | A fresh headless Chromium context on an explicitly enabled self-hosted Linux runtime | Nobody inherits a previous login. The owner-local observation tool starts fresh for each call. |
 
-Studio's location menu offers **This device** and **Workspace** behind one
-computer or globe icon. The local tab starts private; **Private** opens its
+The browser's Options menu (**Browser options**, or the Personal Browser's
+**Browser settings**) offers **This device** and **Workspace** under **Run
+browser on**; it is a setting, not a toolbar control. The local tab starts private; **Private** opens its
 audience picker and becomes **Sharing** while shared. These labels describe who
 can view the tab; private does not mean incognito or erase saved logins.
-The location menu explains which profile and account state each option uses.
+That choice explains which profile and account state each option uses.
 Fresh is a tool capability, not an interactive browser option in that selector.
 
 Personal is separate from installed Chrome, Safari, and the system browser used
@@ -27,11 +28,13 @@ cannot import either profile.
 
 ## Opening and continuing a browser task from Chat
 
-Octo opens Instafy's browser on its own whenever a web page would help: to look
-something up, to check a page, or to walk the person through a provider's screens.
-Every interactive Chat turn carries that rule, whichever skills it loaded. When an
-interactive browser is not attached to the turn, Octo returns an **Open browser and
-continue** card. In the desktop app, for a person on their own AI connection, Studio
+Octo opens Instafy's browser on its own when a page needs it: one that
+`instafy web read` can't read (it needs JavaScript or a sign-in), one the person
+wants to see, or a provider's screens to walk the person through. Any other public
+page is read with `instafy web read`, with no card. Every interactive Chat turn
+carries that rule, whichever skills it loaded, and the browser skill and the skill
+router say the same. When an interactive browser is not attached to the turn, Octo
+returns an **Open browser and continue** card. In the desktop app, for a person on their own AI connection, Studio
 presses it by itself once the turn is finished, in the browser on this device. In a space
 whose controller policy covers it, Studio also presses it by itself for Instafy's browser
 on the conversation's own machine, which starts that browser on demand, on the web as in
@@ -46,8 +49,10 @@ starts a card by itself only:
   Instafy's browser on the conversation's own machine, when the controller covers the
   space and reports that the machine starts the browser on demand, the machine is
   running, and nobody else has that browser open, controls it, runs an agent in it or is
-  starting it (see [Shared Browser](Shared-Browser.md)). Studio opens only that exact
-  machine's browser and never starts the machine for it. It never opens a separate
+  starting it (see [Shared Browser](Shared-Browser.md)). That browser need not be
+  running yet: the open starts it, as a press would. Studio opens only that exact
+  machine's browser and never starts the machine for it, and it leaves the person in
+  Chat: only a press switches to the Browser view. It never opens a separate
   browser session by itself: the controller does not record who started one, so Studio
   cannot tell the person's own session from a teammate's. Nor does it open a new one,
   which would start a machine or switch the space's own machine to the browser and stop
@@ -83,12 +88,12 @@ Once the browser is ready and before the task goes out, Studio checks again: if 
 wrote after the card, another run started, a draft appeared, or someone else holds the
 browser, the task is not sent and the card keeps its button. For Instafy's browser on the
 space's machine, Studio also waits, within the same two minutes, until the browser shows
-that machine, its roster has connected and a fresh reading after the open says it is
-ready; it refuses only when someone else is known to have it open or in control, or
-another person's run works in it. If the roster cannot connect at all, the card keeps
-its button with "Studio could not check who else is in Instafy's browser." Instafy's
-browser that failed, or that needs the space's machine to restart, also leaves the button,
-with the reason. While someone else has it, the card says "Instafy's browser is in use. It
+that machine and a fresh reading after the open says it is ready (and, while the Browser
+view is on screen, its roster has connected); it refuses only when someone else is known
+to have it open or in control, or another person's run works in it. If the roster cannot
+connect at all, the card keeps its button with "Studio could not check who else is in
+Instafy's browser." Instafy's browser that needs the space's machine to restart also
+leaves the button, with the reason. While someone else has it, the card says "Instafy's browser is in use. It
 opens here by itself once it is free.", and Studio reads it again every ten seconds while
 the tab is visible and opens it once it is free, for as long as the card is recent enough
 to open by itself. Where Studio does not start a card, it keeps its button, with the
@@ -98,9 +103,9 @@ cloud machine as the browser, which stops anything still running on it." A draft
 browser in use only holds the card: it is looked at again once that clears. A failed start,
 or a continuation the controller did not take, leaves the button and says why, and leaves
 no notice. A continuation the controller put in the conversation's send queue, behind a
-run that took the lane first, counts as sent: the notice stays and the card reads
-**Browser opened**. A press, or an opened card, reads **Browser opened** from then on, also
-after a reload, so displaying an old message never runs it again. **Try again** on a failed
+run that took the lane first, counts as sent: the notice stays and the card leaves the
+chat. A pressed or opened card stays out of the chat from then on, also after a reload, so
+displaying an old message never runs it again. **Try again** on a failed
 browser run sends the card's task again through the browser, with the card it continues,
 never the notice text. A browser Studio opened by itself grants nothing a press does not.
 On the space's own machine, Instafy's browser starts every run in routine browsing, pressed
@@ -125,11 +130,11 @@ the skill asks for (see [Product](Product.md)). In a chat opened with
 `/skills import <source> --start` or `/skills start <name>`, the composer stays a chat
 composer for the rest of that chat, even while the browser is shown: a reply goes out as a
 chat turn, and is never aimed at the open page because of its words. Only the browser's own
-controls (the card's button, **Let AI continue**, a new browser page) carry the walk on. When
+controls (the card's button, **Let Octo continue**, a new browser page) carry the walk on. When
 the chat's opener is older than the loaded messages, a chat titled the way Studio titles a
 connector's setup (such as "Connect FreeFinance") counts as one too. On Personal and Shared
-Browser turns the agent is told to pause at a sign-in, one-time code or consent step with
-`request_human_input`, so the person completes it on the page and chooses **Let AI continue**,
+Browser turns the agent is told to pause at a sign-in or one-time code step with
+`request_human_input`, so the person completes it on the page and chooses **Let Octo continue**,
 and never to open, or ask the person to open, a screen, dialog or field that shows a
 credential value: it stops on the screen that lists it, names the control that opens it, and
 asks the person to open that page in a tab of their own browser to see and copy the value.
@@ -137,8 +142,8 @@ That is turn guidance for the model, not a block the browser enforces.
 Paused native control uses the existing Resume flow with the Browser settings
 approval choice. Until the person chooses, it defaults to routine on a Desktop reporting
 approval policy version 2 and to Ask on an older one; an explicit choice, either way, is
-kept for presses, Resume, Retry and **Let AI continue**. Already active control keeps its
-settings. A pending manual step must be finished with **Let AI continue** before another task can start.
+kept for presses, Resume, Retry and **Let Octo continue**. Already active control keeps its
+settings. A pending manual step must be finished with **Let Octo continue** before another task can start.
 
 Studio first reuses the browser location saved for this conversation on this
 device. For a new conversation, it uses the user's explicit location preference,
@@ -178,7 +183,18 @@ The existing address bar in both **This device** and **Workspace** suggests
 recent sites. Focus an empty field or clear it to see recent visits; type to
 filter by page title or address. Select a suggestion to open it, or enter a new
 address as usual. Arrow keys select suggestions, Enter opens the selection,
-Tab completes it without navigating, and Escape dismisses the list.
+and Escape dismisses the list. On desktop, Tab moves from the field to
+**Clear recent sites** without completing or navigating to the highlighted
+suggestion. Shift+Tab returns to the field; Tab again continues through the
+toolbar. Clearing history or pressing Escape from that action returns focus
+to the field.
+An address draft belongs to the tab being edited. Switching tabs replaces it
+with the new tab's address and clears local validation feedback; redirects in
+the same tab leave a focused edit alone. A delayed navigation failure stays
+with its originating tab and cannot mark another tab's address invalid.
+If the browser connects before it can open this chat's tab, the view shows the
+failed attempt with **Try again**. That action retries the chat's own tab once,
+when you hold control; it never opens another chat's page or restarts the machine.
 Suggestions show site icons with a globe fallback. Icons load directly from the
 site's `/favicon.ico` without a referrer; no third-party favicon service is used.
 
@@ -237,7 +253,8 @@ It fills the app viewport; it does not create a different browser, profile or
 OS window. Collapse returns to the docked browser with the same page.
 
 On the space's own machine, Shared starts every turn in routine browsing. Elsewhere it
-offers **Always allow routine browsing** at the first site prompt for that turn. Personal
+asks for each site and step (a pressed card's site and a cookie banner's refusal
+never ask; see docs/Shared-Browser.md). Personal
 Browser keeps the routine choice in Browser settings. Until the person chooses, it is on for a Desktop reporting approval policy version 2 and
 off (Ask) for an older one; a choice either way is kept. On a version 2 Desktop
 the setting reads **Let Octo browse and read without asking for each site**:
@@ -250,11 +267,12 @@ Recognized high-impact actions still ask and secret entry remains manual; a
 website can attach unexpected side effects to an otherwise ordinary control.
 See each mode's policy for scope and revocation.
 
-**Take over → fill highlighted fields → Let AI continue** is a sequential handoff.
+**Take over → fill highlighted fields → Let Octo continue** is a sequential handoff.
 The browser must confirm that agent operations have stopped before manual input
-is enabled. **Let AI continue** sends a fixed message without entered values and
-starts a fresh browser turn on that page. Shared page contents are still visible to
-project members; expansion and manual input do not make a Shared page private.
+is enabled. **Let Octo continue** sends a fixed message without entered values and
+starts a fresh browser turn on that page; the chat shows it as "Let Octo continue".
+Shared page contents are still visible to project members; expansion and manual
+input do not make a Shared page private.
 
 ## Clearing data
 

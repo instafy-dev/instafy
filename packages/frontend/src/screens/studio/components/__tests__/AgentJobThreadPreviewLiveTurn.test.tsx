@@ -2,11 +2,12 @@
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from "vitest";
 import type { RunRecord } from "../../../../types";
 import type { ChatMessage } from "../../types";
 import { AgentJobThreadPreviewLayout } from "../AgentJobThreadPreviewLayout";
 import { useAgentJobThreadPreviewState } from "../useAgentJobThreadPreviewState";
+import { ACTIVITY_LABEL_HOLD_MS } from "../useSteadyActivityLabel";
 
 // One live turn at phone width, replayed message by message through the live
 // hook, the way production showed it: the rail moved while commands started
@@ -205,6 +206,10 @@ describe("AgentJobThreadPreviewLayout live turn", () => {
       // is running. The turn used to swap rails, rows and output blocks at
       // each switch, and gain and lose the spine's end cap.
       clientWidth.mockReturnValue(width);
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
       const betweenCommands = earlierSteps();
       const commandRunning = [
         ...earlierSteps(),
@@ -224,11 +229,17 @@ describe("AgentJobThreadPreviewLayout live turn", () => {
 
       await renderTurn(betweenCommands);
       const waitingShape = turnStructure(container);
-      expect(activityLine()?.textContent).toBe("Thinking…" + "Details");
+      expect(activityLine()?.textContent).toBe("Thinking…");
 
       await renderTurn(commandRunning);
       expect(turnStructure(container)).toEqual(waitingShape);
-      expect(activityLine()?.textContent).toBe("Working…" + "Details");
+      // The line holds its label a moment, so a quick step never flashes past.
+      expect(activityLine()?.textContent).toBe("Thinking…");
+      await act(async () => {
+        vi.advanceTimersByTime(ACTIVITY_LABEL_HOLD_MS);
+      });
+      expect(turnStructure(container)).toEqual(waitingShape);
+      expect(activityLine()?.textContent).toBe("Working…");
 
       await renderTurn(commandDone);
       expect(turnStructure(container)).toEqual(waitingShape);
@@ -246,6 +257,10 @@ describe("AgentJobThreadPreviewLayout live turn", () => {
   );
 
   it("gives up the live line once, at completion, together with the reply", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const running = earlierSteps();
     await renderTurn(running);
     expect(activityLine()?.querySelector(".instafy-status-sweep")).toBeInstanceOf(HTMLElement);
@@ -255,10 +270,57 @@ describe("AgentJobThreadPreviewLayout live turn", () => {
 
     expect(container.querySelector(".instafy-status-sweep")).toBeNull();
     expect(container.querySelector('[data-testid="turn-activity-announcement"]')).toBeNull();
-    expect(activityLine()?.textContent).toBe("Ran a command" + "Details");
+    // The last running label holds its moment before the done line takes its place.
+    expect(activityLine()?.textContent).toBe("Thinking…");
+    await act(async () => {
+      vi.advanceTimersByTime(ACTIVITY_LABEL_HOLD_MS);
+    });
+    expect(activityLine()?.textContent).toBe("Ran a command");
     expect(container.textContent).not.toContain("Analyzing output schema");
     expect(container.querySelector('[data-testid="message-content"]')?.textContent).toBe(
       "Here is what I found.",
+    );
+  });
+
+  // A local test: "Thinking…" was on screen 1.0 s when the failure block took
+  // its place; every other label holds at least its moment.
+  it("holds its last running label its moment before the failure block takes its place", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const running = earlierSteps();
+    await renderTurn(running);
+    expect(activityLine()?.textContent).toBe("Thinking…");
+    // While it runs, the line opens the steps so far, and its arrow says so.
+    expect(activityLine()?.querySelector('[data-testid="turn-activity-line-arrow"]')).not.toBeNull();
+
+    live.inFlight = false;
+    const failure: ChatMessage = {
+      id: "failure",
+      role: "assistant",
+      authorId: null,
+      content: "Octo didn't open a page in the browser, so this turn stopped.",
+      timestamp: base + 4_000,
+      files: null,
+      messageType: "error",
+      metadata: { source: "agent", outcome: "failed", messageType: "error", jobId: JOB_ID },
+    };
+    await renderTurn([...running, failure]);
+    expect(activityLine()?.textContent).toBe("Thinking…");
+    expect(container.querySelector('[data-testid="run-failure-body"]')).toBeNull();
+    // A failed turn's line opens nothing (its failure block has the one
+    // Details): plain words, with no arrow and no pointer.
+    expect(activityLine()?.tagName).toBe("DIV");
+    expect(activityLine()?.querySelector("svg")).toBeNull();
+    expect(activityLine()?.className).not.toContain("cursor-pointer");
+
+    await act(async () => {
+      vi.advanceTimersByTime(ACTIVITY_LABEL_HOLD_MS);
+    });
+    expect(activityLine()).toBeNull();
+    expect(container.querySelector('[data-testid="run-failure-body"]')?.textContent).toContain(
+      "Octo didn't open a page in the browser, so this turn stopped.",
     );
   });
 
@@ -268,13 +330,20 @@ describe("AgentJobThreadPreviewLayout live turn", () => {
     // the turn: here the run is still in flight and the job's last progress is
     // stamped after the reply (a message's time is when the transaction that
     // wrote it began).
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const card = agentUpdate("secret-1", "secret_request", "Add the API token.", base + 3_000, {
       name: "SERVICE_API_TOKEN",
     });
     const running = [...earlierSteps(), card];
 
     await renderTurn(running);
-    expect(activityLine()?.textContent).toBe("Thinking…" + "Details");
+    expect(activityLine()?.textContent).toBe("Thinking…");
+    await act(async () => {
+      vi.advanceTimersByTime(ACTIVITY_LABEL_HOLD_MS);
+    });
     const cardWhileRunning = container.querySelector('[data-testid="secret-request-card"]');
     expect(cardWhileRunning).toBeInstanceOf(HTMLElement);
 
@@ -287,7 +356,7 @@ describe("AgentJobThreadPreviewLayout live turn", () => {
     await renderTurn(answered);
 
     expect(container.querySelector(".instafy-status-sweep")).toBeNull();
-    expect(activityLine()?.textContent).toBe("Ran a command" + "Details");
+    expect(activityLine()?.textContent).toBe("Ran a command");
     expect(container.querySelector('[data-testid="message-content"]')?.textContent).toBe(
       "There are 12 files in this space.",
     );
@@ -388,6 +457,181 @@ describe("AgentJobThreadPreviewLayout live turn", () => {
     },
   );
 
+  it("lists no draft of the reply in Details once the reply is in, also when the reply changed after it", async () => {
+    // A map turn's answer streamed as a note while the turn ran ("I'm sending
+    // Instafy's browser…"), and the check at the end of the turn took that
+    // step out of the reply. Only a reply that matched the note word for word
+    // folded it away, so the step it took out stayed readable in Details.
+    const statusNote = (id: string, text: string, timestamp: number, phase: string) =>
+      agentUpdate(id, "status", text, timestamp, {
+        kind: "agent_message",
+        event: { type: "item.completed", item: { id: `msg-${id}`, type: "agent_message", text, phase } },
+      });
+    const progress = statusNote("progress-note", "Reading the city's page", base + 3_000, "commentary");
+    const draft = statusNote(
+      "answer-draft",
+      "I planned two days. I'm sending Instafy's browser to find more sights.",
+      base + 3_500,
+      "final_answer",
+    );
+    live.inFlight = false;
+    await renderTurn([
+      ...earlierSteps(),
+      progress,
+      draft,
+      reply("reply", "I planned two days. More sights for the third day are a next step.", base + 4_000),
+    ]);
+
+    await act(async () => {
+      activityLine()?.click();
+    });
+    const rows = Array.from(container.querySelectorAll('[data-testid="agent-thread-inline-update-row"]')).map(
+      (row) => row.textContent,
+    );
+    expect(rows).toEqual([
+      expect.stringContaining("Reading the request"),
+      expect.stringContaining("Analyzing output schema"),
+      "Reading the city's page",
+    ]);
+    expect(container.textContent).not.toContain("I'm sending Instafy's browser");
+    expect(container.querySelector('[data-testid="message-content"]')?.textContent).toBe(
+      "I planned two days. More sights for the third day are a next step.",
+    );
+  });
+
+  // A local test: "keep going" ran `instafy preview list` and answered;
+  // the runtime asked again for the look it wanted, the line said "Trying
+  // again…" for 5 s, and the first answer stayed in Details as a step.
+  it("reads Working… while it asks again for evidence, and lists only the answer that stands", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const answerDraft = (id: string, text: string, timestamp: number) =>
+      agentUpdate(id, "status", text, timestamp, {
+        kind: "agent_message",
+        event: { type: "item.completed", item: { id: `msg-${id}`, type: "agent_message", text, phase: "final_answer" } },
+      });
+    const firstAnswer = "The page is still open. If you want, I can check the hours again.";
+    const evidenceRetry: ChatMessage = {
+      ...agentUpdate("retry", "status", "Retrying: accepted execution evidence is still missing.", base + 4_000, {
+        kind: "codex_retry",
+        reason: "missing_command_observation",
+        attempt: 2,
+      }),
+    };
+    evidenceRetry.metadata = {
+      ...evidenceRetry.metadata,
+      activity: { v: 1, key: "runtime/evidence-retry", role: "quiet", live: "Working", count: 1, also: [] },
+    };
+    const firstAttempt = [
+      ...earlierSteps(),
+      agentUpdate("preview-list", "command_execution", "instafy preview list", base + 3_000, {
+        status: "completed",
+        command: "instafy preview list",
+        exitCode: 0,
+      }),
+      answerDraft("first-answer", firstAnswer, base + 3_500),
+      evidenceRetry,
+    ];
+    await renderTurn(firstAttempt);
+    await act(async () => {
+      vi.advanceTimersByTime(ACTIVITY_LABEL_HOLD_MS);
+    });
+    expect(activityLine()?.textContent).toBe("Working…");
+    expect(container.textContent).not.toContain("Trying again");
+    await act(async () => {
+      activityLine()?.click();
+    });
+    const rows = () =>
+      Array.from(container.querySelectorAll('[data-testid="agent-thread-inline-update-row"]')).map(
+        (row) => row.textContent,
+      );
+    expect(rows()).toEqual([
+      expect.stringContaining("Reading the request"),
+      expect.stringContaining("Analyzing output schema"),
+    ]);
+    expect(container.textContent).not.toContain(firstAnswer);
+
+    live.inFlight = false;
+    const retryAnswer = "The page now gives the opening hours from the shop's own site.";
+    await renderTurn([
+      ...firstAttempt,
+      agentUpdate("web-read", "command_execution", "instafy web read https://shop.example", base + 5_000, {
+        status: "completed",
+        command: "instafy web read https://shop.example",
+        exitCode: 0,
+      }),
+      answerDraft("retry-answer", retryAnswer, base + 6_000),
+      reply("reply", retryAnswer, base + 6_500),
+    ]);
+    expect(rows()).toEqual([
+      expect.stringContaining("Reading the request"),
+      expect.stringContaining("Analyzing output schema"),
+    ]);
+    expect(container.textContent).not.toContain(firstAnswer);
+    expect(
+      Array.from(container.querySelectorAll('[data-testid="message-content"]')).map((node) => node.textContent),
+    ).toEqual([retryAnswer]);
+  });
+
+  // A local test: the proxy answered a request with a 502, Codex sent it
+  // again 192 ms later, the resent request answered 1.4 s after that and the
+  // turn's next step came 1.6 s later still. The line said "Trying again…"
+  // for 2 s over a turn that had picked up again. Nothing says when a resent
+  // stream is back, so the runtime gives Codex's own retry no words: the line
+  // keeps its step, then says Thinking… as after any pause.
+  it("says nothing of a dropped stream Codex picked up again by itself", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const shown: string[] = [];
+    const watch = async (ms: number) => {
+      for (let elapsed = 0; elapsed < ms; elapsed += 100) {
+        await act(async () => {
+          vi.advanceTimersByTime(100);
+        });
+        const text = activityLine()?.textContent ?? "";
+        if (shown.at(-1) !== text) {
+          shown.push(text);
+        }
+      }
+    };
+    const command = (id: string, script: string, status: string, timestamp: number) =>
+      agentUpdate(id, "command_execution", script, timestamp, {
+        status,
+        command: script,
+        ...(status === "completed" ? { exitCode: 0 } : {}),
+      });
+    await renderTurn([...earlierSteps(), command("read", "cat site/index.html", "in_progress", base + 3_000)]);
+    await watch(ACTIVITY_LABEL_HOLD_MS);
+    // As the runtime writes it: a status of its own, with no words for the line.
+    const streamRetry = agentUpdate(
+      "stream-retry",
+      "status",
+      "Retrying: unexpected status 502 Bad Gateway: The upstream request failed.",
+      base + 3_300,
+      {
+        kind: "codex_stream_retry",
+        event: { type: "stream.retry", message: "unexpected status 502 Bad Gateway: The upstream request failed." },
+      },
+    );
+    const pickedUp = [...earlierSteps(), command("read", "cat site/index.html", "completed", base + 3_100), streamRetry];
+    await renderTurn(pickedUp);
+    await watch(3_100);
+    await renderTurn([...pickedUp, command("next", "cat site/app.js", "in_progress", base + 6_400)]);
+    await watch(2_000);
+    expect(shown).toEqual(["Working…", "Thinking…", "Working…"]);
+    // Nor is it a note in Details.
+    await act(async () => {
+      activityLine()?.click();
+    });
+    expect(container.querySelector('[data-testid="turn-activity-details"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("Retrying");
+    expect(container.textContent).not.toContain("502");
+  });
+
   it("never turns a long reasoning title into the running line", async () => {
     const title =
       "Comparing the output schema of the export endpoint with the fields the importer expects";
@@ -396,7 +640,7 @@ describe("AgentJobThreadPreviewLayout live turn", () => {
       agentUpdate("reasoning-long", "reasoning", `**${title}**\n\nDetails.`, Date.now(), { status: "in_progress" }),
     ]);
 
-    expect(activityLine()?.textContent).toBe("Thinking…" + "Details");
+    expect(activityLine()?.textContent).toBe("Thinking…");
     expect(container.textContent).not.toContain(title);
   });
 });

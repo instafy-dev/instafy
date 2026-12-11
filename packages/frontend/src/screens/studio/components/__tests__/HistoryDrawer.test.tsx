@@ -110,6 +110,7 @@ function versioning(overrides: Partial<ActiveWorkspaceVersioning> = {}): ActiveW
     projectId: "project-1",
     chromeMode: "stateless",
     historyReady: true,
+    originPending: false,
     ...overrides,
   };
 }
@@ -165,7 +166,7 @@ describe("HistoryDrawer", () => {
   async function render(
     state: ActiveWorkspaceVersioning = versioning(),
     onRequestClose = vi.fn(),
-    extra: { probeFailed?: boolean; arrived?: boolean; arrivalNotice?: string | null } = {},
+    extra: { probeFailed?: boolean } = {},
   ) {
     await act(async () =>
       root.render(<HistoryDrawer versioning={state} onRequestClose={onRequestClose} {...extra} />),
@@ -346,6 +347,101 @@ describe("HistoryDrawer", () => {
     expect(q(container, "history-status")?.textContent).toBe("Loading saved versions…");
   });
 
+  it("says it can't list a space whose mode check answered legacy, and asks the origin nothing", async () => {
+    const legacy = versioning({
+      mode: "legacy", resolved: true, firstPaintMode: "legacy", chromeMode: "legacy", stateless: false, historyReady: false,
+    });
+    const onRequestClose = vi.fn();
+    mocks.probe.mockResolvedValue({ mode: "legacy" });
+    await render(legacy, onRequestClose);
+    expect(q(container, "history-unavailable")?.textContent).toBe(
+      "This space's saved versions can't be shown here. Save a version from Files.");
+    expect(container.textContent).not.toContain("Loading history");
+    // Refresh asks the mode again and the answer stands; Close still closes.
+    const refresh = q<HTMLButtonElement>(container, "source-control-refresh");
+    await act(async () => refresh?.click());
+    await flush();
+    expect(mocks.probe).toHaveBeenCalledTimes(1);
+    expect(q(container, "history-unavailable")).not.toBeNull();
+    expect(q(container, "history-probe-retry")).toBeNull();
+    expect(q(container, "history-status")?.textContent).toBe("");
+    await act(async () => q<HTMLButtonElement>(container, "source-control-close")?.click());
+    expect(onRequestClose).toHaveBeenCalledOnce();
+    expect(mocks.fetchHistory).not.toHaveBeenCalled();
+    expect(mocks.fetchStatus).not.toHaveBeenCalled();
+    expect(mocks.fetchRecovery).not.toHaveBeenCalled();
+  });
+
+  it("keeps Loading history while a legacy guess is unanswered or the space's origin is still loading", async () => {
+    await render(versioning({ mode: "legacy", resolved: false, chromeMode: "legacy", stateless: false, historyReady: false }));
+    expect(container.textContent).toContain("Loading history");
+    expect(q(container, "history-unavailable")).toBeNull();
+    await render(versioning({
+      originId: null, mode: "legacy", resolved: false, chromeMode: "legacy", stateless: false, historyReady: false, originPending: true,
+    }));
+    expect(container.textContent).toContain("Loading history");
+    expect(q(container, "history-unavailable")).toBeNull();
+    expect(mocks.fetchHistory).not.toHaveBeenCalled();
+  });
+
+  it("says it can't list a space that has no origin, also after Refresh", async () => {
+    await render(versioning({
+      originId: null, mode: "legacy", resolved: false, chromeMode: "legacy", stateless: false, historyReady: false, originPending: false,
+    }));
+    expect(q(container, "history-unavailable")?.textContent).toBe(
+      "This space's saved versions can't be shown here. Save a version from Files.");
+    // With no origin the mode check asks nothing; that is not a failure.
+    await act(async () => q<HTMLButtonElement>(container, "source-control-refresh")?.click());
+    await flush();
+    expect(mocks.probe).toHaveBeenCalledTimes(1);
+    expect(q(container, "history-unavailable")).not.toBeNull();
+    expect(q(container, "history-probe-retry")).toBeNull();
+    expect(q(container, "history-status")?.textContent).toBe("");
+    expect(mocks.fetchHistory).not.toHaveBeenCalled();
+  });
+
+  it("announces that it can't list the space when a mode check answers legacy after Retry", async () => {
+    const onRequestClose = vi.fn();
+    await render(versioning({ resolved: false, historyReady: false }), onRequestClose, { probeFailed: true });
+    const retry = q<HTMLButtonElement>(container, "history-probe-retry");
+    mocks.probe.mockResolvedValueOnce({ mode: "legacy" });
+    await act(async () => retry?.focus());
+    await act(async () => retry?.click());
+    await flush();
+    const title = container.querySelector("h2");
+    expect(document.activeElement).toBe(title);
+    // The drawer learns the answer: the status says History can't list it.
+    await act(async () =>
+      root.render(<HistoryDrawer versioning={versioning({
+        mode: "legacy", resolved: true, chromeMode: "legacy", stateless: false, historyReady: false,
+      })} onRequestClose={onRequestClose} probeFailed />),
+    );
+    await flush();
+    expect(q(container, "history-status")?.textContent).toBe(
+      "This space's saved versions can't be shown here. Save a version from Files.");
+    expect(q(container, "history-unavailable")).not.toBeNull();
+    expect(q(container, "history-probe-retry")).toBeNull();
+    expect(document.activeElement).toBe(title);
+    expect(mocks.fetchHistory).not.toHaveBeenCalled();
+  });
+
+  it("announces it at once when the drawer learns a legacy answer while Retry shows", async () => {
+    const onRequestClose = vi.fn();
+    await render(versioning({ resolved: false, historyReady: false }), onRequestClose, { probeFailed: true });
+    await act(async () => q<HTMLButtonElement>(container, "history-probe-retry")?.focus());
+    await act(async () =>
+      root.render(<HistoryDrawer versioning={versioning({
+        mode: "legacy", resolved: true, chromeMode: "legacy", stateless: false, historyReady: false,
+      })} onRequestClose={onRequestClose} probeFailed={false} />),
+    );
+    await flush();
+    expect(q(container, "history-probe-retry")).toBeNull();
+    expect(document.activeElement).toBe(container.querySelector("h2"));
+    expect(q(container, "history-status")?.textContent).toBe(
+      "This space's saved versions can't be shown here. Save a version from Files.");
+    expect(q(container, "history-unavailable")).not.toBeNull();
+  });
+
   it("describes Retry with the failure it retries, also after a repeated failure", async () => {
     await render(versioning({ resolved: false, historyReady: false }), vi.fn(), { probeFailed: true });
     const retry = q<HTMLButtonElement>(container, "history-probe-retry");
@@ -361,22 +457,6 @@ describe("HistoryDrawer", () => {
     await flush();
     expect(q(container, "history-probe-retry")).toBe(retry);
     expect(description()).toBe("Couldn't check this space's saved versions.");
-  });
-
-  it("takes the focus Changes dropped on its title and says why", async () => {
-    (document.activeElement as HTMLElement | null)?.blur();
-    await render(versioning(), vi.fn(), { arrivalNotice: "This space shows History instead of Changes." });
-    const title = container.querySelector("h2");
-    expect(title?.textContent).toBe("History");
-    expect(document.activeElement).toBe(title);
-    expect(q(container, "history-status")?.textContent).toBe("This space shows History instead of Changes.");
-  });
-
-  it("takes the focus Changes dropped without a notice when there is nothing to explain", async () => {
-    (document.activeElement as HTMLElement | null)?.blur();
-    await render(versioning(), vi.fn(), { arrived: true });
-    expect(document.activeElement).toBe(container.querySelector("h2"));
-    expect(q(container, "history-status")?.textContent).toBe("");
   });
 
   it("keeps focus on Refresh while it reloads an empty list", async () => {
@@ -610,6 +690,64 @@ describe("HistoryDrawer", () => {
     );
     expect(rows[3]?.querySelector('[data-testid="history-author"]')?.textContent).toBe("Bob");
     expect(container.querySelector('[class*="uppercase"]')).toBeNull();
+  });
+
+  // A local test, Nov 5: a new space's History ended with two "Space created"
+  // rows, its seed and the first write of its default files.
+  it("lists a new space's setup versions as one Space created, the newest", async () => {
+    mocks.fetchHistory.mockResolvedValueOnce(
+      page([
+        historyEntry(1, { subject: "Plan 3 days in Seville for a first visit" }),
+        historyEntry(2, { subject: "Space created", authorName: "Instafy user" }),
+        historyEntry(3, { subject: "Space created", authorName: "Instafy", authorEmail: "origin@instafy.dev" }),
+      ]),
+    );
+    await render();
+    const summaries = Array.from(container.querySelectorAll('[data-testid="source-control-history-summary"]'))
+      .map((row) => row.textContent);
+    expect(summaries).toEqual(["Plan 3 days in Seville for a first visit", "Space created"]);
+    // The row kept is the newest setup version, which holds the space as its setup left it.
+    const rows = Array.from(container.querySelectorAll('[data-testid="source-control-history-entry"]'));
+    expect(rows[1]?.querySelector('[data-testid="history-author"]')?.textContent).toBe("Instafy user");
+    await act(async () => rows[1]?.querySelector<HTMLButtonElement>('[data-testid="source-control-history-review"]')?.click());
+    expect(mocks.openGitReviewTab).toHaveBeenCalledWith(expect.objectContaining({ commit: hex(2) }));
+  });
+
+  // Show more names and focuses only rows it shows: it said "Loaded 3 more
+  // saved versions." for two new rows when the last page held both setup
+  // versions, and lost focus when a page held only the older one.
+  it("counts only the rows Show more adds when setup versions come with them", async () => {
+    const first = Array.from({ length: 20 }, (_, index) => historyEntry(index + 1));
+    mocks.fetchHistory.mockResolvedValueOnce(page(first, { hasMore: true }));
+    await render();
+    mocks.fetchHistory.mockResolvedValueOnce(page([
+      historyEntry(21),
+      historyEntry(22, { subject: "Space created" }),
+      historyEntry(23, { subject: "Space created" }),
+    ]));
+    await act(async () => q<HTMLButtonElement>(container, "history-show-more")?.click());
+    await flush();
+    expect(container.querySelectorAll('[data-testid="source-control-history-entry"]')).toHaveLength(22);
+    expect(q(container, "history-status")?.textContent).toBe("Loaded 2 more saved versions.");
+    expect(document.activeElement?.textContent).toContain("Update file-21.txt");
+    expect(q(container, "history-show-more")).toBeNull();
+  });
+
+  it("says there are no more versions when Show more brings only an older setup version", async () => {
+    const first = [...Array.from({ length: 19 }, (_, index) => historyEntry(index + 1)), historyEntry(20, { subject: "Space created" })];
+    mocks.fetchHistory.mockResolvedValueOnce(page(first, { hasMore: true }));
+    await render();
+    mocks.fetchHistory.mockResolvedValueOnce(page([historyEntry(21, { subject: "Space created" })]));
+    const more = q<HTMLButtonElement>(container, "history-show-more");
+    await act(async () => more?.focus());
+    await act(async () => more?.click());
+    await flush();
+    expect(container.querySelectorAll('[data-testid="source-control-history-entry"]')).toHaveLength(20);
+    expect(q(container, "history-status")?.textContent).toBe("No more saved versions.");
+    expect(q(container, "history-show-more")).toBeNull();
+    expect(document.activeElement).toBe(
+      Array.from(container.querySelectorAll("h3")).find((heading) => heading.textContent === "Saved versions"),
+    );
   });
 
   it("opens a saved version review pinned to the origin", async () => {

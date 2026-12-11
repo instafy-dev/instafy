@@ -20,7 +20,7 @@ use crate::config::CONTROLLER_TOKEN_REFRESH_TIMEOUT;
 use crate::config::MAX_APPLY_MANIFEST_BYTES;
 use crate::git;
 use crate::git_tokens;
-use crate::hosted::{park_legacy_checkouts, HostedGatewayConfig, HostedState, MirrorCache};
+use crate::hosted::{HostedGatewayConfig, HostedState, MirrorCache};
 use crate::route_auth::RouteAuth;
 use crate::routes::{self, AppState};
 use serde_json::Value as JsonValue;
@@ -134,6 +134,8 @@ pub struct OriginHttpServer {
     boot_browser: Option<crate::boot_browser::BootBrowserHandle>,
     /// Set by [`OriginHttpServer::set_browser_page_capture_script`].
     browser_page_capture_script: Option<crate::browser_page_capture::BrowserPageCaptureScript>,
+    /// Set by [`OriginHttpServer::set_files_reverted_hook`].
+    files_reverted: Option<crate::routes::FilesRevertedHook>,
 }
 
 pub struct ServerStart {
@@ -193,6 +195,78 @@ impl WorkingStateReader {
     }
 }
 
+/// Lets the process hosting a single-tenant origin put a stopped turn's
+/// unsaved change back in its folder before the chat's next turn changes
+/// anything, as a person's Undo of it does (see
+/// [`routes::put_back_unsaved`]).
+#[derive(Clone)]
+pub struct UnsavedPutBack {
+    state: AppState,
+}
+
+impl UnsavedPutBack {
+    /// `expected` names what the turn left in each file. Resolves to the
+    /// files put back and the files removed; none when no file holds the
+    /// change any more.
+    pub async fn put_back(
+        &self,
+        expected: std::collections::BTreeMap<String, Option<String>>,
+    ) -> Result<crate::git::GitRevertSummary, crate::error::OriginError> {
+        routes::put_back_unsaved(&self.state, expected).await
+    }
+}
+
+/// Lets the process hosting a single-tenant origin bring a Claude Code
+/// turn's folder of its own into its working folder
+/// (docs/Local-Engine-Turns.md 11.23): keep the turn's copies of files the
+/// working folder changed meanwhile on a recovery ref, and put a stopped
+/// turn's changes into the working folder unsaved (see
+/// [`routes::keep_turn_folder_copies`], [`routes::put_turn_changes_unsaved`]).
+#[derive(Clone)]
+pub struct TurnFolders {
+    state: AppState,
+}
+
+impl TurnFolders {
+    /// The copies of `paths` in `turn_folder`, an absolute path, kept on a
+    /// `conflict` recovery ref; `None` when there was nothing to keep, as when
+    /// HEAD holds them all, and an error when the repository has no commit yet.
+    pub async fn keep(
+        &self,
+        turn_folder: std::path::PathBuf,
+        paths: Vec<String>,
+    ) -> Result<Option<crate::recovery::RecoveryRefReport>, crate::error::OriginError> {
+        routes::keep_turn_folder_copies(&self.state, turn_folder, paths).await
+    }
+
+    /// `files` (bytes, or `None` to remove) put into the working folder
+    /// unsaved, each only while it still holds `expected` there.
+    pub async fn put_unsaved(
+        &self,
+        files: Vec<(String, Option<Vec<u8>>)>,
+        expected: std::collections::BTreeMap<String, Option<String>>,
+    ) -> Result<routes::TurnChangesPut, crate::error::OriginError> {
+        routes::put_turn_changes_unsaved(&self.state, files, expected).await
+    }
+
+    /// The largest archive this origin's `/apply` takes.
+    pub fn max_archive_bytes(&self) -> u64 {
+        self.state.config.max_archive_bytes
+    }
+
+    /// Waits for this process's own applies, publishes and refreshes of the
+    /// working folder, as [`Self::put_unsaved`] and [`Self::keep`] do. Hold
+    /// what it gives while taking the folder's apply lock and writing, so a
+    /// turn folder's other changes queue behind them instead of racing them
+    /// for that lock.
+    pub async fn queue(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        routes::project_apply_lock(&self.state, self.state.config.project_id)
+            .await
+            .lock_owned()
+            .await
+    }
+}
+
 impl OriginHttpServer {
     /// An origin for `config`. A multi-tenant gateway gets the default
     /// gateway settings; use [`Self::new_hosted`] to choose them.
@@ -241,6 +315,7 @@ impl OriginHttpServer {
             browser_host: None,
             boot_browser: None,
             browser_page_capture_script: None,
+            files_reverted: None,
         })
     }
 
@@ -252,6 +327,26 @@ impl OriginHttpServer {
             return None;
         }
         self.state.clone().map(|state| CheckoutRefresher { state })
+    }
+
+    /// The in-process [`UnsavedPutBack`] of a single-tenant origin, once it
+    /// has started. `None` for the multi-tenant gateway, which hosts no
+    /// working folder.
+    pub fn unsaved_put_back(&self) -> Option<UnsavedPutBack> {
+        if self.config.multi_tenant {
+            return None;
+        }
+        self.state.clone().map(|state| UnsavedPutBack { state })
+    }
+
+    /// The in-process [`TurnFolders`] of a single-tenant origin, once it has
+    /// started. `None` for the multi-tenant gateway, which hosts no working
+    /// folder.
+    pub fn turn_folders(&self) -> Option<TurnFolders> {
+        if self.config.multi_tenant {
+            return None;
+        }
+        self.state.clone().map(|state| TurnFolders { state })
     }
 
     /// The in-process [`WorkingStateReader`] of a hosted checkout with a
@@ -307,6 +402,14 @@ impl OriginHttpServer {
         script: crate::browser_page_capture::BrowserPageCaptureScript,
     ) {
         self.browser_page_capture_script = Some(script);
+    }
+
+    /// Tells `hook` what a person's `/git/revert` put back or removed in this
+    /// checkout (see [`crate::routes::FilesReverted`]). Call it before
+    /// [`OriginHttpServer::start`]; the multi-tenant gateway, which keeps no
+    /// checkout, ignores it.
+    pub fn set_files_reverted_hook(&mut self, hook: crate::routes::FilesRevertedHook) {
+        self.files_reverted = Some(hook);
     }
 
     /// Starts the presence loop held back by
@@ -416,6 +519,7 @@ impl OriginHttpServer {
                 state.browser_host = self.browser_host.clone();
                 state.boot_browser = self.boot_browser.clone();
                 state.browser_page_capture_script = self.browser_page_capture_script.clone();
+                state.files_reverted = self.files_reverted.clone();
                 self.state = Some(state.clone());
                 routes::router(state)
             }
@@ -477,28 +581,13 @@ impl OriginHttpServer {
         })
     }
 
-    /// The gateway's routes. Before anything is served, every working copy
-    /// the stateful gateway left in the root is moved to `.legacy/`, so an
-    /// older image started on this volume later clones fresh instead of
-    /// saving old drafts; a failure stops the start.
+    /// The gateway's routes, served from the mirror cache under `root`.
     async fn hosted_router(
         &mut self,
         hosted: Arc<HostedGatewayConfig>,
         token_validator: TokenValidator,
         root: &std::path::Path,
     ) -> Result<axum::Router> {
-        let parked_root = root.to_path_buf();
-        let parked = tokio::task::spawn_blocking(move || park_legacy_checkouts(&parked_root))
-            .await
-            .context("moving old gateway working copies failed")?
-            .context("could not move old gateway working copies to .legacy; refusing to start")?;
-        if !parked.moved.is_empty() || parked.removed_empty > 0 {
-            info!(
-                moved = parked.moved.len(),
-                removed_empty = parked.removed_empty,
-                "moved old gateway working copies out of the workspace root"
-            );
-        }
         let cache_root = root.to_path_buf();
         let config = self.config.clone();
         let http = self.http_client.clone();
@@ -1375,8 +1464,10 @@ mod hosted_start_tests {
         assert!(OriginHttpServer::new_hosted(config, HostedGatewayConfig::default()).is_err());
     }
 
+    /// The gateway keeps only its mirror cache in its root: a folder named
+    /// like a space stays where it is.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_gateway_moves_old_working_copies_before_it_listens() {
+    async fn a_gateway_leaves_space_folders_alone_and_serves_no_browser_routes() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let space = uuid::Uuid::new_v4().to_string();
@@ -1389,9 +1480,8 @@ mod hosted_start_tests {
         server.set_browser_host(std::sync::Arc::new(NoBrowserHost));
         let start = server.start().await.unwrap();
 
-        assert!(!root.join(&space).exists());
         assert_eq!(
-            std::fs::read_to_string(root.join(".legacy").join(&space).join("draft.md")).unwrap(),
+            std::fs::read_to_string(root.join(&space).join("draft.md")).unwrap(),
             "draft\n"
         );
         let health = reqwest::get(format!("http://{}/healthz", start.address))
@@ -1431,25 +1521,6 @@ mod hosted_start_tests {
         fn note_seen(&self, _: &str) {
             unreachable!("the gateway has no browser host")
         }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_gateway_that_cannot_move_old_working_copies_does_not_listen() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let space = uuid::Uuid::new_v4().to_string();
-        std::fs::create_dir_all(root.join(&space)).unwrap();
-        std::fs::write(root.join(&space).join("draft.md"), "draft\n").unwrap();
-        // `.legacy` is a file: nothing can be moved into it.
-        std::fs::write(root.join(".legacy"), "not a folder").unwrap();
-
-        let mut server = OriginHttpServer::new(gateway_config(&root)).unwrap();
-        let error = server.start().await.err().expect("the start fails");
-
-        assert!(format!("{error:#}").contains(".legacy"), "{error:#}");
-        assert!(server.address.is_none(), "nothing was bound");
-        assert!(root.join(&space).join("draft.md").is_file());
     }
 
     /// A stop waits for a request in progress only up to the drain limit,

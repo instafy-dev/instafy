@@ -9,6 +9,7 @@ import {
   OverlayTriggerStateContext,
   type PopoverProps,
 } from "react-aria-components";
+import { AiTag, formatAiAccessibleName } from "../../../components/AiTag";
 import { Badge } from "../../../components/Badge";
 import { Button } from "../../../components/Button";
 import { Text } from "../../../components/Text";
@@ -35,6 +36,8 @@ export interface AgentProfileCardProps {
   agentAvatarSeed: string;
   agentHandle: string;
   agentId?: string | null;
+  /** The card opened from a mention chip for an AI the viewer has no saved agent for: the hollow face. */
+  agentTextOnly?: boolean;
   projectId?: string | null;
   canEditProfile?: boolean;
   displayName: string;
@@ -79,7 +82,7 @@ function ActivityRow({
       {entry.isPrivate ? (
         <>
           <Lock
-            className="h-3 w-3 flex-none text-slate-400 dark:text-slate-500"
+            className="h-3 w-3 flex-none text-slate-600 dark:text-slate-400"
             aria-hidden="true"
           />
           <span className="sr-only">private</span>
@@ -94,8 +97,8 @@ function ActivityRow({
           <Text
             as="span"
             variant="caption"
-            tone="inherit"
-            className="flex-none text-xxs font-medium text-emerald-600 dark:text-emerald-400"
+            tone="success"
+            className="flex-none text-xxs font-medium"
           >
             now
           </Text>
@@ -109,6 +112,7 @@ export function AgentProfileCardContent({
   agentAvatarSeed: initialAvatarSeed,
   agentHandle: initialAgentHandle,
   agentId = null,
+  agentTextOnly = false,
   projectId = null,
   canEditProfile = false,
   displayName: initialDisplayName,
@@ -195,20 +199,25 @@ export function AgentProfileCardContent({
         <ChatMessageAvatar
           kind="assistant"
           metadata={metadata ?? null}
-          agent={{ handle: agentHandle, avatarSeed: agentAvatarSeed }}
+          agent={{ handle: agentHandle, avatarSeed: agentAvatarSeed, id: agentId, textOnly: agentTextOnly }}
           size="lg"
         />
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <Text
-                as="div"
-                variant="bodyStrong"
-                tone="inherit"
-                className="truncate text-sm"
-              >
-                {displayName}
-              </Text>
+              {/* Profile cards open from lists that mix people and AI, so an
+                  AI's name carries the word. */}
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Text
+                  as="div"
+                  variant="bodyStrong"
+                  tone="inherit"
+                  className="truncate text-sm"
+                >
+                  {displayName}
+                </Text>
+                <AiTag />
+              </div>
               <Text
                 as="div"
                 variant="caption"
@@ -220,7 +229,7 @@ export function AgentProfileCardContent({
             </div>
             <div className="flex shrink-0 items-center gap-2">
               {pinnedRuntimeId ? (
-                <Badge size="xs" className="shrink-0 text-slate-600">
+                <Badge size="xs" className="shrink-0">
                   Pinned
                 </Badge>
               ) : null}
@@ -241,7 +250,7 @@ export function AgentProfileCardContent({
       </div>
       {currentBio?.profile?.bio ? (
         <div className="space-y-1" data-testid="agent-profile-about">
-          <Text as="div" variant="label" tone="subtle">About</Text>
+          <Text as="div" variant="label" tone="muted">About</Text>
           <Text as="p" variant="body" tone="secondary" className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{currentBio.profile.bio}</Text>
         </div>
       ) : currentBio?.error ? (
@@ -251,7 +260,7 @@ export function AgentProfileCardContent({
         </div>
       ) : profileKey && !currentBio ? <Text as="p" variant="caption" tone="muted" role="status">Loading profile…</Text> : null}
       <div className="space-y-1" data-testid="agent-profile-activity">
-        <Text as="div" variant="label" tone="subtle">
+        <Text as="div" variant="label" tone="muted">
           Active in
         </Text>
         {activity.entries.length === 0 ? (
@@ -284,8 +293,8 @@ export function AgentProfileCardContent({
           content edge inside a card this small. */}
       <div className="space-y-1">
         <div className="flex items-center justify-between gap-2">
-          <Text as="div" variant="label" tone="subtle">
-            Runtime
+          <Text as="div" variant="label" tone="muted">
+            Machine
           </Text>
           <Text
             as="div"
@@ -353,8 +362,10 @@ export function AssistantAvatarPopover({
         type="button"
         variant="ghost"
         size="icon"
-        radius="full"
-        aria-label={`Agent info: ${cardProps.displayName}`}
+        // The button is the face's own box with the face's own corners, so
+        // its offset focus ring runs 2px out around the tile.
+        radius="aiTile"
+        aria-label={formatAiAccessibleName(`Agent info: ${cardProps.displayName}`)}
         className="relative z-10 h-8 w-8 bg-transparent p-0 shadow-none hover:bg-transparent data-[hovered]:bg-transparent"
       >
         <ChatMessageAvatar
@@ -363,6 +374,7 @@ export function AssistantAvatarPopover({
           agent={{
             handle: cardProps.agentHandle,
             avatarSeed: cardProps.agentAvatarSeed,
+            id: cardProps.agentId,
           }}
           motion={motion}
           scrollReactive={scrollReactive}

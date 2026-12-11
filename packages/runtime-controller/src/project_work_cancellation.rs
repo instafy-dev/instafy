@@ -1,8 +1,9 @@
 //! Canceling the work of a deleted space.
 //!
 //! Deleting a space cancels, in the transaction that marks it deleted, its
-//! queued and leased agent jobs with their runs, any other open run, its
-//! queued send-queue entries, and pauses its active automations. Work that
+//! queued and leased agent jobs with their runs and open provider requests,
+//! any other open run, its queued send-queue entries, and pauses its active
+//! automations. Work that
 //! reaches the space after that commit (a dispatch that raced the delete, or
 //! a job a runtime stop requeued) is canceled the same way by
 //! [`cancel_deleted_project_work`]: after each stop of the space's runtimes,
@@ -98,6 +99,7 @@ struct LiveJob {
 /// delete, `transaction` already holds the space's row, and a holder of one
 /// of those locks may itself be waiting for that row.
 pub(crate) async fn cancel_project_work_in_transaction(
+    config: &crate::config::AppConfig,
     transaction: &mut tokio_postgres::Transaction<'_>,
     project_id: Uuid,
 ) -> Result<ProjectWorkCancellation, (StatusCode, Json<ApiError>)> {
@@ -207,6 +209,7 @@ pub(crate) async fn cancel_project_work_in_transaction(
         details.insert("stopRequested".into(), json!(true));
         details.insert("suppressedPlanGroupIds".into(), json!(groups));
         let canceled = conversations::cancel_jobs_with_notice(
+            config,
             transaction,
             &project_id,
             &conversation_id,
@@ -219,6 +222,7 @@ pub(crate) async fn cancel_project_work_in_transaction(
         work.canceled_job_ids.extend(canceled.job_ids);
         work.canceled_run_ids
             .extend(canceled.pairs.iter().map(|(_, run_id)| *run_id));
+        work.refunded_org_ids.extend(canceled.refunded_org_ids);
     }
 
     if !without_conversation.is_empty() {
@@ -230,6 +234,7 @@ pub(crate) async fn cancel_project_work_in_transaction(
         .await?;
         work.canceled_job_ids.extend(canceled.job_ids);
         work.canceled_run_ids.extend(canceled.run_ids);
+        work.refunded_org_ids.extend(canceled.refunded_org_ids);
     }
 
     // Completed workers release their lease while awaiting a human. They no
@@ -359,7 +364,7 @@ pub(crate) async fn cancel_deleted_project_work(
     if !deleted {
         return Ok(ProjectWorkCancellation::default());
     }
-    let work = cancel_project_work_in_transaction(&mut transaction, project_id)
+    let work = cancel_project_work_in_transaction(&state.config, &mut transaction, project_id)
         .await
         .map_err(|(status, Json(error))| {
             anyhow::anyhow!(

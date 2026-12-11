@@ -1,5 +1,5 @@
 import { AgentAvatar } from "../../../components/AgentAvatar";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { IdentityPhotoButton } from "../../../components/IdentityPhotoButton";
 import { SettingsFormLayout, SettingsIdentityRow } from "../../../components/SettingsFormLayout";
 import { SettingsFormActions } from "../../../components/SettingsFormActions";
@@ -17,11 +17,14 @@ import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { MobileFocusDialog } from "../../../components/aria/MobileFocusDialog";
 import { useBreakpoint } from "../../../hooks/useBreakpoint";
 import type { ControllerCredentialListItem } from "../../../sdk/instafy";
-import { resolveAgentAvatarImageSrc } from "../../../utils/agentAvatar";
-import type { AiModelOption, AiProviderId } from "../../../utils/aiProviderModels";
+import { normalizeCustomAgentAvatarSrc } from "../../../utils/agentAvatar";
+import { hatchlingSeed, type Hatchling } from "../../../utils/aiFace";
+import type { AiModelOption } from "../../../utils/aiProviderModels";
+import { AgentBackupAisField, type AgentBackupAisFieldProps } from "./AgentBackupAisField";
+import { AgentFacePicker } from "./AgentFacePicker";
 import { CredentialMenuSelect } from "./CredentialMenuSelect";
 import { ModelMenuSelect } from "./ModelMenuSelect";
-import { ProviderMenuSelect } from "./ProviderMenuSelect";
+import { ProviderMenuSelect, type ProviderMenuOption } from "./ProviderMenuSelect";
 
 export type AgentProfileModalMode = "create" | "edit" | "octo";
 
@@ -41,9 +44,23 @@ type AgentProfileModalProps = {
   credentials?: ControllerCredentialListItem[];
   onCredentialChange?: (credentialId: string) => void;
   onConnectCredential?: () => void;
-  providerId?: AiProviderId;
-  providerOptions?: Array<{ id: AiProviderId; label: string; disabled?: boolean }>;
-  onProviderChange?: (providerId: AiProviderId) => void;
+  /** The agent's AI: an AI provider's id, or another AI it can use, such as a turn engine's. */
+  providerId?: string;
+  providerOptions?: ProviderMenuOption[];
+  onProviderChange?: (providerId: string) => void;
+  /**
+   * Under the AI choice: what the chosen AI is, for one that is not a
+   * connection, such as a turn engine (docs/Local-Engine-Turns.md 11.3).
+   */
+  aiNote?: ReactNode;
+  /** After that note: more of the chosen AI to choose, such as a turn engine's own fields. */
+  aiFields?: ReactNode;
+  /**
+   * Under the AI choice: the agent's Backups (docs/Settings-UI.md, Bot
+   * profiles), for an agent whose AI is one of the person's own sign-ins;
+   * null hides them, as for Instafy AI and the person's default.
+   */
+  backups?: AgentBackupAisFieldProps | null;
   modelId?: string | null;
   modelOptions?: AiModelOption[];
   onModelChange?: (modelId: string | null) => void;
@@ -61,6 +78,12 @@ type AgentProfileModalProps = {
   avatarFile?: File | null;
   onAvatarFileChange?: (file: File | null) => void;
   avatarSeed?: string;
+  /**
+   * The hatchling the bot wears without a picture, with onFaceChange: the
+   * editor offers all eight while no picture is set. Octo's editor has none.
+   */
+  face?: Hatchling | null;
+  onFaceChange?: (face: Hatchling) => void;
   dirty?: boolean;
   bio?: string;
   onBioChange?: (value: string) => void;
@@ -84,6 +107,9 @@ export function AgentProfileModal({
   providerId,
   providerOptions,
   onProviderChange,
+  aiNote = null,
+  aiFields = null,
+  backups = null,
   modelId = null,
   modelOptions,
   onModelChange,
@@ -101,6 +127,8 @@ export function AgentProfileModal({
   avatarFile = null,
   onAvatarFileChange,
   avatarSeed,
+  face = null,
+  onFaceChange,
   dirty = true,
   bio = "",
   onBioChange,
@@ -131,10 +159,22 @@ export function AgentProfileModal({
 
   const showModelPicker =
     Boolean(modelOptions?.length) && typeof onModelChange === "function";
-  const avatarPreviewSrc = previewUrl ?? resolveAgentAvatarImageSrc({
-    handle,
-    avatarSeed: avatarImageUrl,
-  });
+  // The picture being chosen, else the saved one; with neither, AgentAvatar
+  // shows the bot's own face: the hatchling picked below, or Octo's tile.
+  const avatarPreviewSrc = previewUrl ?? normalizeCustomAgentAvatarSrc(avatarImageUrl);
+  const hasPicture = Boolean(avatarImageUrl || avatarFile);
+  const previewSeed = face && !hasPicture ? hatchlingSeed(face) : avatarSeed;
+  // Removing a picture takes its button away with it. Focus then goes on to
+  // what the bot wears now, its face below (for Octo, its picture button),
+  // rather than back to the top of the dialog.
+  const photoButtonRef = useRef<HTMLButtonElement>(null);
+  const facePickerRef = useRef<HTMLFieldSetElement>(null);
+  const pictureRemovedRef = useRef(false);
+  useLayoutEffect(() => {
+    if (!pictureRemovedRef.current || hasPicture) return;
+    pictureRemovedRef.current = false;
+    (facePickerRef.current?.querySelector<HTMLInputElement>("input:checked") ?? photoButtonRef.current)?.focus();
+  }, [hasPicture]);
 
   const onOpenChange = (open: boolean) => {
     if (!open && !pending) onClose();
@@ -146,8 +186,12 @@ export function AgentProfileModal({
       <StudioDialogBody scrollable={isDesktop}>
         <SettingsFormLayout>
           <SettingsIdentityRow>
+            {/* A bot is an AI, so its photo target is the AI tile, never a
+                person's circle. */}
             <IdentityPhotoButton
-              label={avatarImageUrl || avatarFile ? "Change bot picture" : "Upload bot picture"}
+              buttonRef={photoButtonRef}
+              shape="aiTile"
+              label={hasPicture ? "Change bot picture" : "Upload bot picture"}
               accept={IDENTITY_IMAGE_ACCEPT}
               disabled={pending || !onAvatarFileChange}
               inputTestId="agent-profile-picture-input"
@@ -157,7 +201,7 @@ export function AgentProfileModal({
                 if (!error) onAvatarFileChange?.(file);
               }}
             >
-              <AgentAvatar agent={{ handle, displayName, avatarSeed }} size="lg" imageSrc={avatarPreviewSrc} />
+              <AgentAvatar agent={{ handle, displayName, avatarSeed: previewSeed }} size="lg" imageSrc={avatarPreviewSrc} />
             </IdentityPhotoButton>
             <Field label="Display name" htmlFor="agent-profile-display-name">
               <Input id="agent-profile-display-name" value={displayName}
@@ -167,12 +211,22 @@ export function AgentProfileModal({
           </SettingsIdentityRow>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Text as="p" variant="caption" tone="muted">PNG, JPEG or WebP, up to 2 MB.</Text>
-            {avatarImageUrl || avatarFile ? <Button variant="ghost" size="md" radius="xl" isDisabled={pending}
-              onPress={() => { onAvatarFileChange?.(null); onAvatarImageUrlChange(""); setPhotoError(null); }}>
+            {hasPicture ? <Button variant="ghost" size="md" radius="xl" isDisabled={pending}
+              onPress={() => {
+                pictureRemovedRef.current = true;
+                onAvatarFileChange?.(null);
+                onAvatarImageUrlChange("");
+                setPhotoError(null);
+              }}>
               Remove picture
             </Button> : null}
           </div>
           {photoError ? <Text as="p" role="alert" variant="caption" tone="danger">{photoError}</Text> : null}
+          {/* A picture is the bot's face; without one it wears the hatchling
+              chosen here (docs/Brand.md, "Octo's hatchlings"). */}
+          {face && onFaceChange && !hasPicture
+            ? <AgentFacePicker ref={facePickerRef} value={face} onChange={onFaceChange} disabled={pending} />
+            : null}
           <Field label="Handle" htmlFor="agent-profile-handle" hint={handleHelpText || undefined}>
             <Input
               id="agent-profile-handle"
@@ -217,6 +271,12 @@ export function AgentProfileModal({
                 />
               </Field>
             ) : null}
+            {aiNote ? (
+              <div className="space-y-1" data-testid="agent-profile-ai-note">
+                {aiNote}
+              </div>
+            ) : null}
+            {aiFields}
 
             {showCredentialPicker ? (
               <Field label="Credential" labelId="agent-profile-credential-label" htmlFor="agent-profile-credential">
@@ -242,6 +302,8 @@ export function AgentProfileModal({
                 />
               </Field>
             ) : null}
+
+            {backups ? <AgentBackupAisField {...backups} disabled={pending || backups.disabled} /> : null}
 
             {showModelPicker ? (
               <Field label="Model" labelId="agent-profile-model-label" htmlFor={isDesktop ? "agent-profile-model" : undefined}>

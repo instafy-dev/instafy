@@ -4,8 +4,10 @@ import path from "node:path";
 import kleur from "kleur";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
+import { withoutGitRepositoryEnv } from "./git-env.js";
 import { ensureRatholeBinary } from "./rathole.js";
 import {
+  getInstafyProfileConfigPath,
   resolveActiveProfileName,
   resolveConfiguredAccessToken,
   resolveConfiguredControllerUrl,
@@ -13,7 +15,8 @@ import {
 } from "./config.js";
 import { formatAuthRejectedError } from "./errors.js";
 import { findProjectManifest, type ProjectManifest } from "./project-manifest.js";
-import { fetchWithControllerAuth } from "./controller-fetch.js";
+import { resolveSpaceId } from "./space-id.js";
+import { fetchWithControllerAuth, refuseDotSegments } from "./controller-fetch.js";
 
 export interface RuntimeStartOptions {
   project?: string;
@@ -372,7 +375,9 @@ const RUNTIME_CHILD_CREDENTIALS_TO_REMOVE = [
 ] as const;
 
 export function buildRuntimeChildEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const child = { ...source };
+  // The agent, and every git its tools run, works in the space's workspace, not in the repository an
+  // inherited GIT_DIR or GIT_INDEX_FILE names (./git-env.ts), whose path a container could not reach anyway.
+  const child = withoutGitRepositoryEnv(source);
   for (const key of RUNTIME_CHILD_CREDENTIALS_TO_REMOVE) {
     delete child[key];
   }
@@ -611,7 +616,8 @@ function isProcessAlive(pid: number): boolean {
 
 /**
  * Capabilities a local runtime container drops, matching the runtime compose files: no
- * process inspection (SYS_PTRACE) and no raw or packet sockets (NET_RAW).
+ * process inspection (SYS_PTRACE) and no raw or packet sockets (NET_RAW). Like them, it runs
+ * under an init (`--init`) that reaps what the agent's tools leave behind.
  */
 export const RUNTIME_CONTAINER_DROPPED_CAPABILITIES = ["SYS_PTRACE", "NET_RAW"] as const;
 
@@ -628,6 +634,7 @@ export function buildRuntimeDockerRunArgs(params: {
     "--detach",
     "--name",
     params.containerName,
+    "--init",
     ...RUNTIME_CONTAINER_DROPPED_CAPABILITIES.flatMap((capability) => ["--cap-drop", capability]),
     "--add-host",
     "host.docker.internal:host-gateway",
@@ -638,6 +645,46 @@ export function buildRuntimeDockerRunArgs(params: {
     ...params.envArgs,
     params.image,
   ];
+}
+
+function sameOrigin(left: string | null | undefined, right: string | null | undefined): boolean {
+  try {
+    return Boolean(left && right) && new URL(left as string).origin === new URL(right as string).origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The saved session a runtime agent run as a local process re-reads when the controller refuses its
+ * token, as INSTAFY_CLI_CONFIG, or null to leave the agent's default, ~/.instafy/config.json. The
+ * agent sends the token it re-reads to its controller without checking whose it is. So it is given
+ * the saved session only when this command started it with that session's token: it minted the
+ * agent's runtime token from the controller token, which came from the saved session (`tokenSource`
+ * "config"), rather than being given a runtime token, which may be another account's. The session
+ * must also be saved for the agent's controller, and a selected profile's file is named rather than
+ * the default one. Otherwise it gets an empty file, so nothing is re-read. INSTAFY_CLI_CONFIG set by
+ * the person wins.
+ */
+export function runtimeAgentSessionFile(params: {
+  env: NodeJS.ProcessEnv;
+  profile: string | null;
+  savedControllerUrl: string | null;
+  tokenSource: AccessTokenSource;
+  /** True when the runtime token came from --runtime-token or RUNTIME_ACCESS_TOKEN, not from this command. */
+  runtimeTokenGiven: boolean;
+}): string | null {
+  if (normalizeToken(params.env["INSTAFY_CLI_CONFIG"])) {
+    return null;
+  }
+  if (
+    params.runtimeTokenGiven ||
+    params.tokenSource !== "config" ||
+    !sameOrigin(params.savedControllerUrl, params.env["CONTROLLER_BASE_URL"])
+  ) {
+    return os.devNull;
+  }
+  return params.profile ? getInstafyProfileConfigPath(params.profile) : null;
 }
 
 export async function runtimeStart(options: RuntimeStartOptions) {
@@ -658,13 +705,12 @@ export async function runtimeStart(options: RuntimeStartOptions) {
   }
 
   const manifestInfo = findProjectManifest(cwd);
-  const projectId =
-    options.project ?? env["SPACE_ID"] ?? manifestInfo.manifest?.spaceId ?? null;
-  if (!projectId) {
-    throw new Error(
-      "No space configured. Run `instafy space init` in this folder (recommended) or pass --space.",
-    );
-  }
+  // Saved in the runtime's state and handed to the agent, and both put it into request paths.
+  const projectId = resolveSpaceId(options.project, {
+    variables: ["SPACE_ID"],
+    cwd,
+    missing: "No space configured. Run `instafy space init` in this folder (recommended) or pass --space.",
+  });
   env["SPACE_ID"] = projectId;
   
   const supabaseAccessToken = resolveSupabaseAccessToken(options, env);
@@ -682,8 +728,9 @@ export async function runtimeStart(options: RuntimeStartOptions) {
   );
   let controllerAccessToken = controllerAccessTokenResult.token;
   const controllerAccessTokenSource = controllerAccessTokenResult.source;
-  let runtimeAccessToken =
+  const givenRuntimeToken =
     normalizeToken(options.runtimeToken) ?? normalizeToken(env["RUNTIME_ACCESS_TOKEN"]);
+  let runtimeAccessToken = givenRuntimeToken;
   const agentKey = env["AGENT_LOGIN_KEY"] ?? env["AGENT_KEY"];
   if (!agentKey && !controllerAccessToken && !runtimeAccessToken) {
     throw new Error(
@@ -693,11 +740,12 @@ export async function runtimeStart(options: RuntimeStartOptions) {
   if (agentKey) {
     env["AGENT_LOGIN_KEY"] = agentKey;
   }
+  const savedControllerUrl = resolveConfiguredControllerUrl({ profile, cwd });
   env["CONTROLLER_BASE_URL"] =
     options.controllerUrl ??
     env["INSTAFY_SERVER_URL"] ??
     manifestInfo.manifest?.controllerUrl ??
-    resolveConfiguredControllerUrl({ profile, cwd }) ??
+    savedControllerUrl ??
     "http://127.0.0.1:8788";
 
   if (options.codexBin) env["CODEX_BIN"] = options.codexBin;
@@ -920,6 +968,17 @@ export async function runtimeStart(options: RuntimeStartOptions) {
     }
 
     const childEnvironment = buildRuntimeChildEnvironment(env);
+    // Only a local process can read a file under this HOME; a container cannot.
+    const sessionFile = runtimeAgentSessionFile({
+      env,
+      profile,
+      savedControllerUrl,
+      tokenSource: controllerAccessTokenSource,
+      runtimeTokenGiven: Boolean(givenRuntimeToken),
+    });
+    if (sessionFile) {
+      childEnvironment["INSTAFY_CLI_CONFIG"] = sessionFile;
+    }
     const spawnOptions: SpawnOptions = { env: childEnvironment, stdio, detached };
     const child = spawn(bin, spawnOptions);
 
@@ -1128,8 +1187,12 @@ async function sendOfflineBeat(state: RuntimeState): Promise<void> {
     ) {
       return;
     }
+    const target = `${controllerUrl.toString().replace(/\/$/, "")}/projects/${encodeURIComponent(state.projectId)}/origin/presence/beat`;
+    // A state file written before space ids were checked can hold "." or "..". The beat is best effort,
+    // so such a space only means no beat is sent.
+    refuseDotSegments(target);
     await fetch(
-      `${controllerUrl.toString().replace(/\/$/, "")}/projects/${encodeURIComponent(state.projectId)}/origin/presence/beat`,
+      target,
       {
         method: "POST",
         headers: {

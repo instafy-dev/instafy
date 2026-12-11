@@ -24,7 +24,7 @@ fn jpeg_segment(marker: u8, data: &[u8]) -> Vec<u8> {
 const GPS_NOTE: &[u8] = b"GPS 59.3293N 18.0686E";
 const XMP_NOTE: &[u8] = b"<x:xmpmeta>creator: someone@example.com</x:xmpmeta>";
 
-fn jpeg(width: u16, height: u16) -> Vec<u8> {
+pub(super) fn jpeg(width: u16, height: u16) -> Vec<u8> {
     let mut out = vec![0xFF, 0xD8];
     out.extend(jpeg_segment(0xE0, b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0"));
     let mut exif = b"Exif\0\0".to_vec();
@@ -222,7 +222,7 @@ fn summary_is_validated_like_the_title() {
 // ---------------------------------------------------------------------------
 // The routes
 
-fn upload_body(bytes: &[u8], content_type: &str) -> Value {
+pub(super) fn upload_body(bytes: &[u8], content_type: &str) -> Value {
     json!({
         "image": STANDARD.encode(bytes),
         "contentType": content_type,
@@ -236,7 +236,7 @@ impl Fixture {
         self.path(&format!("/{preview_id}/thumbnail"))
     }
 
-    async fn upload(
+    pub(super) async fn upload(
         &self,
         token: &str,
         preview_id: &str,
@@ -247,7 +247,7 @@ impl Fixture {
     }
 
     /// The raw answer of `GET …/thumbnail`: status, headers and bytes.
-    async fn picture(
+    pub(super) async fn picture(
         &self,
         token: &str,
         preview_id: &str,
@@ -275,7 +275,7 @@ impl Fixture {
         Ok(preview_id)
     }
 
-    async fn thumbnail_rows(&self, preview_id: &str) -> anyhow::Result<i64> {
+    pub(super) async fn thumbnail_rows(&self, preview_id: &str) -> anyhow::Result<i64> {
         Ok(self
             .state
             .pool
@@ -372,6 +372,77 @@ async fn the_previews_runtime_uploads_a_thumbnail_and_get_lists_it() -> anyhow::
                 .await?
                 .get(0);
             assert!(!card.to_string().contains("thumbnail"), "{card}");
+            Ok(())
+        })
+    })
+    .await
+}
+
+// A local test, Nov 5: a map's card showed its blank starter for 7.5 minutes
+// over the finished map, because the end-of-turn check kept no new picture.
+// The preview's runtime then drops the old one, its page description with
+// it, and every card for the preview hears that it has none.
+#[tokio::test]
+async fn the_previews_runtime_drops_a_picture_its_site_no_longer_shows() -> anyhow::Result<()> {
+    run(|f| {
+        Box::pin(async move {
+            let job = f.job(None).await?;
+            let preview_id = f.live_preview(&job).await?;
+            let (status, view) = f
+                .upload(
+                    &job.token,
+                    &preview_id,
+                    upload_body(&jpeg(640, 400), "image/jpeg"),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{view}");
+            let path = f.thumbnail_path(&preview_id);
+
+            // Nobody else drops it: not a person, not another runtime.
+            let other = f.job(None).await?;
+            for token in [
+                f.tokens[0].clone(),
+                f.tokens[1].clone(),
+                other.token.clone(),
+            ] {
+                let (status, body) = f.request(&token, "DELETE", &path, Value::Null).await?;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+            }
+            assert_eq!(f.thumbnail_rows(&preview_id).await?, 1);
+
+            let mut events = f.state.events.subscribe();
+            let (status, body) = f.request(&job.token, "DELETE", &path, Value::Null).await?;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+            assert_eq!(f.thumbnail_rows(&preview_id).await?, 0);
+            let event = loop {
+                let event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+                    .await??;
+                if event.kind == "preview.thumbnail_updated" {
+                    break event;
+                }
+            };
+            assert_eq!(
+                event.data,
+                json!({ "previewId": preview_id, "version": null, "runtimeId": job.runtime_id })
+            );
+            // The card has neither the picture nor the facts that came with it.
+            let (status, body) = f
+                .request(
+                    &f.tokens[2],
+                    "GET",
+                    &f.path(&format!("/{preview_id}")),
+                    Value::Null,
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["thumbnail"], Value::Null);
+            assert!(body.get("pageDescription").is_none(), "{body}");
+            let (status, _, _) = f.picture(&f.tokens[2], &preview_id).await?;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+
+            // Asked again, there is nothing left to drop.
+            let (status, _) = f.request(&job.token, "DELETE", &path, Value::Null).await?;
+            assert_eq!(status, StatusCode::NO_CONTENT);
             Ok(())
         })
     })
@@ -786,10 +857,12 @@ async fn another_site_opened_on_the_same_port_does_not_show_the_earlier_sites_pi
                 .await?;
             assert_eq!(status, StatusCode::OK, "{body}");
 
-            // Octo serves another site on the same port: the broker hands the
-            // port's key the same tunnel, so it is the same preview id.
+            // Octo serves another site on the same port, saying it replaces
+            // the first: the broker hands the port's key the same tunnel, so
+            // it is the same preview id.
             let mut body = f.open_body(&job, 4173);
             body["title"] = json!("Tiny Hello");
+            body["replace"] = json!(true);
             let (status, created) = f.request(&job.token, "POST", &f.path(""), body).await?;
             assert_eq!(status, StatusCode::CREATED, "{created}");
             assert_eq!(created["previewId"], json!(preview_id));

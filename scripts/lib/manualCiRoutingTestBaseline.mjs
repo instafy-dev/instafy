@@ -24,6 +24,8 @@ export const MANUAL_CI_JOBS = [
   {"file":"build.yml","key":"rust-test-broker","toggle":"CI_RUST_SELF_HOSTED","label":"public-rust-test-broker","hosted":"ubuntu-latest"},
   {"file":"browser-e2e.yml","key":"personal","toggle":"CI_BROWSER_SELF_HOSTED","label":"public-browser-personal","hosted":"ubuntu-24.04"},
   {"file":"browser-e2e.yml","key":"browser-ui","toggle":"CI_BROWSER_SELF_HOSTED","label":"public-browser-ui","hosted":"ubuntu-24.04"},
+  {"file":"browser-e2e.yml","key":"browser-ui-1","toggle":"CI_BROWSER_SELF_HOSTED","label":"public-browser-ui-1","hosted":"ubuntu-24.04"},
+  {"file":"browser-e2e.yml","key":"browser-ui-2","toggle":"CI_BROWSER_SELF_HOSTED","label":"public-browser-ui-2","hosted":"ubuntu-24.04"},
   {"file":"browser-e2e.yml","key":"shared-profile","toggle":"CI_SHARED_BROWSER_SELF_HOSTED","label":"public-shared-browser-aggregate","hosted":"ubuntu-24.04"},
   {"file":"browser-e2e.yml","key":"shared-profile-lifecycle","toggle":"CI_SHARED_BROWSER_SELF_HOSTED","label":"public-shared-browser-profile","hosted":"ubuntu-24.04"},
   {"file":"browser-e2e.yml","key":"shared-studio","toggle":"CI_SHARED_BROWSER_SELF_HOSTED","label":"public-shared-browser-studio","hosted":"ubuntu-24.04"},
@@ -35,10 +37,12 @@ export const MANUAL_CI_JOBS = [
   {"file":"npm-release.yml","key":"pack","toggle":"CI_PUBLIC_CONTROL_SELF_HOSTED","label":"public-npm-pack","hosted":"ubuntu-24.04"},
 ];
 export const MANUAL_CI_BASELINES = {
-  // The reviewed Build baseline additionally selects proxy_retry_budget and
-  // filtered read-reference integration tests, builds the Codex code-mode host and
-  // runs proxy_retry_budget per model, plus the inert native_compaction and
-  // native_images selectors;
+  // The reviewed Build baseline additionally selects proxy_retry_budget, the
+  // broker's provider_mcp tests and filtered read-reference integration tests, builds the Codex code-mode host and
+  // runs proxy_retry_budget per model, plus the inert native_compaction,
+  // native_images, granted_turns, native_subagents, browser_hand_back, stopped_turn, thread_mode, evidence_retry, reply_draft_stream, page_cards, codex_never_starts_claude, pages_of_their_own_chats, saved_change_reload, turn_wrap_up, client_timezone and proxy_stream selectors,
+  // the hermetic local-engine turn targets (claude_code_lane, claude_code_supervision, claude_code_live) and the inert
+  // run_instructions target;
   // check-rust-ci binds their exact argv.
   // Reviewed additions: the CLI lane runs the git wrapper suite, and the
   // provider lane runs the provider core and service unit tests, and the
@@ -49,8 +53,14 @@ export const MANUAL_CI_BASELINES = {
   // and `instafy bind`), the `instafy web read` suites (its offline fixtures
   // included), the preview picture suite (what a capture may load), and the `instafy web search`
   // (with its fixture evals, the shopping comparison's included, and reference
-  // search) and `instafy web link` suites.
-  "build.yml": { sha256: "c5a4d8700814526d9377113fbe50917cc4a15430dd63ad1ced9a5a1cc6bf3733" },
+  // search) and `instafy web link` suites, the `instafy mcp` suite, the `instafy login`
+  // profile suite, the space id request path suite, and the account and team, chat
+  // and support, agent and diagnostics, preview server and page, bound site check, space
+  // setup, research settings and local tunnel suites. Every Rust lane but
+  // runtime-agent's denies dead code and unused imports, with --all-targets in
+  // its check lanes, and runtime-agent's check lane denies them with clippy,
+  // which it installs (check-rust-ci binds that too).
+  "build.yml": { sha256: "f7326ca5ce6202783b5e75ae869098ad9df92b6776a7a4968a0de5c640b8a10b" },
   "browser-e2e.yml": { sha256: "5a227820568dfe71f344bd816f77fe41c4d1d8980041937792de09ab956c121b" },
   // The reviewed Auth and Controller DB baselines additionally trigger on the
   // GHCR image-mirror helper (and its lock/test for Auth, the serial-pull helper

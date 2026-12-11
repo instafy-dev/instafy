@@ -74,6 +74,20 @@ describe("chatMessagePresentation", () => {
     expect(shouldDisplayChatMessage(message)).toBe(true);
   });
 
+  // A command that ran nothing ("/bin/bash -lc", from `exec_command({cmd: ""})`)
+  // showed as a row of its own; one with a script still does.
+  it("shows no row for a command that ran nothing", () => {
+    const commandMessage = (command: string) => createMessage({
+      content: command,
+      messageType: "command_execution",
+      metadata: { jobId: "job-1", messageType: "command_execution", details: { itemId: "item-1", command, status: "completed" } },
+    });
+    expect(shouldDisplayChatMessage(commandMessage("/bin/bash -lc"))).toBe(false);
+    expect(shouldDisplayChatMessage(commandMessage("/bin/bash -lc ''"))).toBe(false);
+    expect(shouldDisplayChatMessage(commandMessage("/bin/bash -lc 'instafy bind check sites/a'"))).toBe(true);
+    expect(shouldDisplayChatMessage(commandMessage("ls"))).toBe(true);
+  });
+
   it("keeps hidden early job updates inside the synthesized run thread", () => {
     const messages: ChatMessage[] = [
       createMessage({
@@ -122,7 +136,9 @@ describe("chatMessagePresentation", () => {
     ).toEqual(["thinking", "status", "final"]);
   });
 
-  it("shows a card posted before the run's first visible step once, in the transcript and not again in the thread", () => {
+  // A local test: the card of a turn that ran one `instafy preview open`
+  // arrived as its own "octo" message above that turn.
+  it("draws a card posted before the run's first visible step inside the run's turn, once", () => {
     const card = createMessage({
       id: "card",
       content: "Ready to preview",
@@ -165,12 +181,73 @@ describe("chatMessagePresentation", () => {
     const collapsedVisible = collapsedAll.filter((message) => shouldDisplayChatMessage(message));
     const synthesized = synthesizeAgentJobThreadMessages(collapsedAll, collapsedVisible);
 
-    expect(synthesized.map((message) => message.id)).toEqual(["card", "agent-job-thread:job-1"]);
-    const thread = synthesized[1]!;
+    expect(synthesized.map((message) => message.id)).toEqual(["agent-job-thread:job-1"]);
+    const thread = synthesized[0]!;
     const nested = (thread.metadata as Record<string, unknown>).threadMessages as ChatMessage[];
-    expect(nested.map((message) => message.id)).toEqual(["patch", "command-done", "final"]);
+    expect(nested.map((message) => message.id)).toEqual(["patch", "card", "command-done", "final"]);
     // The run still starts when its first update did.
     expect(thread.timestamp).toBe(50);
+  });
+
+  it("leaves a card of a run with no step as its own message", () => {
+    const messages: ChatMessage[] = [
+      createMessage({
+        id: "browser-card",
+        content: "Continue this task in Instafy's browser.",
+        timestamp: 100,
+        messageType: "action_request",
+        metadata: { jobId: "job-2", messageType: "action_request", details: { testId: "browser-request-card" } },
+      }),
+      createMessage({ id: "reply", content: "The browser will open the site.", timestamp: 200, metadata: { jobId: "job-2" } }),
+    ];
+    const collapsedAll = collapseLifecycleMessages(messages);
+    const collapsedVisible = collapsedAll.filter((message) => shouldDisplayChatMessage(message));
+    expect(synthesizeAgentJobThreadMessages(collapsedAll, collapsedVisible).map((message) => message.id)).toEqual([
+      "browser-card",
+      "reply",
+    ]);
+  });
+
+  // A turn whose only output is a browser card posts the card and an empty
+  // reply: the card says where the browser goes, and its words beside it had
+  // promised a submit the person then refused.
+  it("shows a turn that posted only a browser card as the card alone", () => {
+    const messages: ChatMessage[] = [
+      createMessage({
+        id: "browser-card",
+        content: "Continue this task in Instafy's browser.",
+        timestamp: 100,
+        messageType: "action_request",
+        metadata: { jobId: "job-3", messageType: "action_request", details: { testId: "browser-request-card" } },
+      }),
+      createMessage({
+        id: "reply",
+        content: "",
+        timestamp: 200,
+        metadata: { jobId: "job-3", source: "agent", outcome: "succeeded" },
+      }),
+    ];
+    const collapsedAll = collapseLifecycleMessages(messages);
+    const collapsedVisible = collapsedAll.filter((message) => shouldDisplayChatMessage(message));
+    expect(synthesizeAgentJobThreadMessages(collapsedAll, collapsedVisible).map((message) => message.id)).toEqual([
+      "browser-card",
+    ]);
+    // A reply that is only its files still shows them.
+    const withFiles = createMessage({
+      id: "files-reply",
+      content: " ",
+      files: [
+        {
+          path: "sites/hours/index.html",
+          workspacePath: "sites/hours/index.html",
+          label: "index.html",
+          changeType: "changed",
+          lineRanges: [],
+        },
+      ],
+      metadata: { jobId: "job-4", source: "agent" },
+    });
+    expect(shouldDisplayChatMessage(withFiles)).toBe(true);
   });
 
   it("lists the replies a synthesized job thread row presents, newest first, for read acknowledgement", () => {
@@ -184,6 +261,28 @@ describe("chatMessagePresentation", () => {
     expect(thread?.id).toBe("agent-job-thread:job-1");
     expect(agentJobThreadAcknowledgementIds(thread!)).toEqual(["final", "interim"]);
     expect(agentJobThreadAcknowledgementIds(createMessage({ id: "plain", content: "hi" }))).toEqual([]);
+  });
+
+  // The notice of a Stop is the chat's newest message once the turn stopped,
+  // and Home lists the chat as one with news until that message is read. Its
+  // row is gone into the turn's: the turn's row reads it.
+  it("lists the notice of the Stop a stopped turn's row shows, for read acknowledgement", () => {
+    const collapsedAll: ChatMessage[] = [
+      createMessage({
+        id: "command", content: "ls", timestamp: 1, messageType: "command_execution",
+        metadata: { jobId: "job-1", runId: "run-1", messageType: "command_execution", kind: "update", outcome: "in_progress" },
+      }),
+      createMessage({
+        id: "stop-notice", content: "Stopped this run.", timestamp: 2,
+        metadata: {
+          source: "controller", kind: "run_cancellation", runId: "run-1",
+          details: { stopRequested: true, actorUserId: "person-2", agentHandles: ["octo"], jobIds: ["job-1"], runIds: ["run-1"] },
+        },
+      }),
+    ];
+    const rows = synthesizeAgentJobThreadMessages(collapsedAll, collapsedAll.filter((message) => shouldDisplayChatMessage(message)));
+    expect(rows.map((row) => row.id)).toEqual(["agent-job-thread:job-1"]);
+    expect(agentJobThreadAcknowledgementIds(rows[0]!)).toEqual(["stop-notice"]);
   });
 
   it("removes a stale runtime alert once the same run later produces agent output", () => {
@@ -257,6 +356,56 @@ describe("chatMessagePresentation", () => {
         (message) => message.id,
       ),
     ).toEqual(["progress", "error"]);
+  });
+
+  // Local trial, Nov 20: a turn of @cctrial, an agent of the person's own,
+  // failed, and its row read as Octo's: the row named no agent, though each
+  // of its messages did.
+  it("speaks as the agent its turn's messages are stamped with", () => {
+    const cctrial = { id: "agent-cctrial", handle: "cctrial", displayName: "CC Trial", avatarSeed: "hatchling:5" };
+    const messages: ChatMessage[] = [
+      createMessage({ id: "prompt", role: "user", authorId: "user-1", content: "@cctrial Hi", timestamp: 100 }),
+      createMessage({
+        id: "step",
+        content: "ls",
+        timestamp: 200,
+        messageType: "command_execution",
+        metadata: { jobId: "job-1", runId: "run-1", source: "agent", messageType: "command_execution", agent: cctrial },
+      }),
+      createMessage({
+        id: "failure",
+        content: "Instafy couldn't check this space's folder.",
+        timestamp: 300,
+        messageType: "error",
+        metadata: { jobId: "job-1", runId: "run-1", source: "agent", outcome: "failed", messageType: "error", agent: cctrial },
+      }),
+    ];
+
+    const collapsedAll = collapseLifecycleMessages(messages);
+    const rows = synthesizeAgentJobThreadMessages(
+      collapsedAll,
+      collapsedAll.filter((message) => shouldDisplayChatMessage(message)),
+    );
+
+    expect(rows.map((row) => row.id)).toEqual(["prompt", "agent-job-thread:job-1"]);
+    expect((rows[1]?.metadata as Record<string, unknown>).agent).toEqual(cctrial);
+  });
+
+  it("names no agent for a turn none of whose messages names one", () => {
+    const messages: ChatMessage[] = [
+      createMessage({
+        id: "error",
+        content: "Something went wrong.",
+        timestamp: 100,
+        messageType: "error",
+        metadata: { jobId: "job-1", messageType: "error", outcome: "failed", agent: { handle: " " } },
+      }),
+    ];
+
+    const [row] = synthesizeAgentJobThreadMessages(messages, messages);
+
+    expect(row?.messageType).toBe("agent_job_thread");
+    expect(row?.metadata).not.toHaveProperty("agent");
   });
 
   it("does not synthesize standalone run previews for failed multi-agent workers", () => {

@@ -10,6 +10,10 @@ import { parsePreviewPath, parsePreviewSummary, parsePreviewTitle, parseStudioOr
 import { sniffImage } from "../src/preview-thumbnail.js";
 import { launchChromium, loadPlaywright, locateBrowserEngine } from "../src/site-check.js";
 import { commandLineIsRatholeClient } from "../src/tunnel.js";
+import { reservedPreviewPorts } from "../src/local-site.js";
+import { ipv6LoopbackAvailable, listenAvoiding, listenOnIpv6LoopbackOnly, unusedLoopbackPort } from "./loopback-servers.mjs";
+
+const hasIpv6 = await ipv6LoopbackAvailable();
 
 type RequestCapture = {
   method: string;
@@ -18,6 +22,8 @@ type RequestCapture = {
   authorization?: string;
   // preview clients the CLI had recorded as running when the request arrived
   liveClients: number[];
+  // when the CLI had recorded the preview as last pictured, when the request arrived
+  pictureAt?: number;
 };
 
 const RUNTIME_ENV_KEYS = [
@@ -79,12 +85,10 @@ function makeStubRathole() {
 }
 
 async function listen(server: http.Server): Promise<number> {
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  if (!address || typeof address !== "object") throw new Error("failed to bind test server");
+  // Never on a port `preview open` refuses (exit 3), which the operating system can pick.
+  const port = await listenAvoiding(server, reservedPreviewPorts());
   cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  return address.port;
+  return port;
 }
 
 async function startSite(status = 200, seen: string[] = []): Promise<number> {
@@ -139,15 +143,6 @@ function workdirOf(home: string, previewId: string): string {
   return path.join(home, ".instafy", "cli-preview-workdirs", previewId);
 }
 
-async function unusedPort(): Promise<number> {
-  const server = http.createServer();
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const port = (server.address() as { port: number }).port;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
-}
-
 async function startMockController(options: {
   projectId: string;
   livePids?: () => number[];
@@ -164,6 +159,10 @@ async function startMockController(options: {
   credentials?: Record<string, unknown> | null;
   // What PUT …/thumbnail answers (default 200).
   thumbnailStatus?: number;
+  // When the CLI has recorded the preview as last pictured, read as each request arrives.
+  pictureAt?: () => number | undefined;
+  // The `page` of the ready answer: the chat the server holds for the page's folder. An older server says nothing.
+  readyPage?: () => unknown;
 }) {
   const captures: RequestCapture[] = [];
   let created = 0;
@@ -177,6 +176,7 @@ async function startMockController(options: {
         body,
         authorization: req.headers.authorization,
         liveClients: options.livePids?.() ?? [],
+        pictureAt: options.pictureAt?.(),
       });
       const base = `/projects/${options.projectId}/previews`;
       const json = (status: number, payload: unknown) => {
@@ -234,7 +234,8 @@ async function startMockController(options: {
         if (match[2] === "ready" && options.readyStatus) {
           json(options.readyStatus, options.readyBody ?? {});
         } else if (match[2] === "ready") {
-          json(200, { messageId: `message-${match[1]}`, health: { listening: true, status: 200 } });
+          const page = options.readyPage?.();
+          json(200, { messageId: `message-${match[1]}`, health: { listening: true, status: 200 }, ...(page === undefined ? {} : { page }) });
         } else {
           res.writeHead(204);
           res.end();
@@ -248,6 +249,14 @@ async function startMockController(options: {
   });
   const port = await listen(server);
   return { url: `http://127.0.0.1:${port}`, captures };
+}
+
+/** The folders that were in `workspace` as a turn began, as the runtime writes them down before a turn that may write
+ *  files (`.instafy/pages/turn-folders.json`). */
+function turnBeganWith(workspace: string, folders: string[]) {
+  const dir = path.join(workspace, ".instafy", "pages");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "turn-folders.json"), JSON.stringify({ version: 1, folders, complete: true }));
 }
 
 async function readAll(stream: NodeJS.ReadableStream) {
@@ -264,13 +273,14 @@ function makeHome(): string {
   return home;
 }
 
-async function execCli(args: string[], home: string, env: Record<string, string> = {}) {
+async function execCli(args: string[], home: string, env: Record<string, string> = {}, cwd?: string) {
   const childEnv: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home };
   for (const key of RUNTIME_ENV_KEYS) delete childEnv[key];
   Object.assign(childEnv, env);
-  const child = spawn("node", ["bin/instafy.js", ...args], {
+  const packageDir = new URL("../", import.meta.url).pathname;
+  const child = spawn("node", [path.join(packageDir, "bin/instafy.js"), ...args], {
     env: childEnv,
-    cwd: new URL("../", import.meta.url).pathname,
+    cwd: cwd ?? packageDir,
     stdio: ["ignore", "pipe", "pipe"],
   });
   const stdout = readAll(child.stdout);
@@ -305,7 +315,10 @@ function writeState(home: string, previews: unknown[]) {
 }
 
 function readState(home: string): {
-  previews: Array<{ previewId: string; pid: number; localPort: number; workdir: string; hostSuffix?: string; studioOrigin?: string }>;
+  previews: Array<{
+    previewId: string; pid: number; localPort: number; workdir: string; hostSuffix?: string; studioOrigin?: string;
+    siteDir?: string; pictureAt?: number; noThumbnail?: boolean;
+  }>;
 } {
   return JSON.parse(fs.readFileSync(path.join(home, ".instafy", "cli-preview-state.json"), "utf8"));
 }
@@ -413,19 +426,13 @@ describe("instafy preview", () => {
     expect(JSON.parse(controller.captures[0]!.body)).toMatchObject({ path: "/app?x=1" });
   }, 30000);
 
-  it("says a site that answers only on [::1] is running and must bind 127.0.0.1", async () => {
+  it.skipIf(!hasIpv6)("says a site that answers only on [::1] is running and must bind 127.0.0.1", async () => {
     const projectId = randomUUID();
     const controller = await startMockController({ projectId });
     const site = http.createServer((_req, res) => res.end("ok"));
-    try {
-      site.listen({ port: 0, host: "::1", ipv6Only: true });
-      await once(site, "listening");
-    } catch {
-      // No IPv6 loopback here: nothing to test.
-      return;
-    }
+    // On a port where nothing answers on 127.0.0.1, which the CLI tries first.
+    const sitePort = await listenOnIpv6LoopbackOnly(site, { avoid: reservedPreviewPorts({}) });
     cleanups.push(() => new Promise<void>((resolve) => site.close(() => resolve())));
-    const sitePort = (site.address() as { port: number }).port;
 
     const result = await execCli(
       openArgs({ projectId, controllerUrl: controller.url, port: sitePort, rathole: "/usr/bin/false" }),
@@ -449,6 +456,12 @@ describe("instafy preview", () => {
     const [first, second] = await Promise.all([execCli(args, home), execCli(args, home)]);
     expect(first.code, first.stderr).toBe(0);
     expect(second.code, second.stderr).toBe(0);
+    // The mock ready response does not wait for the stub script to write its marker.
+    const recordedPid = readState(home).previews[0]?.pid;
+    await expect.poll(
+      () => rathole.pids().some((pid) => pid === recordedPid && isAlive(pid)),
+      { timeout: 5_000 },
+    ).toBe(true);
     const live = rathole.pids().filter(isAlive);
     expect(live).toHaveLength(1);
     expect(readState(home).previews.map((entry) => entry.pid)).toEqual(live);
@@ -459,7 +472,7 @@ describe("instafy preview", () => {
     const projectId = randomUUID();
     const controller = await startMockController({ projectId });
     const rathole = makeStubRathole();
-    const port = await unusedPort();
+    const port = await unusedLoopbackPort({ avoid: reservedPreviewPorts({}) });
 
     const result = await execCli(openArgs({ projectId, controllerUrl: controller.url, port, rathole: rathole.file }), makeHome());
 
@@ -475,13 +488,11 @@ describe("instafy preview", () => {
     const rathole = makeStubRathole();
     // a dev server still compiling its first request: it accepts and answers nothing within the probe's 5 s
     const hung = http.createServer(() => {});
-    hung.listen(0, "127.0.0.1");
-    await once(hung, "listening");
+    const port = await listenAvoiding(hung, reservedPreviewPorts());
     cleanups.push(() => {
       hung.closeAllConnections();
       return new Promise<void>((resolve) => hung.close(() => resolve()));
     });
-    const port = (hung.address() as { port: number }).port;
 
     const result = await execCli(openArgs({ projectId, controllerUrl: controller.url, port, rathole: rathole.file }), makeHome());
 
@@ -1030,8 +1041,10 @@ describe("instafy preview", () => {
       home,
     );
     expect(closed.code, closed.stderr).toBe(0);
-    expect(JSON.parse(closed.stdout)).toEqual({ ok: true, previewId: "preview-1" });
+    // The site was not started by `open --start`, so it is left running.
+    expect(JSON.parse(closed.stdout)).toEqual({ ok: true, previewId: "preview-1", siteStopped: false });
     expect(isAlive(pid)).toBe(false);
+    expect((await fetch(`http://127.0.0.1:${sitePort}/`)).status).toBe(200);
     expect(controller.captures.at(-1)).toMatchObject({
       method: "POST",
       path: `/projects/${projectId}/previews/preview-1/close`,
@@ -1091,6 +1104,9 @@ describe("instafy preview: the card's summary and picture", () => {
     expect(none.code, none.stderr).toBe(0);
     expect(JSON.parse(none.stdout)).toMatchObject({ thumbnail: "skipped", thumbnailReason: "--no-thumbnail" });
     expect(thumbnailPuts(controller.captures)).toHaveLength(0);
+    // Recorded with the preview: a check, or the end of a turn, puts no picture on its card either.
+    expect(readState(home).previews[0]).toMatchObject({ noThumbnail: true });
+    expect(readState(home).previews[0]).not.toHaveProperty("pictureAt");
 
     const file = path.join(home, "snapshot.png");
     fs.writeFileSync(file, pngOf(640, 400));
@@ -1100,6 +1116,8 @@ describe("instafy preview: the card's summary and picture", () => {
     );
     expect(withFile.code, withFile.stderr).toBe(0);
     expect(JSON.parse(withFile.stdout)).toMatchObject({ status: "live", thumbnail: "uploaded" });
+    // Opened again with a picture, the card takes pictures again.
+    expect(readState(home).previews[0]).not.toHaveProperty("noThumbnail");
     const puts = thumbnailPuts(controller.captures);
     expect(puts.map((capture) => capture.path)).toEqual([`/projects/${projectId}/previews/preview-1/thumbnail`]);
     const body = JSON.parse(puts[0]!.body) as Record<string, unknown>;
@@ -1117,6 +1135,246 @@ describe("instafy preview: the card's summary and picture", () => {
     expect(notAPicture.code, notAPicture.stderr).toBe(0);
     expect(JSON.parse(notAPicture.stdout)).toMatchObject({ thumbnail: "skipped", thumbnailReason: expect.stringMatching(/not a JPEG, PNG or WebP/) });
     expect(thumbnailPuts(controller.captures)).toHaveLength(1);
+  }, 60000);
+
+  // The runtime reads both when a turn ends: a turn that changed a file in the site's folder after the picture was
+  // taken checks the site again, for a new picture.
+  it("records the site's folder and when the card's picture was taken, only once it is up", async () => {
+    const projectId = randomUUID();
+    const rathole = makeStubRathole();
+    const home = makeHome();
+    const sitePort = await startSite();
+    // The CLI runs from the site's folder in a space's workspace of its own, which it writes its record of pages into.
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-cli-space-"));
+    cleanups.push(() => fs.rmSync(workspaceDir, { recursive: true, force: true }));
+    const siteDir = path.join(workspaceDir, "instafy-cli");
+    fs.mkdirSync(siteDir);
+    const workspace = { WORKSPACE_PROJECT_DIR: workspaceDir };
+    const file = path.join(home, "snapshot.png");
+    fs.writeFileSync(file, pngOf(640, 400));
+    const args = (controllerUrl: string) => [
+      ...openArgs({ projectId, controllerUrl, port: sitePort, rathole: rathole.file, thumbnail: true }),
+      "--thumbnail", file, "--serve-cmd", "python3 -m http.server 8000",
+    ];
+
+    const failing = await startMockController({ projectId, thumbnailStatus: 500 });
+    const notUp = await execCli(args(failing.url), home, workspace, siteDir);
+    expect(notUp.code, notUp.stderr).toBe(0);
+    expect(JSON.parse(notUp.stdout)).toMatchObject({ thumbnail: "failed" });
+    expect(readState(home).previews[0]).toMatchObject({ siteDir: "instafy-cli" });
+    expect(readState(home).previews[0]).not.toHaveProperty("pictureAt");
+
+    const controller = await startMockController({ projectId });
+    const before = Date.now();
+    const up = await execCli(args(controller.url), home, workspace, siteDir);
+    expect(up.code, up.stderr).toBe(0);
+    expect(JSON.parse(up.stdout)).toMatchObject({ thumbnail: "uploaded" });
+    const entry = readState(home).previews[0]!;
+    expect(entry).toMatchObject({ siteDir: "instafy-cli" });
+    expect(entry.pictureAt).toBeGreaterThanOrEqual(before);
+    expect(entry.pictureAt).toBeLessThanOrEqual(Date.now());
+  }, 60000);
+
+  // A turn that may write files is told the space's pages, each made in its own chat or in another: a new chat once
+  // took another chat's comparison for its own and wrote over it. The chat that made a page is the one its card went to
+  // (the job's own with a job token, which the server reads from the token; else --conversation), written down in the
+  // space's record of its pages, with the space's files: a stopped space's next machine starts with a new home folder,
+  // and an open from another chat there still finds the chat that made the page. A page written down with no chat (one
+  // a wake found from before the record) is never claimed, and the workspace itself, the person's own site, is not
+  // written down.
+  //
+  // The card's chat gets a folder the record does not hold only when the turn that opens it made the folder: the
+  // runtime writes down the folders that were there as each turn begins. This server says nothing of the page, as one
+  // from before it kept the record.
+  it("writes down the chat that made the page in the space's folder, and keeps it on a new machine", async () => {
+    const projectId = randomUUID();
+    const rathole = makeStubRathole();
+    const controller = await startMockController({ projectId });
+    const sitePort = await startSite();
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-cli-space-"));
+    cleanups.push(() => fs.rmSync(workspace, { recursive: true, force: true }));
+    for (const folder of ["sites/compare", "sites/porto"]) fs.mkdirSync(path.join(workspace, folder), { recursive: true });
+    const file = path.join(workspace, ".instafy", "pages", "pages.json");
+    const pages = () => (JSON.parse(fs.readFileSync(file, "utf8")) as { pages: Array<Record<string, unknown>> }).pages;
+    // as the turn began, only `sites` was there: this turn made both pages
+    turnBeganWith(workspace, ["sites"]);
+    const job = (conversation: string) => ({
+      RUNTIME_ID: randomUUID(),
+      RUNTIME_LEASE_ID: "lease-1",
+      INSTAFY_CONVERSATION_ID: conversation,
+      CONTROLLER_ACCESS_TOKEN: "active-job-token",
+      CONTROLLER_BASE_URL: controller.url,
+      WORKSPACE_PROJECT_DIR: workspace,
+    });
+    const serveCmd = ["--serve-cmd", "instafy bind serve . --port 8000 --preview"];
+    const args = [...openArgs({ projectId, port: sitePort, rathole: rathole.file }), ...serveCmd];
+    const compare = path.join(workspace, "sites", "compare");
+    const [made, other, named] = [randomUUID(), randomUUID(), randomUUID()];
+
+    // a job's card goes to the job's own chat, whatever --conversation says
+    const home = makeHome();
+    const first = await execCli([...args, "--conversation", named], home, job(made), compare);
+    expect(first.code, first.stderr).toBe(0);
+    expect(pages()).toEqual([
+      expect.objectContaining({ folder: "sites/compare", title: "Site preview", conversationId: made, server: ["instafy", "bind"] }),
+    ]);
+    expect(fs.readFileSync(path.join(workspace, ".instafy", "pages", ".gitignore"), "utf8")).toBe("*\n");
+    // the server is told the turn made the folder, so it can give the page to this chat
+    const opened = controller.captures.filter((capture) => capture.method === "POST" && capture.path === `/projects/${projectId}/previews`);
+    expect(JSON.parse(opened.at(-1)!.body)).toMatchObject({ serve: { cwd: "sites/compare" }, pageFolder: "new" });
+    // the machine's own state never holds it
+    expect(readState(home).previews[0]).toMatchObject({ siteDir: "sites/compare" });
+    expect(readState(home).previews[0]).not.toHaveProperty("conversationId");
+
+    // a new machine, with a new home folder: the same folder, opened from another chat, is still the page of the chat
+    // that made it
+    const again = await execCli(args, makeHome(), job(other), compare);
+    expect(again.code, again.stderr).toBe(0);
+    expect(pages()).toEqual([expect.objectContaining({ folder: "sites/compare", conversationId: made })]);
+
+    // a page written down with no chat is never claimed by the chat that opens it
+    fs.writeFileSync(file, JSON.stringify({ version: 1, pages: pages().map(({ conversationId: _made, ...page }) => page) }));
+    const legacy = await execCli(args, makeHome(), job(other), compare);
+    expect(legacy.code, legacy.stderr).toBe(0);
+    expect(pages()).toHaveLength(1);
+    expect(pages()[0]).not.toHaveProperty("conversationId");
+
+    // another folder, opened with a member's token: the chat --conversation names, newest first
+    const member = (cwd: string) =>
+      execCli(
+        [...openArgs({ projectId, controllerUrl: controller.url, port: sitePort, rathole: rathole.file }), ...serveCmd, "--conversation", named],
+        makeHome(),
+        { WORKSPACE_PROJECT_DIR: workspace },
+        cwd,
+      );
+    const porto = await member(path.join(workspace, "sites", "porto"));
+    expect(porto.code, porto.stderr).toBe(0);
+    expect(pages().map((page) => [page.folder, page.conversationId])).toEqual([
+      ["sites/porto", named],
+      ["sites/compare", undefined],
+    ]);
+    // the workspace itself is the person's own site: not written down, and the server is told nothing of a page
+    const own = await member(workspace);
+    expect(own.code, own.stderr).toBe(0);
+    expect(pages().map((page) => page.folder)).toEqual(["sites/porto", "sites/compare"]);
+    const ownOpen = controller.captures.filter((capture) => capture.method === "POST" && capture.path === `/projects/${projectId}/previews`).at(-1)!;
+    expect(JSON.parse(ownOpen.body)).not.toHaveProperty("pageFolder");
+  }, 60000);
+
+  // The record is outside every save, so a hosted space starts without it after a release, or once its idle checkout
+  // is cloned again. The first chat to open a page's card then became its maker, and the chat that really made the
+  // page had its edits put back. So with the record gone, a folder that was there before the opening turn began is
+  // written down with no chat, whichever chat opens it: nothing here says who made it. So is any folder when no turn
+  // wrote down what was there (a card opened outside a turn, an older runtime).
+  it("gives a page whose record was lost to no chat when another chat opens it", async () => {
+    const projectId = randomUUID();
+    const rathole = makeStubRathole();
+    const controller = await startMockController({ projectId });
+    const sitePort = await startSite();
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-cli-space-"));
+    cleanups.push(() => fs.rmSync(workspace, { recursive: true, force: true }));
+    const compare = path.join(workspace, "sites", "compare");
+    fs.mkdirSync(compare, { recursive: true });
+    const record = path.join(workspace, ".instafy", "pages");
+    const pages = () => (JSON.parse(fs.readFileSync(path.join(record, "pages.json"), "utf8")) as { pages: Array<Record<string, unknown>> }).pages;
+    const job = (conversation: string) => ({
+      RUNTIME_ID: randomUUID(),
+      RUNTIME_LEASE_ID: "lease-1",
+      INSTAFY_CONVERSATION_ID: conversation,
+      CONTROLLER_ACCESS_TOKEN: "active-job-token",
+      CONTROLLER_BASE_URL: controller.url,
+      WORKSPACE_PROJECT_DIR: workspace,
+    });
+    const args = [...openArgs({ projectId, port: sitePort, rathole: rathole.file }), "--serve-cmd", "instafy bind serve . --port 8000 --preview"];
+    const lastOpen = () =>
+      JSON.parse(controller.captures.filter((capture) => capture.method === "POST" && capture.path === `/projects/${projectId}/previews`).at(-1)!.body);
+    const [made, other] = [randomUUID(), randomUUID()];
+
+    // the chat that made the page opens its card, in the turn that made the folder
+    turnBeganWith(workspace, ["sites"]);
+    const first = await execCli(args, makeHome(), job(made), compare);
+    expect(first.code, first.stderr).toBe(0);
+    expect(pages()).toEqual([expect.objectContaining({ folder: "sites/compare", conversationId: made })]);
+
+    // a release: the machine is replaced and the workspace cloned again, without the record. Another chat's turn
+    // begins with the folder there, and a check that passes opens its card.
+    fs.rmSync(record, { recursive: true, force: true });
+    turnBeganWith(workspace, ["sites", "sites/compare"]);
+    const flipped = await execCli(args, makeHome(), job(other), compare);
+    expect(flipped.code, flipped.stderr).toBe(0);
+    expect(pages()).toHaveLength(1);
+    expect(pages()[0]).toMatchObject({ folder: "sites/compare", server: ["instafy", "bind"] });
+    expect(pages()[0]).not.toHaveProperty("conversationId");
+    expect(lastOpen()).toMatchObject({ pageFolder: "existing" });
+    // and no later open claims it, not even the chat that made it
+    const back = await execCli(args, makeHome(), job(made), compare);
+    expect(back.code, back.stderr).toBe(0);
+    expect(pages()[0]).not.toHaveProperty("conversationId");
+
+    // no turn wrote down what was there, or its list is not whole: nothing says the folder is new
+    for (const listed of [null, { version: 1, folders: [], complete: false }, { version: 1, folders: "sites" }]) {
+      fs.rmSync(record, { recursive: true, force: true });
+      if (listed) {
+        fs.mkdirSync(record, { recursive: true });
+        fs.writeFileSync(path.join(record, "turn-folders.json"), JSON.stringify(listed));
+      }
+      const unknown = await execCli(args, makeHome(), job(other), compare);
+      expect(unknown.code, unknown.stderr).toBe(0);
+      expect(pages()[0]).not.toHaveProperty("conversationId");
+      expect(lastOpen()).toMatchObject({ pageFolder: "existing" });
+    }
+
+    // a folder two names deep or more is read by its first two names: one made inside a page that was there is not new
+    const nested = path.join(compare, "v2");
+    fs.mkdirSync(nested);
+    fs.rmSync(record, { recursive: true, force: true });
+    turnBeganWith(workspace, ["sites", "sites/compare"]);
+    const inside = await execCli(args, makeHome(), job(other), nested);
+    expect(inside.code, inside.stderr).toBe(0);
+    expect(pages()[0]).toMatchObject({ folder: "sites/compare/v2" });
+    expect(pages()[0]).not.toHaveProperty("conversationId");
+  }, 90000);
+
+  // The server keeps which chat made each page and says so when it posts a card: its word is what the record on this
+  // machine holds, whatever the record held and whichever chat opens the card.
+  it("writes a page down with the chat the server holds for it", async () => {
+    const projectId = randomUUID();
+    const rathole = makeStubRathole();
+    let held: unknown;
+    const controller = await startMockController({ projectId, readyPage: () => held });
+    const sitePort = await startSite();
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-cli-space-"));
+    cleanups.push(() => fs.rmSync(workspace, { recursive: true, force: true }));
+    const compare = path.join(workspace, "sites", "compare");
+    fs.mkdirSync(compare, { recursive: true });
+    const record = path.join(workspace, ".instafy", "pages");
+    const pages = () => (JSON.parse(fs.readFileSync(path.join(record, "pages.json"), "utf8")) as { pages: Array<Record<string, unknown>> }).pages;
+    const job = (conversation: string) => ({
+      RUNTIME_ID: randomUUID(),
+      RUNTIME_LEASE_ID: "lease-1",
+      INSTAFY_CONVERSATION_ID: conversation,
+      CONTROLLER_ACCESS_TOKEN: "active-job-token",
+      CONTROLLER_BASE_URL: controller.url,
+      WORKSPACE_PROJECT_DIR: workspace,
+    });
+    const args = [...openArgs({ projectId, port: sitePort, rathole: rathole.file }), "--serve-cmd", "instafy bind serve . --port 8000 --preview"];
+    const [made, other] = [randomUUID(), randomUUID()];
+
+    // the record on this machine is gone, and another chat opens the card: the page is still its maker's
+    turnBeganWith(workspace, ["sites", "sites/compare"]);
+    held = { folder: "sites/compare", conversationId: made };
+    const kept = await execCli(args, makeHome(), job(other), compare);
+    expect(kept.code, kept.stderr).toBe(0);
+    expect(pages()).toEqual([expect.objectContaining({ folder: "sites/compare", conversationId: made })]);
+
+    // the server holds the page for no chat: none is written down, even for a folder this turn made, and even where
+    // the record here held one
+    turnBeganWith(workspace, ["sites"]);
+    held = { folder: "sites/compare", conversationId: null };
+    const nobodys = await execCli(args, makeHome(), job(other), compare);
+    expect(nobodys.code, nobodys.stderr).toBe(0);
+    expect(pages()).toHaveLength(1);
+    expect(pages()[0]).not.toHaveProperty("conversationId");
   }, 60000);
 
   it("a picture that cannot be uploaded leaves the exit code alone", async () => {
@@ -1193,21 +1451,28 @@ describe.skipIf(!browserOk)("instafy preview: the card's picture, in a browser",
 
   it("check uploads for an open preview on its port, and for none other", async () => {
     const projectId = randomUUID();
-    const controller = await startMockController({ projectId });
+    const home = makeHome();
+    const controller = await startMockController({ projectId, pictureAt: () => readState(home).previews[0]?.pictureAt });
     const sitePort = await startPage();
     const otherPort = await startPage();
-    const home = makeHome();
     writeState(home, [{
       previewId: "preview-1", projectId, title: "Lisbon weekend", localPort: sitePort, path: "/", controllerUrl: controller.url,
       pid: 999999, logFile: path.join(home, "log"), workdir: path.join(home, "wd"), startedAt: new Date().toISOString(),
     }]);
     const env = { ...browserEnv, INSTAFY_ACCESS_TOKEN: "test-token" };
 
+    const before = Date.now();
     const checked = await execCli(["preview", "check", "--port", String(sitePort), "--json"], home, env);
     expect(checked.code, checked.stderr).toBe(0);
     expect(JSON.parse(checked.stdout)).toMatchObject({ ok: true, thumbnail: "uploaded" });
+    // When the picture was taken, for a turn that changes the site after it.
+    expect(readState(home).previews[0]!.pictureAt).toBeGreaterThanOrEqual(before);
     const puts = thumbnailPuts(controller.captures);
     expect(puts.map((capture) => capture.path)).toEqual([`/projects/${projectId}/previews/preview-1/thumbnail`]);
+    // A local test: the picture's time was recorded only once it was sent, so the runtime's own picture of the site
+    // from before this one, still on its way, could not see it was older and was sent after it. It is recorded first.
+    expect(puts[0]!.pictureAt).toBeGreaterThanOrEqual(before);
+    expect(puts[0]!.pictureAt).toBe(readState(home).previews[0]!.pictureAt);
     const body = JSON.parse(puts[0]!.body) as Record<string, unknown>;
     expect(body).toMatchObject({ contentType: "image/jpeg", source: "capture", description: "Trip · 3 days · 14 places" });
     expect(sniffImage(Buffer.from(String(body.image), "base64"))).toEqual({ contentType: "image/jpeg", width: 640, height: 400 });
@@ -1217,5 +1482,89 @@ describe.skipIf(!browserOk)("instafy preview: the card's picture, in a browser",
     expect(other.code, other.stderr).toBe(0);
     expect(JSON.parse(other.stdout)).not.toHaveProperty("thumbnail");
     expect(thumbnailPuts(controller.captures)).toHaveLength(1);
+  }, 240000);
+
+  // The runtime takes a card's picture again after a turn's reply, when the turn's own credential no longer works: the
+  // check keeps the picture for the runtime to send with its own, and needs no credential itself.
+  it("check --picture-to keeps the card's picture beside the preview it is for, with no token, and sends nothing", async () => {
+    const projectId = randomUUID();
+    const controller = await startMockController({ projectId });
+    const sitePort = await startPage();
+    const otherPort = await startPage();
+    const home = makeHome();
+    writeState(home, [{
+      previewId: "preview-1", projectId, title: "Lisbon weekend", localPort: sitePort, path: "/", controllerUrl: controller.url,
+      pid: 999999, logFile: path.join(home, "log"), workdir: path.join(home, "wd"), startedAt: new Date().toISOString(),
+    }]);
+    const folder = path.join(home, "picture");
+    fs.mkdirSync(folder);
+    const file = path.join(folder, "card.jpg");
+
+    const before = Date.now();
+    const saved = await execCli(["preview", "check", "--port", String(sitePort), "--desktop", "--picture-to", file, "--json"], home, browserEnv);
+    expect(saved.code, saved.stderr).toBe(0);
+    expect(JSON.parse(saved.stdout)).toMatchObject({ ok: true, thumbnail: "saved" });
+    expect(thumbnailPuts(controller.captures)).toHaveLength(0);
+    expect(sniffImage(fs.readFileSync(file))).toEqual({ contentType: "image/jpeg", width: 640, height: 400 });
+    const beside = JSON.parse(fs.readFileSync(`${file}.json`, "utf8")) as Record<string, unknown>;
+    expect(beside).toMatchObject({ previewId: "preview-1", description: "Trip · 3 days · 14 places" });
+    expect(beside.takenAt).toBeGreaterThanOrEqual(before);
+    // The picture counts as taken, for a turn that changes the site after it.
+    expect(readState(home).previews[0]!.pictureAt).toBe(beside.takenAt);
+
+    // A file that is there is never overwritten.
+    const again = await execCli(["preview", "check", "--port", String(sitePort), "--desktop", "--picture-to", file, "--json"], home, browserEnv);
+    expect(JSON.parse(again.stdout)).toMatchObject({ thumbnail: "failed" });
+    // No preview is open on this port: nothing is kept, and the report says nothing about a picture.
+    const otherFile = path.join(folder, "other.jpg");
+    const other = await execCli(["preview", "check", "--port", String(otherPort), "--desktop", "--picture-to", otherFile, "--json"], home, browserEnv);
+    expect(other.code, other.stderr).toBe(0);
+    expect(JSON.parse(other.stdout)).not.toHaveProperty("thumbnail");
+    expect(fs.existsSync(otherFile)).toBe(false);
+    // The option is for the runtime: the check's help does not offer it.
+    const help = await execCli(["preview", "check", "--help"], home, {});
+    expect(help.stdout).not.toContain("--picture-to");
+  }, 240000);
+
+  // `--no-thumbnail` promises a card with no picture of the site, so a check of that preview (Octo's own, or the one
+  // the runtime runs when a turn ends) takes none. A check that could not take a picture records nothing: the card
+  // still shows the site as it was before the change, so the end of the turn checks the changed site again, and drops
+  // that picture when it can take none either.
+  it("check takes no picture for a preview opened with --no-thumbnail, and records nothing for a picture it could not take", async () => {
+    const projectId = randomUUID();
+    const controller = await startMockController({ projectId });
+    const sitePort = await startPage();
+    const blankPort = await listen(
+      http.createServer((_req, res) => {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end(`<!doctype html><title>Nothing yet</title><body style="margin:0;background:#fff"></body>`);
+      }),
+    );
+    const home = makeHome();
+    const entry = (previewId: string, localPort: number, extra: Record<string, unknown> = {}) => ({
+      previewId, projectId, title: "Lisbon weekend", localPort, path: "/", controllerUrl: controller.url,
+      pid: 999999, logFile: path.join(home, "log"), workdir: path.join(home, "wd"), startedAt: new Date().toISOString(), ...extra,
+    });
+    // The card's picture is of the site from before the change.
+    const pictured = Date.now() - 60_000;
+    writeState(home, [entry("preview-1", sitePort, { noThumbnail: true }), entry("preview-2", blankPort, { pictureAt: pictured })]);
+    const env = { ...browserEnv, INSTAFY_ACCESS_TOKEN: "test-token" };
+
+    const none = await execCli(["preview", "check", "--port", String(sitePort), "--json"], home, env);
+    expect(none.code, none.stderr).toBe(0);
+    expect(JSON.parse(none.stdout)).not.toHaveProperty("thumbnail");
+    expect(thumbnailPuts(controller.captures)).toHaveLength(0);
+    expect(readState(home).previews[0]).not.toHaveProperty("pictureAt");
+
+    const blank = await execCli(["preview", "check", "--port", String(blankPort), "--desktop", "--json"], home, env);
+    expect(JSON.parse(blank.stdout)).toMatchObject({ thumbnail: "skipped", thumbnailReason: "the page looked blank" });
+    expect(thumbnailPuts(controller.captures)).toHaveLength(0);
+    expect(readState(home).previews[1]!.pictureAt).toBe(pictured);
+    // Nor does the check the runtime runs when a turn ends, which keeps the picture for it to send.
+    const file = path.join(home, "card.jpg");
+    const kept = await execCli(["preview", "check", "--port", String(blankPort), "--desktop", "--picture-to", file, "--json"], home, browserEnv);
+    expect(JSON.parse(kept.stdout)).toMatchObject({ thumbnail: "skipped", thumbnailReason: "the page looked blank" });
+    expect(fs.existsSync(file)).toBe(false);
+    expect(readState(home).previews[1]!.pictureAt).toBe(pictured);
   }, 240000);
 });

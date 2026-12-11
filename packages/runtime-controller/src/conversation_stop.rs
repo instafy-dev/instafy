@@ -1,5 +1,6 @@
 //! Human Stop cancels only the jobs visible in the caller's snapshot. It does
 //! not trigger a queue drain or turn a stopped plan into a new lead checkpoint.
+//! An active goal is paused so automatic continuation cannot restart the work.
 //! Separately queued messages remain eligible for normal queue scheduling.
 use std::collections::BTreeSet;
 
@@ -63,12 +64,17 @@ pub(crate) async fn stop_conversation_jobs(
         .transaction()
         .await
         .map_err(|error| crate::internal_error(format!("failed to start transaction: {error}")))?;
-    let (response, cancellation) =
-        stop_jobs_in_transaction(&transaction, &context, conversation_id, &ids).await?;
+    let (response, cancellation, paused, goal_update) =
+        stop_jobs_in_transaction(&state.config, &transaction, &context, conversation_id, &ids)
+            .await?;
     transaction
         .commit()
         .await
         .map_err(|error| crate::internal_error(format!("failed to commit Stop: {error}")))?;
+    crate::provider_requests::publish_canceled_provider_requests(&state, &paused);
+    if let Some(conversation) = goal_update.as_ref() {
+        crate::conversation_goals::state::publish_update(&state, conversation);
+    }
 
     if let Some((conversation, cancellation)) = cancellation {
         // The durable cancellation is already accepted. A notification failure
@@ -79,7 +85,6 @@ pub(crate) async fn stop_conversation_jobs(
             conversation.project_id,
             conversation.id,
             &cancellation,
-            "Stopped",
         )
         .await;
     }
@@ -90,6 +95,7 @@ pub(crate) async fn stop_conversation_jobs(
 }
 
 async fn stop_jobs_in_transaction(
+    config: &crate::config::AppConfig,
     transaction: &tokio_postgres::Transaction<'_>,
     context: &RequestContext,
     conversation_id: Uuid,
@@ -101,6 +107,8 @@ async fn stop_jobs_in_transaction(
             conversations::ConversationRecord,
             conversations::JobCancellationSet,
         )>,
+        Vec<crate::provider_requests::ProviderRequestRecord>,
+        Option<conversations::ConversationRecord>,
     ),
     (StatusCode, Json<ApiError>),
 > {
@@ -200,7 +208,19 @@ async fn stop_jobs_in_transaction(
         already_finished_job_ids: finished,
     };
     if jobs.is_empty() {
-        return Ok((response, None));
+        // The turns it names have ended, but a Stop still pauses the
+        // conversation's device grants, so nothing asked before it, such as a
+        // queued message, runs with the device after it.
+        let paused =
+            crate::device_grants::pause_conversation_grants(config, transaction, &conversation_id)
+                .await?;
+        let goal_update = crate::conversation_goals::state::pause_for_user_stop(
+            transaction,
+            conversation_id,
+            actor_id,
+        )
+        .await?;
+        return Ok((response, None, paused, goal_update));
     }
 
     let mut suppressed_groups = Vec::new();
@@ -237,6 +257,7 @@ async fn stop_jobs_in_transaction(
     details.insert("agentHandles".into(), json!(handles));
     details.insert("suppressedPlanGroupIds".into(), json!(suppressed_groups));
     let cancellation = conversations::cancel_jobs_with_notice(
+        config,
         transaction,
         &conversation.project_id,
         &conversation_id,
@@ -246,7 +267,18 @@ async fn stop_jobs_in_transaction(
         Some(notice),
     )
     .await?;
-    Ok((response, Some((conversation, cancellation))))
+    let goal_update = crate::conversation_goals::state::pause_for_user_stop(
+        transaction,
+        conversation_id,
+        actor_id,
+    )
+    .await?;
+    Ok((
+        response,
+        Some((conversation, cancellation)),
+        Vec::new(),
+        goal_update,
+    ))
 }
 
 #[cfg(test)]
@@ -324,16 +356,22 @@ mod tests {
         }
         let queue_id = Uuid::new_v4();
         tx.execute("insert into conversation_send_queue (id,project_id,conversation_id,user_id,request) values ($1,$2,$3,$4,'{}')", &[&queue_id,&project,&conversation,&owner]).await?;
+        let config = crate::tests::build_app_config(
+            crate::tests::test_origin_private_key(),
+            crate::tests::test_origin_public_key(),
+            "conversation-stop",
+        );
         let context = |user_id| RequestContext {
             user_id: Some(user_id),
             is_service_role: false,
             scoped_claims: None,
         };
         for user in [viewer, builder] {
-            let error = stop_jobs_in_transaction(&tx, &context(user), conversation, &[jobs[0]])
-                .await
-                .err()
-                .expect("viewer/private nonparticipant denied");
+            let error =
+                stop_jobs_in_transaction(&config, &tx, &context(user), conversation, &[jobs[0]])
+                    .await
+                    .err()
+                    .expect("viewer/private nonparticipant denied");
             assert_eq!(error.0, StatusCode::FORBIDDEN);
         }
         let service = RequestContext {
@@ -342,7 +380,7 @@ mod tests {
             scoped_claims: None,
         };
         assert_eq!(
-            stop_jobs_in_transaction(&tx, &service, conversation, &[jobs[0]])
+            stop_jobs_in_transaction(&config, &tx, &service, conversation, &[jobs[0]])
                 .await
                 .err()
                 .unwrap()
@@ -351,11 +389,17 @@ mod tests {
         );
         for foreign in [jobs[2], Uuid::new_v4()] {
             assert_eq!(
-                stop_jobs_in_transaction(&tx, &context(owner), conversation, &[jobs[0], foreign])
-                    .await
-                    .err()
-                    .unwrap()
-                    .0,
+                stop_jobs_in_transaction(
+                    &config,
+                    &tx,
+                    &context(owner),
+                    conversation,
+                    &[jobs[0], foreign]
+                )
+                .await
+                .err()
+                .unwrap()
+                .0,
                 StatusCode::BAD_REQUEST
             );
         }
@@ -365,13 +409,46 @@ mod tests {
                 .get::<_, String>(0),
             "leased"
         );
-        let (response, cancellation) =
-            stop_jobs_in_transaction(&tx, &context(owner), conversation, &[jobs[0], jobs[3]])
-                .await
-                .map_err(api_error)?;
+        let (response, cancellation, _, goal_update) = stop_jobs_in_transaction(
+            &config,
+            &tx,
+            &context(owner),
+            conversation,
+            &[jobs[0], jobs[3]],
+        )
+        .await
+        .map_err(api_error)?;
         assert_eq!(response.canceled_job_ids, vec![jobs[0]]);
         assert_eq!(response.canceled_run_ids, vec![runs[0]]);
         assert_eq!(response.already_finished_job_ids, vec![jobs[3]]);
+        assert!(
+            goal_update.is_none(),
+            "ordinary chats have no goal mutation"
+        );
+        // The stopped run's end on Home: one row that says it stopped.
+        async fn stopped_rows(
+            tx: &tokio_postgres::Transaction<'_>,
+            run: Uuid,
+        ) -> anyhow::Result<Vec<tokio_postgres::Row>> {
+            Ok(tx
+                .query(
+                    "select kind, conversation_id, data from activity_events where run_id = $1",
+                    &[&run],
+                )
+                .await?)
+        }
+        let rows = stopped_rows(&tx, runs[0]).await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get::<_, String>("kind"), "run.stopped");
+        assert_eq!(
+            rows[0].get::<_, Option<Uuid>>("conversation_id"),
+            Some(conversation)
+        );
+        assert_eq!(
+            rows[0].get::<_, PgJson<Value>>("data").0,
+            json!({"outcome": "stopped"})
+        );
+        assert!(stopped_rows(&tx, runs[3]).await?.is_empty());
         let notice = cancellation.unwrap().1.notice;
         assert_eq!(notice.metadata["details"]["actorUserId"], json!(owner));
         assert_eq!(
@@ -390,13 +467,14 @@ mod tests {
         )
         .await
         .map_err(api_error)?);
-        let (repeat, cancellation) =
-            stop_jobs_in_transaction(&tx, &context(owner), conversation, &[jobs[0]])
+        let (repeat, cancellation, _, _) =
+            stop_jobs_in_transaction(&config, &tx, &context(owner), conversation, &[jobs[0]])
                 .await
                 .map_err(api_error)?;
         assert!(repeat.canceled_job_ids.is_empty());
         assert_eq!(repeat.already_finished_job_ids, vec![jobs[0]]);
         assert!(cancellation.is_none());
+        assert_eq!(stopped_rows(&tx, runs[0]).await?.len(), 1);
         assert_eq!(
             tx.query_one(
                 "select count(*) from conversation_messages where conversation_id=$1",
@@ -417,8 +495,8 @@ mod tests {
                 .get::<_, String>(0),
             "leased"
         );
-        let (response, _) =
-            stop_jobs_in_transaction(&tx, &context(owner), conversation, &[jobs[1]])
+        let (response, _, _, _) =
+            stop_jobs_in_transaction(&config, &tx, &context(owner), conversation, &[jobs[1]])
                 .await
                 .map_err(api_error)?;
         assert_eq!(response.canceled_job_ids, vec![jobs[1]]);
@@ -454,10 +532,15 @@ mod tests {
             )
             .await?
             .get::<_, bool>(0));
-        let (batch, _) =
-            stop_jobs_in_transaction(&tx, &context(owner), conversation, &[jobs[4], jobs[5]])
-                .await
-                .map_err(api_error)?;
+        let (batch, _, _, _) = stop_jobs_in_transaction(
+            &config,
+            &tx,
+            &context(owner),
+            conversation,
+            &[jobs[4], jobs[5]],
+        )
+        .await
+        .map_err(api_error)?;
         assert_eq!(batch.canceled_job_ids.len(), 2);
         assert_eq!(batch.canceled_run_ids.len(), 2);
         assert!(batch.already_finished_job_ids.is_empty());
@@ -469,6 +552,43 @@ mod tests {
         )
         .await
         .map_err(api_error)?);
+        // A Stop can arrive after its final job completed but before the next
+        // automatic turn is dispatched. Its goal must still be paused/fenced.
+        let revision = Uuid::new_v4();
+        let metadata = json!({
+            "instafyGoal":{"id":"stop-goal", "objective":"Finish verification", "status":"active", "progressSummary":"API checked; UI remains"},
+            "_goalController":{"revision":revision,"ownerUserId":owner}
+        });
+        tx.execute(
+            "update conversations set metadata=$2 where id=$1",
+            &[&conversation, &metadata],
+        )
+        .await?;
+        let (finished, cancellation, _, goal_update) =
+            stop_jobs_in_transaction(&config, &tx, &context(owner), conversation, &[jobs[3]])
+                .await
+                .map_err(api_error)?;
+        assert!(finished.canceled_job_ids.is_empty());
+        assert!(cancellation.is_none());
+        let updated = goal_update
+            .expect("Stop pauses the goal between jobs")
+            .metadata
+            .unwrap();
+        assert_eq!(updated["instafyGoal"]["status"], "paused");
+        assert_eq!(
+            updated["instafyGoal"]["progressSummary"],
+            "API checked; UI remains"
+        );
+        assert_eq!(updated["instafyGoal"]["updatedBy"], json!(owner));
+        assert_ne!(updated["_goalController"]["revision"], json!(revision));
+        let (_, _, _, repeated_update) =
+            stop_jobs_in_transaction(&config, &tx, &context(owner), conversation, &[jobs[3]])
+                .await
+                .map_err(api_error)?;
+        assert!(
+            repeated_update.is_none(),
+            "repeated Stop preserves the paused goal"
+        );
         tx.rollback().await?;
         Ok(())
     }

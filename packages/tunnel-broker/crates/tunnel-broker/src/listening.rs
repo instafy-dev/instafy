@@ -6,8 +6,6 @@
 //! ([`db::record_tunnel_listening`]). A broker beside the tunnel's rathole dials it directly; any
 //! other broker answers from that record while it is fresh ([`recorded_listening`]).
 
-#![allow(dead_code)]
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -193,7 +191,6 @@ mod tests {
             token: "tok".into(),
             hostname: "abc.rt.test".into(),
             visibility: "public".into(),
-            kind: "tunnel".into(),
         }
     }
 

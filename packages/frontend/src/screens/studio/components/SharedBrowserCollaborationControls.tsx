@@ -1,9 +1,12 @@
-import { useRef, type ReactNode } from "react";
-import { CursorPointer, Group } from "iconoir-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { CursorPointer, Group, User } from "iconoir-react";
 import { Dialog, DialogTrigger } from "react-aria-components";
 import { StudioPopover } from "../../../components/aria/StudioPopover";
+import { AiTag } from "../../../components/AiTag";
 import { Button } from "../../../components/Button";
 import { Text } from "../../../components/Text";
+import { DARK_DIVIDER_BORDER_CLASS } from "../../../theme/darkSurfaces";
+import { BrowserStateBadge } from "./BrowserStateBadge";
 import type { SharedBrowserControlOwner } from "./sharedBrowserControlOwner";
 import {
   collaborationSelfOwnsControl,
@@ -30,6 +33,11 @@ function participantById(
   return participants.find((participant) => participant.id === participantId) ?? null;
 }
 
+/** How long a control action may wait for the browser's answer before it says so. */
+export const CONTROL_ACTION_ANSWER_MS = 5_000;
+export const CONTROL_ACTION_NO_ANSWER = "The browser didn't answer. Try again.";
+export const CONTROL_ACTION_OFFLINE = "Not connected to the browser. Try again in a moment.";
+
 export function SharedBrowserCollaborationControls({
   client,
   compact,
@@ -43,10 +51,11 @@ export function SharedBrowserCollaborationControls({
   client: SharedBrowserCollaborationClientState;
   compact: boolean;
   localControlOwner: SharedBrowserControlOwner;
-  onGrantControl: (participantId: string) => void;
-  onReleaseControl: () => void;
-  onRequestControl: () => void;
-  onTakeControl: () => void;
+  /** Each returns false when the browser could not be reached, so nothing was sent. */
+  onGrantControl: (participantId: string) => boolean | void;
+  onReleaseControl: () => boolean | void;
+  onRequestControl: () => boolean | void;
+  onTakeControl: () => boolean | void;
   children?: ReactNode;
 }) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -72,6 +81,44 @@ export function SharedBrowserCollaborationControls({
   const requestPending = Boolean(
     client.participantId && state?.requests.includes(client.participantId),
   );
+  // Who controls the browser matters only when someone else could: another
+  // person (or another of your devices) in this browser, or Octo driving it.
+  // Alone, there is nothing to hand over, so neither the control chip nor
+  // Release shows. Take control still shows when control is free, and someone
+  // else holding control (even before the roster lists them) still shows with
+  // Request control, so a person left alone is never locked out.
+  const othersPresent = Boolean(
+    client.participantId && participants.some((participant) => participant.id !== client.participantId),
+  );
+  const someoneElseControls = serverOwner?.kind === "human" && serverOwner.participantId !== client.participantId;
+  const controlShown = othersPresent || someoneElseControls || Boolean(agentDisplayName);
+  const ownerKey = serverOwner === null
+    ? "none"
+    : serverOwner.kind === "agent" ? `agent:${serverOwner.displayName}` : `human:${serverOwner.participantId}`;
+  // A pressed action waits for the browser's answer: the owner changes (or,
+  // for a request, the request is listed). Until then it shows Studio's
+  // pending spinner; without an answer it says so instead of doing nothing.
+  const [pending, setPending] = useState<{ kind: string; ownerKey: string } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const answered = pending !== null &&
+    (ownerKey !== pending.ownerKey || (pending.kind === "request" && requestPending));
+  useEffect(() => {
+    if (answered) setPending(null);
+  }, [answered]);
+  useEffect(() => {
+    if (!pending) return;
+    const timer = window.setTimeout(() => {
+      setPending(null);
+      setNotice(CONTROL_ACTION_NO_ANSWER);
+    }, CONTROL_ACTION_ANSWER_MS);
+    return () => window.clearTimeout(timer);
+  }, [pending]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 2 * CONTROL_ACTION_ANSWER_MS);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+  useEffect(() => setNotice(null), [ownerKey]);
 
   let statusLabel = "Control syncing…";
   if (agentDisplayName) {
@@ -85,7 +132,7 @@ export function SharedBrowserCollaborationControls({
   }
 
   let action:
-    | { label: string; kind: string; disabled: boolean; run: () => void }
+    | { label: string; kind: string; disabled: boolean; run: () => boolean | void }
     | null = null;
   if (!agentDisplayName && self?.canControl && state) {
     if (selfOwnsControl && firstRequester) {
@@ -119,8 +166,19 @@ export function SharedBrowserCollaborationControls({
     }
   }
 
+  if (action && !controlShown && action.kind !== "take") {
+    action = null;
+  }
+  const actionPending = action !== null && pending?.kind === action.kind && !answered;
+
   const visibleParticipants = participants.slice(0, compact ? 1 : 3);
-  const participantNames = participants.map((participant) => participant.displayName).join(", ");
+  // The person reads as "you", never by the name their account gives the
+  // browser, which may be the first part of their email address.
+  const isSelf = (participant: SharedBrowserCollaborationParticipant) => participant.id === client.participantId;
+  const participantNames = [
+    ...participants.filter((participant) => !isSelf(participant)).map((participant) => participant.displayName),
+    ...(participants.some(isSelf) ? ["you"] : []),
+  ].join(", ");
 
   const pendingRequestCount = selfOwnsControl ? state?.requests.length ?? 0 : 0;
   const requestLabel = pendingRequestCount
@@ -146,7 +204,9 @@ export function SharedBrowserCollaborationControls({
             key={participant.id}
             style={{ backgroundColor: participant.color }}
           >
-            {participantInitials(participant.displayName)}
+            {isSelf(participant)
+              ? <User className={compact ? "h-3 w-3" : "h-3.5 w-3.5"} />
+              : participantInitials(participant.displayName)}
           </span>
         );
       })}
@@ -169,7 +229,20 @@ export function SharedBrowserCollaborationControls({
       Controls
     </Text>
   );
-  const ownershipStatus = compact ? (
+  const noticeText = notice ? (
+    <Text
+      as="span"
+      variant="caption"
+      tone="danger"
+      className={compact ? "block break-words" : "min-w-0 max-w-64 truncate"}
+      data-testid="shared-browser-collaboration-control-notice"
+      role="status"
+      title={notice}
+    >
+      {notice}
+    </Text>
+  ) : null;
+  const ownershipStatus = !controlShown ? null : compact ? (
     <Text
       as="span"
       variant="caption"
@@ -182,20 +255,14 @@ export function SharedBrowserCollaborationControls({
       {statusLabel}
     </Text>
   ) : (
-    <span
-      className={`inline-flex h-7 min-w-0 items-center rounded-full border px-2 text-xxs font-medium ${
-        selfOwnsControl
-          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-          : agentDisplayName
-            ? "border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300"
-            : "border-slate-300/80 bg-slate-100/80 text-slate-600 dark:border-slate-700 dark:bg-slate-900/70 dark:text-slate-300"
-      }`}
+    <BrowserStateBadge
+      tone={selfOwnsControl ? "success" : agentDisplayName ? "agent" : "neutral"}
       data-testid="shared-browser-collaboration-control-state"
       role="status"
       title={statusLabel}
     >
       <span className="max-w-28 truncate">{statusLabel}</span>
-    </span>
+    </BrowserStateBadge>
   );
   const controlAction = action ? (
     <Button
@@ -206,11 +273,20 @@ export function SharedBrowserCollaborationControls({
       data-action={action.kind}
       data-testid="shared-browser-collaboration-control-action"
       isDisabled={action.disabled}
+      // Pending keeps keyboard focus on the pressed control while it waits.
+      isPending={actionPending}
       onPress={() => {
-        // Requesting disables the action; granting moves it out of this row.
-        // Keep focus inside the popup before either change removes button focus.
+        // A request disables the action once listed; granting moves it out of
+        // this row. Keep focus inside the popup before either removes it.
         if (compact && (action.kind === "request" || action.kind === "grant")) dialogRef.current?.focus();
-        action.run();
+        const kind = action.kind;
+        if (action.run() === false) {
+          setPending(null);
+          setNotice(CONTROL_ACTION_OFFLINE);
+          return;
+        }
+        setNotice(null);
+        setPending({ kind, ownerKey });
       }}
       title={action.label}
       type="button"
@@ -234,11 +310,13 @@ export function SharedBrowserCollaborationControls({
       {compact ? (
         <DialogTrigger>
           <Button
-            aria-label={`Browser participants and control: ${statusLabel}. ${participantNames || "No participants connected"}${requestLabel ? `. ${requestLabel}` : ""}`}
+            aria-label={controlShown
+              ? `Browser participants and control: ${statusLabel}. ${participantNames || "No participants connected"}${requestLabel ? `. ${requestLabel}` : ""}`
+              : `Browser participants: ${participantNames || "No participants connected"}`}
             className="relative shrink-0"
             data-testid="shared-browser-collaboration-toggle"
             preset="toolbar"
-            title={`Browser participants and control — ${statusLabel}`}
+            title={controlShown ? `Browser participants and control — ${statusLabel}` : "Browser participants"}
             variant="ghost"
           >
             {participantAvatars ?? <Group aria-hidden="true" className="h-4 w-4" />}
@@ -270,8 +348,7 @@ export function SharedBrowserCollaborationControls({
                       <div className="min-w-0 flex-1">
                         <div className="flex min-w-0 items-baseline gap-2">
                           <Text as="span" variant="bodyCompact" tone="primary" className="min-w-0 flex-1 break-words" data-participant-name="">
-                            {participant.displayName}
-                            {participant.id === client.participantId ? <Text as="span" variant="caption" tone="muted"> (you)</Text> : null}
+                            {isSelf(participant) ? "You" : participant.displayName}
                           </Text>
                           {!agentDisplayName && humanOwner?.id === participant.id ? controlIndicator : null}
                         </div>
@@ -287,15 +364,23 @@ export function SharedBrowserCollaborationControls({
                   {agentDisplayName ? (
                     <li className="flex min-w-0 items-baseline gap-2" data-controller-kind="agent">
                       <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-violet-500" />
-                      <Text as="span" variant="bodyCompact" tone="primary" className="min-w-0 flex-1 break-words" data-participant-name="">{agentDisplayName}</Text>
+                      <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+                        <Text as="span" variant="bodyCompact" tone="primary" className="min-w-0 break-words" data-participant-name="">{agentDisplayName}</Text>
+                        <AiTag />
+                      </span>
                       {controlIndicator}
                     </li>
                   ) : null}
                 </ul>
               ) : null}
-              <div className={hasListedController || !participants.length ? undefined : "mt-3"}>{ownershipStatus}</div>
+              {ownershipStatus || noticeText ? (
+                <div className={hasListedController || !participants.length ? undefined : "mt-3"}>
+                  {ownershipStatus}
+                  {noticeText}
+                </div>
+              ) : null}
               {footerAction || children ? (
-                <div className={`space-y-2 ${participants.length || agentDisplayName ? "mt-3 border-t border-slate-200 pt-3 dark:border-slate-700" : "mt-2"}`}>
+                <div className={`space-y-2 ${participants.length || agentDisplayName ? `mt-3 border-t border-slate-200 pt-3 ${DARK_DIVIDER_BORDER_CLASS}` : "mt-2"}`}>
                   <div className="flex flex-wrap justify-end gap-2">
                     {footerAction}
                     {children}
@@ -304,13 +389,15 @@ export function SharedBrowserCollaborationControls({
               ) : null}
             </Dialog>
           </StudioPopover>
-          <span className="sr-only" role="status">{statusLabel}{requestLabel ? `. ${requestLabel}` : ""}</span>
+          {controlShown ? (
+            <span className="sr-only" role="status">{statusLabel}{requestLabel ? `. ${requestLabel}` : ""}</span>
+          ) : null}
         </DialogTrigger>
       ) : (
         <>
           {children}
           {participantAvatars}
-          {ownershipStatus}
+          {noticeText ?? ownershipStatus}
           {controlAction}
         </>
       )}

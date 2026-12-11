@@ -8,6 +8,9 @@ saved evidence into `report.md` and a bench rollup.
 It is a measurement, not a correctness test, and it spends real model quota: opt-in, never in PR CI. Run it before
 and after changing a skill, the routing preflight or the reply rules, or nightly.
 
+It runs what the stack runs. For the routing preflight alone, from a checkout and without a space, use the
+[routing check](#routing-check).
+
 | Piece | Path |
 |---|---|
 | Cases: one of each kind of ask, no particular skill pack needed | `packages/frontend/tests/playwright/bench/octo-turn-cases.json` |
@@ -132,6 +135,19 @@ wrap-up came, its slowest commands, and the steps its tools reported. The number
 their `agent/turn-timings` artifact. A turn that ran out of time and was continued by a later turn of the same
 agent does not fail `job_succeeded`.
 
+Two more records split a single turn's wait into its steps from stored data alone:
+
+- A run's `metadata.dispatchTimings` keeps its send's phases in milliseconds: `preMs`, `txMs` (the dispatch
+  transaction), `proxyMs` and `postMs`, as in the send's `Server-Timing` header, and `committedAt`, the
+  controller's clock at COMMIT. The job is invisible to every runtime until that commit and its `queuedAt` is the
+  transaction's BEGIN, so `leaseMetrics.queueWaitMs` splits into `txMs` and the hand-off after `committedAt`.
+- A finished job's `agent/phase-timings` artifact keeps the runtime's own steps, timed from `receivedAt` (when the
+  lease loop handed the job over, by the machine's clock): `first_heartbeat`, `secrets`, `workspace_refresh`,
+  `routing_lease_check`, `routing`, `git_status`, `main_lease_check`, `main`, `recovery`, `finalization`,
+  `turn_end_save` and `message_drain`, each with `startMs` and `ms` (`null` while running), and `reportedMs`, when
+  the completion went out. `routing` and `main` are whole Codex runs, setup and shutdown included; the run log's
+  `atMs` counts from the start of `main`. A local-engine turn carries no such artifact.
+
 ## What the grader checks
 
 From the `agent_jobs` rows (preflight, prompt context, task usage, run log, applied paths, `summary` as the
@@ -157,7 +173,7 @@ when no must fails. Its score is the share of graded checks that passed.
 | `no_browser_handoff` | must | Lookups: no `request_browser` consent card |
 | `time_within_budget`, `input_tokens_within_budget`, `output_tokens_within_budget` | must | Within the case budget |
 | `sources` | should | Enough public links to follow, on the page or in the reply |
-| `credits_match_tokens` | should | The credits charged match the tokens at the rates the controller wrote on the ledger, ±max(jobs+1, 15%). Without rates: `credits_charged`, a turn over 500k input tokens charged more than 1 credit |
+| `credits_match_tokens` | should | The credits charged match the tokens at the rates the controller wrote on the ledger, ±max(jobs+1, 15%), plus Instafy AI's web searches as charged (their "Web search" rows, which the case's credits include). Without rates: `credits_charged`, a turn over 500k input tokens charged more than 1 credit |
 | `site_language`, `site_no_file_paths`, `site_console_clean` | should | The page reads in the case's language, shows no paths, logs no errors from its own origin |
 | `reply_short`, `reply_no_dev_details`, `reply_flags_unverified` | should | Page replies: at most 6 lines and 1000 chars, no file paths or "validates"; says what is unverified |
 | `prompt_carries_skills`, `card_within_budget` | should | Skills reached the prompt; the card came in time |
@@ -177,3 +193,82 @@ The report shows credits charged next to the credits the tokens should have cost
   graded as the case says.
 - The model is read from the job payload's managed-AI label when present. Long run logs are compacted, and checks
   that depend on a command are then n/a. Card timing is sampled every 10 s.
+
+## Routing check
+
+The routing preflight decides how a message enters the runtime: one building turn (`direct`), Instafy's browser
+(`browser`), or the browser and then a build (`browser_then_build`). One reworded sentence in a skill can move a
+route while every wording test still passes. The routing check shows that before the change merges.
+
+Run it after a change to anything a turn reads and before merging: a skill or `AGENTS.md` under
+`packages/runtime-agent/assets/instafy/`, the run instructions (`packages/runtime-agent/src/codex.rs`), or a prompt
+section (`packages/runtime-agent/src/jobs/`, `packages/runtime-controller/src/`). Put its table in the pull request.
+A case that does worse than on main blocks the merge until it is fixed, or until a rerun shows it was unsteady.
+
+Everything a case reads comes from the checkout it runs in, except the request's environment context (the shell,
+today's date and the folder), which comes from the machine that runs it: compare dumps made on one machine. Its
+routing input is built by the job's own code, in a new space's folder that holds the files the checkout ships. It
+runs with the routing preflight's own run options and settings, on Instafy AI's model, and its answer is read by the
+job's own parser, as the job then acts on it. The cases are in
+`packages/runtime-agent/tests/fixtures/routing-check-cases.json`. Each has a message, the chat it was sent in (the
+history entries the runtime receives), the expected route and why. A case can also list the
+`workspaceFileChangeRequirement` values it accepts, what the routing preflight says the turn after it must change:
+after a Stop and an Undo, "keep going" must not require a change. Whether that turn then leaves the undone change
+alone, only a real turn shows. A case with `"integratedSearch": true` is sent where Octo can search the web for the
+message, as a job whose grant lets its turn search: its routing input then has the one line that says so, and that
+Instafy's browser can't, above the browser skill's routing section, and availability for dates at places nobody
+named, answered in a reply, stays `direct` as other research answered in a reply does, unless a site must be used
+first. With `"researchPagesSearchFirst": true`
+as well, it is sent on a runtime with `INSTAFY_RESEARCH_PAGES_SEARCH_FIRST` on: a second line says research that ends
+in a page searches first, and such research stays `direct` too; without it, that line says such research doesn't
+search first, and it goes to the browser first. The section puts in braces the words that hold only until such
+research searches first; a case sent where it does reads the section without them, and every other case reads them
+without the braces, so a dump of a case sent without search is byte for byte what it was. A case's `pages`
+are the space's pages as the controller gives a job them, each `"madeIn": "this chat"` or `"another chat"`: the routing
+input names them as a turn that may write files reads them. A case can also list words its routing answer's `summary`
+must name where a routed browser turn reads it (`"summaryNames"`, in the card's task after the person's words), such as
+the address of a page a reply in the chat linked. A
+case whose message asks in its own words for deeper research says `"deeperResearch": true`; every other case expects
+the answer's `deeperResearch` to be false, since it gives an Instafy AI message 8 web searches in place of 2, each
+charged to the person. A run that answers it true is shown as `direct + deeper research`. Every rule of the browser
+skill's routing section also has a case on a subject the
+recorded tests never used, written for the check (`every_rule_of_the_routing_section_has_a_case_on_a_subject_of_its_own`
+names which), so a rule that holds only for the few places, products and sites those tests were about shows: a rule
+added to the section adds its case there.
+
+```bash
+# Offline, no model: every case builds and goes once through the routing preflight to a stand-in model.
+cargo test --manifest-path packages/runtime-agent/Cargo.toml --test routing_check
+
+# Each case's routing input, with no model: <case>.prompt.md and the whole request, <case>.request.json.
+cargo test --manifest-path packages/runtime-agent/Cargo.toml --test routing_check -- --dump "$PWD/tmp/routing-input"
+
+# The real model, 3 runs a case (--runs, --case <id>, --model, --json <file>).
+cargo test --manifest-path packages/runtime-agent/Cargo.toml --test routing_check -- --live http://127.0.0.1:8790/v1
+```
+
+Cargo runs the command in `packages/runtime-agent`, so a relative path starts there. To compare a branch with main,
+dump both and `diff -r` the folders. The stand-in, a dump's requests and `--live` need the code-mode host beside the
+test binary ("Code-mode-only models" in `DEV_SETUP.md`).
+
+The check runs in a child process with an emptied environment and a home of its own, and sends the model only an
+inert key, so it never reads a login, key or config of the machine. `--live` therefore needs an endpoint that serves
+the model without one: a stack's own proxy and each space's proxy serve only turns the controller started, and
+answer 401. The proxy run on its own does, with a login or key you give it, which then pays for the calls
+(`packages/openai-proxy-server/README.md`, "Running the proxy"). Give it a login no other proxy uses, since each
+refreshes the login it holds.
+
+A case passes when more than half of its runs give the expected route. Two of three is `unsteady`. A run that gets no
+answer (the endpoint failed or timed out) gives no route: a case it decides reads `no answer`, and a rerun settles it.
+The command exits 1 when any case is `WRONG`, and otherwise 2 when a case has no answer. A full run is 3 routing
+calls a case, each of about 9,000 tokens in and 130 out and about 5 seconds. For example:
+
+| Case | Expected | Route per run | Verdict | The router's reason |
+|---|---|---|---|---|
+| map-trip | direct | direct, direct, direct | pass | A map request with no site to use first is direct: the map's skill finds and cites its own places. |
+| comparison-page | browser_then_build | browser_then_build, browser_then_build, direct | unsteady | The request asks for a comparison page, so it is research whose answer ends in a page. |
+| keep-going-open-route | browser_then_build | direct, direct, browser_then_build | WRONG | The last page change was undone, so this is not continuing an open change. |
+
+`--dump` and the stand-in show what the model is sent, not what it answers: only `--live` shows a route. The check
+covers the routing preflight alone, and its chats are fixed entries: a change to what the controller puts in a job's
+history reaches it only through the case file.

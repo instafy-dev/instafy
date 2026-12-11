@@ -74,17 +74,6 @@ struct ProviderReleaseOutcome {
     succeeded: bool,
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct RuntimeIdleReaperPayload {
-    pub(crate) limit: Option<u32>,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct RuntimeIdleReaperResponse {
-    pub(crate) stopped: Vec<Uuid>,
-    pub(crate) candidates: usize,
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct StopOptions {
     pub(crate) source: &'static str,
@@ -121,32 +110,194 @@ const STOPS_THAT_YIELD_TO_A_RETURNING_USER: [&str; 3] = [
 ];
 
 #[derive(Debug)]
-#[allow(dead_code)]
 pub(crate) struct StopOutcome {
-    pub(crate) runtime_id: Uuid,
-    pub(crate) project_id: Uuid,
     pub(crate) status_changed: bool,
     pub(crate) requeued_jobs: Vec<Uuid>,
     pub(crate) failed_personal_browser_jobs: Vec<Uuid>,
+    #[allow(dead_code)] // Only tests read it; the stop event lists the disposition's copy.
     pub(crate) failed_shared_browser_jobs: Vec<Uuid>,
     pub(crate) job_input_state_updates: Vec<crate::send_intents::JobInputStateUpdate>,
+    /// The Personal and Shared Browser turns this stop failed, whose run's
+    /// end, and the give-back of a managed-AI reserve such a turn left
+    /// nothing for, are written once the stop commits
+    /// ([`record_failed_browser_turn`]).
+    pub(crate) failed_browser_turns: Vec<FailedBrowserTurn>,
+    /// The local-engine turns this stop failed, whose run, Home row and
+    /// failure message are written once the stop commits
+    /// ([`record_failed_claude_code_turn`]).
+    pub(crate) failed_claude_code_turns: Vec<FailedClaudeCodeTurn>,
     pub(crate) skip_reason: Option<String>,
     pub(crate) released_runtime_lease_id: Option<Uuid>,
 }
 
 impl StopOutcome {
-    fn skipped(runtime: &RuntimeDetails, reason: impl Into<String>) -> Self {
+    fn skipped(reason: impl Into<String>) -> Self {
         Self {
-            runtime_id: runtime.id,
-            project_id: runtime.project_id,
             status_changed: false,
             requeued_jobs: Vec::new(),
             failed_personal_browser_jobs: Vec::new(),
             failed_shared_browser_jobs: Vec::new(),
             job_input_state_updates: Vec::new(),
+            failed_browser_turns: Vec::new(),
+            failed_claude_code_turns: Vec::new(),
             skip_reason: Some(reason.into()),
             released_runtime_lease_id: None,
         }
+    }
+}
+
+/// A local-engine turn (crate::claude_code_lane) a stop of its runtime failed
+/// as `claude_code_machine_stopped`. The stop's own transaction fails only its
+/// job. Its run's end, its Home row and its failure message all lock its
+/// conversation's row (the run's end through the deferred notification
+/// trigger on `runs`), and a dispatch into that chat holds that row while it
+/// waits for this runtime's: they are written once the stop has committed
+/// ([`record_failed_claude_code_turn`]), so the stop never waits on a chat
+/// while it holds its runtime. If that write never commits, the idle sweep
+/// writes them later, while local-engine turns are on for anyone
+/// (`sweeps::repair_stopped_claude_code_turns`). A Personal or Shared Browser
+/// turn's run ends the same way, after the stop, through a write of its own
+/// ([`FailedBrowserTurn`]).
+#[derive(Clone, Debug)]
+pub(crate) struct FailedClaudeCodeTurn {
+    pub(crate) job_id: Uuid,
+    pub(crate) project_id: Uuid,
+    pub(crate) run_id: Option<Uuid>,
+    pub(crate) conversation_id: Option<Uuid>,
+    pub(crate) session_id: Option<Uuid>,
+    pub(crate) prompt_id: Option<Uuid>,
+    /// The job's payload: whose @octo ran the turn, and for whom.
+    pub(crate) payload: JsonValue,
+    /// The Claude Code login the turn's lease took, which its failure
+    /// message names (docs/Local-Engine-Turns.md 11.19).
+    pub(crate) claude_code_login_id: Option<Uuid>,
+}
+
+impl FailedClaudeCodeTurn {
+    /// The turn of a failed job's row, which carries `id, project_id, run_id,
+    /// conversation_id, session_id, prompt_id, payload, claude_code_login_id`.
+    pub(super) fn from_job_row(row: &tokio_postgres::Row) -> Self {
+        Self {
+            job_id: row.get("id"),
+            project_id: row.get("project_id"),
+            run_id: row.get("run_id"),
+            conversation_id: row.get("conversation_id"),
+            session_id: row.get("session_id"),
+            prompt_id: row.get("prompt_id"),
+            payload: row
+                .get::<_, tokio_postgres::types::Json<JsonValue>>("payload")
+                .0,
+            claude_code_login_id: row.get("claude_code_login_id"),
+        }
+    }
+}
+
+/// The browser a Personal or Shared Browser turn runs in. Either ties the
+/// turn to its runtime: Personal to a device-local profile, Shared to the
+/// exact page and browser process the person sees.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BrowserTransport {
+    Personal,
+    Shared,
+}
+
+impl BrowserTransport {
+    const ALL: [Self; 2] = [Self::Personal, Self::Shared];
+
+    /// Its jobs' `browserTransport`, as [`BROWSER_TRANSPORT_SQL`] reads it.
+    fn transport(self) -> &'static str {
+        match self {
+            Self::Personal => "desktop-personal",
+            Self::Shared => "shared",
+        }
+    }
+
+    /// What the person reads when a stop of its runtime ends such a turn:
+    /// its job's error and its run's last message.
+    pub(crate) fn sentence(self) -> &'static str {
+        match self {
+            Self::Personal => PERSONAL_BROWSER_DISCONNECTED_ERROR,
+            Self::Shared => SHARED_BROWSER_DISCONNECTED_ERROR,
+        }
+    }
+
+    /// The kind of the runtime event the stop records for such turns, and
+    /// the `failureCode` of each one's `run.completed`.
+    pub(crate) fn failure_code(self) -> &'static str {
+        match self {
+            Self::Personal => "personal_browser_disconnected",
+            Self::Shared => "shared_browser_disconnected",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Personal => "Personal Browser",
+            Self::Shared => "Shared Browser",
+        }
+    }
+
+    /// The transport whose [`Self::sentence`] a stop failed a job with.
+    fn of_sentence(sentence: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|transport| transport.sentence() == sentence)
+    }
+}
+
+/// A Personal or Shared Browser turn a stop of its runtime failed with
+/// [`BrowserTransport::sentence`]: it never moves to another runtime. The
+/// stop's own transaction fails only its job. Its run's end locks its
+/// conversation's row (through the deferred notification trigger on `runs`,
+/// at the commit), and a dispatch into that chat holds that row while it
+/// waits for this runtime's, so the run's end is written once the stop has
+/// committed ([`record_failed_browser_turn`]), in a transaction that holds no
+/// runtime, with the give-back of a managed-AI reserve the turn left nothing
+/// for: the stop's own transaction never locks a chat, or its org's credit
+/// balance, while it holds its runtime. (A steer into the turn locks its job
+/// before its chat, `send_intents`, so a stop can still wait on a chat through
+/// a steer it waits for.) It writes no failure message and no Home row. If
+/// that write never commits, the idle sweep writes it later
+/// (`sweeps::repair_stopped_browser_turns`).
+#[derive(Clone, Debug)]
+pub(crate) struct FailedBrowserTurn {
+    pub(crate) job_id: Uuid,
+    pub(crate) project_id: Uuid,
+    pub(crate) run_id: Option<Uuid>,
+    pub(crate) conversation_id: Option<Uuid>,
+    pub(crate) session_id: Option<Uuid>,
+    pub(crate) prompt_id: Option<Uuid>,
+    /// The job's payload: whose turn it was, and whether it ran on Instafy AI.
+    pub(crate) payload: JsonValue,
+    pub(crate) transport: BrowserTransport,
+}
+
+impl FailedBrowserTurn {
+    /// The turn of a job's row, which carries `id, project_id, run_id,
+    /// conversation_id, session_id, prompt_id, payload`, that a stop failed as
+    /// `transport`.
+    fn from_job_row(row: &tokio_postgres::Row, transport: BrowserTransport) -> Self {
+        Self {
+            job_id: row.get("id"),
+            project_id: row.get("project_id"),
+            run_id: row.get("run_id"),
+            conversation_id: row.get("conversation_id"),
+            session_id: row.get("session_id"),
+            prompt_id: row.get("prompt_id"),
+            payload: row
+                .get::<_, tokio_postgres::types::Json<JsonValue>>("payload")
+                .0,
+            transport,
+        }
+    }
+
+    /// The turn of a failed job's row that also carries its `error_message`,
+    /// the sentence a stop failed it with, which says which browser it ran in
+    /// (`sweeps::repair_stopped_browser_turns`).
+    pub(super) fn of_stopped_job_row(row: &tokio_postgres::Row) -> Option<Self> {
+        let transport =
+            BrowserTransport::of_sentence(row.get::<_, Option<&str>>("error_message")?)?;
+        Some(Self::from_job_row(row, transport))
     }
 }
 
@@ -179,12 +330,37 @@ impl RuntimeStopResponse {
     }
 }
 
+// What the person reads in chat when a browser turn's machine goes away,
+// beside its "Try again": plain words, never the plumbing.
 pub(crate) const PERSONAL_BROWSER_DISCONNECTED_ERROR: &str =
-    "Personal Browser disconnected. Reconnect the desktop app and retry this request.";
+    "Personal Browser disconnected. Reconnect the desktop app, then try again.";
 pub(crate) const SHARED_BROWSER_DISCONNECTED_ERROR: &str =
-    "Shared Browser disconnected because its runtime stopped. Reopen the Shared Browser and retry this request.";
+    "The Shared Browser closed when its machine stopped. Open it again, then try again.";
 const UNAVAILABLE_RUNTIME_INPUT_REJECTION: &str =
     "runtime stopped before active-turn input acknowledgement";
+
+/// A job's browser transport as a runtime stop reads it: its payload's
+/// `metadata.browserTransport`, or else `metadata.browser_transport`, trimmed
+/// and lowercased with `_` read as `-` (`desktop_personal` is
+/// `desktop-personal`), and '' for a job without one. Its `payload` is
+/// `agent_jobs.payload`: a query reads it where no other table in scope has a
+/// `payload` column. The partial index the idle sweep's repair of stopped
+/// browser turns reads repeats it word for word
+/// ([`stopped_browser_turn_predicate`]), since the planner uses such an index
+/// only for a query that does.
+pub(crate) const BROWSER_TRANSPORT_SQL: &str = "lower(replace(btrim(coalesce(
+                 payload #>> '{metadata,browserTransport}',
+                 payload #>> '{metadata,browser_transport}',
+                 ''
+               )), '_', '-'))";
+
+/// The predicate of `agent_jobs_stopped_browser_turn_recovery_idx`, word for
+/// word: the failed jobs of either browser, whatever failed them. The idle
+/// sweep's repair (`sweeps::repair_stopped_browser_turns`) reads its turns
+/// with it, and a test holds the migration that creates the index to it.
+pub(super) fn stopped_browser_turn_predicate() -> String {
+    format!("status = 'failed' and {BROWSER_TRANSPORT_SQL} in ('desktop-personal', 'shared')")
+}
 
 #[derive(Debug, Default)]
 pub(super) struct UnavailableRuntimeJobDisposition {
@@ -192,6 +368,12 @@ pub(super) struct UnavailableRuntimeJobDisposition {
     pub(super) failed_personal_browser_jobs: Vec<Uuid>,
     pub(super) failed_shared_browser_jobs: Vec<Uuid>,
     pub(super) job_input_state_updates: Vec<crate::send_intents::JobInputStateUpdate>,
+    /// The browser turns the stop failed
+    /// ([`fail_browser_jobs_for_unavailable_runtime`]), Personal first.
+    pub(super) failed_browser_turns: Vec<FailedBrowserTurn>,
+    /// The local-engine turns the stop failed
+    /// ([`fail_claude_code_jobs_for_unavailable_runtime`]).
+    pub(super) failed_claude_code_turns: Vec<FailedClaudeCodeTurn>,
 }
 
 enum StopAuth {
@@ -493,18 +675,16 @@ async fn runtime_has_active_hosted_jobs(
 ) -> Result<bool, (StatusCode, Json<ApiError>)> {
     transaction
         .query_one(
-            "select exists(
-                select 1
-                from agent_jobs
-                where leased_by_runtime_id = $1
-                  and status = 'leased'
-                  and (lease_expires_at is null or lease_expires_at > now())
-                  and lower(replace(btrim(coalesce(
-                        payload #>> '{metadata,browserTransport}',
-                        payload #>> '{metadata,browser_transport}',
-                        ''
-                      )), '_', '-')) <> 'desktop-personal'
-            )",
+            &format!(
+                "select exists(
+                    select 1
+                    from agent_jobs
+                    where leased_by_runtime_id = $1
+                      and status = 'leased'
+                      and (lease_expires_at is null or lease_expires_at > now())
+                      and {BROWSER_TRANSPORT_SQL} <> 'desktop-personal'
+                )"
+            ),
             &[runtime_id],
         )
         .await
@@ -516,11 +696,14 @@ async fn runtime_has_active_hosted_jobs(
 /// out (`stop_runtime(.., "agent_shutdown")`).
 const AGENT_SHUTDOWN_STOP_REASON: &str = "agent_shutdown";
 
-/// What a quarantine did: the job input updates to publish, and the reason of
-/// an earlier stop that had already quarantined the lease, which this stop
-/// keeps (see [`quarantine_runtime_for_provider_release`]).
+/// What a quarantine did: the job input updates to publish, the browser and
+/// local-engine turns it failed, whose ends are written once it commits, and
+/// the reason of an earlier stop that had already quarantined the lease,
+/// which this stop keeps (see [`quarantine_runtime_for_provider_release`]).
 struct Quarantine {
     job_input_state_updates: Vec<crate::send_intents::JobInputStateUpdate>,
+    failed_browser_turns: Vec<FailedBrowserTurn>,
+    failed_claude_code_turns: Vec<FailedClaudeCodeTurn>,
     earlier_stop_reason: Option<String>,
 }
 
@@ -649,27 +832,37 @@ async fn quarantine_runtime_for_provider_release(
     }
 
     release_origin_instances_for_runtime(transaction, &runtime.id).await?;
+    let mut event = json!({
+        "reason": reason,
+        // The stop that quarantined the lease, such as "idle_stop" or
+        // "ensure_stale_generation".
+        "source": source,
+        "provider": runtime.provider,
+        "runtimeLeaseId": lease_id,
+        "requeuedJobs": job_disposition.requeued_jobs,
+        "failedPersonalBrowserJobs": job_disposition.failed_personal_browser_jobs,
+        "failedSharedBrowserJobs": job_disposition.failed_shared_browser_jobs,
+    });
+    if !job_disposition.failed_claude_code_turns.is_empty() {
+        event["failedClaudeCodeJobs"] = json!(job_disposition
+            .failed_claude_code_turns
+            .iter()
+            .map(|turn| turn.job_id)
+            .collect::<Vec<_>>());
+    }
     record_runtime_event(
         transaction,
         &runtime.id,
         &runtime.project_id,
         "provider_release_cleanup_pending",
-        json!({
-            "reason": reason,
-            // The stop that quarantined the lease, such as "idle_stop" or
-            // "ensure_stale_generation".
-            "source": source,
-            "provider": runtime.provider,
-            "runtimeLeaseId": lease_id,
-            "requeuedJobs": job_disposition.requeued_jobs,
-            "failedPersonalBrowserJobs": job_disposition.failed_personal_browser_jobs,
-            "failedSharedBrowserJobs": job_disposition.failed_shared_browser_jobs,
-        }),
+        event,
     )
     .await?;
 
     Ok(Quarantine {
         job_input_state_updates: job_disposition.job_input_state_updates,
+        failed_browser_turns: job_disposition.failed_browser_turns,
+        failed_claude_code_turns: job_disposition.failed_claude_code_turns,
         earlier_stop_reason,
     })
 }
@@ -684,19 +877,19 @@ async fn preflight_runtime_stop(
         .as_ref()
         .and_then(|expected| expected_identity_skip_reason(runtime, expected))
     {
-        return Ok(Some(StopOutcome::skipped(runtime, reason)));
+        return Ok(Some(StopOutcome::skipped(reason)));
     }
 
     if options.require_idle_timeout {
         let Some(last_seen_at) = runtime.last_seen_at else {
-            return Ok(Some(StopOutcome::skipped(runtime, "missing_last_seen")));
+            return Ok(Some(StopOutcome::skipped("missing_last_seen")));
         };
         if runtime.idle_ttl_seconds <= 0 {
-            return Ok(Some(StopOutcome::skipped(runtime, "idle_ttl_not_positive")));
+            return Ok(Some(StopOutcome::skipped("idle_ttl_not_positive")));
         }
         let cutoff = last_seen_at + ChronoDuration::seconds(runtime.idle_ttl_seconds.into());
         if cutoff > Utc::now() {
-            return Ok(Some(StopOutcome::skipped(runtime, "runtime_recently_seen")));
+            return Ok(Some(StopOutcome::skipped("runtime_recently_seen")));
         }
     }
 
@@ -704,7 +897,7 @@ async fn preflight_runtime_stop(
         && !matches!(runtime.status.as_str(), "stopped" | "offline" | "removed")
         && runtime_has_active_hosted_jobs(transaction, &runtime.id).await?
     {
-        return Ok(Some(StopOutcome::skipped(runtime, "active_jobs")));
+        return Ok(Some(StopOutcome::skipped("active_jobs")));
     }
 
     Ok(None)
@@ -748,7 +941,7 @@ pub(super) async fn stop_runtime_safely_with(
             source = options.source,
             "this controller is retiring; leaving the stop to the serving controller"
         );
-        let outcome = StopOutcome::skipped(&runtime, "controller_retiring");
+        let outcome = StopOutcome::skipped("controller_retiring");
         return Ok(SafeRuntimeStop {
             runtime,
             outcome,
@@ -830,7 +1023,7 @@ async fn stop_after_flush(
                             source = options.source,
                             "someone opened the space while its idle stop flushed; keeping the runtime"
                         );
-                        skipped = Some(StopOutcome::skipped(&runtime, "workspace_reopened"));
+                        skipped = Some(StopOutcome::skipped("workspace_reopened"));
                     }
                 }
             }
@@ -864,9 +1057,11 @@ async fn stop_after_flush(
         if let Some(reason) = quarantine.earlier_stop_reason {
             options.reason = Some(reason);
         }
-        crate::send_intents::publish_job_input_state_updates(
+        publish_after_stop(
             state,
             &quarantine.job_input_state_updates,
+            &quarantine.failed_browser_turns,
+            &quarantine.failed_claude_code_turns,
         );
         drop(connection);
 
@@ -930,9 +1125,11 @@ async fn stop_after_flush(
         final_transaction.commit().await.map_err(|error| {
             internal_error(format!("failed to commit stop finalization: {error}"))
         })?;
-        crate::send_intents::publish_job_input_state_updates(
+        publish_after_stop(
             state,
             &outcome.job_input_state_updates,
+            &outcome.failed_browser_turns,
+            &outcome.failed_claude_code_turns,
         );
         return Ok((runtime_snapshot, outcome));
     }
@@ -944,9 +1141,11 @@ async fn stop_after_flush(
             .await
             .map_err(|error| internal_error(format!("failed to commit runtime stop: {error}")))?;
         *fenced = true;
-        crate::send_intents::publish_job_input_state_updates(
+        publish_after_stop(
             state,
             &outcome.job_input_state_updates,
+            &outcome.failed_browser_turns,
+            &outcome.failed_claude_code_turns,
         );
     } else {
         transaction.rollback().await.map_err(|error| {
@@ -967,6 +1166,31 @@ fn is_a_persons_stop(options: &StopOptions) -> bool {
     !options.skip_if_active_jobs
         && super::sweeps::REQUEUE_REASONS_OF_A_PERSON
             .contains(&options.reason.as_deref().unwrap_or(options.source))
+}
+
+/// Whether a `/runtime/stop` rotates the runtime's token generation
+/// ([`super::revocation`]), so its agent cannot simply register it ready
+/// again: a person stopped their own private self-hosted runtime with their
+/// own sign-in, and it is stopped now or already was. The owner starts it
+/// again with a fresh mint. Not the agent's own stop, which a restart on the
+/// same token follows, not the service role's cleanup, and not a skipped
+/// stop. The reason is not consulted: any caller can send any reason.
+fn a_persons_stop_ends_its_tokens(
+    state: &AppState,
+    auth: &StopAuth,
+    runtime: &RuntimeDetails,
+    outcome: &StopOutcome,
+) -> bool {
+    matches!(auth, StopAuth::User(context) if crate::auth::require_user_session(context).is_ok())
+        && super::access::runtime_is_private_self_hosted(
+            state,
+            &runtime.provider,
+            &runtime.capabilities,
+        )
+        && matches!(
+            outcome.skip_reason.as_deref(),
+            None | Some("already_stopped")
+        )
 }
 
 /// What `/runtime/stop` and `/runtime/remove` tell open tabs once their stop
@@ -1330,9 +1554,11 @@ pub(crate) async fn runtime_stop(
             if let Some(reason) = quarantine.earlier_stop_reason {
                 stop_options.reason = Some(reason);
             }
-            crate::send_intents::publish_job_input_state_updates(
+            publish_after_stop(
                 &state,
                 &quarantine.job_input_state_updates,
+                &quarantine.failed_browser_turns,
+                &quarantine.failed_claude_code_turns,
             );
             drop(connection);
             announce_committed_stop(&state, &runtime, &stop_options, None).await;
@@ -1416,9 +1642,11 @@ pub(crate) async fn runtime_stop(
                     "failed to commit runtime stop finalization: {error}"
                 ))
             })?;
-            crate::send_intents::publish_job_input_state_updates(
+            publish_after_stop(
                 &state,
                 &outcome.job_input_state_updates,
+                &outcome.failed_browser_turns,
+                &outcome.failed_claude_code_turns,
             );
             // `revoke_tunnels_for_scope` acquires its own pool connection.
             // Release the stop-finalization connection first so this path also
@@ -1428,12 +1656,18 @@ pub(crate) async fn runtime_stop(
         } else {
             let outcome =
                 perform_runtime_stop(&transaction, &runtime, stop_options.clone()).await?;
+            if a_persons_stop_ends_its_tokens(&state, &auth_context, &runtime, &outcome) {
+                super::revocation::rotate_runtime_token_generation(&transaction, &runtime.id)
+                    .await?;
+            }
             transaction.commit().await.map_err(|error| {
                 internal_error(format!("failed to commit runtime stop: {error}"))
             })?;
-            crate::send_intents::publish_job_input_state_updates(
+            publish_after_stop(
                 &state,
                 &outcome.job_input_state_updates,
+                &outcome.failed_browser_turns,
+                &outcome.failed_claude_code_turns,
             );
             drop(connection);
             announce_committed_stop(
@@ -1603,9 +1837,11 @@ pub(crate) async fn stop_runtime_for_project(
             if let Some(reason) = quarantine.earlier_stop_reason {
                 stop_options.reason = Some(reason);
             }
-            crate::send_intents::publish_job_input_state_updates(
+            publish_after_stop(
                 state,
                 &quarantine.job_input_state_updates,
+                &quarantine.failed_browser_turns,
+                &quarantine.failed_claude_code_turns,
             );
             drop(connection);
 
@@ -1662,9 +1898,11 @@ pub(crate) async fn stop_runtime_for_project(
                     "failed to commit runtime stop finalization: {error}"
                 ))
             })?;
-            crate::send_intents::publish_job_input_state_updates(
+            publish_after_stop(
                 state,
                 &outcome.job_input_state_updates,
+                &outcome.failed_browser_turns,
+                &outcome.failed_claude_code_turns,
             );
             // Tunnel revocation below acquires a fresh pool connection.
             drop(final_connection);
@@ -1674,9 +1912,11 @@ pub(crate) async fn stop_runtime_for_project(
             transaction.commit().await.map_err(|error| {
                 internal_error(format!("failed to commit runtime stop: {error}"))
             })?;
-            crate::send_intents::publish_job_input_state_updates(
+            publish_after_stop(
                 state,
                 &outcome.job_input_state_updates,
+                &outcome.failed_browser_turns,
+                &outcome.failed_claude_code_turns,
             );
             drop(connection);
             (outcome, ProviderReleaseOutcome::default())
@@ -1995,9 +2235,11 @@ pub(crate) async fn runtime_remove(
                 if let Some(reason) = quarantine.earlier_stop_reason {
                     stop_options.reason = Some(reason);
                 }
-                crate::send_intents::publish_job_input_state_updates(
+                publish_after_stop(
                     &state,
                     &quarantine.job_input_state_updates,
+                    &quarantine.failed_browser_turns,
+                    &quarantine.failed_claude_code_turns,
                 );
                 drop(connection);
                 announce_committed_stop(&state, &runtime, &stop_options, None).await;
@@ -2068,9 +2310,11 @@ pub(crate) async fn runtime_remove(
                 final_transaction.commit().await.map_err(|error| {
                     internal_error(format!("failed to commit runtime removal: {error}"))
                 })?;
-                crate::send_intents::publish_job_input_state_updates(
+                publish_after_stop(
                     &state,
                     &outcome.job_input_state_updates,
+                    &outcome.failed_browser_turns,
+                    &outcome.failed_claude_code_turns,
                 );
                 // Runtime preferences and tunnel revocation may perform nested
                 // work; never retain the sole database connection across them.
@@ -2118,6 +2362,15 @@ pub(crate) async fn runtime_remove(
             )
             .await
             .map_err(|error| internal_error(format!("failed to mark runtime removed: {error}")))?;
+        // A removed private runtime keeps no working token, whoever removed
+        // it: its agent cannot register it again, only a fresh mint can.
+        if super::access::runtime_is_private_self_hosted(
+            &state,
+            &runtime.provider,
+            &runtime.capabilities,
+        ) {
+            super::revocation::rotate_runtime_token_generation(&transaction, &runtime.id).await?;
+        }
 
         // Clear preference if it points to this runtime.
         state
@@ -2128,9 +2381,11 @@ pub(crate) async fn runtime_remove(
         transaction.commit().await.map_err(|error| {
             internal_error(format!("failed to commit runtime removal: {error}"))
         })?;
-        crate::send_intents::publish_job_input_state_updates(
+        publish_after_stop(
             &state,
             &outcome.job_input_state_updates,
+            &outcome.failed_browser_turns,
+            &outcome.failed_claude_code_turns,
         );
         drop(connection);
         announce_committed_stop(
@@ -2172,139 +2427,306 @@ pub(crate) async fn runtime_remove(
     }))
 }
 
-pub(crate) async fn runtime_idle_reaper(
-    axum::extract::State(state): axum::extract::State<AppState>,
-    headers: HeaderMap,
-    axum::Json(payload): axum::Json<RuntimeIdleReaperPayload>,
-) -> Result<Json<RuntimeIdleReaperResponse>, (StatusCode, Json<ApiError>)> {
-    let auth = authenticate_request(&state.config, &headers).await?;
-    if !auth.is_service_role {
-        return Err(unauthorized("runtime idle reaper requires service role"));
+/// What a stop publishes once its transaction commits: the inputs it
+/// rejected; each browser turn it failed, whose run's end and reserve
+/// give-back are written first, on connections of their own, then published
+/// with a `credits.updated` for an org that got a reserve back
+/// ([`finish_failed_browser_turn`]); and each local-engine turn it failed: its
+/// run's end, Home row and failure message are written first, on connections
+/// of their own, then published ([`finish_failed_claude_code_turn`]).
+fn publish_after_stop(
+    state: &AppState,
+    job_input_state_updates: &[crate::send_intents::JobInputStateUpdate],
+    failed_browser_turns: &[FailedBrowserTurn],
+    failed_claude_code_turns: &[FailedClaudeCodeTurn],
+) {
+    crate::send_intents::publish_job_input_state_updates(state, job_input_state_updates);
+    if !failed_browser_turns.is_empty() {
+        // Some callers hold their stop's connection until this returns: the
+        // writes wait for a pool slot of their own.
+        let state = state.clone();
+        let turns = failed_browser_turns.to_vec();
+        tokio::spawn(async move {
+            for turn in &turns {
+                finish_failed_browser_turn(&state, turn).await;
+            }
+        });
     }
-
-    let limit = payload.limit.unwrap_or(10).clamp(1, 50) as i64;
-
-    let connection = state
-        .pool
-        .get()
-        .await
-        .map_err(|error| internal_error(format!("failed to get connection: {error}")))?;
-
-    let candidate_count_row = connection
-        .query_one(
-            r#"
-            select count(*)
-            from runtimes r
-            where r.status <> 'stopped'
-              and r.idle_ttl_seconds > 0
-              and r.last_seen_at is not null
-              and (r.last_seen_at + interval '1 second' * r.idle_ttl_seconds) < now()
-              and not exists (
-                select 1 from agent_jobs j
-                where j.leased_by_runtime_id = r.id
-                  and j.status = 'leased'
-              )
-            "#,
-            &[],
-        )
-        .await
-        .map_err(|error| internal_error(format!("failed to count idle runtimes: {error}")))?;
-    let candidate_count: i64 = candidate_count_row.get(0);
-
-    let rows = connection
-        .query(
-            r#"
-            select r.id
-            from runtimes r
-            where r.status <> 'stopped'
-              and r.idle_ttl_seconds > 0
-              and r.last_seen_at is not null
-              and (r.last_seen_at + interval '1 second' * r.idle_ttl_seconds) < now()
-              and not exists (
-                select 1 from agent_jobs j
-                where j.leased_by_runtime_id = r.id
-                  and j.status = 'leased'
-              )
-            order by r.last_seen_at asc
-            limit $1
-            "#,
-            &[&limit],
-        )
-        .await
-        .map_err(|error| internal_error(format!("failed to select idle runtimes: {error}")))?;
-    drop(connection);
-
-    let mut stopped_ids = Vec::new();
-
-    for row in rows {
-        let runtime_id: Uuid = row.get("id");
-
-        let stop_options = StopOptions {
-            source: "idle_reaper",
-            reason: Some("idle_timeout".to_string()),
-            skip_if_active_jobs: true,
-            require_idle_timeout: true,
-            allow_cleanup_pending_release: false,
-            expected_identity: None,
-        };
-        let stop_reason_label = stop_options
-            .reason
-            .clone()
-            .unwrap_or_else(|| stop_options.source.to_string());
-
-        let SafeRuntimeStop {
-            runtime, outcome, ..
-        } = match stop_runtime_safely(&state, &runtime_id, stop_options).await {
-            Ok(value) => value,
-            Err((status, _body)) if status == StatusCode::NOT_FOUND => {
-                info!(runtime_id = %runtime_id, "idle reaper candidate no longer exists");
-                continue;
+    if !failed_claude_code_turns.is_empty() {
+        // Some callers hold their stop's connection until this returns: the
+        // writes wait for a pool slot of their own.
+        let state = state.clone();
+        let turns = failed_claude_code_turns.to_vec();
+        tokio::spawn(async move {
+            for turn in &turns {
+                finish_failed_claude_code_turn(&state, turn).await;
             }
-            Err(error) => return Err(error),
-        };
+        });
+    }
+}
 
-        if outcome.status_changed {
-            if let Err((status, payload)) = revoke_tunnels_for_scope(
-                &state,
-                &runtime.project_id,
-                Some(&runtime.id),
-                outcome.released_runtime_lease_id.as_ref(),
-                &stop_reason_label,
-            )
-            .await
-            {
+/// How many times [`finish_failed_claude_code_turn`] tries to write what a
+/// stop leaves of a local-engine turn, and how long it waits after a failed
+/// try, times the tries so far.
+const FAILED_CLAUDE_CODE_TURN_WRITE_ATTEMPTS: u32 = 3;
+const FAILED_CLAUDE_CODE_TURN_WRITE_BACKOFF: std::time::Duration =
+    std::time::Duration::from_millis(250);
+
+/// Writes and publishes what a stop leaves of a local-engine turn it failed
+/// ([`write_and_publish_failed_claude_code_turn`]), trying again on an error.
+/// After its last failed try it publishes nothing, so no Studio shows an end
+/// that a reload would not: while local-engine turns are on for anyone, the
+/// idle sweep writes the turn's end later and publishes it then
+/// (`sweeps::repair_stopped_claude_code_turns`).
+pub(crate) async fn finish_failed_claude_code_turn(state: &AppState, turn: &FailedClaudeCodeTurn) {
+    let mut attempt = 1;
+    loop {
+        match write_and_publish_failed_claude_code_turn(state, turn).await {
+            Ok(_) => return,
+            Err((status, Json(error))) => {
                 warn!(
-                    runtime_id = %runtime.id,
-                    project_id = %runtime.project_id,
-                    %status,
-                    error = payload.0.message,
-                    "failed to auto-revoke tunnels during idle reaper"
+                    job_id = %turn.job_id,
+                    attempt,
+                    status = status.as_u16(),
+                    error = %error.message,
+                    "failed to record the end of a Claude Code turn a runtime stop failed"
                 );
-            }
-
-            stopped_ids.push(runtime_id);
-        } else {
-            if let Some(reason) = outcome.skip_reason {
-                info!(runtime_id = %runtime_id, %reason, "idle reaper skipped runtime");
+                if attempt >= FAILED_CLAUDE_CODE_TURN_WRITE_ATTEMPTS {
+                    warn!(
+                        job_id = %turn.job_id,
+                        "left the end of a Claude Code turn a runtime stop failed to the idle sweep"
+                    );
+                    return;
+                }
+                tokio::time::sleep(FAILED_CLAUDE_CODE_TURN_WRITE_BACKOFF * attempt).await;
+                attempt += 1;
             }
         }
     }
-
-    let response = RuntimeIdleReaperResponse {
-        stopped: stopped_ids,
-        candidates: candidate_count as usize,
-    };
-
-    Ok(Json(response))
 }
 
-async fn fail_browser_jobs_for_unavailable_runtime(
+/// One try at what a stop leaves of a local-engine turn it failed: writes it
+/// ([`record_failed_claude_code_turn`]), then publishes what that write
+/// recorded, the failure message and the run's end. Nothing is published
+/// unless the write committed, and a write that finds the turn's end already
+/// written publishes nothing again. Returns whether it wrote anything.
+pub(super) async fn write_and_publish_failed_claude_code_turn(
+    state: &AppState,
+    turn: &FailedClaudeCodeTurn,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    let RecordedClaudeCodeTurnEnd { message, ended_run } =
+        record_failed_claude_code_turn(state, turn).await?;
+    let wrote = message.is_some() || ended_run;
+    if let Some(message) = message {
+        crate::conversations::publish_conversation_message_event(&state.events, &message);
+    }
+    if let (true, Some(run_id)) = (ended_run, turn.run_id) {
+        super::sweeps::publish_failed_run(
+            state,
+            turn.project_id,
+            run_id,
+            turn.job_id,
+            turn.conversation_id,
+            "failed",
+            crate::claude_code_lane::MACHINE_STOPPED_MESSAGE,
+            crate::claude_code_lane::MACHINE_STOPPED,
+        )
+        .await;
+    }
+    Ok(wrote)
+}
+
+/// What [`record_failed_claude_code_turn`] wrote, which is what is published.
+#[derive(Debug, Default)]
+pub(crate) struct RecordedClaudeCodeTurnEnd {
+    /// The failure message it recorded in the turn's conversation.
+    pub(crate) message: Option<crate::conversations::ConversationMessageRow>,
+    /// Whether it ended the turn's run, and wrote the run's Home row.
+    pub(crate) ended_run: bool,
+}
+
+/// Writes what a stop leaves of a local-engine turn it failed
+/// ([`FailedClaudeCodeTurn`]), once the stop has committed, in a short
+/// transaction of its own that holds no runtime: while its run is still
+/// unfinished, the run's failure and its Home row, then the failure message
+/// in its conversation, which carries what its author's Studio words it by
+/// (`claude_code_lane::stamp_failure`), unlike a failed browser turn's, which
+/// records none. The message is the write's receipt: a turn whose message is
+/// already there is left as it is, so a write tried again, or a second writer
+/// (the idle sweep's repair, on this controller or another), records nothing
+/// twice. Only the controller's own message counts: one nobody wrote, of the
+/// turn's run, with the controller's `claudeCode` stamp, which no recorded
+/// message keeps (`claude_code_lane::strip_client_marks`). A message a member
+/// or the service role records with the turn's `jobId` and kind never stands
+/// in for it, so it cannot keep the turn's run unfinished. Returns what it
+/// wrote, to publish.
+pub(crate) async fn record_failed_claude_code_turn(
+    state: &AppState,
+    turn: &FailedClaudeCodeTurn,
+) -> Result<RecordedClaudeCodeTurnEnd, (StatusCode, Json<ApiError>)> {
+    let message = crate::claude_code_lane::MACHINE_STOPPED_MESSAGE;
+    let mut connection = state.pool.get().await.map_err(|error| {
+        internal_error(format!(
+            "failed to get a connection for a stopped Claude Code turn: {error}"
+        ))
+    })?;
+    let transaction = connection.transaction().await.map_err(|error| {
+        internal_error(format!(
+            "failed to start the end of a stopped Claude Code turn: {error}"
+        ))
+    })?;
+    // The conversation's row first, held to the commit: everything below
+    // locks it too (the message and the conversation's own update, the Home
+    // row, and the run's notification at the commit), and this write takes
+    // it before it takes the run's. A second writer waits here until the
+    // first has committed, then finds its receipt. A conversation deleted
+    // since the stop gets no message.
+    let conversation_id = match turn.conversation_id {
+        Some(conversation_id) => transaction
+            .query_opt(
+                "select id from conversations where id = $1 for no key update",
+                &[&conversation_id],
+            )
+            .await
+            .map_err(|error| {
+                internal_error(format!(
+                    "failed to lock a stopped Claude Code turn's conversation: {error}"
+                ))
+            })?
+            .map(|_| conversation_id),
+        None => None,
+    };
+    if let Some(conversation_id) = conversation_id {
+        let recorded: bool = transaction
+            .query_one(
+                "select exists (
+                     select 1 from conversation_messages
+                      where conversation_id = $1
+                        and role = 'assistant'
+                        and created_by is null
+                        and run_id is not distinct from $4
+                        and metadata ->> 'jobId' = $2
+                        and metadata ->> 'kind' = $3
+                        and metadata -> 'claudeCode' is not null
+                 )",
+                &[
+                    &conversation_id,
+                    &turn.job_id.to_string(),
+                    &crate::claude_code_lane::MACHINE_STOPPED,
+                    &turn.run_id,
+                ],
+            )
+            .await
+            .map_err(|error| {
+                internal_error(format!(
+                    "failed to look for a stopped Claude Code turn's message: {error}"
+                ))
+            })?
+            .get(0);
+        if recorded {
+            return Ok(RecordedClaudeCodeTurnEnd::default());
+        }
+    }
+    // The run's end before its message: a failed run's `run.failed` already
+    // notifies everyone in its conversation, at the commit, and the reply
+    // notification stays silent for a message whose run has failed. A message
+    // written first would notify everyone a second time.
+    let mut ended_run = false;
+    if let Some(run_id) = turn.run_id {
+        let ended = transaction
+            .execute(
+                "update runs
+                 set status = 'failed',
+                     progress = greatest(progress, 100),
+                     progress_stage = null,
+                     last_message = $2,
+                     updated_at = now()
+                 where id = $1
+                   and status in ('queued', 'in_progress', 'awaiting_approval')",
+                &[&run_id, &message],
+            )
+            .await
+            .map_err(|error| {
+                internal_error(format!(
+                    "failed to fail the run of a Claude Code turn: {error}"
+                ))
+            })?;
+        if ended > 0 {
+            ended_run = true;
+            crate::activity::record_run_completed(
+                &transaction,
+                &turn.project_id,
+                &run_id,
+                turn.conversation_id,
+                None,
+                &turn.payload,
+                false,
+                None,
+                Some(message),
+            )
+            .await;
+        }
+    }
+    let recorded = match conversation_id {
+        Some(conversation_id) => {
+            let mut metadata = json!({
+                "source": "controller",
+                "kind": crate::claude_code_lane::MACHINE_STOPPED,
+                "outcome": "failed",
+                "messageType": "error",
+                "jobId": turn.job_id,
+                "runId": turn.run_id,
+                "errorMessage": message,
+                "agent": turn.payload.pointer("/metadata/agent").cloned(),
+            });
+            if let Some(map) = metadata.as_object_mut() {
+                crate::claude_code_lane::stamp_failure(
+                    map,
+                    crate::claude_code_lane::MACHINE_STOPPED,
+                    turn.claude_code_login_id,
+                );
+            }
+            Some(
+                crate::conversations::record_controller_assistant_message(
+                    &transaction,
+                    &turn.project_id,
+                    &conversation_id,
+                    turn.session_id,
+                    turn.prompt_id,
+                    turn.run_id,
+                    message,
+                    &metadata,
+                )
+                .await?,
+            )
+        }
+        None => None,
+    };
+    transaction.commit().await.map_err(|error| {
+        internal_error(format!(
+            "failed to commit the end of a stopped Claude Code turn: {error}"
+        ))
+    })?;
+    Ok(RecordedClaudeCodeTurnEnd {
+        message: recorded,
+        ended_run,
+    })
+}
+
+/// Fails the local-engine turns (crate::claude_code_lane) `runtime` leased, as
+/// many as it ran at once (11.23), as `claude_code_machine_stopped`: such a
+/// turn runs once, on its person's own
+/// computer, so a stop never requeues or moves it. Waiting ones have no pin
+/// and keep waiting for a computer of their person's (11.7); one still pinned
+/// to the stopped runtime, which version 2 never queues, is failed too. Only
+/// the job is failed here, in the stop's transaction, which holds the
+/// runtime's row; the rest is written once the stop has committed
+/// ([`FailedClaudeCodeTurn`]).
+async fn fail_claude_code_jobs_for_unavailable_runtime(
     transaction: &Transaction<'_>,
     runtime: &RuntimeDetails,
-    browser_transport: &str,
-    error_message: &str,
-    browser_label: &str,
-) -> Result<(Vec<Uuid>, Vec<Uuid>), (StatusCode, Json<ApiError>)> {
+) -> Result<Vec<FailedClaudeCodeTurn>, (StatusCode, Json<ApiError>)> {
+    let message = crate::claude_code_lane::MACHINE_STOPPED_MESSAGE;
     let failed_rows = transaction
         .query(
             "update agent_jobs
@@ -2325,59 +2747,293 @@ async fn fail_browser_jobs_for_unavailable_runtime(
                  (leased_by_runtime_id = $1 and status = 'leased')
                  or (target_runtime_id = $1 and status = 'queued')
                )
-               and lower(replace(btrim(coalesce(
-                     payload #>> '{metadata,browserTransport}',
-                   payload #>> '{metadata,browser_transport}',
-                   ''
-                  )), '_', '-')) = $4
-             returning id, run_id",
+               and engine is not null
+             returning id, project_id, run_id, conversation_id, session_id, prompt_id,
+                       payload, claude_code_login_id",
+            &[&runtime.id, &runtime.project_id, &message],
+        )
+        .await
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to fail Claude Code turns for unavailable runtime: {error}"
+            ))
+        })?;
+
+    Ok(failed_rows
+        .iter()
+        .map(FailedClaudeCodeTurn::from_job_row)
+        .collect())
+}
+
+/// Writes and publishes what a stop leaves of a browser turn it failed
+/// ([`write_and_publish_failed_browser_turn`]), trying again on an error as
+/// often, and after as long, as for a local-engine turn
+/// ([`FAILED_CLAUDE_CODE_TURN_WRITE_ATTEMPTS`]). After its last failed try it
+/// publishes nothing, so no Studio shows an end that a reload would not: the
+/// idle sweep writes the turn's end later and publishes it then
+/// (`sweeps::repair_stopped_browser_turns`).
+pub(crate) async fn finish_failed_browser_turn(state: &AppState, turn: &FailedBrowserTurn) {
+    let mut attempt = 1;
+    loop {
+        match write_and_publish_failed_browser_turn(state, turn).await {
+            Ok(_) => return,
+            Err((status, Json(error))) => {
+                warn!(
+                    job_id = %turn.job_id,
+                    run_id = ?turn.run_id,
+                    session_id = ?turn.session_id,
+                    attempt,
+                    status = status.as_u16(),
+                    error = %error.message,
+                    "failed to record the end of a browser turn a runtime stop failed"
+                );
+                if attempt >= FAILED_CLAUDE_CODE_TURN_WRITE_ATTEMPTS {
+                    warn!(
+                        job_id = %turn.job_id,
+                        "left the end of a browser turn a runtime stop failed to the idle sweep"
+                    );
+                    return;
+                }
+                tokio::time::sleep(FAILED_CLAUDE_CODE_TURN_WRITE_BACKOFF * attempt).await;
+                attempt += 1;
+            }
+        }
+    }
+}
+
+/// One try at what a stop leaves of a browser turn it failed: writes it
+/// ([`record_failed_browser_turn`]), then publishes what that write did: the
+/// run's end, as `run.completed` with the turn's sentence and its
+/// transport's `failureCode`, and a `credits.updated` for the org it gave the
+/// turn's reserve back to. Nothing is published unless the write committed,
+/// and a write that finds the turn's run already ended publishes nothing
+/// again. Returns whether it ended the run.
+pub(super) async fn write_and_publish_failed_browser_turn(
+    state: &AppState,
+    turn: &FailedBrowserTurn,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    let RecordedBrowserTurnEnd {
+        ended_run,
+        refunded_org_id,
+    } = record_failed_browser_turn(state, turn).await?;
+    if let (true, Some(run_id)) = (ended_run, turn.run_id) {
+        super::sweeps::publish_failed_run(
+            state,
+            turn.project_id,
+            run_id,
+            turn.job_id,
+            turn.conversation_id,
+            "failed",
+            turn.transport.sentence(),
+            turn.transport.failure_code(),
+        )
+        .await;
+    }
+    if let Some(org_id) = refunded_org_id {
+        crate::credits::spawn_credits_updated(
+            state,
+            org_id,
+            crate::credits::CREDITS_UPDATED_LEDGER,
+        );
+    }
+    Ok(ended_run)
+}
+
+/// What [`record_failed_browser_turn`] wrote, which is what is published.
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(crate) struct RecordedBrowserTurnEnd {
+    /// Whether it ended the turn's run.
+    pub(crate) ended_run: bool,
+    /// The org it gave the turn's managed-AI reserve back to.
+    pub(crate) refunded_org_id: Option<Uuid>,
+}
+
+/// Writes what a stop leaves of a browser turn it failed
+/// ([`FailedBrowserTurn`]), once the stop has committed, in a short
+/// transaction of its own that holds no runtime
+/// ([`record_failed_browser_turn_in`]). Returns what it wrote, to publish.
+pub(crate) async fn record_failed_browser_turn(
+    state: &AppState,
+    turn: &FailedBrowserTurn,
+) -> Result<RecordedBrowserTurnEnd, (StatusCode, Json<ApiError>)> {
+    if turn.run_id.is_none() {
+        return Ok(RecordedBrowserTurnEnd::default());
+    }
+    let label = turn.transport.label();
+    let mut connection = state.pool.get().await.map_err(|error| {
+        internal_error(format!(
+            "failed to get a connection for a stopped {label} turn: {error}"
+        ))
+    })?;
+    let transaction = connection.transaction().await.map_err(|error| {
+        internal_error(format!(
+            "failed to start the end of a stopped {label} turn: {error}"
+        ))
+    })?;
+    let recorded = record_failed_browser_turn_in(&transaction, turn).await?;
+    transaction.commit().await.map_err(|error| {
+        internal_error(format!(
+            "failed to commit the end of a stopped {label} turn: {error}"
+        ))
+    })?;
+    Ok(recorded)
+}
+
+/// [`record_failed_browser_turn`] in `transaction`, which holds no runtime,
+/// nor anything else a dispatch takes before a chat: while the turn's run is
+/// still unfinished, it fails the run with the turn's sentence, then gives
+/// back the turn's managed-AI reserve when it left the person nothing, as for
+/// any failed turn (crate::system_turns::give_back_reserve_of_lost_browser_turn).
+/// It records no message and no Home row.
+///
+/// The run's end is the write's receipt. Only the service role writes runs,
+/// and once its job has failed nothing else ends a browser turn's run but a
+/// space's delete, which cancels it: a run that is no longer unfinished says
+/// its end is written, so a write tried again, or a second writer (the idle
+/// sweep's repair, on this controller or another), writes and gives back
+/// nothing twice. The run ends only while the turn's own job is the browser
+/// job a stop failed in that run, so no other turn ends it. The ledger also
+/// keeps the give-back once (`managed-ai-refund:{prompt}`).
+pub(crate) async fn record_failed_browser_turn_in(
+    transaction: &Transaction<'_>,
+    turn: &FailedBrowserTurn,
+) -> Result<RecordedBrowserTurnEnd, (StatusCode, Json<ApiError>)> {
+    let Some(run_id) = turn.run_id else {
+        return Ok(RecordedBrowserTurnEnd::default());
+    };
+    let label = turn.transport.label();
+    // The conversation's row first, held to the commit: the run's end locks
+    // it too, through its notification at the commit, and this write takes it
+    // before the run's row and the org's credit balance, as a dispatch into
+    // the chat takes it before the balance. Only `for key share`, the lock
+    // that notification takes, since this write never changes the
+    // conversation: it still waits for a dispatch's `for update`, but a turn
+    // in the chat that settles its credits and then writes into the chat (a
+    // failing completion, an evaluation's first message) never waits on it,
+    // so the two never deadlock over the balance. (A goal-bound completion
+    // then also locks the chat `for update`, which waits on this lock, so that
+    // one still can, as it can with a dispatch.) A second writer takes the
+    // same lock, then waits for the run's row until the first has committed,
+    // and finds the run ended. A conversation deleted since the stop is not
+    // there to lock, and took the turn's run and job with it, so nothing below
+    // matches: the write ends nothing, and fails nothing.
+    if let Some(conversation_id) = turn.conversation_id {
+        transaction
+            .query_opt(
+                "select id from conversations where id = $1 for key share",
+                &[&conversation_id],
+            )
+            .await
+            .map_err(|error| {
+                internal_error(format!(
+                    "failed to lock a stopped {label} turn's conversation: {error}"
+                ))
+            })?;
+    }
+    let sentence = turn.transport.sentence();
+    let ended = transaction
+        .execute(
+            "update runs
+             set status = 'failed',
+                 progress = greatest(progress, 100),
+                 progress_stage = null,
+                 last_message = $2,
+                 updated_at = now()
+             where id = $1
+               and status in ('queued', 'in_progress', 'awaiting_approval')
+               and exists (
+                   select 1 from agent_jobs
+                    where agent_jobs.id = $3
+                      and agent_jobs.project_id = $4
+                      and agent_jobs.run_id = $1
+                      and agent_jobs.status = 'failed'
+                      and agent_jobs.error_message = $2
+               )",
+            &[&run_id, &sentence, &turn.job_id, &turn.project_id],
+        )
+        .await
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to fail the run of a stopped {label} turn: {error}"
+            ))
+        })?;
+    if ended == 0 {
+        return Ok(RecordedBrowserTurnEnd::default());
+    }
+    // A failed browser turn is judged as any failed turn: it costs nothing
+    // when it left the person nothing, and a card's browser turn follows its
+    // own rule (crate::system_turns). A failed give-back is logged and the run
+    // ends anyway, unless a retry may pass (a deadlock): then this write fails.
+    let refunded_org_id = crate::system_turns::give_back_reserve_of_lost_browser_turn(
+        transaction,
+        &turn.project_id,
+        &turn.job_id,
+        Some(run_id),
+        turn.prompt_id,
+        &turn.payload,
+    )
+    .await?;
+    Ok(RecordedBrowserTurnEnd {
+        ended_run: true,
+        refunded_org_id,
+    })
+}
+
+/// Fails the turns of `transport` leased by or queued for `runtime` with its
+/// sentence ([`BrowserTransport::sentence`]). Such a turn never moves to
+/// another runtime, so its job keeps its exact target, for diagnostics. Only
+/// the job fails here, in the stop's transaction, which holds the runtime's
+/// row; the run's end and the reserve are written once the stop has committed
+/// ([`FailedBrowserTurn`]).
+async fn fail_browser_jobs_for_unavailable_runtime(
+    transaction: &Transaction<'_>,
+    runtime: &RuntimeDetails,
+    transport: BrowserTransport,
+) -> Result<Vec<FailedBrowserTurn>, (StatusCode, Json<ApiError>)> {
+    let failed_rows = transaction
+        .query(
+            &format!(
+                "update agent_jobs
+                 set status = 'failed',
+                     outcome = 'failed',
+                     summary = $3,
+                     error_message = $3,
+                     leased_by_runtime_id = null,
+                     lease_expires_at = null,
+                     active_input_ready_runtime_id = null,
+                     active_input_ready_expires_at = null,
+                     active_input_ready_turn_id = null,
+                     heartbeat_at = null,
+                     completed_at = now(),
+                     updated_at = now()
+                 where project_id = $2
+                   and (
+                     (leased_by_runtime_id = $1 and status = 'leased')
+                     or (target_runtime_id = $1 and status = 'queued')
+                   )
+                   and {BROWSER_TRANSPORT_SQL} = $4
+                 returning id, project_id, run_id, conversation_id, session_id, prompt_id,
+                           payload"
+            ),
             &[
                 &runtime.id,
                 &runtime.project_id,
-                &error_message,
-                &browser_transport,
+                &transport.sentence(),
+                &transport.transport(),
             ],
         )
         .await
         .map_err(|error| {
             internal_error(format!(
-                "failed to fail {browser_label} jobs for unavailable runtime: {error}"
+                "failed to fail {} jobs for unavailable runtime: {error}",
+                transport.label()
             ))
         })?;
 
-    let failed_jobs: Vec<Uuid> = failed_rows
+    Ok(failed_rows
         .iter()
-        .map(|row| row.get::<_, Uuid>("id"))
-        .collect();
-    let mut failed_runs: Vec<Uuid> = failed_rows
-        .iter()
-        .filter_map(|row| row.get::<_, Option<Uuid>>("run_id"))
-        .collect();
-    failed_runs.sort_unstable();
-    failed_runs.dedup();
-
-    if !failed_runs.is_empty() {
-        transaction
-            .execute(
-                "update runs
-                 set status = 'failed',
-                     progress = greatest(progress, 100),
-                     progress_stage = null,
-                     last_message = $2,
-                     updated_at = now()
-                 where id = any($1::uuid[])
-                   and status in ('queued', 'in_progress', 'awaiting_approval')",
-                &[&failed_runs, &error_message],
-            )
-            .await
-            .map_err(|error| {
-                internal_error(format!(
-                    "failed to fail runs for disconnected {browser_label}: {error}"
-                ))
-            })?;
-    }
-
-    Ok((failed_jobs, failed_runs))
+        .map(|row| FailedBrowserTurn::from_job_row(row, transport))
+        .collect())
 }
 
 pub(super) async fn resolve_jobs_for_unavailable_runtime(
@@ -2389,53 +3045,66 @@ pub(super) async fn resolve_jobs_for_unavailable_runtime(
     // tied to a device-local profile, while Shared is tied to the exact page
     // and browser process visible to the user. Fail both transports closed and
     // leave their exact target recorded for diagnostics.
-    let (failed_personal_browser_jobs, failed_personal_browser_runs) =
-        fail_browser_jobs_for_unavailable_runtime(
-            transaction,
-            runtime,
-            "desktop-personal",
-            PERSONAL_BROWSER_DISCONNECTED_ERROR,
-            "Personal Browser",
-        )
-        .await?;
-    let (failed_shared_browser_jobs, failed_shared_browser_runs) =
-        fail_browser_jobs_for_unavailable_runtime(
-            transaction,
-            runtime,
-            "shared",
-            SHARED_BROWSER_DISCONNECTED_ERROR,
-            "Shared Browser",
-        )
-        .await?;
+    let mut failed_browser_turns = Vec::new();
+    for transport in BrowserTransport::ALL {
+        failed_browser_turns.extend(
+            fail_browser_jobs_for_unavailable_runtime(transaction, runtime, transport).await?,
+        );
+    }
+    let failed_browser_jobs = |transport: BrowserTransport| {
+        failed_browser_turns
+            .iter()
+            .filter(|turn| turn.transport == transport)
+            .map(|turn| turn.job_id)
+            .collect::<Vec<_>>()
+    };
+    let failed_personal_browser_jobs = failed_browser_jobs(BrowserTransport::Personal);
+    let failed_shared_browser_jobs = failed_browser_jobs(BrowserTransport::Shared);
+    // A local-engine turn runs once, on its person's own computer: it fails
+    // here, and the requeue below never touches it.
+    let failed_claude_code_turns =
+        fail_claude_code_jobs_for_unavailable_runtime(transaction, runtime).await?;
 
     let requeued_rows = transaction
         .query(
-            "update agent_jobs
-             set status = 'queued',
-                 leased_by_runtime_id = null,
-                 lease_expires_at = null,
-                 leased_at = null,
-                 active_input_ready_runtime_id = null,
-                 active_input_ready_expires_at = null,
-                 active_input_ready_turn_id = null,
-                 heartbeat_at = null,
-                 target_runtime_id = null,
-                 payload = payload || jsonb_build_object(
-                     'requeuedAt', to_jsonb(now()),
-                     'requeuedReason', $3::text
-                 ),
-                 updated_at = now()
-             where project_id = $2
-               and (
-                 (leased_by_runtime_id = $1 and status = 'leased')
-                 or (target_runtime_id = $1 and status = 'queued')
-               )
-               and lower(replace(btrim(coalesce(
-                     payload #>> '{metadata,browserTransport}',
-                   payload #>> '{metadata,browser_transport}',
-                   ''
-                  )), '_', '-')) not in ('desktop-personal', 'shared')
-             returning id",
+            &format!(
+                "update agent_jobs
+                 set status = 'queued',
+                     leased_by_runtime_id = null,
+                     lease_expires_at = null,
+                     leased_at = null,
+                     active_input_ready_runtime_id = null,
+                     active_input_ready_expires_at = null,
+                     active_input_ready_turn_id = null,
+                     heartbeat_at = null,
+                     target_runtime_id = null,
+                     -- A turn that never started and still waits for an
+                     -- earlier agent's turn of its message was not
+                     -- interrupted (`message_turns`): it keeps waiting,
+                     -- unpinned and without a stamp of its own. The requeue
+                     -- expiry fails it only with a turn it waits for.
+                     payload = case
+                         when status = 'queued'
+                              and lease_attempts = 0
+                              and {waits_for_an_earlier_turn}
+                         then payload
+                         else payload || jsonb_build_object(
+                             'requeuedAt', to_jsonb(now()),
+                             'requeuedReason', $3::text
+                         )
+                     end,
+                     updated_at = now()
+                 where project_id = $2
+                   and (
+                     (leased_by_runtime_id = $1 and status = 'leased')
+                     or (target_runtime_id = $1 and status = 'queued')
+                   )
+                   and {BROWSER_TRANSPORT_SQL} not in ('desktop-personal', 'shared')
+                   and engine is null
+                 returning id",
+                waits_for_an_earlier_turn =
+                    crate::message_turns::waits_for_an_earlier_turn!("agent_jobs"),
+            ),
             &[&runtime.id, &runtime.project_id, &requeue_reason],
         )
         .await
@@ -2460,6 +3129,7 @@ pub(super) async fn resolve_jobs_for_unavailable_runtime(
     for job_id in failed_personal_browser_jobs
         .iter()
         .chain(failed_shared_browser_jobs.iter())
+        .chain(failed_claude_code_turns.iter().map(|turn| &turn.job_id))
         .chain(requeued_jobs.iter())
     {
         job_input_state_updates.extend(
@@ -2472,33 +3142,30 @@ pub(super) async fn resolve_jobs_for_unavailable_runtime(
         );
     }
 
-    if !failed_personal_browser_jobs.is_empty() {
+    for (transport, job_ids) in [
+        (BrowserTransport::Personal, &failed_personal_browser_jobs),
+        (BrowserTransport::Shared, &failed_shared_browser_jobs),
+    ] {
+        if job_ids.is_empty() {
+            continue;
+        }
+        let mut run_ids = failed_browser_turns
+            .iter()
+            .filter(|turn| turn.transport == transport)
+            .filter_map(|turn| turn.run_id)
+            .collect::<Vec<_>>();
+        run_ids.sort_unstable();
+        run_ids.dedup();
         record_runtime_event(
             transaction,
             &runtime.id,
             &runtime.project_id,
-            "personal_browser_disconnected",
+            transport.failure_code(),
             json!({
-                "transport": "desktop-personal",
-                "error": PERSONAL_BROWSER_DISCONNECTED_ERROR,
-                "job_ids": failed_personal_browser_jobs,
-                "run_ids": failed_personal_browser_runs,
-            }),
-        )
-        .await?;
-    }
-
-    if !failed_shared_browser_jobs.is_empty() {
-        record_runtime_event(
-            transaction,
-            &runtime.id,
-            &runtime.project_id,
-            "shared_browser_disconnected",
-            json!({
-                "transport": "shared",
-                "error": SHARED_BROWSER_DISCONNECTED_ERROR,
-                "job_ids": failed_shared_browser_jobs,
-                "run_ids": failed_shared_browser_runs,
+                "transport": transport.transport(),
+                "error": transport.sentence(),
+                "job_ids": job_ids,
+                "run_ids": run_ids,
             }),
         )
         .await?;
@@ -2509,6 +3176,8 @@ pub(super) async fn resolve_jobs_for_unavailable_runtime(
         failed_personal_browser_jobs,
         failed_shared_browser_jobs,
         job_input_state_updates,
+        failed_browser_turns,
+        failed_claude_code_turns,
     })
 }
 
@@ -2524,19 +3193,19 @@ pub(crate) async fn perform_runtime_stop(
         .as_ref()
         .and_then(|expected| expected_identity_skip_reason(runtime, expected))
     {
-        return Ok(StopOutcome::skipped(runtime, reason));
+        return Ok(StopOutcome::skipped(reason));
     }
 
     if options.require_idle_timeout {
         let Some(last_seen_at) = runtime.last_seen_at else {
-            return Ok(StopOutcome::skipped(runtime, "missing_last_seen"));
+            return Ok(StopOutcome::skipped("missing_last_seen"));
         };
         if runtime.idle_ttl_seconds <= 0 {
-            return Ok(StopOutcome::skipped(runtime, "idle_ttl_not_positive"));
+            return Ok(StopOutcome::skipped("idle_ttl_not_positive"));
         }
         let cutoff = last_seen_at + ChronoDuration::seconds(runtime.idle_ttl_seconds.into());
         if cutoff > now {
-            return Ok(StopOutcome::skipped(runtime, "runtime_recently_seen"));
+            return Ok(StopOutcome::skipped("runtime_recently_seen"));
         }
     }
 
@@ -2545,7 +3214,7 @@ pub(crate) async fn perform_runtime_stop(
 
         if has_active_jobs && !matches!(runtime.status.as_str(), "stopped" | "offline" | "removed")
         {
-            return Ok(StopOutcome::skipped(runtime, "active_jobs"));
+            return Ok(StopOutcome::skipped("active_jobs"));
         }
     }
 
@@ -2556,6 +3225,8 @@ pub(crate) async fn perform_runtime_stop(
     let failed_personal_browser_jobs = job_disposition.failed_personal_browser_jobs;
     let failed_shared_browser_jobs = job_disposition.failed_shared_browser_jobs;
     let job_input_state_updates = job_disposition.job_input_state_updates;
+    let failed_browser_turns = job_disposition.failed_browser_turns;
+    let failed_claude_code_turns = job_disposition.failed_claude_code_turns;
 
     if should_skip_stop_for_terminal_runtime(runtime) {
         // Job reconciliation may still have changed rows that must commit, but
@@ -2565,15 +3236,16 @@ pub(crate) async fn perform_runtime_stop(
         // idempotent cleanup.
         let status_changed = !requeued_jobs.is_empty()
             || !failed_personal_browser_jobs.is_empty()
-            || !failed_shared_browser_jobs.is_empty();
+            || !failed_shared_browser_jobs.is_empty()
+            || !failed_claude_code_turns.is_empty();
         return Ok(StopOutcome {
-            runtime_id: runtime.id,
-            project_id: runtime.project_id,
             status_changed,
             requeued_jobs,
             failed_personal_browser_jobs,
             failed_shared_browser_jobs,
             job_input_state_updates,
+            failed_browser_turns,
+            failed_claude_code_turns,
             skip_reason: Some("already_stopped".to_string()),
             released_runtime_lease_id: None,
         });
@@ -2673,6 +3345,16 @@ pub(crate) async fn perform_runtime_stop(
                 JsonValue::String(SHARED_BROWSER_DISCONNECTED_ERROR.to_string()),
             );
         }
+        if !failed_claude_code_turns.is_empty() {
+            let jobs: Vec<JsonValue> = failed_claude_code_turns
+                .iter()
+                .map(|turn| JsonValue::String(turn.job_id.to_string()))
+                .collect();
+            event_data.insert(
+                "failed_claude_code_jobs".to_string(),
+                JsonValue::Array(jobs),
+            );
+        }
         JsonValue::Object(event_data)
     };
 
@@ -2691,18 +3373,19 @@ pub(crate) async fn perform_runtime_stop(
         requeued_job_count = requeued_jobs.len(),
         failed_personal_browser_job_count = failed_personal_browser_jobs.len(),
         failed_shared_browser_job_count = failed_shared_browser_jobs.len(),
+        failed_claude_code_job_count = failed_claude_code_turns.len(),
         source = options.source,
         "runtime stopped"
     );
 
     Ok(StopOutcome {
-        runtime_id: runtime.id,
-        project_id: runtime.project_id,
         status_changed: true,
         requeued_jobs,
         failed_personal_browser_jobs,
         failed_shared_browser_jobs,
         job_input_state_updates,
+        failed_browser_turns,
+        failed_claude_code_turns,
         skip_reason: None,
         released_runtime_lease_id,
     })
@@ -2862,6 +3545,73 @@ mod tests {
     use serde_json::json;
     use tokio::time::{timeout, Duration};
     use uuid::Uuid;
+
+    /// A browser turn's failure is the sentence the person reads in chat, next
+    /// to "Try again": plain words, never the plumbing. Chat hides a failure
+    /// sentence that says "request" behind Details, so it must not say it.
+    #[test]
+    fn browser_disconnect_failures_read_in_plain_words() {
+        for sentence in [
+            super::PERSONAL_BROWSER_DISCONNECTED_ERROR,
+            super::SHARED_BROWSER_DISCONNECTED_ERROR,
+        ] {
+            let lower = sentence.to_lowercase();
+            for word in ["request", "runtime", "retry"] {
+                assert!(!lower.contains(word), "{sentence:?} says {word:?}");
+            }
+            assert!(lower.ends_with("then try again."), "{sentence:?}");
+        }
+    }
+
+    /// The idle sweep's repair of stopped browser turns can read
+    /// `agent_jobs_stopped_browser_turn_recovery_idx` only while its query
+    /// repeats the index's predicate word for word; otherwise it scans every
+    /// failed job, every 10 s. The migration that creates the index reads a
+    /// job's transport exactly as every stop query does
+    /// ([`super::BROWSER_TRANSPORT_SQL`]).
+    #[test]
+    fn the_stopped_browser_turn_index_reads_the_transport_word_for_word() {
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../../supabase/migrations/\
+             20261114112320_agent_jobs_stopped_browser_turn_recovery_idx.sql",
+        );
+        let migration = std::fs::read_to_string(&path).expect("the browser turn index migration");
+        let statements = migration
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("--"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            words(&statements),
+            words(&format!(
+                "set local lock_timeout = '5s';
+                 create index agent_jobs_stopped_browser_turn_recovery_idx
+                   on public.agent_jobs (completed_at, id)
+                   where {};",
+                super::stopped_browser_turn_predicate()
+            )),
+            "{}",
+            path.display()
+        );
+        assert_eq!(
+            words(&super::stopped_browser_turn_predicate()),
+            words(&format!(
+                "status = 'failed' and {} in ('desktop-personal', 'shared')",
+                super::BROWSER_TRANSPORT_SQL
+            ))
+        );
+        for transport in super::BrowserTransport::ALL {
+            assert_eq!(
+                super::BrowserTransport::of_sentence(transport.sentence()),
+                Some(transport)
+            );
+        }
+        assert_eq!(
+            super::BrowserTransport::of_sentence("Something else."),
+            None
+        );
+    }
 
     fn runtime_details(status: &str, active_lease_id: Option<Uuid>) -> RuntimeDetails {
         RuntimeDetails {
@@ -3079,13 +3829,13 @@ mod tests {
     #[test]
     fn runtime_stop_response_reports_changed_and_skipped_outcomes() {
         let skipped = StopOutcome {
-            runtime_id: Uuid::new_v4(),
-            project_id: Uuid::new_v4(),
             status_changed: false,
             requeued_jobs: Vec::new(),
             failed_personal_browser_jobs: Vec::new(),
             failed_shared_browser_jobs: Vec::new(),
             job_input_state_updates: Vec::new(),
+            failed_browser_turns: Vec::new(),
+            failed_claude_code_turns: Vec::new(),
             skip_reason: Some("active_jobs".to_string()),
             released_runtime_lease_id: None,
         };
@@ -3154,15 +3904,15 @@ mod tests {
         build_test_state(pool, config)
     }
 
-    fn changed_outcome(runtime: &RuntimeDetails) -> StopOutcome {
+    fn changed_outcome() -> StopOutcome {
         StopOutcome {
-            runtime_id: runtime.id,
-            project_id: runtime.project_id,
             status_changed: true,
             requeued_jobs: Vec::new(),
             failed_personal_browser_jobs: Vec::new(),
             failed_shared_browser_jobs: Vec::new(),
             job_input_state_updates: Vec::new(),
+            failed_browser_turns: Vec::new(),
+            failed_claude_code_turns: Vec::new(),
             skip_reason: None,
             released_runtime_lease_id: None,
         }
@@ -3562,8 +4312,7 @@ mod tests {
             "test failure",
         )
         .await;
-        let (status, response) =
-            build_runtime_stop_response(&changed_outcome(&runtime), &release, true);
+        let (status, response) = build_runtime_stop_response(&changed_outcome(), &release, true);
 
         assert_eq!(status, StatusCode::OK);
         assert!(response.ok);
@@ -3598,8 +4347,7 @@ mod tests {
             "test failure",
         )
         .await;
-        let (status, response) =
-            build_runtime_stop_response(&changed_outcome(&runtime), &release, true);
+        let (status, response) = build_runtime_stop_response(&changed_outcome(), &release, true);
         let serialized = serde_json::to_string(&response).expect("serialize response");
 
         assert_eq!(status, StatusCode::BAD_GATEWAY);
@@ -3634,8 +4382,7 @@ mod tests {
 
         let release =
             release_runtime_via_provider(&state, &runtime, Some(&lease_id), "test failure").await;
-        let (status, response) =
-            build_runtime_stop_response(&changed_outcome(&runtime), &release, true);
+        let (status, response) = build_runtime_stop_response(&changed_outcome(), &release, true);
 
         assert_eq!(status, StatusCode::BAD_GATEWAY);
         assert!(!response.ok);
@@ -3661,8 +4408,7 @@ mod tests {
             "test failure",
         )
         .await;
-        let (status, response) =
-            build_runtime_stop_response(&changed_outcome(&runtime), &release, true);
+        let (status, response) = build_runtime_stop_response(&changed_outcome(), &release, true);
 
         assert_eq!(status, StatusCode::BAD_GATEWAY);
         assert!(!response.ok);
@@ -3672,13 +4418,11 @@ mod tests {
 
     #[test]
     fn legacy_provider_release_failure_remains_best_effort() {
-        let runtime = runtime_details("ready", None);
         let release = ProviderReleaseOutcome {
             attempted: true,
             succeeded: false,
         };
-        let (status, response) =
-            build_runtime_stop_response(&changed_outcome(&runtime), &release, false);
+        let (status, response) = build_runtime_stop_response(&changed_outcome(), &release, false);
 
         assert_eq!(status, StatusCode::OK);
         assert!(response.ok);
@@ -3686,6 +4430,10 @@ mod tests {
         assert!(!response.provider_release_succeeded);
     }
 }
+
+#[cfg(test)]
+#[path = "stop_browser_turn_tests.rs"]
+mod browser_turn_tests;
 
 #[derive(Deserialize)]
 pub(crate) struct RuntimeOfflineBody {
@@ -3765,9 +4513,11 @@ pub(crate) async fn runtime_mark_offline(
     // The provider release below is network I/O; never keep a pool slot
     // checked out while it runs.
     drop(connection);
-    crate::send_intents::publish_job_input_state_updates(
+    publish_after_stop(
         &state,
         &job_disposition.job_input_state_updates,
+        &job_disposition.failed_browser_turns,
+        &job_disposition.failed_claude_code_turns,
     );
 
     publish_controller_event(

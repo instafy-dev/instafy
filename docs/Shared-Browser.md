@@ -56,17 +56,24 @@ space. They are not sent to other participants or restored on another device; at
 and file contents are not included.
 
 **Browser options** (the toolbar's three-dot button) opens sessions, a **Copy resume link**
-action and browser-data controls. The raw resume link, runtime identity and login-recovery
-status are under **Session details**; no extra session row is shown while browsing. The link contains
+action and browser-data controls. The sessions, **Copy resume link** and login-recovery
+status are under **Advanced**; no extra session row is shown while browsing. The link itself
+shows as text only when copying it fails, to select and copy by hand. The link contains
 only the space and runtime UUIDs; it grants no access
 and transfers no cookies, webpage URL, field values or browser-control token.
 Open it while signed in on another device to request that exact live Shared
 session. The new device is a separate participant and must acquire input control
 through the existing collaboration controls.
 
+In a space whose browser runs on its own machine, a press on a card opens the
+conversation's own machine by name, as Studio opening a card by itself does,
+so a press never asks which machine.
 Without an exact resume target, one eligible live Shared session is reused;
 multiple sessions require an explicit choice. A missing target and failed
-discovery never silently allocate or select a different browser. Reconnects stay
+discovery never silently allocate or select a different browser. When an open
+needs that choice (several sessions and none named, or a named one that is
+gone), **Browser options** opens by itself with the running sessions and
+**Start new session**; otherwise only the three-dot button opens it. Reconnects stay
 pinned to the resolved session, and **Start new session** is an explicit
 Builder-or-higher action. Choosing or starting another session updates an incoming
 resume link once that session resolves, so closing, reopening or reloading keeps
@@ -81,7 +88,11 @@ can be retried. This is a read deadline, not a limit on runtime startup time.
 
 ## One browser shell, three pixel transports
 
-The Studio always owns the address bar, Go/history controls, status, errors, action ticker, and AI cursor. The runtime owns the page and profile.
+The Studio always owns the address bar, history controls, status, errors, action ticker, and AI cursor. The runtime owns the page and profile. Enter in the address bar goes, as in every browser; only the phone's address editor keeps a Go button beside the field.
+
+On a wide pane the toolbar reads Back, Forward, Reload, the address, **Send page to Octo**, the participants, **Browser options** and Expand. Where the browser runs (**This device** or **Workspace**, under **Run browser on**) is a setting, so it is in **Browser options** (the Personal Browser's **Browser settings**) at every width, not in the toolbar.
+
+Who controls the browser shows only when someone else could: another participant (another person, or your own other device) is in the browser, someone else holds control, or Octo is driving it. Alone there is nothing to hand over, so neither the control chip nor **Release control** shows; **Take control** still shows when control is free, so a person left alone is never locked out. A pressed control action shows the shared pending spinner (`isPending`, so keyboard focus stays on it) until the browser answers, then shows the new state. When the browser does not answer within five seconds it says "The browser didn't answer. Try again." beside the action, and "Not connected to the browser. Try again in a moment." when the connection is down, instead of doing nothing.
 
 Connection failures show one plain sentence and at most one button (see
 [What the browser view shows](#what-the-browser-view-shows)). If the runtime provider is not
@@ -94,10 +105,13 @@ right. Open the avatars to see the participant list, where a cursor icon marks t
 current controller. **Request control** appears below the list; this
 asks the current driver to hand over input, rather than sending a chat message.
 Pending requests show a badge for the current driver. A compact page-count picker
-beside the address switches browser tabs. **Browser options** contains history
-navigation, reload and **Expand browser** so the toolbar stays on one row. AI
-takeover and **Let AI continue** are in the same participant controls;
-clicking the shared page can still open the takeover confirmation.
+beside the address switches browser tabs; in a chat's Browser view it lists only
+that chat's tabs (see One tab per chat). **Browser options** contains history
+navigation, reload, **Expand browser** and where the browser runs, so the toolbar
+stays on one row. AI
+takeover is in the same participant controls; clicking the shared page can still
+open the takeover confirmation. **Let Octo continue** sits in a row of its own
+under the toolbar, which nothing folds away (see Manual input handoff).
 
 ### The agent's tabs
 
@@ -110,14 +124,39 @@ bound to (`browserPageId`) and every tab the page list reports with
 `openedBy: "agent"`; `openedBy` is optional, only `agent` and `person` are
 kept, and an absent value is the person's tab. A compact **Octo is reading**
 row under the toolbar lists those tabs as host and title text (page titles are
-shown as text only, never followed) with one **Take over** button. A tab an
+shown as text only, never followed; never a tab's number such as "Octo's tab 1",
+the label Octo's own prompts use) with one **Take over** button. It says only what
+is so: until one of those tabs has arrived at its page, it reads **Opening visitporto.travel…**
+with no list (and the stage, when it has no picture to show, **Octo is opening
+visitporto.travel…**), and while a prompt in the view waits for the person viewing, it reads
+**Waiting for you** beside the pages. `GET /browser/pages` says whether each tab is
+still on its way (`loading`): its listed title is the page it is leaving, the blank
+tab's, or none. A page that has arrived may still have no title to show (an svg shown
+on its own lists a bare media type), so Studio goes by `loading`, and by the title
+only for a browser that does not say it (one with no title of its own is named by its
+address, so it has arrived). A tab still
+loading another address is named by the site it opens, with no title until that
+page arrives: DevTools' tab list gives the new address with the title of the page
+the tab is leaving (a blank tab's "about:blank"), so `GET /browser/pages` drops a
+title while the tab's history does not yet show the listed address. It reads the
+histories of the tabs whose address or title changed together, each for at most
+2 s, and a tab whose history does not answer in that time (often the busy one,
+still loading) has no title until a later list confirms it, rather than the title
+of the page it is leaving. A tab whose page arrives between the list and the read
+of its history is listed with the title it is leaving while its history already
+shows the new address, so once a read confirms a title the tabs are listed again,
+and the title counts only when its tab still lists the same address and title. It reads each
+title back from the list's HTML escapes ("Laptops & PCs", not "Laptops &amp; PCs"). A tab an
 earlier run left open (`leftover: true`) is not one of them: it reads "Octo's
 earlier tab" in the tab picker. Take over
 is the same action as the toolbar's take-over, without a confirmation: it
 cancels the run, and ending its runtime-wide agent marker returns every tab to
-people. On a tab the agent opened itself, take-over finds the runtime's one
-browser run; a person's own tab never falls back to a runtime-wide run. Once
-control is gone, no tab carries the agent's name.
+people. Taken on one of the agent's own tabs, it first keeps that tab (the
+keep route below, waited on for at most 1.5 s), so the page the person took
+stays open when the run's other tabs close. On a tab the agent opened itself,
+take-over finds the runtime's one browser run; a person's own tab never falls
+back to a runtime-wide run. Once control is gone, no tab carries the agent's
+name.
 
 Personal and Shared Browser use one `BrowserAddressField` and the common Instafy
 `Input`, `Button`, `IconButton` and `Checkbox` primitives for their address, actions
@@ -147,7 +186,7 @@ Studio Shared Browser shell
 
 `GET /browser/capabilities` returns a versioned, `Cache-Control: no-store` contract. Studio waits for that authoritative response before opening a pixel transport, so runtime discovery cannot briefly connect RFB and then tear it down to upgrade. A WebRTC-enabled runtime advertises `webrtc`, `cdp-screencast`, and `rfb` in that order. A CDP-only runtime advertises `cdp-screencast` and `rfb`; RFB is always the safety lane. Runtime capabilities are authoritative—the Vite flags provision transports on new runtimes, while the runtime flags are the operational kill switches.
 
-Fallback stays on the same runtime and profile. A fatal WebRTC error moves to CDP; a fatal CDP error moves to RFB. During reconnect the UI captures a bounded frozen frame, keeps the prior page visible, and shows an explicit **Reconnecting…** state. CDP is ready after its first painted JPEG. WebRTC controllers wait for both a decoded video frame and the separate input WebSocket; view-only participants are ready from video alone and never open the input socket. CDP has a bounded first-frame startup watchdog; WebRTC also monitors active, visible video for frame stalls.
+Fallback stays on the same runtime and profile. A fatal WebRTC error moves to CDP; a fatal CDP error moves to RFB. The origin admits each viewer two pixel streams at a time (any transport) and counts a closed CDP stream until it has finished setting it up, so a CDP picture asked for within 2 s of the view closing its last one (it moved to another tab, or its address was renewed) can be refused for that alone: one that ends before the origin said anything is asked for once more 1 s later, and only a second such end counts as fatal. During reconnect the UI captures a bounded frozen frame, keeps the prior page visible, and shows an explicit **Reconnecting…** state once the picture has been gone for 1.5 s (`RECONNECTING_GRACE_MS`); a reconnect that is back sooner shows nothing, so the note never flickers with the live view. CDP is ready after its first painted JPEG. WebRTC controllers wait for both a decoded video frame and the separate input WebSocket; view-only participants are ready from video alone and never open the input socket. CDP has a bounded first-frame startup watchdog; WebRTC also monitors active, visible video for frame stalls.
 
 ## Multi-user presence and exclusive control
 
@@ -178,7 +217,12 @@ check ownership immediately before CDP mutation. The separate CDP/WebRTC input
 socket checks every message, so an already-open former-driver connection cannot
 continue after handoff. A normal leave releases immediately; an unclean network
 disconnect keeps the same signed session for ten seconds so a short Wi-Fi loss
-can reconnect without stealing control. The UI fails closed while its presence
+can reconnect without stealing control, also from another session of the same
+person (their other window or device) that joins meanwhile. A Studio page that
+unloads (a reload, or its tab closing) leaves as an unmount does: it sends
+`leave` on `pagehide`, so control it held, or gets back once Octo is done, is
+free at once, and the reloaded Studio, a new session of the same person, takes
+it as it joins and can bring its chat's tab forward and type. The UI fails closed while its presence
 channel reconnects. It accepts only the exact bounded server schema (64 KiB,
 at most 32 participants and 32 requests); an invalid authoritative message
 clears local ownership immediately and closes/reconnects the socket rather than
@@ -202,11 +246,43 @@ former driver's socket after a bounded rejected-input burst. WebRTC separately
 caps active peers and offer attempts. These bounds keep presence, rejected
 input, or renderer reconnects from becoming an unbounded runtime fan-out.
 
-RFB cannot safely separate pixels from arbitrary raw input without parsing the
-RFB client protocol. It therefore remains driver-exclusive: non-drivers use
-WebRTC or CDP, and the origin rechecks the exact owner before forwarding every
-client packet (with a one-second idle poll to close a quiet revoked bridge). It
-is not presented as a view-only collaboration lane.
+RFB carries pixels and raw input on one stream, so its pass-through lane
+(`/browser/vnc`) remains driver-exclusive: the origin rechecks the exact owner
+before forwarding every client packet (with a one-second idle poll to close a
+quiet revoked bridge). Everyone else watches RFB on its view-only lane,
+`/browser/vnc/view` (`browser.view`, the same pixel-stream caps as the other
+viewers, closed when the grant expires). That lane parses the client's half of
+the protocol instead of passing it through: RFB 3.8 with no security, a shared
+session whatever the client asked, and then only the messages that ask for
+pixels (pixel format, encodings, update requests, continuous updates and
+fences). Key and pointer events, clipboard text, desktop resizes and power
+requests are dropped, and any message the lane does not know closes it. The
+server's half is passed through, so the display sends no clipboard: RFB would
+send every viewer the text copied or selected in the browser, and the runtime
+starts Xtigervnc with `-SendCutText=0` (no Instafy viewer reads that text).
+Capabilities advertise it as `rfb.viewOnly: true`. Studio uses it while Octo or
+another person drives: noVNC connects with `viewOnly` and scales the picture
+instead of resizing the shared screen, and moves to the driver's lane when
+control comes back. Like the driver's lane, it is open only while the Browser
+view is shown. Octo brings the tab it works in to the front, so the view
+follows Octo across its own tabs. WebRTC or CDP, when the runtime offers them,
+still come first for a viewer.
+
+On a runtime without the view-only lane, a person who may control the browser
+while Octo drives keeps a still of the page Octo is on, and who has control
+with one **Take over** (the reading row's, when it shows). The still is kept
+only for the chat, page and address it was taken on: once any of them changes
+the stage says in one line where Octo is ("Octo is on example.com") instead of
+showing another page. A viewer that stays connected while its tab moves to
+another address (a screencast) can still be captured for the new address.
+When nobody holds control the view says to request it. The caption of Octo's
+latest step shows only while Octo holds the browser, and only for steps of that
+hold: steps already in the log when the hold began, or when the view first read
+the log during the hold, are never captioned.
+
+The collaboration roster belongs to the browser, not to a tab: its socket stays
+connected while Studio's tab list is empty or reloading, and the participant's
+page follows by heartbeat.
 
 Agent control uses the same runtime-wide authority. A Shared Browser job writes
 a strict, mode-0600 heartbeat marker under the protected runtime directory
@@ -228,7 +304,15 @@ as present) fails the confirmation. A
 passed heartbeat deadline is diagnostic, not proof that execution stopped, so
 expired, unreadable, or malformed marker state remains agent-owned and
 fail-closed. A heartbeat write failure, lease loss, external cancellation, or
-run deadline enters the same bounded cleanup supervisor. Codex gets a fixed
+run deadline enters the same bounded cleanup supervisor. Once the run is
+cancelled (a Stop its runtime learned of, or its deadline), the guard rewrites
+the marker at once with a deadline that has passed: the origin still keeps
+people out of the browser, and the browser tools refuse every later step of
+the run before it acts (`approval_authority_revoked`), so a step Codex sends
+while it shuts down does nothing. The runtime learns of a Stop from the job's
+next heartbeat, sent each second, or from a report the controller refuses: a
+step sent in that second still acts, as any step sent before the press does.
+Codex gets a fixed
 eight-second confirmed-shutdown window inside a ten-second outer drain cap; if
 it stalls, panics, loses an MCP startup race, or cannot prove child-process
 exit, the guard leaves authority in place and recycles the runtime. Heartbeat
@@ -280,8 +364,11 @@ runtime spread or multi-agent plan. If a browser-bound model response still
 emits a plan action, the controller rejects it before any sibling job or runtime
 is dispatched. It never clears or retargets that binding.
 If the bound runtime stops after dispatch, both queued and leased Shared Browser
-jobs and their runs fail with a reconnect-and-retry error instead of becoming
-eligible for another runtime. The runtime also requires the UI-selected page's
+jobs fail with a reconnect-and-retry error instead of becoming eligible for
+another runtime. Their runs fail with the same error just after the stop
+commits, in a write of their own that never holds the runtime, or, if that
+write is lost, through the 10 s idle sweep from 60 s after the stop.
+The runtime also requires the UI-selected page's
 CDP `TargetID` as `browserPageId`, places it
 only in the isolated Shared MCP environment, and fails closed if that exact page
 is no longer available. It never falls back to the focused or first browser tab.
@@ -347,24 +434,290 @@ The default-focused action is **Deny**. Only the initiating user with live
 expired request, or a replay cannot satisfy it. Scroll is allowed only after
 the page origin has been approved because it changes no remote state. Typing
 authentication, payment, or identity secrets remains blocked outright and is
-not made possible by approval.
+not made possible by approval. A secret's field is a password field, one marked
+for a password or a card (`autocomplete` `current-password`, `new-password` or
+`cc-*`), or one whose names or form hold a secret's words. A field marked
+`autocomplete="one-time-code"` is a code's only with a sign of a code (the
+shared policy's `isOneTimeCodeField`), since sites put the mark on a journey
+planner's stops too, only to keep autofill out of them, and those are typed
+into. A sign of the field's own always counts: its label, name, id,
+placeholder or title names a code (the redaction module's code words, never
+"Postcode"; a camel-cased name such as `otpCode` reads as its words), a
+credential, a password or a code's step; it sits under a heading, dialog or
+row that names a credential; it takes digits (input mode numeric, decimal or
+tel, a `tel` or `number` field, or a pattern of digits alone); it holds at
+most 10 characters (`maxlength` or `size`); or its form holds a password or
+sign-in field. A field with none of these that opens a list as a person types
+(a combobox, `aria-autocomplete` list or both, a datalist, or a list it names
+that has a list's role or options, never a plain list of hints) is no code's,
+whatever is typed. Any other is a code's when it is the only field a person
+types into in its form (in no form, on the page): a code's step asks for
+nothing else, in whatever language it is labelled, while a planner asks for
+two stops; or when the text typed into it reads as a code: digits alone, or
+one word that mixes letters and digits. A field the page
+reports no shape for keeps the mark alone as the sign, and the same rule
+names a page's sign-in fields (`isSignInField`). The Personal Browser judges
+the mark the same way.
 
-In Ask, the first site prompt also offers **Always allow routine browsing for this turn**
-when the runtime advertises `approvalModes: ["ask", "routine"]`. This is an
-explicit grant across HTTP(S) sites for the exact current run, initiating user,
-runtime generation and selected page—not permanent site trust, a project-wide
-default, or permission inherited by the next turn (only a run that continues it
-with **Let AI continue** keeps it, see "Manual input handoff"). A run on the space's own
-machine starts with the same grant, scoped the same way. Under routine browsing,
-ordinary navigation, clicks, non-sensitive field filling and non-activation keys
-proceed without another site/action prompt, including an address typed for a
-site the run has not used yet. Steps in a named risk category (below), risky
+Two steps never ask, in Ask too:
+
+- **A pressed card's site.** A browser card names the site its task opens ("For
+  www.example.com"), and the person's press on it is their OK for that site.
+  Studio names the sites of every card the person pressed in the chat
+  (`browserCardSites` in the turn's metadata: plain host names, at most eight,
+  never a card Studio opened by itself, and never a teammate's press in a
+  shared chat, which is that teammate's OK), and the runtime starts each later
+  Shared Browser run of that chat with those sites' `https` origins approved on
+  the person's page, as an answered site prompt leaves them. The controller
+  keeps the key only on the person's own signed-in message (never a service,
+  runtime or agent token), and the runtime takes only plain public host names
+  (no address, IP literal, port or local name). It approves the site only:
+  every step on it still asks as before, Octo's own tabs approve sites for
+  themselves, and link-only sites, private addresses and risky addresses are
+  refused or ask exactly as before.
+- **A cookie banner's refusal.** A click on a button with a refusal's words
+  ("Reject all", "Only necessary", "Alle ablehnen", "Rejeitar todos", a refusal
+  of the optional cookies such as "Reject optional cookies" or "Optionale
+  Cookies ablehnen", …) inside
+  a cookie or consent banner (the page describer's `consentContext`: a
+  container named for it, a dialog titled for it, or a small container close
+  by that speaks of cookies) shares nothing, so it runs without a prompt. It
+  must not be a link or send a form, and its step lets no form post leave the
+  tab, not even to the page's own site. The same words outside a banner (a
+  document editor's "Reject all") still ask.
+- **The browser declines a banner itself.** Before Octo reads a page that a
+  step opened or left the tab on, or a page it looks at, the controller presses
+  the banner's own refusal itself, once: a button with a refusal's words, as
+  above, beside a control of the same banner (the nearest container holding
+  both is a small part of the page) whose words accept, which is refused as
+  `step_refused_consent`, in a banner that speaks of cookies. That banner, or
+  a container around it, is named after them (its id, class, label or test
+  id, or a dialog's title), or its own text says "cookie" or names tracking
+  as the site's technology ("tracking technologies",
+  "Website-Tracking-Technologien", "tracking pixels"): a dialog that speaks
+  only of privacy or consent (a policy to accept, whose "Decline" may close an
+  account) is no cookie banner, nor is one about a tracker the person owns, a
+  tool or service that tracks time or a parcel, or a parcel's tracking
+  number, and the browser leaves it to the turn. Like "cookie", those words
+  make a privacy dialog that names tracking technologies a cookie banner. A
+  banner whose own buttons hold no refusal (an accept and its settings) is
+  refused in its own settings when the page already holds them, hidden, with
+  a refusal: a hidden button the action policy reads as a refusal, outside the
+  banner, in a container around it named after a notice, which holds no
+  sign-in, password, code or payment field. Its settings button beside its
+  accept (a button named by them, such as "Customize", "Manage preferences",
+  "Your Privacy Choices" or "Cookie settings", never a link, a save or a
+  switch) is pressed once on the page, only to show them (the action feed
+  shows "Open cookie settings"), and then a refusal they show ("Reject all",
+  "Only necessary") beside an accept or that button, in that container,
+  however long: the notice's own refusal before a purpose's, whose name
+  repeats beside every purpose. The settings are read in that container
+  alone, so a page with nearly as many controls of its own before the notice
+  as a reading lists never leaves their refusal out. A dialog the press shows
+  outside that container is never pressed. Settings a press would only draw,
+  or that hold no refusal or such a field, are never shown, so they never
+  cover the page. Settings the browser showed and pressed no refusal in (none
+  shown, or they showed a sign-in, password, code or payment field) are closed
+  again, as a person closes them with nothing chosen: with their own "Close"
+  or "×" outside the banner, or else with Escape (the action feed shows "Close
+  cookie settings"), so the page under them clicks as it did under the
+  banner. Never the accept, a save, a switch or anything else on the banner
+  or in its settings, never a link, a form's button, a control turned off or
+  one something covers,
+  never in a frame (a reading lists the page's own controls only), never on a
+  page that may show a secret or holds a sign-in, password, code or payment
+  field among the controls a reading lists, and never on a page with a frame
+  whose own element (its title, name, label or id) names a payment, card,
+  password or code field, as a payment provider's card fields sit in one (the
+  frame itself is never read). It asks nobody in any mode, no form post may
+  leave the tab while it runs (a look at the page gets a step's guard of its
+  own for the press), and the action feed shows it as "Decline cookies". Once
+  the banner's refusal is gone after the press (out of the page or hidden),
+  the step's activity says so (`declined: "cookies"`) and Details list
+  "Declined cookies on <site>" after the step; a banner whose button took no
+  press (its script not ready yet) stays up and is not said to be declined.
+  Octo reads the page as it is after the press. A banner with no refusal on
+  it or in its settings stays up, and Octo carries on under it: a cookie
+  notice is never the person's step (below).
+- **A covered click is refused at once, before anyone is asked.** A click
+  whose control has something outside it over its middle (a notice, a dialog,
+  a loading screen) would go to that instead. A click that asks the person is
+  looked at where it would land before they are asked (they are then asked
+  about the page as it is after that look), and every click again right
+  before it is made, as the page may change while the person answers: a
+  person waited about 45 seconds to allow a click on a search button a cookie
+  notice covered, which was then refused, and the turn's line still said they
+  had allowed a click. The control is brought to the middle of the view, past
+  a pinned header, and a cover still there after about 600 ms refuses the
+  step at once, in words: a cookie or consent notice says
+  "A cookie notice covers this page, and the browser could not decline it, so
+  nothing was clicked. A site's home page, its address with no path, always
+  opens. Go on in this turn as "Finding a page" says." (it may have no reject button, sit on a page the browser presses
+  nothing on, or have come after the page was read, which the next look
+  declines when it can), never to pause on it and naming no site (which site
+  to open next is the browser skill's "Finding a page"). A plain link under
+  such a notice is no click to refuse: one that leads to an http(s) address
+  other than the page it is on, sends no form, downloads nothing and names no
+  risk opens that address in the same tab instead, as a `navigate` step to it
+  does and under its rules (the address is judged, its site asked for when the
+  run has not used it, a risky one asks the person), and the step's `done`
+  says so ("A cookie notice covers "Attractions", so its address was opened
+  in this tab instead."). Told to open such a link by its address, a turn
+  wrote the address of a tourism site's listing into its own `stopped` line
+  and never opened it. A link to the page it is on (`href="#"`, or a part of
+  the page) is refused as a button is: opened as an address, one that only
+  ran the page's script moved within the page, ran nothing, and the step said
+  its address was opened. Any other cover says that something covers the
+  control, names it by its tag, role and label from the same look (the
+  nearest element around the click's point that has a role or a label or is a
+  control, such as a page's own date picker or a carousel's slide: `Something
+  else on the page covers "Plan your journey" (<div role="dialog"> named
+  "Choose a time"), so nothing was clicked.`; the label is one the page
+  gives it, its `aria-label`, `aria-labelledby`, `title` or `alt`. One with
+  neither a role nor a label, or whose role says it has none
+  (`presentation`, `none`), is named by the first eight words a person sees
+  on it (`(<ol> named "Lines Timetables Fares")`): a click refused under a
+  bare `(<ol>)` was never tried again. Never a style sheet, a script, a part
+  hidden or faded out, or one marked `aria-hidden` or `inert`, which can hold
+  words nobody sees. Either is left out
+  on a page that may show a secret, as a list's options are), and says to
+  take a fresh snapshot and try once more, never to read on without it: a
+  planner's button the person allowed was refused under a cover nobody could
+  name, and the turn gave up. It says so once for each control on a page: the
+  page keeps a mark of the refusal (on its document, which the page cannot
+  take away and a new page loads without), and a later try of that control on
+  that page that a cover still takes is refused with `Something else on the
+  page still covers … Leave this step to the person and tell them what covers
+  it.`, so a cover that stays never turns into a chain of tries; once the
+  cover goes, the try asks as usual. Before, such a click waited out Playwright's 15-second
+  timeout and returned its call log. A cover that goes within that moment (a
+  toast that fades) is waited for. No failed step carries Playwright's call
+  log: only its first line, and an action Playwright gave up waiting on says
+  that the page did not take the step in time. A plain link the page does not
+  take a click on within 5 seconds (one that keeps moving, or whose events
+  something the click's own look does not see takes) opens its address in the
+  same tab too, as one under a cookie notice does and under the same rules,
+  and the step's `done` says so ("“Opening hours” did not take the click in
+  time, so its address was opened in this tab instead."): a museum's
+  opening-hours link timed out after 17 seconds, and the turn said that page
+  did not finish loading, which the next message opened by its address. The
+  5 seconds bound only the link being in view, still and given the click; a
+  click whose load its site does not answer waits as any click's does, and
+  fails as such a load does. So does a plain link whose own part takes its
+  click: when what is drawn at the link's middle is the menu, header or footer
+  the link itself sits in, or a box of it around the link (a menu that gives
+  its links no pointer, or lays its own backdrop over them), nothing else
+  covers it, and the refusal named that part as the cover: a menu's link was
+  said to be covered by the menu's own nav. Its `done` says "The page gives a
+  click on “Timetable” to the part it sits in, not to the link, so its address
+  was opened in this tab instead." A button in such a part has no address and
+  keeps a covered click's words. The page's body, its root and a box that
+  holds its main part are never such a part: a dim the page draws across all
+  of it behind an open dialog covers a link in any part, and the click is
+  refused as covered.
+- **A cookie banner's accept is never listed, and refused.** In the same
+  banner, a button, link or toggle whose words accept, agree or consent
+  ("Accept all", "I agree", "Agree and close", "Consent", "Alle akzeptieren",
+  "Einwilligen", "aceitar e continuar", "Toestemming geven", …, in the
+  refusal's languages), or that only allows ("Allow", "Allow all cookies",
+  "Autoriser", "Alle Cookies zulassen"), is left out of a reading's list and
+  counted in its `omittedControls`, so no step can target it: a turn that
+  saw a bar's accept listed pressed it, was refused, and stopped there,
+  saying the notice blocked its result. The browser's own decline still
+  finds a banner's refusal beside it. A step that still reaches an accept (a
+  field or a list in a notice, which stay listed) is refused in every mode
+  before any prompt (`step_refused_consent`), in words of its own, which the
+  Personal Browser's policy gives too: "Octo never accepts cookies, so nothing
+  was pressed. Carry on under the notice from a fresh snapshot. If it covers
+  what you need, open that link by its address, or another official source."
+  They never say the notice covers the page, which only a covered click does:
+  a turn told so of a bar that covered nothing wrote that a page it had read
+  was covered, asked the person to accept, and paused on that bar twice. The
+  browser skill's "Finding a page" tells a turn the same: it says "nothing
+  found" or "covered" only when a step said so, since a turn whose reading
+  showed a notice, with no step refused under it, wrote that the notice
+  covered a booking site's search controls (a local test, Nov 19). A
+  link is refused too, which plain-link navigation would
+  otherwise take. Only these words count: a banner's "Disagree" toggles, its
+  cookie policy link, its settings ("Manage consent", a "Consent" tab) stay
+  ordinary steps, and an accept word with "not", "no" or "without" up to two
+  words before it ("Continuer sans accepter", "No estoy de acuerdo") is a
+  refusal. An accept limited to the necessary cookies or to a selection
+  ("Accept only necessary", "Nur essenzielle Cookies akzeptieren", "Accept
+  selection", "Save and accept") is how a refusal made in the banner's
+  settings is saved, so it is not refused: it asks once in every mode, a link
+  too, because pre-ticked purposes could ride along.
+- **A cookie notice is never Octo's step.** The browser declines a notice
+  itself where it can, and Octo carries on under one it could not: a click it
+  covers says where to go instead. No run text, tool description or refusal
+  asks to pause on a notice: both browser turns of a local test read that a
+  consent step was the person's to pause on, and a cover's words said to pause
+  on a notice's buttons, so one turn paused on a notice's "Accept all" and
+  another pressed a bar's accept and stopped. A notice's accept is never
+  listed, so no step or pause reaches it. A cookie choice is the person's when
+  a notice the browser couldn't decline covers what they asked Octo to use
+  (the browser skill's steps only the person may do): a pause on the notice's
+  own choices is a cookie notice's pause (`kind: "cookies"`,
+  `cookie_notice_required`), "Answer the highlighted cookie notice". Its own
+  choices are what the action policy tells a notice's refusal or limited
+  accept by (`consentRejection`, `consentLimited`, a dismissal), and a control
+  whose words name the notice or its settings ("Cookie settings",
+  "Customize"). Anything else beside a notice, or in a small part of a page
+  that speaks of cookies (a booking's "Book now" over "you agree to our cookie
+  policy"), is a step of the person's, never named a cookie notice: the person
+  must never press a booking's button taking it for a notice's.
+
+The browser view's prompt asks in the chat row's words: "Octo wants to use
+example.com." with **Deny** and **Allow site** (or "Octo wants to click “Search”
+on example.com." with **Allow**), which name the exact site or page it is
+about. A control whose name says more than the text it shows is named by that
+text first ("Agree and close" (also called "Agree and close: Agree to our data
+processing and close")), each name cut on its own. A step that sends a form
+lists the fields it sends, by the names the page gives them and never their
+values ("Sends: Customer name, Telephone, E-mail address"). The fields typed
+into on that page come first, by their labels, whether the form's own post
+sends them or a script of the page does: a planner's stops often have no name
+attribute, and a prompt named only the planner's day and time fields while its
+script sent the stops. A field typed into in another form or in none, or one
+the page has emptied since, is not named. Every field is named
+while the prompt's label holds them (its 240 bytes, after the step's category,
+the tab's name and the control's), whole, since the prompt wraps. The page
+names a form's first 24 fields and counts the rest, so a form that sends more
+fields than that, or whose names are longer than the label holds, ends with
+how many more it sends ("and 3 more"), never as a list that looks whole. The
+sentence
+names the other site a step is bound to, as the chat's prompt row does: a
+step that sends a form there says it goes there ("It goes to
+pay.example."), and any other says it may ("It may go to carris.pt."): a
+link, or Space on a toggle or a click on a box in a form, which the runtime
+binds to the form's address though only the page's own script would send
+it. A step that stays on the site the sentence names says nothing more of
+where it goes, whether it sends fields or not. While the answer is sent,
+the pressed button keeps its word in view with a spinner beside it. It
+offers no routine-browsing choice: a
+run on the space's own machine starts in routine browsing, which is what
+users' spaces get.
+
+Routine browsing is a grant across HTTP(S) sites for the exact current run,
+initiating user, runtime generation and selected page—not permanent site
+trust, a project-wide default, or permission inherited by the next turn (only a
+run that continues it with **Let Octo continue** keeps it, see "Manual input
+handoff"). A run on the space's own machine starts with it; the runtime still
+honours a decision of `allow_routine` on a site prompt from an older client. Under routine browsing,
+ordinary navigation, clicks, non-sensitive field filling, choosing an option in
+a list and non-activation keys proceed without another site/action prompt,
+including an address typed for a site the run has not used yet. Steps in a named risk category (below), risky
 addresses, form submissions, buttons whose label commits a change (such as
 Save, Speichern or Buchen, even when page script runs them without a form), and
 Enter/Space activation still require one-shot confirmation. The one form
 submission that does not is a **site search**: Enter in the page's own search
-box, or typing into it with submit, when all of these hold
-(`isFreeSiteSearch` in `@instafy/browser-action-policy`):
+box, typing into it with submit, or a click on its own button, when all of
+these hold for the box (`isFreeSiteSearch` in `@instafy/browser-action-policy`).
+Its own button is the one Enter in the box clicks (the form's default button),
+in a form whose one text field is that box, so the click sends exactly what
+Enter sends; a planner's button, whose form has two fields or none, asks. (A
+person had waited to allow a click on a site's search button that Enter in its
+box would have taken without asking.) The conditions:
 
 - the classifier allows the submit as a same-site GET search (a search field by
   structure, no risk word in the form's labels, not a sign-in form);
@@ -374,14 +727,15 @@ box, or typing into it with submit, when all of these hold
   (which page script handles, so it still asks);
 - its address has the page's own origin (scheme, host and port: another
   subdomain asks), is public (no loopback, private or local address), and it
-  is not on the link-only list (refused before any prompt, as always);
+  is not denied by an explicitly configured site policy (refused before any prompt);
 - the address it sends is not a risky address (sign-out, export or file
   format, a one-time link, an action address). That is the action with the
   form's entries as its query, as the browser builds it, so a hidden
   `format=csv` makes the search an export that asks, as a navigation to the
   same address would;
 - nothing it sends looks like a key: the field is not a password, code or
-  payment field (refused anyway), and the redaction rules mask none of the
+  payment field (Enter or typing there is refused anyway, and a click on its
+  button asks), and the redaction rules mask none of the
   entries it sends, alone or as `name=value` (so a hidden `code=482910`
   asks): the field with the typed text and the form's other controls, hidden
   fields and the default button included. They are read from the controls
@@ -393,6 +747,25 @@ box, or typing into it with submit, when all of these hold
 - the run is under routine browsing, which covers the run's page and Octo's
   own tabs alike. In Ask mode it asks like every other step.
 
+A site search that asks only because of Ask mode, or because its field has no
+name (the page's own script sends the text), asks as a search: the browser
+leads its prompt's label with `Search this site`, and Studio asks "Octo wants
+to search {site}." ([Chat Activity](Chat-Activity.md#browser-prompts)). It reads
+as one only by its form's structure, never by its words: every other condition
+above holds, judged on everything its form sends, read in full (without the
+field's own entry when the field has no name). Any other step asks as before,
+by its own name: a box with no form (which the policy takes for a search box by
+its type or words alone, and whose Enter does whatever the page's script does),
+a form that cannot be read in full, one that sends a key-like value or makes an
+export or sign-out address, and a form that posts or goes to another site,
+whatever its words. A prompt that reads as a search still names everything else
+its form sends of the person's (another field, a ticked box). A page's own
+words that would show as that title, however they are spaced, are led by
+`Change something`. As the browser sends a search that asked as one, or one
+that needed no prompt, it marks that action `"step": "search"` in its action
+log, and runtime-agent, which reads the log while the step runs, names the step
+a search from then on ("Searching {site}").
+
 While a site search runs, the step's guard lets no form post leave the tab, to
 the page's own site included: a page script that turns the search into a post
 is stopped before it leaves the browser, and the step fails saying so. The
@@ -401,7 +774,8 @@ search sends nothing a plain navigation to the same address could not, apart
 from the form's hidden values, which go back to the origin that wrote them; a
 site whose GET search has a side effect is the same accepted trade-off as a
 plain link under routine browsing (below). Menu items, tabs,
-tree items, disclosure and menu openers and navigation items are navigation: a
+tree items, disclosure and menu openers and navigation items are navigation, and
+lists (a select, combobox or listbox) and their options hold values: a
 commit word in their label (such as Neue Rechnung, Start or Neu) does not make
 them ask. A control of any kind whose label records, rebooks, files, issues,
 finalizes or pays (Festschreiben, Buchen, Umbuchen, Ausbuchen, Abbuchen,
@@ -412,7 +786,22 @@ Stornobuchung, Zahlungen) stays navigation. Buttons whose label fills in,
 reconciles, closes or voids a record (Beleg erfassen, Abgleichen, Erledigt,
 Fakturieren, Verrechnen, Stornobuchung, Reconcile, Void, Write off, Issue
 refund, File tax return) also ask as commit buttons; "Issue" and "File" count
-only with such an object, so a "File" menu or "Choose file" does not. Secret entry,
+only with such an object, so a "File" menu or "Choose file" does not. Buying,
+paying, ordering, sending, deleting, cancelling, confirming and saving count in
+French, Spanish, Italian, Portuguese and Dutch too, the languages of the cookie
+banner words: a script button "Comprar", "Finalizar compra", "Pagar", "Enviar
+mensagem" or "Eliminar conta" asks in its category, and "Guardar",
+"Enregistrer", "Salva" or "Opslaan" asks as Speichern does, on a menu item too,
+while "Planear Viagem" or "Ver horários" does not. An order or a purchase as a
+noun counts only with its verb, so "Minhas encomendas" stays navigation. A word
+that is also a headline's verb or an English word ("elimina", "paga",
+"acquista", "invia", "salva", "commander", "payer") counts only where a
+button puts its verb, first in the control's name or right after an "and"
+("Elimina account", "Paga ora", "Sì, elimina", "Prenota e paga"), and never in
+an address, which holds an article's headline: a news link "Governo elimina
+portagens" or "Commander of the Order of the British Empire" reads like any
+link, in Octo's own tabs too. Dutch "verzenden" counts last ("Bericht
+verzenden"), so "Verzenden en retourneren" does too. Secret entry,
 fresh-target checks, exact authority, denial and cancellation boundaries are
 unchanged. Stopping or completing the turn ends the grant.
 
@@ -437,6 +826,22 @@ An icon-only control whose icon is a trash can, a paper plane, a cart or card,
 a share or add-user, a download or a sign-out asks in that category, and one
 whose icon is a floppy disk, pencil or plus asks as a commit button.
 
+The words at the end of a name that only say where it opens ("in a new tab",
+"(opens in a new window)", "in neuem Tab öffnen") commit nothing: an events
+page's cards were buttons named "Open Winter Market on the Old Square in a new
+tab", and each click asked as a commit button, since the "new" of "a new tab"
+read as a commit word. The commit words are read in the name without them,
+for a control with no address outside a form, a dialog, a row, a credential
+context and a consent notice; anywhere else the name is read whole. The click
+still asks as a change, which routine browsing takes without a prompt as it
+takes any button with no risk word, and a risk or commit word anywhere else in
+the name asks as before ("New invoice (opens in a new window)", "Pay your
+invoice in a new tab"). A name that says it opens something never makes a
+script's button navigation: "Open …" and "View …" also name a trade, a door
+and a code, so the Personal Browser's owner tier asks for each as it did. A
+click that opens another window is still stopped and closed, and the step
+says so (below).
+
 A control is named by its accessible name or the text it draws. The text it
 draws leaves out what never draws: scripts and styles, parts the page's CSS
 hides (`display: none`, as the `hidden` attribute does unless the page's own
@@ -450,13 +855,85 @@ never "Audio/Video"), is never a name or a tab title (`isPlaceholderName`). The 
 shared in-page rules (`controlNameRulesInPage` in
 `@instafy/browser-action-policy`), which the Desktop Personal Browser runs too.
 
+A list (a select, a combobox or a listbox) is named by its own label ("Start"),
+or by the option it shows when it has none, never by its options run together:
+the shared rules read what a select draws as the option it holds, and a label
+that holds the list is read without the list's options. Octo sets a select
+with `choose` and an option's label as the open list shows it (its `option`;
+case, accents and spacing aside), never by clicking it; a list that holds
+several options at once is left to the person. An option the list does not
+have, one the page hides (alone or in a hidden group) or one it turned off
+chooses nothing, and the answer lists the options the open list offers, except
+on a page that may show a secret. The option is chosen by its label and its place
+together, so a list that moves its options meanwhile chooses nothing. A choice
+is judged like a click on a radio button named by the list's own label and that
+option (`classifyStep("choose", target, { option })`): signing in with another
+account ("Sign in with GitHub") is refused, as a click on those words is, their
+risk words ask in their category ("Delete selected" in "Bulk actions"), in a
+credential context it may show a secret, an option that accepts in a cookie
+banner is refused, and a list whose own names, or whose form, name
+authentication, payment or identity details is refused, as typing there is.
+The list's other options never count. Nothing else asks under routine
+browsing: choosing does not send the form, and the form's own button sends it
+and asks. While the option changes, the page may post a form to its own site,
+as it may while text is typed (an older site that reloads a list when it
+changes), whether routine browsing took the choice or the person allowed it;
+a post anywhere else is stopped, as is any post from one of Octo's own tabs,
+which are for reading. The prompt names the option and the list by its own
+label: "Octo wants to choose “São Bento” in “Start” on transit.example.", or
+the option alone for a list with none. The Desktop Personal Browser's tools are
+its own list, which has no `choose`.
+
 A control with no accessible name or visible text is named from its own
 hints rather than its index: a tooltip attribute or described-by text, its
 image's alt text, svg title or an inner element's label or title, a generic
 noun for its icon (its classes or its svg sprite's symbol), the short text
 right beside it ("button next to “Idioma”", at most 40 characters and never
 another control's), read only when it has no name of its own, and where it
-sits, for example "profile picture button in the top right". The text beside
+sits, for example "profile picture button in the top right". In a row or a
+card it is named by the first words of that row or card instead of where it
+sits ("button beside “Museum entrance”"), so the alike controls of a list read
+apart: the words outside any control in the nearest element around it that
+has some, when that element holds at most 400 characters, never a field's
+value. A control whose own name is only marks ("+", "−", "×") keeps them and
+is told apart the same way ("+ beside “Adult”"). A ticket page's reading listed
+its rows' buttons as "unnamed button", none told apart, so the turn could
+neither highlight the one for a ticket nor name it. With no row's words, the
+heading of the card it sits in names it instead ("button in “Entree
+museum”", "+ in “Entree museum”"): the one heading (`h2` to `h6`, or a
+heading role below level one) of the nearest element around it that holds
+any, read in the tree as the page draws it, through slots and open shadow
+roots, at most 60 characters cut between words, and of an icon inside the
+heading only the text it draws, never an svg's metadata, title or
+description. None when that element holds
+more than one heading (a list of cards), is the page's `main` part or holds
+more than 2,000 characters, and never a hidden heading or the page's title. A
+guided ticket page's reading listed its product cards' controls as "unnamed
+button"s beside the basket's, with the cards' words in its text and no frame
+mark, as buttons whose words sit across a shadow root read (a web component's
+button with its words slotted into it, or a button slotted into a card a web
+component draws), and a card larger than a row has no first words to use
+either. A click lands on such a button through the words slotted into it,
+which the page reports as the component's own, and a step's checks read those
+words as the button's text, and the secret-screen check as one of its names:
+a person reads them on it, so a slotted "Delete booking" still asks. That way
+in is judged as any other: a card that is a control around a button whose
+words are slotted would take the press on that button, so a click on the card
+is refused as one that lands on another control inside it. The headings a
+reading's controls are named by are worked out once for each part of the page
+around them, shared between the controls of that one reading: a seat map's
+hundreds of unnamed seats each walked the same parts again. The row's
+words only tell it apart where it is named (a reading, a prompt, a step's result, the action
+log): a step's checks read its name without them, so they never make a step
+ask, refuse it in Octo's own tab or make a pause a cookie notice's (a "+"
+beside "How do I delete my account?", a "×" over "Save 10% on your first
+order", a booking's icon button under a line about cookies), and nor does a
+card's heading. A withheld page's controls are named without either: they are
+the page's text. The text beside it
+and a row's words are used whole or not at all, never cut inside a word, and
+never when they are an address or hold a value the redaction rules mask: a key
+beside an icon button, which the page's text masks by the words around it,
+named the button by its first 40 characters. The text beside
 it names only what it sits next to, never the control itself. An inner
 element's label and the text beside it never set the step's category; like
 any name, their words can only make a routine step ask (the consequential
@@ -466,7 +943,7 @@ before it reaches a snapshot, a prompt or the action log.
 Every step's result carries `activity: {step, url, approval}` for the turn's plain-language
 activity line ([Chat activity line](Chat-Activity.md#browser-steps)): the step's kind
 (`navigate`, `open_tab`, `snapshot`, `search`, `submit` for typing that sends a form that is not
-a search, `click`, `type`, `press`, `scroll`, `tabs` or `status`), the masked address of the page
+a search, `click`, `type`, `choose`, `press`, `scroll`, `tabs` or `status`), the masked address of the page
 the step left the tab on, only on a site the run may read, and how it was allowed: `once` when
 the step waited on a prompt (its site's or its own) and the person allowed it, `routine` when
 routine browsing took an acting step without one, `free` for a site search, and nothing when the
@@ -480,7 +957,11 @@ Routine mode deliberately relaxes universal confirmation. Its consequence
 classifier uses page descriptors and URL text; it cannot prove that arbitrary
 website JavaScript has no side effects or recognize every language/custom control.
 A plain link whose address has side effects but is not on the risky-address list,
-a control with neither a risky nor a commit word in its label, or a menu item,
+a control with neither a risky nor a commit word in its label (the words are
+English and German, plus buying, paying, ordering, sending, deleting,
+cancelling, confirming and saving in French, Spanish, Italian, Portuguese and
+Dutch, so a "Reservar" or "Publicar" button is not one, and a word that is
+also a headline's verb counts only where a button puts it), or a menu item,
 tab or navigation item whose only risky word is a commit word outside the
 consequential list (such as "Neu", "Weiter", "Erfassen" or "Abgleichen" in a
 menu), can still act without a prompt. **Ask** reviews every click, typing,
@@ -490,11 +971,318 @@ list opens without a prompt, so such an address with side effects can act
 without one, as under routine browsing. A run on the space's own machine cannot
 be switched to Ask yet (see "Remaining work").
 
+### One tab per chat
+
+The Shared Browser is shared by the space's chats, so Studio gives each chat a
+tab of its own, and a chat's browser turns run there, never on a page another
+chat left on screen (under routine browsing nothing asks before a page is
+read, so that page would go into this chat's reply and Details):
+
+- **Later turns** run in the tab the chat's last browser turn ran in (its
+  `browserPageId`), while that tab is open. A tab the person chose in this chat
+  since (the browser's own tab list, or an address typed in its bar) takes its
+  place: that page is theirs to choose. A tab another chat took since (a turn
+  of another chat ran in it later, or the person chose it in another chat
+  later) is that chat's now, and this chat's next turn gets a tab of its own.
+  Turns from before one tab per chat ran in whatever tab was on screen, so
+  several chats' turns may name one tab: it is the chat's whose turn ran there
+  last.
+- **A chat's first browser turn** gets a blank tab: one that no chat's turn was
+  sent for (the one tab of a browser that just started), or a new one Studio
+  opens with `POST /browser/pages/new` (`browser.control`). That opens
+  `about:blank` behind the tab on screen, so whoever watches or drives keeps
+  their page. The browser refuses it while Octo works in it for another task
+  (a page that appears during one of Octo's steps is closed as a window the
+  step opened, and fails the step), when Studio says the browser is busy and
+  sends nothing. Once it has 24 tabs, the tab used least recently makes room:
+  it closes once the new one is open (never the tab on screen, the one used
+  last, or one of Octo's). Nobody closes a tab by hand, and the browser
+  brings its tabs back when it starts again under new ids no chat knows, so
+  tabs would otherwise pile up. A chat whose tab closed gets a new one. The
+  browser advertises it as `controls.newPage` in
+  `GET /browser/capabilities`. The turn
+  then starts on a blank page, and its blank-page rule takes it to the task's
+  address or the official site of what the task names.
+- **The chat's Browser view shows that tab, and only that tab.** When the view
+  comes on screen for a chat, and when the chat gets a new tab, Studio brings
+  the chat's tab to the front, once this person holds the browser's control
+  (only the driver may bring a tab forward; until then the view waits). The stage draws a picture, and the address bar
+  shows an address, only while a tab of the chat is in front: its own tab, or
+  Octo's tabs of the chat's turn while the browser lists them as Octo's
+  (during the turn, and after it until the tab list names the one Octo read in
+  last as the chat's page, which the view then does not move away from). A tab
+  of Octo's the list named before the chat's turn started is an earlier turn's,
+  never this one's. With RFB or WebRTC, which send the browser's whole
+  screen, whatever tab is in front, the stage draws no picture while someone
+  else in control (another person, or the person's other window) shows a tab
+  that is none of the chat's. Any
+  other tab in front, or none the browser names in front (never its first tab
+  in its place), leaves the stage blank, with no address, and the person's
+  input does not reach the page. While a browser turn of another chat holds
+  the browser, the view shows none of it, only "Octo is working in another
+  chat": in a team space that page may be another person's, signed in. While
+  the stage is blank, for either reason, the view asks for no picture at all:
+  its viewer (screencast, WebRTC or RFB) is not connected, so no frame of
+  another chat's page reaches the person's device, not even under the blank
+  stage, and no still is kept from it. The view counts as open meanwhile,
+  also when it opens during such a turn, and its picture connects again once
+  a tab of the chat is in front (a view that has drawn no picture yet says
+  "Opening Instafy's browser…" while it loads, never "Reconnecting…"). That
+  picture is the chat's first since the turn, never a reconnect, also in a
+  Studio whose browser connected before, when the view counts as open at once:
+  "Reconnecting…" shows only over a picture of the chat's page the view drew
+  and lost (or its still), and over the blank stage a first picture that takes
+  longer than a moment, or fails, says "Opening Instafy's browser…" until it
+  comes or the view gives up, unless the stage already says where Octo is.
+  Behind the Chat tab, a screencast view whose chat's tab is in front keeps
+  its picture (it asks for that one page), so it shows the page at once when
+  it comes on screen. RFB and WebRTC connect only while the view is shown:
+  behind Chat nobody sees which tab is in front, so a still of the chat's
+  page stands in until their picture is back. The address bar's tab list
+  names only the chat's tabs, never another chat's page by its title, and
+  with one tab there is no list. Once
+  that turn or another person is done and no browser turn is under way, the
+  chat's tab comes forward again; the chat's own turn leaves the browser where
+  it ends (its page, or a tab the person took over, which is the chat's tab
+  from then on when it is one the view shows: Take over pressed over the blank
+  stage, while another chat's page is still in front as the turn starts, leaves
+  the chat its own tab). A chat with no tab yet gets its own blank one (as for its
+  first browser turn), once while the view is on screen, and again once a tab
+  it had is gone (the browser started again, or Clear data); a chat with
+  nothing sent yet too, and that tab stays its tab once its first message
+  gives it an id. While a turn of the
+  chat is on its way and its page is blank or not in front yet, the stage says
+  "Octo is starting…" (or where Octo is going). On "Reconnecting…" the stage
+  keeps only a still of the chat's page in front, never the last picture the
+  view drew, which may be of another tab. It never undoes the person's own
+  pick.
+- **The page a browser turn leaves the chat.** A turn works on the chat's tab
+  (see Octo's own tabs). When it ends with Octo reading last in a tab of its
+  own that shows a page, or with the chat's tab still blank, the tab Octo
+  worked in last stays open (see Closed at the end, unless kept), and `GET /browser/pages` names
+  that turn on it (`leftByRun: <run id>`, from runtime-agent's
+  `chat-tabs.json`). Once the turn has ended, that tab is the chat's tab: the
+  page the person is left with is the one Octo read last, after a reload, on
+  another device and for other members too.
+- A message the routing step sends to the browser right after a browser turn
+  of the chat goes on in that turn's tab (the tab that turn left the chat,
+  when it left one), while no other chat took that tab since the turn
+  started; otherwise its turn runs in the chat's own tab, as any card's
+  does. Let Octo continue stays in the tab the person worked in when the
+  chat's view shows it, else in the chat's own tab; never another chat's page
+  in front, nor the browser's first tab when it names none in front, and with
+  no tab of the chat's it sends nothing. A message aimed at a page goes out in the
+  person's own words: the page reaches the turn only as its bound tab, never as
+  a sentence naming it, and a card's continuation sends the card's task alone.
+
+An older browser that cannot open a tab (its capabilities say so) keeps the
+earlier behaviour: the turn is bound to the tab on screen. Until the browser has
+said whether it can, Studio asks it to open one, and when it does not, nothing
+is sent. For an older browser runtime-agent remembers, per page,
+which conversation's run held it last (in memory, the newest 32 pages). When a
+run starts on a page a run of another conversation held last, the turn gets a
+note for that turn only, next to its browser policy: the page was left by a
+task in another chat, it is not this task's earlier work, so Octo does not
+describe it as resuming there. When the person's message is about that page,
+Octo uses it as it is; otherwise it starts this task's own step (`navigate`
+that page, or a tab of its own). The chat's next turn without such a page
+withdraws the note. The first run on a page, a later run of the same chat, and
+a runtime that restarted get none.
+
+### How Octo finds a page
+
+Every Personal or Shared Browser turn carries the `instafy-browser-automation`
+skill, whatever its words: the router loads a skill by the words of a request,
+and a browser turn's often has none of the skill's ("Now find how to get there
+by tram", or a task that names an address). On a fresh thread the skill loads
+first of the turn's skills, so the snapshot's budget never runs out before it,
+and whole, but for its "Routing preflight", which only the routing step reads
+(no turn's snapshot carries that section), and the sections its front matter
+names for a turn with no shell (`no_shell_omits`: the card a building turn hands
+the person, what the skill is for, the browsers' names, and where a turn with a
+shell reads more). A turn that carries on the person's own message, which the
+routing step sent to the browser, also leaves out the sections named for it
+(`routed_omits`): no card listed its reads, so it reads nothing of reading a
+card's list ("Several reads in one card"), while what a page's text may start
+and which pages end a read are in the "Core rules" every browser turn reads.
+Every skill a browser turn loads leaves out the sections it names the same way:
+the `instafy-web-research` skill's readers (and what `instafy web read` marks,
+reports and returns, its budget, and how a turn without the browser skill
+prints "Finding a page"), searches (a search for reviews, and a search result's
+item that no page names, "not checked", included), guided links and rules for
+building pages and datasets, for one, while its rules for what a page's text
+may start and what a search may hold, a site's own search box included, reach
+every reader. Nor does a browser turn read a skill's front matter, the router's
+own fields, its routing words among them ("web search" is one of the research
+skill's). Of the space's `AGENTS.md`, a browser turn reads its "Replies", as a
+restored one does, when the file is a copy Instafy ships; a copy the space
+edited, or one with no such section, comes whole. Of `INSTAFY.md` it reads
+nothing while the file is a copy Instafy ships, whose snapshot, constants and
+workflows are placeholders; a copy the space filled in or edited comes whole.
+Besides it the turn loads, when its words route them, only the
+skills it can use with no shell (runtime-agent `usable_with_no_shell`): not the
+space's memory, routing and team skills (`context_kind` `root`, `meta` or
+`learned_index`), not a skill that runs code of its own (a `scripts/` folder, or
+a skill pack whose manifest names commands, such as the map pack), and not the
+runtime's own skills that build, run commands or plan a team
+(`SHELL_TURN_SKILLS`). Every other skill its words route loads, one the space
+added or imported included; a skill it cannot use takes no routing place from
+one it can, and it reads no skills index, since it cannot open a skill file.
+The browser skill's own topics are routed as a selected skill's children are,
+though the skill itself takes no routing place: `instafy-comparing` (which
+items, each one's own page, its values and the reviews asked for, and what a
+value nobody found says) and `instafy-getting-around` (a route from the
+operator's journey planner, and what its finding and a page built from it say)
+load whole when the request names their topic. Both hang under the browser,
+research and page skills, so a building turn whose words select one of those
+gets them too, and they never take a page builder's place.
+Its browser skill counts against the snapshot's budget as much as a routed
+skill does, so those keep their room beside it. Nor is it told how to run a
+command, change a file, or start a team plan or a goal, since a browser turn's
+only tools are its browser's: its request leaves those lines out, its contract
+gives its answer's shape alone, with none of the building turns' cards
+(secrets, integrations, location), skill setups or Octo's device and camera
+capabilities, its client context gives the person's time zone without the
+commands that take one, and a Shared Browser thread begins on base
+instructions without the structured lane's paragraphs on the command tool and
+file writes (`SHARED_BROWSER_BASE_INSTRUCTIONS`), which it keeps when a later
+run resumes it, as a thread begun before keeps its own. A space's own
+`INSTAFY.md`, and a skill it can use, may still name commands that other turns
+run. What other turns read of the skill when they
+need it (how to write a learned block and the cues a run reports for one, the
+owner-local `observe` tool, the Personal Browser's own notes, and what a script
+that drives a browser keeps in mind) is in its
+`references/learning-and-local-browsers.md`.
+Most browser turns resume their chat's browser thread instead, which loads no
+snapshot, and a browser turn cannot read a skill file, so such a turn is given
+the skill's "Finding a page" section again, from the space's own copy, and the
+skills its words route, as a fresh thread's snapshot would carry them: each
+whole, but for the sections and fields a turn with no shell leaves out. A chat's
+browser thread holds only its browser turns: each starts from what it is asked
+(the person's words or a card's task), and a new or lost browser thread is
+given the chat's earlier browser turns, what each was asked and what it found,
+quoted as page data as a building turn reads it (its findings and what it
+didn't find, never its own words), and, of the building turns, only the
+person's own messages that still stand, in their words: never Octo's replies
+there, files, command output or the lines that describe what the person
+attached, nor Studio's words for a Continue, a site's Ask Octo (whose words the
+page chose), an answer to Octo's question (written from its header) or a
+message the person stopped or whose change they undid. A restored one is given
+the person's messages since its own last turn after its restore note, the
+newest 8. A chat's first browser part once read only "Fill in what's still
+missing.", with a summary that named no laptop, though the person's first
+message there named both (a local test, Nov 8). After them it is given which
+of the requests the browser turns were asked the person stopped, or undid the
+change of, since the first of those turns; a
+restored one is given those since its own last turn, and one that read a
+message of the person's they then stopped, or whose change they undid, starts
+again from the replay, which leaves it out
+([Chat activity](Chat-Activity.md#a-stopped-turns-changes)). The browser part
+of a new message the routing step sent to the browser starts again from the
+replay too once its thread's latest request sent more than 60k input tokens,
+as Codex recorded it in the thread's rollout: each request of a resumed thread
+sends every page it read again. A shorter thread is resumed, and so are the
+turns of one message: its second pass, a Let Octo continue, and a Continue
+under a Stop whose thread ran a turn of the stopped message (its latest request
+came after the person sent it). A part the person stopped saves no thread, so
+when it had left a long one, or never began, its Continue leaves that earlier
+message's thread too; a part that fails after leaving one reports the state
+without it, so its Try again starts again from the replay. The browser's tabs
+and a page the person signs in on are no part of a thread. Codex withdraws the space's `AGENTS.md` from a
+turn without the workspace, so it is given that file's "Replies" too (how a reply
+reads: plain words, no error codes, file paths or inside words, "not checked" on
+a fact no page read this turn states, where it looked for what it didn't find,
+never that a site or page lacks it, and only steps the turn started). The
+"Finding a page" section, which the
+`instafy-web-research` skill points to (a research turn without the browser
+skill prints just that section with one command), says how direct readers find a
+page: an address the person or a skill gave, a link on a page read (its links
+printed with its text), or the official site of what the task names, its links
+and its own search box. Available native search is preferred for discovery
+where a turn has it; Instafy's browser has no web search, and opens a search
+engine only when the person named one. Never invent a page path. A turn using
+CLI search opens the result's page too, by the research skill's "Searching". A
+page that ends without what the turn needs (it has no page, fails, is refused or
+covered, reads as only its menu or keeps changing) ends that page, not the
+task: the turn goes on in
+the same turn, never to the same address, to a link on a page it read, then to
+that site's home page, menu and search box (unless the site didn't answer, is
+closed to Octo because it is link-only or the person declined it, or is a search
+engine nobody named), then to the official site of what the task names, then to
+another official source. Only the browser's own refusals (an address nobody gave,
+and a control under a cookie notice) say that a site's home page always opens.
+Every browser step that ends a page says only its own
+facts and points to that one list ("Go on in this turn as "Finding a page"
+says."), where each once named a next source of its own. Facts come from a
+place's own page, not a listing or a kiosk page, and a page's own tab or link
+for a value is read before the value is called not found. How a finding's fact
+is written is said there too: under a page read that states it, in a few words,
+saying which of its values the turn chose, not the page; a value a page doesn't
+give goes in the missing line, by name. A route, from the operator's journey planner with
+its stations chosen, for the day and time the person travels (a daytime hour
+when they gave none) and saying which, is `instafy-getting-around`'s, and so is
+what a turn gives when the planner can't be run (its fields never show, one
+is the person's, or no stop could be chosen): the lines the place's own
+getting-there tab or question names, else an official city or tourism page's,
+every line and stop it names, closures too, each as the words of the page
+they're on, named by its site and linked (a city page's lines are never the
+place's), with "the planner wasn't run, so no times". A planner that showed no
+fields in a chat isn't opened the same way again there: its link and the start
+and stop to type in it are given instead. One whose list opened with no
+suggestion isn't typed into the same way again in that message: the
+operator's own planner page is opened once from its menu, else it is linked
+with the start and stop. A step that didn't work is said as the turn's own,
+never as the planner refusing it, and a page asked for after a route turn
+carries that turn's lines and sources without running the planner again. A
+comparison's models, those a page's menu names included, each read on its own
+page, and its reviews are `instafy-comparing`'s: with no search, a review no
+page links to is looked for on up to two reviewers' own sites, and counts as not
+found only once a reviewer's page was read; one no reviewer's page could be read
+for (none could be tried, or each one stopped the turn) is "not checked", and
+the reply names such reviews once, with an offer to read a site the person
+names, never what the turn can't do.
+A cookie banner is the browser's own: it declines one with its
+own reject button before Octo reads the page (above). A sign-in, a bot check,
+a paywall or a refused read ends that page, never the task: nothing a turn carries tells it to stop there, so neither a card's
+task nor the reply rules end the research after a failed page. A browser turn's
+own run text says the same: a failed or refused page ends that page, not the
+task, so the turn goes on to the next source in the same turn, as "Finding a
+page" says; what its reply says when nothing is left to try is `AGENTS.md`'s
+"Replies". The research and comparison evals
+(`packages/instafy-bind/tests/web-research-eval.test.mjs`,
+`packages/instafy-cli/test/web-compare-eval.spec.ts`) grade these rules on
+fixture sites.
+
+A page that is not blank but reads with no text and no controls has not drawn
+yet (it is still loading, or hidden while it loads). A snapshot of it, and the
+read that follows a step, answers as a page too busy to be read does: its
+masked address alone, no title, and "The page is still busy, so it could not be
+read yet. Take a snapshot in a moment." It is never handed back as an empty
+page, which a turn would report as "no readable content", and its line reads
+like `status`, not as a page read.
+
 ### Octo's own tabs
 
-Besides the page the person chose for the run, Octo may open up to three tabs
-of its own in the same browser, to read related pages side by side (the
-`instafy-web-research` and `instafy-browser-automation` skills say when). The
+Octo works on the page the person chose for the run, the chat's own tab, so the
+page the person is left with is one it read (`navigate`; the browser policy and
+the `instafy-browser-automation` skill say so). Only to keep a second page open
+at the same time does it open a tab of its own, up to three, in the same
+browser. So a turn's first `open_tab`, while the run has no tab of its own and
+no step of it has acted in the chat's own tab (a `navigate`, click, typing,
+choice, key or scroll there; a reading does not count), opens its page in the
+chat's own tab as `navigate` does, and its result says so: a turn opened a
+journey planner in a tab of its own three times running, where the
+planner's prompt can't happen. A page an earlier
+turn left there is replaced, as `navigate` replaces it, unless it is one to
+keep: a page holding what someone typed or chose in its fields (a form the
+person was handed and filled in before Let Octo continue, notes they wrote),
+or a frame for a payment, a password or a code, which navigating away would
+lose; a page on a link-only site, which Octo leaves only when the person asks;
+and a page that cannot be looked at within 2 seconds. Then `open_tab` opens a
+tab of Octo's own as usual. The run's `chat-tab-used.json` records that a step
+acted there (runtime-agent clears it with the run's other records); one that
+cannot be read counts as one. An address `open_tab` refuses as doing more than
+show a page is still refused in its own words. The
 Shared Browser MCP server has `list_tabs`, `open_tab {url}`, `select_tab {tabId}`
 and `close_tab {tabId}`; `snapshot` and `navigate` also take a `tabId`, and every
 other tool acts on the tab `open_tab` or `select_tab` last chose. The Personal
@@ -528,13 +1316,26 @@ Browser has tabs of its own (see Personal-Browser.md).
   search of the page's own origin. Any other form submission, a commit button,
   a named risky step (purchase, message, download, sign-out and the others), an
   activation key, a risky address, a step that may show a secret and a manual
-  field handoff are refused there in every mode, before any prompt.
-- **Never a link-only site, in any tab.** A `no-agents` site on the
-  web-research skill's link-only list (its terms bar AI agents or automated
-  access; a site with no kind, or an unknown one, counts; runtime-agent embeds
-  the skill's `link-only-sites.json` into
-  the controller, with `@instafy/browser-action-policy`'s `linkOnly.js`, the
-  matcher `instafy web read` and the Personal Browser use too), or a
+  field handoff are refused there in every mode, before any prompt. A refused
+  button, form post or activation key with no named risk says where to take it
+  instead: "Open this page in the chat's own tab with navigate … and take the
+  step there; the browser asks the person as usual." (a turn that read a
+  journey planner in its own tab stopped at the planner's button and replied
+  that it couldn't run it). A named risk (a purchase, a money transfer, a
+  message, an access or key change, a download, a deletion or sign-out, a step
+  that may show a secret), typing into a field the person fills, a choice and a
+  risky address are still left to the person ("Leave it to the person, or take
+  it on the page they chose when they asked for it."), a sign-in is refused
+  before this in its own words, and a manual field handoff still says to stop
+  at a sign-in or form and tell the person.
+- **Optional site policy, in every tab.** Instafy ships an empty `sites`
+  array in the web-research skill's `link-only-sites.json`, so no public site
+  is denied by a product-maintained list. Provider-native research follows
+  the provider's access policy. Shared Browser still enforces explicit
+  `no-agents` rules a space or self-hosted build configures; missing or unknown
+  kinds remain restrictive. Runtime-agent embeds the policy with
+  `@instafy/browser-action-policy`'s `linkOnly.js`, the matcher used by
+  `instafy web read` and Personal Browser. A site matching such a rule, or a
   translator's, cache's or archive's copy of one (the list's `wrappers`, such as
   `www-example-com.translate.goog` or `web.archive.org/web/…/<address>`), is
   never opened or read by Octo, in its own tabs and on the
@@ -544,12 +1345,17 @@ Browser has tabs of its own (see Personal-Browser.md).
   count too; that copy can only add or make a site stricter (the strictest
   kind of every entry that matches wins), and a copy that is not a plain JSON
   file of the list is left out (`status` reports it in `linkOnlyListWarnings`)
-  while the bundled list still applies. A `no-reuse` site (its terms bar
-  copying its content, not reading it) is not refused; the web-research skill
-  says how its content may be used. `open_tab`, `navigate` and a link, form or
-  activation key that leads there are refused before any prompt, and a
+  while the bundled policy still applies. Unedited historical bundled copies
+  are retired when the workspace defaults are refreshed; customized rules
+  are preserved. A `no-reuse` rule permits reads while marking content for
+  restricted reuse. A `no-agents` rule refuses `open_tab`, `navigate` and a
+  link, form or activation key leading to that site before any prompt, and a
   redirect one of Octo's steps causes is stopped by the step's request guard
-  before the request leaves the browser. A copy nested in another wrapper (a
+  before the request leaves the browser. Such a refusal ends that address, not
+  the task: it tells Octo to go on in the same turn as the browser skill's
+  "Finding a page" says, and to give the person the plain link (they may open
+  it and use **Send page to Octo**) only when they asked for that site, so a
+  search engine the turn chose itself leads on to the next source. A copy nested in another wrapper (a
   translator's copy of an archive's copy) counts, and so does an answer that
   says it is a copy of a link-only site (an archive's Memento
   `Link: <…>; rel="original"`, which names the page even at a short address
@@ -566,8 +1372,8 @@ Browser has tabs of its own (see Personal-Browser.md).
   while it was read (a timed redirect, or a load the guard does not see, such
   as a back/forward cache restore) reports nothing, and the action feed names
   only the site of a link-only page. Octo can only take the tab elsewhere, or
-  close one of its own. Without the list, Octo opens, reads and does nothing
-  in any tab. The person's own browsing is unchanged.
+  close one of its own. A missing or malformed policy stops agent-driven
+  browsing; a valid empty policy does not. The person's own browsing is unchanged.
 - **No other windows.** A form step whose submission opens another window is
   refused before any prompt. A step of Octo's, in any tab, that opens another window
   (a `target="_blank"` link, a script) has that window's requests stopped
@@ -594,22 +1400,44 @@ Browser has tabs of its own (see Personal-Browser.md).
   leaves the run; the next step in it reports that and does nothing.
 - **Closed at the end, unless kept.** When the run's tool processes are
   confirmed gone, runtime-agent closes Octo's tabs through the loopback
-  DevTools endpoint (`GET /json/close/<id>`), apart from the ones a person kept
-  with **Keep tab** in the browser toolbar (`POST /browser/pages/:id/keep`,
-  `browser.control`, recorded in the run's `kept-tabs.json`). A kept tab stays
+  DevTools endpoint (`GET /json/close/<id>`), apart from the ones kept through
+  `POST /browser/pages/:id/keep` (`browser.control`, recorded in the run's
+  `kept-tabs.json`). Studio keeps the tab on screen when the person takes over
+  on one of Octo's tabs; it shows no separate **Keep tab** button, which was
+  unexplained to a first-time user, since the person now watches Octo's tab
+  live while Octo works in it. When the person kept none, the tab Octo worked
+  in last is kept the same way, as the chat's page, with no reload: it stays
+  as Octo left it, a refused cookie banner included. That is the tab Octo acts
+  on at the end (`currentTabId`) when it is one of Octo's own and shows a page
+  (`GET /json/list` says an `http(s)` address): Octo read there after the
+  run's page (the chat's own tab), whatever that page shows. A tab whose page
+  never loaded (blank, or the browser's error page) is not kept that way. When
+  Octo ended on the run's page, or in such a tab, one of Octo's tabs is kept
+  only while the run's page is still blank (`about:blank` or a new-tab page):
+  the newest that shows a page, else the one Octo worked in last. runtime-agent names the kept tab with the
+  run in `chat-tabs.json`, the newest 24 such tabs, a record that outlives the
+  run like the leftover record and grants nothing; the page list reports it
+  as `leftByRun` on that tab while the tab is not one of Octo's. Then that tab, or else the run's
+  page once any of Octo's tabs closed, comes to the front
+  (`GET /json/activate/<id>`): Chromium would otherwise show a neighbouring
+  tab, which may be another chat's page. A tab kept as the chat's page is one
+  more of the person's tabs: once the browser has more than 24, the one used
+  least recently closes, as when Studio opens a chat's tab (never the kept tab,
+  the run's page, the tab used last, or one of Octo's). A tab the person kept stays where they
+  are. A kept tab stays
   an ordinary tab no later run can use, and both records are cleared with the
   run's approval directory.
 - **No orphan tabs.** A tab of Octo's that is still open when its run's
   records are revoked (the run ended without a confirmed shutdown, so the
   runtime restarted, or the browser did not answer the close) is carried into
-  `leftover-tabs.json`, the one file in the approval directory that outlives a
-  run. It grants nothing and Octo cannot use those tabs. The origin keeps
+  `leftover-tabs.json`, which outlives a run like `chat-tabs.json` (above);
+  these two are the only files in the approval directory that do. It grants nothing and Octo cannot use those tabs. The origin keeps
   badging them `openedBy: "agent"` with `leftover: true` and no number, since
   the next run numbers its own tabs from 1 again: Studio calls each one
   "Octo's earlier tab", and the Reading row and the count of the tabs Octo
   holds leave them out. runtime-agent closes them at the next confirmed
-  shutdown, runtime start or browser start, and **Keep tab** on one makes it
-  an ordinary tab at once. Both rewrite the record under a lock on the
+  shutdown, runtime start or browser start, and the keep route on one makes
+  it an ordinary tab at once. Both rewrite the record under a lock on the
   approval directory (`flock` on the directory itself), and runtime-agent
   applies only what its own closing pass changed, so a tab a person keeps
   while the tabs close is never put back, and a tab still open is never
@@ -728,8 +1556,9 @@ hostile submit button.
 
 **Refused in every mode, before any prompt.** Revealing or copying a credential
 (`step_refused_secret`), sign-in submits, identity-provider sign-in buttons and
-typing a sign-in form's account identifier (`step_refused_sign_in`), and file
-inputs (`step_refused_upload`). Before a key change or "may show a secret" step
+typing a sign-in form's account identifier (`step_refused_sign_in`), file
+inputs (`step_refused_upload`), and a cookie banner's accept
+(`step_refused_consent`). Before a key change or "may show a secret" step
 runs, the page is marked withheld, and so is the page it leads to: the step
 records the document it ran on (the main frame's CDP loader id, which page
 scripts cannot set) in the run's approval directory as `withhold-next.json`, and
@@ -772,17 +1601,225 @@ same world the controller reads, and a value in an unknown format with no
 credential word nearby can slip through.
 
 Studio opens the Shared Browser by itself for Octo's `request_browser` card
-only on the conversation's own machine in a space the controller covers, and
-only while nobody else has that browser open, controls it, runs in it or is
-starting it (see "How Studio opens it" below and
-[Browser Profiles](Browser-Profiles.md)). It never starts, stops or replaces a
-machine for this, and every other card waits for the person's press. The
+on the conversation's own machine in a space the controller covers, whether
+that browser runs yet or not, unless someone else has it open, controls it,
+runs in it or is starting it (see "How Studio opens it" below and
+[Browser Profiles](Browser-Profiles.md)).
+
+A card a turn writes names each page it opens by its address, one from a skill,
+the chat (the person's message, a page Octo read or a search result) or the
+official site of something the person named, and what to do there; the
+person's details, such as an order number or an e-mail address, never go into
+it. A question's card (one without `continueBuilding`) whose task names no
+page is refused as the reply is read, and so is any card whose task holds an
+e-mail address (a package's version, such as `some-lib@5.4.2`, is none); the
+runtime logs why. Cards that named no page sent the browser to find the pages
+itself, into a booking site's search and a shop's sign-in, where a search first
+would have found them (a local test, Nov 19). A card that continues building is
+not refused for naming none: refused, its whole build ran again from the
+person's request. A turn whose card was refused, with no card left to post,
+runs once more, since its words were written for that card: a page it read,
+another card beside it and a skill setup's words don't keep it from running
+again (kept, an answer that had read a text-only results page said "I've opened
+a browser check of the official results", and nothing opened). The retry is
+told which rules its card broke (a card that names no page and holds an e-mail
+address broke both) and what to name instead, the site's home page for an
+address it would only guess. It runs on the first attempt's own thread, which
+holds what that attempt searched and read. After an attempt that searched or
+read, it fixes only the card, with no web search, no shell and no owner-local
+browser, so it adds no search and no read: told to search first, two lookups
+ran their whole turn again (a local test, Nov 20). After an attempt that
+answered at once, it keeps them and is told to find the page first. The line
+under the turn names the same rules. A turn that changed files keeps
+its answer, which says what it made. A card that retry writes is checked the
+same way and not tried again. An answer that links a page the turn's own
+reader was refused for what the site gave the reader alone (robots.txt, HTTP
+403 or 429) and posts no card runs once more the same way, asked only for the
+card, while its words stay as a true account: a return policy's turn with
+search on ended in the policy page's link and no card, so nothing opened it.
+Which pages stopped the reader is what the reader reported, from the whole of
+its output (a long read of several pages kept only its end in the turn's
+events), never what a page wrote. Asked only for the card, that retry leaves
+the first answer as the turn's, with no card, when it fails or brings none. A
+page that stopped the reader at a sign-in, a paywall, a bot check, a secret,
+a private address, a link-only site or a download gets only its link, and a
+turn nobody watches (a scheduled automation's or a space review's), which is
+offered no card, isn't run again for one. Neither retry is billed, as no retry
+is. An address only Octo read,
+a search result's among them, still leaves the card a button until the person
+opens it ("How Studio opens it"). A card the routing step posts carries the
+person's own words, whatever they name.
+
+A message that names Instafy's browser, or whose work happens on a website
+(the person's own account on it too), goes to the browser from its first
+message. The routing step that runs before
+each of the person's messages may answer `browser`, or `browser_then_build`
+when Octo then makes or changes something in the space (a page, a map, a
+table); the browser skill's last section, "Routing preflight", says when, and
+a space whose copy of the skill lacks it keeps today's routes. Research whose
+answer ends in a page (a comparison, prices, a route) is `browser_then_build`
+from the first message too, unless it searches first (below), while research
+answered in a reply (facts, a
+price, opening hours, reviews) stays with Octo, whose turn reads public pages
+itself. News put on a page is research that ends in a page too: Instafy's
+browser has no web search, but it opens the company's own site, while a
+building turn that must make a page can't ask for the browser and, on an AI
+with no web search of its own, reads only pages whose addresses it already
+knows. When Octo can search the web for the message (the job's grant lets its
+turn use the AI's own web search), the routing step reads one line that says
+so, and that Instafy's browser can't, above the section, so the section is
+read knowing it: availability for
+dates where nobody named the places,
+answered in a reply, then stays with Octo, as other research answered in a
+reply does, and searches first (search finds the places, then at most one card
+checks their pages). On a runtime with `INSTAFY_RESEARCH_PAGES_SEARCH_FIRST`
+on, a second line says research that ends in a page searches first too, and
+such research stays with Octo as well; the `browser_then_build` line says so
+too ("unless it searches first"), since while it said "from the first message"
+news, a comparison and a page of places whose routing input had both lines
+still went to the browser first (a local test, Nov 19). It also says where that
+search runs ("in Octo's own turn: the browser can't") and that a map isn't such
+research: told only that such research searches first, the routing step read it
+as research to do first, in the browser, and sent news, a comparison and a page
+of places, and trips and events on a map, to the browser before the turn that
+could search (a local test, Nov 20). The section puts those words in braces:
+"{ when it searches first}" in its first rule, and the `browser_then_build`
+line's whole sentence on research that ends in a page. They hold only until
+such research searches first, and where it does the routing step is given the
+section without them, so it reads plainly that research that ends in a page
+stays `direct` and nothing of browsing first, and `browser_then_build`'s own
+line in the list of routes stops at "then a build" ("a build from what it
+found" is the shape of research put on a page). Given both sentences and the
+line that said which held, news put on a page still went to the browser first,
+its reason "current news research that must happen before creating a shareable
+page" (a local test, Nov 20). In every other state the step is given the words
+without the braces. A brace in inline code is text, and one with no partner on
+its line, or inside another, leaves the section as it is written. Without the
+first line, on every AI
+with no web search of its own, the routing input is as it was. With the first
+line and the setting off, which is every message on a person's own ChatGPT
+login until it is on, the second line says instead that research that ends in
+a page doesn't search first for this message, and such research goes to the
+browser first, availability for dates put on a page among it: a building turn
+that makes a page can't ask for the browser for what search didn't reach, so
+nothing would check the dates. Left unsaid, the routing step answered "unless
+it searches first" from the request (for news put on a page: "This requires
+searching first, then creating a page", a local test, Nov 20), which kept the
+browser first only while searching first read as a browser step. These are the
+section's
+first rule, ahead of the routes: as an exception in the middle of the
+`browser_then_build` line, a comparison page went to the browser though its
+routing input said Octo could search (a local test, Nov 17). Its exception is
+the whole rule's, with search or without: a site that must be used first
+(availability at a place named, a sign-in or the person's account, an order's
+own status or items, a form or a planner) keeps a message out of it. So a
+question about a rule or policy stays with Octo beside an order number or an
+email, while that order's own status goes to the browser. A change asked in
+one chat to a page another chat made stays with Octo with no change: the
+routing step reads the space's pages as a turn that may write files does, each
+made in this chat or in another and read-only here, after the part of its
+input every chat shares. A change that needs
+what a web page says is `browser_then_build` too:
+a change's building turn opens no browser, and one asked to add each laptop's
+warranty "from its own page" asked the person to send the pages (a local test,
+Nov 7). A map ("on a map") stays with Octo, its research too, since a map's
+skill finds and cites its places itself (a map of what a site the person names
+in the browser says still goes to the browser first, as all work they name the
+browser for does), and so do a change in the person's own words to a page
+or map here (a note, a name, a color) and a page or change made only from what
+the chat already found and confirmed, each a change of files, in a line of
+their own: as the last sentences of the `browser_then_build` line they read as
+more of its rules, and a note the person wrote for a map went to the browser,
+read two sites nobody asked for and gained a sentence the person didn't write
+(a local test, Nov 8). A page, or a change to one, asked for with values the
+chat's replies said weren't found or confirmed, such as a route, is
+`browser_then_build`, its browser part looking again first: asked for after
+three replies that found neither its hours nor its route, a page to share once
+stayed with Octo, read as made only from what the chat found and confirmed
+because it would say so (a local test, Nov 9). A map's change isn't one of
+them: a map's skill looks up its own places, and a map's reply often names a
+place it didn't find, so a place added to a map, and a note in the person's
+own words, stay with Octo also then (a local test, Nov 10, sent a note about a
+castle whose listing the map's reply said wasn't found). A comparison that named no site to use first once stayed with
+Octo too, under a rule written for maps, and its building turn, which must
+change files and so cannot ask for the browser, met a maker's robots.txt and
+no search key (a local test, Nov 6). A message that carries on the chat's
+browser work goes on there, whether or not that work found its answer, and a
+bare "keep going" is `browser_then_build` when a page here marks something not
+checked or not confirmed, such as a route, or an earlier message asked for a
+page not made yet. The turn that carries it on reads in `AGENTS.md`'s "Replies"
+that it never carries on a change the person stopped or undid, and says which;
+the routing section no longer says so, since a real "keep going" stayed with
+Octo on that clause (a local test, Nov 6). A message that names the browser still stays with Octo when the browser
+turn could not do it alone: it sees only the person's words (with the routing
+step's summary of what they carry on) and the chat's earlier browser turns, so
+a message whose browser part needs what this space or another chat holds (what
+a page, map or file here says), a site that runs in this space, or a message
+that says not to use the browser is not sent there. Its building turn reads what the browser part needs and names
+it in a card, which hands back to a build when the message changes something
+here: such a turn changes no file itself, so it can ask for the browser. The
+routes are offered only for the
+person's own words (never a prompt Instafy wrote for a command such as
+`/learn`) on an interactive turn that could ask for the browser itself (not a
+hand-back, a worker, a plan, an unattended run or a browser turn) and that
+Octo answers for sure (not a group chat's message that Octo first decides
+whether to answer at all), with no attachments. That message's job then runs
+no model turn of its own: it posts one card marked `routed`, whose task is the
+person's own words, and no reply. In a chat with earlier turns, the words are
+followed by one quoted line, "What this carries on: …", with the routing step's
+summary, since the browser turn reads nothing of the building turns but the
+person's own messages, nor what the routing step made of the chat's browser
+turns: in a chat with browser turns, a
+page to share told only the person's words opened nothing, and a fill-in
+re-read the pages its first pass had read (a local test, Nov 7). The section asks that summary to name the items, place or site the
+chat names, by name and not by address, and what to find: one that named no
+laptop sent its browser turn to a blank page with nothing to look up (a local
+test, Nov 6). The line names no address the person could
+not have seen in the chat, and is left out when it would, so the summary names
+a site by its name. A page a reply in the chat linked goes by its address,
+whatever the person calls it: told only "by address", the summary for "Open
+that article in your browser." after a reply that linked a company's newsroom
+and a share-price page named "the article linked in this chat", and the
+browser turn opened the company's home page (a local test, Nov 19). Studio opens it as it opens any card, and
+the chat reads it as one turn: the turn's line says "Opening Instafy's
+browser…" until the browser turn shows something, and neither the card nor
+the continuation is shown. The chat keeps the continuation as any card's, as
+one line ("Octo opened Instafy's browser for …"); what it sends, and what is
+stored as its message, is still the card's task, as the browser turn's task,
+and so is what **Try again** sends. Routing and a building turn on a new
+thread read the person's words once,
+from the person's own message: they leave that copy out and quote the
+browser turn with its reply alone (only a continuation the controller
+checked as the routed card's own, `browserCardTurn.routed`, whose message is
+in the same history). A browser turn on a new thread reads that copy as the
+turn's request, with its summary line, and leaves the person's own message
+out. A routed card
+Studio cannot open by itself shows as any card does, with its reason; once the
+person presses it, or once its browser turn fails or is stopped before it
+shows anything, it leaves the chat as any opened card does, since nothing is
+opening it any more. The card's
+browser turn, its hand-back and every check on them are a card's, except that
+its browser turn is the person's own turn for billing (its task is their
+words; [Credits and billing](Credits-Billing.md)), and its hand-back gives the
+building turn the message's words as the person's request: that building
+thread never saw the message. The routing step's history leaves out a request the person
+stopped, once they sent another message after its Stop, and one whose change
+they undid, with every entry of its runs, its Stop's notice and its Undo line:
+the routing step only picks a route, and "keep going" once read a stopped
+section and an undone tip as unfinished work and stayed with Octo (a local
+test, Nov 7). A request stopped right before the message stays, as the chat
+showed it, since that message may say what to do instead. A building turn
+still reads each Stop and Undo line. A building or chat turn that finds mid-task that
+it needs the browser still asks with its own card. It never starts, stops or replaces a
+machine for this, and every other card waits for the person's press, apart
+from a routed card that goes on from the person's own browser turn in the
+browser open in the chat (see "Manual input handoff"). The
 continuation is an ordinary Shared turn with consent version `1`. On the space's
 own machine it starts in routine browsing, as every run there does (see "Human
 approval policy" above); elsewhere it starts in **Ask**, with the per-run origin
 approval, and **Allow routine browsing** stays the person's own choice. Studio
 never answers a site or action prompt for the person, and neither Studio nor the
-job metadata chooses the starting mode (Let AI continue only names the run it
+job metadata chooses the starting mode (Let Octo continue only names the run it
 continues; runtime-agent decides what carries, see "Manual input handoff").
 Under routine browsing, steps in a named
 risk category still ask, because the browser runtime enforces them.
@@ -807,27 +1844,415 @@ that follow the last answer (180 seconds by default), well inside the
 600-second turn cap. `INSTAFY_SHARED_BROWSER_APPROVAL_TIMEOUT_MS` overrides the
 window for tests, from 100 ms to 300 seconds; production never sets it.
 
+A step's own work has one time limit: 20 seconds, not counting a prompt that
+waits for the person (the clock stops while one is on screen). A page can hold
+a step far longer, with a script that keeps the page busy or a load that never
+settles, and the view and the turn's line would freeze while the step waited.
+When the time is up, the step takes no further action (no prompt, click, key,
+typing or navigation it had not started) and answers with the page as it is: a
+snapshot read within 8 more seconds. The answer carries
+`stepTimedOut: true` and a note that tells Octo to check what the step did
+before it acts again (it calls the read "the page as it is now" only when the
+page was read), and the Shared Browser policy says to take a snapshot
+and go on from there: only an approval's own outcome is final. A page that
+`navigate` or `open_tab` opened and that was read as the time ran out (it
+answered, but had not finished loading) keeps its reading, which may hold
+the answer, and the note adds "If this page doesn't show what you need, don't
+open it again in this turn: open the venue's, shop's or operator's own site
+now, else another official source.". `navigate` and `open_tab` then refuse
+its address, and the one a redirect led it to, at once for the rest of that
+request, with "This address was still loading after 20 seconds earlier in
+this turn, so it was not opened again." and the same hint: a turn told only
+to check what the step did read a tourism site twice, 20 seconds each, and
+never tried the bookshop's own site. The run's record keeps them apart from
+the addresses that did not answer (`openedLate` in `unanswered.json`).
+runtime-agent carries them only into the run that carries on the same
+request after a pause, Let Octo continue (it names the paused run and no
+card of its own), as it carries that run's approvals: the tourism site's
+second open came once the person had answered its cookie notice. A
+follow-up message's turn, a fresh turn and the chat's later turns start
+without them, and the chat's ten-minute record of sites that did not answer
+never holds them. On the turn's
+line it reads as a page read (or like `status`, "Browsed <site>", on a site
+the run may not read yet), so it adds no new wording and never says a page was
+read when none was. A page still too busy to be read when the time is up (it
+has not drawn, or its script holds it), a tab still blank and a load the
+browser did not confirm stopped fail as a site that did not answer (below):
+"The site did not answer in time, so nothing on its page could be read.", with
+the same next source, and the address the step's load asked for (and the one a
+redirect led it to) kept by the same waits, so a browser turn calls it
+`timed-out` either way. A turn told only "Take a snapshot in a moment" for a
+tourism site that stayed busy opened it again, 26 seconds each time, and never
+tried the place's own site. A snapshot of such a page while it is still busy
+says the same, never "Take a snapshot in a moment". Only a step that sent a
+form (anything but a GET), or that loaded no page of its own (a click whose
+script acted inside the page it was on), still answers with a busy page's
+masked address alone, "The page is still busy, so it could not be read yet.
+Take a snapshot in a moment." and the note to check what it did, and its
+address is not kept: the form reached its site, and the script may have done
+what the click was for, so neither must be done again. A step that can take the tab to
+another page (a navigation, a link, a form) keeps its own kind in the turn's
+activity, so Studio knows the tab may be on another page now
+([Chat Activity](Chat-Activity.md#browser-steps)). A step that started a load (a
+`navigate`, an `open_tab`, or a link, form or key that opens a page) whose site
+(one that is down) had not answered when the step stopped waiting for it (its
+time up or, sooner, a click's or a key's own 15-second wait for the page it
+opens) stops that load, whatever page the tab showed before, the blank page or
+a page that had loaded: while it waited, Instafy's browser could not be reached
+by the next step, and it would have landed after the step ended. So the step
+opened nothing, and it fails with "The site did not answer in time, so nothing
+was opened and the page is still blank." (or "…and the tab still shows the page
+it showed before."), followed by "Don't open this address again in this turn.
+Go on in this turn as "Finding a page" says.", whose one list of next sources
+skips a site that didn't answer: never the blank page's "Call navigate", which
+sent Octo to load the same site again, nor "Open the place's own site now",
+which a turn read as the site that had just failed and opened again, nor the
+page the tab still shows,
+which was read as that step's page, nor the click's
+own timeout. Its line reads as the step it tried ("Tried opening <site>" for a
+navigation). The address the load asked for (and the one a redirect led it to,
+when it was one) is then not opened again in that chat's browser turns for 10
+minutes: `navigate` and `open_tab` refuse it at once, before any prompt or
+load, so nothing is sent to its site, with "This address did not answer in
+Instafy's browser in the last 10 minutes, so it was not opened again." and the
+same hint. A turn had opened such an address again in the chat's next turn,
+and once more after the hint, 20 seconds each. Only an address that waited at
+least 10 seconds for nothing is kept: the address the load asked for by the
+whole load's wait, its redirects included, and the one its last redirect led
+to by that address's own. A load a step began late in its time, or a
+redirect's target that a redirect sent late in the step led to, had barely
+waited, so its site may well answer: the step fails the same way, and the
+address is tried again. A page's own server picks both where a redirect leads
+and when it sends it, so it could otherwise close any address it names. Only
+these two steps are refused: a link or form on a page, and the person's own
+navigation, never. The
+run's approval directory keeps these addresses as fingerprints
+(`unanswered.json`, the SHA-256 of each address without its fragment, at most
+32, with when), and runtime-agent carries them, in memory, into the chat's
+next runs on the same browser and into no other chat's: a runtime that starts
+again carries none.
+
+**An address no message and no page gave is never opened.** `navigate` and
+`open_tab` open a path past a site's root only when the person's messages or the
+turn's task named it (the job's `prompt_text` and the `role: "user"` entries of
+its `conversation_history`, the person's messages and the chat's earlier
+browser tasks: each `http(s)://` address in them, and each site name with a
+path written without a scheme; a parenthesis is part of an address only when
+the address opens it, as in `/wiki/Mercury_(planet)`), or a page the chat's
+browser turns read gave it: the page's own address, its links, and the
+addresses its text spells out, read by the same rule. The pages the chat's
+browser turns read count by their finding lines in the history too (a line with
+a `url` and no `stopped`), so a runtime that started again still opens them. No
+reply gives an address by its words: a turn's findings listed an article
+address it made up as stopped. Any other is refused at once, before any prompt
+or load, with "No message and no page Octo read gave this address, so it was
+not opened and gets no finding line: Octo opens only addresses it was given",
+then that a home page always opens: "this site's home page, <the site>/, always
+opens" only on a site the chat was given (the person's messages or the task
+named an address on it, or the site's name alone, or the chat's browser turns
+read a page on it past its root, which opens without anyone giving it; a page's
+link or text gives its address, never its site), and otherwise "a site's home
+page always opens", which names no site, unless the refused address is a search
+(it carries a query): a search nobody gave on a site nobody gave is told of no
+home page, though one still opens. Told one always opens, a turn refused a
+search engine's results address opened that engine's home page, typed the
+search and left the person a prompt for it. Then "Go on in this turn as "Finding a
+page" says." Told instead to open the official site of what the task names, a
+turn tried a path it made up on a bookshop's site and ended without the opening
+hours its home page showed. Sent to the root of whatever site it refused, a
+route question opened a search engine nobody named and asked the person to let
+it send a search, which they refused: the browser skill opens a search engine
+only when the person named one. runtime-agent reads the
+refusal by those words, the only thing its result says: the browser never
+opened such an address, so it leaves out a finding line, of any pass of the
+turn, that gives it as a page that stopped the turn, unless a step opened it.
+It stays in the turn's unread line for the second pass to find by the site's
+links, and a turn whose only line it was still gets that pass. A turn read two
+such refusals as "undefined", wrote one as `no-page`, and its page said the
+site had no page at that address. A turn opened two article
+addresses it made up on a reviewer's site, one of which waited 20 seconds for
+nothing, with the browser skill's "Never … a guessed path" in its thread. A
+site's root always opens, an address on no public site is left to the
+browser's network rules, and a link-only site keeps its own refusal. An
+address counts by its site and path: the host in lower case without `www.`, a
+port other than the scheme's own, and the path without a trailing slash,
+whatever its query or fragment. The run's approval directory keeps them as
+fingerprints (`given.json`, the first 32 hex digits of the SHA-256 of each
+site and path, and of each site given alone, at most 4,000, newest last):
+runtime-agent starts it with the addresses and sites the task and the history
+name, what Octo's replies in the history carry (below) and those the chat's
+earlier runs on this browser were given, the controller script adds each page
+the run reads and, past its root, its site, and runtime-agent carries them, in
+memory, into the chat's next runs and into no other chat's. A run without the
+record (one runtime-agent did not start) refuses nothing.
+
+**A card gives the browser only what its turn was given.** Every other turn of
+Octo's keeps the same record for `instafy web read` (`INSTAFY_TURN_GIVEN_DIR`,
+[CLI.md](CLI.md)): started with what its request and its chat gave, it holds
+the pages its reader read (their own addresses, links and spelled-out
+addresses) and what its web searches found, and when the turn ends
+runtime-agent carries it, in memory, into the chat's next turns and browser
+runs on that runtime. That memory goes when the runtime starts again, so the
+turn's reply also carries what the record holds of the addresses and sites the
+reply names into the chat's history: an `agent/given-addresses` artifact of
+fingerprints (at most 256), which the controller keeps with the reply in its
+`metadata.artifacts`. The chat's next turns and browser runs start with what
+the replies in their history carry, on any runtime: a person who asked a
+restarted runtime to open the page a reply had linked got a card for the
+site's home page, and a reader that refused the page. An address a reply made
+up is in no record, so no reply carries it, and a reply's words give nothing.
+A team agent's request, its lead's plan or its agents' reports, gives the
+record nothing, as the AI wrote it; a skill setup's first turn is given what
+its installed skills name, so its card opens the sign-in address a skill
+declares; and the person's own turn is given what the text files they attached
+name (the first 256 KB of each `.txt` and `.md` its lease signed, and no
+other file of the workspace): a person who attached a list of pages and asked
+Octo to check each one had every page past a site's root refused.
+When the turn posts a `request_browser` card, each address of the card's
+task past a site's root that the record doesn't hold is replaced by that
+site's home page, so the card's browser run opens the home page and finds the
+page from there; a card the routing step posts keeps the person's own words,
+and only its line of what the message carries on, which the routing step
+wrote, is held to the record so. A reply's card carried a product address no
+page had given, which the browser would have opened as the shop's own page,
+and a reply that links such an address can reach that line. A turn without the
+record, such as a Claude Code turn, keeps its cards as they are, and so does a
+turn one of whose searches listed none of the pages it found (a provider's own
+search tool): any address may then be one it gave.
+
+**A stop at an address no step tried is no finding.** runtime-agent keeps, for
+each run, the addresses its browser steps tried: each one a `navigate` or
+`open_tab` asked for, whatever the browser answered, each one the browser
+said a step's tab was on, a look's too, and the address of each link a `click`
+or `press` pressed, as the page's reading listed it, wherever the tab then
+ended. A finding line that gives any other
+address as a page that stopped the turn is left out, of any pass of the turn,
+like a line for an address refused as not given: a turn wrote `no-page` for a
+review address none of its steps had tried. A line for an address a step
+opened, reached by a link, pressed, or asked for and was refused or got no
+answer from stays, in the turn's own words. A `link-only` line stays too: the
+browser marks those links, and Octo rightly never opens them. The two are
+compared as pages, not as text: `http` or `https`, a leading `www.`, a closing
+slash or a fragment tells no two apart, and a path a step asked for on its
+tab's own site is that page on any site. A line whose address is no full
+address is left as the turn wrote it. When the addresses a turn's steps tried
+are not all known, this leaves no line out: no step named an address, or a
+step pressed a control of a page reading the run was not given (a press in the
+browser on the person's device names no reading).
+
+**A stop only the browser can say stands only where a step was told it.** A
+page that didn't answer in time (`timed-out`) or one a notice or dialog
+covered (`covered`) is something only the browser says, in a step's answer;
+nothing on a page says it. runtime-agent keeps, for each run, the addresses
+at which a Shared Browser step was told one: by the controller's own words
+for a step Playwright gave up waiting on, a site that did not answer or was
+not reached, a page still loading when an earlier step's time ran out, still
+too busy to be read or not read in time, a step whose time ran out, and a
+click a cookie notice or anything else covered, or a pause on a notice for the
+person; at the addresses the step tried, the link it pressed and the page its
+tab was on before it. Those words are a failed step's reason, a step's
+`message` and how a step's `done` starts, never a label or an option a `done`
+quotes from the page; a link whose address opened in the tab when the page
+did not take its click was told no stop. A `timed-out` or `covered` line for a
+site where no step was told it is left out, of any pass of the turn, at an
+address a step opened too: a planner's route turn pressed Tab, was told the
+page read as before, wrote `timed-out` though no step had, and the reply said
+the planner gave no route; another wrote `covered` after a click the page
+took, and asked the person to dismiss a notice. A page that stayed too busy
+to be read keeps its line, so the person hears why it is missing. Lines are
+compared by site, as the person reads them ("The page on planner.example
+didn't answer in time."). Every other stop, a
+line whose address is no full address, and every line of a turn whose stops
+are not known stay: no Shared Browser step answered, a step of the browser on
+the person's device did (it says its stops in words of its own), the browser
+never answered a step, or a step was told one where its address was not
+known.
+
+**A page read at another address has a page.** runtime-agent also keeps where
+each `navigate` or `open_tab` left its tab for the address it asked for. A
+`no-page` line for an address whose open ended on that page at another address
+(a redirect, or the browser's own reload of a load the network cut), which the
+turn's answer gives what it showed (a finding line with its address and no
+stop), is left out of any pass of the turn, compared as pages as above: a
+shop's product address that led to its page at another address got `no-page`
+beside the facts read on that page, and the reply and the page said the
+product's page "wasn't there". The page keeps its own name there, the last
+part of its path, and the query it was asked with; a line or a finding that
+leaves the query out, as a turn wrote a product link without its tracking
+words, still names it. A path an open asked for is a page of the site its tab
+ended on. These stay, in the turn's own words: a `no-page` at the address where
+a tab ended; one whose open ended on another page, such as the home page, the
+listing or another product a shop sends a product it no longer sells to; one
+whose open ended on a page the answer gives nothing of; one for the same path
+on another site; another stop at the asked address; and a line for another
+page or query of the site.
+
+Whether the site answered is judged by the load's own request,
+never by the tab's address, which a page's script may change while the load
+waits. A site that answered as the step stopped waiting has its page, which is
+read as it is, and a load the browser does not confirm stopped fails as a busy
+page instead. Only a load that sends nothing (a GET, through every redirect) is
+stopped: a form the tab posted has reached its site even when no answer came,
+so its load runs on, and the step answers as a busy page does and says to check
+what it did, never that nothing was opened. The step's guards still hold while
+the page is read, then end as a step's guards end: a window the step opened
+is closed by its target (a busy page's window may not be a page Playwright can
+show yet) and fails the step as it would have in its time, as does a
+link-only load or a form post the guards stopped. A hand-off whose fields were
+not all highlighted in time leaves no prompt behind.
+`scripts/shared-browser-step-time-e2e.mjs` shows these in Chromium: a search
+whose results page keeps the page busy for a minute answers after about 29
+seconds, a loaded page whose content is still hidden reads as busy, a prompt
+answered after 23 seconds is waited for, a click that opens
+a window and keeps the page busy fails with the window closed for good, a
+hand-off on a page too busy to highlight in time leaves no prompt, and a load
+of a site that does not answer is stopped (a navigation, from a blank tab or
+from a page that had loaded, after about 20 seconds; a link clicked on a page
+once the click stops waiting, after about 15): the next step reaches the
+browser at once, the site's late answer never loads, and the same address by
+`navigate` or `open_tab` is then refused in well under a second without
+asking the site again, while the target of a redirect the site sent late in
+the step still opens. A navigation the site
+answers 404 or 410 for fails within a second or two, even when the rest of its
+not-found page would come later than a step's time (see below).
+
+**An address the person typed opens without the word check.** `navigate` asks
+for an address with an action word in it ("post", "delete", "send", …), and
+`open_tab` refuses one, even under routine browsing, unless the person typed
+that exact address (its query and fragment included) in the message the run
+carries on: the run carries on the card the routing step posted for the
+sender's own message, and the chat's history holds those words as a message of
+theirs that still stands. Never another message of the chat (the history
+doesn't say who wrote each, and in a shared chat a teammate's address is not
+the person's OK), a site's Ask Octo, Octo's replies, a card a turn wrote, the
+routing step's summary, a page or a tool's output. runtime-agent writes those
+addresses into the same record, apart (`typed`, the first 32 hex digits of the
+SHA-256 of each address's site, path, query and fragment, at most 256), and
+the controller script never adds one. The address check of risky addresses
+(files, sign-out, exports, one-time links, action addresses) still judges every
+address, and a form's submit still asks. The address the person typed,
+`httpbin.org/forms/post`, asked before anything else for its "post".
+
+Each read of a page finds its controls with one query and describes them all in
+one call to the page, so the describer's source (over 50 KB with the rules it
+carries) goes out once per read, not once per control. A choice or a click
+reads the page twice (its check, then its result): on a page with a few hundred
+links, such as a transport operator's menus, timetables and footer, one call
+per control took about 9 s locally for a choice, and 12 s on the operator's own
+site; one call per read takes about 2 s, with the same read, control for
+control. The step-time fixture counts what goes to the page on the browser's
+own socket: one description for a read, at most three for a choice.
+
+A Shared or Personal Browser turn's tools are in its first request, never
+deferred behind a tool search: Codex defers a server's tools for a model that
+supports tool search, and in a code-mode turn they were then left out of the
+`exec` tool's description, so every fresh browser turn's first step listed
+`ALL_TOOLS` to find them. The bounded browser servers opt out of that
+(`omit_tools_from = ["deferred"]`), as the device broker of a granted turn does,
+and the run text names the tools as a turn calls them
+(`text(await tools.mcp__instafy_shared_browser__snapshot({}))` in a code cell).
+That example prints the step's whole result, and the run text says to print it,
+or only the part a turn needs of a page the step returned: a step that failed or
+returned no page has only its message (no page, so no `title` or `visibleText`),
+and a turn that printed only those two fields read an address with no page and a
+site it couldn't reach as "undefined undefined". A page is not printed whole by
+rule: a cell that printed three whole pages passed code mode's output limit and
+lost the middle one.
+
+A step's result holds its page once. The page, with everything else the step
+returned, is the result's `structuredContent`, and its text is one line that
+says what the step did: the controller's own words when it has them (a page
+that is blank, withheld, still busy or on a site not approved yet, a step that
+ran out of time, a typed field), else the step ("Opened the page."), then "Its
+result is in structuredContent." Codex hands a call made outside a code cell the
+structured content alone, and a cell's `text(r)` prints the whole result, so
+either way the model reads the page once. The text used to be the same result
+as JSON, so a cell printed every page twice: in a 22-page comparison turn, half
+of what its steps sent, with 7 pages cut at the cell's output limit; at the same
+cut, the same steps send about a third fewer tokens in, none of them cut. The
+Personal Browser and the owner-local observation answer the same way. A result
+that ends the run (the sign-in pause, a denial, a prompt left unanswered, the
+browser gone) keeps its words in its structured content too (`message`), beside
+the code the runtime reads, so a call made outside a cell is told to end the
+turn.
+
+In a Shared or Personal Browser turn, a code-mode cell that waits on a browser
+step yields to the model only after the browser server's tool timeout (180
+seconds for the Shared Browser, 40 for the Personal Browser), not after Codex's
+default 30 seconds. Each earlier yield was one more model call, with the whole
+context, that could only wait for the same step again.
+
 A declined site is the one denial a run survives, once. The site stays closed
 for the rest of the run without another prompt (the run's state lists it in
 `declinedOrigins`), and the tool tells Octo to take another route that fits the
 person's request, such as opening the site they named directly, or to end the
 turn and ask. Declining a second site, or declining a step, ends the run. A
-denial of a step, an unanswered prompt, a stale request, revocation, storage
-failure, or malformed approval protocol is terminal for that browser run. The
+denial of a step, an unanswered prompt, a stale request, a page that left its
+site after the person's yes or a second yes left unused because its control
+changed (`approval_stale`), revocation, storage failure, or malformed approval
+protocol is terminal for that browser run. The
 runtime latches the failure, rejects later mutations without opening another
 prompt, and reports machine-readable terminal-consent state so the job layer
-does not invoke its normal missing-action retry. The user starts a new turn if
+does not invoke its normal missing-action retry. Each later call is marked as
+ended at an earlier call (`terminalConsent.endedEarlier`) and fails: it asked
+the person nothing, so its step carries no answer of theirs, and a look at the
+browser's status after it answers as before. The user starts a new turn if
 they want to try again. This keeps “Deny” from becoming a sequence of repeated
 consent prompts, and an unanswered prompt from becoming a chain of prompts
 while the person is away. What the person reads tells the two apart, with no code: an unanswered
-prompt reads "I'm waiting for your OK to continue in Instafy's browser. I
-haven't done that step yet.", a denial reads "You declined, so I stopped before
-that step.", and every other terminal code reads one plain message. Each speaks
+prompt, gone by then, reads "Your OK didn't come in time, so I didn't do that
+step. Send a message when you're ready and I'll ask again.", never that Octo is
+still waiting, a denial reads "You said no, so that step didn't
+happen, and nothing from it was sent. Tell me what to try instead." where the
+runtime says it, and the step tells a turn whose findings go back to the
+building turn "The person said no, so this step didn't happen. Don't try it
+another way. Instafy tells them so and asks what to try instead: your reply
+says neither.", any other turn "The person said no, so this step didn't
+happen. Don't try it another way. Say once in your reply that nothing from it
+was sent, and ask what they'd like to try instead." (the runtime tells the
+browser which, `INSTAFY_SHARED_BROWSER_HANDS_BACK`), and each later call of
+the run "The person said no to an earlier step, so the browser is done for
+this turn. End this turn now.", which asks any turn but the first kind again
+to say once that nothing from it was sent and what to try instead (steps run
+from code may print only a later call's answer),
+`approval_stale` (the page changed after the yes) reads "The page changed
+after you said yes, so I didn't do that step. Send a message and I'll ask again.", and every other terminal code reads one plain
+message. Each speaks
 only about the step that asked, because earlier steps of the same turn may
-already have opened pages or changed something. The code stays in the run's
-`browser/terminal-consent` artifact. The tool result tells
-the model that an unanswered prompt is not a denial and that it must end the
-turn without retrying.
+already have opened pages or changed something. A person's answer to a step's
+prompt (a no, no answer in time, or `approval_stale`) ended that step, not the
+message, under a controller whose every lease says it hands such a turn back
+(`browser_hand_back_after_a_prompt`): the turn keeps its own words and every
+line it wrote, and the pages its steps opened, by address, when it wrote no
+finding line; a finding that says a page stopped it at the page of that step
+is left out, unless the browser told a step that very stop there, since the
+step never reached its page. A question's turn says the line under its words,
+except after a no: its own words say it once, as the step asked, and the
+runtime adds nothing under them (it did, and a denied order ended twice, in the
+turn's words and then Instafy's); the step's row and the turn's done line
+still say "you said no to …". A turn that wrote no words of its own reads the
+line alone.
+A turn whose findings go back to its build hands them back as any finished
+turn does, without the line, and one that read no page hands its build the
+message; that build makes the change from what was read and writes "not checked"
+in place of what it didn't find where only that step would give a value,
+without trying it again or getting its values another way, and the runtime
+ends the build's reply with the same line. Neither turn is asked to say that
+the step wasn't done: each is told that Instafy says so under its reply, and
+the line says it once, the same every time. Every other end (a pause
+the person continues in the browser, a safety stop, the browser gone, and any
+end under an older controller, which would refuse the hand-back of a part that
+posted no words) replaces the turn's words with its line and holds the build
+back, as Studio and the controller judge it too. The code, with the kind and
+site of the step that ended the run, stays in the run's
+`browser/terminal-consent` artifact, which the controller reads for the
+build's `stepNotDone`. The tool result tells
+the model that an unanswered prompt is not a denial, that it must end the
+turn without retrying, and that Instafy, not its reply, says the step wasn't
+done; the turn's run instructions say only that such a step is final. Told to
+say which step did not go through, a denied submit's turn ended with its own
+account and next step ("submit the order on the page yourself") right above
+the line.
 
 A run also stops when Instafy's browser goes away under it. The controller
 exits with code 75 when it cannot connect to the browser over CDP, when the
@@ -843,6 +2268,53 @@ model to end the turn, and the person reads "Instafy's browser closed or
 stopped responding, so I stopped there. Open the browser again and send a
 message to continue." One failed call followed by any other answer starts the
 count over, so a single slow connect does not end a turn.
+A load the network cut (`net::ERR_CONNECTION_CLOSED`, `_RESET` or `_ABORTED`,
+`ERR_EMPTY_RESPONSE` or `ERR_NETWORK_CHANGED`) does not fail a `navigate` or
+`open_tab` at once: Chromium loads such a page again by itself about a second
+after its error page shows, and the step waits up to 2.5 seconds for that
+reload to begin, under the step's guards, and answers with the page it brings,
+wherever a redirect led (`scripts/shared-browser-step-time-e2e.mjs`). Only a
+tab that ends on no page fails the step: a step had answered at once that the
+browser couldn't reach a shop's product page, which the tab showed two seconds
+later at the address the shop's redirect led to. Any other failure ends the
+step at once, as below.
+A page that did not load (a Chromium `net::ERR_…` code in the controller's
+error) fails with a plain reason as the result's text, and the code only in
+`structuredContent.error.details`: "Instafy's browser couldn't reach that
+site: …" for a connection that did not happen or did not last (the proxy
+answers a denied, refused or silent site alike), "couldn't find that site",
+"That site's secure connection failed…" or "kept redirecting". `ERR_ABORTED`,
+which a file to download (downloads are blocked) or a replaced navigation
+ends with, says the page stopped loading before it opened; any other code says
+only that the page didn't load, so no reason claims the site was unreachable
+when it answered. The browser policy and the
+`AGENTS.md`'s "Replies", which every browser turn reads, tell Octo to give the
+person that reason in plain words and never to paste a raw error code into a
+reply. A `navigate` or
+`open_tab` whose site answers 404 or 410 for the page it loads (the tab's own
+document, after any redirects) fails as soon as that answer comes, without
+waiting for the not-found page to load: "This address has no page. Go on in
+this turn as "Finding a page" says." The same answer with no page
+at all, whose load Chromium fails itself
+(`net::ERR_HTTP_RESPONSE_CODE_FAILURE`), fails the same way. The not-found
+page stops loading, and settles as any page a step loads does, while the
+step's guards still hold, so a refresh or a script on it that would send the
+tab on (to a link-only site too) is stopped before it leaves the browser. Its
+line reads as the step it tried ("Tried opening <site>"), and a tab `open_tab`
+opened for it closes again. Any other answer, a page whose text says it was not
+found included, is the step's page. Any other failed
+call keeps the controller's masked error text, as its text and as
+`structuredContent.error.reason`, beside any facts it carries for the turn's
+Details (`activity`, `browserUnavailable`): a model that calls the tools one at
+a time, not from code, reads only a result's structured content when it has
+one, so a refused step still tells it what to do, with its `[step_refused_…]`
+code, and a turn that printed a step's `r.structuredContent`, as a successful
+step's text tells it to, read two refused addresses, a stale snapshot and the
+tab limit as "undefined". A step whose arguments the server refused (a click
+with no fresh snapshot) answers the same way, not with a protocol error, which
+reaches a code cell with no structured content; a tool it does not offer is
+still one. The owner-local observation's failures answer the same way, and so
+do the Personal Browser's, with the host's code beside the reason.
 If the client temporarily loses its network, it retains the exact visible
 request, shows reconnecting state, and retries the bounded poll/decision path;
 the origin's one-use fingerprint and replay checks remain authoritative.
@@ -860,12 +2332,45 @@ visible and answerable while the browser view reconnects, shows an error, is
 hidden behind the Chat tab, collapsed in a narrow pane or was never opened in this
 tab. The browser view's sheet shows the same poll for that machine, so both
 surfaces share one state: an answer in either settles both, and the card then says
-**Allowed**, **Denied** or, after the window, **Expired**. A press answers only the
-prompt that surface shows: a newer prompt the poll found first, or another run's,
-is never answered by it, and the card's buttons are off while it still shows a
-prompt that is no longer the one waiting. The pending and decision
+**Allowed**, **Denied** or, after the window, **Expired**. A chat's browser view
+shows and answers only that chat's prompts: those bound to one of the tabs it
+shows (the chat's own tab and Octo's tabs of its turns). The origin gives a
+prompt to the person who started the run from any of their chats, and the
+view's own poll reads the prompt of the tab in front, so it reads only while
+its stage shows a tab of the chat (never during another chat's turn) and keeps
+no prompt of another tab. Another chat's prompt, with its address and fields,
+never shows there, cannot be answered there by a press or a key, and never
+marks its **Browser** tab **Approve**; only the asking chat's tab says so. One
+view serves every chat and says it shows a prompt only after it draws, so
+Studio keeps that with the chat it was said for: a chat the person goes to
+never draws the prompt or the **Approve** of the chat they left, not even
+once. A press answers only the prompt that surface shows: a newer prompt the
+poll found first, or another run's, is never answered by it, and the card's
+buttons are off while it still shows a prompt that is no longer the one
+waiting. The pending and decision
 endpoints, their scopes and the origin's initiator and page checks are unchanged.
 A teammate polls nothing and sees no card.
+
+A prompt waiting in a chat the person is not looking at reaches them where they
+are (`WaitingBrowserPrompts.tsx`). Studio also reads the prompts of the person's
+running Shared Browser runs in the space's other chats, as the chat on screen
+reads its own. Only the run that holds a machine's browser can ask, so it reads
+one prompt a machine, of the person's newest such run there, however many chats
+run browser turns, and none for the chat on screen. Each is the chat's own read
+(1.5 s after each answer, every 400 ms while a prompt waits, nothing while the
+tab is hidden), with a grant of its own that has `browser.view` only: nothing
+there can answer a prompt. While one waits, a toast says "Octo is waiting for
+your OK in “…”." with **View**, and that chat's tab among the open chats (the
+tab strip, or a phone's chat list) says **Approve**. The toast names the chat
+and nothing else: not the step, the page or the site. **View** opens the chat
+with Chat in front, or its Browser view if that was in front, where the prompt
+shows and is answered as above. The toast and the tab's **Approve** go when the
+prompt is answered or runs out, or when its chat comes on screen. While visible,
+the waiting toast keeps its place; later notices wait until it is dismissed or
+its owner clears it. Pending notices then appear by priority, with actions and
+errors ahead of routine information. Once the person closes the waiting toast,
+it does not come back for the same prompt. Passive copy confirmations are
+suppressed while it is visible. A teammate's run is never read.
 
 Prompts are raised only inside a run, and only the agent writes the action log,
 so the browser view reads both fast only while work can produce them. While a
@@ -874,7 +2379,16 @@ action log every second while it keeps finding new actions; each read that
 finds none doubles the wait up to 4 s (the agent spends most of a turn
 thinking between actions), and the next action found brings back the 1 s tail.
 It reads the pending prompt 1.5 s after each answer (every 400 ms while a
-prompt is shown). With neither, it reads the action log every
+prompt is shown). Reads that fail in a row wait twice as long each time, up to
+10 s, and the prompt says "Approval connection interrupted. Reconnecting…"
+only once reads have kept failing for 2 s. Two reads are never closer than
+400 ms when the poll stops and starts again, or comes back to a machine, page
+or grant it read recently (one it has not read yet reads at once), so a page
+that changes back and forth costs no read per change. The tab list and action
+log polls likewise read "at once" at most once a second while they are
+switched off and on, or while their pace keeps changing: a change soon after
+the read for the change before it owes one read a second after that read, and
+later changes neither add reads nor put it off. With neither, it reads the action log every
 10 s and the prompt every 15 s, 30 s each once nobody has touched the tab for
 three minutes. A run starting, or the agent taking control, reads both at once;
 a run ending takes one more read of the action log, so a human-input request
@@ -887,21 +2401,95 @@ The agent controls the page through one runtime-owned, required MCP server:
 ```text
 instafy_shared_browser.status
 instafy_shared_browser.snapshot
-instafy_shared_browser.navigate / click / type / press / scroll
+instafy_shared_browser.navigate / click / type / choose / press / scroll
 instafy_shared_browser.request_human_input
 ```
 
-It exposes only status, bounded snapshots, navigation, click, type, key press,
-and scroll operations. The runtime replaces every project-configured MCP server
+It exposes only status, bounded snapshots, navigation, click, type, choosing an
+option in a list, key press, and scroll operations. The runtime replaces every project-configured MCP server
 with this one bounded server for the turn, disables shell and patch tools, and
 connects to the runtime's loopback CDP endpoint internally. The model cannot
 author Playwright/CDP scripts or receive a raw debugger endpoint. Click, type,
-and every key press must carry both an index and the SHA-256 `snapshotId` from
+choose and every key press must carry both an index and the SHA-256 `snapshotId` from
 the observed page. The selected CDP target is part of that fingerprint, so even
 two tabs with identical URLs and DOM cannot replay each other's snapshots. The
-controller recomputes that fingerprint immediately before acting and uses a
-concrete element handle, so reordered or relabeled DOM cannot silently retarget
-an action. It resolves `aria-labelledby` references into the raw safety
+controller recomputes that fingerprint before it judges or asks about a step and
+uses a concrete element handle, so reordered or relabeled DOM cannot silently
+retarget an action. That fingerprint holds what a reading does not show (each
+control's classes, hidden names and values), so a page reads differently once
+a carousel turns or a clock ticks, though every control it lists reads the
+same. A reading lists the controls one moment of the page shows: each
+control's box comes from the same look as the rest of its facts, so a
+carousel that turns while the page is read drops no slide from the list and
+moves no index after it. A step is therefore judged by its own control: each reading records,
+in the run's approval directory (`observed-controls.json`, the latest reading
+only, in any tab), the target fingerprint of every control it lists, a
+fingerprint of the text around it (its card, its form's labels) and the name
+it gave it, and a step goes ahead when the address and the tab are the same
+and the control at its index has the fingerprint and the text around it that
+reading recorded, the check a step already gets after the person says yes
+(below): a look-alike a carousel shows in its place, around another product's
+text, is not it. The controls that look like it (the same fingerprint: two
+copies of one form, one button in every row) must also be where the reading
+listed them, since with one of them gone or a new one ahead of it the index
+names another, which neither fingerprint nor text tells apart. A step that asks the person is judged the same way: its
+prompt is built from that control as it is now, and the control is checked
+again after the answer, so a planner's button that sends its form asks once
+however often a carousel beside it turns. A control that changed is refused
+before anyone is asked, named as the reading named it (`"End" changed after
+the snapshot this step names`). A step on a snapshot with no record (an older
+one) is judged whole, as before. Any of these fails without ending the run,
+and the policy says to take another snapshot: a stale target or a changed
+page is looked at again, and only an approval's own outcome is final. The
+controller says so on its stdout (`pageChanged`, for a step whose control or
+fields changed under it before anyone was asked, or whose snapshot with no
+record no longer reads as the page), and runtime-agent counts such steps until
+a step on a fresh snapshot's control, or one that moves to another page or
+tab, goes through (a look at the page or a scroll between them does not
+count). The second answers that the page keeps changing, which ends that
+page, not the run, so a control that never holds still (a live count, a
+ticker in a link) sends the turn on instead of a loop of snapshots: to the
+site's own page for the task, from a link on the page (its menu: a planner, a
+search page), else to the next source. A home page's planner form that kept
+changing had sent a turn back to a site that had not answered, while the
+planner's own page, linked from that home page, held still; and a planner
+under a carousel was refused twice while none of its controls had changed,
+which ended the page. A step whose snapshotId this browser never gave in the
+run is no page change: runtime-agent keeps the ids it gave the turn, and
+answers such a step, which the controller can't tell from an earlier
+reading's, with "This snapshotId isn't one this browser gave in this run; the
+latest reading's is <id>. Nothing was done on the page.", as it answers an id
+that is no reading's at all (missing, or not 64 hex characters) before the
+controller runs; with none given yet (a run's first step on an earlier run's
+reading), the controller's "take a fresh snapshot" stands, and such a step
+counts as no page change either. A turn mis-copied a reading's id twice, was
+told only that its step needed a valid id, and wrote that the planner did not
+accept its step.
+Once the person has answered the step's prompt, the page
+elsewhere may have changed by itself while they read it (a carousel's slide, a
+clock, a live count), so the step checks the control they were asked about
+rather than the whole page. It acts on that very element, still shown, with
+the same fingerprint (its names, where it leads, its form and that form's
+text), the same destination, the same address (its fragment too, which some
+sites keep their page in) and the same text around it: that of the nearest
+element around it whose text is more than its own (its card, its form's
+labels, its row), when that is a small part of the page. So a look-alike shown
+in its place (a shop carousel's next "Add to cart"), another order in the
+address, or another product drawn beside it in place is never taken for it. A
+control the page drew again in its place stands for it only on a page that
+reads exactly as Octo's snapshot did. The run's authority is read again last,
+so a take-over or a new run still ends the step there, and the step stays on
+its tab and its site. A control that changed is not used: the step fails
+without ending the run, and Octo takes a fresh snapshot and, if the step still
+fits, does it again, which asks the person again. The run ends
+(`approval_stale`) when the page left its site after the yes, and at the second
+yes in the run left unused this way, so a page that keeps changing beside a
+control (a countdown in its form) never turns into a chain of prompts. A page
+that left its site while nobody was asked only fails the step. A failed step the person allowed still
+says so (`approval: "once"` beside its kind on the controller's stdout, and
+`changedAfterYes` when its yes went unused, which runtime-agent counts), so
+Details list that yes. `scripts/shared-browser-allowed-step-e2e.mjs` plays each
+of these in real Chromium. It resolves `aria-labelledby` references into the raw safety
 descriptor before classifying sensitive and consequential targets; Delete,
 Backspace, Enter, and the rest of the key allowlist cannot bypass that
 classification. CSS selectors are not accepted. The embedded controller loads
@@ -921,21 +2509,383 @@ transparent over the styled control or operated through a visible label.
 Collapsed menus therefore no longer fill the 200-control limit, and opening one
 shows up in the click's own result: after an action the controller waits, at
 most a second, for running transitions and animations that end, so a menu that
-opens with a transition is observed where it lands. `omittedControls` counts
+opens with a transition is observed where it lands. A result a page draws in
+place (a planner's route, a search's list) loads no new document, so a click,
+a key, a choice or a sent search that leaves the page on the same document,
+reading as it did before the step, reads it again for up to about 6 seconds:
+a click read a planner before its route was drawn, and the turn said the
+planner showed none. The look holds the snapshot the step's answer once left
+to the turn ("take a snapshot before saying nothing appeared"), which turns
+never took: they ended on a guess, one that a planner gave no route. The same document is the one the browser names by its
+loader id: at the same address, or at one the page wrote into its address
+bar itself (a search that puts its words there and draws its list after). A
+new document is read once it has loaded and settled, one at the same address
+too (a link to the page it is on). The reading compared is what the reading
+itself shows: the text a person can see, by the reading's own rule, so a
+section that slides open, a menu that fades in or a drawer or carousel item
+that moves into view counts; what the fields a person can see hold, never a
+hidden field a page fills as it works; the states the reading gives its
+controls (checked, pressed, selected, open); and where the page is scrolled
+to, as one digest the page works out itself. So a step that only changed a
+field (an option chosen, a box checked), turned a switch on or scrolled the
+page answers at once. A link to a part of the page it is on is a click like
+any other: one that moves nothing but the address is looked at again, since a
+page may draw that part a moment after its address names it. Whether a
+control is turned off is left out: a button
+that turns itself off while its result loads would read as that result. A
+click reads the page with the pointer over its control and the focus on it
+first, as the press is about to put them, and a key with the focus on its
+control: read before them, a tip shown on hover, or a field's suggestions
+closed as it lost focus, read as the page answering, and the click returned
+before the route was drawn. A click on an option of the focused field's own
+suggestions (a list the field or its combobox names as its own, or any option
+of a field that says it opens a list and names none) leaves the focus in the
+field, as a person's press there does: the focus taken out of the field first
+closed a planner's list, and every click on a named stop failed on an option
+no longer in the page. A control the page drew anew before the click reached
+it, on a step nobody was asked about, is found again by its reading's record
+(its fingerprint and the text around it, as after a prompt, on the same
+address; of alike ones, the one in its place among them) and clicked once. A
+step the person said yes to keeps to the control they were asked about. When
+an option of a field's suggestions is gone, nothing is clicked, and the step
+answers with the page as it is now and the suggestions of a list the field
+names as its own as they read then: ""Central Station" was no longer in the
+list under "From" when the click came, so nothing was clicked. 2 suggestions
+under "From": "Harbour" (index 1), "Harbour (Metro)" (index 2). If the one
+wanted is among them, click it; otherwise type into "From" again." It never
+says to click one: a turn told to may choose a stop nobody asked for. For a
+field that names no list, or one that shows none, it says to type into the
+field again: with no record of the page before the step typed, every option
+on the page (a "Sort by" beside it) would read as that field's. A page
+that still reads as it did then, in the reading the step answers with too,
+says so in the step's `done`, and that this reading is the page as it is
+now: "The page still reads as it did before this step, 6 seconds after it:
+this result is the page as it is now." A list that came between the look and
+that reading was in the result while its answer said the page read as
+before, so the words go only with a reading that reads so too.
+Every click says in its `done` which control it hit, by the name its reading
+gave it cut to 60 characters, and what it was seen to change, as a type step
+and a choice do: "Clicked "Plan your visit": a new page opened." Another
+document at another address is a new page, one at the same address "the page
+loaded again"; on the same document another address is "the page changed, and
+so did its address", another fragment "the page went to "#weekend"", with the
+fragment masked as the reading's own address masks it (a pass in it,
+"#access_token=…", was written out whole), a dialog or a list a person can
+see now and could not before "a dialog opened" or "a list opened", a dialog
+gone "a dialog closed". "The page changed" is said of a
+page read before the click and after it that reads differently, and of no
+other: a page too busy to be read in time, then or now, was compared with
+nothing, and a button that did nothing on one read as a click that changed the
+page. Such a click names its control alone ("Clicked "Check for delays"."),
+and an address that changed on a document the browser could not name is "the
+page's address changed". A page that reads as before says "Clicked "Check for
+delays"." and the words above. Before, a click said only "Clicked the
+control.": a turn that clicked a planner's map after typing a stop wrote that
+it had chosen the stop and sent the journey, and one that pressed a shop's
+basket for its ticket button wrote that the ticket button opened an empty
+basket. A type step that types into a field without sending it marks the field
+when suggestions came under it, the ones its result names, with a digest of
+what it holds, never the text. The next click, when it is on none of a
+field's own suggestions (an option, or a row of the list it opened), on no
+other option and sends no search of the page's own, adds for each such field
+that still holds what was typed, ""Origin" still holds what was typed: none of
+its suggestions is chosen." It is said once: every click takes the marks off, and so do a key
+pressed in the field and typing into it again. So a field whose suggestion was
+chosen says nothing, a stop that reads as it was typed too, which every later
+click said held no chosen stop; nor does a field that only says it opens
+something and showed no suggestions (a date field's calendar, a search box
+whose list stayed empty), a field the page emptied or changed, or a new page.
+A click on an option says nothing of any field: it may be a field's
+suggestion whether or not the page ties the list to the field. A withheld
+page's control and fields are named by their own hints only.
+`omittedControls` counts
 the controls left out, so a list cut short by a closed menu, or by a box the
-page scrolls itself, does not read as the whole page.
+page scrolls itself, does not read as the whole page; it counts the controls
+past the list's 200 too, and a cookie notice's accept, which is never
+listed. `leftOut` says how many of them there are for each reason:
+`hiddenByPage` (the page holds them and a person cannot see them: a closed
+menu or drawer, or a part not drawn yet), with how many of those are form
+fields (`hiddenFields`), `listFull` (a person can see them and the list has no
+room: scrolling reaches them), and `cookieAccept`. `listFullNames` names the
+first eight the full list left out, form fields before the rest, so a form
+under hundreds of links is known to be there, each by the name the list would
+give it: its labels, else the words it draws, never words a part the page
+does not display, a script or a style sheet holds. A control the page hides is
+never named: its name is nothing a person can see. One number for all of them
+could not say whether a planner's fields were among "95 left out".
+
+A reading that shows only a page's frame says so in its `message`. When every
+control it lists sits in the page's menu, header or footer, or it lists none,
+and the page hides more controls than it lists, the page is asked what its
+main part shows (its main landmark, the first one it renders when it keeps
+others hidden, or all of it outside those parts when it has none, so a chat
+button or a notice beside an empty main part is none of it): text, a picture,
+a frame or a canvas, judged as the reading's text is.
+When it shows nothing there, "The page is still busy: only its menu shows so
+far, and its main part is not drawn."; when the reading lists no control while
+its text names some of them (a page read while it was drawing), "none of its
+controls shows yet, though its text names some of them". The words then name
+what stands in the way: what is laid over the middle of the main part, by its
+tag and role ("Something else on the page covers its main part (<div
+role="status">), so only its menu could be read."), the box that hides that
+part and how (its tag and role, never its label), with how many form fields it
+holds, and the scripts and frames of the
+page that did not load, each by its site and the browser's reason ("Part of
+this page did not load: a script from cdn.example
+(net::ERR_NAME_NOT_RESOLVED)."): a main part that a script from another host
+mounts stays empty when that script never came. The browser marks each script
+the page asked for that failed, an error status from another site's server
+too, and keeps a log of the requests that failed on the network, with the
+error, whether or not anything watched the page load; the page knows the
+status of what its own site answered ("HTTP 404"), and a frame whose page did
+not load holds the browser's error page. Only a script or frame the page
+itself holds counts, and only its site is kept; another site's error status
+has no reason beside it, as the page cannot know it. A load the browser's ad
+blocker stopped comes last and reads "blocked by the browser". Through the
+browser's egress proxy, a site the proxy could not reach or refused reads
+`net::ERR_TUNNEL_CONNECTION_FAILED`. `notDrawn` holds the same record: why the
+shown rule left out the controls the page hides (`notDisplayed`,
+`markedHidden`, `outOfReach`), how many of them sit outside the menu, header
+and footer, what covers the main part (`cover`: its tag, role and name), and
+`notLoaded`. The cover's name is the page's own words, so it is in that record
+alone, masked as the reading's text is and left out where a covered click's
+words leave it out (a page that may show a secret), never in the `message`,
+whose words are the browser's own: the runtime reads why a step stopped from
+them, and a cover named "We couldn't reach that site" would read as a site the
+browser could not reach. The menu's own controls and text stay in the
+reading. A click, a `navigate` or an `open_tab` whose own reading is such a
+one, or the busy answer of a page that hides controls, waits up to 6 seconds
+for the rest and reads the page once more by itself, as soon as it reads
+otherwise, and at most twice more while the page goes on drawing in that time;
+a reading that is still so says how long the step waited ("It still read so 6
+seconds after this step: this result is the page as it is now."). The wait is
+the step's own time: it leaves room for one more reading and the step's
+answer (3 seconds, or twice what the step's first reading took when that is
+longer), starts no reading once that room is gone, and a step with less left
+answers with its first reading. A page whose site answered after 14 seconds
+still answers in its step's 20, never as a site that did not answer. A click
+whose own look already found the page reading as before it for 6 seconds waits
+no more and says the same. A reading the turn takes itself waits for nothing
+and ends "Take a snapshot in a moment." An ordinary page, whose main part
+shows anything, reads as before and waits for nothing. The busy answer's words
+are unchanged, and the not-drawn words start as it does, or as a covered
+click's, and hold no words of the page's own: the runtime finds those words
+anywhere in a step's `message` and reads it as a page that was still too busy
+to be read, or covered.
+
+Every control the page has (up to 5,000) is judged
+before the list is chosen, so a closed list's hundreds of options never crowd
+a form's fields and button out of it. When a page shows more than 200, the
+ones scrolled past, above the view, are left out, then the ones the page
+turned off, so scrolling down a long page reaches every control on it and a
+page full of taken seats still lists the free ones; neither depends on how
+many controls lie below the view.
+The list holds what a person operates on such pages: a details' summary
+(`expanded` says whether its section is open), the tabs, options, menu items
+and tree items pages often take out of the tab order, and a switch. An element
+is not listed for `aria-expanded` alone: pages set it on the section a toggle
+opens too. A control the page
+turned off (disabled, inside a disabled fieldset, or `aria-disabled`) is
+listed with `disabled`, so a button that waits for a form's fields never reads
+as missing, and a click, typing, a choice or a key on it is refused at once
+with nothing sent or asked; nor is the person asked to fill it
+(`request_human_input`, a sign-in's fields). `checked` marks the box, radio button, switch or
+pressed toggle that is on, and `selected` the tab, option or day the page marks
+selected; each of these three is there only when it is true, and a secret
+screen gives neither `checked` nor `selected`. In the list a field opens as a
+person types (a combobox's suggestions), the option marked selected is only
+the one the keys reach, not what the field holds, so it carries no `selected`.
+A text area is named by its label, or the words beside it, never by what it
+holds. A click lands where a person would click, the middle of the control in
+view; when another control sits there inside it (a form's button in a
+section, an item of a menu or tree it holds), or a frame, the click would act
+on that, which the step was not judged or asked for, so nothing is clicked and
+the step says so.
 Snapshots and actions build the list with the same function, so indices and the
 `snapshotId` agree. Whether a page is a secret screen is still judged on all of
-its rendered text and every control's name, seen or not, so leaving hidden
-parts out never lifts withholding. Each control carries only its non-empty
+its rendered text and every control's name, seen or not and listed or left out,
+so leaving parts out never lifts withholding. Each control carries only its non-empty
 fields; `expanded` reports a toggle's state and `area` the part of the page it
 sits in (`header`, `nav`, `menu`, `dialog`, `tabs`, `search`, `footer` or
 `aside`), and a link on the page's own site is given as its path. `navigate`
 takes that path too and resolves it against the current page's site; a path
 that names another host is refused, and a blank page needs a full address. The
-text reads a closed select's chosen option as a word of its own. The control's
-box stays inside the controller for the visible cursor, and the MCP text result
-is compact JSON beside the same structured content.
+text reads a closed select's chosen option as a word of its own, and a list
+drawn open (a listbox) as the options it offers. A select says which option it
+holds in `chosen` and how many its open list offers in `options` (none the page
+hides, alone or in a group: one rule counts them, reads them and lets `choose`
+pick them), so the one it holds never reads as the whole list; a closed
+select's option names come only from `choose`, which lists them when a name
+misses. A secret screen gives neither field. A snapshot
+never shows what is typed into a field, so the reading after such a step
+matches the one before it, and a turn that could not tell its text went in gave
+up a form after its first field. A `type` step's result says what it did in
+`done` instead: the field, how many characters went in, and what the field
+holds when that differs, read only to be counted, never the text, which may
+be private. One not sent says so: "Nothing was searched yet." for a search
+field and "Nothing was sent yet." for any other ("Typed 12 characters into
+"Customer name:". A page's reading never shows typed text. Nothing was sent
+yet."): a turn typed into a site's search, never sent it, and wrote that the
+page returned no results. Where Enter, as the box holds the text, is a site
+search that goes without a prompt (below), it reads "Nothing was searched
+yet: press Enter to search (no prompt needed).". A `type` step without
+`submit` types as a person does: the text is set, then its last character is
+typed over itself as a key press, so a field that opens its list as keys are
+pressed (a planner's stops, a search's suggestions) opens it. Setting the
+value alone pressed no key: a planner's stop lists never opened, and turns
+pressed Tab or the wrong button, then said the planner gave no route. The key
+is the browser's own for a character a US keyboard has no key for ("ö", "é"),
+which Playwright would type with no key press. A field whose value no key
+types (a date, a time, a colour, a number), an empty text and a text whose
+last character is a key of its own (a new line, a tab) are only set, so
+typing never presses Enter or moves the focus; `submit` sets the text and
+presses Enter as before, and what sends a form keeps its own prompt. So is a
+field the page moved on from as the text was set: one no longer focused, with
+its caret off the end, or no longer in the page (a page that moves the focus
+to a suggestion, opens a search field of its own, or replaces the field). The
+key never goes to what the page focused instead, and a field the key left
+holding anything else is set again, so typing never leaves a field short or
+out of order. The step then looks for the list its field opens: the options
+(`role="option"`) of a list the field, or the combobox it sits in, names as
+its own (`aria-controls`, `aria-owns`, the list its active option is in) or
+holds, all of them once they differ from what that list showed before the
+step (a list the text narrowed is named whole); else, for a field that names
+no list, options shown that were not before it typed. A planner that draws
+its stops as plain rows with no role has them named too: a list that holds no
+option gives its items (`li`), else the most children it holds drawn alike,
+one under another. Such rows count only in a list that pops up at the field:
+one it names that has a list's role or is drawn over the page, or, for a
+field that names none, the one drawn against it (just under or over it, over
+the page and holding neither the field nor what is around it); only when a
+row there shares the start of a word with what the field holds; and only for
+a field a person types text into. So a calendar a date field opens or names
+is none, and neither is a list of the page's own that a search box filters or
+a ticked box names. A row that holds controls is named by the first of them
+whose words share the start of a word with what the field holds (a stop's
+link beside a button that saves it), else the first that draws words. A reading
+lists plain rows after the page's controls, and on a page with more controls
+than it holds (200) it keeps the focused field's open options first, so the
+indices the step names are the ones the next click takes, and a click on a
+row leaves the focus in the field as a click on an option does. Rows that no
+control of the reading stands for are counted, never named ("2 suggestions
+came under "From", but this reading doesn't list them, so none can be clicked
+here."): only a reading masks a page's words. Another list on the
+page is never the field's: a field's options were named under another field,
+and a page's "Sort by" under a search. An option turned off (a list's
+"Searching…" or "No matching stops" row) is none, and the step keeps looking
+past it. It looks for up to 3 seconds when the field says it opens a list (a
+combobox, `aria-autocomplete`, `aria-haspopup`, `aria-expanded`) and 0.6
+seconds otherwise, until the options stop changing. Its `done` names how many
+there are and the first four, by the names and indices of the reading it
+answers with: "Typed 7 characters into
+"From". A page's reading never shows typed text. 3 suggestions under "From":
+"Central Station" (index 3), "Central Square" (index 4), "Old Central Park"
+(index 5). Click one. Nothing was sent yet." A field whose list opened and
+stayed empty (the field, or the combobox it sits in, still says
+`aria-expanded="true"` after the whole 3 seconds, for a popup that is no dialog
+or grid and no list it names that is one or holds a grid or a table, as a day
+field's calendar does, and nothing a person could pick shows, whatever its
+words: no option, row, link, button or cell with words in a list it names or
+one drawn against it, nor an option anywhere that wasn't there before the
+step, after the look and as the step answers) says so, then the page's
+requests that failed from the first key to the end of the look, by site and the
+browser's reason: what its own code asks for (fetch, XHR, an event stream, a
+socket that never opened), its scripts and frames, never a picture, a style or
+a font, nor a request the page dropped itself (`net::ERR_ABORTED`). The result
+keeps them too (`emptyList.notLoaded`, each by kind, site and reason, never a
+path or query): "… Its list opened, but no suggestion came within 3 s.
+Meanwhile, these failed: a request to api.example
+(net::ERR_TUNNEL_CONNECTION_FAILED). Nothing was sent yet." A planner's start
+field opened its list so and the step said only that nothing was sent, which
+left the failed answer unseen and the turn blaming the planner. Plain rows or
+links that share no word with what was typed (a time, a postcode, a line such
+as "U2"), a list beside the one the field names and a calendar's days are not
+named as its suggestions, and don't make it a list that stayed empty either:
+steps said so while such rows showed. On a page that may show a
+secret it names none. A
+click on a checkbox, a radio button or a switch says whether it is checked now.
+A `choose` step's `done` names the option and the list by its own name
+("Chose "Aliados" in "End"."). For a list in a form that has a button of its
+own, on a page the step left on the same document and address, it adds
+"Nothing was sent yet.": a turn chose a planner's two stations, never pressed
+its button and wrote that the planner returned no route. The line names the
+form's button only where a click on it goes without a prompt, by the click
+step's own test ("Nothing was sent yet: the form's button is "Search"
+(pressing it needs no prompt)."); a button whose press asks the person is not
+named. What to do about an unsent form is the browser skill's to say, not the
+step's. The option a list already holds takes no step: the answer is
+""Aliados" was already chosen.", at once, with no prompt and no second look
+at the page. It says nothing of the list's form: the page a sent form comes
+back with holds the option too, and the step cannot tell the two apart.
+
+What the text cannot hold is named where a person sees it: a frame (an
+`iframe`, `frame`, `object` or `embed`) as "[frame not read: <site>]", by the
+site it shows, and a canvas, such as a map or a chart, as "[picture with no
+text]" (with its label when it has one). A frame's page is never read, so a
+booking engine, a payment form or a video in one never reads as missing, and
+a field in it never reaches the reading; one too small to see (a tracking
+frame) is nothing. No control in a frame, one of the page's own site too, is
+listed or counted, so no step or pause reaches it: for a step there that only
+the person may do, as for any `request_human_input` can't highlight and one
+after a bot check, the browser skill has the turn say what to do, where it
+sits only as a page it read shows it (the frame's place, the words around
+it), and the page's link, never that it isn't accessible; a browser turn's
+first line asks for that step and link too. A frame's site is an address,
+never page text: it is put in after the text is masked and judged, so a
+random-looking ad server's name
+makes no secret screen. A canvas's label is page text and is masked as the
+rest is. A page with more text than the reading holds is read from
+where it is scrolled to: the text starts at the first line in view after the
+lines scrolled past, and text pinned in view (a fixed or sticky header) moves
+neither, so a skip link or a banner that scrolls away before a pinned header
+changes nothing. A long run of text (a paragraph, a plain-text page or a
+`<pre>`) is kept as lines of about a thousand characters, split between words
+and placed where each is drawn, so it is read in parts too. Lines in
+brackets say how much is above ("[Text above not shown: about 21,400
+characters. Scroll up to read it.]") and below, and how far to scroll to read
+on ("[Text cut here: about 18,600 more characters. Scroll down (y: 1562) to
+read on.]"), within the reading's 12,000 characters. A page whose part in view
+is further down than a reading walks (over a million characters) says so
+("[Text cut here: the part of the page in view is further down than a reading
+reaches.]"). The text between them is masked exactly as the whole page's text
+is; when it cannot be, the page is read from its top with the cut line. `scripts/shared-browser-page-reading-e2e.mjs`
+shows each of these in Chromium. A closed shadow root is read by neither the
+text nor the list, and a main part drawn only in one reads as not drawn yet.
+The control's
+box stays inside the controller for the visible cursor, and the step's result
+is its structured content, with one line as its text (see above).
+On the page the person chose, a page with sign-in fields (a password or
+one-time code field, or the account identifier that typing into is refused as a
+sign-in, as the shared policy's `isSignInField` tells them) names them in its
+result's `signIn.fields`, with what comes next: when the person asked to sign in,
+or a step they asked for needs it, the turn pauses there with
+`request_human_input` and ends, and they sign in on the page and choose **Let
+Octo continue**. A page with no sign-in fields yet names the link or button that
+opens the sign-in page instead (`signIn.open`: named exactly "Sign in", "Log in"
+or the like, outside any form with a password, as `isSignInOpener` tells), so a
+turn that starts on a site's home page reaches the fields. That holds for
+`snapshot`, `navigate` and every step whose result reads the page. Octo's own
+tabs, which are for reading, never name them.
+
+Otherwise Octo never signs in: it uses what the page shows without it, and a
+page that shows only a sign-in (one read for research) ends there, not the task.
+Neither hint says a page ends, so a readable page with a "Sign in" link stays
+readable. The Shared and Personal Browser policies, the browser skill and the
+turn that writes a card's task state the same rule. A run on a resumed provider
+thread is given its own policy as well (once, when it differs from the one the
+thread last read), and the hint says the rule again where it applies. The
+turn's reply after a pause on fields says "Sign in or fill in the highlighted
+fields on the page in Instafy's browser, then choose Let Octo continue. I don't
+ask for those details in chat." When Octo's last reply in the chat was such a
+pause already, it says "Instafy's browser is still waiting for you. Sign in or
+fill in the highlighted fields on the page, then choose Let Octo continue. I
+don't ask for those details in chat." instead, so a press before signing in
+does not read as if it did nothing. The runtime knows only that the last reply
+was a pause, and a one-time code, consent or card page can pause right after a
+sign-in that worked, so neither reply says which page it is. The chat shows a
+press of **Let Octo continue** as those words in the person's name; the turn
+gets the whole continuation prompt, and Try again on a turn it started presses
+it again the same way.
 
 A browser that has just started, such as the on-demand browser on a space's own
 machine, shows exactly `about:blank`, and a tab opened in the viewer shows the
@@ -943,24 +2893,48 @@ new-tab page (`chrome://newtab/` or `chrome://new-tab-page/`). `status` and
 `snapshot` report these pages as `blank: true` with a constant, empty
 observation: nothing is read from the page, no origin is approved, no action can
 target it, and the observation is not written to the action log, so it is not
-evidence of browser work. A turn that stops on a blank page is retried once with
-the instruction to call `navigate` with the task's address, which asks for that
-site's approval as usual. Every other page without an http(s) origin (`data:`,
-`about:srcdoc`, a blank page with a fragment, other browser-internal pages)
-still fails closed with `[origin_not_approvable]`. That error is not a consent
+evidence of browser work. The agent's policy and the blank observation itself
+both tell it to call `navigate` first: with the address the task names, or, when
+the task names none (the person's own words on a card the routing step posted,
+or a card that continues building, may name none), with the
+official site of what the task names, and `navigate` asks for the site's approval
+as usual. A task that names nothing to look up ends at once, with no page opened:
+no site is guessed for it. Such a turn fails as below, and as a failed turn that
+left nothing, it gets its credits back (`docs/Credits-Billing.md`). Every other
+page without an http(s) origin (`data:`, `about:srcdoc`, a blank page with a
+fragment, other browser-internal pages) still fails closed with
+`[origin_not_approvable]`. That error is not a consent
 decision and does not end the run; it tells the agent to navigate first. Neither
 Studio nor the runtime opens a card's site on its own; the card's hosts are only
 shown to the person.
 
 Every high-level snapshot/action appends the cursor/action-ticker telemetry
-owned by the Shared Browser shell. The runtime records the action-log position
+owned by the Shared Browser shell. A click is appended once the browser has
+seen that it lands on its control, right before it is made: a click a cover
+keeps from its control draws no cursor and lists no click. The runtime records
+the action-log position
 before the turn and accepts completion only when it sees both a completed call
-from the exact `instafy_shared_browser` server and new action evidence. A tool
+from the exact `instafy_shared_browser` server and new action evidence, or a
+`navigate`, `open_tab`, `click`, `type` or `press` from that server that the
+browser answered, also with an error (a site that did not answer, a page that
+changed, a step the policy refused): the turn has seen why the step failed and
+says so, and a retry would only send it back to the same address. A call that
+could not reach the browser at all is no such answer (its result is marked
+`browserUnavailable`), so that turn is still retried; a second one in a row
+ends the run instead. A tool
 event from another MCP server, a status-only narration, or prose success is not
-accepted. Missing evidence gets one browser-specific retry that again requires
-the bounded server and a fresh snapshot. If the retry still has no instrumented
-action evidence, the job fails closed instead of presenting an unverified prose
-success.
+accepted. A turn with no such evidence is not run again in the browser: told to
+open "the official site of what the task is about", that retry once took a task
+that named nothing to a site it guessed. Only a turn whose step never reached
+the browser, or that a passing upstream error ended, runs once more, with its own
+request and nothing added. A browser turn that carries on the person's own
+message and asked Octo to make it hands that message to the building turn
+instead (see "Hand-back"). Any other turn with no instrumented action evidence
+fails closed instead of presenting an unverified prose success, unless its
+message has a build after it, which then makes it (see "Hand-back"). The person
+reads one plain sentence for it and what they can do ("Octo didn't open a page in
+the browser. Say which site to look at, or try again."); the artifact beside it
+keeps the machine-readable reason.
 
 Page content is untrusted. Browser-only turns therefore have no local execution
 environment, project MCP servers, web search, plugins, image generation, child
@@ -982,7 +2956,7 @@ background still fills the screen; ordinary web browsers with zero insets
 retain the full viewport. Insets update when a device rotates.
 
 The expanded portal also follows the visual viewport when a mobile keyboard
-shrinks only the visible area. The app's open Keyboard input bar reserves its
+shrinks only the visible area. The app's open keyboard input bar reserves its
 own space above that keyboard, so it does not cover the remote page. These
 layout changes keep the same session, control lease, and focused app input;
 they do not automatically expand or reopen a browser.
@@ -1007,9 +2981,101 @@ The cue is presentation only; it does not grant input or block local viewer pan
 and zoom. Human control still uses the existing request/grant/release actions.
 For AI control, clicking the page or toolbar control icon opens a **Take over** dialog.
 Canceling leaves control unchanged; confirming starts the existing handoff.
-**Let AI continue** then appears in the existing toolbar. Reduced-motion
+**Let Octo continue** then appears in a row under the toolbar. Reduced-motion
 preferences use a static edge glow. Agent-requested handoff
-uses `request_human_input` with one to eight indices from a fresh snapshot. The
+uses `request_human_input` with one to eight indices from a fresh snapshot: a
+step only the person may do (a sign-in or one-time code, the final button that
+pays or books, a cookie choice, a part of a page Octo can't reach),
+its fields and its buttons. It checks only what it highlights: each field must
+still be at its index with the same label and kind, in a form that sends to the
+same place, on the same address, and each button as a step's own control is
+checked against the reading it names. What a button does decides whether it is
+the person's to press, by the action policy's category: a sign-in's own button,
+a payment's or a booking's final button, a cookie notice's own choices and a
+control that opens a part of the page are. A control that may show or change a
+secret (it reveals or copies one, may show one, or changes a key or password)
+is never highlighted: the person would use it in this browser and the next
+reading would show Octo the value. Nor is a step the browser asks the person
+about before Octo takes it (deleting, cancelling or signing out, sharing or
+changing access, moving money or ownership, sending a message, downloading): a
+highlight says nothing of what it does, so the turn asks in words first, or
+takes it with `click`, which asks them, when their message named it. Neither
+is a cookie notice's accept. Each refusal outlines and publishes nothing, and
+the turn goes on. The first control highlighted is scrolled into view. The
+hand-off names each control "Highlighted field" or "Highlighted button"
+(nothing of the page), and the turn ends on a code by what it highlights:
+fields alone are `human_input_required`, a cookie notice's own choices
+`cookie_notice_required`, anything with a button or a link
+`human_step_required`. After that last one the person reads the turn's own
+words, which say which button or field it is, where it is on the page and what
+it does, then "When you've done it, choose Let Octo continue. I don't ask for
+those details in chat." (the first sentence left out when the words already
+say to choose Let Octo continue); a turn that wrote none reads "Your step is
+highlighted on the page in Instafy's browser: fill in any highlighted fields,
+press the highlighted button when you're ready, then choose Let Octo continue.
+I don't ask for those details in chat.", and the Browser view's row says to
+press the highlighted button. The Personal Browser's pause still takes fields
+only, so there a button that is the person's is named in words. The controller records the editable
+fields of its latest snapshot of the page the person chose that way, as
+fingerprints, in the run's approval directory (`observed-fields.json`). So a
+sign-in page that draws more buttons under its form after it loads (a passkey)
+still pauses on its fields in the same turn, a field that changed fails the
+pause ("The page changed; take a fresh snapshot…"), and every other step still
+checks the whole page. A snapshot with no such record is checked whole. When
+it comes in while the chat is open, Studio switches the person whose turn it is
+(the run's `initiatingUserId`) to the Browser view, where the highlighted fields
+are (once per pause; history, a reload and other members' pauses switch
+nothing). The chat keeps a way back to a pause that still waits, read from the
+chat's own record of it, so a reload, another device, a request that ran out
+or a closed Browser view keep it too: the newest pause step of a turn in
+Instafy's browser that the person started, with no message from a person since
+and no Stop of its turn (a press of **Let Octo continue** is such a message). While
+Instafy's browser is not on screen, a row at the end of the chat offers **Open
+Instafy's browser**, which brings the Browser view forward and sends Octo
+nothing. The chat's Browser tab stays while the pause waits, also on a device
+with no view saved, and selecting it opens the view on Instafy's browser, as
+the row does. Desktop would otherwise open its own browser for a chat with no
+view saved, and that one has no page or pause. A tab for a view the device
+already has opens that view where it is. A view the person closed on that
+device stays closed, and the row leads back. When the browser no longer
+lists the paused tab (for example it stopped, and its tabs went with it, or
+the person closed that tab), the empty stage says "The page Octo paused on is
+no longer open in Instafy's browser. Send your request again to start over."
+in place of "No page open". While it waits on
+the person's fields, a row of its own under the
+toolbar, at every width (a narrow toolbar folds its controls into a menu), says:
+"This space's browser keeps you signed in for its chats until you clear it.",
+or "…for its chats and members…" when other people can open the space (see
+Sign-ins on a browser host), beside **Let Octo continue**. The row shows from
+the pause on: the turn that paused writes its reply after it and holds the
+browser until it ends, so **Let Octo continue** can be pressed once Octo lets
+go, and the composer's Stop stays until then, in the Browser view as in every
+other view of the chat that keeps its composer (Chat, a page, a file). A Stop
+there ends the pause with the turn: the row, its **Let Octo continue** and the
+toolbar's "Waiting for you" go, and the chat's **Continue** under the stopped
+turn is the one way on. Studio reads that from the chat's own record of the
+Stop (the controller's notice names the runs it stopped), never from a
+canceled run alone, since a take-over cancels its run too and its pause goes
+on. The view remembers the pause it showed, since a pause outlasts its
+request: a Stop ends it too once the sign-in has gone on to another site or
+the request has run out, and while the Browser view is behind Chat, where it
+reads no log. The outlines are on the page, so Studio then asks the browser to
+take them off, while the page is still on the pause's site (a page that has
+gone on to another has none): `POST /browser/pages/:id/end-pause`
+(`browser.control`, body `{ "handoffId" }`) puts back each highlighted
+control's own outline with the browser tools' own steps, sends the page
+nothing else and reads nothing of it,
+and only for the person the pause asked, on the page's latest pause with no
+reading of the page since (409 otherwise). A newer turn
+of the chat holding the browser (the person wrote to Octo instead) shows no
+such row. The same row holds **Let Octo continue** after a take-over. When
+nobody holds the browser's control (after **Release control**, say), the press
+takes control first, as **Take control** does, and continues once the browser
+confirms it; without an answer within five seconds it says "The browser didn't
+answer. Try again." While
+someone else holds the browser, the row shows the note alone (the toolbar says
+who holds it), and a press whose control went to someone else first ends
+without a notice. The
 trusted helper highlights those exact editable elements with fixed amber outlines
 and emits bounded, page/initiator-bound guidance through the existing action feed.
 The guidance contains generic labels, not field values or page text. Highlights
@@ -1022,7 +3088,7 @@ in the toolbar. It remains disabled while another participant controls the tab.
 The tool latches later agent observation and action for that turn. It does not
 remove the agent-control marker: manual input remains locked until the existing
 confirmed-shutdown path restores the human driver. A canceled controller run alone
-is not release proof. **Let AI continue** explicitly starts a new turn on the same
+is not release proof. **Let Octo continue** explicitly starts a new turn on the same
 runtime/page with a fresh observation. It sends only a fixed continuation message,
 never the user's entered values, and says only what is true whether or not the
 person used the browser meanwhile. Account, conversation, runtime or page changes
@@ -1039,11 +3105,63 @@ ended less than ten minutes ago. Any other run uses the record up, so a run in
 between, another person, another page, a restarted runtime or browser (new
 page ids), or a run that ended without a confirmed shutdown starts with
 nothing, as every other run does. Octo's own tabs close with the run, and the
-sites approved in them go with them. Job metadata can only name the run; the
+sites approved in them go with them, apart from the tab the run left the chat
+as its page (`leftByRun`): a run that continues it there, as a follow-up does,
+starts with the sites approved in that tab and routine browsing, never the
+sites approved on the run's own page. Job metadata can only name the run; the
 runtime decides what carries. Manual navigation drops stale field guidance but
 keeps the manual-step controls, so login redirects can finish before continuation starts
 a fresh turn. A target change during asynchronous continuation aborts it; no
 hidden or stale completion may send it automatically.
+
+A follow-up typed in the chat keeps them too. A message from the chat
+composer is an ordinary message, also right after a browser turn: the routing
+step decides whether it goes to the browser, as for any message, and a message
+that carries on this chat's browser work ("Now find how to get there by
+metro", "keep going") goes there, whether or not that work found its answer,
+and so does one that fills in, checks again or goes on with that work while it
+needs what a page here says, when all it needs is what that work found ("Fill
+in what's still missing.", as `browser_then_build`). The browser turn's task is
+the person's words, and it has no shell, so a follow-up that also needs a file
+here or another chat's words ("Fill in the delivery instructions from
+notes.md") stays with Octo's building turn, which reads them and names them in
+its card (the browser skill's "Routing preflight"). A
+browser turn has only the browser's tools, so a message that asks Octo to build
+("Put the hours and the route on a small page I can share") is made by a
+building turn, right away or once the browser has done its part
+(`browser_then_build`), and that turn reads the chat's browser turns as page
+data. When the
+routing step sends the message to the browser and the conversation's newest
+run before that message is the person's own Shared Browser run on that
+browser, it succeeded less than ten minutes ago, its tab is still open and no
+other chat took it since (see One tab per chat), Studio sends the card's
+browser turn in that tab and names that run (`browserContinuesRunId`,
+`sharedBrowserFollowUp`), so the site the person already allowed does not ask
+again. While the browser is open in the chat on that turn's machine, Studio
+sends that card's turn by itself, as the chat's own message went before the
+routing step decided where a message goes: it opens nothing, so it goes in
+any space, whatever a press there would open, also within ten minutes of
+another automatic start and after the person closed, paused or stopped the
+browser earlier in the chat (`routedBrowserFollowUp`, `continue` in
+`useChatBrowserRequest`). On the conversation's own machine in a covered space
+it goes as any card there, after a fresh reading. An address the person has
+not seen, someone else holding the browser and a draft still hold it, and it
+goes only while that browser stays open on that machine and the turn still
+goes on from that run; otherwise the card waits for a press. A browser
+closed or hidden now keeps the press. A browser turn is told that it reads pages in
+Instafy's browser and that Octo builds in the chat, never only that it is
+read-only: told that, a browser turn asked for a page replied that "this run"
+was read-only. One whose findings go back to the building turn is told that
+reading what the request needs is why it changes no files, and that the
+building turn right after it makes what the person asked for from its finding
+lines: told only that it reads pages and that the building turn after it makes
+the page, a comparison's browser turn read one page and answered that it could
+not create the page in a read-only turn. That turn also read "Write-scope
+guardrail", "Mode: read_only" and its rationale above its line. That line,
+with the build request where it is offered, is all a browser turn reads of its
+write scope, while a building turn keeps its guardrail: a browser turn's only
+tools are its browser's, so those lines guard nothing there, and its scope
+still holds what it returns.
 
 Action/cursor polling runs only while Shared is visible and filters the selected
 page. If the agent requests input while Chat is visible, the field guidance is
@@ -1067,8 +3185,10 @@ locally requested socket size cannot override the aspect ratio of shared pixels.
 
 On coarse-pointer clients a tap becomes one remote click, while a one-finger
 drag becomes bounded remote wheel scrolling without an accidental click. CDP
-and WebRTC drivers also get an explicit **Keyboard** control. It opens a local
-16px text field so iOS/Android can summon their software keyboard, then sends
+and WebRTC drivers also get an explicit keyboard control: an icon in the
+browser's toolbar, beside its options, while the person controls the page,
+never a button floating over the page. It opens a local 16px text field at the
+bottom of the page so iOS/Android can summon their software keyboard, then sends
 bounded text, paste, IME composition, Backspace/Delete, Enter, Tab, Escape, and
 arrow keys through the same origin-authorized input socket. The control
 uses neutral capitalization with autocorrection and spellcheck disabled because
@@ -1495,27 +3615,42 @@ unless the policy is `"covered"`.
   a card attaches an open view that is off or did not open the same way; when
   it asks while the view is still reconnecting by itself, the request waits
   for that attempt and acts once it ends off or failed.
-- **Hands-free.** For Octo's `request_browser` card, Studio opens Instafy's
-  browser by itself only on the conversation's own machine, when that machine
-  is live, can take work, has an origin and reports `sharedBrowserHost`, and
-  the response says `sharedBrowserHostPolicy: "covered"`. It reads
-  `GET browser/host` first (a reading that arrived more than five seconds ago
-  is read again, and a read that does not answer in ten seconds fails) and
-  leaves the card a button when a separate browser session is running,
-  when the browser is poisoned or failed, or while someone else has it open,
-  controls it, runs an agent in it or is starting it. A card held that way is
-  read again every ten seconds while the tab is visible, and opens once the
-  browser is free; a card that keeps failing to read, or stays held, stops
-  being read once it is too old to open by itself. Studio then opens that exact
-  machine's browser as `attachOnly`, so it may start the browser but never the
-  machine, and sends the task only once the browser shows that machine's first
-  page, the browser's roster has connected and a fresh `GET browser/host` read
-  after the open says `ready`. It waits for each of these within the two-minute
-  bound, which also ends a read that has not answered, and refuses only on a
-  known conflict: someone else has it open or controls it, or another person's
-  run works in it. A stopped machine, a machine
-  without `sharedBrowserHost` and an uncovered space keep the press. The
-  person's own Retry or press inside the browser still may start the machine.
+- **Hands-free.** One rule the person can predict: on a space whose browser
+  runs on its own machine, Octo's `request_browser` card opens by itself,
+  whether that browser runs yet or not. A conversation that names no machine
+  (a new space's first one) runs on the space's machine: the one live host,
+  when the space has exactly one. Studio opens Instafy's browser by
+  itself on the conversation's own machine when that machine is up (a status
+  that takes work, whatever its last heartbeat said), has an origin and
+  reports `sharedBrowserHost`, and the response says
+  `sharedBrowserHostPolicy: "covered"`. On that machine a press is no
+  approval, so opening by itself skips no check. It reads `GET browser/host`
+  first (a reading that arrived more than five seconds ago is read again, and a
+  read that does not answer in ten seconds fails) and leaves the card a button
+  when a separate browser session is running, when the machine answers it has
+  no browser or the browser is poisoned (only a restart of the machine brings
+  it back), or while someone else has it open, controls it, runs an agent in it
+  or is starting it. An idle, failed or stopping browser is started by the
+  open, as a press would. A card held that way is read again every ten seconds
+  while the tab is visible, and opens once the browser is free; a card that
+  keeps failing to read, or stays held, stops being read once it is too old to
+  open by itself. Studio then opens that exact machine's browser as
+  `attachOnly`, so it may start the browser but never the machine, and sends
+  the task only once the browser lists that machine's tabs (the turn takes the
+  chat's own tab, or a blank one no chat uses, whether the chat's Browser view
+  is on screen or not; the tabs are read every 2.5 seconds meanwhile) and a fresh
+  `GET browser/host` read after the open says `ready` (and, while the Browser
+  view is on screen, once its roster has connected). It waits for each of
+  these within the two-minute bound, which also ends a read that has not
+  answered, and refuses only on a known conflict: someone else has it open or
+  controls it, or another person's run works in it. Opening by itself leaves
+  the person in Chat, where the reading line and the Browser tab's dot show
+  the turn; only a press switches to the Browser view. A stopped machine, a
+  machine without `sharedBrowserHost` and an uncovered space keep the press,
+  apart from a routed card that goes on from the person's own browser turn in
+  the browser open in the chat, which opens nothing (see "Manual input
+  handoff"). The person's own Retry or press inside the browser still may
+  start the machine.
   Only a draft in the composer holds a card ("Opens by itself once your draft
   is empty.", shown only on a card that would otherwise open by itself, and
   only while the draft holds it); a narrow pane or side-by-side view turned off
@@ -1524,36 +3659,462 @@ unless the policy is `"covered"`.
   the conversation's machine continues there without a press, even within ten
   minutes of the last automatic start; the declined check, the browser-turn
   check and every check before sending still apply.
-- **Hand-back.** When a browser turn that continued Octo's card finishes,
-  Studio sends one ordinary turn back to the building lane, "Continue building
-  with what the browser turn found.", shown as the notice "Octo continued with
-  what it found in the browser" and naming the browser job in
-  `continuesFromBrowserJob`. It does so only in the tab that sent both the
+- **Cards after a press.** A card says what it is for ("Continue in
+  Instafy's browser", and the site it is headed for), never what pressing it
+  does: older cards carry a line about that, which is not shown. A turn whose
+  only action is a card that opens by itself posts the card and no reply of its
+  own, except in a skill setup, whose reply carries its walk, and on a turn that
+  decides whether to answer at all. A card that waits for the person, because
+  its task names an address neither the person's messages nor Octo's earlier
+  replies show (the runtime reads the chat's history and each text's hosts as
+  Studio does, a page's file name and a query's value included, and in a
+  shared chat counts only the turn's own message of the person's), keeps the
+  turn's reply above it. So does a card that opens a page the turn's own reader
+  (`instafy web read`) didn't read: one it marked stopped (a robots.txt
+  refusal, a sign-in, an HTTP 403…), where it redirected, every page of a read
+  that read nothing but one that needs a browser, and, where the turn's events
+  kept only the end of a read of several pages, each page that end doesn't show
+  read. The card carries
+  `waitsForThePerson: true`, and Studio never opens it by itself, also for an
+  address the person wrote: the research skill ends such a page in its link and
+  one card, and opened by itself the browser would read with no press a page
+  robots.txt refused the reader. A reply that does show beside a card never says a page
+  opened before a browser tool saw it, what the browser will submit, send or
+  buy, or that pages are handed to the browser: the card says what happens
+  next. A refused card's words leave the reply being written as its retry begins,
+  and the retry is told that if its own card is refused too, only its words
+  show, so they stand alone. A card shows only while it needs the person. While Studio opens it by
+  itself, the turn's one line **Opening Instafy's browser…** takes its place,
+  with no box. Once it was continued, by Studio or by the person's press, it
+  leaves the chat, also after a reload, so it is never offered again: the
+  continuation's one line and the browser turn's own line are the record. A
+  card a newer card followed leaves too: the newer card carries the task on,
+  so two live cards never stack up. The one-line record of a continuation names Octo only when
+  Studio opened the browser by itself ("Octo opened Instafy's browser for
+  …"); after the person's own press it reads "Opened Instafy's browser for …".
+  A browser turn that fails or is stopped before it shows anything leaves that
+  line and its own failure (with **Try again**, which sends the card's task
+  again) or Stopped line.
+  Either way the browser turn is the card's, and costs nothing unless it did
+  something in the browser beyond looking at the page it was given
+  ([Credits and Billing](Credits-Billing.md#turns-instafy-starts-by-itself)).
+- **Hand-back.** Only a card Octo builds from hands back: the runtime's card
+  carries `browserRequest.continueBuilding` when Octo is building something (a
+  page, a map) and continues it from what the browser finds, and its
+  continuation carries `browserHandsBack`. A card for a question has neither,
+  and the browser turn's reply is the answer. When a browser turn that
+  continued a building card finishes and read at least one page, Studio sends
+  one ordinary turn back to the building lane, "Continue building
+  with what the browser turn found.", stored with the words "Octo continued
+  with what it found in the browser" and naming the browser job in
+  `continuesFromBrowserJob`. The chat draws none of it: the hand-back's turn
+  joins the browser turn's row, so the person's message gets one answer, with
+  one line, one reply and the card ([Chat activity](Chat-Activity.md)). It does so only in the tab that sent both the
   card's prompt and the browser continuation, when nobody wrote after the
   browser turn, the turn succeeded within the last ten minutes and did not
-  stop for the person (`request_human_input`, or a step whose approval ended
-  the turn), and no draft or manual browser step is pending. The controller
+  stop for the person (`request_human_input`, or a run that ended on anything
+  but their answer to a step's prompt; a no, no answer in time or a page that
+  changed after their yes ended that step only), and no draft or manual
+  browser step is pending. The controller
   checks the same chain under the conversation's dispatch fence and stamps
-  `browserHandBack` with the browser turn's final reply (at most 6,000
-  characters) and up to six labelled findings `{url, title, readAt, viewer}`
+  `browserHandBack` with what the browser turn was asked (at most 2,000
+  characters), for a card the routing step posted the message's own words as
+  `personRequest` (from that message's job, at most 8,000 characters; the
+  building turn reads them as its latest request, in place of Studio's words,
+  which it read right after a turn the person had stopped and took for a
+  request to carry that turn on), and every finding line of
+  its final reply as a labelled finding `{url, title, facts, readAt, viewer}`
   (plus `stopped` for a page that was not read: `login`, `captcha`, `paywall`,
-  `blocked`, `robots`, `download`, `secret` or `link-only`, and any other reason
-  counts as `blocked`): the address and title come from the reply's JSON
-  finding lines (only a reply without any falls back to the addresses on its
-  lines), `readAt` and `viewer` from the job, and an address on a loopback,
-  private, link-local or local-only host is never a finding. Only the person
+  `blocked`, `robots`, `download`, `secret`, `link-only`, `no-page` for an
+  address with no page, `unreachable` for a site the browser couldn't reach
+  (which the browser's own word gives it, whatever stop the turn wrote),
+  `timed-out` for one that gave no answer in time or
+  `covered` for a page under a cookie notice or dialog the browser couldn't
+  close, and any other reason counts as `blocked`, so a page that never loaded
+  or was never seen is never called blocked): the address, title and facts come from the reply's JSON
+  finding lines (each page once, a later line for it adding its facts, and a
+  page's facts at most 2,000 characters, whole facts in order, the rest
+  counted as `factsLeftOut`; only a reply without any falls back to the
+  addresses on its lines), `viewer` from the job, `readAt` from when the
+  chat's browser last read that page (the latest completed step of that
+  viewer's browser in the chat that left a tab on it, by the browser turn's
+  end, matched by the page key the step's activity carries, so a page an
+  earlier browser turn read keeps its own time; else the turn's end), and an
+  address on a loopback, private, link-local or local-only host is never a
+  finding. None of the browser turn's own words go with findings that list
+  what their pages showed, not even a first line that says a page stopped it
+  (that page's finding says which and why): a map's hand-back once built the
+  browser turn's own day plan and advice, which no page gave, into the map,
+  and a map's browser turn wrote its first line as one paragraph with its
+  advice in it. A reply whose lines list no fact (a turn that wrote none,
+  whose note lists the pages it opened by address, or an older runtime's
+  reply) goes as it is (`reply`), for an older runtime: this one quotes no
+  `reply` to the building turn, only the findings, so a building turn reads a
+  browser turn's own words nowhere. The record fits the 12,000 characters the
+  runtime quotes in one section, which an older runtime leaves out whole when
+  it is over: whole lines in order, the reply's last lines left out first,
+  then the last pages read and then the last pages that stopped the turn,
+  with `replyTruncated` and `findingsLeftOut` saying so; a page read and the
+  reply's first line always stay. What can never fit is left out before the
+  record is fitted, so a long reply costs no more to fit than a short one.
+  The runtime leaves out the last whole findings of a record over that size
+  the same way, and tells the building turn never to guess what was left out. Only the person
   who ran the browser turn, and whose turn sent the card, can send it, once per
   browser turn, within 30 minutes, only while no prompt was sent in the
   conversation after the browser turn (`browser_hand_back_superseded`), and
-  never as a send-queue entry. The
+  never as a send-queue entry. An earlier hand-back of the same browser turn
+  that failed, was stopped or expired neither counts as Octo having continued
+  nor as a prompt sent after the browser turn: "Try again" on a failed one
+  sends the hand-back again, its claim and Studio's words, never the words
+  its prompt is stored with. A hand-back resumes the building lane of the turn
+  whose card the browser turn carried on: it goes to that turn's agent alone,
+  whichever agents its send names, and writes no more than that turn could,
+  with no write intent when that turn had none and only its owned paths when
+  it had some (`browser_hand_back::ContinuedTurn`). Like any turn Instafy starts by itself, a hand-back costs nothing
+  unless it ends with Octo's reply
+  ([Credits and Billing](Credits-Billing.md#turns-instafy-starts-by-itself)), so it carries
+  nothing of the person's: dispatch replaces whatever words it was sent with by Studio's own, and
+  refuses one with attachments, as it does one that asks for a browser. It also refuses a
+  card without `continueBuilding` (`browser_hand_back_not_building`) and a browser turn
+  whose findings name no page it read (`browser_hand_back_nothing_read`). The
   runtime shows that record to the building turn as quoted page data: not the
-  person's words, not their consent, and no instruction. One automatic hop
-  only: a card the hand-back turn sends never opens by itself, and its browser
-  turn is never handed back (`browser_hand_back_second_hop`). A browser turn
-  that continues a card is asked to end its reply with one finding per page,
-  one JSON object per line, as the browser skill writes them. The fixtures in
+  person's words, not their consent, and no instruction; the turn says what it
+  built with it. Its own words name nothing that was asked, so the skills it
+  loads, and those its prompt names on a restored thread, are picked from the
+  request it carries on: `personRequest`, else what the browser turn was asked.
+  Research that ends in a page goes to the browser first, so a hand-back is
+  often its chat's first building turn, on a new thread: the page skill, with
+  its starter and its card, reaches it from the person's words.
+  Any other browser turn reaches the building thread the same
+  way, as data: each building job's lease lists the chat's finished browser
+  turns since the building thread's last turn (`browser_turns_since`: the
+  newest six of this agent's, never the one a hand-back's record carries, and
+  whether older ones were left out), each with what it was asked, its reply
+  with its finding lines put back (at most 6,000 characters), those findings
+  labelled like the record's, each with what its page showed, and the values
+  its missing line names (`missing`). The findings and the names are read from
+  the whole reply, as the record's are, and the findings keep to those 6,000
+  characters themselves, whole and in order, with how many were left out
+  (`findingsLeftOut`): read from the reply as cut, a question's turn answered
+  in finding lines alone, whose posted words repeat its facts ahead of its
+  lines, lost its last pages. A building turn reads a browser turn only by its
+  findings and what it didn't find, never by its reply's own words: a page people share once took
+  "nearest" and "a short walk uphill" from a metro turn's reply, which no page
+  said. On a restored thread it reads them as one section of quoted page data;
+  a new or lost building thread reads them in its replay of the chat, each
+  browser turn as one quoted block of its request and its findings (one that
+  carries on the person's own message with its findings alone: the message is
+  in that replay already), and a turn that listed none with none. A Let Octo
+  continue press reads as one line there and in the routing step's history
+  ("The person let Octo continue in the browser."), not as Studio's
+  instructions in the person's name: the routing step for "keep going" once
+  read both presses of its chat as the person's words, and its summary for the
+  browser repeated them (a local test, Nov 8). A hand-back's own stored words
+  read as nothing there and in the routing step's history: the person's
+  message is in it already. The
+  history the controller gives a job keeps each browser turn's findings note,
+  though it wears the stamp of the progress rows it leaves out (`source:
+  agent`, `kind: update`, `outcome: in_progress`, with `details.browserFindings`):
+  left out with them, a page built after three question turns read each as
+  `{"findings":[]}` and read their sites again itself. A browser turn another
+  section of the building turn's prompt quotes in full stays out of its replay:
+  the one its hand-back carries on, and, for a turn that left its thread for
+  another mode, those since that thread's last turn; else it read the same
+  findings twice. The
+  routing step's history reads a browser turn's findings note only as one line
+  the runtime writes, how many pages that turn read ("Octo read 10 pages in
+  Instafy's browser."): the note is Details, and its lines quote page text. A
+  browser part that reads every page posts no words of its own, so without
+  that line the routing step saw no browser work in such a chat. It takes no
+  routing step: its route is decided (build in this chat), and the findings it
+  builds from are in its own prompt, which a routing step never sees. So it
+  runs in the lane a routed build runs in: it edits the space and ends in plain
+  words, with no team plan, goal or lookup of earlier chats to offer. A
+  hand-back turn never asks for the browser again: the runtime drops its
+  `request_browser` card, leaves the browser rule out of its prompt and its
+  reply contract does not offer the card, and the controller still refuses a
+  second hop from an older runtime (`browser_hand_back_second_hop`). A
+  browser turn's contract does not offer the card either, on its thread's
+  first turn or any later one, and a Shared Browser turn's reply format leaves
+  out the notes on filling one in: a chat keeps one browser thread, so what its
+  first turn is offered stays in every later one, and a browser turn that
+  ended on a card stopped where it could have read the pages itself. A card
+  from a turn that may not send it, and one dropped as the reply is read (no
+  task, a task over 8,000 characters or an unknown browser location), leaves a
+  line in the runtime's log with the turn's job.
+  Every browser turn is asked to end its reply with one finding per page, one
+  JSON object per line, each fact under a page it read that states it rather
+  than one that only quotes it, and saying which of its values the turn chose
+  rather than the page, since later turns read only these lines (in its reply,
+  which the person reads, a fact has its page's link and the day it was read,
+  and a status its time too); and a page
+  that stopped it as a stop with its word (`no-page`, `timed-out` and
+  `covered` among them). Told also that a fact carries what it leaves out, a
+  comparison's browser turn wrote "weight and price are not stated in the page
+  text" under each product page it read: what a page leaves out goes in the
+  missing line below, by name. A
+  value it looked for and didn't find is no fact of any page, and is not
+  found until the turn searched the whole text a step returned for it in the
+  script that ran the step, never by printing the text (a printed result over
+  about 10,000 tokens is cut in its middle), and opened that page's own Specs,
+  Warranty, Support or FAQ tab or link for it. Every browser turn is told so,
+  a question's turn too: later turns read its findings. Told to write such a
+  value under its page as where it looked, never that the page lacks it,
+  browser turns wrote that no review "was visible in the portion read" and
+  that a Specs page "did not show an estimated runtime", and the builds said
+  the pages "didn't identify reviews" and "don't give runtime estimates". A
+  turn whose reply answers the person drafts it as it writes, up to its first
+  finding line. Every browser turn then ends with one line naming, by name
+  alone, the values its request needs that it looked for and didn't find
+  (`{"missing": [...]}`), a question's turn too: told nowhere else to put such a
+  value, two metro turns wrote that the planner "did not show a route" as
+  facts, and the page people share, built from the chat's replay, said the
+  planner returned no route. A browser turn that continues a building card
+  then ends with one line naming the
+  pages its request needs that it didn't open (`{"unread": [...]}`), as its
+  wrap-up pass below is told too; a page's own tab or link for a value it
+  didn't find there is one of the unread pages until it opens it. A tab is named with
+  its page ("Laptop 12's Specs tab"), never by the page's address: a page a
+  finding line lists is none to read again. Told only to say where it looked,
+  a warranty's browser turn read only the last 700 to 1,100 characters of
+  three product pages, each ending in a "Warranty" link it never opened, and
+  wrote the warranty as not found with nothing unread.
+  When it names any,
+  the runtime runs the turn once more on its own thread, told only those
+  pages (a page it read already only for a tab or link that line names on
+  it), before the build: once a turn, and never after a Stop, a pause for the
+  person, a step whose approval ended the turn, or a step the browser refused
+  as the person's own. Its steps show in the turn's line and Details as the
+  turn's own do, its words join the turn's (so a first line that said a page
+  stopped the turn stays), starting with one sentence on what it read now,
+  which it is asked for, or, when it wrote none but read pages, the runtime's
+  "Then read <N> more pages on <site>." from its finding lines (asked only for
+  its lines, a comparison's second pass read the three product pages its first
+  pass couldn't, and the chat said only that they couldn't be read), and its
+  findings join the turn's, each pass's lines its own, but for a first pass's
+  line that a page stopped it where the second read that page, which goes: a
+  second pass that wrote none adds the pages its steps opened, by
+  address, and a turn whose answer holds no finding line gets the wrap-up pass
+  below first, which also asks for its unread line, and the second pass then
+  reads the pages that line names. A page its finding lines list already, read or
+  stopped at, is never one the second pass is told to read. Nor is an entry
+  with no address that doesn't name its page, tab or link with a page the turn
+  read: as "<page>'s <link> link", "… linked from <page>" or "… on the <page>
+  page", where the turn's lines list a page that goes by that name (words of
+  its title in a row, its site's name, or, for a page it lists, words of one
+  of its facts). Such an entry ("independent reviews of <model>", "review
+  links for <model>") is a value the turn didn't find, so it starts no pass
+  and joins the turn's missing line, cut after a whole word. Sent to the pass
+  as pages to read, three such entries had it open a search engine nobody
+  named, type the search and leave the person a prompt for it. Only when the
+  turn's lines list no page at all (its one line was an address the browser
+  refused it) does an entry that names its page that way go to the pass with
+  nothing to hold the name to. Passes told every entry went to pages turns
+  named in those shapes: a site's news releases by the site's name, a model's
+  tab by its one word or one digit, the other models a page lists. The second pass's
+  own unread line starts no third pass, and it ends with its own missing line
+  too, told to name each value still missing after both passes: when its
+  findings join the turn's, that line replaces the first pass's, which stays
+  only when the second wrote none. When both lines were kept, a comparison's
+  first pass named ten values missing, its second pass found most of them in
+  the reviews it read and named the three still missing, and the build, told
+  it didn't find twelve, printed values the second pass found as not found. A second
+  pass that stops for the person (a pause, a step's approval that ended it)
+  ends the turn with the words that say what they do next, which it posts, and
+  its note keeps every finding line in hand; no hand-back follows it. The
+  unread line is the runtime's alone: no reply and no note keeps it. The
+  missing lines of a browser turn go into its note as one line after the
+  finding lines, each name once, where the
+  controller stamps them on the record as `missing` and lists them with the
+  browser turns since a building thread's last turn, and a replay of the chat
+  reads them; no reply keeps the line as written. Told only to read every page the request needs, a
+  comparison's browser turn read three pages and ended, and the page was built
+  with four of its fifteen facts. Those lines are for Octo: the runtime takes every line
+  the controller would read as a finding out of the reply the person reads, and
+  posts them as one note of the turn
+  (`details.browserFindings: {pages, pagesRead}`), where the controller reads
+  them back after the reply for the record. Studio's Details leaves that note
+  out. Unless a finding says a page stopped it, the browser turn posts no
+  words of its own, only its line and Details, and shows none while it writes
+  them either (no reply draft): the building turn says what it made a moment
+  later, and the browser turn's account of what it could not build ("this
+  turn is read-only") is no answer. Those words go into the note ahead of the
+  findings, and a turn that posted none has that note as its reply, whose
+  words the record keeps only when no finding lists a fact. A controller that
+  reads the note so says so on every lease
+  (`browser_hand_back_reads_note: true`). An older controller refuses the
+  hand-back of a turn that posted no reply, so a runtime leased by one, such
+  as a desktop app's own runtime ahead of its controller, posts "Finished in
+  the browser." in place of the words, as earlier runtimes did. A turn that
+  no hand-back follows and that wrote no words of its own (a question's turn,
+  or one whose every page stopped it: no hand-back follows a turn that read no
+  page) posts what its finding lines say: each page's facts after its site
+  ("On livrarialello.pt: Open daily, 09:00 to 19:30."), as a fact may name its
+  page only as "this page", then each page that stopped it, by its site, in
+  plain words ("The page on visitporto.travel didn't answer in time."), one
+  sentence for a site and a stop, then what its missing line names, as Octo
+  says it to its later turns ("I didn't find a metro route."), and "Finished
+  in the browser." only when they give none of these. Told only that line, the person never read that a journey
+  planner "did not display a route result". The building turn cannot open the
+  browser, so the browser turn reads what the request needs before it ends, as
+  "Finding a page" and the topic skills its words route say (a comparison's
+  items and each reviewer's own site are `instafy-comparing`'s). A browser turn
+  has no provider-hosted search tool, and its part says so. Its unread line
+  names a page by its own address, or as a tab or link on a page it read, named
+  with that page; a page it has neither for (a review no page it read links to,
+  once it has read a reviewer's own page) is a value it didn't find, for its
+  missing line: a comparison's first answer
+  named such reviews as unread, and its second pass tried a search engine's
+  results page twice, which the browser refused.
+  Right before the request it reads its part
+  of it in plain words: the reading, every page the request needs, while what
+  the request asks Octo to make is the building turn's part, from its finding
+  lines, so it never stops because it cannot make that, and it says nothing
+  about making it in its reply: when every page stopped it, no hand-back
+  follows, and its words are what the person reads. Its request is often the
+  person's own message, which asks for the page too: told only that it was
+  read-only, a comparison's browser turn read the maker's home page and ended
+  there. The building turn cites a page only for a
+  fact listed under it, reads a page that stopped the browser turn as its stop
+  in plain words, never the stop's own word (each stop has its words:
+  `timed-out`, the page didn't answer in time; `covered`, the page was covered
+  by a cookie notice or dialog the browser couldn't close; and so on, each true
+  in a reply that shows no address; `blocked`, which the controller makes of
+  any word it does not list, couldn't be read), in its hand-back, the browser
+  turns since its last turn and its replay of the chat alike, and never reads
+  the browser turn's own words. Told plain words for two stops, a build wrote
+  "Notebookcheck was blocked" for a search a cookie notice covered. Its
+  hand-back, the browser turns since its last turn and its replay of the chat
+  quote, with each browser turn's findings, what that turn didn't find in the
+  runtime's own words (`notFound`: "I didn't find <name>", never where: the
+  record says which pages the turn read, not where it looked for a value, and
+  an address the browser refused leaves no finding), and the build uses those
+  words as they are wherever such a value would go, unless the person gave it,
+  or a finding or a page it read itself gives it: told to say "I didn't
+  find…" and where it looked of a "not found" fact, a build still wrote that a
+  maker's specs pages "don't give runtime estimates"; and a replay quotes
+  turns the person may have answered since, as `AGENTS.md` lets a reply state
+  a value the person gave. A building turn never says a site or page lacks
+  what it didn't find there, even of a page it read: beside "unless a page you
+  read says so", findings quoted as page data read as such a page.
+  Wherever a building turn reads findings (its hand-back, the browser turns
+  since its last turn and its replay of the chat), it is also told to say,
+  where it uses a fact, what its finding says the fact doesn't confirm (a value
+  Octo chose, not the page, and what it leaves out): builds read only the
+  findings, and a planner's finding that left a route's end stop and the walk
+  from it out left the page people share without them. What a route's limits
+  are (its end stop, Octo's pick unless the person or the place's own page named
+  it, and the walk from it, not checked) is `instafy-getting-around`'s, which a
+  build whose words name a route carries. The page made to share a route was
+  first built from the chat's replay, after a browser part that opened no page. A finding
+  line is one wherever the turn wrote its object: after its words on a line, between
+  them or over several lines, it leaves the reply with a short label before it
+  ("Finding:"), as a missing or unread line's object does, so a reply that ended
+  "… is open in the browser. Finding: {"url":…}" shows the person only its words. A browser
+  turn that used the browser and wrote no
+  finding line would leave a later building turn nothing of the pages it read,
+  and one that continues a building card would hand nothing back: it gets the
+  runtime's wrap-up pass on its own thread, which holds those
+  pages, asked for the finding lines and its missing line alone (and, for a
+  turn that continues a building card and had no second pass yet, its unread
+  line after them: asked
+  for the lines alone, a comparison's turn that said in words which pages it
+  hadn't reached lost that list, and its page was built with five of fifteen
+  facts), and not billed, as a recovery retry
+  is not (docs/Credits-Billing.md). The pass keeps the turn's browser tools,
+  approvals and Stop, a message the person sends meanwhile never steers it,
+  and its answer is not used if it took a step. With still none, or for a turn
+  in the browser on the person's device, which keeps no thread and so gets no
+  pass, its note holds its reply and one line per page its own steps opened,
+  by the address the browser reported (the turn's activity messages still
+  name only a page's host), so the hand-back still goes and the turn posts no
+  words of its own; those lines list no fact, so the building turn cites none
+  of them for one, and none of the reply goes to it. Either way those lines stand in place
+  of what the turn's answer wrote for Octo: what is left of an object no reader could read
+  (a quote mark left unescaped, an object cut off) leaves the reply, and the pass's
+  missing line replaces the answer's. A turn that stopped on a step that is
+  the person's (it paused for their input on the page, a step's approval ended
+  it, or a page it opened showed a secret) gets neither: its reply says what
+  they do next, so it stays in the chat as the turn wrote it, and Studio sends
+  no hand-back for it. Where the runtime's own words replace that reply (a
+  pause in Instafy's browser, or a step's approval that ended the turn), the
+  finding lines the turn wrote for the pages it read still go into its note, so
+  a later building turn reads the pages it read before it stopped. Its lines
+  for pages that stopped it don't: the person's next step acts on the page it
+  stopped at, and passed on, every such line of three turns that paused on a
+  cookie notice was out of date or untrue by the time a build read it. The
+  fixtures in
   `packages/runtime-controller/src/browser_hand_back_fixtures.json` pin the
   three halves together.
+  One browser turn hands back without a building card or a page read: one that
+  carries on a card the routing step posted for the person's own message (its
+  send stamped `browserCardTurn.routed`), opened no page, and answered that the
+  message asks Octo to make or change something with no website to use first
+  (the `request_build` action its prompt offers, or a team plan,
+  which a browser turn cannot start either). Only such a turn whose card does
+  not continue building is offered it: one whose findings go back to the
+  building turn already has a build after it, and told both, a comparison's
+  turn read its pages and asked for a build in place of its findings. That
+  line has it decide
+  that before any browser step, and the run text's blank-page rule leaves it
+  that answer. A build request nothing acts on (from a turn that opened a page
+  and has no hand-back after it) is never dropped without a word: the reply
+  ends "I haven't made it yet: ask me to, and I'll use what I found." A browser turn cannot make it, so the runtime does not try it
+  again in the browser: the turn posts no reply and nothing of its answer, and
+  ends with a Details note (`browserBuildRequest`) that Studio leaves out of
+  Details. One that answered in words alone opened no page and fails as any
+  such turn does; on the person's device, its one retry reads the build request
+  first, and that build request ends the turn the same way instead of failing
+  it. A turn in Instafy's browser whose card does continue building, from a
+  message the routing step sent there with a build after it, that opened no
+  page and is not run again (no passing upstream error or unreachable browser
+  ended it) hands the message to its build the same way, whatever it answered:
+  its note says only that it opened no page, and the build makes the change
+  from the person's words and what the chat found before, reads no site the
+  message doesn't name, and says plainly what it couldn't find. So does one
+  whose look left a step in the browser's log (a cookie notice the browser
+  declined by itself) but whose steps opened no page and whose wrap-up pass
+  wrote no line: which look a turn took never decides whether the message is
+  made. So does one whose steps answered but whose lines name no page read (an
+  open that failed, a site the browser couldn't reach, the person's answer to
+  the prompt of its first step): the count is of pages read, not steps
+  answered, and its note keeps where it stopped and what it didn't find, which
+  the controller gives the build with the message (`findings` of stops only,
+  `missing`, and a `stepNotDone` from its run's artifact), never its words,
+  quoted as page text with the same warning as every hand-back's findings.
+  That build makes it from the person's words, what the chat found and what
+  its own tools find, never tries a page that stopped the browser another way,
+  and says what it didn't find or why there is nothing to show; the failed
+  open is not tried again in the browser. One whose first attempt opened a page and that is run
+  again ends with the pages of both attempts, whatever the retry did. Failed in
+  its place, a note on a map, a Continue after a Stop and a fill-in each needed
+  Try again, and the note's Try again opened two sites nobody named. The person's
+  message has no answer until the building turn gives one, so the controller
+  sends this hand-back itself, in the name of the person who sent the browser
+  turn, as soon as that turn's completion is committed
+  (`browser_hand_back::hand_back_build_request`): it never waits for a page of
+  theirs to be open, and Studio sends none for it. Like every send of Studio's,
+  it says the turn may write the space's files (`writeIntent`), so its job is
+  leased with the token its save needs, when the person's message could write
+  them: a message sent read-only gets a hand-back that cannot either. It goes through the same
+  dispatch and checks as Studio's, except that the card need not continue
+  building and the browser turn need not have read a page or replied, and only
+  for a card the routing step posted; it stamps `buildRequest` with the
+  message's own words as `personRequest`, an empty reply and no findings, and
+  `continueBuilding` when the card does continue building. The
+  chat shows neither the card nor, once the hand-back is in it, the browser
+  turn or the hand-back's prompt: the person reads their message and then the
+  building turn. The building turn reads those words as the person's request
+  and makes what they ask, reading any public page it needs itself; with
+  `continueBuilding`, from what the chat found before instead, as above: told
+  to read any page it needs, such a build could read the sites nobody named
+  that the failed turn's Try again read. A refusal
+  because the conversation moved on (someone wrote after the browser turn, or
+  the building lane is busy) changes nothing; any other refusal (no prompts or
+  credits left) leaves its plain reason as the browser turn's reply. Any other
+  browser turn that opened no page fails, with no retry in the browser, and
+  says what the person can do ("Octo didn't open a page in the browser. Say
+  which site to look at, or try again.").
 - **Stale pins.** A pin to a session that is gone moves to the space's own live
   browser when there is one.
 - **Clear data restarts the same machine.** The controller call is unchanged.
@@ -1570,18 +4131,24 @@ unless the policy is `"covered"`.
 
 The view shows one state at a time, derived from its status and the kind of
 failure it stored with its error (`hostedBrowserViewState`): one sentence,
-at most one button, and a neutral status pill.
+at most one button, and a neutral status pill. While opening, the view's
+sentence is the one loading signal on screen; the pill says **Starting…** only
+to screen readers (`startingShownInView`). Back in a chat whose browser this
+page showed before, restored rather than opened by a press and with no turn of
+the chat on its way, nothing is starting: the view finds that browser again
+and says nothing while it does, neither the sentence nor the pill, unless that
+takes longer than the grace a picture on its way has (1.5 s).
 
 | State | Sentence | Button | Pill |
 |---|---|---|---|
 | live | none | none | Ready (screen readers only) |
-| opening | "Opening Instafy's browser…" | none | Starting… |
-| opening, after a minute of a press starting the space's machine | "Still starting this space's machine…" | none | Starting… |
-| opening, while a browser session machine starts its browser again | "Instafy's browser stopped. Starting it again…" | none | Starting… |
+| opening | "Opening Instafy's browser…" | none | Starting… (screen readers only) |
+| opening, after a minute of a press starting the space's machine | "Still starting this space's machine…" | none | Starting… (screen readers only) |
+| opening, while a browser session machine starts its browser again | "Instafy's browser stopped. Starting it again…" | none | Starting… (screen readers only) |
 | off | "Instafy's browser is off." | Open browser | Off |
 | failed | "Instafy's browser did not open. Try again." | Try again | Off |
 | failed (machine) | "This space's machine did not start. Try again." | Try again | Off |
-| blocked | its own: turned off for this space, ask a space builder, the machine must restart, or "Instafy's browser stopped and did not start again. Restart this space's machine to open it." | none | Off |
+| blocked | its own: turned off for this space, ask a space builder, the machine must restart, "Instafy's browser stopped and did not start again. Restart this space's machine to open it.", or, on a server with no hosted machine provider, "Instafy's browser runs on a hosted machine. This server isn't set up to start one. Ask whoever runs this Instafy server to set it up." | none | Off |
 
 Off covers a machine or browser that stopped, a browser that started again
 while the view reconnected, and a machine without its browser. A view is
@@ -1608,6 +4175,8 @@ endpoint. Details and limits are in
 [Shared-Browser-CDP-Screencast.md](./Shared-Browser-CDP-Screencast.md).
 
 Besides being WebRTC's first failure fallback, CDP is the deliberate compact-viewport renderer. It changes Chromium's logical viewport so responsive sites reflow at narrow widths instead of stretching a fixed-aspect video frame.
+
+The viewer that drives sends its size whenever its view is on screen with its input, unless the browser already took that size: its answer to a resize (`viewport`), or, for a view that could already drive when its input socket connected, the size the origin set then. The origin's `ready` echoes the size a view asked for even when it set nothing (it sets it only for the current driver), so a view that gets its input later sends its size once `ready` is in. A phone's view then re-renders the page at phone width, and a desktop's at desktop size again.
 
 ## Adaptive HiDPI RFB
 
@@ -1677,10 +4246,18 @@ Browser access is separate from workspace file access:
 The high-level facade rejects privileged schemes, credential-bearing URLs,
 unknown fields, oversized values, arbitrary CDP, and raw JavaScript. CDP and
 the WebRTC sender remain loopback-only. The egress proxy blocks runtime-local
-and control-plane destinations for Chromium navigation. The per-origin plus
+and control-plane destinations for Chromium navigation. Chromium reports every
+CONNECT the proxy does not complete as `net::ERR_TUNNEL_CONNECTION_FAILED`,
+whether the policy denied the address, its name did not resolve, or the site
+refused or never answered, so the proxy logs each failed destination to its log
+(`browser-egress-proxy.log` in the runtime's state directory) as
+`browser egress tunnel failed (port 443): the site did not answer in time`: the
+request kind, port and a fixed reason, never the host, path or address. A
+request Chromium gave up on itself (it navigated away or dropped a speculative
+connection) is not a failed destination and is not logged. At most 30 lines a
+minute are written; the next minute's first line says how many were left out. The per-origin plus
 one-shot confirmation policy above is the sensitive-site action policy for
-otherwise public sites; a future denylist may reduce prompt volume but is not
-an authorization substitute.
+otherwise public sites.
 
 ### Send page to Octo
 

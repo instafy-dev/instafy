@@ -22,6 +22,7 @@ vi.mock("../../../../sdk/instafy", () => ({ controllerClient: {
 vi.mock("../../../../runtime/runtimeMenuShared", () => ({ writeClipboardText: mocks.writeClipboardText }));
 vi.mock("../SharedBrowserProfileStatus", () => ({ SharedBrowserProfileStatus: () => null }));
 import { BrowserSessionModal, CLEAR_SHARED_BROWSER_HOST_DATA_BUSY_NOTE, CLEAR_SHARED_BROWSER_HOST_DATA_CONFIRMATION } from "../BrowserSessionModal";
+import { BrowserLocationOptions } from "../PersonalBrowserSurface";
 import { isBrowserRuntimeClaimActive } from "../../../../runtime/browserRuntimeClaimRegistry";
 import { SHARED_BROWSER_HOST_COPY } from "../sharedBrowserHostAttach";
 import { RUNTIME_DEBUG_STORAGE_KEY } from "../../../../runtime/utils/runtimeDebug";
@@ -34,6 +35,9 @@ const secondId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const entry = (runtimeId: string) => ({ runtimeId, status: "ready", provider: "instafy-cloud", displayName: "Browser session", health: "idle", lastSeenAt: null,
   origin: { originId: `origin-${runtimeId}`, endpoint: "https://origin.test", protocols: ["http"] } });
 const noop = () => {};
+/** A session's row in Browser options, by the name it reads ("Session 2"), current or not. */
+const sessionRow = (name: string) => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"][aria-label="Browser options"] button'))
+  .find((button) => (button.textContent ?? "").replace(/Current$/, "") === name)!;
 
 // Real routing + persisted browser state + production Modal, with only the
 // controller network boundary substituted. Closing unmounts the Modal as ChatPanel does.
@@ -90,12 +94,12 @@ describe("production Shared modal resume selection", () => {
   it("keeps session details and reset in options, dismisses with Escape and restores keyboard focus", async () => {
     mocks.fetchStatus.mockResolvedValue({ runtimes: [entry(firstId)] });
     await render(firstId, true, true);
-    expect(document.querySelector('[data-testid="shared-browser-current-runtime"]')).toBeNull();
+    expect(document.querySelector('[role="dialog"][aria-label="Browser options"] details')).toBeNull();
     expect(document.querySelector('[data-testid="shared-browser-clear-data"]')).toBeNull();
     const trigger = document.querySelector<HTMLButtonElement>('[data-testid="shared-browser-sessions-toggle"]')!;
     await act(async () => { trigger.focus(); trigger.click(); });
     expect(document.querySelector('[role="dialog"][aria-label="Browser options"]')).not.toBeNull();
-    expect(document.querySelector('[data-testid="shared-browser-current-runtime"]')?.closest("details")?.open).toBe(false);
+    expect(document.querySelector<HTMLDetailsElement>('[role="dialog"][aria-label="Browser options"] details')?.open).toBe(false);
     expect(document.querySelector('[data-testid="shared-browser-clear-data"]')?.textContent).toContain("Clear shared browser data");
     await act(async () => document.querySelector<HTMLElement>('[aria-label="Close browser options"]')!.focus());
     await act(async () => {
@@ -107,6 +111,25 @@ describe("production Shared modal resume selection", () => {
     expect(document.activeElement).toBe(trigger);
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
   });
+  it("offers where the browser runs in Browser options, not in the toolbar", async () => {
+    mocks.fetchStatus.mockResolvedValue({ runtimes: [entry(firstId)] });
+    const onModeChange = vi.fn();
+    await act(async () => { root.render(<BrowserSessionModal isOpen onOpenChange={vi.fn()} projectId={projectId}
+      currentUserId="user-1" preferRuntimeId={null} resumeRuntimeId={firstId} onRuntimeIdResolved={onResolved}
+      presentation="docked" fillContainer transportActive canControlBrowser sharedBrowserCapabilitiesResolved={false}
+      locationOptions={<BrowserLocationOptions checked mode="shared" personalAvailable onModeChange={onModeChange} />} />); });
+    expect(document.querySelector('[data-testid="browser-transport-shared"]')).toBeNull();
+    expect(document.querySelector('[data-testid="browser-location-menu"]')).toBeNull();
+    // The toolbar keeps its room: no identity badge where the location menu was either.
+    expect(document.querySelector('[data-testid="browser-identity-badge"]')).toBeNull();
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="shared-browser-sessions-toggle"]')!.click());
+    const options = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Browser options"]')!;
+    expect(options.querySelector('[role="group"][aria-label="Browser location"]')).not.toBeNull();
+    expect(options.querySelector('[data-testid="browser-transport-shared"]')?.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => options.querySelector<HTMLButtonElement>('[data-testid="browser-transport-personal"]')!.click());
+    expect(onModeChange).toHaveBeenCalledExactlyOnceWith("personal");
+  });
+
   it("dismisses a portalled options menu when its retained Browser view becomes hidden", async () => {
     mocks.fetchStatus.mockResolvedValue({ runtimes: [entry(firstId)] });
     await render(firstId);
@@ -130,14 +153,47 @@ describe("production Shared modal resume selection", () => {
     expect(mocks.ensure).not.toHaveBeenCalled();
   });
 
-  it("reveals and focuses the resume link when clipboard copying fails", async () => {
+  // A local test, Nov 8: Browser options listed "Copy resume link",
+  // "Session details" and "Refresh sessions" for anyone to read.
+  it("keeps the resume link, the sessions and their details behind one Advanced row", async () => {
+    mocks.fetchStatus.mockResolvedValue({ runtimes: [entry(firstId)] });
+    await render(firstId, true, true);
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="shared-browser-sessions-toggle"]')!.click());
+    const options = document.querySelector('[role="dialog"][aria-label="Browser options"]')!;
+    const advanced = Array.from(options.querySelectorAll("details"));
+    expect(advanced).toHaveLength(1);
+    expect(advanced[0]!.open).toBe(false);
+    expect(advanced[0]!.querySelector("summary")?.textContent).toBe("Advanced");
+    const outside = (label: string) => Array.from(options.querySelectorAll<HTMLElement>("button, summary"))
+      .filter((control) => (control.getAttribute("aria-label") ?? control.textContent) === label && !advanced[0]!.contains(control));
+    for (const label of ["Copy resume link", "Refresh sessions"]) {
+      expect(outside(label), label).toEqual([]);
+      expect(Array.from(advanced[0]!.querySelectorAll("button")).some((button) =>
+        (button.getAttribute("aria-label") ?? button.textContent) === label), label).toBe(true);
+    }
+    expect(advanced[0]!.contains(sessionRow("Session 1"))).toBe(true);
+    expect(options.textContent).not.toContain("Session details");
+    // A local test, Nov 8: Advanced still named the session by its machine's
+    // id ("Resume Shared session 893a092d-…", "Current session: …"). It reads
+    // by name, and its tick says which one is in use.
+    const named = [advanced[0]!.textContent ?? "", ...Array.from(advanced[0]!.querySelectorAll("[aria-label]"))
+      .map((element) => element.getAttribute("aria-label") ?? "")];
+    expect(named.filter((words) => words.includes(firstId.slice(0, 8)))).toEqual([]);
+    // Reset stays in sight.
+    expect(advanced[0]!.contains(options.querySelector('[data-testid="shared-browser-clear-data"]'))).toBe(false);
+  });
+
+  // The link is an address with the space's and the session's ids: it shows
+  // only to be copied by hand, when copying it failed.
+  it("reveals and focuses the resume link only when clipboard copying fails", async () => {
     mocks.fetchStatus.mockResolvedValue({ runtimes: [entry(firstId)] });
     mocks.writeClipboardText.mockRejectedValue(new Error("Clipboard unavailable"));
     await render(firstId);
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="shared-browser-sessions-toggle"]')!.click());
-    const link = document.querySelector<HTMLInputElement>('[aria-label="Shared Browser resume link"]')!;
-    expect(link.closest("details")?.open).toBe(false);
+    expect(document.querySelector('[aria-label="Shared Browser resume link"]')).toBeNull();
     await act(async () => Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === "Copy resume link")!.click());
+    const link = document.querySelector<HTMLInputElement>('[aria-label="Shared Browser resume link"]')!;
+    expect(link.value).toContain(firstId);
     expect(link.closest("details")?.open).toBe(true);
     expect(document.activeElement).toBe(link);
     expect(link.selectionStart).toBe(0);
@@ -168,7 +224,8 @@ describe("production Shared modal resume selection", () => {
     expect(mocks.ensure).not.toHaveBeenCalled();
     expect(document.querySelector('[data-testid="shared-browser-session-control"]')).toBeNull();
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="shared-browser-sessions-toggle"]')!.click());
-    expect(document.body.textContent).toContain(secondId);
+    expect(sessionRow("Session 2").textContent).toContain("Current");
+    expect(sessionRow("Session 1").textContent).not.toContain("Current");
   });
   it.each([false, true])("distinguishes a failed capability lookup from an incompatible response (%s)", async (unsupported) => {
     mocks.fetchStatus.mockResolvedValue({ runtimes: [entry(firstId)] });
@@ -189,21 +246,96 @@ describe("production Shared modal resume selection", () => {
     mocks.fetchStatus.mockResolvedValue({ runtimes: [entry(firstId)] });
     await render(secondId);
     expect(onResolved).not.toHaveBeenCalled(); expect(mocks.ensure).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain("requested Shared session is not available");
-    await act(async () => document.querySelector<HTMLButtonElement>(`[aria-label="Resume Shared session ${firstId}"]`)!.click());
+    // The browser asked for is gone and the open named no other: Browser
+    // options opens by itself, with the running one and Start new session.
+    const options = () => document.querySelector('[role="dialog"][aria-label="Browser options"]');
+    expect(options()).not.toBeNull();
+    expect(options()?.textContent).toContain("Start new session");
+    // Try again asks for the same browser, so it offers that choice again
+    // instead of the same sentence.
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Close browser options"]')!.click());
+    expect(options()).toBeNull();
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="browser-session-error-retry"]')!.click());
+    expect(options()).not.toBeNull();
+    await act(async () => sessionRow("Session 1").click());
     expect(onResolved).toHaveBeenCalledWith(firstId); expect(mocks.ensure).not.toHaveBeenCalled();
+  });
+  it("announces compact opening progress and lets the participant expand the browser", async () => {
+    vi.stubGlobal("innerHeight", 700);
+    mocks.fetchStatus.mockReturnValue(new Promise(() => {}));
+    await act(async () => root.render(<BrowserSessionModal isOpen onOpenChange={noop} projectId={projectId}
+      currentUserId="user-1" preferRuntimeId={null} resumeRuntimeId={null} presentation="docked" canControlBrowser
+      sharedBrowserCapabilitiesResolved={false} />));
+    const card = container.querySelector('[data-testid="browser-session-collapsed-card"]')!;
+    expect(card).not.toBeNull();
+    expect(card.querySelector('[role="status"]')?.textContent).toBeTruthy();
+    expect(card.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => card.querySelector<HTMLButtonElement>('[aria-label="Open browser fullscreen"]')!.click());
+    expect(document.querySelector('[role="dialog"][aria-label="Browser session"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="browser-session-collapsed-card"]')).toBeNull();
+    expect(mocks.ensure).not.toHaveBeenCalled();
+  });
+  it.each([false, true])("lets compact recovery content determine the stage height (runtime limit: %s)", async limit => {
+    // Inline recovery collapses below 760px; below 620px the whole viewer is fullscreen.
+    vi.stubGlobal("innerHeight", 700);
+    mocks.stop.mockClear();
+    mocks.fetchStatus.mockResolvedValue({ runtimes: [] });
+    const reason = limit
+      ? Object.assign(new Error("Runtime limit reached"), { code: "runtime_limit_reached", details: {
+        activeCount: 1, maxActiveCount: 1, blockerRuntimeId: secondId,
+        blockerProjectLabel: "Another space with a very long name", blockerRuntimeLabel: "Long-running research machine",
+      } })
+      : new Error("provider 'test-cloud' is not configured on this controller");
+    mocks.ensure.mockRejectedValue(reason);
+    await act(async () => root.render(<BrowserSessionModal isOpen onOpenChange={noop} projectId={projectId}
+      currentUserId="user-1" preferRuntimeId={null} resumeRuntimeId={null} presentation="docked" canControlBrowser
+      sharedBrowserCapabilitiesResolved={false} />));
+    const stage = container.querySelector<HTMLElement>('[data-testid="browser-session-stage"]')!;
+    expect(stage).not.toBeNull();
+    expect(stage.style.height).toBe("");
+    expect(stage.classList.contains("overflow-hidden")).toBe(false);
+    expect(stage.querySelector('[data-testid="browser-session-collapsed-card"]')).not.toBeNull();
+    if (limit) {
+      // A machine's own name stays its name.
+      expect(stage.textContent).toContain(
+        "“Long-running research machine” is running in “Another space with a very long name”.",
+      );
+      expect(stage.textContent).toContain("This can interrupt work running there.");
+      expect(mocks.stop).not.toHaveBeenCalled();
+    } else expect(stage.textContent).toContain("Instafy's browser runs on a hosted machine.");
+  });
+  it.each(["Hosted Runtime", null])("says a hosted machine for a blocker stored as %s, with no name of its own", async blockerRuntimeLabel => {
+    vi.stubGlobal("innerHeight", 700);
+    mocks.stop.mockClear();
+    mocks.fetchStatus.mockResolvedValue({ runtimes: [] });
+    mocks.ensure.mockRejectedValue(Object.assign(new Error("Runtime limit reached"), { code: "runtime_limit_reached", details: {
+      activeCount: 1, maxActiveCount: 1, blockerRuntimeId: secondId, blockerProjectId: firstId,
+      blockerProjectLabel: "Other space", blockerRuntimeLabel,
+    } }));
+    await act(async () => root.render(<BrowserSessionModal isOpen onOpenChange={noop} projectId={projectId}
+      currentUserId="user-1" preferRuntimeId={null} resumeRuntimeId={null} presentation="docked" canControlBrowser
+      sharedBrowserCapabilitiesResolved={false} />));
+    const notice = container.querySelector('[data-testid="browser-runtime-limit-notice"]')!;
+    expect(notice).not.toBeNull();
+    expect(notice.textContent).toContain("Hosted machine limit reached");
+    expect(notice.textContent).toContain("This team's hosted machine is already in use.");
+    expect(notice.textContent).toContain("A hosted machine is running in “Other space”.");
+    expect(notice.textContent).not.toMatch(/runtime|Instafy Cloud/i);
+    expect(mocks.stop).not.toHaveBeenCalled();
   });
   it("requires a choice among multiple live sessions instead of taking the first", async () => {
     mocks.fetchStatus.mockResolvedValue({ runtimes: [entry(firstId), entry(secondId)] });
     await render(null);
     expect(onResolved).not.toHaveBeenCalled(); expect(mocks.ensure).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain("Several Shared sessions");
     expect(document.querySelector('[data-testid="browser-session-status"]')?.textContent).toBe("Choose session");
+    // The open named no browser, so the choice is on screen at once: the
+    // pill alone, hidden in compact chrome, would leave no way on.
+    expect(document.querySelector('[role="dialog"][aria-label="Browser options"]')).not.toBeNull();
+    expect(document.body.textContent?.match(/Several Shared sessions/g)).toHaveLength(1);
     expect(document.querySelector('[data-testid="browser-session-state-card"]')).toBeNull();
     expect(document.querySelector('[data-testid="browser-session-error-notice"]')).toBeNull();
     expect(document.querySelector('[role="alert"]')).toBeNull();
-    expect(document.body.textContent?.match(/Several Shared sessions/g)).toHaveLength(1);
-    await act(async () => document.querySelector<HTMLButtonElement>(`[aria-label="Resume Shared session ${secondId}"]`)!.click());
+    await act(async () => sessionRow("Session 2").click());
     expect(onResolved).toHaveBeenCalledWith(secondId);
   });
   it("permits a view-only participant to resume but not create a browser", async () => {
@@ -215,7 +347,8 @@ describe("production Shared modal resume selection", () => {
   it("does not turn failed discovery into a new allocation", async () => {
     mocks.fetchStatus.mockRejectedValue(new Error("offline"));
     await render(null); expect(mocks.ensure).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain("no new browser was started");
+    expect(document.querySelector('[data-testid="shared-browser-session-control"]')).toBeNull();
+    expect(document.body.textContent).toContain("Instafy's browser did not open. Try again.");
   });
 
   it("explains missing browser setup and keeps the original failure for runtime debug", async () => {
@@ -223,8 +356,10 @@ describe("production Shared modal resume selection", () => {
     mocks.ensure.mockRejectedValue(new Error("provider 'test-cloud' is not configured on this controller"));
     await render(null);
     const notice = document.querySelector('[data-testid="browser-session-error-notice"]')!;
-    expect(notice.textContent).toContain("Browsing hasn't been set up for this workspace.");
-    expect(notice.textContent).toContain("Ask your administrator");
+    expect(notice.textContent).toContain("Instafy's browser runs on a hosted machine.");
+    expect(notice.textContent).toContain("This server isn't set up to start one.");
+    expect(notice.textContent).toContain("Ask whoever runs this Instafy server to set it up.");
+    expect(notice.getAttribute("data-view-state")).toBe("blocked");
     // The raw reason is not on screen, only where runtime debug finds it.
     expect(notice.querySelector("details")).toBeNull();
     expect(notice.textContent).not.toContain("is not configured on this controller");
@@ -240,9 +375,8 @@ describe("production Shared modal resume selection", () => {
     } finally {
       window.localStorage.removeItem(RUNTIME_DEBUG_STORAGE_KEY);
     }
-    const previousCalls = mocks.ensure.mock.calls.length;
-    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="browser-session-error-retry"]')!.click());
-    expect(mocks.ensure.mock.calls.length).toBeGreaterThan(previousCalls);
+    // Another try would fail the same way until the server is set up.
+    expect(document.querySelector('[data-testid="browser-session-error-retry"]')).toBeNull();
   });
   it("pins a resolved session through repeated retries even when another browser remains live", async () => {
     mocks.fetchStatus.mockResolvedValue({ runtimes: [entry(firstId)] });
@@ -285,7 +419,7 @@ describe("production Shared modal resume selection", () => {
     expect(onResolved).toHaveBeenLastCalledWith(firstId);
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="shared-browser-sessions-toggle"]')!.click());
     if (action === "chooser") {
-      await act(async () => document.querySelector<HTMLButtonElement>(`[aria-label="Resume Shared session ${secondId}"]`)!.click());
+      await act(async () => sessionRow("Session 2").click());
     } else {
       await act(async () => Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent === "Start new session")!.click());
       expect(mocks.ensure).toHaveBeenCalledTimes(1);

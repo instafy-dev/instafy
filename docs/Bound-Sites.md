@@ -195,8 +195,19 @@ message it sends must be its own rendering, and repeated ids are dropped.
   still the page's: Octo is told so (below). It goes through the composer's own send path to Octo (queued behind a
   busy turn like any message; a conversation that would only record it sends nothing), with `metadata.siteIntent:
   {previewId, askId, intent, label, say?, ref, params, withheld?, coarsened?, confirmed?}`.
-- **Confirm.** An intent with `confirm: true` shows Studio's one-line strip over the frame first ("Send “…” as
-  you?", Send or Cancel; Send is off for 600 ms and nothing has focus), and Send adds `confirmed: true`. Studio
+- **Confirm.** An intent with `confirm: true` shows Studio's nonmodal prompt over the frame first ("Send “…” as
+  you?", Cancel or Send; Send is off for 600 ms and focus stays where it was), and Send adds `confirmed: true`. The
+  complete message wraps, with actions below it at every width. Confirmation and location notices share a
+  pane-contained, scrollable area, so none covers another action even in a short split pane or with a keyboard
+  open. Tab can reach both actions; Escape inside the prompt cancels. Closing returns focus only when the person
+  entered the prompt, and repeated activation cannot send twice. Reloading or loading another document cancels
+  the old document's unsent confirmation; its Send handler cannot dispatch a stale approval.
+  Informational follow notices wait only while still current; they do not obscure a decision or location controls
+  and do not build a backlog of old takeover events. Their three-/four-second reading allowance starts when
+  visible. Location notices allow eight seconds (twelve for blocked access), paused while hovered, focused,
+  clipped, while a confirmation is open, or in a hidden tab. Stop ends location sharing; dismissing or expiring
+  the disclosure only hides that notice. Stop and dismiss return focus to the control the person entered from
+  only if the removed notice still owned focus. Studio
   takes `confirm` from the page, so a page could leave it out; Octo then reads `bound.json` and does not run an
   intent marked `confirm: true` without `confirmed`. No other ask asks for consent: it is visible as the person's
   own message.
@@ -221,11 +232,11 @@ page data. The block says the message line was written from the site's own words
 There is no separate result channel; Octo answers through the site's own files, as the skill says ("When someone asks
 from a site"): it reads `bound.json` (`agent.prompt` is the recipe), adds typed `instafy.records@1` records (`type`,
 `ref`, `attr`, `value`, `prov`) to the intent's `target.records` file and replies in one line. When Studio answers
-`done`, the bind client fetches the site's records again, so the clicker's page shows them; other open pages get them
-on their next load or from `instafy bind command <dir> reload '{}'`, which needs the binder's admin token and so does
-not work from a turn in an isolated workspace.
+`done`, the bind client fetches the site's records again, so the clicker's page shows them; every other open page loads
+them once the turn's change is saved, when the machine sends the site its reload (docs/Chat-Activity.md), so the turn
+sends none of its own.
 
-## 2b. Location and follow mode (the page's half)
+## 2b. Location, follow mode and first draw (the page's half)
 
 Both talk to the host frame with `{source:"instafy-bind"|"instafy-host", v:1, type, payload}` messages, only with a
 frame at an origin the binder lists (§4 Frames) that sent a `layout`. Studio's preview pane is such a host.
@@ -237,6 +248,14 @@ frame at an origin the binder lists (§4 Frames) that sent a `layout`. Studio's 
   at the top, scroll); a follower's copy applies the presenter's. Once a page was given a position, views leave out
   its query, hash and own state unless the presenter shares location (`present.share.location`) or the page says its
   view never holds a position (`follow({locationFree: true})`). A follower never sends its own position.
+- **First draw.** A page that draws its first view after it loads (it fetches its data first) calls
+  `instafyBind.drawsLater()` as it starts and `instafyBind.drawn()` once that view, or the notice saying why it cannot
+  draw, is on the page. Its acknowledgement of the layout then lists `ready`, and `ready` goes to the host once, so
+  Studio's pane goes on saying it is opening the site until then, with the page out of sight under that line, instead
+  of showing what the page shows meanwhile (the starters' placeholder rows and "Loading…"). The starters'
+  `site.start()` calls both, the second on the next frame after that view is on the page, or on a 100 ms timer when no
+  frame comes first: a page out of sight (a hidden tab or pane) gets no frames until it is shown, and the browser may
+  hold its timers for up to about a second.
 
 ## 3. `bound.json`
 
@@ -348,6 +367,13 @@ site (an `index.html` and no `bound.json`) gets the client added to its pages.
 - **`serve --detach`** starts the background binder without the runtime job token or other `CONTROLLER_*` secrets
   (it keeps `CONTROLLER_BASE_URL`), `SUPABASE_*` values or credential-like names other than `--allow-env` names (and
   the owner's login only with `--agent-executor`), because every handler can read the binder's `/proc/<pid>/environ`.
+  It keeps none of the Octo turn's `INSTAFY_TURN_*` values either: it outlives that turn and is no part of it.
+  It reports the site served only once its own binder answers on the port: `__bind/health` names the folder a binder
+  serves and its process to this machine only (a loopback socket and name, never a tunnel's viewer), and `--detach`
+  takes that answer only from the child it started, while that child runs. A binder of this same folder already
+  serving on the port (an earlier `--detach`) is kept: `--detach` says so, names its process and starts no second one.
+  Another server already on the port is never taken for the site: `--detach` fails, saying the port is in use, and
+  stops its child.
 - **Origins and hosts.** A request authenticated only by the cookie must come from the site's own origin (or a
   `--public-url`); `x-forwarded-host` counts only with `--trust-proxy`. With `--no-token` or `--preview` (localhost
   only) the `Host` header must be a name the binder was started for, which stops DNS rebinding.
@@ -389,7 +415,8 @@ site (an `index.html` and no `bound.json`) gets the client added to its pages.
 
 ## 5. What is not here yet
 
-- A structured result channel for asks: Octo writes records into the site's files and reloads open pages (§2a).
+- A structured result channel for asks: Octo writes records into the site's files, and open pages load them once the
+  change is saved (§2a).
 - Ask caps across Studio tabs: one ask at a time holds per tab; the controller's six in ten minutes is kept in each
   controller process's memory.
 - A trusted intent list in Studio: Studio takes an ask's label, `say` and `confirm` from the page (Octo checks

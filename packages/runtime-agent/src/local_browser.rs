@@ -12,8 +12,8 @@ use rmcp::ErrorData as McpError;
 use rmcp::ServiceExt;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, Content, JsonObject, ListToolsResult,
-    PaginatedRequestParams, ServerCapabilities, ServerInfo, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject,
+    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
 };
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 use tokio::process::Child;
@@ -390,8 +390,8 @@ impl LocalBrowserMcpServer {
 }
 
 impl ServerHandler for LocalBrowserMcpServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
             "Observe a public HTTP(S) page in a fresh owner-local headless browser. This capability is read-only and has no saved login state.",
         )
     }
@@ -403,40 +403,57 @@ impl ServerHandler for LocalBrowserMcpServer {
     ) -> impl std::future::Future<Output = std::result::Result<ListToolsResult, McpError>> + Send + '_
     {
         let tools = self.tools.clone();
-        async move {
-            Ok(ListToolsResult {
-                tools: (*tools).clone(),
-                next_cursor: None,
-                meta: None,
-            })
-        }
+        async move { Ok(ListToolsResult::with_all_items((*tools).clone())) }
     }
 
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
         _context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
-    ) -> std::result::Result<CallToolResult, McpError> {
+    ) -> std::result::Result<CallToolResponse, McpError> {
         if request.name.as_ref() != "observe" {
             return Err(McpError::invalid_params(
                 "unknown owner-local browser tool",
                 None,
             ));
         }
-        let parsed = parse_observe_request(request.arguments)
-            .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
-        let _guard = self.execution_lock.lock().await;
-        match execute_observation(&self.config, &self.workspace, parsed).await {
-            Ok(payload) => {
-                let mut result = CallToolResult::success(vec![Content::text(
-                    serde_json::to_string_pretty(&payload).unwrap_or_default(),
-                )]);
-                result.structured_content = Some(payload);
-                Ok(result)
+        // An observation whose arguments it refused failed as any other does, with why in its
+        // structured content too ([`observation_result`]).
+        let parsed = match parse_observe_request(request.arguments) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return Ok(observation_result(Err(anyhow!("{error}"))).into());
             }
-            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
-                "Owner-local browser observation failed: {error:#}"
-            ))])),
+        };
+        let _guard = self.execution_lock.lock().await;
+        Ok(
+            observation_result(execute_observation(&self.config, &self.workspace, parsed).await)
+                .into(),
+        )
+    }
+}
+
+/// An observation's tool result: its payload as the structured content, with one line that
+/// says what it did as the text, or why the observation failed, as the text and as the
+/// structured content's `error.reason`. Codex hands a call made outside a code cell the
+/// structured content alone, and a cell's `text(r)` prints the whole result, so either way the
+/// model reads the observation once, as it did twice when the text was the payload too; and a
+/// cell that prints `r.structuredContent`, as the text of a success tells it to, reads why one
+/// failed, never "undefined" (the Shared Browser's `failed_tool_result`).
+fn observation_result(outcome: Result<JsonValue>) -> CallToolResult {
+    match outcome {
+        Ok(payload) => {
+            let mut result = CallToolResult::success(vec![ContentBlock::text(
+                "Observed the page. Its result is in structuredContent.",
+            )]);
+            result.structured_content = Some(payload);
+            result
+        }
+        Err(error) => {
+            let reason = format!("Owner-local browser observation failed: {error:#}");
+            let mut result = CallToolResult::error(vec![ContentBlock::text(reason.clone())]);
+            result.structured_content = Some(json!({ "error": { "reason": reason } }));
+            result
         }
     }
 }
@@ -944,6 +961,7 @@ pub fn mcp_environment(config: &LocalBrowserConfig, workspace: &Path) -> HashMap
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp_test_wire::{McpWire, wire_result};
 
     fn write_executable(path: &Path) {
         std::fs::write(path, b"test executable").unwrap();
@@ -953,6 +971,50 @@ mod tests {
             let mut permissions = path.metadata().unwrap().permissions();
             permissions.set_mode(0o755);
             std::fs::set_permissions(path, permissions).unwrap();
+        }
+    }
+
+    /// A failed observation says only the first line of what failed: Playwright's errors carry a
+    /// stack and a call log of every retry, in terminal colours and naming the page's markup, as
+    /// a Shared Browser step's did when a click waited out Playwright's timeout. A wait Playwright
+    /// gave up on says so in words.
+    #[test]
+    fn a_failed_observation_never_carries_playwrights_call_log() {
+        let modules = tempfile::tempdir().unwrap();
+        let playwright = modules.path().join("playwright");
+        std::fs::create_dir_all(&playwright).unwrap();
+        std::fs::write(
+            playwright.join("index.js"),
+            r#"module.exports = { chromium: { launch: async () => {
+  const error = new Error(process.env.FAKE_FAILURE === "timeout"
+    ? "page.goto: Timeout 30000ms exceeded.\nCall log:\n\u001b[2m  - navigating to \"https://example.com/\", waiting until \"load\"\u001b[22m"
+    : "page.goto: net::ERR_CONNECTION_RESET at https://example.com/\nCall log:\n\u001b[2m  - navigating to \"https://example.com/\"\u001b[22m");
+  if (process.env.FAKE_FAILURE === "timeout") error.name = "TimeoutError";
+  throw error;
+} } };"#,
+        )
+        .unwrap();
+        for (failure, words) in [
+            (
+                "timeout",
+                "The page did not answer in time, so nothing was observed.\n",
+            ),
+            (
+                "reset",
+                "page.goto: net::ERR_CONNECTION_RESET at https://example.com/\n",
+            ),
+        ] {
+            let output = std::process::Command::new("node")
+                .arg("-e")
+                .arg(OBSERVER_SCRIPT)
+                .arg(json!({ "url": "https://example.com/", "observations": [] }).to_string())
+                .env(PLAYWRIGHT_PATH_ENV, &playwright)
+                .env(PROXY_URL_ENV, "http://127.0.0.1:9/")
+                .env("FAKE_FAILURE", failure)
+                .output()
+                .expect("run the observer");
+            assert!(!output.status.success(), "{failure}");
+            assert_eq!(String::from_utf8_lossy(&output.stderr), words, "{failure}");
         }
     }
 
@@ -1212,5 +1274,118 @@ mod tests {
         let mut valid = PNG_SIGNATURE.to_vec();
         valid.extend_from_slice(b"bounded test payload");
         assert!(validate_png_bytes(&valid).is_ok());
+    }
+    /// A server whose observations can only fail: no browser program is at these paths.
+    fn server_without_a_browser(workspace: &Path) -> LocalBrowserMcpServer {
+        let missing = workspace.join("missing");
+        LocalBrowserMcpServer::new(
+            LocalBrowserConfig {
+                node_path: missing.join("node"),
+                playwright_path: missing.join("playwright"),
+                chromium_path: missing.join("chromium"),
+                egress_proxy_path: missing.join("egress-proxy"),
+            },
+            workspace.to_path_buf(),
+        )
+    }
+
+    #[tokio::test]
+    async fn mcp_wire_offers_only_observe_and_refuses_any_other_call() {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut wire = McpWire::connect(server_without_a_browser(workspace.path())).await;
+        assert_eq!(
+            wire.initialized["result"],
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "rmcp", "version": "3.5.1" },
+                "instructions": "Observe a public HTTP(S) page in a fresh owner-local headless browser. This capability is read-only and has no saved login state.",
+            }),
+            "{}",
+            wire.initialized
+        );
+        let listed = wire.request("tools/list", json!({})).await;
+        let tools: JsonValue = serde_json::from_str(include_str!(
+            "../tests/fixtures/mcp/local_browser_tools.json"
+        ))
+        .unwrap();
+        assert_eq!(listed["result"], tools, "{listed:#}");
+        // A tool the browser doesn't offer is no observation.
+        let answer = wire.call("navigate", json!({})).await;
+        assert_eq!(
+            answer["error"],
+            json!({ "code": -32602, "message": "unknown owner-local browser tool" }),
+            "{answer}"
+        );
+        assert!(answer.get("result").is_none(), "{answer}");
+        // An observation whose arguments it refused failed as any other does, with why in its
+        // text and its structured content: a protocol error reaches a code cell with none, and a
+        // cell that prints `r.structuredContent` reads "undefined".
+        let answer = wire.call("observe", json!({ "observations": [] })).await;
+        assert!(answer.get("error").is_none(), "{answer}");
+        let reason = "Owner-local browser observation failed: observe requires a URL string";
+        assert_eq!(
+            answer["result"],
+            json!({
+                "content": [{ "type": "text", "text": reason }],
+                "structuredContent": { "error": { "reason": reason } },
+                "isError": true,
+            }),
+            "{answer}"
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_wire_answers_an_observation_beside_its_payload_or_with_why_it_failed() {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut wire = McpWire::connect(server_without_a_browser(workspace.path())).await;
+        let failed = wire
+            .call(
+                "observe",
+                json!({
+                    "url": "https://example.com/",
+                    "observations": [{ "name": "heading", "selector": "h1", "text": true }],
+                }),
+            )
+            .await;
+        let reason = "Owner-local browser observation failed: failed to launch the browser egress proxy: No such file or directory (os error 2)";
+        assert_eq!(
+            failed["result"],
+            json!({
+                "content": [{ "type": "text", "text": reason }],
+                "structuredContent": { "error": { "reason": reason } },
+                "isError": true,
+            }),
+            "{failed}"
+        );
+
+        // The observation once, as the structured content, and one line that says what it did.
+        let payload = json!({
+            "url": "https://example.com/",
+            "title": "Example Domain",
+            "observations": [{ "name": "heading", "text": "Observed heading text" }],
+        });
+        let observed = wire_result(observation_result(Ok(payload.clone()))).await;
+        assert_eq!(
+            observed,
+            json!({
+                "content": [{
+                    "type": "text",
+                    "text": "Observed the page. Its result is in structuredContent.",
+                }],
+                "structuredContent": payload,
+                "isError": false,
+            })
+        );
+        let result: codex_protocol::mcp::CallToolResult =
+            serde_json::from_value(observed).expect("a result Codex reads");
+        // A cell's `text(r)` prints the whole result (Codex's `code_mode_result`: the result
+        // without `_meta`), and a call outside a cell gets the structured content alone.
+        let cell = serde_json::to_string(&result).expect("the cell's result");
+        assert_eq!(cell.matches("Observed heading text").count(), 1, "{cell}");
+        assert_eq!(
+            result.as_function_call_output_payload().body.to_text(),
+            Some(payload.to_string())
+        );
     }
 }

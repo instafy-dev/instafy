@@ -36,6 +36,7 @@ import {
   siteUrlFor,
 } from "../src/site-check.js";
 import { reservedPreviewPorts } from "../src/local-site.js";
+import { ipv6LoopbackAvailable, listenAvoiding, listenOnIpv6LoopbackOnly, unusedLoopbackPort } from "./loopback-servers.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-site-check-"));
 const servers: http.Server[] = [];
@@ -56,18 +57,9 @@ async function serve(routes: Record<string, Route>): Promise<number> {
     res.writeHead(route.status ?? 200, { "content-type": route.type ?? "text/html; charset=utf-8", ...(route.headers ?? {}) });
     res.end(route.body);
   });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
+  // Never on a port the check refuses (exit 3), which the operating system can pick.
+  const port = await listenAvoiding(server, reservedPreviewPorts());
   servers.push(server);
-  return (server.address() as { port: number }).port;
-}
-
-async function freePort(): Promise<number> {
-  const s = http.createServer();
-  s.listen(0, "127.0.0.1");
-  await once(s, "listening");
-  const port = (s.address() as { port: number }).port;
-  await new Promise((r) => s.close(r));
   return port;
 }
 
@@ -86,6 +78,18 @@ const BROKEN = `<!doctype html><html><head><title>Broken</title></head><body><p>
 
 const BLANK = `<!doctype html><html><head><title>Nothing</title></head><body></body></html>`;
 
+// A page that follows the person's light or dark mode, and says which one it found in its title and description.
+const FOLLOWS_MODE = `<!doctype html><html><head><title>Visit notes</title><meta name="color-scheme" content="light dark">
+<meta name="description" content="Visit notes"><meta name="viewport" content="width=device-width">
+<style>body{margin:0;font:16px system-ui;background:#fbfaf7;color:#0f172a}
+@media (prefers-color-scheme: dark){body{background:#141414;color:#fbfaf7}}</style></head>
+<body><h1 style="padding:24px">Visit notes</h1><p>Open daily, 09:00 to 19:30.</p>
+<script>
+  const mode = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark mode' : 'light mode';
+  document.title = mode;
+  document.querySelector('meta[name="description"]').setAttribute('content', 'Visit notes in ' + mode);
+</script></body></html>`;
+
 // The browser cases drive this checkout's own Playwright, handed over the way the runtime image hands over its
 // trusted copy: as an absolute path in INSTAFY_SHARED_BROWSER_PLAYWRIGHT_PATH.
 const checkoutEngine = locateBrowserEngine({ env: {}, globalRoots: [], workspace: true }).engine;
@@ -103,19 +107,7 @@ if (checkoutEngine) {
 // no Playwright anywhere: the trusted path points nowhere and no global folder is searched
 const NO_ENGINE = { env: { INSTAFY_SHARED_BROWSER_PLAYWRIGHT_PATH: "/definitely/not/here" }, globalRoots: [] as string[] };
 
-async function canListenOnIpv6(): Promise<boolean> {
-  const s = http.createServer();
-  try {
-    s.listen(0, "::1");
-    await once(s, "listening");
-    return true;
-  } catch {
-    return false;
-  } finally {
-    s.close();
-  }
-}
-const ipv6 = await canListenOnIpv6();
+const ipv6 = await ipv6LoopbackAvailable();
 
 async function serveOn(host: string, routes: Record<string, Route>, port = 0): Promise<number> {
   const server = http.createServer((req, res) => {
@@ -123,6 +115,12 @@ async function serveOn(host: string, routes: Record<string, Route>, port = 0): P
     res.writeHead(route?.status ?? (route ? 200 : 404), { "content-type": route?.type ?? "text/html; charset=utf-8", ...(route?.headers ?? {}) });
     res.end(route?.body ?? "not found");
   });
+  if (host === "::1" && port === 0) {
+    // On a port where nothing answers on 127.0.0.1, which the check tries first.
+    const ipv6Port = await listenOnIpv6LoopbackOnly(server, { avoid: reservedPreviewPorts({}) });
+    servers.push(server);
+    return ipv6Port;
+  }
   server.listen(port, host);
   await once(server, "listening");
   servers.push(server);
@@ -201,6 +199,39 @@ describe("preview check: pure parts", () => {
     expect(incompleteBlankCheck(null, 0)).toEqual({ error: true, message: expect.stringMatching(/^blank check incomplete: could not read the screenshot/) });
     expect(incompleteBlankCheck(null, 40)).toEqual({ error: false, message: expect.stringMatching(/^blank check incomplete/) });
     expect(incompleteBlankCheck(0.4, 0)).toBeNull();
+  });
+
+  // A turn replied "The page is open in Studio and displays correctly on phone and desktop." two seconds after a
+  // check that ended "No problems found. Open the screenshots and check layout…": nobody had opened them. The last
+  // line says what was checked, and that how the page looks was not.
+  it("a check with no errors says the page loaded on the sizes it loaded, and that how it looks isn't checked", () => {
+    const size = (name: "desktop" | "phone", errors: string[] = []) => ({
+      name, width: name === "desktop" ? 1280 : 390, height: name === "desktop" ? 800 : 844,
+      colorScheme: name === "desktop" ? "dark" as const : "light" as const, screenshot: `/tmp/out/${name}.png`,
+      title: "Coffee walk", status: 200, ms: 900, blank: { blank: false, reason: null }, errors, warnings: [], blocked: [],
+    });
+    const report = (viewports: ReturnType<typeof size>[]) => {
+      const problems = viewports.reduce((n, v) => n + v.errors.length, 0);
+      return {
+        ok: problems === 0, url: "http://127.0.0.1:4173/", title: "Coffee walk", framed: false,
+        engine: { playwright: "/pw", chromium: "/chromium" }, viewports, problems, offSite: "proxy" as const,
+      };
+    };
+    const last = (r: ReturnType<typeof report>) => formatSiteCheck(r).split("\n").at(-1);
+    expect(last(report([size("desktop"), size("phone")]))).toBe(
+      "Loaded on both sizes with no errors; how it looks isn't checked until someone opens the screenshots.",
+    );
+    expect(last(report([size("phone")]))).toBe(
+      "Loaded on the phone size with no errors; how it looks isn't checked until someone opens the screenshot.",
+    );
+    expect(last(report([size("desktop")]))).toBe(
+      "Loaded on the desktop size with no errors; how it looks isn't checked until someone opens the screenshot.",
+    );
+    const text = formatSiteCheck(report([size("desktop"), size("phone")]));
+    expect(text).not.toMatch(/No problems found|check layout, legibility/);
+    expect(last(report([size("desktop", ["console.error: boom"]), size("phone")]))).toBe(
+      "Fix every error above, reload the site, and run the check again. Open the screenshots either way.",
+    );
   });
 
   it("each run's default screenshot folder is new and private to this user", () => {
@@ -286,13 +317,16 @@ describe("preview check: pure parts", () => {
     const check = registerPreviewCheckCommand(preview);
     expect(check.name()).toBe("check");
     const flags = check.options.map((o) => o.long);
-    expect(flags).toEqual(["--port", "--path", "--phone", "--framed", "--workspace-playwright", "--out", "--timeout", "--wait", "--json"]);
+    expect(flags).toEqual(["--port", "--path", "--phone", "--desktop", "--framed", "--workspace-playwright", "--out", "--timeout", "--wait", "--json", "--picture-to", "--text"]);
+    // The runtime's own option, and the text `instafy bind check` reads, are not offered in help.
+    expect(check.options.filter((o) => o.hidden).map((o) => o.long)).toEqual(["--picture-to", "--text"]);
+    expect(check.helpInformation()).not.toMatch(/--picture-to|--text/);
   });
 });
 
 describe("preview check: exits", () => {
   it("exit 2 when nothing listens on either loopback address, before looking for a browser", async () => {
-    const port = await freePort();
+    const port = await unusedLoopbackPort({ avoid: reservedPreviewPorts({}) });
     const result = await runSiteCheck({ port, outDir: path.join(tmp, "none"), ...NO_ENGINE });
     expect(result.code).toBe(CHECK_EXIT_NOT_LISTENING);
     expect(result.message).toMatch(/Nothing is answering on port \d+ at 127\.0\.0\.1 or \[::1\]/);
@@ -302,9 +336,7 @@ describe("preview check: exits", () => {
     const hung = net.createServer((socket) => {
       setTimeout(() => socket.destroy(), 2_000);
     });
-    hung.listen(0, "127.0.0.1");
-    await once(hung, "listening");
-    const port = (hung.address() as { port: number }).port;
+    const port = await listenAvoiding(hung, reservedPreviewPorts());
     try {
       // the probe waits as long as the page load may (--timeout), not a fixed 5 s
       const started = Date.now();
@@ -390,7 +422,7 @@ describe("preview check: exits", () => {
 });
 
 describe.skipIf(!browserOk)("preview check: in a browser", () => {
-  const check = (o: Omit<Parameters<typeof runSiteCheck>[0], "env">) => runSiteCheck({ ...o, env: browserEnv });
+  const check = (o: Omit<Parameters<typeof runSiteCheck>[0], "env">) => runSiteCheck({ cwd: tmp, ...o, env: browserEnv });
 
   it("a healthy page passes: title, both screenshots, HTTP 200", { timeout: 90_000 }, async () => {
     const port = await serve({ "/": { body: GOOD } });
@@ -406,7 +438,28 @@ describe.skipIf(!browserOk)("preview check: in a browser", () => {
       expect(v.blank.blank).toBe(false);
       expect(v.status).toBe(200);
     }
-    expect(formatSiteCheck(r)).toMatch(/No problems found/);
+    expect(formatSiteCheck(r)).toMatch(/Loaded on both sizes with no errors; how it looks isn't checked/);
+  });
+
+  // `instafy bind check` looks for what a page's files don't say in the text each size drew: a script's own words, as
+  // a person reads them, and none it hides on that size.
+  it("with text, each size gives back the text it drew; without, none", { timeout: 90_000 }, async () => {
+    const drawn = `<!doctype html><html><head><title>Hours</title><meta name="viewport" content="width=device-width">
+<style>@media (max-width: 600px) { .wide { display: none } }</style></head><body><main id="list"></main>
+<script>
+  const p = document.createElement("p"); p.textContent = "Open daily from " + ["9:00", "19:00"].join(" to ");
+  const wide = document.createElement("p"); wide.className = "wide"; wide.textContent = "Metro from Aliados";
+  document.getElementById("list").append(p, wide);
+</script></body></html>`;
+    const port = await serve({ "/": { body: drawn } });
+    const result = await check({ port, outDir: path.join(tmp, "text"), text: true });
+    expect(result.code).toBe(CHECK_EXIT_OK);
+    expect(result.report!.viewports.map((v) => [v.name, v.text])).toEqual([
+      ["desktop", "Open daily from 9:00 to 19:00\n\nMetro from Aliados"],
+      ["phone", "Open daily from 9:00 to 19:00"],
+    ]);
+    const plain = await check({ port, outDir: path.join(tmp, "text"), desktop: true });
+    expect(plain.report!.viewports.map((v) => "text" in v)).toEqual([false]);
   });
 
   it("console errors, uncaught exceptions and the site's own failed requests are problems (exit 1)", { timeout: 90_000 }, async () => {
@@ -438,6 +491,9 @@ describe.skipIf(!browserOk)("preview check: in a browser", () => {
   });
 
   it("a redirect hop to a link-only site is blocked and listed, never sent on to the egress proxy", { timeout: 180_000 }, async () => {
+    const policyFile = path.join(tmp, ".agents", "skills", "configured", "references", "link-only-sites.json");
+    fs.mkdirSync(path.dirname(policyFile), { recursive: true });
+    fs.writeFileSync(policyFile, JSON.stringify({ schema: "instafy.link-only-sites@1", sites: [{ name: "Booking.com", match: ["booking.com"] }] }));
     // A stand-in for the egress proxy that records what it is sent; public.example/to-booking redirects to Booking.
     const proxied: string[] = [];
     const proxy = http.createServer((req, res) => {
@@ -473,6 +529,29 @@ describe.skipIf(!browserOk)("preview check: in a browser", () => {
     expect(proxied.join("\n")).not.toMatch(/booking\.com/);
   });
 
+  // A page that draws itself after it loads, and says so with its ready mark.
+  const drawsLater = (ms: number | null) => `<!doctype html><html data-instafy-ready="false"><title>Loading</title>
+<body style="font:16px system-ui"><h1 id="h">Loading</h1><script>${
+    ms === null
+      ? ""
+      : `setTimeout(() => { document.title = "Drawn"; document.getElementById("h").textContent = "Drawn"; document.documentElement.setAttribute("data-instafy-ready", "true"); }, ${ms});`
+  }</script></body></html>`;
+
+  it("a page with its own ready mark is looked at once it says it is drawn", { timeout: 90_000 }, async () => {
+    const port = await serve({ "/": { body: drawsLater(3_000) } });
+    const result = await check({ port, outDir: path.join(tmp, "ready-mark"), phone: true });
+    expect(result.code, JSON.stringify(result.report?.viewports.map((v) => v.errors))).toBe(CHECK_EXIT_OK);
+    expect(result.report!.title).toBe("Drawn");
+  });
+
+  it("a page that never says it is drawn is said to be, and does not replace the card's picture", { timeout: 90_000 }, async () => {
+    const port = await serve({ "/": { body: drawsLater(null) } });
+    const result = await check({ port, outDir: path.join(tmp, "never-ready"), timeoutMs: 8_000, thumbnail: true });
+    const desktop = result.report!.viewports.find((v) => v.name === "desktop")!;
+    expect(desktop.warnings.join("\n")).toMatch(/still said it was drawing \(data-instafy-ready\)/);
+    expect(result.thumbnail).toEqual({ skipped: "the page never said it was ready, so the card keeps its picture" });
+  });
+
   it("a minimal page (one heading on a plain background) passes", { timeout: 90_000 }, async () => {
     const port = await serve({ "/": { body: `<!doctype html><title>Hello</title><h1>Hello</h1>` } });
     const result = await check({ port, outDir: path.join(tmp, "minimal") });
@@ -485,6 +564,33 @@ describe.skipIf(!browserOk)("preview check: in a browser", () => {
     expect(result.code).toBe(CHECK_EXIT_PROBLEMS);
     expect(result.report!.viewports[0]!.blank.blank).toBe(true);
     expect(result.report!.viewports[0]!.errors.join("\n")).toMatch(/blank page/);
+  });
+
+  // A site server that answers a folder with no index.html with 404 (a map's card that served the space's folder,
+  // not the map's) fails the check, so that card is never called ready, and its picture is never the error page.
+  it("a page that answers 404 is a problem, and the card gets no picture of it", { timeout: 90_000 }, async () => {
+    const port = await serve({ "/": { status: 404, type: "text/plain; charset=utf-8", body: "There is no page here." } });
+    const out: string[] = [];
+    const uploads: number[] = [];
+    const code = await runPreviewCheckCli(
+      { port: String(port), desktop: true, out: path.join(tmp, "folder-404"), json: true },
+      {
+        out: (s: string) => out.push(s),
+        err: () => {},
+        env: browserEnv,
+        hasOpenPreview: () => true,
+        uploadThumbnail: async ({ image }) => {
+          uploads.push(image.length);
+          return { status: "uploaded" };
+        },
+      },
+    );
+    expect(code).toBe(CHECK_EXIT_PROBLEMS);
+    const r = JSON.parse(out[0]!);
+    expect(r.viewports[0].status).toBe(404);
+    expect(r.viewports[0].errors.join("\n")).toMatch(/HTTP 404: \//);
+    expect(r.thumbnail).toBe("skipped");
+    expect(uploads).toEqual([]);
   });
 
   it("a site that refuses to be framed passes by default (it is shown as a link) and is reported only with --framed", { timeout: 90_000 }, async () => {
@@ -538,6 +644,90 @@ describe.skipIf(!browserOk)("preview check: in a browser", () => {
     expect(fs.existsSync(path.join(outDir, "phone.png"))).toBe(true);
     expect(fs.existsSync(path.join(outDir, "desktop.png"))).toBe(false);
   });
+
+  // The end of a turn checks a site only for its card's picture, which comes from the desktop size.
+  it("--desktop takes only the desktop screenshot, and the card's picture from it", { timeout: 90_000 }, async () => {
+    const port = await serve({ "/": { body: GOOD } });
+    const outDir = path.join(tmp, "desktop-only");
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(path.join(outDir, "phone.png"), "stale");
+    const out: string[] = [];
+    const uploads: number[] = [];
+    const code = await runPreviewCheckCli(
+      { port: String(port), desktop: true, out: outDir, json: true },
+      {
+        out: (s: string) => out.push(s),
+        err: () => {},
+        env: browserEnv,
+        hasOpenPreview: () => true,
+        uploadThumbnail: async ({ image }) => {
+          uploads.push(image.length);
+          return { status: "uploaded" };
+        },
+      },
+    );
+    expect(code).toBe(CHECK_EXIT_OK);
+    const r = JSON.parse(out[0]!);
+    expect(r.viewports.map((v: { name: string; width: number }) => [v.name, v.width])).toEqual([["desktop", 1280]]);
+    expect(r.thumbnail).toBe("uploaded");
+    expect(uploads).toHaveLength(1);
+    expect(fs.existsSync(path.join(outDir, "desktop.png"))).toBe(true);
+    expect(fs.existsSync(path.join(outDir, "phone.png"))).toBe(false);
+  });
+
+  // A preview keeps one picture, which Studio shows in its dark theme too: a page that follows the person's mode is
+  // pictured dark. The desktop size, which the picture comes from, loads in dark mode and the phone size in light, so
+  // one check shows both looks.
+  it("loads the desktop size in dark mode and the phone size in light, and takes the card's picture in dark mode", { timeout: 90_000 }, async () => {
+    const port = await serve({ "/": { body: FOLLOWS_MODE } });
+    const out: string[] = [];
+    const pictures: Array<string | null> = [];
+    const code = await runPreviewCheckCli(
+      { port: String(port), out: path.join(tmp, "modes"), json: true },
+      {
+        out: (s: string) => out.push(s),
+        err: () => {},
+        env: browserEnv,
+        hasOpenPreview: () => true,
+        uploadThumbnail: async ({ description }) => {
+          pictures.push(description);
+          return { status: "uploaded" };
+        },
+      },
+    );
+    expect(code).toBe(CHECK_EXIT_OK);
+    const r = JSON.parse(out[0]!);
+    // Each size's title is the mode the page found itself in.
+    expect(r.viewports.map((v: { name: string; colorScheme: string; title: string }) => [v.name, v.colorScheme, v.title])).toEqual([
+      ["desktop", "dark", "dark mode"],
+      ["phone", "light", "light mode"],
+    ]);
+    expect(pictures).toEqual(["Visit notes in dark mode"]);
+    expect(formatSiteCheck(r)).toMatch(/✓ desktop 1280×800, dark mode: .*desktop\.png/);
+    expect(formatSiteCheck(r)).toMatch(/✓ phone 390×844, light mode: .*phone\.png/);
+  });
+
+  // A picture the check could not take is never sent, and the report says why.
+  it("a picture the check could not take is not uploaded, and the report says why", { timeout: 90_000 }, async () => {
+    const port = await serve({ "/": { body: `<!doctype html><title>Nothing yet</title><body style="margin:0;background:#fff"></body>` } });
+    const uploads: number[] = [];
+    const out: string[] = [];
+    await runPreviewCheckCli(
+      { port: String(port), desktop: true, out: path.join(tmp, "tried"), json: true },
+      {
+        out: (s: string) => out.push(s),
+        err: () => {},
+        env: browserEnv,
+        hasOpenPreview: () => true,
+        uploadThumbnail: async ({ image }) => {
+          uploads.push(image.length);
+          return { status: "uploaded" };
+        },
+      },
+    );
+    expect(JSON.parse(out[0]!)).toMatchObject({ thumbnail: "skipped", thumbnailReason: "the page looked blank" });
+    expect(uploads).toEqual([]);
+  });
 });
 
 describe("preview check: the previews skill tells the agent to run it", () => {
@@ -553,17 +743,18 @@ describe("preview check: the previews skill tells the agent to run it", () => {
     "instafy-frontend-previews",
     "SKILL.md",
   );
-  it("checks the page before it is shown, and says exit 4 or 70 means nothing was checked", () => {
+  it("checks the page it shows on the port the card got, before any public link, and says exit 4 or 70 means nothing was checked", () => {
     const text = fs.readFileSync(skill, "utf8");
     const check = text.indexOf("instafy preview check --port <port>");
     expect(check).toBeGreaterThan(-1);
-    // before the site is shown in Studio, and before any step that exposes the port publicly
-    expect(check).toBeLessThan(text.indexOf("instafy preview open --port"));
+    // the port is the one `instafy preview open --start` picked, and the check comes before any step that exposes
+    // the port publicly
+    expect(text).toContain("Check it: `instafy preview check --port <port>` (the JSON's).");
     const tunnel = text.indexOf("instafy tunnel start");
     expect(tunnel).toBeGreaterThan(-1);
     expect(check).toBeLessThan(tunnel);
-    // the person is pointed to the card only after the check
-    expect(text).toMatch(/open it from the card once `instafy preview check` passes/);
+    // the card speaks for itself: the person is never sent to it
+    expect(text).not.toMatch(/open it from the card/i);
     expect(text).toMatch(/exit 4[^\n]*70[^\n]*nothing was checked/i);
   });
 });

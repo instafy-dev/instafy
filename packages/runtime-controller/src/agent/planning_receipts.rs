@@ -38,7 +38,7 @@ pub(super) async fn store(
     let Some(row) = transaction
         .query_opt(
             "select run_id, prompt_id, payload, leased_by_runtime_id, lease_attempts,
-                summary, error_message, planning_receipt_state
+                summary, error_message, planning_receipt_state, status
          from agent_jobs
          where id = $1 and project_id = $2 and status in ('completed', 'failed')
            and planning_receipt_state is not null
@@ -68,7 +68,6 @@ pub(super) async fn store(
     let run_id: Option<Uuid> = row.get("run_id");
     let payload: JsonValue = row.get("payload");
     let provider = extract_provider_from_metadata(proxy_metadata);
-    let credit_snapshot = extract_credit_snapshot(proxy_metadata);
     if let Some(run_id) = run_id {
         let conversation_state = extract_provider_conversation_state(proxy_metadata);
         // The controller's dispatch/refusal result remains authoritative. A
@@ -79,7 +78,6 @@ pub(super) async fn store(
             &job_id,
             provider.as_deref(),
             conversation_state.as_ref(),
-            credit_snapshot.as_ref(),
             row.get::<_, Option<String>>("summary").as_deref(),
             row.get::<_, Option<String>>("error_message").as_deref(),
             artifacts.as_array().map(Vec::len),
@@ -94,17 +92,41 @@ pub(super) async fn store(
             .and_then(JsonValue::as_str)
             .and_then(|id| Uuid::parse_str(id).ok())
     });
-    let credit_org_id = if let Some(usage) = extract_turn_usage_from_artifacts(artifacts) {
+    // A turn Instafy started by itself whose plan was refused ended without
+    // a reply: its tokens are not billed, and its reserve goes back when it
+    // left the person nothing else, if the refusal could not give it back
+    // (crate::system_turns). A plan that went out was its reply, billed below
+    // as any turn's.
+    let system_turn_without_reply = crate::system_turns::system_turn_of(&payload).is_some()
+        && row.get::<_, String>("status") == "failed";
+    // Its web searches are charged with its tokens, or alone when it has no
+    // `turn.completed` to reconcile (see agent_complete).
+    let usage = extract_turn_usage_from_artifacts(artifacts);
+    let web_search = extract_web_search_usage_from_artifacts(artifacts);
+    let credit_org_id = if system_turn_without_reply {
+        crate::system_turns::give_back_reserve_without_reply(
+            transaction,
+            &claims.project_id,
+            &job_id,
+            run_id,
+            prompt_id,
+            runtime_id,
+            &payload,
+        )
+        .await?
+    } else if usage.is_some() || web_search.is_some() {
         reconcile_completion_usage(
             state,
             transaction,
             &claims.project_id,
+            &job_id,
             &payload,
             run_id,
             prompt_id,
             runtime_id,
             provider.as_deref(),
             usage,
+            web_search,
         )
         .await?
     } else {

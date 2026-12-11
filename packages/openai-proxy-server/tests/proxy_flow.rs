@@ -205,6 +205,129 @@ struct ControllerStub {
     /// predates the field.
     pinned_model: Option<String>,
     upstream_base: String,
+    /// The controller's check before a managed job's searches
+    /// (runtime-controller `managed_web_search`): one message for every job.
+    web_searches: Arc<Mutex<WebSearchStub>>,
+}
+
+/// What the stub controller's web search check keeps.
+#[derive(Debug)]
+struct WebSearchStub {
+    /// `MANAGED_AI_NATIVE_WEB_SEARCH`: off refuses every search.
+    switch_on: bool,
+    /// The message's limit.
+    limit: u64,
+    /// What each check took, by its id, less the searches that did not run.
+    taken: Vec<(String, u64)>,
+    /// (job id, searches asked) of each check, its id, and (job id, ran) of
+    /// each settle.
+    claims: Vec<(String, u64)>,
+    claim_ids: Vec<String>,
+    settled: Vec<(String, u64)>,
+    /// How many checks are answered `undecided` first, as for a background
+    /// check whose answer has not reached the controller yet.
+    undecided: usize,
+    /// How many checks take their searches and then answer with an error, as
+    /// a controller whose answer is lost.
+    lost_answers: usize,
+}
+
+impl WebSearchStub {
+    /// The searches the message has used.
+    fn used(&self) -> u64 {
+        self.taken.iter().map(|(_, searches)| searches).sum()
+    }
+}
+
+impl Default for WebSearchStub {
+    fn default() -> Self {
+        Self {
+            switch_on: true,
+            limit: 2,
+            taken: Vec::new(),
+            claims: Vec::new(),
+            claim_ids: Vec::new(),
+            settled: Vec::new(),
+            undecided: 0,
+            lost_answers: 0,
+        }
+    }
+}
+
+async fn controller_web_search_claim_stub(
+    State(stub): State<ControllerStub>,
+    headers: HeaderMap,
+    AxumJson(body): AxumJson<Value>,
+) -> impl IntoResponse {
+    let expected = format!("Bearer {LEASE_BEARER}");
+    if headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        != Some(expected.as_str())
+    {
+        return (StatusCode::UNAUTHORIZED, AxumJson(json!({})));
+    }
+    let asked = body["searches"].as_u64().unwrap_or(0);
+    let claim_id = body["claimId"].as_str().unwrap_or_default().to_string();
+    let mut searches = stub.web_searches.lock().expect("web search log");
+    searches.claims.push((
+        body["jobId"].as_str().unwrap_or_default().to_string(),
+        asked,
+    ));
+    searches.claim_ids.push(claim_id.clone());
+    if !searches.switch_on {
+        return (
+            StatusCode::OK,
+            AxumJson(json!({"granted": 0, "limit": searches.limit, "refused": "off"})),
+        );
+    }
+    if searches.undecided > 0 {
+        searches.undecided -= 1;
+        return (
+            StatusCode::OK,
+            AxumJson(json!({"granted": 0, "limit": searches.limit, "refused": "undecided"})),
+        );
+    }
+    // The same check again takes nothing more.
+    let taken = searches
+        .taken
+        .iter()
+        .find(|(id, _)| *id == claim_id)
+        .map(|(_, taken)| *taken);
+    let granted = match taken {
+        Some(taken) => taken.min(asked),
+        None => {
+            let granted = asked.min(searches.limit.saturating_sub(searches.used()));
+            searches.taken.push((claim_id, granted));
+            granted
+        }
+    };
+    if searches.lost_answers > 0 {
+        searches.lost_answers -= 1;
+        return (StatusCode::BAD_GATEWAY, AxumJson(json!({})));
+    }
+    let mut answer = json!({"granted": granted, "limit": searches.limit});
+    if granted < asked {
+        answer["refused"] = json!("used");
+    }
+    (StatusCode::OK, AxumJson(answer))
+}
+
+async fn controller_web_search_settle_stub(
+    State(stub): State<ControllerStub>,
+    AxumJson(body): AxumJson<Value>,
+) -> impl IntoResponse {
+    let ran = body["ran"].as_u64().unwrap_or(0);
+    let claim_id = body["claimId"].as_str().unwrap_or_default().to_string();
+    let mut stored = stub.web_searches.lock().expect("web search log");
+    match stored.taken.iter().position(|(id, _)| *id == claim_id) {
+        Some(index) => stored.taken[index].1 = stored.taken[index].1.min(ran),
+        None => stored.taken.push((claim_id, 0)),
+    }
+    stored
+        .settled
+        .push((body["jobId"].as_str().unwrap_or_default().to_string(), ran));
+    StatusCode::NO_CONTENT
 }
 
 #[derive(Clone, Default)]
@@ -234,6 +357,9 @@ struct UpstreamStub {
     audio: Arc<Mutex<Vec<String>>>,
     /// The body of each audio request that reached the provider, as sent.
     audio_bodies: Arc<Mutex<Vec<Vec<u8>>>>,
+    search_body_gate: Arc<tokio::sync::Notify>,
+    search_body_dropped: Arc<AtomicUsize>,
+    hold_search_body: Arc<std::sync::atomic::AtomicBool>,
 }
 
 async fn controller_lease_stub(
@@ -306,6 +432,7 @@ async fn controller_lease_stub(
                 "credentialId": credential_id,
                 "kind": "codex_auth_json",
                 "accessToken": BYO_CHATGPT_STUB_TOKEN,
+                "accountId": "chatgpt-account-stub",
                 "provider": "openai",
                 "defaultModel": "gpt-5.6-sol",
                 "leaseExpiresInSeconds": 60,
@@ -522,6 +649,7 @@ type Stack = (
 );
 
 /// Which proxy a stack runs.
+#[derive(Clone, Copy)]
 enum StackProxy<'a> {
     /// No static credentials (RemoteDynamic), the hosted sidecar.
     Dynamic,
@@ -589,11 +717,45 @@ async fn spawn_stack_with_service_tier_endpoints(
     proxy: StackProxy<'_>,
     service_tier_endpoints: Option<&str>,
 ) -> Result<Stack> {
+    spawn_stack_with_settings(
+        managed_key,
+        pinned_model,
+        require_credential_claim,
+        proxy,
+        &[(
+            "PROXY_PLATFORM_SERVICE_TIER_ENDPOINTS",
+            service_tier_endpoints,
+        )],
+    )
+    .await
+}
+
+/// The proxy settings a stack sets: each is unset unless a caller of
+/// [`spawn_stack_with_settings`] names it.
+const STACK_SETTINGS: [&str; 3] = [
+    "PROXY_PLATFORM_SERVICE_TIER_ENDPOINTS",
+    "PROXY_MANAGED_NATIVE_WEB_SEARCH",
+    "PROXY_MANAGED_WEB_SEARCH_MODEL",
+];
+
+/// As [`spawn_stack`], with the proxy settings in `settings` (from
+/// [`STACK_SETTINGS`]) set to their values.
+async fn spawn_stack_with_settings(
+    managed_key: Option<&str>,
+    pinned_model: Option<&str>,
+    require_credential_claim: bool,
+    proxy: StackProxy<'_>,
+    settings: &[(&str, Option<&str>)],
+) -> Result<Stack> {
     let upstream = UpstreamStub::default();
     let (upstream_addr, upstream_guard) = spawn_router(
         Router::new()
             .route(UPSTREAM_RESPONSES_PATH, post(upstream_responses_stub))
             .route(UPSTREAM_CHATGPT_PATH, post(upstream_chatgpt_stub))
+            .route(
+                "/backend-api/codex/alpha/search",
+                post(native_search_tests::upstream_search_stub),
+            )
             .route("/v1/audio/speech", post(upstream_audio_stub))
             .route("/v1/audio/transcriptions", post(upstream_audio_stub))
             .with_state(upstream.clone()),
@@ -605,6 +767,7 @@ async fn spawn_stack_with_service_tier_endpoints(
         managed_key: managed_key.map(str::to_string),
         pinned_model: pinned_model.map(str::to_string),
         upstream_base: format!("http://{upstream_addr}"),
+        web_searches: Arc::new(Mutex::new(WebSearchStub::default())),
     };
     let (controller_addr, controller_guard) = spawn_router(
         Router::new()
@@ -613,6 +776,14 @@ async fn spawn_stack_with_service_tier_endpoints(
                 get(controller_lease_stub),
             )
             .route("/healthz", get(controller_health_stub))
+            .route(
+                "/internal/managed-web-search/claim",
+                post(controller_web_search_claim_stub),
+            )
+            .route(
+                "/internal/managed-web-search/settle",
+                post(controller_web_search_settle_stub),
+            )
             .with_state(controller.clone()),
     )
     .await?;
@@ -651,7 +822,7 @@ async fn spawn_stack_with_service_tier_endpoints(
     };
     let controller_base_url = format!("http://{controller_addr}");
     let chatgpt_endpoint = format!("http://{upstream_addr}{UPSTREAM_CHATGPT_PATH}");
-    let env = vec![
+    let mut env = vec![
         EnvGuard::set("CODEX_PROXY_CHATGPT_ENDPOINT", Some(&chatgpt_endpoint)),
         EnvGuard::set("PROXY_PINNED_MODEL", static_pinned_model),
         EnvGuard::set(
@@ -667,11 +838,14 @@ async fn spawn_stack_with_service_tier_endpoints(
             "PROXY_REQUIRE_CREDENTIAL_CLAIM",
             require_credential_claim.then_some("1"),
         ),
-        EnvGuard::set(
-            "PROXY_PLATFORM_SERVICE_TIER_ENDPOINTS",
-            service_tier_endpoints,
-        ),
     ];
+    for name in STACK_SETTINGS {
+        let value = settings
+            .iter()
+            .find(|(setting, _)| *setting == name)
+            .and_then(|(_, value)| *value);
+        env.push(EnvGuard::set(name, value));
+    }
     let (proxy_addr, proxy_guard) = spawn_proxy(static_credentials).await?;
 
     Ok((
@@ -1587,16 +1761,10 @@ async fn the_proxy_default_tools_never_carry_web_search() -> Result<()> {
 
 #[tokio::test]
 #[serial]
-async fn web_search_never_reaches_openai_on_any_lease() -> Result<()> {
-    // OpenAI's hosted web search is off for every kind of AI: Lite (the
-    // managed lease, pinned, or self-hosted with PROXY_PINNED_MODEL), the
-    // platform lane before the pin reaches it, a person's own OpenAI key, a
-    // person's own ChatGPT login, and an operator's ChatGPT login. Octo
-    // searches only through Instafy's own command, which keeps link-only
-    // sites link-only; OpenAI's search cannot. Whatever shape the tool takes
-    // (codex's, the preview and dated types, inside a namespace) and wherever
-    // the request carries it (`tools`, `additional_tools`, the proxy's own
-    // default tools with CODEX_ENABLE_WEB_SEARCH set), it never goes upstream.
+async fn hosted_search_requires_a_verified_chatgpt_job_grant() -> Result<()> {
+    // Legacy grants deny search on every lane, including nested tools. A signed
+    // capability is necessary but insufficient: only resolved BYOC ChatGPT
+    // material may use it, never an API key or managed/static credentials.
     let _env = [
         EnvGuard::set("CODEX_ENABLE_WEB_SEARCH", Some("1")),
         EnvGuard::set("CODEX_INCLUDE_APPLY_PATCH_TOOL", None),
@@ -1624,6 +1792,7 @@ async fn web_search_never_reaches_openai_on_any_lease() -> Result<()> {
         "stream": false,
         "input": [
             { "type": "additional_tools", "role": "developer", "tools": tools },
+            { "type": "tool_search_output", "tools": tools },
             {
                 "type": "message",
                 "role": "user",
@@ -1674,36 +1843,77 @@ async fn web_search_never_reaches_openai_on_any_lease() -> Result<()> {
             &platform,
         ),
     ];
-    for (name, proxy, managed_pin, token) in lanes {
-        let (proxy_addr, _controller, upstream, _stack_env, _guards) =
-            spawn_stack(Some(MANAGED_STUB_KEY), managed_pin, false, proxy).await?;
-        let (status, body) = responses_with_tools_through_proxy(proxy_addr, token, &tools).await?;
-        assert_eq!(status, StatusCode::OK, "{name} tools: {body}");
-        let (status, body) =
-            post_through_proxy(proxy_addr, token, "/v1/responses", lite_input_only.clone()).await?;
-        assert_eq!(status, StatusCode::OK, "{name} Lite input: {body}");
-        let (status, body) = responses_through_proxy(proxy_addr, token, "gpt-5.6-sol").await?;
-        assert_eq!(status, StatusCode::OK, "{name} no tools: {body}");
-        let (status, body) = chat_through_proxy(proxy_addr, token).await?;
-        assert_eq!(status, StatusCode::OK, "{name} chat: {body}");
+    for (name, proxy, managed_pin, legacy_token) in lanes {
+        for enabled in [false, true] {
+            let token = if enabled {
+                let credential_id = if name == "own ChatGPT login" {
+                    Some(BYO_CHATGPT_CREDENTIAL_ID)
+                } else if name == "own OpenAI key" {
+                    Some(BYO_CREDENTIAL_ID)
+                } else {
+                    None
+                };
+                let mut claims = json!({"aud":"proxy", "iss":"runtime-controller", "sub":"proxy:project:runtime",
+                    "project_id":"11111111-1111-4111-8111-111111111111", "runtime_id":"22222222-2222-4222-8222-222222222222",
+                    "run_id":RUN_ID, "credential_id":credential_id, "exp":chrono::Utc::now().timestamp() + 300 });
+                claims["native_web_search"] = json!(true);
+                claims["job_id"] = json!("77777777-7777-4777-8777-777777777777");
+                claims["lease_attempt"] = json!(1);
+                encode(
+                    &Header::new(Algorithm::HS256),
+                    &claims,
+                    &EncodingKey::from_secret(SIGNING_SECRET.as_bytes()),
+                )?
+            } else {
+                legacy_token.to_string()
+            };
+            let token = token.as_str();
+            let allow_search = enabled && name == "own ChatGPT login";
+            let (proxy_addr, _controller, upstream, _stack_env, _guards) =
+                spawn_stack(Some(MANAGED_STUB_KEY), managed_pin, false, proxy).await?;
+            let (status, body) =
+                responses_with_tools_through_proxy(proxy_addr, token, &tools).await?;
+            assert_eq!(status, StatusCode::OK, "{name} tools: {body}");
+            let (status, body) =
+                post_through_proxy(proxy_addr, token, "/v1/responses", lite_input_only.clone())
+                    .await?;
+            assert_eq!(status, StatusCode::OK, "{name} Lite input: {body}");
+            let (status, body) = responses_through_proxy(proxy_addr, token, "gpt-5.6-sol").await?;
+            assert_eq!(status, StatusCode::OK, "{name} no tools: {body}");
+            let (status, body) = chat_through_proxy(proxy_addr, token).await?;
+            assert_eq!(status, StatusCode::OK, "{name} chat: {body}");
 
-        let bodies = upstream.bodies.lock().expect("body log").clone();
-        assert_eq!(bodies.len(), 4, "{name}: every request went upstream");
-        for (index, body) in bodies.iter().enumerate() {
-            for list in body_tool_lists(body) {
-                assert!(
-                    !carries_hosted_web_search(list),
-                    "{name}: request {index} sent web search upstream: {list}"
+            let bodies = upstream.bodies.lock().expect("body log").clone();
+            assert_eq!(bodies.len(), 4, "{name}: every request went upstream");
+            for (index, body) in bodies.iter().enumerate() {
+                for list in body_tool_lists(body) {
+                    assert!(
+                        !carries_hosted_web_search(list) || allow_search,
+                        "{name}: request {index} sent web search upstream: {list}"
+                    );
+                }
+            }
+            if allow_search {
+                assert_eq!(
+                    bodies[0]["tools"], tools,
+                    "authorized tools retain search settings"
+                );
+                assert_eq!(
+                    bodies[1]["input"][0]["tools"], tools,
+                    "additional tools retain search"
+                );
+                assert_eq!(
+                    bodies[1]["input"][1]["tools"], tools,
+                    "tool search output retains search"
                 );
             }
+            // Unrelated client tools survive on every lane.
+            assert_eq!(
+                bodies[0]["tools"][0]["name"], "exec_command",
+                "{name}: the client's own tool is forwarded"
+            );
         }
-        // The rest of the request's tools still go upstream: only web search is dropped.
-        assert_eq!(
-            bodies[0]["tools"][0]["name"], "exec_command",
-            "{name}: the client's own tool is forwarded"
-        );
     }
-
     Ok(())
 }
 
@@ -4625,3 +4835,9 @@ async fn chat_upstream_partial_usage_keeps_completed_stream_and_exact_chat_round
     );
     Ok(())
 }
+
+#[path = "proxy_flow/native_search_tests.rs"]
+mod native_search_tests;
+
+#[path = "proxy_flow/managed_search_tests.rs"]
+mod managed_search_tests;

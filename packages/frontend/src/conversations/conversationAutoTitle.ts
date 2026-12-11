@@ -8,11 +8,14 @@ import {
   parseSkillImportMessage,
 } from "./skillCommands";
 
-const DEFAULT_CONVERSATION_TITLE_PATTERN = /^Conversation\s+\d+$/i;
-// The controller's sanitizer caps model titles at the same length.
-const FALLBACK_TITLE_MAX_CHARS = 48;
-const FALLBACK_TITLE_MAX_WORDS = 6;
-// One word ("Hi", "Test", "Yes") tells chats apart worse than their numbers.
+export { NEW_CHAT_TITLE } from "./conversationState";
+// "New chat" until the first prompt names a chat; "Conversation 3" is how
+// older chats were stored before they had a name.
+const DEFAULT_CONVERSATION_TITLE_PATTERN = /^(?:Conversation\s+\d+|New chat)$/i;
+// About one line of a chat list or a tab.
+const FALLBACK_TITLE_MAX_CHARS = 40;
+const TITLE_CUT_MARK = "\u2026";
+// One word ("Hi", "Test", "Yes") says too little to tell chats apart.
 const FALLBACK_TITLE_MIN_WORDS = 2;
 // Where a clause of the opening message ends: at the end of a sentence, or
 // where something that is never echoed (a link, an address, a mention, a
@@ -22,6 +25,9 @@ const REMOVED = "\uE001";
 const CLAUSE_BOUNDARY_PATTERN = /([\uE000\uE001])/;
 const FENCED_CODE_PATTERN = /```[\s\S]*?(?:```|$)/g;
 const URL_PATTERN = /\b(?:https?:\/\/|www\.)\S+/gi;
+// A site's address written without "https://" or "www." ("httpbin.org/forms/post"): a link,
+// not a file path, so it leaves its site's name as a link does.
+const BARE_SITE_LINK_PATTERN = /(?<=^|\s)(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}\/\S*/gi;
 const EMAIL_PATTERN = /[^\s@]+@[^\s@]+\.[^\s@]+/g;
 const MENTION_PATTERN = /(^|\s)@[\w.-]+/g;
 const PATH_PATTERN = /(^|\s)(?:~?\.{0,2}\/(?=\S)|[^\s/]+\/[^\s/]+\/)\S*/g;
@@ -29,8 +35,17 @@ const PATH_PATTERN = /(^|\s)(?:~?\.{0,2}\/(?=\S)|[^\s/]+\/[^\s/]+\/)\S*/g;
 // hyphens inside, and ending punctuation after.
 const PLAIN_WORD_PATTERN = /^[\p{L}\p{M}'\u2019-]*\p{L}[\p{L}\p{M}'\u2019-]*[.,?!:]*$/u;
 const PLAIN_WORD_MAX_CHARS = 20;
+// A count ("3 days", "10 places") or a year ("the 2025 budget"); never a longer
+// number, which may be a card, an account or a code.
+const SMALL_NUMBER_PATTERN = /^(?:\d{1,2}|(?:19|20)\d{2})[.,?!:]*$/;
 // Punctuation standing alone between words ("-", "..."), skipped, not a word.
 const SEPARATOR_PATTERN = /^[-'\u2019.,?!:]+$/;
+// A site's name a title may hold, as a person names a site ("visitlisboa.com",
+// "carris.pt"): plain labels of letters and hyphens, never a path, a query, a
+// port, a sign-in, a number or a name that only works on a local network.
+const TITLE_HOST_PATTERN = /^(?:[a-z](?:[a-z-]{0,30}[a-z])?\.){1,3}[a-z]{2,24}$/;
+const TITLE_HOST_MAX_CHARS = 30;
+const LOCAL_ONLY_HOST_ENDINGS = new Set(["localhost", "local", "internal", "lan", "home", "corp", "test", "invalid", "arpa"]);
 // A message that mentions a secret can hold one in words no pattern tells
 // apart from ordinary ones ("my password is sonnenblume"), so it gets no title.
 const SENSITIVE_TOPIC_PATTERN =
@@ -90,7 +105,14 @@ export function isReusableBlankConversation(
   if (conversation.lifecycleStatus !== "active" || conversation.visibility !== "public") {
     return false;
   }
-  if (conversation.parentConversationId || conversation.threadKind) {
+  if (conversation.parentConversationId || conversation.threadKind || conversation.toolSource) {
+    return false;
+  }
+  // Empty only when its whole history is known to be: a chat loaded from the
+  // controller keeps its history there, and an untitled one is "New chat"
+  // whatever it holds. And only one this person started: in a team space
+  // every member sees the others' chats.
+  if (conversation.hasRemoteMessages || conversation.remoteSummaryPending || conversation.startedByOther) {
     return false;
   }
   if (!isDefaultConversationTitle(conversation.title)) {
@@ -302,25 +324,67 @@ export function isTrailingSmallWord(word: string): boolean {
   return TRAILING_SMALL_WORDS.has(bareWord(word).toLowerCase());
 }
 
-function isPlainWord(word: string): boolean {
-  return PLAIN_WORD_PATTERN.test(word) &&
-    [...word.replace(/[.,?!:]+$/, "")].length <= PLAIN_WORD_MAX_CHARS;
+/** A site's name a title may hold, such as "visitlisboa.com", with ending punctuation after it. */
+function isTitleHost(word: string): boolean {
+  const host = word.replace(/[.,?!:]+$/, "").toLowerCase();
+  if (host.length > TITLE_HOST_MAX_CHARS || !TITLE_HOST_PATTERN.test(host)) {
+    return false;
+  }
+  return !LOCAL_ONLY_HOST_ENDINGS.has(host.slice(host.lastIndexOf(".") + 1));
+}
+
+/** The site a link names ("https://www.visitlisboa.com/en" names "visitlisboa.com"), or null. */
+function titleHostOfLink(link: string): string | null {
+  try {
+    const url = new URL(/^https?:\/\//i.test(link) ? link : `https://${link}`);
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password) {
+      return null;
+    }
+    const host = url.hostname.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
+    return isTitleHost(host) ? host : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
- * A title from the opening message alone, for when the controller has none to
- * give (its model path needs the person's own credential). A `/skills import`
- * line gets its structured title; any other slash command gets none.
+ * A link inside a sentence leaves the site's name it points at ("Open
+ * www.visitlisboa.com and find…" reads "Open visitlisboa.com and find…"), so a
+ * message that names a site still gets a title. A link that opens a sentence,
+ * or whose site has no plain name, is taken out.
+ */
+function markLink(link: string, offset: number, text: string): string {
+  const bare = link.replace(/[)\]}>"'.,;:!?]+$/, "");
+  const ending = link.slice(bare.length).replace(/[^.,;:!?]/g, "");
+  const host = titleHostOfLink(bare);
+  const insideSentence = /[\p{L}\p{N}][,;:]?\s+$/u.test(text.slice(0, offset));
+  return host && insideSentence ? `${host}${ending}` : ` ${REMOVED} `;
+}
+
+function isPlainWord(word: string): boolean {
+  return SMALL_NUMBER_PATTERN.test(word) || (PLAIN_WORD_PATTERN.test(word) &&
+    [...word.replace(/[.,?!:]+$/, "")].length <= PLAIN_WORD_MAX_CHARS);
+}
+
+/**
+ * A chat's name from the first line of its opening message, given as soon as
+ * the message is sent, so a chat is never left with no name (or a number)
+ * while its first turn runs or after it fails. A `/skills import` line gets
+ * its structured title; any other slash command gets none.
  *
- * Links, addresses, mentions, paths and code are taken out first. The title is
- * then the first clause that says something, at most six words and 48
- * characters, made of plain words only: letters in any script, with
- * apostrophes and hyphens inside a word and . , ? ! : after it. It ends before
- * the first word with a digit or any other character, or longer than 20
- * characters, and when that leaves fewer than two words there is no title.
- * A message that mentions a password, PIN, login, secret, token or key, or
- * holds a known key prefix or a long run of mixed letters and digits, gets no
- * title at all.
+ * Links, addresses, mentions, paths and code are taken out first; a link
+ * inside a sentence leaves only the name of its site ("visitlisboa.com"), also
+ * one written without "https://" ("httpbin.org/forms/post"). The
+ * title is then the first clause that says something, cut to about 40
+ * characters at a word, with "…" where it was cut. It is made of plain words:
+ * letters in any script, with apostrophes and hyphens inside a word and
+ * . , ? ! : after it, small numbers (a count up to 99, or a year) and a site's
+ * plain name. It ends before the first
+ * other word (a longer number, a word with a digit or another character, or a
+ * word longer than 20 characters), and when that leaves fewer than two words
+ * there is no title. A message that mentions a password, PIN, login, secret,
+ * token or key, or holds a known key prefix or a long run of mixed letters and
+ * digits, gets no title at all.
  */
 export function getFallbackConversationTitle(message: string): string | null {
   const trimmed = message.trim();
@@ -332,7 +396,8 @@ export function getFallbackConversationTitle(message: string): string | null {
   }
   const marked = trimmed
     .replace(FENCED_CODE_PATTERN, ` ${REMOVED} `)
-    .replace(URL_PATTERN, ` ${REMOVED} `)
+    .replace(URL_PATTERN, markLink)
+    .replace(BARE_SITE_LINK_PATTERN, markLink)
     .replace(EMAIL_PATTERN, ` ${REMOVED} `)
     .replace(MENTION_PATTERN, `$1${REMOVED} `)
     .replace(PATH_PATTERN, `$1${REMOVED} `)
@@ -353,11 +418,11 @@ export function getFallbackConversationTitle(message: string): string | null {
       if (word.length === 0 || SEPARATOR_PATTERN.test(word)) {
         continue;
       }
-      if (!isPlainWord(word)) {
+      if (!isPlainWord(word) && !isTitleHost(word)) {
         endsAtOtherWord = true;
         break;
       }
-      if (words.length === FALLBACK_TITLE_MAX_WORDS || [...words, word].join(" ").length > FALLBACK_TITLE_MAX_CHARS) {
+      if ([...words, word].join(" ").length > FALLBACK_TITLE_MAX_CHARS) {
         cut = true;
         break;
       }
@@ -385,7 +450,11 @@ export function getFallbackConversationTitle(message: string): string | null {
     }
     const title = words.join(" ").replace(/[.!?:;,]+$/, "").trim();
     const sentenceCase = title.charAt(0).toUpperCase() + title.slice(1);
-    return isDefaultConversationTitle(sentenceCase) ? null : sentenceCase;
+    if (isDefaultConversationTitle(sentenceCase)) {
+      return null;
+    }
+    // Cut for length: say so, as a list cuts a long name.
+    return cut ? `${sentenceCase}${TITLE_CUT_MARK}` : sentenceCase;
   }
   return null;
 }

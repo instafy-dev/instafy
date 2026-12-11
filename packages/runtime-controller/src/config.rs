@@ -24,6 +24,7 @@ use crate::model_defaults::{
     default_managed_ai_model_id, default_managed_ai_model_label,
     DEFAULT_MANAGED_AI_CACHED_INPUT_USD_MICROS_PER_1K, DEFAULT_MANAGED_AI_CHAT_REASONING_EFFORT,
     DEFAULT_MANAGED_AI_INPUT_USD_MICROS_PER_1K, DEFAULT_MANAGED_AI_OUTPUT_USD_MICROS_PER_1K,
+    DEFAULT_MANAGED_AI_WEB_SEARCH_USD_MICROS_PER_SEARCH,
 };
 
 /// Supabase-managed Postgres endpoints (including the shared session pooler)
@@ -116,6 +117,24 @@ fn managed_ai_chat_reasoning_effort(configured: Option<&str>) -> Option<String> 
     }
 }
 
+/// The switch that lets managed (Instafy AI) jobs use the AI's own web search.
+pub(crate) const MANAGED_AI_NATIVE_WEB_SEARCH_ENV: &str = "MANAGED_AI_NATIVE_WEB_SEARCH";
+
+/// `MANAGED_AI_NATIVE_WEB_SEARCH`: unset or empty is off. A value that is not
+/// a boolean stops the controller at startup, as the proxy's own switch
+/// (`PROXY_MANAGED_NATIVE_WEB_SEARCH`) stops the proxy, so a typo never
+/// leaves an operator believing search is on, or off.
+fn managed_ai_native_web_search(configured: Option<&str>) -> anyhow::Result<bool> {
+    let value = configured.unwrap_or_default().trim().to_ascii_lowercase();
+    match value.as_str() {
+        "" | "0" | "false" | "no" | "off" => Ok(false),
+        "1" | "true" | "yes" | "on" => Ok(true),
+        _ => anyhow::bail!(
+            "{MANAGED_AI_NATIVE_WEB_SEARCH_ENV} must be a boolean (1/0, true/false, yes/no, on/off)"
+        ),
+    }
+}
+
 /// `SUPABASE_JWKS_ON_DEMAND_INTERVAL_SECONDS`: how soon after a JWKS fetch a
 /// request with an unknown key id may cause another. Anything under the floor
 /// means the default: the interval is what keeps such requests from turning
@@ -149,14 +168,12 @@ impl CredentialEncryptionKey {
     }
 
     #[cfg(test)]
-    #[allow(dead_code)]
     pub(crate) fn for_test(seed: &str) -> Self {
         Self::derive_from_user_token_secret(seed)
     }
 
     /// A fresh random key, for tests that must not depend on any fixed key.
     #[cfg(test)]
-    #[allow(dead_code)]
     pub(crate) fn random_for_test() -> Self {
         Self(rand::random())
     }
@@ -795,7 +812,6 @@ pub struct AppConfig {
     /// Spaces whose own managed machine is launched ready to host Instafy's
     /// browser (`HOSTED_BROWSER_HOST`). Off by default.
     pub hosted_browser_host: HostedBrowserHostPolicy,
-    pub progress_callback_secret: Option<String>,
     pub git_remote_base_url: Option<String>,
     pub git_remote_public_base_url: Option<String>,
     pub git_shards: Vec<String>,
@@ -804,7 +820,7 @@ pub struct AppConfig {
     /// author pseudonyms signed into users' workspace-write tokens. `None`
     /// (unset) mints no author claims, so origins keep their own identity.
     pub author_pseudonym_keys: Option<crate::author_identity::AuthorPseudonymKeyring>,
-    #[allow(dead_code)]
+    #[allow(dead_code)] // Only the binary's browser routes read it; the lib has none.
     pub(crate) browser_turn_rest: Option<crate::browser_turn::BrowserTurnRestConfig>,
     pub sandbox_credit_seed_amount: i32,
     pub sandbox_credit_seed_limit: i32,
@@ -838,7 +854,22 @@ pub struct AppConfig {
     pub managed_ai_input_usd_micros_per_1k: i64,
     pub managed_ai_cached_input_usd_micros_per_1k: i64,
     pub managed_ai_output_usd_micros_per_1k: i64,
+    /// What one web search Instafy AI runs costs, in USD micros
+    /// (`MANAGED_AI_WEB_SEARCH_USD_MICROS_PER_SEARCH`, default 10,000: OpenAI's
+    /// $10 per 1,000 searches). Each is charged this on top of its tokens, at
+    /// the managed rates ([`crate::credits::calculate_managed_ai_web_search_charge`]).
+    pub managed_ai_web_search_usd_micros_per_search: i64,
     pub managed_ai_startup_check: bool,
+    /// `MANAGED_AI_NATIVE_WEB_SEARCH`, off by default: whether a managed
+    /// (Instafy AI) job's proxy grant lets it use the AI's own web search, as
+    /// a person's own ChatGPT login does (see
+    /// [`crate::credentials::managed_job_allows_native_web_search`]), and
+    /// whether the proxy's check before each search lets it run
+    /// (`managed_web_search.rs`): off, the next search on every machine
+    /// is refused, and the jobs running there go on without it. The proxy
+    /// serves those searches only with its own `PROXY_MANAGED_NATIVE_WEB_SEARCH`
+    /// on as well.
+    pub managed_ai_native_web_search: bool,
     /// Controller-owned OpenAI API key for the managed lane. Proxies lease it
     /// through the internal credential-lease route under
     /// [`MANAGED_AI_CREDENTIAL_ID`], so a per-runtime proxy sidecar with no
@@ -861,6 +892,13 @@ pub struct AppConfig {
     pub strict_mode: bool,
     pub dev_isolation_mode: bool,
     pub dev_mode: bool,
+    /// Who may let their agents use their own devices
+    /// (`DEVICE_GRANTS_USER_IDS`): nobody by default.
+    pub device_grants: DeviceGrantUsers,
+    /// Who may send a turn that their own Claude Code carries out on their
+    /// own computer (`CLAUDE_CODE_LANE_USER_IDS`, docs/Local-Engine-Turns.md):
+    /// nobody by default.
+    pub claude_code_lane: ClaudeCodeLaneUsers,
     pub runtime_idle_release_seconds: i64,
     /// Stop a healthy hosted runtime after this many seconds with no user
     /// activity and no leased job. Without this, an abandoned runtime bills
@@ -1097,6 +1135,93 @@ pub(crate) fn working_state_saves_enabled(raw: Option<&str>) -> bool {
             .as_deref(),
         Some("off" | "0" | "false" | "no")
     )
+}
+
+/// Who device grants are on for: nobody, everyone, or only the listed users.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum DeviceGrantUsers {
+    #[default]
+    Nobody,
+    Everyone,
+    Only(Vec<Uuid>),
+}
+
+impl DeviceGrantUsers {
+    /// `DEVICE_GRANTS_USER_IDS`: unset or empty is nobody, `*` everyone, and
+    /// anything else a comma-separated list of user ids. A malformed value is
+    /// logged and means nobody: the switch that turns grants off must never
+    /// keep the controller from starting.
+    pub(crate) fn from_env_value(raw: Option<&str>) -> Self {
+        Self::from_switch_value("DEVICE_GRANTS_USER_IDS", "device grants", raw)
+    }
+
+    /// A switch named `variable` that turns `feature` on for users, read as
+    /// [`Self::from_env_value`] says.
+    fn from_switch_value(variable: &str, feature: &str, raw: Option<&str>) -> Self {
+        match raw.map(str::trim).unwrap_or_default() {
+            "" => Self::Nobody,
+            "*" => Self::Everyone,
+            ids => match ids
+                .split(',')
+                .map(|id| Uuid::parse_str(id.trim()))
+                .collect()
+            {
+                Ok(ids) => Self::Only(ids),
+                Err(_) => {
+                    tracing::error!(
+                        "{variable} must be * or a comma-separated list of user ids; \
+                         {feature} are off for everyone"
+                    );
+                    Self::Nobody
+                }
+            },
+        }
+    }
+
+    /// Whether device grants are on for anyone: the switch for the rules that
+    /// hold whoever the caller is.
+    pub fn on(&self) -> bool {
+        *self != Self::Nobody
+    }
+
+    /// Whether device grants are on for `user_id`.
+    pub fn allow(&self, user_id: Uuid) -> bool {
+        match self {
+            Self::Nobody => false,
+            Self::Everyone => true,
+            Self::Only(user_ids) => user_ids.contains(&user_id),
+        }
+    }
+}
+
+/// The longest message, in characters (Unicode scalar values), that one
+/// local-engine turn carries: the dispatch gate refuses a longer one, and
+/// runtime-agent checks the same limit before it starts `claude`
+/// (docs/Local-Engine-Turns.md 2.2 G5 and 3.9).
+pub const CLAUDE_CODE_LANE_MAX_PROMPT_CHARS: usize = 100_000;
+
+/// Who local-engine turns are on for (docs/Local-Engine-Turns.md 2.11):
+/// nobody, everyone, or only the listed users, as for device grants.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClaudeCodeLaneUsers(pub DeviceGrantUsers);
+
+impl ClaudeCodeLaneUsers {
+    /// `CLAUDE_CODE_LANE_USER_IDS`, read exactly as `DEVICE_GRANTS_USER_IDS`
+    /// is ([`DeviceGrantUsers::from_env_value`]): unset or empty is nobody,
+    /// `*` everyone, anything else a comma-separated list of user ids, and a
+    /// malformed value is logged and means nobody.
+    pub(crate) fn from_env_value(raw: Option<&str>) -> Self {
+        Self(DeviceGrantUsers::from_switch_value(
+            "CLAUDE_CODE_LANE_USER_IDS",
+            "local-engine turns",
+            raw,
+        ))
+    }
+
+    /// Whether local-engine turns are on for `user_id`.
+    pub fn allow(&self, user_id: Uuid) -> bool {
+        self.0.allow(user_id)
+    }
 }
 
 impl AppConfig {
@@ -1402,6 +1527,12 @@ impl AppConfig {
             .ok()
             .map(|value| parse_uuid_list(&value))
             .unwrap_or_default();
+        let device_grants = DeviceGrantUsers::from_env_value(
+            std::env::var("DEVICE_GRANTS_USER_IDS").ok().as_deref(),
+        );
+        let claude_code_lane = ClaudeCodeLaneUsers::from_env_value(
+            std::env::var("CLAUDE_CODE_LANE_USER_IDS").ok().as_deref(),
+        );
         let desktop_release_github_owner = read_first_env(&["DESKTOP_RELEASE_GITHUB_OWNER"]);
         let desktop_release_github_repo = read_first_env(&["DESKTOP_RELEASE_GITHUB_REPO"]);
         let desktop_release_github_token = read_first_env(&["DESKTOP_RELEASE_GITHUB_TOKEN"]);
@@ -1448,11 +1579,6 @@ impl AppConfig {
             _ => 30,
         };
         let hosted_browser_host = HostedBrowserHostPolicy::from_env()?;
-
-        let progress_callback_secret = std::env::var("PROGRESS_CALLBACK_SECRET")
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty());
 
         let git_remote_base_url = read_first_env(&["GIT_REMOTE_BASE_URL"])
             .map(|value| value.trim_end_matches('/').to_string())
@@ -1568,6 +1694,11 @@ impl AppConfig {
                 .ok()
                 .and_then(|raw| raw.parse::<i64>().ok())
                 .unwrap_or(DEFAULT_MANAGED_AI_OUTPUT_USD_MICROS_PER_1K);
+        let managed_ai_web_search_usd_micros_per_search =
+            std::env::var("MANAGED_AI_WEB_SEARCH_USD_MICROS_PER_SEARCH")
+                .ok()
+                .and_then(|raw| raw.trim().parse::<i64>().ok())
+                .unwrap_or(DEFAULT_MANAGED_AI_WEB_SEARCH_USD_MICROS_PER_SEARCH);
         // Platform key served to proxies as the managed credential lease. Kept
         // on the controller only; it never reaches runtime containers.
         // Hosted deployments hand the managed key to the controller as
@@ -1609,6 +1740,16 @@ impl AppConfig {
             .map(|value| value.to_lowercase())
             .map(|value| matches!(value.as_str(), "1" | "true" | "yes" | "on"))
             .unwrap_or(managed_ai_enabled && !dev_mode);
+        let managed_ai_native_web_search = managed_ai_native_web_search(
+            std::env::var(MANAGED_AI_NATIVE_WEB_SEARCH_ENV)
+                .ok()
+                .as_deref(),
+        )?;
+        if managed_ai_native_web_search {
+            tracing::warn!(
+                "{MANAGED_AI_NATIVE_WEB_SEARCH_ENV} is on: managed AI jobs may use the AI's own web search where the proxy allows it; the proxy asks this controller before each search, and each one is charged"
+            );
+        }
 
         let runtime_idle_release_seconds = std::env::var("RUNTIME_IDLE_RELEASE_SECONDS")
             .ok()
@@ -1791,7 +1932,6 @@ impl AppConfig {
             browser_profile_persist_project_ids,
             browser_profile_snapshot_secs,
             hosted_browser_host,
-            progress_callback_secret,
             git_remote_base_url,
             git_remote_public_base_url,
             git_shards,
@@ -1819,7 +1959,9 @@ impl AppConfig {
             managed_ai_input_usd_micros_per_1k,
             managed_ai_cached_input_usd_micros_per_1k,
             managed_ai_output_usd_micros_per_1k,
+            managed_ai_web_search_usd_micros_per_search,
             managed_ai_startup_check,
+            managed_ai_native_web_search,
             managed_ai_openai_api_key,
             tunnel_broker_hook_secret,
             git_event_hook_secret,
@@ -1835,6 +1977,8 @@ impl AppConfig {
             strict_mode,
             dev_isolation_mode,
             dev_mode,
+            device_grants,
+            claude_code_lane,
             runtime_idle_release_seconds,
             runtime_idle_stop_seconds,
             runtime_limit_reclaim_idle_seconds,
@@ -1984,12 +2128,13 @@ mod tests {
     use super::{
         created_admin_user_id, database_pool_size_from_values, find_admin_user_by_email,
         jwks_on_demand_interval_seconds, managed_ai_chat_reasoning_effort,
-        managed_ai_decline_waiver_units, match_admin_users_page, normalize_public_app_url,
-        normalized_admin_user_email, parse_browser_profile_persist_project_ids,
-        published_development_key_warning, resolve_credential_encryption_key,
-        resolve_credential_key_ring, resolve_user_token_secret, working_state_saves_enabled,
-        AdminUserLookup, AdminUsersPage, CredentialEncryptionKey, HostedBrowserHostPolicy,
-        DEV_USER_TOKEN_SECRET,
+        managed_ai_decline_waiver_units, managed_ai_native_web_search, match_admin_users_page,
+        normalize_public_app_url, normalized_admin_user_email,
+        parse_browser_profile_persist_project_ids, published_development_key_warning,
+        resolve_credential_encryption_key, resolve_credential_key_ring, resolve_user_token_secret,
+        working_state_saves_enabled, AdminUserLookup, AdminUsersPage, ClaudeCodeLaneUsers,
+        CredentialEncryptionKey, DeviceGrantUsers, HostedBrowserHostPolicy, DEV_USER_TOKEN_SECRET,
+        MANAGED_AI_NATIVE_WEB_SEARCH_ENV,
     };
     use crate::credential_keys::{
         credential_key_id, CredentialKeySlot, MAX_PREVIOUS_CREDENTIAL_KEYS,
@@ -2032,6 +2177,85 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn device_grants_are_on_for_nobody_everyone_or_the_listed_users() {
+        let (listed, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let users = |raw: &str| DeviceGrantUsers::from_env_value(Some(raw));
+        assert_eq!(
+            DeviceGrantUsers::from_env_value(None),
+            DeviceGrantUsers::Nobody
+        );
+        assert_eq!(users(" "), DeviceGrantUsers::Nobody);
+        assert_eq!(users(" * "), DeviceGrantUsers::Everyone);
+        let only = users(&format!("{listed}, {other}"));
+        assert_eq!(only, DeviceGrantUsers::Only(vec![listed, other]));
+        // A malformed value turns grants off, and never fails the startup.
+        for bad in [
+            "on".to_string(),
+            format!("*,{listed}"),
+            format!("{listed},"),
+            format!("{listed} {other}"),
+        ] {
+            assert_eq!(users(&bad), DeviceGrantUsers::Nobody, "{bad}");
+        }
+
+        assert!(!DeviceGrantUsers::Nobody.on());
+        assert!(!DeviceGrantUsers::Nobody.allow(listed));
+        assert!(DeviceGrantUsers::Everyone.on());
+        assert!(DeviceGrantUsers::Everyone.allow(other));
+        let only = DeviceGrantUsers::Only(vec![listed]);
+        assert!(only.on());
+        assert!(only.allow(listed));
+        assert!(!only.allow(other));
+    }
+
+    /// `CLAUDE_CODE_LANE_USER_IDS` is read exactly like
+    /// `DEVICE_GRANTS_USER_IDS`, and is its own switch: nobody when unset,
+    /// empty or malformed, everyone for `*`, else only the listed users.
+    #[test]
+    fn local_engine_turns_are_on_for_nobody_everyone_or_the_listed_users() {
+        let (listed, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let users = |raw: &str| ClaudeCodeLaneUsers::from_env_value(Some(raw));
+        assert_eq!(
+            ClaudeCodeLaneUsers::from_env_value(None),
+            ClaudeCodeLaneUsers::default()
+        );
+        assert_eq!(
+            ClaudeCodeLaneUsers::default(),
+            ClaudeCodeLaneUsers(DeviceGrantUsers::Nobody)
+        );
+        assert_eq!(users(" "), ClaudeCodeLaneUsers(DeviceGrantUsers::Nobody));
+        assert_eq!(
+            users(" * "),
+            ClaudeCodeLaneUsers(DeviceGrantUsers::Everyone)
+        );
+        assert_eq!(
+            users(&format!("{listed}, {other}")),
+            ClaudeCodeLaneUsers(DeviceGrantUsers::Only(vec![listed, other]))
+        );
+        for bad in [
+            "on".to_string(),
+            "claude-code".to_string(),
+            format!("*,{listed}"),
+            format!("{listed},"),
+            format!("{listed} {other}"),
+        ] {
+            assert_eq!(
+                users(&bad),
+                ClaudeCodeLaneUsers(DeviceGrantUsers::Nobody),
+                "{bad}"
+            );
+            assert!(!users(&bad).allow(listed), "{bad}");
+        }
+
+        assert!(!ClaudeCodeLaneUsers::default().allow(listed));
+        assert!(users("*").allow(other));
+        let only = users(&listed.to_string());
+        assert!(only.allow(listed));
+        assert!(!only.allow(other));
+        assert_eq!(super::CLAUDE_CODE_LANE_MAX_PROMPT_CHARS, 100_000);
     }
 
     #[test]
@@ -2410,6 +2634,40 @@ mod tests {
                 managed_ai_chat_reasoning_effort(Some(unsupported)).as_deref(),
                 Some("medium"),
                 "{unsupported}"
+            );
+        }
+    }
+
+    #[test]
+    fn managed_ai_native_web_search_is_off_unless_turned_on_and_a_typo_stops_startup() {
+        for off in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("0"),
+            Some("false"),
+            Some("No"),
+            Some("off"),
+        ] {
+            assert!(
+                !managed_ai_native_web_search(off).expect("a boolean"),
+                "{off:?}"
+            );
+        }
+        for on in ["1", "true", "TRUE", " yes ", "on"] {
+            assert!(
+                managed_ai_native_web_search(Some(on)).expect("a boolean"),
+                "{on:?}"
+            );
+        }
+        for typo in ["ture", "enabled", "2", "o n"] {
+            let error = managed_ai_native_web_search(Some(typo))
+                .expect_err("a value that is not a boolean")
+                .to_string();
+            assert!(error.contains(MANAGED_AI_NATIVE_WEB_SEARCH_ENV), "{error}");
+            assert!(
+                !error.contains(typo.trim()),
+                "the value is not echoed: {error}"
             );
         }
     }

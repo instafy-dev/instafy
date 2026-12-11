@@ -12,17 +12,29 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use base64::Engine as _;
 use runtime_agent::codex::{CodexClient, CodexConfig, CodexRunOptions};
 use runtime_agent::job_cancel::JobCancelSignal;
 use runtime_agent::task_usage::{TaskUsage, UsagePhase};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+#[path = "support/code_mode_host.rs"]
+mod code_mode_host_support;
+
 const CHILD_MARKER: &str = "INSTAFY_PROXY_RETRY_TEST_CHILD";
 const API_KEY: &str = "inert-local-retry-test-key";
 const FINAL_TEXT: &str = "LOCAL_RETRY_OK";
 const STEP_TEXT: &str = "LOCAL_RETRY_STEP_DONE";
+const SEARCH_TEXT: &str =
+    "LOCAL_SEARCH_EVIDENCE: https://example.invalid/source reports a local fixture result.";
 const FINISHED_CALL_ID: &str = "call-local-finished";
+/// Where the child leaves the room's search steps of its turn for the parent.
+const SEARCH_STEPS_FILE: &str = "search-steps.json";
+/// What a managed run reads when its message has no web search left, and under a search that
+/// ran only some of its queries (runtime-agent `managed_web_search`).
+const SEARCH_LIMIT_LINE: &str = "Not searched: this message has already used its 2 web searches.";
+const SEARCH_FEWER_LINE: &str = "Only the first query of this search ran";
 const PARTIAL_TEXT: &str = "LOCAL_CUT_SHORT_PARTIAL";
 const TOOL_CMD: &str = "printf x >> tool-count.txt; printf TOOL_APPLIED";
 /// Selects the Codex model the scenarios run; every Codex bump runs them for each model the
@@ -44,6 +56,31 @@ const SET_IT_UP_REQUEST: &str = "Please just set up FreeFinance for me.";
 /// file change can stand in for.
 const SETUP_STEP_ANSWER: &str =
     "In FreeFinance, open Mein Profil, then Verbundene Apps. Do you see an API row there?";
+/// Oct 28: "roborock.com doesn't load, try www.roborock.com instead, then build
+/// the comparison page with what you can verify." The preflight read it as a
+/// required change; with no browser tools on the turn the agent could verify
+/// nothing, so it built nothing and said so.
+const BLOCKED_REQUEST: &str = "roborock.com doesn't load, try www.roborock.com instead, then build the comparison page with what you can verify.";
+const BLOCKED_ANSWER: &str = "I can't open www.roborock.com from this turn, so there is nothing verified to build the comparison page from yet. I left the page unbuilt rather than guess.";
+/// A reply that says it wrote a file the turn never wrote.
+const CLAIMED_FILE_ANSWER: &str = "I created notes/plan.md with the plan.";
+/// A plain reply, as a workspace-change turn ends, that says the page was
+/// built when the turn wrote nothing and listed no file.
+const UNMADE_CHANGE_ANSWER: &str =
+    "I built the comparison page in compare.html with the verified specs.";
+/// A request read as a required change whose change is already there, and the
+/// plain reply that says so and changes nothing.
+const ALREADY_THERE_REQUEST: &str = "Add a weight column to the laptop comparison.";
+const ALREADY_THERE_ANSWER: &str =
+    "The comparison already has a weight column for each laptop, so I left it as it is.";
+/// The same request's first reply when it only says the change is coming, and
+/// the progress note a recovery pass can stop at instead of replying.
+const PROMISED_CHANGE_ANSWER: &str = "I'll add the weight column now.";
+const PROGRESS_NOTE: &str = "Let me open the comparison first.";
+const PLANNING_REASONING: &str = "**Planning the edit**\n\nI need to open the comparison data and add a weight field for each laptop.";
+/// What a skill pack's command does on a turn read as needing no change: it
+/// builds a site folder.
+const SITE_BUILD_CMD: &str = "mkdir -p trip-map/data && printf '<h1>Trip</h1>' > trip-map/index.html && printf '{}' > trip-map/data/sights.geojson && printf SITE_BUILT";
 /// Tools a bounded browser turn must never offer: shell, file, image, agent and user-input tools.
 const BOUNDED_BROWSER_FORBIDDEN_TOOLS: &[&str] = &[
     "exec_command",
@@ -69,6 +106,7 @@ struct MockState {
     scenario: String,
     request_ready: PathBuf,
     requests: Mutex<Vec<Value>>,
+    search_requests: Mutex<Vec<Value>>,
     errors: Mutex<Vec<String>>,
     /// JSON-RPC methods the Personal Browser MCP endpoint received.
     mcp_methods: Mutex<Vec<String>>,
@@ -127,8 +165,9 @@ fn sse_output(item: Option<Value>, end_turn: Option<bool>, usage: Option<Value>)
 
 /// The Instafy proxy's envelope for a retryable upstream rate limit, which it still sends as an
 /// HTTP 429 to a request that does not stream. The proxy always sends a Retry-After with it.
-/// Codex never retries an HTTP 429 (`retry_429` is off for every provider), so the proxy streams
-/// a transient rate limit to codex as `proxy_stream_rate_limit` instead.
+/// Codex's HTTP client never retries a 429 (`retry_429` is off for every provider); since
+/// rust-v0.166 its turn retries one that has a Retry-After, after that wait, within the stream
+/// retry budget. The proxy streams a transient rate limit to codex as `proxy_stream_rate_limit`.
 fn proxy_rate_limit() -> Response {
     let body = json!({"error":{"message":"The upstream provider rate limit was reached.",
         "type":"upstream_error", "code":"upstream_rate_limit", "retryable":true}});
@@ -152,6 +191,15 @@ fn proxy_stream_rate_limit_after(seconds: u64) -> Response {
         "code":"rate_limit_exceeded",
         "message":format!("The upstream provider rate limit was reached (upstream_rate_limit, 429). Please try again in {seconds}s.")}}});
     sse_events(vec![failed])
+}
+
+/// A stream the upstream drops before it answers, which codex asks for again by itself.
+fn proxy_dropped_stream() -> Response {
+    sse_events(vec![
+        json!({"type":"response.failed","response":{"status":"failed","error":{
+        "code":"upstream_error",
+        "message":"502 Bad Gateway: The upstream request failed."}}}),
+    ])
 }
 
 /// The events of one proxy stream, which it ends with `[DONE]`.
@@ -251,9 +299,13 @@ async fn responses(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    if headers.get("authorization").and_then(|v| v.to_str().ok())
-        != Some(format!("Bearer {API_KEY}").as_str())
-    {
+    let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
+    let expected_auth = if has_native_search_grant(&state.scenario) {
+        has_job_grant_header(&headers)
+    } else {
+        authorization == Some(format!("Bearer {API_KEY}").as_str())
+    };
+    if !expected_auth {
         state.errors.lock().unwrap().push("unexpected auth".into());
         return StatusCode::UNAUTHORIZED.into_response();
     }
@@ -284,6 +336,9 @@ async fn responses(
                 _ => answer(FINAL_TEXT),
             };
         }
+        // The runtime's cap ends the first attempt at its second dropped stream.
+        "browser_run_starts_over" if ordinal > 2 => return answer(FINAL_TEXT),
+        "browser_run_starts_over" => return proxy_dropped_stream(),
         // The upstream stopped the answer after a finished reasoning item. A re-send would send
         // the same input again under the same cap or filter, so the proxy completes the response
         // with the text that arrived and a notice, and codex ends the turn normally.
@@ -357,6 +412,25 @@ async fn responses(
                 ),
             };
         }
+        // A one-on-one "hello" whose answer is only the decline word; its retry answers, or
+        // gives the word again.
+        "direct_decline" | "direct_decline_twice" => {
+            let decline = json!({"summary":"NO_RESPONSE", "files":[]}).to_string();
+            return match ordinal {
+                1 => answer(
+                    &json!({
+                        "summary":"A greeting.", "route":"direct", "reason":"Answer directly.",
+                        "selectedSkills":[], "confidence":0.9,
+                        "requiresContextLookup":false, "requiresCommandExecution":false,
+                        "requiresWorkspaceFileChanges":false, "observationCommands":[]
+                    })
+                    .to_string(),
+                ),
+                2 => answer(&decline),
+                _ if state.scenario == "direct_decline_twice" => answer(&decline),
+                _ => answer(&json!({"summary":FINAL_TEXT, "files":[]}).to_string()),
+            };
+        }
         // The routing preflight reads a follow-up as a file write, and every
         // answer is a step for the person with no file.
         "skill_setup_write_guess" | "chat_write_guess" => {
@@ -373,6 +447,121 @@ async fn responses(
                 );
             }
             return answer(&json!({"summary":SETUP_STEP_ANSWER, "files":[]}).to_string());
+        }
+        // The routing preflight reads the request as a required change that
+        // needs a fresh observation, or (`_lookup`) a lookup of earlier chats.
+        // The agent answers without a command and says why it changed nothing;
+        // a recovery pass runs `pwd`, no lookup, and gives the same blocker.
+        "chat_write_blocked" | "chat_write_blocked_lookup" => {
+            let lookup = state.scenario == "chat_write_blocked_lookup";
+            return match ordinal {
+                1 => answer(
+                    &json!({
+                        "summary":"The user asks to verify a site and build a page.",
+                        "route":"direct", "reason":"Verify the site, then build the page.",
+                        "selectedSkills":[], "confidence":0.97,
+                        "requiresContextLookup":lookup, "requiresCommandExecution":!lookup,
+                        "requiresWorkspaceFileChanges":true, "observationCommands":[]
+                    })
+                    .to_string(),
+                ),
+                3 => match workspace_command_call(&state, &body, "call-local-pwd", "pwd") {
+                    Some(call) => sse(call),
+                    None => StatusCode::BAD_REQUEST.into_response(),
+                },
+                _ => answer(&json!({"summary":BLOCKED_ANSWER, "files":[]}).to_string()),
+            };
+        }
+        // A required change whose every answer lists a file it never wrote.
+        "chat_write_claimed_files" => {
+            if ordinal == 1 {
+                return answer(
+                    &json!({
+                        "summary":"The user asks for a plan file.",
+                        "route":"direct", "reason":"Write the plan file.",
+                        "selectedSkills":[], "confidence":0.9,
+                        "requiresContextLookup":false, "requiresCommandExecution":false,
+                        "requiresWorkspaceFileChanges":true, "observationCommands":[]
+                    })
+                    .to_string(),
+                );
+            }
+            return answer(
+                &json!({"summary":CLAIMED_FILE_ANSWER, "files":[
+                    {"path":"notes/plan.md", "workspacePath":"notes/plan.md",
+                        "change":{"type":"created"}}
+                ]})
+                .to_string(),
+            );
+        }
+        // A required change whose every plain reply says the page was built,
+        // though the turn writes nothing and lists no file.
+        "chat_write_unmade_change" => {
+            if ordinal == 1 {
+                return answer(
+                    &json!({
+                        "summary":"The user asks for a comparison page.",
+                        "route":"direct", "reason":"Build the page.",
+                        "selectedSkills":[], "confidence":0.9,
+                        "requiresContextLookup":false, "requiresCommandExecution":false,
+                        "requiresWorkspaceFileChanges":true, "observationCommands":[]
+                    })
+                    .to_string(),
+                );
+            }
+            return answer(UNMADE_CHANGE_ANSWER);
+        }
+        // A required change that is already there: every plain reply says so,
+        // with no line of the runtime's, and the turn changes nothing. Or
+        // (`_no_reply_`) the first reply only says the change is coming, and the
+        // recovery pass stops with no reply of its own: at its reasoning, or at
+        // a progress note.
+        "chat_write_already_there"
+        | "chat_write_no_reply_reasoning"
+        | "chat_write_no_reply_progress_note" => {
+            if ordinal == 1 {
+                return answer(
+                    &json!({
+                        "summary":"The user asks for a weight column.",
+                        "route":"direct", "reason":"Add the column.",
+                        "selectedSkills":[], "confidence":0.9,
+                        "requiresContextLookup":false, "requiresCommandExecution":false,
+                        "requiresWorkspaceFileChanges":true, "observationCommands":[]
+                    })
+                    .to_string(),
+                );
+            }
+            return match state.scenario.as_str() {
+                "chat_write_already_there" => answer(ALREADY_THERE_ANSWER),
+                _ if ordinal == 2 => answer(PROMISED_CHANGE_ANSWER),
+                "chat_write_no_reply_progress_note" => sse(step_item(PROGRESS_NOTE)),
+                _ => sse(
+                    json!({"type":"reasoning", "summary":[{"type":"summary_text",
+                    "text":PLANNING_REASONING}]}),
+                ),
+            };
+        }
+        // A turn read as needing no change runs a command that builds a site
+        // folder, the way a skill pack's command does, then answers.
+        "tool_write_on_no_change_turn" => {
+            return match ordinal {
+                1 => answer(
+                    &json!({
+                        "summary":"The user asks for a trip map.",
+                        "route":"direct", "reason":"Answer directly.",
+                        "selectedSkills":[], "confidence":0.9,
+                        "requiresContextLookup":false, "requiresCommandExecution":false,
+                        "requiresWorkspaceFileChanges":false, "observationCommands":[]
+                    })
+                    .to_string(),
+                ),
+                2 => match workspace_command_call(&state, &body, "call-local-site", SITE_BUILD_CMD)
+                {
+                    Some(call) => sse(call),
+                    None => StatusCode::BAD_REQUEST.into_response(),
+                },
+                _ => answer(&json!({"summary":FINAL_TEXT, "files":[]}).to_string()),
+            };
         }
         "transient" | "persistent" | "routing" => 503,
         "terminal_400" => 400,
@@ -401,9 +590,79 @@ async fn responses(
             );
         }
         // A bounded browser turn only needs its tool inventory recorded; the parent checks it.
-        "personal_browser_tools" | "personal_browser_behind_proxy" => return answer(FINAL_TEXT),
+        "personal_browser_tools"
+        | "personal_browser_behind_proxy"
+        | "personal_browser_native_search" => return answer(FINAL_TEXT),
+        // An Instafy AI message runs two web searches. The AI asks for one, then two (one is left,
+        // so only the first runs, and it reads so), then one more, which does not run: it reads
+        // that the message has used its searches, and answers.
+        "native_search_managed_allowance" => {
+            if !offers_standalone_web_search(&body) {
+                return answer(FINAL_TEXT);
+            }
+            let input = body["input"].to_string();
+            let expect = |ordinal_text: &str, text: &str| {
+                if !input.contains(text) {
+                    state.errors.lock().unwrap().push(format!(
+                        "request {ordinal_text} did not read {text:?}: {input}"
+                    ));
+                }
+            };
+            let queries = match ordinal {
+                1 => json!([{"q":"local fixture source"}]),
+                2 => {
+                    expect("2", SEARCH_TEXT);
+                    json!([{"q":"second query"},{"q":"third query"}])
+                }
+                3 => {
+                    expect("3", SEARCH_FEWER_LINE);
+                    json!([{"q":"fourth query"}])
+                }
+                _ => {
+                    expect("4", SEARCH_LIMIT_LINE);
+                    return answer(FINAL_TEXT);
+                }
+            };
+            let commands = json!({"search_query": queries});
+            let call_id = format!("local-search-{ordinal}");
+            return sse(if offers_namespaced_tool(&body, "web", "run") {
+                json!({"type":"function_call", "call_id":call_id,
+                    "namespace":"web", "name":"run", "arguments":commands.to_string()})
+            } else {
+                json!({"type":"custom_tool_call", "call_id":call_id, "name":"exec",
+                    "input":format!("const result = await tools.web__run({commands}); text(result);")})
+            });
+        }
         // So does an ordinary turn whose config asks for web search.
-        "web_search_requested" => return answer(FINAL_TEXT),
+        "native_search_authorized" | "native_search_custom_provider" | "native_search_managed" => {
+            if ordinal == 1 && offers_standalone_web_search(&body) {
+                // The AI asks for a query that looks like a key too. A managed run's search goes
+                // through the proxy's search bridge, which never sends it; a person's own login
+                // searches it as it is. Either way the room never names it.
+                let commands = json!({"search_query":[{"q":"local fixture source"},{"q":"password: hunter2"}]});
+                return sse(if offers_namespaced_tool(&body, "web", "run") {
+                    json!({"type":"function_call", "call_id":"local-search",
+                        "namespace":"web", "name":"run", "arguments":commands.to_string()})
+                } else {
+                    json!({"type":"custom_tool_call", "call_id":"local-search", "name":"exec",
+                        "input":format!("const result = await tools.web__run({commands}); text(result);")})
+                });
+            }
+            if ordinal > 1 && !body["input"].to_string().contains(SEARCH_TEXT) {
+                state
+                    .errors
+                    .lock()
+                    .unwrap()
+                    .push("search output did not reach the next model request".into());
+            }
+            return answer(FINAL_TEXT);
+        }
+        "web_search_requested"
+        | "native_search_routing"
+        | "native_search_managed_routing"
+        | "native_search_managed_finalization" => {
+            return answer(FINAL_TEXT);
+        }
         "tool_once" => {
             let supplied_history = body["input"].to_string();
             if !supplied_history.contains("TOOL_APPLIED") {
@@ -436,6 +695,53 @@ async fn responses(
         Json(json!({"error":{"message":"local scripted failure","type":"fixture_error","code":"fixture_error"}})),
     )
         .into_response()
+}
+
+fn has_job_grant_header(headers: &HeaderMap) -> bool {
+    headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|header| {
+            header.starts_with("Bearer e30.") && header.ends_with(".inert-test-signature")
+        })
+}
+
+/// The provider-relative native search route must use the job's proxy credentials, too.
+async fn native_search(
+    State(state): State<Arc<MockState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if !authorized_native_search(&state.scenario) || !has_job_grant_header(&headers) {
+        state
+            .errors
+            .lock()
+            .unwrap()
+            .push("unauthorized native search".into());
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    state.search_requests.lock().unwrap().push(body.clone());
+    let page = json!({"url":"https://example.invalid/source"});
+    // For a managed run the proxy's search bridge answers, and names the queries it searched
+    // (openai-proxy-server `search_bridge.rs`): here the first, as the second looks like a key.
+    let results = if state.scenario == "native_search_managed_allowance" {
+        // The bridge searched each query it was sent, and says what they cost.
+        let queries: Vec<Value> = body["commands"]["search_query"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|query| query["q"].clone())
+            .collect();
+        let searches = queries.len() as u64;
+        json!([{"type":"searched_queries","queries":queries},
+            {"type":"search_usage","searches":searches,"input_tokens":1000 * searches,
+             "cached_input_tokens":0,"output_tokens":10 * searches}, page])
+    } else if managed_native_search_grant(&state.scenario) {
+        json!([{"type":"searched_queries","queries":["local fixture source"]}, page])
+    } else {
+        json!([page])
+    };
+    Json(json!({"output":SEARCH_TEXT, "results":results})).into_response()
 }
 
 /// A completed call of the command tool the request offers, code mode's `exec` or else
@@ -517,6 +823,37 @@ async fn personal_browser_mcp(
     Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })).into_response()
 }
 
+/// The Personal Browser's tools as a turn calls them, and its `snapshot` tool.
+const PERSONAL_BROWSER_NAMESPACE: &str = "mcp__instafy_personal_browser";
+const PERSONAL_BROWSER_SNAPSHOT_TOOL: &str = "mcp__instafy_personal_browser__snapshot";
+
+/// Whether a request's tool list offers `name` in the namespace `namespace`, or as one tool
+/// named `<namespace>__<name>`, in `tools` or in code mode's `additional_tools`.
+fn offers_namespaced_tool(request: &Value, namespace: &str, name: &str) -> bool {
+    let full = format!("{namespace}__{name}");
+    let lists = std::iter::once(&request["tools"]).chain(
+        request["input"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|entry| entry["type"] == "additional_tools")
+            .map(|entry| &entry["tools"]),
+    );
+    lists
+        .flat_map(|tools| tools.as_array().into_iter().flatten())
+        .any(|tool| {
+            tool["name"] == full.as_str()
+                || (tool["name"] == namespace
+                    && tool["tools"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|nested| {
+                            nested["name"] == name && nested["defer_loading"] != json!(true)
+                        }))
+        })
+}
+
 /// Every tool name a request offers: top-level tools, code mode's `additional_tools`, and the
 /// nested tools a code mode `exec` description declares (as "### `name`" sections).
 fn offered_tool_names(request: &Value) -> Vec<String> {
@@ -555,8 +892,15 @@ fn offers_hosted_web_search(request: &Value) -> bool {
             .any(|item| item["type"] == "additional_tools" && carries(&item["tools"]))
 }
 
-/// Collects every line of every string in a request. The prompt travels as `instructions`, or
-/// for a Responses Lite model (gpt-6-luna, gpt-6-sol) as a developer input item.
+fn offers_standalone_web_search(request: &Value) -> bool {
+    offers_namespaced_tool(request, "web", "run")
+        || offered_tool_names(request)
+            .iter()
+            .any(|name| name == "web__run")
+}
+
+/// Collects every line of every string in a request. The prompt travels as the input's first
+/// developer message (before rust-v0.166, as `instructions` for a model that is not Responses Lite).
 fn request_text_lines(value: &Value, output: &mut Vec<String>) {
     match value {
         Value::String(text) => output.extend(text.lines().map(str::to_string)),
@@ -610,10 +954,11 @@ fn test_model() -> String {
 }
 
 /// Code-mode-only models, including the default gpt-6-luna, run every tool in
-/// `codex-code-mode-host`, which runtime-agent looks for beside its own executable. A test
-/// binary lives in `target/<profile>/deps`, so link the host that
-/// `cargo build --features code-mode-host -p runtime-agent -p codex-code-mode-host` left in
-/// `target/<profile>`. Without it, a code-mode-only model fails every scenario here, loudly.
+/// `codex-code-mode-host`, which runtime-agent looks for beside its own executable, here the test
+/// binary. Link the host that
+/// `cargo build --features code-mode-host -p runtime-agent -p codex-code-mode-host` left in the
+/// Cargo profile directory above it (support/code_mode_host.rs). Without it, a code-mode-only
+/// model fails every scenario here, loudly.
 fn stage_code_mode_host_beside_test_binary() -> Result<()> {
     static STAGED: OnceLock<Result<(), String>> = OnceLock::new();
     STAGED
@@ -624,16 +969,12 @@ fn stage_code_mode_host_beside_test_binary() -> Result<()> {
                 let deps = test_binary
                     .parent()
                     .context("test binary has no directory")?;
-                let Some(built) = deps
-                    .parent()
-                    .map(|profile| profile.join(name))
-                    .filter(|built| built.is_file())
-                else {
+                let Some(built) = code_mode_host_support::built_code_mode_host(deps, name) else {
                     let model = test_model();
                     if runtime_agent::code_mode_host::bundled_model_is_code_mode_only(&model)? {
                         bail!(
-                            "{model} runs its tools only through {name}, which is not built in {}; build it with `cargo build --features code-mode-host -p runtime-agent -p codex-code-mode-host` (see DEV_SETUP.md) or set {TEST_MODEL_ENV}=gpt-5.5",
-                            deps.parent().unwrap_or(deps).display()
+                            "{model} runs its tools only through {name}, which is not built in the Cargo profile directory above {}; build it with `cargo build --features code-mode-host -p runtime-agent -p codex-code-mode-host` (see DEV_SETUP.md) or set {TEST_MODEL_ENV}=gpt-5.5",
+                            deps.display()
                         );
                     }
                     return Ok(());
@@ -685,6 +1026,8 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
         codex_home.join("config.toml"),
         if web_search_requested {
             "cli_auth_credentials_store = \"file\"\nproject_doc_max_bytes = 0\nweb_search = \"live\"\n[features]\napps = false\nweb_search_request = true\nstandalone_web_search = true\nmulti_agent = false\n"
+        } else if scenario == "native_search_custom_provider" {
+            "cli_auth_credentials_store = \"file\"\nproject_doc_max_bytes = 0\n[model_providers.instafy_test]\nname = \"Custom Instafy proxy\"\nwire_api = \"responses\"\n"
         } else {
             "cli_auth_credentials_store = \"file\"\nproject_doc_max_bytes = 0\n[features]\napps = false\nweb_search_request = false\nmulti_agent = false\n"
         },
@@ -693,6 +1036,7 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
         scenario: scenario.to_string(),
         request_ready: temp.path().join("request-ready"),
         requests: Mutex::new(Vec::new()),
+        search_requests: Mutex::new(Vec::new()),
         errors: Mutex::new(Vec::new()),
         mcp_methods: Mutex::new(Vec::new()),
     });
@@ -701,6 +1045,7 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
     stage_code_mode_host_beside_test_binary()?;
     let app = Router::new()
         .route("/v1/responses", post(responses))
+        .route("/v1/alpha/search", post(native_search))
         .route("/mcp", post(personal_browser_mcp))
         .route(
             "/v1/models",
@@ -717,6 +1062,15 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
     } else {
         origin.clone()
     };
+    if scenario == "tool_write_on_no_change_turn" {
+        // A space's folder is a git checkout: the turn reads what it changed
+        // from git's status.
+        let initialized = runtime_agent::git_env::git_command()
+            .args(["init", "--quiet"])
+            .arg(&workspace)
+            .output()?;
+        anyhow::ensure!(initialized.status.success(), "git init failed");
+    }
     let output_path = temp.path().join("child.log");
     let output = fs::File::create(&output_path)?;
     let mut command = Command::new(std::env::current_exe()?);
@@ -740,7 +1094,14 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
         .env("OPENAI_API_KEY", API_KEY)
         .env("CODEX_API_KEY", API_KEY)
         .env("CODEX_MODEL", test_model())
-        .env("CODEX_MODEL_PROVIDER", "openai")
+        .env(
+            "CODEX_MODEL_PROVIDER",
+            if scenario == "native_search_custom_provider" {
+                "instafy_test"
+            } else {
+                "openai"
+            },
+        )
         .env(
             "CODEX_ENABLE_WEB_SEARCH",
             if web_search_requested {
@@ -756,7 +1117,7 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
         // error per sampling request, so counting across the whole turn aborts on the second.
         .env(
             "CODEX_MAX_STREAM_RETRIES",
-            if scenario.starts_with("browser_step_429s") {
+            if scenario.starts_with("browser_step_429s") || scenario == "browser_run_starts_over" {
                 "1"
             } else {
                 "5"
@@ -787,7 +1148,10 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
         .stderr(Stdio::from(output));
     let personal_browser_scenario = matches!(
         scenario,
-        "personal_browser_tools" | "personal_browser_behind_proxy" | "personal_browser_proxied"
+        "personal_browser_tools"
+            | "personal_browser_behind_proxy"
+            | "personal_browser_proxied"
+            | "personal_browser_native_search"
     );
     let poison_proxy = if matches!(
         scenario,
@@ -861,19 +1225,102 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
         "mock fixture errors"
     );
     let requests = state.requests.lock().unwrap();
+    let standalone_search = authorized_native_search(scenario)
+        && requests.first().is_some_and(offers_standalone_web_search);
+    // A message's allowance of two searches: three calls, two searches, and the answer.
+    let allowance = scenario == "native_search_managed_allowance";
+    let searches = match (standalone_search, allowance) {
+        (false, _) => 0,
+        (true, false) => 1,
+        (true, true) => 2,
+    };
     assert_eq!(
         requests.len(),
-        expected_requests,
+        expected_requests
+            + if allowance {
+                3 * usize::from(standalone_search)
+            } else {
+                searches
+            },
         "{scenario}: {diagnostics}"
     );
-    // No lane ever offers OpenAI's hosted web search, on any model: Octo searches only through
-    // Instafy's own command, which keeps link-only sites link-only.
+    // Only the ordinary turn with the controller capability offers native retrieval. Local
+    // config cannot authorize it; routing and browser lanes stay bounded even with that grant.
     for (index, request) in requests.iter().enumerate() {
-        assert!(
-            !offers_hosted_web_search(request),
-            "{scenario} on {}: request {index} offered OpenAI's hosted web search: {}",
+        assert_eq!(
+            offers_hosted_web_search(request) || offers_standalone_web_search(request),
+            authorized_native_search(scenario),
+            "{scenario} on {}: request {index} has the wrong native web search policy: {}",
             test_model(),
-            request["tools"]
+            request
+        );
+        if authorized_native_search(scenario) && !standalone_search {
+            assert!(request["tools"].as_array().unwrap().iter().any(|tool| tool["type"] == "web_search" && tool["external_web_access"] == true));
+        }
+    }
+    let search_requests = state.search_requests.lock().unwrap();
+    assert_eq!(search_requests.len(), searches);
+    if allowance && standalone_search {
+        // The second call asked for two queries with one search left: only the first was sent.
+        assert_eq!(
+            search_requests[1]["commands"]["search_query"],
+            json!([{"q": "second query"}]),
+            "{scenario}: {diagnostics}"
+        );
+    }
+    // Each search the proxy answered is one search step in the room, with the words searched for
+    // and the page the search returned, and a turn that did not search has none. A person's own
+    // login searched the key-like words too, and the page may answer them, so its step names only
+    // the words the query rules pass and lists no page.
+    if has_native_search_grant(scenario) || scenario == "web_search_requested" {
+        let steps: Vec<Value> =
+            serde_json::from_slice(&fs::read(workspace.join(SEARCH_STEPS_FILE))?)?;
+        let pages = if managed_native_search_grant(scenario) {
+            json!([{"url": "https://example.invalid/source"}])
+        } else {
+            json!([])
+        };
+        let expected: Vec<Value> = search_requests
+            .iter()
+            .map(|search| {
+                let query = if allowance {
+                    search["commands"]["search_query"][0]["q"].clone()
+                } else {
+                    json!("local fixture source")
+                };
+                json!({
+                    "id": "local-search", "type": "web_search",
+                    "query": query, "queries": [query],
+                    "pages": pages,
+                    "status": "completed",
+                })
+            })
+            .collect();
+        assert_eq!(
+            steps
+                .iter()
+                .map(|step| {
+                    let mut step = step.clone();
+                    // Code mode names its own call id for a nested call.
+                    step["id"] = json!("local-search");
+                    step
+                })
+                .collect::<Vec<_>>(),
+            expected,
+            "{scenario}: {diagnostics}"
+        );
+    }
+    if let Some(search) = search_requests.first() {
+        assert_eq!(search["model"], test_model());
+        assert_eq!(search["settings"]["external_web_access"], true);
+        assert_eq!(
+            search["commands"]["search_query"][0]["q"],
+            "local fixture source"
+        );
+        assert!(
+            search["input"]
+                .to_string()
+                .contains("Run the supplied local diagnostic")
         );
     }
     // Every lane's prompt reaches the model with Instafy's Destructive Actions section exactly
@@ -897,6 +1344,38 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
             );
         }
     }
+    // A reply that changes nothing has one rule, `AGENTS.md`'s, which the turn and its recovery
+    // pass both hold. No request asks for a line of the runtime's, or says such a reply falls
+    // short.
+    if matches!(
+        scenario,
+        "chat_write_guess"
+            | "chat_write_blocked"
+            | "chat_write_unmade_change"
+            | "chat_write_already_there"
+            | "chat_write_no_reply_reasoning"
+            | "chat_write_no_reply_progress_note"
+    ) {
+        for (index, request) in requests.iter().enumerate().skip(1) {
+            let mut lines = Vec::new();
+            request_text_lines(request, &mut lines);
+            assert!(
+                lines.iter().any(|line| line.trim()
+                    == "- When nothing needed changing, say what you checked and why."),
+                "{scenario}: request {index} lacks the rule for a reply that changes nothing"
+            );
+            for gone in [
+                "NO_FILE_CHANGES",
+                "does not satisfy a required edit",
+                "justified no-change result",
+            ] {
+                assert!(
+                    !lines.iter().any(|line| line.contains(gone)),
+                    "{scenario}: request {index} holds `{gone}`"
+                );
+            }
+        }
+    }
     if scenario == "routing" {
         assert!(
             requests.iter().all(|r| r
@@ -904,6 +1383,18 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
                 .is_some()),
             "a failed routing request must not start a main request"
         );
+    }
+    // The retry asks the same request again and says the turn needs an answer.
+    if scenario.starts_with("direct_decline") {
+        let retry = requests[2]["input"].to_string();
+        assert!(retry.contains("hello"), "{retry}");
+        assert!(retry.contains("Do not answer `NO_RESPONSE`."), "{retry}");
+        // The first main request is a one-on-one turn's: its workspace memory names no
+        // group-participation policy and no decline word.
+        let main = requests[1]["input"].to_string();
+        assert!(main.contains("Persistent contexts index"), "{main}");
+        assert!(!main.contains("NO_RESPONSE"), "{main}");
+        assert!(!main.contains("instafy-group-participation"), "{main}");
     }
     if scenario == "ambient_decline" {
         assert!(
@@ -971,8 +1462,24 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
                 );
             }
         }
-        // Upstream defers MCP tools behind tool search (or code mode's `ALL_TOOLS`), so the
-        // request need not name `snapshot`; the turn must still have connected and listed it.
+        // The browser's own tool is in the turn's first request, by the name the run text gives
+        // it: declared in a code-mode turn's `exec` tool, or in the turn's tool list. Deferred
+        // behind tool search (or code mode's `ALL_TOOLS`), every fresh browser turn's first step
+        // looked it up.
+        let first = &requests[0];
+        let declared = format!("### `{PERSONAL_BROWSER_SNAPSHOT_TOOL}`");
+        assert!(
+            first.to_string().contains(&declared)
+                || offers_namespaced_tool(first, PERSONAL_BROWSER_NAMESPACE, "snapshot"),
+            "{scenario}: the first request does not offer {PERSONAL_BROWSER_SNAPSHOT_TOOL}: {:?}",
+            offered_tool_names(first)
+        );
+        assert!(
+            first.to_string().contains(&format!(
+                "a code cell calls `text(await tools.{PERSONAL_BROWSER_SNAPSHOT_TOOL}({{}}))`"
+            )),
+            "{scenario}: the run text does not name the tool as the turn calls it"
+        );
         let mcp_methods = state.mcp_methods.lock().unwrap();
         for method in ["initialize", "tools/list"] {
             assert!(
@@ -1025,8 +1532,13 @@ scenario_test!(
     2
 );
 scenario_test!(transient_503_recovers_in_same_session, "transient", 2);
-// Codex never retries an HTTP 429, and the runtime does not restart the run for one.
-scenario_test!(http_429_is_not_retried, "http_429", 1);
+// Codex retries an HTTP 429 with a Retry-After once, within its stream retry budget (since
+// rust-v0.166), and the runtime does not restart the run for one.
+scenario_test!(
+    http_429_is_retried_once_within_the_stream_budget,
+    "http_429",
+    2
+);
 scenario_test!(plan_usage_limit_429_is_not_retried, "usage_limit_429", 1);
 // The shapes the proxy streams in place of a transient 429, which codex retries by itself.
 scenario_test!(
@@ -1043,6 +1555,12 @@ scenario_test!(
     browser_turn_recovered_streamed_429s_do_not_accumulate_across_steps,
     "browser_step_429s_sse",
     4
+);
+// A browser-mode run is not under the bounded proxy policy: one that failed is run again.
+scenario_test!(
+    a_run_that_starts_over_tells_its_caller,
+    "browser_run_starts_over",
+    3
 );
 // The shapes the proxy streams for a response the upstream stopped early.
 scenario_test!(
@@ -1066,10 +1584,58 @@ scenario_test!(
     1
 );
 // OpenAI's hosted web search stays off on an ordinary turn whose config and environment ask for
-// it; every scenario checks that no request offers it.
+// it; no unverified runtime caller can enable it.
 scenario_test!(
     hosted_web_search_stays_off_when_the_config_asks_for_it,
     "web_search_requested",
+    1
+);
+scenario_test!(
+    native_search_uses_the_controller_authorized_proxy_and_returns_evidence,
+    "native_search_authorized",
+    1
+);
+scenario_test!(
+    native_search_works_through_a_custom_named_proxy_provider,
+    "native_search_custom_provider",
+    1
+);
+scenario_test!(
+    routing_preflight_cannot_use_the_jobs_native_search_grant,
+    "native_search_routing",
+    1
+);
+// A managed (Instafy AI) run the controller granted search searches like a person's own ChatGPT
+// login, and its routing step never does.
+scenario_test!(
+    native_search_on_a_managed_run_uses_the_controller_grant,
+    "native_search_managed",
+    1
+);
+scenario_test!(
+    routing_preflight_cannot_use_a_managed_runs_native_search_grant,
+    "native_search_managed_routing",
+    1
+);
+// An Instafy AI message runs at most two web searches: a call is sent only the queries left, and
+// one with none left does not run and reads a plain line instead. The turn reports what the two
+// cost for the controller to charge.
+scenario_test!(
+    a_managed_runs_message_keeps_to_its_two_web_searches,
+    "native_search_managed_allowance",
+    1
+);
+// The pass that only recovers a turn's missing answer runs with `disable_native_web_search`, as
+// `finalization_codex_run_options` sets it: nothing of its run reaches the chat, so it never
+// searches, whatever the job's grant.
+scenario_test!(
+    the_finalization_pass_cannot_use_a_managed_runs_native_search_grant,
+    "native_search_managed_finalization",
+    1
+);
+scenario_test!(
+    personal_browser_cannot_use_the_jobs_native_search_grant,
+    "personal_browser_native_search",
     1
 );
 // The Personal Browser bearer must never reach an ambient proxy (HTTP_PROXY, ALL_PROXY, ...).
@@ -1111,6 +1677,19 @@ scenario_test!(
     "ambient_decline",
     2
 );
+// Nov 18: "hello" in a one-on-one chat got the reply "NO_RESPONSE". A turn the controller did not
+// dispatch as an evaluation needs an answer: its decline gets one retry, told to answer, and a
+// second decline fails the turn, so the word is never the reply.
+scenario_test!(
+    a_direct_turn_that_declines_is_retried_and_answers,
+    "direct_decline",
+    3
+);
+scenario_test!(
+    a_direct_turn_that_declines_twice_fails_without_the_word,
+    "direct_decline_twice",
+    3
+);
 // Oct 18: a skill-setup follow-up the routing preflight read as a file write
 // was answered with a step for the person, retried, then failed with the
 // answer hidden. It now finishes with that answer on its first attempt.
@@ -1119,11 +1698,74 @@ scenario_test!(
     "skill_setup_write_guess",
     2
 );
-// The same request, verdict and answer outside a skill setup is still retried
-// once for its missing file change, then fails.
+// The same request, verdict and answer outside a skill setup: the answer, a
+// question for the person, gets its one recovery pass, which asks the same,
+// and then stands, with the runtime's "Nothing was changed." under it.
 scenario_test!(
-    chat_without_a_file_change_still_fails_on_the_preflight_write_guess,
+    chat_answer_without_a_file_change_stands_after_its_recovery_pass,
     "chat_write_guess",
+    3
+);
+// Oct 28: a turn read as a required change could verify nothing, built
+// nothing and said why. Its recovery pass, for the observation it skipped,
+// runs it and says the same, and that reply stands, with the runtime's
+// "Nothing was changed." under it: the turn does not fail.
+scenario_test!(
+    blocked_write_turn_reply_stands_after_its_recovery_pass,
+    "chat_write_blocked",
+    4
+);
+// A lookup of earlier chats stays required: the same reply, from a turn that was also to make
+// one and made none, gets its one recovery pass, which asks for the lookup, and the turn fails
+// when that pass makes none either.
+scenario_test!(
+    blocked_write_turn_that_skipped_a_lookup_still_gets_its_recovery_pass,
+    "chat_write_blocked_lookup",
+    4
+);
+// A reply that claims a file it never wrote is still caught: one recovery
+// pass, then the turn fails.
+scenario_test!(
+    reply_claiming_an_unwritten_file_still_fails,
+    "chat_write_claimed_files",
+    3
+);
+// A plain reply that says the page was built, on a turn that wrote nothing and
+// listed no file, gets its one recovery pass, and then stands with the
+// runtime's "Nothing was changed." under it, so it reads as what happened.
+scenario_test!(
+    reply_promising_a_change_it_did_not_make_reads_nothing_was_changed,
+    "chat_write_unmade_change",
+    3
+);
+// Nov 9: "Add a weight column to the laptop comparison." The column was already there, and the
+// reply and its one recovery pass both said so, without a line the runtime looked for: the turn
+// failed with "Try again". The reply that changed nothing is the turn's answer, after its one
+// recovery pass, with the runtime's "Nothing was changed." under it.
+scenario_test!(
+    a_reply_that_finds_the_change_already_made_is_the_answer,
+    "chat_write_already_there",
+    3
+);
+// The same request, whose first reply only says the change is coming, and whose recovery pass
+// stops at its reasoning or at a progress note, with no reply of its own: nothing answers the
+// person, so the turn fails, as before a reply that changed nothing could stand. Neither the
+// promise, nor the reasoning or the note, becomes the turn's answer.
+scenario_test!(
+    a_recovery_pass_that_stops_at_its_reasoning_still_fails,
+    "chat_write_no_reply_reasoning",
+    3
+);
+scenario_test!(
+    a_recovery_pass_that_stops_at_a_progress_note_still_fails,
+    "chat_write_no_reply_progress_note",
+    3
+);
+// Oct 28: a skill pack's command built a site folder on a turn read as needing
+// no change; the folder was saved, but the turn listed no file.
+scenario_test!(
+    files_a_command_wrote_are_listed_on_a_turn_read_as_needing_no_change,
+    "tool_write_on_no_change_turn",
     3
 );
 scenario_test!(
@@ -1202,6 +1844,104 @@ fn shared_browser_mcp_records_its_own_process_group_before_serving() -> Result<(
     Ok(())
 }
 
+fn authorized_native_search(scenario: &str) -> bool {
+    matches!(
+        scenario,
+        "native_search_authorized"
+            | "native_search_custom_provider"
+            | "native_search_managed"
+            | "native_search_managed_allowance"
+    )
+}
+
+fn has_native_search_grant(scenario: &str) -> bool {
+    matches!(
+        scenario,
+        "native_search_authorized"
+            | "native_search_custom_provider"
+            | "native_search_routing"
+            | "native_search_managed"
+            | "native_search_managed_allowance"
+            | "native_search_managed_routing"
+            | "native_search_managed_finalization"
+            | "personal_browser_native_search"
+    )
+}
+
+/// A managed (Instafy AI) run's grant: on a run, with no credential of its own.
+fn managed_native_search_grant(scenario: &str) -> bool {
+    matches!(
+        scenario,
+        "native_search_managed"
+            | "native_search_managed_allowance"
+            | "native_search_managed_routing"
+            | "native_search_managed_finalization"
+    )
+}
+
+// An inert controller grant used only against this test's loopback model endpoint. The proxy's
+// signature and stored-credential checks have their own tests; this proves runtime wiring. A
+// managed run's grant names no credential, as the controller mints it for Instafy AI.
+fn native_search_job_auth(
+    managed: bool,
+) -> Result<(
+    Arc<runtime_agent::job_proxy_auth::JobProxyAuth>,
+    runtime_agent::job_proxy_auth::JobProxyAuthGuard,
+)> {
+    use runtime_agent::controller::{ControllerClient, LeaseJob};
+    let config = runtime_agent::config::Config::from_env()?;
+    let registration = local_registration(config.controller_base_url.clone());
+    let mut job: LeaseJob = serde_json::from_value(json!({
+        "id": Uuid::new_v4(), "project_id": config.project_id,
+        "run_id": Uuid::new_v4(),
+        "credential_id": if managed { None } else { Some(Uuid::new_v4()) },
+        "lease_attempts": 1
+    }))?;
+    let expires = chrono::Utc::now() + chrono::Duration::minutes(30);
+    let claims = json!({
+        "aud": "proxy", "iss": "runtime-controller",
+        "sub": format!("proxy:{}:{}", config.project_id, registration.runtime_id),
+        "project_id": config.project_id, "runtime_id": registration.runtime_id,
+        "job_id": job.id, "run_id": job.run_id, "credential_id": job.credential_id,
+        "lease_attempt": 1, "native_web_search": true, "exp": expires.timestamp()
+    });
+    job.proxy = Some(runtime_contracts::ProxyEnvelopePayload {
+        url: std::env::var("OPENAI_BASE_URL")?,
+        token: format!(
+            "e30.{}.inert-test-signature",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims)?)
+        ),
+        expires_at: Some(expires.to_rfc3339()),
+    });
+    Ok(runtime_agent::job_proxy_auth::JobProxyAuth::new(
+        Arc::new(ControllerClient::new(&config)?),
+        &registration,
+        &job,
+        None,
+    )?)
+}
+
+fn local_registration(origin: reqwest::Url) -> runtime_agent::controller::Registration {
+    runtime_agent::controller::Registration {
+        runtime_id: Uuid::new_v4(),
+        agent_token: "inert-local-agent-token".into(),
+        runtime_token: None,
+        lease_url: origin.clone(),
+        heartbeat_url: origin,
+        stop_url: None,
+        lease_id: None,
+        proxy: None,
+        lease_scope: None,
+        tenant_projects: Vec::new(),
+        workspace_manifest: None,
+        parent_lease_id: None,
+        agent_token_scopes: Vec::new(),
+        agent_token_issued_at: None,
+        agent_token_expires_at: None,
+        agent_token_ttl: None,
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Child entrypoint; outer tests supply an isolated environment and loopback proxy"]
 async fn isolated_retry_child() -> Result<()> {
@@ -1218,17 +1958,27 @@ async fn isolated_retry_child() -> Result<()> {
         scenario.as_str(),
         "routing"
             | "ambient_decline"
+            | "direct_decline"
+            | "direct_decline_twice"
             | "retry_usage"
             | "direct_usage"
             | "finalization_usage"
             | "failed_recovery_usage"
             | "skill_setup_write_guess"
             | "chat_write_guess"
+            | "chat_write_blocked"
+            | "chat_write_blocked_lookup"
+            | "chat_write_claimed_files"
+            | "chat_write_unmade_change"
+            | "chat_write_already_there"
+            | "chat_write_no_reply_reasoning"
+            | "chat_write_no_reply_progress_note"
+            | "tool_write_on_no_change_turn"
     ) {
         return run_routing_job(&scenario).await;
     }
     let client = CodexClient::new(CodexConfig {
-        workspace_dir: workspace.into(),
+        workspace_dir: workspace.clone().into(),
     });
     if scenario == "per_turn_usage" {
         return run_per_turn_usage_jobs(&client).await;
@@ -1236,7 +1986,17 @@ async fn isolated_retry_child() -> Result<()> {
     if scenario == "resume_waits_for_writer" {
         return run_resume_after_writer_release(&client).await;
     }
+    if scenario == "browser_run_starts_over" {
+        return run_that_starts_over(&client).await;
+    }
     let personal_browser = scenario.starts_with("personal_browser_");
+    let native_grant = if has_native_search_grant(&scenario) {
+        Some(native_search_job_auth(managed_native_search_grant(
+            &scenario,
+        ))?)
+    } else {
+        None
+    };
     let cancel = JobCancelSignal::new();
     let cancel_on_request = scenario == "cancel";
     let signal = cancel.clone();
@@ -1252,6 +2012,8 @@ async fn isolated_retry_child() -> Result<()> {
     });
     let started = Instant::now();
     let task_usage = TaskUsage::default();
+    let allowance = (scenario == "native_search_managed_allowance")
+        .then(|| Arc::new(runtime_agent::managed_web_search::ManagedWebSearch::new(2)));
     let mut retry_started = None;
     let mut observe_retry = |event: &Value| -> Result<()> {
         if event["type"] == "stream.retry" {
@@ -1274,6 +2036,18 @@ async fn isolated_retry_child() -> Result<()> {
                 None
             },
             CodexRunOptions {
+                proxy_auth: native_grant.as_ref().map(|(auth, _guard)| auth.clone()),
+                final_output_schema: if matches!(
+                    scenario.as_str(),
+                    "native_search_routing" | "native_search_managed_routing"
+                ) {
+                    runtime_agent::codex::CodexFinalOutputSchema::RoutingPreflight
+                } else {
+                    Default::default()
+                },
+                disable_native_web_search: scenario == "native_search_managed_finalization",
+                // Its message's allowance, as the job processor gives a managed run's turn.
+                managed_web_search: allowance.clone(),
                 disable_final_output_json_schema: true,
                 allow_plain_text_final_fallback: true,
                 suppress_contextual_instructions: true,
@@ -1283,7 +2057,8 @@ async fn isolated_retry_child() -> Result<()> {
                 expect_browser_session: scenario.starts_with("browser_step_429s")
                     || personal_browser,
                 personal_browser,
-                disable_shell_tool: personal_browser,
+                // Ordinary reply-only research may search without a shell; routing may not.
+                disable_shell_tool: personal_browser || has_native_search_grant(&scenario),
                 // The first request must require a tool; once the tool runs, the next may not.
                 require_first_tool_call: scenario == "tool_once",
                 usage_observer: Some(task_usage.call(UsagePhase::Main)),
@@ -1365,8 +2140,61 @@ async fn isolated_retry_child() -> Result<()> {
             | "personal_browser_tools"
             | "personal_browser_behind_proxy"
             | "web_search_requested"
+            | "native_search_authorized"
+            | "native_search_custom_provider"
+            | "native_search_routing"
+            | "native_search_managed"
+            | "native_search_managed_allowance"
+            | "native_search_managed_routing"
+            | "native_search_managed_finalization"
+            | "personal_browser_native_search"
     ) {
-        assert_eq!(result?.final_json["summary"], FINAL_TEXT);
+        let output = result?;
+        assert_eq!(output.final_json["summary"], FINAL_TEXT);
+        // What the message's two searches cost, as the bridge reported it, for the third that
+        // did not run nothing: the allowance holds it for the job's completion, which reports
+        // it to the controller (`ai/web-search-usage`). The turn's own events carry none of it.
+        let searched = allowance.is_some()
+            && output
+                .events
+                .iter()
+                .any(|event| event["item"]["type"] == "web_search");
+        assert_eq!(
+            allowance
+                .as_ref()
+                .and_then(|allowance| allowance.take_unreported())
+                .map(|cost| (
+                    cost.searches,
+                    cost.input_tokens,
+                    cost.cached_input_tokens,
+                    cost.output_tokens
+                )),
+            searched.then_some((2, 2000, 0, 20)),
+            "{scenario}"
+        );
+        assert!(
+            output
+                .events
+                .iter()
+                .all(|event| event.get("webSearch").is_none()),
+            "{scenario}"
+        );
+        // The room's search steps (a search that ended with words), for the parent to hold
+        // against the searches the proxy saw.
+        let steps = output
+            .events
+            .iter()
+            .filter(|event| {
+                event["type"] == "item.completed"
+                    && event["item"]["type"] == "web_search"
+                    && event["item"].get("query").is_some()
+            })
+            .map(|event| event["item"].clone())
+            .collect::<Vec<_>>();
+        fs::write(
+            Path::new(&workspace).join(SEARCH_STEPS_FILE),
+            serde_json::to_vec(&steps)?,
+        )?;
     } else {
         let error = result.expect_err("scripted failure must remain an error");
         let message = format!("{error:#}").to_ascii_lowercase();
@@ -1428,6 +2256,48 @@ async fn isolated_retry_child() -> Result<()> {
             tokio::time::sleep(Duration::from_millis(1200)).await;
         }
     }
+    Ok(())
+}
+
+/// A run whose first attempt's stream keeps dropping starts over, and its caller reads so before
+/// anything of the next attempt: the dropped one ends with its retry notices alone, with no error
+/// of its own to tell them apart by.
+async fn run_that_starts_over(client: &CodexClient) -> Result<()> {
+    let mut read = Vec::new();
+    let mut on_event = |event: &Value| -> Result<()> {
+        read.push(event["type"].as_str().unwrap_or_default().to_string());
+        Ok(())
+    };
+    let output = client
+        .execute_with_options(
+            "Run the supplied local diagnostic and finish with its result.",
+            Some(&mut on_event),
+            CodexRunOptions {
+                expect_browser_session: true,
+                disable_final_output_json_schema: true,
+                allow_plain_text_final_fallback: true,
+                suppress_contextual_instructions: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(output.final_json["summary"], FINAL_TEXT);
+    let attempts = read
+        .split(|kind| kind == "runtime.run_starts_over")
+        .collect::<Vec<_>>();
+    assert_eq!(attempts.len(), 2, "{read:?}");
+    assert_eq!(attempts[0], ["stream.retry", "stream.retry"], "{read:?}");
+    assert!(
+        attempts[1].iter().any(|kind| kind == "item.completed"),
+        "{read:?}"
+    );
+    // The run's own events are the last attempt's alone.
+    let kept = output
+        .events
+        .iter()
+        .map(|event| event["type"].as_str().unwrap_or_default())
+        .collect::<Vec<_>>();
+    assert_eq!(kept, attempts[1], "{read:?}");
     Ok(())
 }
 
@@ -1629,29 +2499,12 @@ async fn run_resume_after_writer_release(client: &CodexClient) -> Result<()> {
 
 async fn run_routing_job(scenario: &str) -> Result<()> {
     use runtime_agent::config::Config;
-    use runtime_agent::controller::{LeaseJob, Registration};
+    use runtime_agent::controller::LeaseJob;
     use runtime_agent::jobs::{JobMessage, JobProcessor, JobProgress};
     use std::sync::atomic::AtomicBool;
     let config = Arc::new(Config::from_env()?);
     let origin = config.controller_base_url.clone();
-    let registration = Registration {
-        runtime_id: Uuid::new_v4(),
-        agent_token: "inert-local-agent-token".into(),
-        runtime_token: None,
-        lease_url: origin.clone(),
-        heartbeat_url: origin,
-        stop_url: None,
-        lease_id: None,
-        proxy: None,
-        lease_scope: None,
-        tenant_projects: Vec::new(),
-        workspace_manifest: None,
-        parent_lease_id: None,
-        agent_token_scopes: Vec::new(),
-        agent_token_issued_at: None,
-        agent_token_expires_at: None,
-        agent_token_ttl: None,
-    };
+    let registration = local_registration(origin);
     let mut payload = json!({"prompt_text":"What is 3 plus 4?", "metadata":{}});
     if scenario == "ambient_decline" {
         payload = json!({
@@ -1659,6 +2512,15 @@ async fn run_routing_job(scenario: &str) -> Result<()> {
             "conversation_history":[{"role":"user", "content":"Earlier human context for the local decline fixture."}],
             "metadata":{"agent":{"handle":"fixture-agent", "displayName":"Fixture Agent"},
                 "groupParticipation":{"decision":"agent_evaluation", "reason":"skill_mode_ambient", "enforcedBy":"runtime-controller"}}
+        });
+    }
+    // A one-on-one chat's message as the controller dispatches it: Octo answers it.
+    if scenario.starts_with("direct_decline") {
+        payload = json!({
+            "prompt_text":"hello",
+            "metadata":{"groupParticipation":{"decision":"respond",
+                "reason":"single_human_conversation", "domain":"direct", "participantCount":1,
+                "confidence":100, "enforcedBy":"runtime-controller"}}
         });
     }
     // A chat message as the controller leases it: the Studio grants write
@@ -1681,21 +2543,40 @@ async fn run_routing_job(scenario: &str) -> Result<()> {
             "metadata":{"writeIntent":true}
         });
     }
+    let request = match scenario {
+        "chat_write_blocked" | "chat_write_blocked_lookup" => Some(BLOCKED_REQUEST),
+        "chat_write_claimed_files" => Some("Write the plan to notes/plan.md."),
+        "chat_write_unmade_change" => Some("Build the comparison page."),
+        "chat_write_already_there"
+        | "chat_write_no_reply_reasoning"
+        | "chat_write_no_reply_progress_note" => Some(ALREADY_THERE_REQUEST),
+        "tool_write_on_no_change_turn" => Some("Make me a trip map of Lisbon."),
+        _ => None,
+    };
+    if let Some(request) = request {
+        payload = json!({"prompt_text":request, "metadata":{"writeIntent":true}});
+    }
     let job: LeaseJob = serde_json::from_value(json!({
         "id":Uuid::new_v4(), "intent":"feature", "project_id":config.project_id,
         "run_id":Uuid::new_v4(), "conversation_id":Uuid::new_v4(), "payload":payload
     }))?;
     let processor = JobProcessor::new(config);
-    // The retry scenario streams, so the retry's rows also take the streamed path.
+    // The retry scenarios stream, so the retry's rows also take the streamed path.
     let (sender, mut progress_messages) = tokio::sync::mpsc::unbounded_channel();
-    let progress = (scenario == "retry_usage").then(|| JobProgress {
-        sender,
-        status: Arc::new(AtomicBool::new(true)),
-    });
-    // The write-guess scenarios commit to the workspace, as a chat turn does:
-    // only then does a turn expected to change files retry and fail without.
+    let progress =
+        (scenario == "retry_usage" || scenario.starts_with("direct_decline")).then(|| {
+            JobProgress {
+                sender,
+                status: Arc::new(AtomicBool::new(true)),
+                reply_draft: None,
+            }
+        });
+    // These scenarios commit to the workspace, as a chat turn does: only then
+    // does a turn expected to change files retry without one, and only then
+    // does a turn list the files it changed.
+    let commits = write_guess || request.is_some();
     let result = processor
-        .run_apply_job(&registration, &job, write_guess, progress, None, None)
+        .run_apply_job(&registration, &job, commits, progress, None, None)
         .await;
     // Count from completed artifacts and from failed-job artifacts through the same public
     // API. A later failure must not discard earlier completed calls or turn absent usage
@@ -1709,7 +2590,18 @@ async fn run_routing_job(scenario: &str) -> Result<()> {
     let phases: Vec<_> = calls.iter().map(|call| call["phase"].as_str()).collect();
     let expected_phases = match scenario {
         "routing" => vec![Some("routing")],
-        "retry_usage" | "failed_recovery_usage" | "chat_write_guess" => {
+        "retry_usage"
+        | "direct_decline"
+        | "direct_decline_twice"
+        | "failed_recovery_usage"
+        | "chat_write_guess"
+        | "chat_write_blocked"
+        | "chat_write_blocked_lookup"
+        | "chat_write_claimed_files"
+        | "chat_write_unmade_change"
+        | "chat_write_already_there"
+        | "chat_write_no_reply_reasoning"
+        | "chat_write_no_reply_progress_note" => {
             vec![Some("routing"), Some("main"), Some("recovery")]
         }
         "finalization_usage" => vec![
@@ -1785,15 +2677,151 @@ async fn run_routing_job(scenario: &str) -> Result<()> {
         );
         return Ok(());
     }
-    if scenario == "chat_write_guess" {
-        let error = result.expect_err("an ordinary chat turn keeps the file-change contract");
+    // The lookup the turn was to make is still missing after its recovery pass.
+    if scenario == "chat_write_blocked_lookup" {
+        let error = match result {
+            Ok(execution) => bail!(
+                "{scenario}: the turn must fail without its lookup, but its reply stood: {}",
+                execution.summary
+            ),
+            Err(error) => error,
+        };
+        let message = runtime_agent::jobs::extract_job_failure_message(&error)
+            .map(str::to_owned)
+            .unwrap_or_else(|| error.to_string());
+        assert!(
+            message.contains("the accepted execution evidence required by runtime routing"),
+            "{scenario}: {message}"
+        );
+        return Ok(());
+    }
+    // A required change the turn did not make, after its one recovery pass (the
+    // phases above): the reply is the turn's answer, whatever it says, with the
+    // runtime's line under it, and the turn records that it stood. The turn
+    // completes, so the person sees no failure and no Try again, and pays for
+    // one turn: the recovery pass is not billed.
+    if let Some(expected) = match scenario {
+        "chat_write_guess" => Some(SETUP_STEP_ANSWER),
+        "chat_write_blocked" => Some(BLOCKED_ANSWER),
+        "chat_write_unmade_change" => Some(UNMADE_CHANGE_ANSWER),
+        "chat_write_already_there" => Some(ALREADY_THERE_ANSWER),
+        _ => None,
+    } {
+        let execution = match result {
+            Ok(execution) => execution,
+            Err(error) => {
+                let message = runtime_agent::jobs::extract_job_failure_message(&error)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| error.to_string());
+                bail!("{scenario}: the reply must stand, but the turn failed: {message}");
+            }
+        };
+        assert_eq!(
+            execution.summary,
+            format!("{expected}\n\nNothing was changed.")
+        );
+        assert!(
+            execution
+                .artifacts
+                .iter()
+                .any(|artifact| artifact["kind"] == "codex/required-changes-not-made"),
+            "{scenario}: the turn must record that its reply stood without the change"
+        );
+        return Ok(());
+    }
+    // A recovery pass with no reply of its own leaves nothing to answer with:
+    // the turn fails, and neither the first reply's promise nor the pass's
+    // reasoning or progress note stands as its answer.
+    if matches!(
+        scenario,
+        "chat_write_no_reply_reasoning" | "chat_write_no_reply_progress_note"
+    ) {
+        let error = match result {
+            Ok(execution) => bail!(
+                "{scenario}: a recovery pass with no reply must fail the turn, but this stood: {}",
+                execution.summary
+            ),
+            Err(error) => error,
+        };
         let message = runtime_agent::jobs::extract_job_failure_message(&error)
             .map(str::to_owned)
             .unwrap_or_else(|| error.to_string());
         assert!(
             message.contains("did not apply any workspace changes"),
+            "{scenario}: {message}"
+        );
+        return Ok(());
+    }
+    // A reply that claims a file it never wrote still fails the turn.
+    if scenario == "chat_write_claimed_files" {
+        let error = result.expect_err("a claimed file missing from disk fails the turn");
+        let message = runtime_agent::jobs::extract_job_failure_message(&error)
+            .map(str::to_owned)
+            .unwrap_or_else(|| error.to_string());
+        assert!(
+            message.contains("reported file changes but no workspace files were written"),
             "{message}"
         );
+        return Ok(());
+    }
+    // The files a command wrote are the turn's, though no change was expected.
+    if scenario == "tool_write_on_no_change_turn" {
+        let execution = result?;
+        assert_eq!(execution.summary, FINAL_TEXT);
+        let listed: Vec<&str> = execution
+            .artifacts
+            .iter()
+            .filter(|artifact| artifact["kind"] == "apply/files")
+            .flat_map(|artifact| artifact["files"].as_array().into_iter().flatten())
+            .filter_map(|file| file["workspacePath"].as_str())
+            .collect();
+        for path in ["trip-map/index.html", "trip-map/data/sights.geojson"] {
+            assert!(
+                listed.contains(&path),
+                "the turn must list {path} its command wrote; listed {listed:?}"
+            );
+        }
+        return Ok(());
+    }
+    // The retry's answer is the turn's, and the decline word is in none of its rows.
+    if scenario == "direct_decline" {
+        let execution = result?;
+        assert_eq!(execution.summary, FINAL_TEXT);
+        let mut streamed = Vec::new();
+        while let Ok(message) = progress_messages.try_recv() {
+            streamed.push(message);
+        }
+        assert!(
+            streamed.iter().any(|message| message
+                .metadata
+                .as_ref()
+                .is_some_and(|metadata| metadata["kind"] == "codex_retry"
+                    && metadata["reason"] == "declined_a_turn_that_needs_an_answer")),
+            "{streamed:?}"
+        );
+        assert!(
+            !streamed
+                .iter()
+                .chain(execution.messages.iter())
+                .chain(execution.final_messages.iter())
+                .any(|message| message.content.contains("NO_RESPONSE")),
+            "{streamed:?}"
+        );
+        return Ok(());
+    }
+    // The word again after the retry fails the turn: it is never the reply.
+    if scenario == "direct_decline_twice" {
+        let error = match result {
+            Ok(execution) => bail!(
+                "a second decline must fail the turn, but this stood: {}",
+                execution.summary
+            ),
+            Err(error) => error,
+        };
+        let message = runtime_agent::jobs::extract_job_failure_message(&error)
+            .map(str::to_owned)
+            .unwrap_or_else(|| error.to_string());
+        assert!(message.contains("again after retry"), "{message}");
         return Ok(());
     }
     if matches!(scenario, "direct_usage" | "finalization_usage") {

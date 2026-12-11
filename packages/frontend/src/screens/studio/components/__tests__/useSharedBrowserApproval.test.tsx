@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RuntimeSharedBrowserApprovalRequest } from "../../../../sdk/instafy";
 
 const { fetchPendingApprovalMock, decideApprovalMock } = vi.hoisted(() => ({
   fetchPendingApprovalMock: vi.fn(),
@@ -18,7 +19,12 @@ vi.mock("../../../../sdk/instafy", () => ({
   },
 }));
 
-import { useSharedBrowserApproval, type SharedBrowserApprovalState } from "../useSharedBrowserApproval";
+import {
+  APPROVAL_INTERRUPTED_GRACE_MS,
+  APPROVAL_INTERRUPTED_MESSAGE,
+  useSharedBrowserApproval,
+  type SharedBrowserApprovalState,
+} from "../useSharedBrowserApproval";
 
 const pending = {
   runtimeId: "11111111-1111-4111-8111-111111111111",
@@ -52,12 +58,16 @@ function Harness({
   runtimeId = pending.runtimeId,
   browserPageId = pending.request.browserPageId,
   originAccessToken = "origin-token",
+  accepts,
+  runActive,
 }: {
   active?: boolean;
   browserSessionId?: string;
   runtimeId?: string;
   browserPageId?: string;
   originAccessToken?: string;
+  accepts?: (request: RuntimeSharedBrowserApprovalRequest) => boolean;
+  runActive?: boolean;
 }) {
   const approval = useSharedBrowserApproval({
     active,
@@ -67,6 +77,8 @@ function Harness({
     browserPageId,
     originEndpoint: "https://origin.example.test",
     originAccessToken,
+    acceptsRequest: accepts,
+    runActive,
   });
   latestApproval = approval;
   const shownApprovalId = approval.pending?.request.approvalId ?? "";
@@ -170,6 +182,36 @@ describe("useSharedBrowserApproval", () => {
     expect(lastDecision()).toBe("none");
   });
 
+  // Local test, Oct 31: another chat's prompt, with Deny and Allow, showed in
+  // a chat's Browser view. A lane whose caller keeps only its own prompts
+  // never holds another: it is not shown, not answered, and the lane reads at
+  // the pace of no prompt.
+  it("holds, shows and answers only the prompts its caller accepts", async () => {
+    const otherTabs = { ...pending, request: { ...pending.request, approvalId: "other-approval", browserPageId: "page-2" } };
+    fetchPendingApprovalMock.mockResolvedValue(otherTabs);
+    decideApprovalMock.mockResolvedValue(true);
+    const shown = () => container.querySelector('[data-testid="pending"]')?.textContent;
+    await act(async () => { root.render(<Harness accepts={(request) => request.browserPageId === "page-1"} />); });
+    expect(fetchPendingApprovalMock).toHaveBeenCalledTimes(1);
+    expect(shown()).toBe("none");
+    await act(async () => { await latestApproval!.decide("allow_once", "other-approval"); });
+    expect(decideApprovalMock).not.toHaveBeenCalled();
+    // The next read comes at the run's 1.5 s, not the 400 ms of a shown prompt.
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(fetchPendingApprovalMock).toHaveBeenCalledTimes(1);
+    fetchPendingApprovalMock.mockResolvedValue(pending);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_100); });
+    expect(fetchPendingApprovalMock).toHaveBeenCalledTimes(2);
+    expect(shown()).toBe(pending.request.approvalId);
+    // What the caller accepts changes: the prompt goes at once, before the
+    // next read, and a press can no longer answer it.
+    await act(async () => { root.render(<Harness accepts={() => false} />); });
+    expect(fetchPendingApprovalMock).toHaveBeenCalledTimes(2);
+    expect(shown()).toBe("none");
+    await act(async () => { await latestApproval!.decide("allow_once", pending.request.approvalId); });
+    expect(decideApprovalMock).not.toHaveBeenCalled();
+  });
+
   it("does not poll when the approval surface is inactive", async () => {
     await act(async () => {
       root.render(<Harness active={false} />);
@@ -178,7 +220,7 @@ describe("useSharedBrowserApproval", () => {
     expect(fetchPendingApprovalMock).not.toHaveBeenCalled();
   });
 
-  it("keeps the live request visible while polling reconnects after a network loss", async () => {
+  it("keeps the live request visible, and quiet, through one failed read", async () => {
     fetchPendingApprovalMock
       .mockResolvedValueOnce(pending)
       .mockRejectedValueOnce(new TypeError("network unavailable"))
@@ -194,13 +236,18 @@ describe("useSharedBrowserApproval", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(400);
     });
+    expect(fetchPendingApprovalMock).toHaveBeenCalledTimes(2);
     expect(container.querySelector('[data-testid="pending"]')?.textContent).toBe(
       pending.request.approvalId,
     );
-    expect(container.querySelector('[data-testid="error"]')?.textContent).toBe(
-      "Approval connection interrupted. Reconnecting…",
-    );
+    // One failed read between good ones says nothing.
+    expect(container.querySelector('[data-testid="error"]')?.textContent).toBe("none");
 
+    // The read after a failure waits twice as long.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(fetchPendingApprovalMock).toHaveBeenCalledTimes(2);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(400);
     });
@@ -209,6 +256,95 @@ describe("useSharedBrowserApproval", () => {
       pending.request.approvalId,
     );
     expect(container.querySelector('[data-testid="error"]')?.textContent).toBe("none");
+  });
+
+  it("says the connection was interrupted only once reads keep failing, backing off, and clears it on the next good read", async () => {
+    let failing = true;
+    fetchPendingApprovalMock.mockImplementation(async () => {
+      if (fetchPendingApprovalMock.mock.calls.length === 1) return pending;
+      if (failing) throw new TypeError("network unavailable");
+      return pending;
+    });
+    await act(async () => {
+      root.render(<Harness />);
+      await Promise.resolve();
+    });
+    const error = () => container.querySelector('[data-testid="error"]')?.textContent;
+    const readTimes: number[] = [];
+    for (let elapsed = 0; elapsed < 8_000; elapsed += 100) {
+      const before = fetchPendingApprovalMock.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      if (fetchPendingApprovalMock.mock.calls.length > before) readTimes.push(elapsed + 100);
+      if (elapsed + 100 < APPROVAL_INTERRUPTED_GRACE_MS) expect(error()).toBe("none");
+    }
+    // 400 ms after the good read, then 800, 1.6 s and 3.2 s after each failure.
+    expect(readTimes).toEqual([400, 1_200, 2_800, 6_000]);
+    expect(error()).toBe(APPROVAL_INTERRUPTED_MESSAGE);
+    expect(container.querySelector('[data-testid="pending"]')?.textContent).toBe(
+      pending.request.approvalId,
+    );
+    failing = false;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6_400);
+    });
+    expect(error()).toBe("none");
+  });
+
+  it("does not read again at once when its lane stops and starts again a moment later", async () => {
+    fetchPendingApprovalMock.mockResolvedValue(null);
+    await act(async () => {
+      root.render(<Harness />);
+      await Promise.resolve();
+    });
+    expect(fetchPendingApprovalMock).toHaveBeenCalledTimes(1);
+    // The lane flips off and on twenty times within 200 ms (Oct 28: the tab
+    // under it came and went ten times a second).
+    for (let flip = 0; flip < 20; flip += 1) {
+      await act(async () => {
+        root.render(<Harness active={flip % 2 === 0 ? false : true} />);
+        await vi.advanceTimersByTimeAsync(10);
+      });
+    }
+    expect(fetchPendingApprovalMock.mock.calls.length).toBeLessThanOrEqual(2);
+    // A new lane (another page) still reads at once.
+    const reads = fetchPendingApprovalMock.mock.calls.length;
+    await act(async () => {
+      root.render(<Harness browserPageId="page-2" />);
+      await Promise.resolve();
+    });
+    expect(fetchPendingApprovalMock.mock.calls.length).toBe(reads + 1);
+  });
+
+  it("reads at most once per gap while its page keeps changing between two tabs", async () => {
+    fetchPendingApprovalMock.mockResolvedValue(null);
+    await act(async () => {
+      root.render(<Harness />);
+      await Promise.resolve();
+    });
+    expect(fetchPendingApprovalMock).toHaveBeenCalledTimes(1);
+    // The active tab under the lane changes back and forth every 10 ms for a
+    // second: each change is a new page, but not a read per change.
+    for (let flip = 0; flip < 100; flip += 1) {
+      await act(async () => {
+        root.render(<Harness browserPageId={flip % 2 === 0 ? "page-2" : "page-1"} />);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+    }
+    expect(fetchPendingApprovalMock.mock.calls.length).toBeLessThanOrEqual(1 + Math.ceil(1_000 / 400));
+    // The page that stays is read within the gap.
+    const reads = fetchPendingApprovalMock.mock.calls.length;
+    await act(async () => {
+      root.render(<Harness browserPageId="page-2" />);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(fetchPendingApprovalMock.mock.calls.length).toBe(reads + 1);
+    expect(fetchPendingApprovalMock.mock.calls.at(-1)?.[0]).toMatchObject({ browserPageId: "page-2" });
   });
 
   it("retains the exact request when a decision write fails and permits a safe retry", async () => {
@@ -325,6 +461,64 @@ describe("useSharedBrowserApproval", () => {
     expect(decideApprovalMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ pending: nextPending, decision: "allow_once" }),
     );
+  });
+
+  describe("on a hidden page", () => {
+    let visibility: DocumentVisibilityState = "visible";
+    const setVisibility = async (next: DocumentVisibilityState) => {
+      visibility = next;
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    };
+    beforeEach(() => {
+      visibility = "visible";
+      vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    });
+    afterEach(async () => {
+      await setVisibility("visible");
+      vi.restoreAllMocks();
+    });
+
+    // A local test, Nov 8: with Studio in a background tab, the prompt to
+    // submit a form was never read, never shown, and ran out after 120 s.
+    it("keeps reading every 1.5 s while a run may raise a prompt, so a prompt raised meanwhile is read", async () => {
+      fetchPendingApprovalMock.mockResolvedValue(null);
+      await act(async () => { root.render(<Harness />); });
+      expect(fetchPendingApprovalMock).toHaveBeenCalledTimes(1);
+      await setVisibility("hidden");
+      fetchPendingApprovalMock.mockResolvedValue(pending);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+      expect(fetchPendingApprovalMock).toHaveBeenCalledTimes(2);
+      expect(container.querySelector('[data-testid="pending"]')?.textContent).toBe(pending.request.approvalId);
+      // It goes on reading while the prompt waits, so an answer elsewhere is seen too.
+      fetchPendingApprovalMock.mockResolvedValue(null);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+      expect(fetchPendingApprovalMock).toHaveBeenCalledTimes(3);
+      expect(container.querySelector('[data-testid="pending"]')?.textContent).toBe("none");
+    });
+
+    it("reads at once when a run starts while the page is hidden", async () => {
+      fetchPendingApprovalMock.mockResolvedValue(null);
+      await act(async () => { root.render(<Harness runActive={false} />); });
+      await setVisibility("hidden");
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(fetchPendingApprovalMock).toHaveBeenCalledTimes(1);
+      fetchPendingApprovalMock.mockResolvedValue(pending);
+      await act(async () => { root.render(<Harness runActive />); });
+      expect(fetchPendingApprovalMock).toHaveBeenCalledTimes(2);
+      expect(container.querySelector('[data-testid="pending"]')?.textContent).toBe(pending.request.approvalId);
+    });
+
+    it("reads nothing while no run may raise a prompt, and reads on the return", async () => {
+      fetchPendingApprovalMock.mockResolvedValue(null);
+      await act(async () => { root.render(<Harness runActive={false} />); });
+      expect(fetchPendingApprovalMock).toHaveBeenCalledTimes(1);
+      await setVisibility("hidden");
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+      expect(fetchPendingApprovalMock).toHaveBeenCalledTimes(1);
+      await setVisibility("visible");
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(fetchPendingApprovalMock).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("does not clear a newly polled approval when an earlier decision completes", async () => {

@@ -8,8 +8,8 @@ import {
   useState,
 } from "react";
 import {
-  Computer,
   Check,
+  Computer,
   Globe,
   NavArrowDown,
   NavArrowLeft,
@@ -23,19 +23,29 @@ import {
 } from "iconoir-react";
 import { normalizeBrowserAddress, personalBrowserAddressInput } from "./browserAddress";
 import { BrowserAddressField } from "./BrowserAddressField";
+import { useBrowserAddressDraft } from "./useBrowserAddressDraft";
+import { browserSessionPageIsPlaceholder } from "./browserSessionPages";
 import { Checkbox } from "../../../components/Checkbox";
 import { Select } from "../../../components/Select";
 import { Button, IconButton } from "../../../components/Button";
+import { tabItemStyles } from "../../../components/tabs/TabPresentation";
 import { MenuItemContent } from "../../../components/MenuItemContent";
 import { Text } from "../../../components/Text";
+import { Surface } from "../../../components/Surface";
+import { InlineNotice } from "../../../components/InlineNotice";
+import { LoadingStatus } from "../../../components/LoadingStatus";
+import { StatusDock } from "../../../status/StatusDock";
 import { StudioMenuAction, StudioMenuSeparator } from "../../../components/aria/StudioMenu";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
+import { useStudioModalNativeOcclusion } from "../../../components/aria/studioModalOcclusion";
 import { BrowserToolsOverlayContext, BrowserToolsPopover } from "./BrowserToolsPopover";
 import { BrowserExpandButton } from "./BrowserExpandButton";
 import { SendPageToOctoButton } from "./SendPageToOctoButton";
 import { BrowserHumanInputStatus } from "./BrowserHumanInputControls";
 import { useBrowserHumanInput } from "./useBrowserHumanInput";
+import { BrowserStateBadge } from "./BrowserStateBadge";
 import { BrowserReadingRow } from "./BrowserReadingRow";
+import { BROWSER_TOOLBAR_DIVIDER_CLASS, BROWSER_TOOLBAR_SURFACE_CLASS } from "./browserChromeStyles";
 import { personalBrowserTabPages, resolveAgentReadingPages, shownBrowserPageTitle } from "./browserAgentTabs";
 import { browserPageOrigin } from "./browserHandoffRouting";
 import {
@@ -51,51 +61,70 @@ import type {
 
 type PersonalBrowserModel = ReturnType<typeof usePersonalBrowserBridge>;
 
-export function BrowserTransportSelector({
-  checked,
-  compact = false,
-  mode,
-  onModeChange,
-  personalAvailable,
-}: {
+type BrowserLocationProps = {
   checked: boolean;
-  compact?: boolean;
   mode: BrowserTransport;
   onModeChange: (mode: BrowserTransport) => void;
   personalAvailable: boolean;
-}) {
-  const [open, setOpen] = useState(false);
+};
+
+/**
+ * Where the browser runs: this device (the Personal Browser) or the
+ * workspace (Shared Browser). A setting, not navigation, so it sits in the
+ * browser's Options menu.
+ */
+export function BrowserLocationOptions({
+  checked,
+  mode,
+  onModeChange,
+  personalAvailable,
+  onChosen,
+}: BrowserLocationProps & { onChosen?: () => void }) {
   const descriptionId = useId();
-  const choose = (next: BrowserTransport) => { setOpen(false); onModeChange(next); };
-  const location = mode === "personal" ? "This device" : "Workspace";
+  const choose = (next: BrowserTransport) => { onChosen?.(); onModeChange(next); };
+  return <div data-browser-session-safe-zone="true" data-testid="browser-location-options">
+    <Text variant="bodyStrong" tone="primary" className="px-2.5 py-1">Run browser on</Text>
+    <div role="group" aria-label="Browser location">
+      <StudioMenuAction aria-label="This device" aria-pressed={mode === "personal"}
+        aria-describedby={`${descriptionId}-personal`} data-testid="browser-transport-personal"
+        isDisabled={!checked || !personalAvailable} onPress={() => choose("personal")}>
+        <MenuItemContent start={<Computer aria-hidden="true" />} end={mode === "personal" ? <Check aria-hidden="true" /> : null}
+          description={<span id={`${descriptionId}-personal`}>
+            {!checked ? "Checking this device… " : !personalAvailable ? "Available in the Instafy desktop app. " : ""}
+            Your logins stay on this device and follow you across spaces. They are not copied to this space's browser or your other devices.
+          </span>}>
+          This device
+        </MenuItemContent>
+      </StudioMenuAction>
+      <StudioMenuAction aria-label="This space" aria-pressed={mode === "shared"}
+        aria-describedby={`${descriptionId}-shared`} data-testid="browser-transport-shared" onPress={() => choose("shared")}>
+        <MenuItemContent start={<Globe aria-hidden="true" />} end={mode === "shared" ? <Check aria-hidden="true" /> : null}
+          description={<span id={`${descriptionId}-shared`}>People in this space see the same remote browser and logged-in pages. Your personal logins are not copied here.</span>}>
+          This space
+        </MenuItemContent>
+      </StudioMenuAction>
+    </div>
+  </div>;
+}
+
+/**
+ * The location choice on its own button, for a bar that has no Options menu
+ * yet. Browser toolbars put `BrowserLocationOptions` in their Options instead.
+ */
+export function BrowserTransportSelector({
+  compact = false,
+  ...location
+}: BrowserLocationProps & { compact?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const label = location.mode === "personal" ? "This device" : "This space";
   return <div data-browser-session-safe-zone="true" data-testid="browser-transport-selector" data-compact={compact ? "true" : "false"}>
     <BrowserToolsPopover placement="bottom start" label="Browser location" isOpen={open} onOpenChange={setOpen} trigger={
-      <Button variant="ghost" preset="toolbar" className="shrink-0" aria-label={`Browser location: ${location}`} data-testid="browser-location-menu" title={`Runs on ${location.toLowerCase()}`}>
-        {mode === "personal" ? <Computer className="h-3.5 w-3.5" aria-hidden="true" /> : <Globe className="h-3.5 w-3.5" aria-hidden="true" />}
+      <Button variant="ghost" preset="toolbar" className="shrink-0" aria-label={`Browser location: ${label}`} data-testid="browser-location-menu" title={location.mode === "personal" ? "Runs on this device" : "Runs in this space"}>
+        {location.mode === "personal" ? <Computer className="h-3.5 w-3.5" aria-hidden="true" /> : <Globe className="h-3.5 w-3.5" aria-hidden="true" />}
         <NavArrowDown className="h-3 w-3" aria-hidden="true" />
       </Button>
     }>
-      <Text variant="bodyStrong" tone="primary" className="px-2.5 py-1">Run browser on</Text>
-      <div role="group" aria-label="Browser location">
-        <StudioMenuAction aria-label="This device" aria-pressed={mode === "personal"}
-          aria-describedby={`${descriptionId}-personal`} data-testid="browser-transport-personal"
-          isDisabled={!checked || !personalAvailable} onPress={() => choose("personal")}>
-          <MenuItemContent start={<Computer aria-hidden="true" />} end={mode === "personal" ? <Check aria-hidden="true" /> : null}
-            description={<span id={`${descriptionId}-personal`}>
-              {!checked ? "Checking this device… " : !personalAvailable ? "Available in the Instafy desktop app. " : ""}
-              Your logins stay on this device and follow you across projects. They are not copied to Shared Browser or your other devices.
-            </span>}>
-            This device
-          </MenuItemContent>
-        </StudioMenuAction>
-        <StudioMenuAction aria-label="Workspace browser" aria-pressed={mode === "shared"}
-          aria-describedby={`${descriptionId}-shared`} data-testid="browser-transport-shared" onPress={() => choose("shared")}>
-          <MenuItemContent start={<Globe aria-hidden="true" />} end={mode === "shared" ? <Check aria-hidden="true" /> : null}
-            description={<span id={`${descriptionId}-shared`}>Project members see the same remote browser and logged-in pages. Your personal logins are not copied here.</span>}>
-            Workspace
-          </MenuItemContent>
-        </StudioMenuAction>
-      </div>
+      <BrowserLocationOptions {...location} onChosen={() => setOpen(false)} />
     </BrowserToolsPopover>
   </div>;
 }
@@ -131,7 +160,7 @@ export function PersonalBrowserTabRow({
   if (tabs.length < 2) return null;
   return (
     <div
-      className="flex min-w-0 items-center gap-1 overflow-x-auto border-b border-slate-200 px-2 py-1 dark:border-slate-800"
+      className={`flex min-w-0 items-stretch gap-2 overflow-x-auto p-2 ${BROWSER_TOOLBAR_DIVIDER_CLASS} ${BROWSER_TOOLBAR_SURFACE_CLASS}`}
       role="group"
       aria-label="Browser tabs"
       data-testid="personal-browser-tabs"
@@ -142,7 +171,7 @@ export function PersonalBrowserTabRow({
         return (
           <div
             key={tab.id}
-            className={`flex min-w-0 max-w-[14rem] items-center rounded-md ${tab.active ? "bg-slate-200 dark:bg-slate-800" : ""}`}
+            className={`${tabItemStyles("contained", tab.active)} min-w-0 max-w-[14rem]`}
             data-testid="personal-browser-tab"
             data-active={tab.active ? "true" : "false"}
             data-opened-by={tab.openedBy}
@@ -150,18 +179,15 @@ export function PersonalBrowserTabRow({
             <Button
               variant="ghost"
               size="xs"
-              className="min-w-0 flex-1 justify-start"
+              radius="xl"
+              className="min-w-0 flex-1 self-stretch justify-start"
               aria-pressed={tab.active}
               aria-label={byOcto ? `${label} (opened by Octo)` : label}
               title={locked && !tab.active ? "Pause Octo to switch tabs" : tab.url}
               isDisabled={locked && !tab.active}
               onPress={() => onSelect(tab.id)}
             >
-              {byOcto ? (
-                <span className="shrink-0 rounded bg-violet-100 px-1 text-[10px] font-medium text-violet-700 dark:bg-violet-900/50 dark:text-violet-200">
-                  Octo
-                </span>
-              ) : null}
+              {byOcto ? <BrowserStateBadge tone="agent" size="xs" compact>Octo</BrowserStateBadge> : null}
               <span className="min-w-0 truncate">{label}</span>
             </Button>
             {byOcto ? (
@@ -233,7 +259,7 @@ export function PersonalBrowserSurface({
   compactChrome = false,
   agentWorking = false,
   model,
-  transportSelector,
+  locationOptions,
   humanInputIdentityKey,
   historyUserId,
   onContinueAfterHumanInput,
@@ -246,7 +272,8 @@ export function PersonalBrowserSurface({
   compactChrome?: boolean;
   agentWorking?: boolean;
   model: PersonalBrowserModel;
-  transportSelector: ReactNode;
+  /** Where the browser runs (`BrowserLocationOptions`), shown in its Options menu. */
+  locationOptions?: ReactNode;
   humanInputIdentityKey?: string;
   historyUserId?: string | null;
   onContinueAfterHumanInput?: (message: string, approvalMode: "ask" | "routine") => Promise<boolean>;
@@ -265,15 +292,21 @@ export function PersonalBrowserSurface({
     height: 1,
   });
   const addressInputRef = useRef<HTMLInputElement | null>(null);
-  const [address, setAddress] = useState("");
+  const { value: address, setValue: setAddress } = useBrowserAddressDraft({
+    pageIdentity: JSON.stringify([model.ownerId, model.status?.activeTabId ?? null]),
+    pageAddress: model.status && !browserSessionPageIsPlaceholder(model.status) ? model.status.url : "",
+    inputRef: addressInputRef,
+  });
   const [overlayPreview, setOverlayPreview] = useState<{ identity: string; url: string } | null>(null);
   const boundsRequestRef = useRef(0);
   const [overlayCount, setOverlayCount] = useState(0);
-  const overlayCountRef = useRef(overlayCount);
-  overlayCountRef.current = overlayCount;
+  const modalOccluded = useStudioModalNativeOcclusion();
+  const occluded = overlayCount > 0 || modalOccluded;
+  const occludedRef = useRef(occluded);
+  occludedRef.current = occluded;
   const overlayEpochRef = useRef({ occluded: false, generation: 0 });
-  if (overlayEpochRef.current.occluded !== (overlayCount > 0)) {
-    overlayEpochRef.current = { occluded: overlayCount > 0, generation: overlayEpochRef.current.generation + 1 };
+  if (overlayEpochRef.current.occluded !== occluded) {
+    overlayEpochRef.current = { occluded, generation: overlayEpochRef.current.generation + 1 };
   }
   const acceptedPreviewRequestRef = useRef(0);
   const agentWorkingRef = useRef(agentWorking);
@@ -301,7 +334,11 @@ export function PersonalBrowserSurface({
   const ownerTierApproval = personalBrowserOwnerTier(model.status);
 
   useEffect(() => {
-    if (!active) setFullscreen(false);
+    if (!active) {
+      setFullscreen(false);
+      // Choosing the workspace in Options hides this surface; its menu goes with it.
+      setSettingsOpen(false);
+    }
   }, [active]);
 
   useEffect(() => {
@@ -309,12 +346,6 @@ export function PersonalBrowserSurface({
       setDismissedClearDataFeedbackKey(null);
     }
   }, [model.clearDataState]);
-
-  useEffect(() => {
-    if (document.activeElement !== addressInputRef.current) {
-      setAddress(model.status?.url ?? "");
-    }
-  }, [model.status?.url]);
 
   useLayoutEffect(() => {
     const bridge = typeof window === "undefined" ? undefined : window.instafyDesktop;
@@ -346,7 +377,7 @@ export function PersonalBrowserSurface({
         };
       }
       const shown = visible && width > 0 && height > 0;
-      const occluded = overlayCountRef.current > 0;
+      const occluded = occludedRef.current;
       const overlayGeneration = overlayEpochRef.current.generation;
       const request = ++boundsRequestRef.current;
       void bridge.personalBrowserSetBounds?.({
@@ -358,7 +389,7 @@ export function PersonalBrowserSurface({
       }).then(result => {
         if (disposed) return;
         const resultIdentity = JSON.stringify([ownerId, result.ownerId, result.activeTabId, result.url, result.state === "ready"]);
-        const sameOverlay = occluded && overlayCountRef.current > 0 && overlayGeneration === overlayEpochRef.current.generation;
+        const sameOverlay = occluded && occludedRef.current && overlayGeneration === overlayEpochRef.current.generation;
         // Native capture happens only when occlusion starts. A later geometry
         // report has no preview and must not invalidate that pending capture.
         if (sameOverlay && request >= acceptedPreviewRequestRef.current && result.previewDataUrl && result.ownerId === ownerId && resultIdentity === previewIdentity) {
@@ -418,7 +449,7 @@ export function PersonalBrowserSurface({
 
   useLayoutEffect(() => {
     reportBoundsRef.current?.();
-  }, [overlayCount, agentWorking]);
+  }, [occluded, agentWorking]);
   useLayoutEffect(() => { setOverlayPreview(null); }, [previewIdentity]);
 
   const navigateToAddress = useCallback(
@@ -426,7 +457,7 @@ export function PersonalBrowserSurface({
       if (!active || !ready || humanInputLocked) {
         return false;
       }
-      setAddress(nextAddress);
+      setAddress(browserSessionPageIsPlaceholder({ url: nextAddress }) ? "" : nextAddress);
       model.clearNavigationError();
       void model.navigate(nextAddress);
       // Words that are not an address search with the chosen engine, when the Desktop can.
@@ -437,7 +468,7 @@ export function PersonalBrowserSurface({
       addressInputRef.current?.blur();
       return true;
     },
-    [active, ready, humanInputLocked, model],
+    [active, ready, humanInputLocked, model, setAddress],
   );
   const handleClearData = useCallback(() => {
     if (!window.confirm(
@@ -517,7 +548,6 @@ export function PersonalBrowserSurface({
     >
       <BrowserChromeShell
         label="Personal browser controls"
-        leading={transportSelector}
         navigation={
           <div className="flex items-center gap-2">
           {!compactChrome ? (<>
@@ -588,7 +618,8 @@ export function PersonalBrowserSurface({
         status={
           <BrowserStatusPill
             compact={compactChrome}
-            detail={browserStatus.detail}
+            detail={ready ? browserStatus.detail : undefined}
+            startingShownInView={!ready}
             state={browserStatus.state}
             testId="personal-browser-agent-status"
             resume={resumeFromStatus ? {
@@ -656,6 +687,11 @@ export function PersonalBrowserSurface({
                 </StudioMenuAction>
               </div>
             ) : null}
+            {locationOptions ? <>
+              {compactChrome ? <StudioMenuSeparator /> : null}
+              {locationOptions}
+              {routineApprovalAvailable || model.searchChoice ? <StudioMenuSeparator /> : null}
+            </> : null}
             {routineApprovalAvailable ? (
               <div className="space-y-1 px-2.5 py-1" data-browser-session-safe-zone="true">
                 <Checkbox
@@ -671,7 +707,7 @@ export function PersonalBrowserSurface({
                   {model.status?.tabControlActive
                     ? "Take back control before continuing the AI task."
                     : humanInputState.active
-                    ? "When ready, choose Let AI continue in the browser toolbar."
+                    ? "When ready, choose Let Octo continue in the browser toolbar."
                     : humanInputLocked
                     ? "Take over to change approvals."
                     : ownerTierApproval
@@ -750,6 +786,8 @@ export function PersonalBrowserSurface({
         error={humanInputAvailable ? null : humanInputState.error}
         onTakeOver={() => void humanInputState.takeOver()}
       />
+      <div className="flex min-h-0 flex-1 flex-col" data-testid="personal-browser-page-area">
+      <StatusDock active={visible && ownsNativeStatus && typeof window.instafyDesktop?.personalBrowserSetBounds === "function"} ownerKey={ownerId} />
       <div
         ref={viewportRef}
         aria-label="Personal browser content"
@@ -758,30 +796,34 @@ export function PersonalBrowserSurface({
       >
         {visible && previewUrl ? <img alt="" aria-hidden src={previewUrl} className="pointer-events-none absolute inset-0 h-full w-full object-fill" data-testid="personal-browser-overlay-preview" /> : null}
         {!ready ? (
-          <div className="absolute inset-0 flex items-center justify-center p-6 text-center">
-            <div className="max-w-sm text-sm text-slate-500 dark:text-slate-400">
-              <Globe className="mx-auto mb-3 h-8 w-8 text-slate-400" aria-hidden="true" />
-              <div className="font-medium text-slate-700 dark:text-slate-200">{browserStatus.detail}</div>
-              {model.status?.error ? <div className="mt-1 text-xs text-rose-600 dark:text-rose-300">{model.status.error}</div> : null}
+          <div className="absolute inset-0 flex min-h-0 items-center justify-center p-4 sm:p-6">
+            <Surface tone="default" radius="2xl" shadow="none"
+              className="max-h-full min-w-0 w-full max-w-md space-y-3 overflow-y-auto p-4"
+              data-testid="personal-browser-state-card">
+              {browserStatus.state === "starting" ? (
+                <LoadingStatus className="min-w-0 [overflow-wrap:anywhere]">{browserStatus.detail}</LoadingStatus>
+              ) : !model.status?.error ? (
+                <Text variant="bodyStrong" tone="primary" className="[overflow-wrap:anywhere]">{browserStatus.detail}</Text>
+              ) : null}
+              {model.status?.error ? (
+                <InlineNotice tone="danger" appearance="inline" role="alert">{model.status.error}</InlineNotice>
+              ) : null}
               {model.status?.state === "error" ? (
                 <Button
-                  className="mt-3"
-                  isDisabled={!model.available || model.recovering}
+                  preset="inline"
+                  icon={<Refresh className="h-3.5 w-3.5" aria-hidden="true" />}
+                  isPending={model.recovering}
+                  isDisabled={!model.available && !model.recovering}
                   onPress={model.retryOpen}
-                  radius="full"
-                  size="xs"
                   variant="secondary"
                 >
-                  <Refresh
-                    className={`h-3.5 w-3.5 ${model.recovering ? "animate-spin" : ""}`}
-                    aria-hidden="true"
-                  />
-                  {model.recovering ? "Retrying…" : "Retry Personal Browser"}
+                  Retry Personal Browser
                 </Button>
               ) : null}
-            </div>
+            </Surface>
           </div>
         ) : null}
+      </div>
       </div>
     </div>
     </BrowserToolsOverlayContext.Provider>
@@ -793,6 +835,7 @@ export function PersonalBrowserSurface({
         isOpen
         onOpenChange={setFullscreen}
         dialogAriaLabel="Personal Browser"
+        occludesNativeSurface={false}
         className="!items-stretch !justify-stretch !p-0"
         modalClassName="!h-dvh !w-screen !max-w-none !overflow-hidden !rounded-none !border-0"
         dialogClassName="h-full pt-[var(--instafy-safe-area-inset-top)] pb-[var(--instafy-safe-area-inset-bottom)] pl-[var(--instafy-safe-area-inset-left)] pr-[var(--instafy-safe-area-inset-right)]"

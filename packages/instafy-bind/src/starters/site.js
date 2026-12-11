@@ -3,24 +3,33 @@
  *
  *   site.start({ data: "data.json", state: (data) => ({ sort: "price", open: "" }), render(data, state) {…},
  *                select(ref, data) { return { open: site.slug(ref) }; } });
+ *   (data: the data file's address, null for none, or the data itself: { stops: […] }.)
  *
  * - Query state: site.state(defaults), site.setState(patch) (history.replaceState, then render), site.onState(fn).
  *   Only the keys in `state` go in the query, so Studio's Present / Follow and shared links show the same view.
  * - Rows: give each row id="row-<slug>" and data-ref="<kind>:<slug>" (site.rowAttrs(ref)). A "select" command from
  *   chat scrolls to the row and marks it; "highlight" fades the rows it names. "toast" and "reload" are the client's.
- * - Facts: one shape everywhere, {"v": "8.9 oz", "src": "Maker", "url": "https://…", "date": "2026-10-17", "est": false}.
- *   "url" is the page it was read on and "date" the day it was read; each value cites them: "checked 17 Oct on
- *   maker.com ↗" (a price: "seen 17 Oct on shop.com ↗"). Optional "asof": the source's own date, shown in place of
- *   "date" ("seen 5 Aug on …"); a price with an "asof" over 30 days old is muted and says "may have changed", like a
- *   live price past its time. A value that only says nothing is known ("—", "n/a", "?", "unknown") is no value.
+ * - Facts: one shape everywhere, {"v": "8.9 oz", "src": "Maker", "url": "https://…", "date": "2026-10-17",
+ *   "viewer": "server fetch", "est": false}. "url" is the page it was read on, "date" the day it was read and "viewer"
+ *   how: the reader that read it ("server fetch" for `instafy web read`, "shared browser" or "personal browser" for a
+ *   browser, a skill's own command). Each value cites them: "checked 17 Oct on maker.com ↗" (a price: "seen 17 Oct on
+ *   shop.com ↗"). A fact that doesn't say how it was read shows its page alone ("maker.com ↗"), never "checked" or
+ *   "seen". Optional "asof": the source's own date, shown in place of "date" ("seen 5 Aug on …"); a price with an
+ *   "asof" over 30 days old is muted and says "may have changed", like a live price past its time. A "viewer" that names
+ *   a search ("provider search", or "search result" as `instafy web search` gives it) marks a fact only a web search
+ *   gave (what the search provider wrote, not a page that was read): it reads
+ *   "from a web search, 17 Oct · maker.com ↗" (the day of the search; a source's own date follows its page:
+ *   "maker.com ↗, 5 Oct"), never "checked" or "seen", and no filter or sort counts it as read. A value that only says
+ *   nothing is known ("—", "n/a", "?", "unknown") is no value.
  *   site.trust(fact | record, opts) draws the one trust line: "checked 17 Oct on maker.com ↗", "at Store ↗ · checked
- *   4 min ago", "Estimate", "Price not checked" (nobody checked it), "Not listed · checked 16 Oct on maker.com ↗" (a
- *   fact with a source and no value: the source was read and does not give it); in a table of options a value nobody
+ *   4 min ago", "Estimate", "Price not checked" (nobody checked it), "Not found · checked 16 Oct on maker.com ↗" (a
+ *   fact with a source and no value: the source was read and the value not found on it); in a table of options a value nobody
  *   found reads opts.unknown, "Unknown · why" ("Price unknown"). A price fact with "list": true is that source's
- *   list price, never a store's price now: "$900 · list price on BabyGearLab ↗ · seen 5 Aug".
+ *   list price, never a store's price now: "$900 · list price on babygearlab.com ↗ · seen 5 Aug".
  * - Filters: site.within(value, filter) is "in", "out" or "unknown" for the page's one filter ({key, max, min}), and
- *   site.byFilter(rows, filter, valueOf) splits rows into {in, unknown, out}. Only a value the page shows counts: a
- *   row without one is never "under $140"; the starters list it apart ("Price unknown").
+ *   site.byFilter(rows, filter, valueOf) splits rows into {in, unknown, out}. Only a value the page shows counts, and
+ *   not one only a web search gave: a row without one is never "under $140"; the starters list it apart ("Price
+ *   unknown").
  * - Live checks: site.checkAll(rows) is the page's one primary button ("Check all prices", with two or more checkable
  *   rows). trust(value, {ref, intent, store, seed}) ends a row's caption in its one quiet action: "Check price" (only
  *   without "Check all prices"), "Try again" after an error, "Open store ↗" when the store can't be read. While a
@@ -29,7 +38,10 @@
  *   would check is fresh, or is left only with failed rows (each has its own "Try again").
  * - Links: a source in a caption is a quiet citation (muted, a faint underline); an action ("Open Amazon ↗",
  *   "where to check ↗", "Try again") is in the link colour.
- * - Safety: every text goes through textContent; site.link() only links https: URLs.
+ * - Notes: site.clip(text) keeps a note to 100 characters, ending a longer one at a whole word with "…".
+ * - Safety: every text goes through textContent; site.link() only links https: URLs; site.h() never sets an "on…"
+ *   attribute from text, nor an address (href, src…) that could run script or load a page of its own: javascript:,
+ *   and data: or blob: anywhere but a picture's or a video's source and a link that downloads (blob:).
  * SPDX-License-Identifier: AGPL-3.0-only */
 (function () {
   "use strict";
@@ -48,23 +60,64 @@
   function bind() { return window.instafyBind || null; }
 
   // ---------- DOM ----------
-  /** h("li", {class, id, text, attrs: {...}, on: {click}}, ...children). Strings become text nodes; null is skipped. */
+  /** h("li", {class, id, text, attrs: {...}, on: {click}}, ...children). Strings become text nodes; null is skipped.
+   * className is class, and any other key is an attribute: h("a", {href, target: "_blank", rel: "noopener"}, "Site")
+   * is a link. A second argument that is not an object (a string, a node, a list) is the first child. Never set, and
+   * said in the console: an "on…" attribute that is not a function (onClick: fn, or on: {click: fn}), srcdoc, and an
+   * address (href, src, action…) other than a relative one, http(s), mailto, tel or sms, except a picture the page
+   * holds (data:image/…) or a file it made (blob:) as an img's, video's, audio's or source's src or poster, and a file
+   * it made as the href of a link that downloads (download). */
   function h(tag, props) {
     var el = document.createElement(tag);
+    var children = Array.prototype.slice.call(arguments, 2);
+    if (props != null && (typeof props !== "object" || Array.isArray(props) || props.nodeType)) { children.unshift(props); props = null; }
     props = props || {};
-    if (props["class"]) el.className = props["class"];
+    var cls = [props["class"], props.className].filter(Boolean).join(" ");
+    if (cls) el.className = cls;
     if (props.id) el.id = props.id;
     if (props.text != null) el.textContent = String(props.text);
     var attrs = props.attrs || {};
-    Object.keys(attrs).forEach(function (k) {
-      var v = attrs[k];
-      if (v === false || v == null) return;
-      el.setAttribute(k, v === true ? "" : String(v));
-    });
+    var downloads = [props.download, attrs.download].some(function (v) { return v != null && v !== false; });
+    Object.keys(props).forEach(function (k) { if (!OWN_PROPS[k]) attr(el, k, props[k], downloads); });
+    Object.keys(attrs).forEach(function (k) { attr(el, k, attrs[k], downloads); });
     var on = props.on || {};
     Object.keys(on).forEach(function (k) { el.addEventListener(k, on[k]); });
-    for (var i = 2; i < arguments.length; i++) append(el, arguments[i]);
+    children.forEach(function (child) { append(el, child); });
     return el;
+  }
+  var OWN_PROPS = { "class": 1, className: 1, id: 1, text: 1, attrs: 1, on: 1 };
+  // attributes the browser loads or follows as an address
+  var ADDRESS_ATTRS = { href: 1, src: 1, action: 1, formaction: 1, poster: 1, cite: 1, data: 1, background: 1, ping: 1, "xlink:href": 1 };
+  // elements whose src or poster is only ever shown or played: a picture or a file the page made may be one
+  var MEDIA = { IMG: 1, VIDEO: 1, AUDIO: 1, SOURCE: 1, TRACK: 1 };
+  /** One attribute of h(): false and null leave it out, true sets it empty; what could run script is refused. */
+  function attr(el, key, v, downloads) {
+    var name = String(key === "htmlFor" ? "for" : key);
+    var lower = name.toLowerCase();
+    if (v === false || v == null) return;
+    if (lower.slice(0, 2) === "on") {
+      if (typeof v === "function") el.addEventListener(lower.slice(2), v);
+      else console.error("[site] h(): " + name + " needs a function (on: {" + lower.slice(2) + ": fn}); text is never run");
+      return;
+    }
+    if (typeof v === "object" || typeof v === "function") { console.error("[site] h(): " + name + " needs text, a number or true"); return; }
+    var text = v === true ? "" : String(v);
+    if (lower === "srcdoc" || (ADDRESS_ATTRS[lower] && !safeAddress(text, el.tagName, lower, downloads))) {
+      console.error("[site] h(): left out " + name + ": not an address this page may use");
+      return;
+    }
+    try { el.setAttribute(name, text); } catch (e) { console.error("[site] h(): " + name + " is not an attribute name"); }
+  }
+  /** An address an attribute may hold: relative to the page, http(s), mailto, tel or sms; a picture the page holds
+   * (data:image/…) or a file it made (blob:) as a medium's src or poster; a file it made as a downloading link's href.
+   * Never javascript:, nor a page or a script by data: or blob:. */
+  function safeAddress(url, tag, name, downloads) {
+    var u;
+    try { u = new URL(url, location.href); } catch (e) { return false; }
+    if (/^(https?|mailto|tel|sms):$/.test(u.protocol)) return true;
+    var medium = MEDIA[String(tag).toUpperCase()] && (name === "src" || name === "poster");
+    if (u.protocol === "blob:") return !!(medium || (downloads && name === "href" && /^(A|AREA)$/i.test(tag)));
+    return u.protocol === "data:" && !!medium && /^data:image\//i.test(u.href);
   }
   /** Append children to el, skipping null and false (site.rowAction returns null when a row has no action). */
   function append(el, child) {
@@ -94,7 +147,14 @@
   function safeUrl(url) {
     try { var u = new URL(String(url)); return u.protocol === "https:" ? u.href : null; } catch (e) { return null; }
   }
+  /** A web address (http or https), as either argument of link() may be. */
+  function isAddress(x) {
+    try { return /^https?:$/.test(new URL(String(x)).protocol); } catch (e) { return false; }
+  }
+  /** link(url, text): the address may be either argument, so link("Maker", "https://maker.com") is the link a page
+   * meant, and an address that can't be linked never shows as the words of one. */
   function link(url, text, cls) {
+    if (!isAddress(url) && isAddress(text)) { var named = url; url = text; if (named != null && named !== "") text = named; }
     var href = safeUrl(url);
     if (!href) return h("span", { "class": cls || null, text: text });
     // the ↗ never wraps away from its words (the space before it sits in a no-wrap span)
@@ -104,6 +164,16 @@
   function host(url) {
     var href = safeUrl(url);
     return href ? new URL(href).hostname.replace(/^www\./, "") : "";
+  }
+  /** A note on one line, at most `max` characters (default 100): a longer one ends at a whole word, with "…", never
+   * mid-word or mid-sentence without saying so. */
+  function clip(text, max) {
+    var s = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+    max = max || 100;
+    if (s.length <= max) return s;
+    var cut = s.slice(0, max - 1);
+    if (s.charAt(max - 1) !== " " && cut.lastIndexOf(" ") > 0) cut = cut.slice(0, cut.lastIndexOf(" "));
+    return cut.replace(/[\s,;:.!?(\-\u2013\u2014]+$/, "") + "\u2026";
   }
   function slug(text) {
     var s = String(text == null ? "" : text);
@@ -201,23 +271,22 @@
     if (typeof x.n === "number") return x.n;
     return numberIn(valueText(x));
   }
-  /** The number of a value the page shows, else null. A value counts only when its trust line draws it: a live value,
-   * an estimate, or a fact with its source. An unsourced fact (drawn "Not checked"), a check that could not read it,
-   * and a dash are unknown, so no filter or sort counts them. */
-  function known(x) {
-    if (!x) return null;
-    if (isRecord(x)) {
-      if (x.type === "claim" && (x.status === "uncertain" || x.status === "not_found" || x.status === "error")) return null;
-      return valueText(x) ? num(x) : null;
-    }
-    if (!valueText(x) || !(x.src || x.est)) return null;
-    return num(x);
+  /** Whether the page shows a value for x, in words or numbers: only when its trust line draws it, as a live value, an
+   * estimate, or a fact with its source. An unsourced fact (drawn "Not checked"), a check that could not read it, and
+   * a dash are unknown. */
+  function shown(x) {
+    if (!x) return false;
+    if (isRecord(x)) return !(x.type === "claim" && (x.status === "uncertain" || x.status === "not_found" || x.status === "error")) && !!valueText(x);
+    return !!valueText(x) && !!(x.src || x.est);
   }
+  /** The number of a value the page shows (shown), else null: no filter or sort counts anything else. */
+  function known(x) { return shown(x) ? num(x) : null; }
   /** Where a value stands against the page's one filter ({key, max?, min?}): "in", "out", or "unknown" when the page
-   * has no number for it. Unknown is never "in": a row without a price is not "under $140". */
+   * has no number for it, or only a web search's (no page was read for it). Unknown is never "in": a row without a
+   * price is not "under $140". */
   function within(x, filter) {
     if (!filter) return "in";
-    var n = known(x);
+    var n = fromSearch(x) ? null : known(x);
     if (n == null) return "unknown";
     var max = filter.max == null || filter.max === "" ? null : Number(filter.max);
     var min = filter.min == null || filter.min === "" ? null : Number(filter.min);
@@ -248,21 +317,43 @@
     var d = parseDate(x.asof);
     return !!d && Date.now() - d.getTime() > OLD_SEED_MS;
   }
-  /** "seen 17 Oct": the source's own date when it gives one, else the day it was read. */
+  /** A fact only a web search gave: its "viewer" names a search ("provider search"; "search result", as `instafy web
+   * search` gives its answers; "web search"), so it is what the search provider wrote, no page read. A value that kept
+   * the search command's own "search result" was captioned "checked" (a review, Nov 19). */
+  function fromSearch(x) { return !!x && typeof x.viewer === "string" && /(^|[^a-z])search/i.test(x.viewer); }
+  /** A fact that says how its page was read ("viewer": the reader, a browser or a skill's command): only such a fact is
+   * "checked" or "seen" there. A page captioned "checked 19 Nov on <site>" what a web search's excerpt said, with no
+   * reader named, and the excerpt's own data said its review was never read (a local test, Nov 19). */
+  function readThere(x) { return !!x && typeof x.viewer === "string" && !!x.viewer.trim() && !fromSearch(x); }
+  /** A web search's label: "from a web search, 17 Oct", the day of the search ("date"); without a day, just that. */
+  function searchText(x) { return "from a web search" + (date(x.date) ? ", " + date(x.date) : ""); }
+  /** "seen 17 Oct": the source's own date when it gives one, else the day it was read; a fact a web search gave reads
+   * its label ("from a web search, 17 Oct"), with a day or without, and one that doesn't say how it was read nothing. */
   function seenText(x) {
-    var when = x && (x.asof || x.date);
+    if (fromSearch(x)) return searchText(x);
+    var when = readThere(x) && (x.asof || x.date);
     return when && date(when) ? "seen " + date(when) : "";
   }
   /** Where and when a value was read, as one caption part: "checked 17 Oct on maker.com ↗" (the host links the page it
    * was read on). A price, or a date the source gives ("asof"), is "seen": "seen 5 Aug on reviews.example ↗", never
-   * "checked", so it does not read as today's price. Without a page link it names the source: "Maker · checked 17
-   * Oct". o.price: the value is a price. */
+   * "checked", so it does not read as today's price. A fact a web search gave was read on no page: "from a web search,
+   * 17 Oct · maker.com ↗" (the day of the search, and the page the search named, with the source's own date after it:
+   * "maker.com ↗, 5 Aug"), never "checked" or "seen". Without a page link it names the source: "Maker · checked 17
+   * Oct". A fact that doesn't say how it was read ("viewer") shows its page alone, "maker.com ↗", or its source
+   * ("Maker"): no day. o.price: the value is a price. */
   function citeParts(x, o) {
     o = o || {};
     if (!x) return [];
-    var when = x.asof || x.date;
-    var day = when && date(when) ? ((o.price || x.asof ? "seen " : "checked ") + date(when)) : "";
     var site = host(x.url);
+    if (fromSearch(x)) {
+      // its page is its own part, after the label: the caption's dot joins them (no line starts with one)
+      var dated = date(x.asof) ? ", " + date(x.asof) : "";
+      var named = site ? h("span", null, link(x.url, site), dated) : x.src ? String(x.src) + dated : null;
+      var label = h("span", { "class": "age", text: searchText(x) });
+      return site ? [label, named] : named ? [named, label] : [label];
+    }
+    var when = readThere(x) && (x.asof || x.date);
+    var day = when && date(when) ? ((o.price || x.asof ? "seen " : "checked ") + date(when)) : "";
     if (site) return [h("span", { "class": "cite" }, day ? day + " on " : "", link(x.url, site))];
     var out = [];
     if (x.src) out.push(String(x.src));
@@ -300,7 +391,7 @@
   /** A note that only repeats the state ("not checked yet") says nothing. */
   function usefulNote(note) {
     var n = String(note || "").trim();
-    return n && !/^not (checked|verified)( yet)?\.?$/i.test(n) ? n.slice(0, 100) : "";
+    return n && !/^not (checked|verified)( yet)?\.?$/i.test(n) ? clip(n) : "";
   }
   /** The newest live price for a row is a "could not read it" answer (a blocked or unreadable store). */
   function blockedRecord(ref) {
@@ -322,7 +413,8 @@
   /**
    * The one trust line for a fact or a live record: the value, then a quiet caption.
    *   value · checked 17 Oct on maker.com ↗    (a seed fact: the page it was read on and the day; "seen 5 Aug on …"
-   *                                            for a price or the source's own date)
+   *                                            for a price or the source's own date; "maker.com ↗" alone for a
+   *                                            fact that doesn't say how it was read)
    *   value at Store ↗ · checked 4 min ago     (a live check; " · may have changed" once it is old)
    *   value · Estimate · how ↗
    *   Price not checked · reason · where to check ↗
@@ -349,19 +441,20 @@
     var value = valueText(x);
     // "Not checked" has one meaning on every page: nobody checked it. A checklist says "To confirm" (opts.unknown),
     // because there "checked" is the tick.
-    // A table of options says "Unknown" ("Price unknown") for a value nobody found, then why; "Not listed" when the
-    // page that was read does not give it.
+    // A table of options says "Unknown" ("Price unknown") for a value nobody found, then why; "Not found" with the
+    // page that was read when the value was not found on it: where it was looked for, never that the page lacks it.
     var word = opts.unknown || "Not checked";
     var notChecked = function (note, url) {
       add((opts.label ? opts.label + " " + word.toLowerCase() : word) + (usefulNote(note) ? " · " + usefulNote(note) : ""));
       if (safeUrl(url)) add(link(url, "where to check", "act"));
     };
-    // looked for and not there: the source was read and does not give it ("Not listed · checked 16 Oct on maker.com
-    // ↗"); the link to the page that was read stays even when the source is named once for the column (then without
-    // the date)
-    var notListed = function (note, src, url, fact) {
-      add((opts.label ? opts.label + " not listed" : "Not listed") + (usefulNote(note) ? " · " + usefulNote(note) : ""));
-      if (fact && !opts.shared) citeParts(fact, { price: opts.price }).forEach(add);
+    // looked for and not found: the source was read and the value was not found on it ("Not found · checked 16 Oct on
+    // maker.com ↗"); the link to the page that was read stays even when the source is named once for the column (then
+    // without the date). It says when the page was checked, never "seen", a price's word for one a page showed; a web
+    // search that didn't find it says so ("from a web search"), since no page was read.
+    var notFoundOn = function (note, src, url, fact) {
+      add((opts.label ? opts.label + " not found" : "Not found") + (usefulNote(note) ? " · " + usefulNote(note) : ""));
+      if (fact && !opts.shared) citeParts({ src: fact.src, url: fact.url, date: fact.date, viewer: fact.viewer }).forEach(add);
       else if (safeUrl(url)) add(link(url, host(url) || src));
       else if (src) add(src);
     };
@@ -372,7 +465,7 @@
       var url = (x.handoff && x.handoff.url) || x.prov.url;
       if (x.type === "claim" && x.status === "not_found") {
         value = "";
-        notListed(x.note, x.prov.source_label || x.prov.source || "", x.prov.url, null);
+        notFoundOn(x.note, x.prov.source_label || x.prov.source || "", x.prov.url, null);
       } else if (x.type === "claim" && (x.status === "uncertain" || x.value == null)) {
         value = "";
         notChecked(x.note);
@@ -391,9 +484,10 @@
       }
       if (expired(x) && value) { el.classList.add("is-old"); add("may have changed"); }
     } else if (x && x.est && value) {
-      // an estimate names its basis: a source to check it against ("Estimate · Taiwan Railway ↗") or how ↗
+      // an estimate names its basis: a source to check it against, by its page's site ("Estimate · railway.gov.tw ↗"),
+      // or how ↗
       add("Estimate");
-      if (x.src) add(link(x.url, x.src)); else if (safeUrl(x.url)) add(link(x.url, "how"));
+      if (x.src) add(link(x.url, host(x.url) || x.src)); else if (safeUrl(x.url)) add(link(x.url, "how"));
     } else if (x && x.src && value) {
       var seedOld = isOld(x, opts.price);
       if (seedOld) el.classList.add("is-old");
@@ -403,11 +497,14 @@
       var list = opts.price && !atStore && x.list;
       if (!opts.shared) {
         if (atStore || list) {
-          add(atStore ? h("span", null, "at ", link(x.url, x.src)) : h("span", null, "list price on ", link(x.url, x.src)));
+          // a list price names its page by its site, as every source line does: a name of its own could say something
+          // its link doesn't
+          add(atStore ? h("span", null, "at ", link(x.url, x.src)) : h("span", null, "list price on ", link(x.url, host(x.url) || x.src)));
           var when = seenText(x);
           if (when) add(h("span", { "class": "age", text: when }));
         } else {
-          // every value cites the page it was read on and the day: "checked 17 Oct on maker.com ↗"
+          // every value cites the page it was read on and the day: "checked 17 Oct on maker.com ↗" (its page alone
+          // when it doesn't say how it was read)
           citeParts(x, { price: opts.price }).forEach(add);
         }
         if (seedOld) add("may have changed");
@@ -415,7 +512,7 @@
         add("list price");
       }
     } else if (x && x.src && !value) {
-      notListed(x.note, x.src, x.url, x);
+      notFoundOn(x.note, x.src, x.url, x);
     } else {
       value = "";
       // a check that failed says so once ("Couldn't check · reason · Try again"), not under "Not checked" as well
@@ -478,9 +575,80 @@
     for (var i = 0; i < r.length; i++) if (r[i].width > 0 || r[i].height > 0) tops.push(r[i].top);
     return tops.length ? { first: tops[0], last: tops[tops.length - 1] } : null;
   }
+  /** Where an element's words are drawn: the top of their first and last line and their right edge (null when none
+   * is). Read from the text, so a link drawn as an inline-block (a 44 px target on touch) counts each of its lines. */
+  function textBox(el) {
+    if (!document.createRange || !document.createTreeWalker) {
+      var at = lines(el);
+      return at && { first: at.first, last: at.last, right: -Infinity };
+    }
+    var range = document.createRange();
+    var walk = document.createTreeWalker(el, 4); // NodeFilter.SHOW_TEXT
+    var box = null;
+    for (var n = walk.nextNode(); n; n = walk.nextNode()) {
+      range.selectNodeContents(n);
+      var r = range.getClientRects();
+      for (var i = 0; i < r.length; i++) {
+        if (!(r[i].width > 0)) continue;
+        if (!box) box = { first: r[i].top, last: r[i].top, right: r[i].right };
+        box.first = Math.min(box.first, r[i].top);
+        box.last = Math.max(box.last, r[i].top);
+        box.right = Math.max(box.right, r[i].right);
+      }
+    }
+    return box;
+  }
+  // The rows whose facts took one column at this width (by data-ref): a redraw gives them one column at once, before
+  // anything is laid out, so the page never grows shorter under a reader and they keep their place. Cleared when the
+  // width or the font changes (not the height: a phone's browser bar hides and shows as it scrolls).
+  var oneCol = {};
+  var oneColWidth = 0;
+  function factsKey(g) {
+    var row = g.closest ? g.closest("[data-ref]") : null;
+    return row ? row.getAttribute("data-ref") + (g.closest(".more") ? " more" : "") : "";
+  }
+  /** One column again for the fact grids that took one: render() calls it right after drawing, and fitFacts before it
+   * measures; it lays nothing out. */
+  function keepFacts() {
+    var grids = document.querySelectorAll(".facts");
+    for (var i = 0; i < grids.length; i++) if (oneCol[factsKey(grids[i])]) grids[i].classList.add("is-one");
+  }
+  /** A fact grid (.facts) keeps two columns only while each value and each part of its source line fits its column on
+   * one line; otherwise it takes one column (.is-one), so a phone never shows "Intel Core Ultra Series" / "3", nor a
+   * source line cut at the row's edge. A grid in a table (its Details row) has the table's width and keeps its
+   * columns. */
+  function fitFacts() {
+    keepFacts();
+    // a new width (or font): each grid is measured again, one at a time
+    var width = document.documentElement.clientWidth;
+    if (width !== oneColWidth) { oneColWidth = width; oneCol = {}; }
+    var grids = document.querySelectorAll(".facts");
+    for (var k = 0; k < grids.length; k++) {
+      var g = grids[k];
+      var key = factsKey(g);
+      if (oneCol[key]) continue;
+      g.classList.remove("is-one");
+      if (g.closest && g.closest("table")) continue;
+      var parts = g.querySelectorAll(".v, .part");
+      for (var j = 0; j < parts.length; j++) {
+        var at = textBox(parts[j]);
+        var cell = parts[j].closest ? parts[j].closest(".facts > *") : null;
+        if (at && (at.last > at.first + 4 || (cell && at.right > cell.getBoundingClientRect().right + 0.5))) {
+          g.classList.add("is-one");
+          if (key) oneCol[key] = true;
+          break;
+        }
+      }
+    }
+  }
+  /** Measure every fact grid again (the font changed). */
+  function refit() { oneColWidth = 0; tidySoon(); }
   /** No caption line starts or ends in a dot: a part the line wrapped before (or right after its dot) goes on a line
    * of its own without the dot, and a caption that starts under its value drops its first dot. Runs after each render
-   * and when the page width changes. */
+   * and when the page width changes, after the fact grids have their columns (fitFacts). Putting a part on a line of
+   * its own can move the part before it onto a new line too (a table's column a little wider than another row needs),
+   * so the dots still drawn are looked at once more, with those changes in place: a price's "· seen 17 Oct" started a
+   * line after its store link took a line of its own. */
   function tidyCaptions() {
     var metas = document.querySelectorAll(".trust .meta");
     for (var i = 0; i < metas.length; i++) {
@@ -489,25 +657,28 @@
       var wrapped = m.querySelectorAll(".sp.is-wrap");
       for (var j = 0; j < wrapped.length; j++) wrapped[j].classList.remove("is-wrap");
     }
-    for (var k = 0; k < metas.length; k++) {
-      var meta = metas[k];
-      var lead = meta.querySelector(":scope > .lead");
-      var leadAt = lines(lead);
-      var first = meta.querySelector(":scope > .part");
-      if (leadAt) {
-        var v = lines(meta.previousElementSibling);
-        var f = lines(first);
-        if ((v && leadAt.first > v.last + 4) || (f && f.first > leadAt.last + 4)) meta.classList.add("is-wrap");
-      }
-      var prev = first;
-      var sps = meta.querySelectorAll(":scope > .sp");
-      for (var n = 0; n < sps.length; n++) {
-        var sp = sps[n];
-        var dot = lines(sp.firstChild);
-        var before = lines(prev);
-        var part = lines(sp.lastChild);
-        if (dot && ((before && dot.first > before.last + 4) || (part && part.first > dot.last + 4))) sp.classList.add("is-wrap");
-        prev = sp.lastChild;
+    fitFacts();
+    for (var pass = 0; pass < 2; pass++) {
+      for (var k = 0; k < metas.length; k++) {
+        var meta = metas[k];
+        var lead = meta.querySelector(":scope > .lead");
+        var leadAt = lines(lead);
+        var first = meta.querySelector(":scope > .part");
+        if (leadAt) {
+          var v = lines(meta.previousElementSibling);
+          var f = lines(first);
+          if ((v && leadAt.first > v.last + 4) || (f && f.first > leadAt.last + 4)) meta.classList.add("is-wrap");
+        }
+        var prev = first;
+        var sps = meta.querySelectorAll(":scope > .sp");
+        for (var n = 0; n < sps.length; n++) {
+          var sp = sps[n];
+          var dot = lines(sp.firstChild);
+          var before = lines(prev);
+          var part = lines(sp.lastChild);
+          if (dot && ((before && dot.first > before.last + 4) || (part && part.first > dot.last + 4))) sp.classList.add("is-wrap");
+          prev = sp.lastChild;
+        }
       }
     }
   }
@@ -524,7 +695,7 @@
     if (code === "rate" || code === "busy") return "too many checks, try again in a minute";
     if (code === "offline" || /No binder|No host/.test(reason || "")) return "not connected";
     if (code === "timeout") return "it took too long";
-    return String(reason || "it did not work").replace(/\s+/g, " ").slice(0, 100);
+    return clip(reason || "it did not work");
   }
   function send(intent, params, ref) {
     var b = bind();
@@ -622,7 +793,7 @@
     shared.forEach(function (k) { checks.noticed[k] = true; });
     var seedBlocked = priced.every(function (r) { return !(r.store && r.store.readable); });
     var tail = " Open a store to see today's price.";
-    if (shared.length === 1) return notice("info", capital(usefulNote(shared[0])) + "." + tail);
+    if (shared.length === 1) return notice("info", capital(usefulNote(shared[0])).replace(/([^.\u2026])$/, "$1.") + tail);
     if (shared.length > 1) return notice("info", "Some stores can't be checked automatically." + tail);
     if (seedBlocked) return notice("info", "These stores don't allow price checks from this page." + tail);
     return null;
@@ -683,6 +854,7 @@
       console.error("[site] render failed", e);
       return fail();
     }
+    keepFacts();
     markSelected();
     syncThemeColor();
     tidySoon();
@@ -763,17 +935,25 @@
       } else if (basis) basis.remove();
     }
   }
-  /** The footer: "Still to confirm" (each thing once, plain text) and "Sources: A ↗, B ↗" (one link per site). */
+  /** The footer: "Still to confirm" (each thing once, plain text) and "Sources: A ↗, B ↗" (one link per site). An
+   * entry is text, or a list of text and elements the page drew itself (a value's missing parts, citing the page it was
+   * looked for on); anything else in a list is its text. */
   function notes(unchecked, sources) {
     var el = document.getElementById("notes");
     if (!el) return;
     el.replaceChildren();
-    var list = (unchecked || []).filter(Boolean);
+    var list = (unchecked || []).filter(function (t) { return Array.isArray(t) ? t.length > 0 : !!t; });
+    var entry = function (t) {
+      if (!Array.isArray(t)) return h("li", { text: String(t) });
+      return h("li", null, t.map(function (part) {
+        return part && typeof part === "object" && part.nodeType ? part : String(part == null ? "" : part);
+      }));
+    };
     if (list.length) {
       // "Still to confirm", not "Not checked": a checklist's boxes are "checked" too, and a value's own caption says
       // "Not checked"
       el.appendChild(h("h2", { text: "Still to confirm" }));
-      el.appendChild(h("ul", { "class": "cap" }, list.map(function (t) { return h("li", { text: t }); })));
+      el.appendChild(h("ul", { "class": "cap" }, list.map(entry)));
     }
     var seen = {};
     var links = [];
@@ -857,7 +1037,10 @@
     var patch = hooks.select && selectedRef ? hooks.select(selectedRef) : null;
     if (patch) setState(patch); else render();
     var row = selectedRef && rowFor(selectedRef);
-    if (row) row.scrollIntoView({ block: "center", behavior: reducedMotion() ? "auto" : "smooth" });
+    if (!row) return;
+    // the rows take their final shape (fact columns, captions) before the scroll is aimed, so the row lands centred
+    tidyCaptions();
+    row.scrollIntoView({ block: "center", behavior: reducedMotion() ? "auto" : "smooth" });
   }
   function reducedMotion() { return !!(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches); }
   function highlight(refs, ms) {
@@ -912,7 +1095,7 @@
     window.addEventListener("popstate", render);
     // captions are tidied against the drawn lines: again when the width or the font changes
     window.addEventListener("resize", tidySoon);
-    if (document.fonts && document.fonts.ready) document.fonts.ready.then(tidySoon);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(refit);
     try { new MutationObserver(syncThemeColor).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] }); } catch (e) { /* old browsers */ }
     var b = bind();
     if (!b) return;
@@ -961,23 +1144,42 @@
    * checks, Studio's view). render(data, state) builds the page; select(ref, data) returns a state patch (optional).
    */
   function start(o) {
+    // The page draws after its data loads: Studio says it is opening the site until the first view is drawn.
+    var b = bind();
+    if (b && typeof b.drawsLater === "function") b.drawsLater();
+    // data: the address of the page's data file (data.json when left out), null for none, or the data itself
     var dataUrl = o.data === undefined ? "data.json" : o.data;
-    var got = dataUrl ? load(dataUrl) : Promise.resolve({});
+    var got = dataUrl && typeof dataUrl === "object" ? Promise.resolve(dataUrl) : dataUrl ? load(dataUrl) : Promise.resolve({});
     return got.then(function (data) {
       state(typeof o.state === "function" ? o.state(data) : (o.state || {}));
       if (o.select) hooks.select = function (ref) { return o.select(ref, data); };
       var list = document.getElementById("list");
       if (list) list.replaceChildren();
       onState(function () { o.render(data, state()); });
+      drawnSoon();
       return data;
-    }, function () { /* fail() already showed the notice */ });
+    }, function () { /* fail() already showed the notice */ drawnSoon(); });
+  }
+  // A page out of sight (a hidden tab, a pane that is not shown) gets no frames until it is shown, so its next frame
+  // may never come; its first view is on the page all the same. The browser may hold such a page's timers too, for up
+  // to about a second.
+  var DRAWN_WAIT_MS = 100;
+  /** The first view is on the page (or the notice saying why not): told once, on the next frame or on a DRAWN_WAIT_MS
+   * timer, whichever comes first. */
+  function drawnSoon() {
+    var b = bind();
+    if (!b || typeof b.drawn !== "function") return;
+    var told = false;
+    var tell = function () { if (!told) { told = true; b.drawn(); } };
+    if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(tell);
+    setTimeout(tell, DRAWN_WAIT_MS);
   }
 
   window.site = {
-    version: "1.5.0",
-    h: h, append: append, icon: icon, link: link, slug: slug, rowAttrs: rowAttrs, safeUrl: safeUrl,
-    date: date, dayDate: dayDate, ago: ago, money: money, num: num, valueText: valueText, host: host, seen: seenText,
-    cite: cite, known: known, within: within, byFilter: byFilter, old: isOld, expired: expired,
+    version: "1.12.0",
+    h: h, append: append, icon: icon, link: link, clip: clip, slug: slug, rowAttrs: rowAttrs, safeUrl: safeUrl,
+    date: date, dayDate: dayDate, ago: ago, money: money, num: num, valueText: valueText, host: host, seen: seenText, fromSearch: fromSearch, readThere: readThere,
+    cite: cite, shown: shown, known: known, within: within, byFilter: byFilter, old: isOld, expired: expired,
     live: live, trust: trust, rowAction: rowAction, checkButton: checkButton, checkAll: checkAll, canCheck: canCheck,
     anyPending: anyPending, priceNotice: priceNotice, storesBlocked: storesBlocked, blocked: blockedRecord, tidy: tidyCaptions, remember: remember, recall: recall,
     state: state, setState: setState, onState: onState, render: render, schedule: schedule,

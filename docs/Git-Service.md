@@ -15,9 +15,6 @@ This is **not GitHub**: we host the git servers and expose standard git remotes 
 ## Where files live at rest
 - **At rest**: `git-shard` volume(s) store bare repos, e.g. `/var/lib/instafy-git/repos/<project_id>.git`.
 - **Not at rest**: the workspace gateway's mirror cache (`<workspace root>/.git-cache/`; deleting any of it only costs a fetch) and runtime checkouts (working copies on ephemeral disk).
-- **Disposable**: `<workspace root>/.legacy/` on the gateway's volume holds the working copies that
-  earlier, stateful gateway images kept per space. Nothing reads them; see
-  [Retiring gateway working copies](#retiring-gateway-working-copies).
 - **Backups**: shard volume snapshots plus periodic encrypted copies to independent durable
   storage. Replication is a later upgrade.
 
@@ -193,9 +190,11 @@ Native environments can choose:
 ### Saving files in Studio
 Studio picks how the Files editor saves from the space's default origin (the controller's
 `GET /projects/:id/origin`), probing `GET /git/status?limit=1` for a hosted origin:
-- **Stateful gateway** (an older gateway image: no `stateless: true` in the status, or unknown):
-  Save draft and Save version, exactly as before. The gateway built from this repository always
-  answers `stateless: true`.
+- **Stateful origin** (no `stateless: true` in the status, or unknown): Save draft and Save version,
+  exactly as before. That is an older gateway image, and a cloud machine's own origin, which is
+  every cloud space's default origin on a controller without the Workspace Gateway
+  (`HOSTED_ORIGIN_ENDPOINT` unset, as with `GIT_CANONICAL=0`). The gateway built from this
+  repository always answers `stateless: true`.
 - **Stateless gateway** (`stateless: true`) and **Desktop origins**: one Save (Cmd/Ctrl+S, also
   Shift+Cmd/Ctrl+S). Each save is one `/apply` manifest pinned to the origin the file was read
   from, and checked the way that origin checks it, even after the default origin changed (the
@@ -222,7 +221,7 @@ Studio picks how the Files editor saves from the space's default origin (the con
 
 ### Embedded repositories and protected checkpoints
 
-A model turn may edit a repository nested inside the canonical workspace. The model-facing job token must not mint origin write tokens or run `instafy git sync`. After the turn, the trusted runtime hands changed path descriptors to the protected checkpoint. The origin temporarily excludes nested `.git` metadata while staging those paths, restores it on every success/error path, then commits and pushes through the normal canonical credentials.
+A model turn may edit a repository nested inside the canonical workspace. The model-facing job token must not mint origin write tokens or run `instafy git sync`. After the turn, the trusted runtime hands changed path descriptors to the protected checkpoint. The origin temporarily excludes nested `.git` metadata while staging those paths, restores it on every success/error path, then commits and pushes through the normal canonical credentials. It stages a path inside a nested repository even when nothing of that repository was saved before, though `git status` lists only the repository's folder until then.
 
 Which paths the checkpoint receives:
 
@@ -332,31 +331,10 @@ address `origin@instafy.dev` is replaced by `gateway@instafy.dev` with a warning
 the address is `gateway@instafy.dev`. The gateway recognizes its own commits by that address (import
 receipts, restores), so choose it once.
 
-Before it listens, the gateway:
-
-1. Moves every working copy an earlier, stateful gateway image left in its workspace root
-   (`ORIGIN_WORKSPACE_ROOT`) to `.legacy/`. A direct child of the root counts when its name is
-   exactly a space id as that gateway wrote it (a lower-case, hyphenated UUID) and it is a folder or
-   a link. It goes to `.legacy/<id>`, or `.legacy/<id>-<UTC time>` when that name is taken; nothing
-   is replaced, a link is moved as a link and never followed, and an empty folder is removed.
-   `.legacy/` is created with mode 0700. An older gateway image started on the same volume later,
-   such as an automatic rollback, finds no working copy there and clones each space fresh instead
-   of saving old drafts over newer work. When anything cannot be moved, the gateway does not start.
-2. Opens its mirror cache, `.git-cache/` under the same root (mode 0700; a link in its place is
-   refused), empties the cache's scratch folders, and removes the locks a git process that was
-   killed left in any mirror.
-
-`ORIGIN_WORKSPACE_ROOT` must be a folder of the gateway's own, never a runtime provider's
-checkout folder (`DOCKER_REPO_HOST`). A provider keeps each runtime's checkout there under the
-space id, the name step 1 moves, and such a checkout can hold work no runtime has pushed yet. So
-before it moves anything, the gateway refuses to start on a root that holds the provider's
-`.instafy-checkout-stamps/` or `.instafy-evicted/`, or a space folder whose `.instafy/.git` holds a
-runtime's clean-stop marker (`instafy-stopped-clean`) or a local recovery ref
-(`refs/instafy/local-recovery*`, loose or packed); it follows no link to find them. It then logs
-`could not move old gateway working copies to .legacy; refusing to start`, caused by an error that
-names the root and what was found there and ends with
-`ORIGIN_WORKSPACE_ROOT must be a folder of the gateway's own, never the providers' DOCKER_REPO_HOST`,
-and exits with status 1.
+Before it listens, the gateway opens its mirror cache, `.git-cache/` under its workspace root
+(`ORIGIN_WORKSPACE_ROOT`; mode 0700, and a link in its place is refused), empties the cache's
+scratch folders, and removes the locks a git process that was killed left in any mirror. It
+touches nothing else in the workspace root.
 
 Run the gateway with an init as PID 1 (`docker run --init`, or `init: true` in Compose, as
 `docker/docker-compose.runtime.yml` does), so any process the server leaves behind is reaped.
@@ -399,10 +377,8 @@ only costs a fetch.
   exceed `ORIGIN_CACHE_MAX_BYTES` (default 20 GiB), the least recently used mirror that nobody
   has used for an hour. The cap is soft: mirrors in use are never removed for it. When the cache's
   disk has less than 2 GiB free, the sweep removes mirrors nobody holds, however recently used,
-  until it has that much again. `.legacy/` is never touched; when the disk is short of space, the
-  warning reports its size (measured at most once an hour). The sweep
-  also packs a mirror past git's own `gc --auto` limits (about 6,700 loose objects or 50 packs);
-  git never runs maintenance in a mirror on its own.
+  until it has that much again. The sweep also packs a mirror past git's own `gc --auto` limits
+  (about 6,700 loose objects or 50 packs); git never runs maintenance in a mirror on its own.
 
 The 503 answers (`fetch_pending`, `mirror_reset`, `disk_full`, and `writes_busy` below) carry
 `Retry-After: 2`, which browsers can read: the gateway exposes `Retry-After`, `X-Instafy-Rev` and
@@ -501,41 +477,6 @@ refused write leaves nothing behind.
   `Retry-After`, the four 503 codes above, and 409 `main_busy`). Its managed-files bootstrap reports
   `workspace-busy` on a 503 and is tried again later.
 
-## Retiring gateway working copies
-
-Earlier gateway images kept one working copy per space at `<root>/<space id>` and saved from it.
-The stateless gateway moves those copies to `<root>/.legacy/` before it serves (see
-[Configuration and start](#configuration-and-start)), and no gateway image reads `.legacy/`
-again. The copies are disposable: once the switch is done, an operator may delete `.legacy/`.
-Copy a file out by hand first only when a space's owner asks for a draft that never reached
-canonical.
-
-### Switching a deployment
-
-1. Drain imports. The stateful gateway kept import receipts inside each working copy, and the
-   stateless gateway finds a receipt only as its own commit on `main`. An import the controller
-   resumes after the switch (a retry with the same key) finds no receipt there: one not yet
-   recorded as applied is applied again, over anything saved since, and one recorded as applied
-   fails unless its commit is on `main`. Run this right before the image changes, and start no
-   import between the two:
-   ```sql
-   select id, project_id, status, claim_expires_at, error_message
-     from public.github_import_operations
-    where status in ('pending', 'applied')
-       or (status = 'failed' and prepared_json is not null);
-   ```
-   Wait for each `pending` or `applied` row whose claim is live (`claim_expires_at` in the future)
-   to finish. A row whose claim has expired is an import that stopped part way (at a controller
-   restart, for example), and a retry with the same key resumes it: have it retried while the
-   stateful gateway still serves, so that it finishes there, or, when it cannot be, check on that
-   gateway whether its files were applied and tell the space's owner before you switch. A `failed`
-   row the query lists kept its preparation (`prepared_json`) and is resumed the same way when its
-   import is retried; one that failed while its apply was under way (a timeout, for example) may
-   already have been applied on the stateful gateway. Treat these rows like the expired ones: have
-   them retried on the stateful gateway, or check there whether their files were applied, before
-   you switch.
-2. Deploy the stateless gateway image. Its start moves the working copies to `.legacy/`.
-
 ## Concurrency (human-style)
 - Agents/runtimes work on branches or local commits.
 - To update `main`, they: `fetch main → merge → push` (FF-only). The local commits keep their ids
@@ -549,16 +490,36 @@ canonical.
 
 ## History in Studio
 
-Studio picks its versioning UI per space from the project's default origin:
+The source-control drawer is History. It sends requests only once the project's default origin
+is known to keep versions: a cloud space whose gateway answers `/git/status` with
+`stateless: true`, or a Desktop space. While the mode is still being checked, History says it is
+loading and offers Retry when the check got no answer. On a space with a stateful origin (see
+[Saving files in Studio](#saving-files-in-studio)) or with no origin, History lists nothing and
+says that this space's saved versions can't be shown there, pointing to Save version in Files;
+the nav item keeps the name Changes on those spaces.
 
-- **Changes** (a cloud space on an older, stateful gateway, and any space whose mode is not known yet):
-  the working-tree drawer with Save version and Discard, unchanged.
-- **History** (a cloud space whose gateway answers `/git/status` with `stateless: true`, and every
-  Desktop space): saved versions read from the default origin, 20 per page with Show more where
+- **History**: saved versions read from the default origin, 20 per page with Show more where
   the origin pages history. Each version can be reviewed or reverted; Revert saves a new version
   that undoes it (`POST /git/revert-commit {commit, base}`) and never rewrites history.
+  A version is titled by what it did. A turn's save takes the person's request, as the chat
+  showed it, in one short line (at most 72 characters, cut at a word): a link, typed with its
+  scheme or without, keeps only its site's name (no path, query, port or sign-in), a word with
+  `@` is left out, and so is the note to Octo in front of a scheduled run's or an unaddressed
+  group turn's request; a hand-back takes the message its browser turn carried on. History is
+  the whole space's, so only a chat everyone in the space can read gives its words: dispatch
+  says on each job who can read its chat (`metadata.conversationVisibility`, `private` when the
+  chat or a chat it is a thread of is private), and a private chat's save, a team plan's
+  helper's and any other save without the person's words read `Save workspace changes`, as does
+  a job that does not say. An Undo or a Revert reads `Undid "<that version's title>"`, with
+  git's `This reverts commit <id>.` line in its body. A new space's first versions (the seed
+  and the first write of its default files) read `Space created`, and History lists them, one
+  after another, as one: the newest, which holds the space as its setup left it. A later write
+  of newer default files reads `Defaults refreshed`.
 - **Unsaved work** (History only): work kept on `refs/instafy/recovery/*`, listed with
-  `GET /git/recovery`. Restore commits it as a new version
+  `GET /git/recovery`. It includes what Undo of a stopped turn's unsaved change put back
+  (`undone`, from a workspace runtime's or Desktop origin's `POST /git/revert {paths, keep: true,
+  expected}`), titled "Edits undone from the chat" once the next save, refresh or stop has pushed
+  it. Restore commits it as a new version
   (`POST /git/recovery/restore`); when files changed since, Studio asks per file (use the kept
   version, keep the current one, or ask the agent) and finishes with a `keep` list, or Cancel,
   which closes the choices and restores nothing else. "Use this
@@ -595,11 +556,7 @@ Studio picks its versioning UI per space from the project's default origin:
 - **Desktop**: History also counts files changed in the folder outside Studio and saves them as a
   version (`POST /git/sync`), naming files it kept on the computer and why.
 
-When a mode check swaps one drawer for the other while it has keyboard focus, the new drawer's
-title takes focus and says which one the space uses; a space only ever shown as Changes never
-sees this.
-
-The nav badge counts uncommitted changes in Changes and, in History, unsaved-work entries that are
+The nav badge counts uncommitted changes on a space named Changes and, in History, unsaved-work entries that are
 not restored yet. Each viewer sees one chat row the first time new
 unsaved work appears (opening History counts as seeing it); it is not written into the
 conversation. What a viewer has seen lives in the browser's storage, and in memory for the session
@@ -616,10 +573,9 @@ when the browser refuses storage.
 - The Compose `origin-gateway` service is the multi-tenant Workspace Gateway
   (`ORIGIN_MULTI_TENANT=1`, `ORIGIN_GIT_REMOTE_BASE_URL=http://git-edge:8080`, no
   `ORIGIN_GIT_REMOTE_URL`). In its workspace root, `tmp/origin-gateway-workspaces/` by default
-  (`ORIGIN_GATEWAY_WORKSPACE_VOLUME`), the gateway keeps `.git-cache/` and, after an upgrade from
-  an older gateway, the disposable `.legacy/`. Runtime checkouts do not belong there: the local
-  provider keeps them in `tmp/runtime-checkouts/<project_id>` (`DOCKER_REPO_HOST` overrides it;
-  see [Local Development](Local-Dev.md#git-canonical-local-git-service)).
+  (`ORIGIN_GATEWAY_WORKSPACE_VOLUME`), the gateway keeps `.git-cache/`. The local provider keeps
+  runtime checkouts in `tmp/runtime-checkouts/<project_id>` (`DOCKER_REPO_HOST` overrides it; see
+  [Local Development](Local-Dev.md#git-canonical-local-git-service)).
 
 Why `<project_id>.git`?
 - Instafy already keys everything by `project_id` internally (JWT claims, workspace paths, controller APIs). Using it as the repo name avoids a second identifier during v0.
@@ -634,10 +590,8 @@ Why `<project_id>.git`?
 - Run each stateful `git-shard` with a persistent volume mounted at
   `/var/lib/instafy-git`; expose shards only to the private service network.
 - Keep routing deterministic per repository as described above.
-- Run the Workspace Gateway with a persistent volume of its own as its workspace root, never the
-  runtime provider's checkout folder (`DOCKER_REPO_HOST`), and an init as PID 1. Its mirror cache
-  is disposable, and so are the working copies an upgrade from a stateful gateway image leaves in
-  `.legacy/` (see [Retiring gateway working copies](#retiring-gateway-working-copies)). See
+- Run the Workspace Gateway with a persistent volume as its workspace root and an init as PID 1.
+  Its mirror cache is disposable. See
   [docker/README.md](../docker/README.md#deployment-and-self-hosting).
 
 ## Backups

@@ -2,6 +2,7 @@ import type {
   OriginError,
   OriginRejectedPath,
   RevertWorkspaceGitCommitResult,
+  RevertWorkspaceGitResult,
   VersioningMode,
   WorkspaceGitHistoryEntry,
 } from "../../../sdk/instafy";
@@ -19,7 +20,7 @@ import type { ChatMessageFileNotSaved, ChatMessageUnsavedReason } from "../types
  * card. A sentence two surfaces share is written once, here.
  *
  * Copy rules: plain words, no em dashes, no server internals (lease holders,
- * raw codes, origin ids). The legacy Changes drawer keeps its own copy.
+ * raw codes, origin ids).
  */
 
 // ---------------------------------------------------------------------------
@@ -274,15 +275,6 @@ export function rejectedPathCopy(reason: string | null | undefined): SaveCopy {
   }
 }
 
-/** The first refused path of a save that matters to the user, as copy. */
-export function rejectedPathsCopy(
-  rejected: OriginRejectedPath[],
-  paths: string[],
-): SaveCopy | null {
-  const relevant = rejected.find((entry) => paths.includes(entry.path)) ?? rejected[0];
-  return relevant ? rejectedPathCopy(relevant.reason) : null;
-}
-
 /**
  * Copy for a failed save, folder creation or delete. `label` names the file
  * or folder the way the explorer shows it.
@@ -422,7 +414,7 @@ const UNSAVED_WORK_TITLES: Record<string, string> = {
   conflict: "Agent work that conflicted with newer changes",
   unpublished: "Agent work that couldn't be saved",
   unsaved: "Unsaved edits from a stopped workspace",
-  stale: "Older copies found in a workspace",
+  undone: "Edits undone from the chat",
 };
 
 export function unsavedWorkTitle(kind: string): string {
@@ -840,14 +832,35 @@ const LEGACY_SAVE_DID_NOT_RUN_MESSAGE =
 
 // The message-level note when the turn's save failed or did not run.
 export function describeUnsavedChanges(reason: ChatMessageUnsavedReason, placement: UnsavedWorkPlacement): string {
+  if (reason === "stopped_before_save") {
+    // A later turn saves only what it changes itself, and the chat's next
+    // turn puts these back before it changes anything, so nothing promises
+    // them a save.
+    return `Stopped before these changes were saved. They're ${keptAs(placement)}.`;
+  }
+  if (reason === "save_not_started") {
+    // The save never reached the space, so no saved work waits for the next
+    // turn to publish it: nothing promises these a save either.
+    return `These changes weren't saved to the space. They're ${keptAs(placement)}.`;
+  }
   if (reason === "auto_save_off") {
     // No later turn is promised to save these, and nothing says they were
     // kept as unsaved work.
     return placement.saveVersionInChanges ? LEGACY_SAVE_DID_NOT_RUN_MESSAGE : SAVE_DID_NOT_RUN_MESSAGE;
   }
-  // Every turn saves, so the next turn picks up what this one left behind.
+  // The space took the files and only publishing them failed: every turn's
+  // refresh publishes what a save left behind.
   return `These changes weren't saved to the space yet. The agent saves them at its next turn, and anything left over is ${keptAs(placement)}.`;
 }
+
+// A change a Stop left unsaved that a later turn's save took with its own:
+// that turn could not put it back first (the person had changed the file
+// since), or the person asked to go on with it. The row no longer reads Not
+// saved. A save takes the file as that turn left it, so the note promises
+// only what was left of the stopped change, as that turn's reply does.
+export const STOPPED_CHANGE_SAVED_LATER_LABEL = "Saved later";
+export const STOPPED_CHANGE_SAVED_LATER_MESSAGE =
+  "Stopped before these changes were saved. A later change saved what was left of them with its own.";
 
 // Why one file of the turn was left out of the saved history.
 export function describeFileNotSaved(notSaved: ChatMessageFileNotSaved, placement: UnsavedWorkPlacement): string {
@@ -878,10 +891,10 @@ export function describeFileNotSaved(notSaved: ChatMessageFileNotSaved, placemen
 }
 
 // ---------------------------------------------------------------------------
-// Chat change card: "Revert this change"
+// Chat change card: "Undo", saving a new version that undoes the change
 // ---------------------------------------------------------------------------
 
-// The confirm dialog of "Revert this change". Before it offers Revert it
+// The confirm dialog of the card's Undo. Before it offers Undo it
 // lists the files the change's saved version touched: a version can carry
 // more than this card's files (earlier work saved with it), and a revert
 // undoes all of it.
@@ -898,16 +911,16 @@ export const REVERT_CHECK_FAILED_MESSAGE = "Couldn't check what this change incl
 
 // While the revert request runs. Closing the dialog does not cancel it.
 export const REVERT_RUNNING_MESSAGE =
-  "Reverting… Closing this doesn't stop it. You'll see the result when it's done.";
+  "Undoing… Closing this doesn't stop it. You'll see the result when it's done.";
 // The card stopped waiting for an answer; the request was not cancelled, so
 // the origin may still save the revert, and a late answer is still shown.
 export const REVERT_STILL_RUNNING_MESSAGE =
-  "The revert is taking longer than expected. It may still finish, and you'll see the result when it does.";
+  "Undoing it is taking longer than expected. It may still finish, and you'll see the result when it does.";
 // The dialog reopened while that request still runs. The card sends no
 // second revert (it would only meet the first one's lease); it waits for
 // the first one again.
 export const REVERT_WAITING_AGAIN_MESSAGE =
-  "Your earlier revert of this change is still running. Closing this doesn't stop it. You'll see the result when it's done.";
+  "Your earlier undo of this change is still running. Closing this doesn't stop it. You'll see the result when it's done.";
 
 export function describeRevertOtherWork(otherPaths: readonly string[], canAskAgent: boolean): string {
   const undo = `This change was saved together with other work, so reverting it here would also undo ${formatPathList(otherPaths)}.`;
@@ -1122,6 +1135,87 @@ export function describeChangeRevertOutcome(
     return outcome("error", STATELESS_UNREACHABLE_COPY);
   }
   return outcome("error", CHANGE_REVERT_FALLBACK_MESSAGE, { offerAgentUndo: true });
+}
+
+// ---------------------------------------------------------------------------
+// Chat: Undo of a change a Stop left unsaved
+// ---------------------------------------------------------------------------
+
+// A turn's edits a Stop left unsaved have no version to revert. Undo puts
+// the files back in the folder the turn ran in, as the saved version has
+// them: no message, no turn of Octo's. It does so only while they hold
+// nothing but this turn's change, so they go back as they were before it.
+export const UNSAVED_REVERT_CONFIRM_MESSAGE = "This puts the files back as they were before this turn.";
+
+// Other work is in one of the files, which putting it back would take back
+// too: a later turn of the chat changed it ("later"), it changed after the
+// turn in another way ("since": a turn in another chat, the person's own
+// edit), or the turn found it already changed ("before").
+export function describeUnsavedRevertOtherWork(
+  when: "later" | "since" | "before",
+  paths: readonly string[],
+  canAskAgent: boolean,
+): string {
+  const list = formatPathList(paths);
+  const lead =
+    when === "later"
+      ? `A later turn changed ${list || "these files"}`
+      : when === "since"
+        ? `${list || "These files"} changed after this turn`
+        : `${list || "These files"} also ${paths.length === 1 ? "holds" : "hold"} an earlier change that wasn't saved`;
+  const text = `${lead}, so Undo here would take that back too. Nothing was undone.`;
+  return canAskAgent ? `${text} Ask the agent to undo just this change.` : text;
+}
+
+// No machine that serves the folder is running, so nothing can reach it.
+export const UNSAVED_REVERT_MACHINE_OFF_MESSAGE =
+  "The space's machine isn't running, so Undo can't reach these files right now. Try again once it has started.";
+
+export interface UnsavedRevertOutcome {
+  intent: "success" | "warning" | "error";
+  message: string;
+  reverted: boolean;
+  offerAgentUndo: boolean;
+}
+
+const UNSAVED_REVERT_FALLBACK_MESSAGE = "Couldn't undo this change. Try again, or ask the agent to undo it.";
+
+// What Undo of a change a Stop left unsaved did, as one toast (`/git/revert`
+// on the folder's own origin, with what the turn left in each file). The
+// toast offers to ask the agent wherever Undo could not do it.
+export function describeUnsavedRevertOutcome(result: RevertWorkspaceGitResult | null): UnsavedRevertOutcome {
+  const failed = (intent: UnsavedRevertOutcome["intent"], message: string, offerAgentUndo = false) => ({
+    intent,
+    message,
+    reverted: false,
+    offerAgentUndo,
+  });
+  if (result?.ok) {
+    if ((result.reverted?.length ?? 0) + (result.removed?.length ?? 0) > 0) {
+      return { intent: "success", message: REVERT_UNDONE_COPY, reverted: true, offerAgentUndo: false };
+    }
+    // Every file reads as the saved version has it: a save took the change
+    // in, or it was put back already.
+    return failed("warning", "The files don't hold this change any more, so there's nothing to undo here.", true);
+  }
+  const info = result?.errorInfo;
+  const code = info?.code ?? null;
+  const status = info?.status ?? 0;
+  if (code === "lease_conflict") {
+    return failed("warning", LEASE_CONFLICT_COPY);
+  }
+  // A file no longer holds what the turn left: nothing was put back.
+  if (code === "head_moved") {
+    return failed("warning", describeUnsavedRevertOtherWork("since", info?.paths ?? [], false), true);
+  }
+  // The folder is being written (a turn, or a save, holds it).
+  if (status === 409) {
+    return failed("warning", "The agent is working on these files right now. Try again in a moment.");
+  }
+  if (isUnreachableCode(code) || isUnreachableStatus(status)) {
+    return failed("error", "Couldn't reach the space's machine. Try again in a moment.");
+  }
+  return failed("error", UNSAVED_REVERT_FALLBACK_MESSAGE, true);
 }
 
 // ---------------------------------------------------------------------------

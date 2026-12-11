@@ -1,5 +1,7 @@
 import { Group } from "iconoir-react";
 import { Button } from "../../../components/Button";
+import { AI_TILE_SHAPE_CLASS } from "../../../components/OctoCoin";
+import { aiFaceKey, stackAiFaces, type AiFaceIdentity } from "../../../utils/aiFace";
 import { ChatMessageAvatar } from "./ChatMessageAvatar";
 import {
   toggleParticipantsDrawer,
@@ -12,6 +14,10 @@ import type {
 
 const MAX_STACK_AVATARS = 5;
 
+function rosterAgentFaceIdentity(agent: ConversationRosterAgent): AiFaceIdentity {
+  return { handle: agent.handle, avatarSeed: agent.avatarSeed, agentId: agent.agentId, textOnly: agent.textOnly };
+}
+
 /**
  * "Who is in this room": a compact overlapping avatar stack in the conversation
  * header or at the top right of the conversation surface — humans first, then AI participants —
@@ -21,11 +27,13 @@ const MAX_STACK_AVATARS = 5;
  * budget). An amber dot rides the stack when an agent's credential needs
  * attention, so that state is visible without opening anything.
  *
- * A quiet toolbar trigger supplies the hover/focus surface around the round
- * avatars, without a permanent panel, border or shadow. Each avatar carries a thin ring painted in the chat surface's
- * own background to separate overlapping faces. The ring sits on the face
- * itself, above the face's own avatar coin shadow (light mode), so the
- * separator stays clean white and the soft shadow falls outside it.
+ * A quiet toolbar trigger supplies the hover/focus surface around the faces
+ * (people round, every AI a rounded square: docs/Brand.md, "One rule for
+ * faces"), without a permanent panel, border or shadow. Each face carries a
+ * thin ring painted in the chat surface's own background to separate
+ * overlapping faces. The ring sits on the face itself, so it follows the
+ * face's own shape and draws above the face's own avatar coin shadow (light
+ * mode): the separator stays clean white and the soft shadow falls outside it.
  */
 export function ConversationRoster({
   agents,
@@ -65,19 +73,25 @@ export function ConversationRoster({
     );
   }
 
+  // AIs are keyed by agent id (else handle and seed), and the stack never
+  // draws one face twice: a repeat folds into the +N (docs/Brand.md, "Octo's
+  // hatchlings").
+  const agentFaces = stackAiFaces(agents, rosterAgentFaceIdentity, agents.length);
   const stackEntries = [
     ...humans.map((human) => ({
       key: `human:${human.userId}`,
+      shapeClassName: "rounded-full",
       avatar: (
         <ChatMessageAvatar kind="human" seed={human.userId} label={human.label} size="2xs" />
       ),
     })),
-    ...agents.map((agent) => ({
-      key: `agent:${agent.handle}`,
+    ...agentFaces.shown.map((agent) => ({
+      key: `ai:${aiFaceKey(rosterAgentFaceIdentity(agent))}`,
+      shapeClassName: AI_TILE_SHAPE_CLASS,
       avatar: (
         <ChatMessageAvatar
           kind="assistant"
-          agent={{ handle: agent.handle, avatarSeed: agent.avatarSeed }}
+          agent={{ handle: agent.handle, avatarSeed: agent.avatarSeed, id: agent.agentId, textOnly: agent.textOnly }}
           size="2xs"
         />
       ),
@@ -102,7 +116,7 @@ export function ConversationRoster({
         {visibleStackEntries.map((entry) => (
           <span
             key={entry.key}
-            className="rounded-full *:ring-1 *:ring-white dark:*:ring-[var(--color-studio-dark-panel)]"
+            className={`${entry.shapeClassName} *:ring-1 *:ring-white dark:*:ring-[var(--color-studio-dark-panel)]`}
           >
             {entry.avatar}
           </span>

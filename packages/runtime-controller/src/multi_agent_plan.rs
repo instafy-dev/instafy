@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::auth::RequestContext;
 use crate::dispatch::{
     is_managed_ai_hosted_runtime_refusal, normalize_dispatch_request, process_dispatch_prompt,
-    DispatchPromptRequest, MANAGED_AI_HOSTED_RUNTIME_REQUIRED_CODE,
+    spread_plan_parent_runtime_id, DispatchPromptRequest, MANAGED_AI_HOSTED_RUNTIME_REQUIRED_CODE,
 };
 use crate::runs::{load_run_snapshot, run_snapshot_to_json};
 use crate::{
@@ -77,6 +77,7 @@ struct SkillMultiAgentPlanAgent {
     prompt: String,
     scope_summary: Option<String>,
     write_scope: Option<JsonValue>,
+    requires_tools: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -139,7 +140,10 @@ pub(crate) async fn maybe_execute_multi_agent_plan_message(
             })?;
             crate::multi_agent_settings::load(&transaction, &project_id).await?
         };
-    let plan = ensure_parent_job_allows_multi_agent_plan(job_payload)
+    // What runs the parent's turn is its job's column, never its payload: a
+    // local-engine turn authors no plan (crate::claude_code_lane).
+    let parent_engine = load_parent_job_engine(state, job_id).await?;
+    let plan = ensure_parent_job_allows_multi_agent_plan(job_payload, parent_engine.as_deref())
         .and_then(|_| parse_skill_multi_agent_plan(plan_value))
         .and_then(|mut plan| {
             apply_plan_capacity(&mut plan, settings)?;
@@ -232,9 +236,15 @@ pub(crate) async fn maybe_execute_multi_agent_plan_message(
         // runs platform AI jobs. They stay in the parent's workspace, so the
         // plan cannot run: the planning turn fails with the reason instead of
         // ending as if its workers were on their way.
+        // A plan that names a Claude Code agent among its workers is refused
+        // the same way, before any worker starts: a worker must keep to its
+        // write scope and report through Instafy's tools, which Claude Code
+        // cannot be held to (crate::claude_code_lane, 11.4).
         Err(error)
             if is_managed_ai_hosted_runtime_refusal(&error)
-                || error.1 .0.code.as_deref() == Some("multi_agent_plan_invalid") =>
+                || error.1 .0.code.as_deref() == Some("multi_agent_plan_invalid")
+                || error.1 .0.code.as_deref()
+                    == Some(crate::claude_code_lane::TURN_UNSUPPORTED) =>
         {
             // Dispatch validates capacity again in its transaction, so a
             // settings change after parsing is refused before workers commit.
@@ -244,7 +254,9 @@ pub(crate) async fn maybe_execute_multi_agent_plan_message(
                 .code
                 .as_deref()
                 .unwrap_or(MANAGED_AI_HOSTED_RUNTIME_REQUIRED_CODE);
-            let reason = if code == "multi_agent_plan_invalid" {
+            let reason = if code == "multi_agent_plan_invalid"
+                || code == crate::claude_code_lane::TURN_UNSUPPORTED
+            {
                 error.1 .0.message.clone()
             } else {
                 format!("The plan's agents could not start. {}", error.1 .0.message)
@@ -312,9 +324,18 @@ pub(crate) async fn maybe_execute_multi_agent_plan_message(
     Ok(true)
 }
 
+/// Whether the parent job may author a team's plan: not a browser-bound job,
+/// and not a local-engine turn (`engine`, the job's `agent_jobs.engine`),
+/// which starts no turn whose words Instafy wrote. A local-engine parent is
+/// refused with a 403, so nothing settles it as a refused plan: the turn
+/// goes on, and no worker starts.
 fn ensure_parent_job_allows_multi_agent_plan(
     job_payload: &JsonValue,
+    engine: Option<&str>,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
+    if engine.is_some() {
+        return Err(crate::claude_code_lane::plans_nothing());
+    }
     let browser_bound = job_payload
         .get("metadata")
         .and_then(JsonValue::as_object)
@@ -494,6 +515,25 @@ async fn finish_parent_plan_job(
         .as_ref()
         .map(|row| row.get::<_, PgJson<JsonValue>>("payload").0)
         .unwrap_or_else(|| json!({}));
+    // A plan that goes out is the planning turn's reply. A turn Instafy
+    // started by itself whose plan is refused ends without one, so it costs
+    // nothing when it left the person nothing else (crate::system_turns); its
+    // late receipt bills no tokens either (agent::planning_receipts).
+    let refunded_org_id = match (refusal, completed_row.as_ref()) {
+        (Some(_), Some(row)) => {
+            crate::system_turns::give_back_reserve_without_reply(
+                &transaction,
+                &project_id,
+                &job_id,
+                run_id,
+                row.get::<_, Option<Uuid>>("prompt_id"),
+                row.get::<_, Option<Uuid>>("leased_by_runtime_id"),
+                &job_payload,
+            )
+            .await?
+        }
+        _ => None,
+    };
     if let Some(run_id) = run_id {
         // Home's feed: the planning turn finished.
         crate::activity::record_run_completed(
@@ -581,13 +621,19 @@ async fn finish_parent_plan_job(
     transaction.commit().await.map_err(|error| {
         internal_error(format!("failed to commit planning job completion: {error}"))
     })?;
+    if let Some(org_id) = refunded_org_id {
+        crate::credits::spawn_credits_updated(
+            state,
+            org_id,
+            crate::credits::CREDITS_UPDATED_LEDGER,
+        );
+    }
     crate::send_intents::publish_job_input_state_updates(state, &job_input_state_updates);
     if let Some(message) = plan_message_row {
         crate::conversations::publish_conversation_message_event(&state.events, &message);
     }
     if let Some(message) = refusal_message {
         crate::conversations::publish_conversation_message_event(&state.events, &message);
-        crate::notifications::enqueue_message_push_notifications(state.clone(), message);
     }
 
     let Some(completed_row) = completed_row else {
@@ -647,7 +693,6 @@ async fn finish_parent_plan_job(
                 "errorMessage": error_message,
                 "artifactsCount": 0,
                 "provider": JsonValue::Null,
-                "creditSnapshot": JsonValue::Null,
                 "leaseMetrics": lease_metrics,
                 "multiAgentPlan": extract_multi_agent_plan_payload(&job_payload),
                 "run": run_payload,
@@ -773,6 +818,7 @@ pub(crate) async fn maybe_enqueue_lead_continuation_after_completion(
         completed_job_payload,
         plan_meta,
         plan_meta.get("role").and_then(JsonValue::as_str) == Some("worker"),
+        false,
     )
     .await
 }
@@ -782,6 +828,9 @@ pub(crate) async fn maybe_enqueue_lead_continuation_after_completion(
 /// cannot both pass the has-checkpoint guard and double-dispatch. The lock is
 /// transaction-scoped and only released after the dispatched checkpoint job is
 /// committed, so the second racer re-reads a snapshot that already contains it.
+/// `lead_waits_for_its_lane` admits the final lead only while its agent's lane
+/// is idle, else 409 `dispatch_lane_busy` (the lost-handoff recovery); the
+/// settlement, cancellation and sweeps keep their overlap policy.
 #[allow(clippy::too_many_arguments)]
 async fn checkpoint_plan_group(
     state: &AppState,
@@ -792,6 +841,7 @@ async fn checkpoint_plan_group(
     trigger_job_payload: &JsonValue,
     plan_meta: &JsonMap<String, JsonValue>,
     allow_early_failure_wake: bool,
+    lead_waits_for_its_lane: bool,
 ) -> Result<bool, (StatusCode, Json<ApiError>)> {
     let mut connection = state
         .pool
@@ -803,7 +853,7 @@ async fn checkpoint_plan_group(
         .await
         .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
     lock_plan_group_checkpoint(&transaction, group_id).await?;
-    if plan_group_was_stopped(&transaction, project_id, conversation_id, group_id).await? {
+    if plan_group_lead_is_closed(&transaction, project_id, conversation_id, group_id).await? {
         return Ok(false);
     }
 
@@ -839,7 +889,7 @@ async fn checkpoint_plan_group(
             .await
             .map_err(|e| internal_error(format!("checkpoint transaction: {e}")))?;
         lock_plan_group_checkpoint(&transaction, group_id).await?;
-        if plan_group_was_stopped(&transaction, project_id, conversation_id, group_id).await? {
+        if plan_group_lead_is_closed(&transaction, project_id, conversation_id, group_id).await? {
             return Ok(false);
         }
     }
@@ -917,6 +967,7 @@ async fn checkpoint_plan_group(
             group_id,
             &workers,
             None,
+            lead_waits_for_its_lane,
         )
         .await?
     } else if allow_early_failure_wake && !snapshot.has_early_checkpoint {
@@ -941,6 +992,7 @@ async fn checkpoint_plan_group(
                 group_id,
                 &workers,
                 Some(EARLY_FAILURE_CHECKPOINT_KIND),
+                false,
             )
             .await?
         } else {
@@ -994,6 +1046,38 @@ pub(crate) async fn plan_group_was_stopped(
         .await
         .map(|row| row.get(0))
         .map_err(|error| internal_error(format!("failed to inspect plan Stop intent: {error}")))
+}
+
+/// The group's lead is closed for every later checkpoint: a Stop suppressed it
+/// (as `plan_group_was_stopped` reads), or the lost-handoff recovery told the
+/// person its final lead could not start (`give_up_lost_final_checkpoint`),
+/// which is just as final. One scan of the conversation's controller notices.
+async fn plan_group_lead_is_closed(
+    transaction: &tokio_postgres::Transaction<'_>,
+    project_id: Uuid,
+    conversation_id: Uuid,
+    group_id: &str,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    transaction
+        .query_one(
+            "select exists(select 1 from conversation_messages
+          where conversation_id = $2 and created_by is null
+            and metadata->>'source' = 'controller'
+            and ((project_id = $1 and metadata->>'kind' = 'run_cancellation'
+                  and metadata #> '{details,stopRequested}' = 'true'::jsonb
+                  and metadata #> '{details,suppressedPlanGroupIds}' @> $3::jsonb)
+              or (metadata->>'kind' = $4 and metadata #>> '{multiAgentPlan,groupId}' = $5)))",
+            &[
+                &project_id,
+                &conversation_id,
+                &PgJson(json!([group_id])),
+                &LEAD_CHECKPOINT_FAILED_CODE,
+                &group_id,
+            ],
+        )
+        .await
+        .map(|row| row.get(0))
+        .map_err(|error| internal_error(format!("failed to inspect a closed plan lead: {error}")))
 }
 
 /// Cancellation is terminal too: canceling the last running lane must still
@@ -1087,6 +1171,7 @@ pub(crate) async fn checkpoint_plan_groups_for_jobs(
             &payload,
             plan_meta,
             false,
+            false,
         )
         .await
         {
@@ -1100,6 +1185,183 @@ pub(crate) async fn checkpoint_plan_groups_for_jobs(
         }
     }
     Ok(())
+}
+
+/// A plan's last worker to end, loaded for the lost-handoff recovery: its
+/// project, conversation, session, payload and plan group.
+struct LastPlanWorker {
+    project_id: Uuid,
+    conversation_id: Uuid,
+    session_id: Option<Uuid>,
+    payload: JsonValue,
+    group_id: String,
+}
+
+async fn load_last_plan_worker(
+    state: &AppState,
+    job_id: Uuid,
+) -> Result<Option<LastPlanWorker>, (StatusCode, Json<ApiError>)> {
+    let connection = state
+        .pool
+        .get()
+        .await
+        .map_err(|error| internal_error(format!("failed to get connection: {error}")))?;
+    let row = connection
+        .query_opt(
+            "select project_id, conversation_id, session_id, payload from agent_jobs where id = $1",
+            &[&job_id],
+        )
+        .await
+        .map_err(|error| {
+            internal_error(format!("failed to load the plan's last worker: {error}"))
+        })?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let payload = row.get::<_, PgJson<JsonValue>>("payload").0;
+    let Some(group_id) = plan_worker_metadata(&payload)
+        .and_then(|plan| plan.get("groupId"))
+        .and_then(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+    else {
+        return Ok(None);
+    };
+    let Some(conversation_id) = row.get::<_, Option<Uuid>>("conversation_id") else {
+        return Ok(None);
+    };
+    Ok(Some(LastPlanWorker {
+        project_id: row.get("project_id"),
+        conversation_id,
+        session_id: row
+            .get::<_, Option<Uuid>>("session_id")
+            .or_else(|| extract_uuid(&payload, &["session_id"])),
+        payload,
+        group_id,
+    }))
+}
+
+/// Run the final checkpoint whose handoff was lost: `trigger_job_id` is the
+/// last worker of its group to end, and that end's settlement (or the
+/// checkpoint a cancellation or sweep starts after its commit) never queued
+/// the final lead, because the controller restarted or the dispatch failed
+/// and was only logged. A send queued behind the workers has usually gone
+/// already, because that settlement and the send-queue recovery drain it.
+/// The lead then waits for its own agent, which may be answering that send:
+/// while that agent's lane is busy, the dispatch is refused with 409
+/// `dispatch_lane_busy` and the sweep retries. An error is returned for the
+/// caller to retry or give up.
+pub(crate) async fn recover_lost_final_checkpoint(
+    state: &AppState,
+    trigger_job_id: Uuid,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    let Some(worker) = load_last_plan_worker(state, trigger_job_id).await? else {
+        return Ok(false);
+    };
+    let Some(plan_meta) = plan_worker_metadata(&worker.payload) else {
+        return Ok(false);
+    };
+    let dispatched = checkpoint_plan_group(
+        state,
+        worker.project_id,
+        worker.conversation_id,
+        &worker.group_id,
+        trigger_job_id,
+        &worker.payload,
+        plan_meta,
+        false,
+        true,
+    )
+    .await?;
+    if dispatched {
+        crate::send_queue::spawn_send_queue_drain(state.clone(), worker.conversation_id);
+    }
+    Ok(dispatched)
+}
+
+/// Tell the person once that the final lead of `trigger_job_id`'s group will
+/// not start: its recovery kept failing, or the conversation moved on since
+/// the workers ended, so a late lead would answer out of turn. Under the group
+/// lock it rechecks that the group still has no lead, no live worker or early
+/// lead, and no Stop; the notice is then final for every later checkpoint
+/// (`plan_group_lead_is_closed`). It also blocks the goal its planning turn
+/// still holds, in the notice's transaction, since nothing else would continue
+/// that goal. Returns whether it told the person.
+pub(crate) async fn give_up_lost_final_checkpoint(
+    state: &AppState,
+    trigger_job_id: Uuid,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    let Some(worker) = load_last_plan_worker(state, trigger_job_id).await? else {
+        return Ok(false);
+    };
+    let Some(plan_meta) = plan_worker_metadata(&worker.payload) else {
+        return Ok(false);
+    };
+    let mut connection = state
+        .pool
+        .get()
+        .await
+        .map_err(|error| internal_error(format!("failed to get connection: {error}")))?;
+    let mut transaction = connection
+        .transaction()
+        .await
+        .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
+    lock_plan_group_checkpoint(&transaction, &worker.group_id).await?;
+    if plan_group_lead_is_closed(
+        &transaction,
+        worker.project_id,
+        worker.conversation_id,
+        &worker.group_id,
+    )
+    .await?
+    {
+        return Ok(false);
+    }
+    let snapshot = load_plan_group_snapshot(
+        &mut transaction,
+        worker.project_id,
+        Some(worker.conversation_id),
+        &worker.group_id,
+    )
+    .await?;
+    if snapshot.has_lead_continuation
+        || snapshot.has_active_early_checkpoint
+        || snapshot.workers.is_empty()
+        || !snapshot
+            .workers
+            .iter()
+            .all(|sibling| is_terminal_job_status(sibling.status.as_str()))
+    {
+        return Ok(false);
+    }
+    let lead = parse_lead_from_plan_meta(plan_meta);
+    record_lead_checkpoint_notice(
+        state,
+        worker.project_id,
+        worker.conversation_id,
+        worker.session_id,
+        &worker.group_id,
+        trigger_job_id,
+        None,
+        LEAD_CHECKPOINT_FAILED_CODE,
+        &format!(
+            "@{} could not continue the plan after its agents finished. Their results are in the plan.",
+            lead.lead_handle
+        ),
+        // The planning turn whose goal the lead would have carried (`dispatch_lead_checkpoint`).
+        worker
+            .payload
+            .pointer("/metadata/multiAgentPlan/parentJobId")
+            .and_then(JsonValue::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok()),
+    )
+    .await?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| internal_error(format!("failed to release checkpoint lock: {error}")))?;
+    Ok(true)
 }
 
 pub(crate) struct PlanGroupSnapshot {
@@ -1256,6 +1518,10 @@ where
                 .get::<_, Option<String>>("input_expired_reason")
                 .or_else(|| row.get("error_message")),
             handle: extract_agent_handle(&payload),
+            avatar_seed: payload
+                .pointer("/metadata/agent/avatarSeed")
+                .and_then(JsonValue::as_str)
+                .map(str::to_string),
             lease_metrics: Some(build_plan_job_lease_metrics(
                 &payload,
                 row.get("created_at"),
@@ -1333,6 +1599,7 @@ pub(crate) fn sibling_snapshot_to_json(worker: &SiblingJobSnapshot) -> JsonValue
     json!({
         "jobId": worker.id,
         "handle": worker.handle,
+        "avatarSeed": worker.avatar_seed,
         "status": worker.status,
         "outcome": worker.outcome,
         "summary": worker.summary,
@@ -1375,6 +1642,10 @@ pub(crate) fn plan_group_snapshot_to_json(
 }
 
 const EARLY_FAILURE_CHECKPOINT_KIND: &str = "early_failure";
+/// The `kind` of the notice the lost-handoff recovery
+/// (`runtime::recover_lost_final_plan_checkpoints`) writes when it gives up a
+/// group's final lead: its agents ended, and the lead could not be started.
+pub(crate) const LEAD_CHECKPOINT_FAILED_CODE: &str = "multi_agent_lead_checkpoint_failed";
 
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_lead_checkpoint(
@@ -1387,11 +1658,12 @@ async fn dispatch_lead_checkpoint(
     group_id: &str,
     workers: &[SiblingJobSnapshot],
     checkpoint_kind: Option<&str>,
+    waits_for_lane: bool,
 ) -> Result<bool, (StatusCode, Json<ApiError>)> {
     let lead = parse_lead_from_plan_meta(plan_meta);
     let user_id = extract_uuid(completed_job_payload, &["user_id"]);
     let session_id = extract_uuid(completed_job_payload, &["session_id"]);
-    let runtime_id = extract_runtime_preference_id(completed_job_payload);
+    let runtime_id = lead_checkpoint_runtime_id(completed_job_payload);
     let handoff_paths = extract_handoff_paths_from_payload(completed_job_payload);
     let mut prompt = match checkpoint_kind {
         Some(EARLY_FAILURE_CHECKPOINT_KIND) => {
@@ -1409,6 +1681,7 @@ async fn dispatch_lead_checkpoint(
         &prompt,
         completed_job_id,
         completed_job_payload,
+        runtime_id,
         &handoff_paths,
         checkpoint_kind,
     );
@@ -1439,13 +1712,30 @@ async fn dispatch_lead_checkpoint(
         is_service_role: true,
         scoped_claims: None,
     };
-    let normalized = normalize_dispatch_request(dispatch)?;
+    let mut normalized = normalize_dispatch_request(dispatch)?;
+    if checkpoint_kind.is_none() {
+        normalized.goal_parent_job_id = completed_job_payload
+            .pointer("/metadata/multiAgentPlan/parentJobId")
+            .and_then(JsonValue::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok());
+    }
+    // Set for the final lead only: the planning turn whose goal it would carry.
+    let goal_parent_job_id = normalized.goal_parent_job_id;
+    // The lost-handoff recovery admits its lead only while the lead's agent is
+    // free in the conversation, else 409 `dispatch_lane_busy`: no job of that
+    // agent queued or running, no send waiting in the queue for it (a send that
+    // names no agent waits for @octo), and no queued or running job that names
+    // no agent. Unlike a queue drain, it has no queue entry of its own, so every
+    // waiting send counts.
+    normalized.expected_lane_idle = waits_for_lane;
     let response = match process_dispatch_prompt(state, &context, normalized).await {
         Ok(response) => response,
         // A lead without a credential of its own would be pinned to the
         // desktop or self-hosted runtime its workers ran on, which never runs
         // platform AI jobs. Say so in the conversation rather than leave the
-        // plan waiting for a checkpoint that cannot come.
+        // plan waiting for a checkpoint that cannot come. A refused final lead
+        // also blocks the goal its planning turn still holds, which nothing
+        // else would continue.
         Err(error) if is_managed_ai_hosted_runtime_refusal(&error) => {
             let reason = format!(
                 "@{} could not continue the plan. {}",
@@ -1458,7 +1748,7 @@ async fn dispatch_lead_checkpoint(
                 checkpoint_kind = checkpoint_kind.unwrap_or("final"),
                 "refused skill-authored multi-agent lead checkpoint pinned to a private runtime"
             );
-            record_lead_checkpoint_refusal(
+            record_lead_checkpoint_notice(
                 state,
                 project_id,
                 conversation_id,
@@ -1466,7 +1756,9 @@ async fn dispatch_lead_checkpoint(
                 group_id,
                 completed_job_id,
                 checkpoint_kind,
+                MANAGED_AI_HOSTED_RUNTIME_REQUIRED_CODE,
                 &reason,
+                goal_parent_job_id,
             )
             .await?;
             return Ok(false);
@@ -1486,12 +1778,18 @@ async fn dispatch_lead_checkpoint(
     Ok(true)
 }
 
-/// Write a refused lead checkpoint to the conversation as a controller error,
-/// once per plan group: an early checkpoint and the final one would otherwise
-/// both say it. The caller holds the group's checkpoint lock
-/// (`checkpoint_plan_group`), so two refusals of one group cannot race.
+/// Write a lead checkpoint that could not start (`kind`: refused, or given up
+/// by the lost-handoff recovery) to the conversation as a controller error,
+/// once per plan group and kind: an early checkpoint and the final one would
+/// otherwise both say it. The caller holds the group's checkpoint lock
+/// (`checkpoint_plan_group`, or `give_up_lost_final_checkpoint`), so two
+/// notices of one group cannot race. With `goal_planning_job_id` (a final
+/// lead's), the same transaction first blocks the goal that planning turn still
+/// holds (`block_for_unstarted_team_lead`), even when an early checkpoint's
+/// notice already said it, and `conversation.updated` is published after the
+/// message.
 #[allow(clippy::too_many_arguments)]
-async fn record_lead_checkpoint_refusal(
+async fn record_lead_checkpoint_notice(
     state: &AppState,
     project_id: Uuid,
     conversation_id: Uuid,
@@ -1499,7 +1797,9 @@ async fn record_lead_checkpoint_refusal(
     group_id: &str,
     trigger_job_id: Uuid,
     checkpoint_kind: Option<&str>,
+    kind: &str,
     reason: &str,
+    goal_planning_job_id: Option<Uuid>,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
     let mut connection = state
         .pool
@@ -1510,62 +1810,87 @@ async fn record_lead_checkpoint_refusal(
         .transaction()
         .await
         .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
+    // This transaction's first row lock, before the notice's insert references the conversation.
+    let blocked_goal = match goal_planning_job_id {
+        Some(planning_job_id) => {
+            crate::conversation_goals::state::block_for_unstarted_team_lead(
+                &transaction,
+                planning_job_id,
+                conversation_id,
+                reason,
+            )
+            .await?
+        }
+        None => None,
+    };
     let already_recorded: bool = transaction
         .query_one(
             "select exists (
                  select 1
                  from conversation_messages
                  where conversation_id = $1
+                   and created_by is null
+                   and metadata ->> 'source' = 'controller'
                    and metadata ->> 'kind' = $2
                    and metadata #>> '{multiAgentPlan,groupId}' = $3
                    and metadata #>> '{multiAgentPlan,role}' = 'lead_continuation'
              )",
-            &[
-                &conversation_id,
-                &MANAGED_AI_HOSTED_RUNTIME_REQUIRED_CODE,
-                &group_id,
-            ],
+            &[&conversation_id, &kind, &group_id],
         )
         .await
         .map_err(|error| {
             internal_error(format!(
-                "failed to look up a refused lead checkpoint message: {error}"
+                "failed to look up a lead checkpoint notice: {error}"
             ))
         })?
         .get(0);
-    if already_recorded {
-        return Ok(());
-    }
-    let message = crate::conversations::record_controller_assistant_message(
-        &transaction,
-        &project_id,
-        &conversation_id,
-        session_id,
-        None,
-        None,
-        reason,
-        &json!({
-            "source": "controller",
-            "kind": MANAGED_AI_HOSTED_RUNTIME_REQUIRED_CODE,
-            "outcome": "failed",
-            "messageType": "error",
-            "errorMessage": reason,
-            "multiAgentPlan": {
-                "groupId": group_id,
-                "role": "lead_continuation",
-                "checkpointKind": checkpoint_kind.unwrap_or("final"),
-                "triggerJobId": trigger_job_id,
-            },
-        }),
-    )
-    .await?;
+    let message = if already_recorded {
+        None
+    } else {
+        Some(
+            crate::conversations::record_controller_assistant_message(
+                &transaction,
+                &project_id,
+                &conversation_id,
+                session_id,
+                None,
+                None,
+                reason,
+                &json!({
+                    "source": "controller",
+                    "kind": kind,
+                    "outcome": "failed",
+                    "messageType": "error",
+                    "errorMessage": reason,
+                    "multiAgentPlan": {
+                        "groupId": group_id,
+                        "role": "lead_continuation",
+                        "checkpointKind": checkpoint_kind.unwrap_or("final"),
+                        "triggerJobId": trigger_job_id,
+                    },
+                }),
+            )
+            .await?,
+        )
+    };
+    let blocked_goal = match (blocked_goal, &message) {
+        // The notice moved the conversation's last message: publish the record as it is now.
+        (Some(_), Some(_)) => Some(
+            crate::conversations::load_conversation_record(&transaction, &conversation_id).await?,
+        ),
+        (blocked_goal, _) => blocked_goal,
+    };
     transaction.commit().await.map_err(|error| {
         internal_error(format!(
-            "failed to commit the refused lead checkpoint message: {error}"
+            "failed to commit a lead checkpoint notice: {error}"
         ))
     })?;
-    crate::conversations::publish_conversation_message_event(&state.events, &message);
-    crate::notifications::enqueue_message_push_notifications(state.clone(), message);
+    if let Some(message) = message {
+        crate::conversations::publish_conversation_message_event(&state.events, &message);
+    }
+    if let Some(conversation) = blocked_goal.as_ref() {
+        crate::conversation_goals::state::publish_update(state, conversation);
+    }
     Ok(())
 }
 
@@ -1649,12 +1974,14 @@ fn parse_skill_multi_agent_plan(
             continue;
         };
         let write_scope = normalize_plan_agent_write_scope(agent_map, &handle);
+        let requires_tools = parse_worker_tool_requirement(agent_map)?;
         agents.push(SkillMultiAgentPlanAgent {
             handle,
             label: string_field(agent_map, &["label", "title", "taskLabel", "task_label"]),
             prompt,
             scope_summary: string_field(agent_map, &["scopeSummary", "scope_summary", "scope"]),
             write_scope,
+            requires_tools,
         });
     }
 
@@ -1761,6 +2088,54 @@ fn parse_skill_multi_agent_plan(
     })
 }
 
+fn parse_worker_tool_requirement(
+    agent: &JsonMap<String, JsonValue>,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    match agent.get("requiresTools") {
+        None | Some(JsonValue::Null) => Ok(false),
+        Some(JsonValue::Bool(required)) => Ok(*required),
+        Some(_) => Err(bad_request(
+            "multi_agent_plan agent requiresTools must be a boolean or null",
+        )),
+    }
+}
+
+/// Select this worker's execution requirement independently of its file ownership.
+/// Requirements constrain eligible execution; they never grant tools or permissions.
+pub(crate) fn apply_worker_tool_requirement(
+    metadata: &mut JsonValue,
+    handle: &str,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    let Some(plan) = metadata
+        .get_mut("multiAgentPlan")
+        .and_then(JsonValue::as_object_mut)
+    else {
+        return Ok(());
+    };
+    if plan.get("role").and_then(JsonValue::as_str) != Some("worker") {
+        return Ok(());
+    }
+    let selected = plan
+        .get("agents")
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(JsonValue::as_object)
+        .find(|agent| {
+            agent
+                .get("handle")
+                .and_then(JsonValue::as_str)
+                .and_then(normalize_agent_handle)
+                .as_deref()
+                == Some(handle)
+        });
+    if let Some(selected) = selected {
+        let required = parse_worker_tool_requirement(selected)?;
+        plan.insert("requiresTools".to_string(), JsonValue::Bool(required));
+    }
+    Ok(())
+}
+
 fn normalize_plan_agent_write_scope(
     agent: &JsonMap<String, JsonValue>,
     handle: &str,
@@ -1777,6 +2152,7 @@ fn normalize_plan_agent_write_scope(
             "",
             &[handle.to_string()],
             &Default::default(),
+            false,
         );
         let assignment = &assignments[handle];
         if assignment.is_coordination_required() {
@@ -2000,6 +2376,7 @@ fn build_worker_dispatch_metadata(
                     "label": agent.label.clone(),
                     "scopeSummary": agent.scope_summary.clone(),
                     "writeScope": agent.write_scope.clone(),
+                    "requiresTools": agent.requires_tools,
                 })
             }).collect::<Vec<_>>(),
         },
@@ -2160,6 +2537,24 @@ async fn load_parent_runtime_provider(
         .map(|row| row.get::<_, String>("provider"))
 }
 
+/// The parent job's `agent_jobs.engine`. A lookup that fails refuses the
+/// plan rather than taking the parent for a Codex turn.
+async fn load_parent_job_engine(
+    state: &AppState,
+    job_id: Uuid,
+) -> Result<Option<String>, (StatusCode, Json<ApiError>)> {
+    let connection = state.pool.get().await.map_err(|error| {
+        internal_error(format!("failed to load the plan's parent job: {error}"))
+    })?;
+    let row = connection
+        .query_opt("select engine from agent_jobs where id = $1", &[&job_id])
+        .await
+        .map_err(|error| {
+            internal_error(format!("failed to load the plan's parent job: {error}"))
+        })?;
+    Ok(row.and_then(|row| row.get::<_, Option<String>>("engine")))
+}
+
 async fn load_parent_job_leased_runtime_id(state: &AppState, job_id: Uuid) -> Option<Uuid> {
     let connection = state.pool.get().await.ok()?;
     connection
@@ -2175,7 +2570,11 @@ async fn load_parent_job_leased_runtime_id(state: &AppState, job_id: Uuid) -> Op
 
 fn build_worker_dispatch_prompt(plan: &SkillMultiAgentPlan, content: &str) -> String {
     let mut lines = Vec::new();
-    lines.push("Skill-authored multi-agent plan. Each sibling agent must follow its assigned prompt segment, keep work scoped, and save compact context with `instafy agents context put` when it finds durable facts.".to_string());
+    // A helper has no saved profile, and a job never makes one: its cards are its lead's.
+    lines.push(format!(
+        "Skill-authored multi-agent plan. Each sibling agent must follow its assigned prompt segment, keep work scoped, and save compact context with `instafy agents context put --agent @{}`, its lead's handle, when it finds durable facts.",
+        plan.lead.lead_handle
+    ));
     if let Some(rationale) = plan.rationale.as_ref() {
         lines.push(format!("Rationale: {rationale}"));
     }
@@ -2237,6 +2636,9 @@ pub(crate) struct SiblingJobSnapshot {
     summary: Option<String>,
     error_message: Option<String>,
     handle: Option<String>,
+    /// The face the worker's job carries (`metadata.agent.avatarSeed`), for the plan card's
+    /// legend.
+    avatar_seed: Option<String>,
     scope_summary: Option<String>,
     lease_metrics: Option<JsonValue>,
     paths: Vec<String>,
@@ -2280,8 +2682,9 @@ impl RerunReason {
     }
 
     /// Where the rerun is recorded in the new job's `metadata.multiAgentPlan`. A retry of a
-    /// continuation turn carries both; the retry is what replaced the failed run.
-    fn of(plan_meta: &JsonMap<String, JsonValue>) -> Option<(Uuid, Self)> {
+    /// continuation turn carries both; the retry is what replaced the failed run. Dispatch reads
+    /// it too, so a rerun keeps its lane's face.
+    pub(crate) fn of(plan_meta: &JsonMap<String, JsonValue>) -> Option<(Uuid, Self)> {
         [
             ("rateLimitRetry", Self::RateLimit),
             ("continuation", Self::TurnContinuation),
@@ -2758,12 +3161,14 @@ fn build_lead_early_checkpoint_prompt(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_lead_continuation_dispatch_metadata(
     group_id: &str,
     lead: &SkillMultiAgentLead,
     prompt: &str,
     completed_job_id: Uuid,
     completed_job_payload: &JsonValue,
+    runtime_id: Option<Uuid>,
     handoff_paths: &[String],
     checkpoint_kind: Option<&str>,
 ) -> JsonValue {
@@ -2828,7 +3233,7 @@ fn build_lead_continuation_dispatch_metadata(
     {
         team_clock::carry(&mut metadata, plan_meta);
     }
-    if let Some(runtime_id) = extract_runtime_preference_id(completed_job_payload) {
+    if let Some(runtime_id) = runtime_id {
         metadata.as_object_mut().expect("metadata object").insert(
             "runtimePreference".to_string(),
             json!({
@@ -2938,6 +3343,20 @@ fn extract_agent_handle(payload: &JsonValue) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The runtime a plan's lead goes on: the one that ran the planning turn, read
+/// from the payload of the worker whose end wakes the lead.
+///
+/// A pinned worker was sent there, so its runtime preference is that runtime. A
+/// spread worker is not pinned. Any preference it has is its conversation's,
+/// which the planning turn may have left (Instafy AI leaves a computer nobody
+/// chose), so the plan itself says where that turn ran.
+fn lead_checkpoint_runtime_id(worker_payload: &JsonValue) -> Option<Uuid> {
+    worker_payload
+        .get("metadata")
+        .and_then(spread_plan_parent_runtime_id)
+        .or_else(|| extract_runtime_preference_id(worker_payload))
+}
+
 fn extract_runtime_preference_id(payload: &JsonValue) -> Option<Uuid> {
     payload
         .get("metadata")
@@ -3024,6 +3443,7 @@ mod tests {
                 "",
                 &handles,
                 &Default::default(),
+                false,
             );
             handles
                 .into_iter()
@@ -3113,16 +3533,35 @@ mod tests {
             json!({ "metadata": { "browserTransport": "shared" } }),
             json!({ "metadata": { "browser_transport": "desktop_personal" } }),
         ] {
-            let (status, Json(error)) = ensure_parent_job_allows_multi_agent_plan(&payload)
+            let (status, Json(error)) = ensure_parent_job_allows_multi_agent_plan(&payload, None)
                 .expect_err("browser-bound parent must fail closed");
             assert_eq!(status, StatusCode::BAD_REQUEST);
             assert!(error.message.contains("Browser-bound jobs"));
         }
 
-        ensure_parent_job_allows_multi_agent_plan(&json!({
-            "metadata": { "browserTransport": "none" }
-        }))
+        ensure_parent_job_allows_multi_agent_plan(
+            &json!({
+                "metadata": { "browserTransport": "none" }
+            }),
+            None,
+        )
         .expect("generic jobs retain multi-agent planning");
+    }
+
+    /// A local-engine turn, read from its job's column, authors no plan,
+    /// whatever its payload says; the refusal settles nothing.
+    #[test]
+    fn a_local_engine_parent_cannot_execute_a_multi_agent_plan() {
+        let (status, Json(error)) = ensure_parent_job_allows_multi_agent_plan(
+            &json!({ "metadata": { "browserTransport": "none" } }),
+            Some(crate::claude_code_lane::ENGINE),
+        )
+        .expect_err("a local-engine parent must fail closed");
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            error.code.as_deref(),
+            Some(crate::claude_code_lane::TURN_STARTS_NO_TURNS)
+        );
     }
 
     #[test]
@@ -3166,6 +3605,7 @@ mod tests {
                     &prompt,
                     Uuid::nil(),
                     &json!({"metadata": worker_metadata}),
+                    None,
                     &[],
                     checkpoint_kind,
                 );
@@ -3219,6 +3659,7 @@ mod tests {
             "",
             &["worker".to_string()],
             &Default::default(),
+            false,
         );
         (metadata, assignments["worker"].to_json())
     }
@@ -3297,7 +3738,7 @@ mod tests {
     }
 
     #[test]
-    fn worker_metadata_preserves_prompt_segments_and_write_scopes() {
+    fn worker_metadata_preserves_prompt_segments_write_scopes_and_tool_requirements() {
         let plan = parse_skill_multi_agent_plan(&json!({
             "mode": "write_scoped",
             "agents": [
@@ -3305,6 +3746,7 @@ mod tests {
                     "handle": "api",
                     "prompt": "Edit API",
                     "scopeSummary": "API",
+                    "requiresTools": true,
                     "writeScope": {
                         "ownedPaths": ["packages/api/**"],
                         "rationale": "API ownership"
@@ -3350,6 +3792,24 @@ mod tests {
         );
         assert_eq!(metadata["writeIntent"], json!(true));
         assert_eq!(
+            metadata["multiAgentPlan"]["agents"][0]["requiresTools"],
+            true
+        );
+        assert_eq!(
+            metadata["multiAgentPlan"]["agents"][1]["requiresTools"],
+            false
+        );
+        assert!(metadata["multiAgentPlan"].get("requiresTools").is_none());
+        for (handle, required) in [("api", true), ("ui", false)] {
+            let mut worker_metadata = metadata.clone();
+            apply_worker_tool_requirement(&mut worker_metadata, handle).unwrap();
+            assert_eq!(worker_metadata["multiAgentPlan"]["requiresTools"], required);
+            assert_eq!(
+                worker_metadata["agentSelection"],
+                metadata["agentSelection"]
+            );
+        }
+        assert_eq!(
             metadata["agentSelection"]["promptSegments"]["api"],
             json!("Edit API")
         );
@@ -3382,6 +3842,39 @@ mod tests {
             metadata["multiAgentPlan"]["parentRuntimeId"],
             json!(Uuid::nil().to_string())
         );
+    }
+
+    #[test]
+    fn worker_tool_requirements_are_typed_and_legacy_plans_keep_their_default() {
+        for (value, expected) in [
+            (JsonValue::Null, false),
+            (json!(false), false),
+            (json!(true), true),
+        ] {
+            let plan = parse_skill_multi_agent_plan(&json!({
+                "agents": [{"handle":"worker", "prompt":"Do the task", "requiresTools":value}]
+            }))
+            .unwrap();
+            assert_eq!(plan.agents[0].requires_tools, expected);
+        }
+        let legacy = parse_skill_multi_agent_plan(&json!({
+            "agents": [{"handle":"worker", "prompt":"Do the task"}]
+        }))
+        .unwrap();
+        assert!(!legacy.agents[0].requires_tools);
+        for value in [json!("true"), json!(1), json!([]), json!({})] {
+            let (status, Json(error)) = parse_skill_multi_agent_plan(&json!({
+                "agents": [{"handle":"worker", "prompt":"Do the task", "requiresTools":value}]
+            }))
+            .unwrap_err();
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(error.message.contains("requiresTools"));
+        }
+        let mut lead = json!({"multiAgentPlan": {
+            "role":"lead_continuation", "agents":[{"handle":"worker", "requiresTools":true}]
+        }});
+        apply_worker_tool_requirement(&mut lead, "worker").unwrap();
+        assert!(lead["multiAgentPlan"].get("requiresTools").is_none());
     }
 
     #[test]
@@ -3794,6 +4287,7 @@ mod tests {
             summary: Some(summary.to_string()),
             error_message: None,
             handle: Some(handle.to_string()),
+            avatar_seed: None,
             scope_summary: None,
             lease_metrics: None,
             paths: Vec::new(),
@@ -3911,6 +4405,7 @@ mod tests {
                 summary: Some("Frontend found no auth/session files.".to_string()),
                 error_message: None,
                 handle: Some("front".to_string()),
+                avatar_seed: None,
                 scope_summary: Some("frontend auth".to_string()),
                 lease_metrics: Some(json!({
                     "queuedAt": "2026-05-31T15:00:00Z",
@@ -3946,6 +4441,7 @@ mod tests {
                         .to_string(),
                 ),
                 handle: Some("api".to_string()),
+                avatar_seed: None,
                 scope_summary: Some("controller authz".to_string()),
                 lease_metrics: Some(json!({
                     "queuedAt": "2026-05-31T15:00:00Z",
@@ -4007,6 +4503,7 @@ mod tests {
             &prompt,
             Uuid::nil(),
             &JsonValue::Null,
+            None,
             &handoff_paths,
             None,
         );
@@ -4024,6 +4521,43 @@ mod tests {
         );
     }
 
+    /// Only a spread worker's plan says where its lead goes. A pinned worker's
+    /// own runtime does, whichever its plan names.
+    #[test]
+    fn a_spread_plans_lead_goes_to_the_runtime_of_its_planning_turn() {
+        let (planned_on, named) = (Uuid::new_v4(), Uuid::new_v4());
+        let payload = |strategy: &str, named: Option<Uuid>| {
+            let plan = parse_skill_multi_agent_plan(&json!({
+                "agents": [{"handle": "scout", "prompt": "Read the docs folder."}],
+                "runtimeRouting": {"strategy": strategy, "desiredSlots": 1},
+            }))
+            .expect("plan");
+            let mut metadata = build_worker_dispatch_metadata(
+                &plan,
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                None,
+                Some(planned_on),
+            );
+            if let Some(runtime_id) = named {
+                metadata["runtimePreference"] = json!({ "runtimeId": runtime_id });
+            }
+            json!({ "metadata": metadata })
+        };
+        for (strategy, named, expected) in [
+            ("spread", None, Some(planned_on)),
+            ("spread", Some(named), Some(planned_on)),
+            ("reuse", None, None),
+            ("reuse", Some(named), Some(named)),
+        ] {
+            assert_eq!(
+                lead_checkpoint_runtime_id(&payload(strategy, named)),
+                expected,
+                "{strategy}, {named:?}"
+            );
+        }
+    }
+
     #[test]
     fn early_checkpoint_prompt_and_metadata_mark_the_failure_wakeup() {
         let lead = SkillMultiAgentLead {
@@ -4039,6 +4573,7 @@ mod tests {
                 summary: None,
                 error_message: Some("lane exploded".to_string()),
                 handle: Some("api".to_string()),
+                avatar_seed: None,
                 scope_summary: Some("controller authz".to_string()),
                 lease_metrics: None,
                 paths: Vec::new(),
@@ -4057,6 +4592,7 @@ mod tests {
                 summary: None,
                 error_message: None,
                 handle: Some("front".to_string()),
+                avatar_seed: None,
                 scope_summary: Some("frontend auth".to_string()),
                 lease_metrics: None,
                 paths: Vec::new(),
@@ -4086,6 +4622,7 @@ mod tests {
             &prompt,
             Uuid::nil(),
             &JsonValue::Null,
+            None,
             &[],
             Some(EARLY_FAILURE_CHECKPOINT_KIND),
         );
@@ -4159,5 +4696,63 @@ mod tests {
             .map(|agent| agent.handle.as_str())
             .collect();
         assert_eq!(handles, vec!["sea", "land"]);
+    }
+
+    #[test]
+    fn a_stored_plan_seed_names_its_lanes_as_it_was_written() {
+        // The runtime renames a lane named like Octo before it posts the plan. A seed stored by
+        // an older runtime, with a lane `ai`, still parses as written, so the lane's job finds
+        // itself in it when the controller starts it again.
+        let plan = json!({
+            "agents": [
+                { "handle": "ai", "prompt": "check the build" },
+                { "handle": "web", "prompt": "check the site" },
+            ],
+            "lead": { "leadHandle": "pia", "continuationPrompt": "summarize" }
+        });
+        let parsed = parse_skill_multi_agent_plan(&plan).expect("plan should parse");
+        let handles: Vec<&str> = parsed
+            .agents
+            .iter()
+            .map(|agent| agent.handle.as_str())
+            .collect();
+        assert_eq!(handles, ["ai", "web"]);
+        let payload = json!({
+            "plan_seed": plan,
+            "metadata": { "agent": { "handle": "ai", "avatarSeed": "ai" } },
+        });
+        let agent = turn_continuation::plan_job_agent(&payload).expect("the lane");
+        assert_eq!(agent.prompt, "check the build");
+        let seed = turn_continuation::redispatch_seed(&plan, &agent, "go on", "continued");
+        let rerun = parse_skill_multi_agent_plan(&seed).expect("one-lane plan");
+        assert_eq!(rerun.agents[0].handle, "ai");
+    }
+
+    #[test]
+    fn a_helper_saves_its_cards_under_its_lead() {
+        let plan = parse_skill_multi_agent_plan(&json!({
+            "agents": [{ "handle": "scout", "prompt": "check the docs" }],
+            "lead": { "leadHandle": "ben", "continuationPrompt": "summarize" }
+        }))
+        .expect("plan should parse");
+        let prompt = build_worker_dispatch_prompt(&plan, "Splitting the reading.");
+        assert!(
+            prompt.contains("`instafy agents context put --agent @ben`"),
+            "{prompt}"
+        );
+    }
+
+    #[test]
+    fn the_group_status_names_each_workers_face() {
+        let mut worker = lane("reading_list", "leased", "Reading");
+        assert_eq!(
+            sibling_snapshot_to_json(&worker)["avatarSeed"],
+            JsonValue::Null
+        );
+        worker.avatar_seed = Some("hatchling:4".to_string());
+        assert_eq!(
+            sibling_snapshot_to_json(&worker)["avatarSeed"],
+            "hatchling:4"
+        );
     }
 }

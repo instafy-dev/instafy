@@ -6,7 +6,6 @@ import type { SharedBrowserHostSnapshot } from "../../../services/runtimeControl
 import type { ChatMessage } from "../types";
 import {
   isManagedInstafyCloudProvider,
-  listBrowserRuntimeCandidates,
   listBrowserSessionCandidates,
   runtimeEntryIsLazyBrowserHost,
   runtimeEntryLooksLikeBrowserSession,
@@ -31,6 +30,11 @@ import type { BrowserTransport } from "./usePersonalBrowserBridge";
  * - `pending`: Studio needs a fresh reading of that browser first; it fetches
  *   one and decides again. Never claimed.
  * - `button`: the card stays a button, with the reason when there is one.
+ * - `continue`: a message Octo sent straight to Instafy's browser right after
+ *   the person's own turn there, while that browser is still open in this
+ *   chat on another machine than the conversation's own (BrowserFollowUp in
+ *   useChatBrowserRequest). It goes on in that browser as it is: nothing
+ *   opens, starts or moves for it. browserAutoStartPlan never returns it.
  *
  * A separate browser session machine, and the space's machine without
  * Instafy's browser on demand, still wait for a press. Studio cannot tell
@@ -44,7 +48,8 @@ export type BrowserAutoStartPlan =
   | { kind: "personal" }
   | { kind: "attach"; runtimeId: string }
   | { kind: "pending" }
-  | { kind: "button"; reason: string | null };
+  | { kind: "button"; reason: string | null }
+  | { kind: "continue"; runtimeId: string };
 
 /**
  * Who else is in Instafy's hosted browser, from its collaboration roster:
@@ -57,6 +62,11 @@ export type SharedBrowserPresence = {
   othersPresent: boolean;
   /** Another person or agent run controls it. */
   remoteController: boolean;
+  /**
+   * This person holds control of it, so their view may bring a tab to the
+   * front. Absent where that is not known.
+   */
+  selfControls?: boolean;
 };
 
 export const BROWSER_AUTO_START_COPY = {
@@ -71,7 +81,6 @@ export const BROWSER_AUTO_START_COPY = {
   personalNeedsOwnAi: "The browser on this device needs your own AI connection.",
   unseenAddress: "Octo found this address itself. Check where it goes, then open it.",
   timedOut: "Instafy's browser did not start in time. Open it from the message to try again.",
-  hostFailed: "Instafy's browser stopped unexpectedly. Open it to start it again.",
   hostPoisoned: "Instafy's browser needs this space's machine to restart before it can open again.",
   presenceUnavailable: "Studio could not check who else is in Instafy's browser. Open it from the message to continue.",
   draftHeld: "Opens by itself once your draft is empty.",
@@ -123,18 +132,38 @@ function isLiveHostedMachine(entry: ControllerRuntimeStatusEntry): boolean {
 }
 
 /**
+ * A space machine that runs Instafy's browser on demand and is up: a managed
+ * machine, not a person's own, that the controller reports as the browser's
+ * host, with an origin and a status that takes work. Its last heartbeat does
+ * not count: a reading of the browser says whether it answers, and the open
+ * waits for it either way.
+ */
+function isLiveBrowserHostMachine(entry: ControllerRuntimeStatusEntry): boolean {
+  const status = (entry.status ?? "").trim().toLowerCase();
+  return runtimeEntryIsLazyBrowserHost(entry) &&
+    isManagedInstafyCloudProvider(entry.provider) &&
+    entry.isPrivateSelfHosted !== true &&
+    (status === "" || status === "ready" || status === "running") &&
+    Boolean(entry.origin?.originId?.trim());
+}
+
+/**
  * The conversation's own machine when the space is covered and that machine
- * is a live, dispatchable machine with an origin that starts Instafy's
- * browser on demand; null otherwise.
+ * is a live machine with an origin that starts Instafy's browser on demand;
+ * null otherwise. A conversation that names no machine runs on the space's
+ * machine, so it is the one live such machine when the space has exactly one.
  */
 export function conversationBrowserHostId(
   input: Pick<BrowserAutoStartPlanInput, "sharedBrowserHostPolicy" | "conversationRuntimeId" | "runtimes">,
 ): string | null {
+  if (input.sharedBrowserHostPolicy !== "covered" || !input.runtimes) return null;
   const runtimeId = input.conversationRuntimeId?.trim() ?? "";
-  if (input.sharedBrowserHostPolicy !== "covered" || !runtimeId || !input.runtimes) return null;
-  const candidate = listBrowserRuntimeCandidates([...input.runtimes])
-    .find((entry) => entry.runtimeId === runtimeId && entry.mode === "lazy");
-  return candidate ? candidate.runtimeId : null;
+  if (!runtimeId) {
+    const hosts = input.runtimes.filter(isLiveBrowserHostMachine);
+    return hosts.length === 1 ? hosts[0]!.runtimeId : null;
+  }
+  const machine = input.runtimes.find((entry) => entry.runtimeId === runtimeId);
+  return machine && isLiveBrowserHostMachine(machine) ? machine.runtimeId : null;
 }
 
 /**
@@ -157,11 +186,17 @@ export function sharedBrowserHostHeldByOther(host: SharedBrowserHostSnapshot): b
  * | 1 | the browser on this device                                  | personal, or a button           |
  * | 2 | no host policy, or it is off                                | today's hosted buttons          |
  * | 3 | the conversation's machine is not a live host               | today's hosted buttons          |
- * | 4 | a separate browser session is running                       | button (other or several)       |
+ * | 4 | a separate browser session is running                       | button, no reason               |
  * | 5 | no reading of the host, or one older than five seconds     | pending                         |
- * | 6 | the host is poisoned, failed or in an unknown state         | button                          |
+ * | 6 | the host says it has no browser, or it is poisoned          | button                          |
  * | 7 | someone else has it, controls it, runs in it or starts it   | button (opens once free)        |
- * | 8 | otherwise (idle, ready, starting by you, stopping)          | attach                          |
+ * | 8 | otherwise, running or not (idle, failed, stopping, ready)   | attach                          |
+ *
+ * One rule the person can predict: on a space whose browser runs on its own
+ * machine, a card opens by itself, and the open starts the browser when it
+ * is not running, as a press does. On that machine a press is no approval, so
+ * opening by itself skips no check. Only someone else holding the browser
+ * (row 7) leaves the button, and the card opens once it is free.
  */
 export function browserAutoStartPlan(input: BrowserAutoStartPlanInput): BrowserAutoStartPlan {
   if (input.transport === "personal") {
@@ -177,8 +212,11 @@ export function browserAutoStartPlan(input: BrowserAutoStartPlanInput): BrowserA
   // space's own machine with Instafy's browser on demand is not one.
   const sessions = listBrowserSessionCandidates([...input.runtimes]);
   const hostRuntimeId = conversationBrowserHostId(input);
-  // Rows 2 to 4: a press decides, as before.
-  if (!hostRuntimeId || sessions.length > 0) return hostedButton(input.runtimes, sessions);
+  // Rows 2 and 3: a press decides, as before.
+  if (!hostRuntimeId) return hostedButton(input.runtimes, sessions);
+  // Row 4: a press opens the conversation's own machine, not the session,
+  // so the card names neither.
+  if (sessions.length > 0) return { kind: "button", reason: null };
   const now = input.nowMs ?? Date.now();
   const readAt = input.hostReadAtMs ?? null;
   if (readAt === null || now - readAt > SHARED_BROWSER_HOST_SNAPSHOT_MAX_AGE_MS) return { kind: "pending" };
@@ -186,13 +224,36 @@ export function browserAutoStartPlan(input: BrowserAutoStartPlanInput): BrowserA
   // The machine answered that it has no such browser right now: a press
   // takes the usual path.
   if (!host) return { kind: "button", reason: null };
+  // Only the machine's restart brings it back, and Studio never restarts one.
   if (host.state === "poisoned") return { kind: "button", reason: BROWSER_AUTO_START_COPY.hostPoisoned };
-  if (host.state === "failed") return { kind: "button", reason: BROWSER_AUTO_START_COPY.hostFailed };
-  if (host.state === "unknown") return { kind: "button", reason: null };
   // Held for now: decided again with the next reading, so the copy says it
   // opens by itself.
   if (sharedBrowserHostHeldByOther(host)) return { kind: "button", reason: BROWSER_AUTO_START_COPY.hostInUse };
+  // Idle, stopped after a failure, stopping or in a state Studio does not
+  // know: the open starts it, as a press does, and waits until it is ready.
   return { kind: "attach", runtimeId: hostRuntimeId };
+}
+
+/**
+ * What a press on a card opens. In a covered space it is the conversation's
+ * own machine by name, as Studio opening the card by itself does, so a press
+ * never asks which machine; a browser this conversation already opened on a
+ * machine stays the one it reopens. Otherwise it is the browser the
+ * conversation used last, or none, and the view asks only when it cannot
+ * tell which one is meant.
+ */
+export function browserPressRuntime(input: {
+  transport: BrowserTransport;
+  /** conversationBrowserHostId: the conversation's own machine, when covered. */
+  hostRuntimeId: string | null;
+  /** The machine this conversation's browser opened on, named exactly. */
+  exactRuntimeId: string | null;
+  /** The browser this conversation used last. */
+  resolvedRuntimeId: string | null;
+}): { resume: string } | { open: string | null } {
+  if (input.transport !== "shared") return { open: null };
+  if (input.hostRuntimeId && !input.exactRuntimeId) return { resume: input.hostRuntimeId };
+  return { open: input.resolvedRuntimeId };
 }
 
 /** What a press would open, when Studio does not open Instafy's browser by itself. */
@@ -215,10 +276,10 @@ function hostedButton(
   // own one.
   const machines = runtimes.filter(isLiveHostedMachine);
   if (machines.length === 0) return { kind: "button", reason: BROWSER_AUTO_START_COPY.firstMachine };
-  if (machines.length > 1) return { kind: "button", reason: BROWSER_AUTO_START_COPY.anotherMachine };
   // Instafy's browser on the space's own machine opens in place; a press
   // neither restarts nor adds a machine.
-  if (runtimeEntryIsLazyBrowserHost(machines[0])) return { kind: "button", reason: null };
+  if (machines.some(runtimeEntryIsLazyBrowserHost)) return { kind: "button", reason: null };
+  if (machines.length > 1) return { kind: "button", reason: BROWSER_AUTO_START_COPY.anotherMachine };
   const displayName = machines[0]!.displayName?.trim().toLowerCase() ?? "";
   return {
     kind: "button",

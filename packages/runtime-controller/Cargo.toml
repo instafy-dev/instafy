@@ -8,6 +8,13 @@ license = "AGPL-3.0-only"
 name = "runtime-controller"
 path = "src/main.rs"
 
+# The credential guard's read-only census (docs/Local-Engine-Turns.md, section
+# 6). `cargo test` runs its tests, which need no database or network.
+[[example]]
+name = "claude-material-census"
+path = "examples/claude-material-census.rs"
+test = true
+
 [dependencies]
 anyhow = "1"
 axum = { version = "0.7", features = ["json", "http1", "ws"] }
@@ -24,7 +31,7 @@ prost-types = "0.13"
 prost = "0.13"
 bb8 = "0.8"
 bb8-postgres = "0.8"
-tokio-postgres = { version = "0.7", features = ["with-uuid-1", "with-serde_json-1", "with-chrono-0_4"] }
+tokio-postgres = { version = "0.7.18", features = ["with-uuid-1", "with-serde_json-1", "with-chrono-0_4"] }
 tokio-postgres-rustls = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 rustls-pemfile = "2"
@@ -40,9 +47,7 @@ reqwest = { version = "0.11", features = ["json", "blocking", "multipart", "stre
 psl = "2.1"
 url = "2"
 urlencoding = "2"
-tokio-util = { version = "0.7", features = ["io"] }
 base64 = "0.21"
-mime_guess = "2"
 tower-http = { version = "0.5", features = ["cors"] }
 notify = "6.1"
 once_cell = "1.21.3"
@@ -56,7 +61,10 @@ sha1 = "0.10"
 hex = "0.4"
 aes-gcm = "0.10"
 p256 = { version = "0.13", features = ["ecdsa", "ecdh"] }
-zip = { version = "1", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
+# Picks zip's deflate backend: miniz_oxide, as zip 1.x's "deflate" did. zip 9's own
+# "deflate" feature would switch to zlib-rs and add zopfli.
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 unicode-normalization = "0.1"
 
 [dev-dependencies]

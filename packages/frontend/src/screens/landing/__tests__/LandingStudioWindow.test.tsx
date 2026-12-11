@@ -18,7 +18,14 @@ import {
   turnPlanFor,
   type TurnBeatId,
 } from "../landingTurnScript";
-import { expectAvatarCoinLightEdge, expectCanonicalOctoCoin } from "../../../components/__tests__/octoCoinExpectations";
+import {
+  classTokens,
+  expectAiTile,
+  expectAvatarCoinLightEdge,
+  expectCanonicalOctoCoin,
+  expectHatchling,
+  expectPersonCircle,
+} from "../../../components/__tests__/octoCoinExpectations";
 
 describe("landing studio window turn column", () => {
   let container: HTMLDivElement;
@@ -91,7 +98,6 @@ describe("landing studio window turn column", () => {
       "handoff",
       "browse",
       "approve",
-      "routine",
       "allowPress",
       "allowed",
       "navigate",
@@ -113,10 +119,8 @@ describe("landing studio window turn column", () => {
     expect(atMs("press") - atMs("tap")).toBeGreaterThanOrEqual(250);
     expect(atMs("handoff") - atMs("press")).toBeGreaterThanOrEqual(800);
     expect(atMs("allowed") - atMs("approve")).toBeGreaterThanOrEqual(1600);
-    // The prompt's top is up long enough to read before Ada scrolls to the
-    // routine box, and her ticked choice before she presses Allow.
-    expect(atMs("routine") - atMs("approve")).toBeGreaterThanOrEqual(900);
-    expect(atMs("allowPress") - atMs("routine")).toBeGreaterThanOrEqual(800);
+    // The prompt is up long enough to read before Ada presses Allow site.
+    expect(atMs("allowPress") - atMs("approve")).toBeGreaterThanOrEqual(1500);
     // Each ticker caption Octo's browser work shows is up long enough to read.
     expect(atMs("loaded") - atMs("navigate")).toBeGreaterThanOrEqual(1100);
     expect(atMs("scroll") - atMs("loaded")).toBeGreaterThanOrEqual(1100);
@@ -153,9 +157,12 @@ describe("landing studio window turn column", () => {
       expect(container.textContent).not.toContain("Kim is typing…");
       expect(all('[data-octo-motion="thinking"]')).toHaveLength(0);
       expect(all("[data-beat-visible]").every((node) => node.getAttribute("data-beat-visible") === "true")).toBe(true);
-      // The finished line says what the run did, with Details beside it.
-      expect(container.querySelector('[data-testid="landing-run-line"]')?.textContent).toBe(scenario.activity);
-      expect(container.querySelector('[data-testid="landing-run-line"]')?.parentElement?.textContent).toContain("Details");
+      // The finished line says what the run did, with only an arrow after it,
+      // as the studio's line opens Details with no words of its own.
+      const runLine = container.querySelector('[data-testid="landing-run-line"]');
+      expect(runLine?.textContent).toBe(scenario.activity);
+      expect(runLine?.parentElement?.textContent).toBe(scenario.activity);
+      expect(runLine?.nextElementSibling?.tagName.toLowerCase()).toBe("svg");
     }
   });
 
@@ -209,7 +216,7 @@ describe("landing studio window turn column", () => {
     expect(container.querySelector('[data-testid="landing-message-link"]')?.textContent).toBe(site.browser!.url);
     const request = container.querySelector('[data-testid="landing-browser-request"]');
     expect(request?.textContent).toContain("Continue in browser");
-    expect(request?.textContent).toContain("Open your browser and let the AI continue this task there.");
+    expect(request?.textContent).toContain("Open your browser and let Octo continue this task there.");
     expect(request?.textContent).toContain("Open browser and continue");
     const thread = container.querySelector('[data-testid="landing-octo-thread"]');
     expect(thread?.contains(request!)).toBe(true);
@@ -386,9 +393,10 @@ describe("landing studio window turn column", () => {
     expect(all(".animate-pulse").length).toBeGreaterThan(0);
   });
 
-  // Crew colours follow roster order (pink Ada, green Kim, flame agent) with
-  // the label colour that reads on each fill; Octo stays ink on its own coin.
-  it("paints the crew in roster order and keeps Octo ink", async () => {
+  // Crew colours follow roster order (pink Ada, green Kim) with the label
+  // colour that reads on each fill. No AI takes one: Octo stays ink on its
+  // own tile, and the scenario agent wears its hatchling.
+  it("paints the crew in roster order and keeps every AI ink", async () => {
     const scenario = SESSION_SCENARIOS[0];
     await act(async () => {
       root.render(
@@ -413,24 +421,39 @@ describe("landing studio window turn column", () => {
     const kim = coin("kim").querySelector("[data-crew-fill]") as HTMLElement;
     expect(kim.style.backgroundColor).toBe("rgb(27, 134, 75)");
     expect(kim.style.color).toBe("rgb(255, 255, 255)");
-    // The scenario agent: a flame rounded square with its ink initial, never Octo's mark in a crew colour.
-    const agent = coin("agent").querySelector("[data-crew-fill]") as HTMLElement;
-    expect(agent.textContent).toBe(scenario.presenceAgent.charAt(0));
-    expect(agent.style.backgroundColor).toBe("rgb(250, 88, 21)");
-    expect(agent.style.color).toBe("rgb(15, 23, 42)");
-    expect(agent.className).toContain("rounded-[30%]");
+    // The scenario agent: the studio's hatchling tile with the face its seed
+    // stamps, one ink. No crew fill, no initial, never Octo's mark.
+    const agent = coin("agent").firstElementChild as HTMLElement;
+    expect(expectHatchling(agent)).toBe(scenario.presenceSeed.slice("hatchling:".length));
+    expect(coin("agent").querySelector("[data-crew-fill], [style]")).toBeNull();
     expect(coin("agent").getAttribute("data-agent-name")).toBe(scenario.presenceAgent);
     expect(coin("agent").querySelector("svg.octo-mark")).toBeNull();
 
-    // Every roster coin shares one light edge, the avatar coin shadow (no
-    // grey border), and keeps its hairline border and small shadow in dark.
-    for (const fill of [ada, kim, agent]) {
-      const tokens = expectAvatarCoinLightEdge(fill);
-      expect(tokens).toEqual(expect.arrayContaining(["dark:border", "dark:shadow-sm"]));
+    // One rule for faces: people are circles, every AI (Octo included) is the
+    // AI tile, and each face's separator ring takes its face's shape.
+    for (const person of [ada, kim]) {
+      expectPersonCircle(person);
+      expect(person.parentElement?.className).toContain("rounded-full");
+    }
+    const agentTokens = expectAiTile(agent);
+    for (const name of ["octo", "agent"]) {
+      const ring = classTokens(coin(name));
+      expect(ring).toEqual(expect.arrayContaining(["rounded-[30%]", "ring-1"]));
+      expect(ring).not.toContain("rounded-full");
     }
 
-    // Octo: the studio's own coin (white with the shared coin shadow,
-    // reversed in dark), no crew fill, tint or nodes.
+    // Every roster coin shares one light edge, the avatar coin shadow (no
+    // grey border). People keep their hairline border and small shadow in
+    // dark; the agent's only dark edge is the AI tile's own hairline, as in
+    // the studio.
+    for (const fill of [ada, kim, agent]) expectAvatarCoinLightEdge(fill);
+    for (const person of [ada, kim]) {
+      expect(classTokens(person)).toEqual(expect.arrayContaining(["dark:border", "dark:shadow-sm"]));
+    }
+    expect(agentTokens.filter((token) => /^dark:(border|shadow)/.test(token))).toEqual([]);
+
+    // Octo: the studio's own tile (white with the shared coin shadow and the
+    // AI tile's hairline, reversed in dark), no crew fill, tint or nodes.
     const octo = coin("octo");
     expect(octo.getAttribute("data-testid")).toBe("landing-roster-octo");
     expect(octo.querySelector("[data-crew-fill]")).toBeNull();
@@ -443,6 +466,7 @@ describe("landing studio window turn column", () => {
     expect(profile.style.backgroundColor).toBe("rgb(255, 60, 159)");
     expect(profile.style.color).toBe("rgb(15, 23, 42)");
     expect(expectAvatarCoinLightEdge(profile)).toContain("dark:border");
+    expectPersonCircle(profile);
 
     // None of the retired palette survives.
     const html = container.innerHTML;
@@ -451,13 +475,31 @@ describe("landing studio window turn column", () => {
     }
   });
 
+  // Each scenario's agent keeps the face its seed stamps (Quill waves, Canary
+  // drifts, Pixel cheers), not its handle's hash, and no two scenarios share
+  // one, so a scenario change brings in a different AI.
+  it("gives each scenario's agent its own fixed hatchling", async () => {
+    const faces: (string | null)[] = [];
+    for (const scenario of SESSION_SCENARIOS) {
+      await act(async () => {
+        root.render(<RosterStack scenario={scenario} agentVisible />);
+      });
+      faces.push(expectHatchling(container.querySelector('[data-roster-coin="agent"]')?.firstElementChild));
+    }
+    expect(faces).toEqual(SESSION_SCENARIOS.map((scenario) => scenario.presenceSeed.slice("hatchling:".length)));
+    expect(faces).toEqual(["5", "2", "1"]);
+  });
+
   it("keeps Kim green with a white label in the transcript", async () => {
     await render("site", turnEndBeat(SESSION_SCENARIOS[2]), false);
     const kimAvatars = all("[data-crew-fill]") as HTMLElement[];
     expect(kimAvatars.length).toBeGreaterThan(0);
     expect(kimAvatars.every((node) => node.textContent === "K")).toBe(true);
     expect(kimAvatars.every((node) => node.style.backgroundColor === "rgb(27, 134, 75)" && node.style.color === "rgb(255, 255, 255)")).toBe(true);
-    for (const avatar of kimAvatars) expectAvatarCoinLightEdge(avatar);
+    for (const avatar of kimAvatars) {
+      expectAvatarCoinLightEdge(avatar);
+      expectPersonCircle(avatar);
+    }
   });
 
   // The line is one line at every beat, so the transcript never moves as its

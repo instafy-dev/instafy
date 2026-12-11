@@ -17,9 +17,11 @@ import {
   fetchRuntimeBrowserSessionCapabilities,
   fetchRuntimeBrowserSessionPages,
   fetchSharedBrowserHost,
+  endRuntimeBrowserSessionHumanInput,
   focusRuntimeBrowserSessionPage,
   isBrowserSessionUnavailableError,
   keepRuntimeBrowserSessionPage,
+  openRuntimeBrowserSessionPage,
   isSharedBrowserHostRefusedError,
   mapSharedBrowserHostPayload,
   readBrowserErrorCode,
@@ -91,6 +93,26 @@ describe("mapRuntimeBrowserSessionPagesPayload", () => {
     ]);
   });
 
+  // An svg shown on its own has no title the list shows, as a tab still on
+  // its way has none: the list says which one is still loading.
+  it("keeps whether a tab is still on its way to its page, when the browser says so", () => {
+    const pages = mapRuntimeBrowserSessionPagesPayload({
+      pages: [
+        { id: "tab-1", url: "https://www.visitporto.travel/", host: "www.visitporto.travel", label: "visitporto.travel", title: null, loading: true },
+        { id: "tab-2", url: "https://www.visitlisboa.com/logo.svg", host: "www.visitlisboa.com", label: "visitlisboa.com", title: null, loading: false },
+        // A browser that does not say, or says something else, says nothing.
+        { id: "tab-3", url: "https://docs.example/", host: "docs.example", label: "Docs", title: "Docs" },
+        { id: "tab-4", url: "https://docs.example/", host: "docs.example", label: "Docs", title: null, loading: "yes" },
+      ],
+    });
+    expect(pages.map((page) => [page.id, page.loading ?? null])).toEqual([
+      ["tab-1", true],
+      ["tab-2", false],
+      ["tab-3", null],
+      ["tab-4", null],
+    ]);
+  });
+
   it("keeps which of Octo's tabs an earlier run left open", () => {
     const pages = mapRuntimeBrowserSessionPagesPayload({
       pages: [
@@ -106,6 +128,25 @@ describe("mapRuntimeBrowserSessionPagesPayload", () => {
       ["tab-2", false],
       ["page-1", false],
       ["tab-3", false],
+    ]);
+  });
+
+  it("keeps which run left an ordinary tab open as its chat's page", () => {
+    const run = "7a1f6f0e-2c4b-4c1e-9a43-0d6c2b1e5f10";
+    const pages = mapRuntimeBrowserSessionPagesPayload({
+      pages: [
+        { id: "page-1", url: "https://trams.example/", host: "trams.example", label: "Planner", leftByRun: run },
+        // Never on one of Octo's tabs, and only a run id.
+        { id: "tab-1", url: "https://docs.example/", host: "docs.example", label: "Docs", openedBy: "agent", leftByRun: run },
+        { id: "page-2", url: "https://example.com/", host: "example.com", label: "Example", leftByRun: "run-1" },
+        { id: "page-3", url: "https://example.com/", host: "example.com", label: "Example", leftByRun: run.toUpperCase() },
+      ],
+    });
+    expect(pages.map((page) => [page.id, page.leftByRun ?? null])).toEqual([
+      ["page-1", run],
+      ["tab-1", null],
+      ["page-2", null],
+      ["page-3", null],
     ]);
   });
 
@@ -139,6 +180,34 @@ describe("mapRuntimeBrowserSessionPagesPayload", () => {
         title: "BBC Home",
         isActive: true,
         canGoBack: true,
+        canGoForward: false,
+      },
+    ]);
+  });
+
+  // Chrome can list a tab with no address for a moment while it goes to a
+  // page. The Studio CI journey caught a chat's tab so: left out, the chat
+  // lost its tab, opened a new blank one and showed that instead.
+  it("keeps a tab the browser lists with no address", () => {
+    expect(
+      mapRuntimeBrowserSessionPagesPayload({
+        pages: [
+          { id: "page-1", url: "", host: "", label: "Browser page", title: null, loading: false, isActive: true },
+          // Still nothing without an id or a label.
+          { id: "page-2", url: "", host: "", label: "" },
+          { id: " ", url: "", host: "", label: "Browser page" },
+        ],
+      }),
+    ).toEqual([
+      {
+        id: "page-1",
+        url: "",
+        host: "",
+        label: "Browser page",
+        title: null,
+        loading: false,
+        isActive: true,
+        canGoBack: false,
         canGoForward: false,
       },
     ]);
@@ -234,6 +303,31 @@ describe("runtime browser session capabilities", () => {
       }),
     ).toBeNull();
     expect(mapRuntimeBrowserSessionCapabilitiesPayload({ version: 1 })).toBeNull();
+  });
+
+  it("reads that the browser opens a blank tab only from an exact true", () => {
+    expect(mapRuntimeBrowserSessionCapabilitiesPayload({
+      ...capabilitiesPayload, controls: { ...capabilitiesPayload.controls, newPage: true },
+    })?.controls.newPage).toBe(true);
+    expect(mapRuntimeBrowserSessionCapabilitiesPayload({
+      ...capabilitiesPayload, controls: { ...capabilitiesPayload.controls, newPage: "true" },
+    })?.controls).not.toHaveProperty("newPage");
+  });
+
+  it("reads the view-only RFB lane only from an exact true", () => {
+    const withLane = mapRuntimeBrowserSessionCapabilitiesPayload({
+      ...capabilitiesPayload,
+      rfb: { ...capabilitiesPayload.rfb, viewOnly: true },
+    });
+    expect(withLane?.rfb).toEqual({ ...capabilitiesPayload.rfb, viewOnly: true });
+    for (const viewOnly of [undefined, false, "true", 1]) {
+      expect(
+        mapRuntimeBrowserSessionCapabilitiesPayload({
+          ...capabilitiesPayload,
+          rfb: { ...capabilitiesPayload.rfb, viewOnly },
+        })?.rfb?.viewOnly,
+      ).toBeUndefined();
+    }
   });
 
   it("enables routine approval only with the negotiated capability", () => {
@@ -451,6 +545,101 @@ describe("runtime browser session page controls", () => {
     ).resolves.toBe(false);
   });
 
+  // A Stop ended the turn that paused on the person's fields: the browser
+  // takes that pause's outlines off the page.
+  it("ends a stopped pause on its page with browser control, and says when nothing was ended", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(
+      endRuntimeBrowserSessionHumanInput({
+        projectId: "project-1", browserSessionId: "browser-surface-1", pageId: " tab/1 ", handoffId: "handoff-1",
+      }),
+    ).resolves.toBe(true);
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      "https://origin.example.test/browser/pages/tab%2F1/end-pause",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ handoffId: "handoff-1" }) }),
+    );
+    expect(requestOriginAccessTokenMock).toHaveBeenCalledWith(
+      expect.objectContaining({ scopes: ["browser.control"], browserSessionId: "browser-surface-1" }),
+    );
+
+    // An older browser has no such call; a pause a later one replaced, or
+    // another person's, is refused: nothing was ended, and nothing is thrown.
+    for (const status of [404, 409, 503]) {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("no", { status })));
+      await expect(
+        endRuntimeBrowserSessionHumanInput({
+          projectId: "project-1", browserSessionId: "browser-surface-1", pageId: "tab-1", handoffId: "handoff-1",
+        }),
+      ).resolves.toBe(false);
+    }
+    const unsent = vi.fn();
+    vi.stubGlobal("fetch", unsent);
+    await expect(
+      endRuntimeBrowserSessionHumanInput({ projectId: "project-1", browserSessionId: "browser-surface-1", pageId: " ", handoffId: "handoff-1" }),
+    ).resolves.toBe(false);
+    await expect(
+      endRuntimeBrowserSessionHumanInput({ projectId: "project-1", browserSessionId: "browser-surface-1", pageId: "tab-1", handoffId: "" }),
+    ).resolves.toBe(false);
+    expect(unsent).not.toHaveBeenCalled();
+  });
+
+  // A chat's own tab: a new chat's browser turn never starts on a page
+  // another chat left on screen.
+  it("opens a blank tab with browser control and returns its id, or null where it cannot", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: "NEW-TAB-1" }), { status: 201 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(
+      openRuntimeBrowserSessionPage({ projectId: "project-1", browserSessionId: "browser-surface-1" }),
+    ).resolves.toBe("NEW-TAB-1");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://origin.example.test/browser/pages/new",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(requestOriginAccessTokenMock).toHaveBeenCalledWith(
+      expect.objectContaining({ scopes: ["browser.control"], browserSessionId: "browser-surface-1" }),
+    );
+    // An older browser has no such route; a browser that is not running
+    // answers unavailable; an id that is not one is no tab.
+    for (const response of [
+      new Response("not found", { status: 404 }),
+      new Response("method not allowed", { status: 405 }),
+      new Response("unavailable", { status: 503 }),
+      new Response(JSON.stringify({ id: "../not an id" }), { status: 201 }),
+    ]) {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+      await expect(
+        openRuntimeBrowserSessionPage({ projectId: "project-1", browserSessionId: "browser-surface-1" }),
+      ).resolves.toBeNull();
+    }
+    // A full browser says so in plain words, and never asks the person to
+    // close a tab, which nothing in Studio can do.
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 409 })));
+    await expect(
+      openRuntimeBrowserSessionPage({ projectId: "project-1", browserSessionId: "browser-surface-1" }),
+    ).rejects.toThrow("Instafy's browser has too many tabs open to give this chat one of its own.");
+  });
+
+  // While Octo works in another chat's tab, a tab that appears during its
+  // step is taken for a window the step opened: it is closed and the step
+  // fails. So the browser refuses a new tab then, and the person hears why.
+  it("says the browser is busy when it refuses a new tab while another task holds it", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ error: "Instafy's browser is busy with another task", code: "browser_in_use" }),
+      { status: 409 },
+    )));
+    await expect(
+      openRuntimeBrowserSessionPage({ projectId: "project-1", browserSessionId: "browser-surface-1" }),
+    ).rejects.toThrow("Instafy's browser is busy with another task. Try again once it is done.");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ error: "Instafy's browser has too many tabs open to add another", code: "browser_tab_limit" }),
+      { status: 409 },
+    )));
+    await expect(
+      openRuntimeBrowserSessionPage({ projectId: "project-1", browserSessionId: "browser-surface-1" }),
+    ).rejects.toThrow("Instafy's browser has too many tabs open to give this chat one of its own.");
+  });
+
   it("uses browser view to read the browser action stream", async () => {
     vi.stubGlobal(
       "fetch",
@@ -572,6 +761,16 @@ describe("mapRuntimeBrowserSessionActionsPayload", () => {
     expect(result.actions[1].humanInputRequest).toBeUndefined();
   });
 
+  it("keeps a cookie notice pause's kind", () => {
+    const request = humanInputRequest({ kind: "cookies", fields: [{ label: "Highlighted button 1" }] });
+    const result = mapRuntimeBrowserSessionActionsPayload({
+      actions: [{ seq: 1, type: "human_input", pageId: "page-1", humanInputRequest: request }],
+      cursor: 100,
+    });
+    expect(result.actions[0].humanInputRequest).toEqual(request);
+    expect(result.actions[0].humanInputRequest?.kind).toBe("cookies");
+  });
+
   it.each([
     { version: 2 },
     { handoffId: "not-a-uuid" },
@@ -595,6 +794,9 @@ describe("mapRuntimeBrowserSessionActionsPayload", () => {
     { fields: [{ label: "\n" }] },
     { fields: [{ label: "Highlighted field 1", value: "must not be forwarded" }] },
     { instructions: "must not be forwarded" },
+    { kind: "fields" },
+    { kind: "" },
+    { kind: true },
   ])("drops malformed human-input guidance: %j", (overrides) => {
     const result = mapRuntimeBrowserSessionActionsPayload({
       actions: [{ seq: 1, type: "human_input", pageId: "page-1", humanInputRequest: humanInputRequest(overrides) }],

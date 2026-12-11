@@ -16,7 +16,17 @@ release signing and deployment configuration do not belong here.
 - The controller is the authority for workspace access, credentials, leases and policy.
   Runtimes and browser clients should receive only the minimum scoped data they need.
 - All model traffic goes through the configured Instafy proxy. Do not call model providers
-  directly from the browser or runtime agent.
+  directly from the browser or runtime agent. The one exception is a local-engine turn
+  ([docs/Local-Engine-Turns.md](docs/Local-Engine-Turns.md)): a turn of an agent whose owner
+  chose Claude Code as its AI, which runtime-agent on that owner's own computer carries out by
+  starting their own signed-in, unmodified `claude`, and only that program's own traffic
+  leaves, under the sign-in the person made in it, for Anthropic or for the cloud provider or
+  gateway that sign-in uses. Instafy never reads, stores, refreshes, forwards or proxies that
+  sign-in, sets no `ANTHROPIC_*` or `CLAUDE_*` variable for it but the person's own
+  `CLAUDE_CONFIG_DIR`, gives it no Instafy token or project secret, sends it nothing but the
+  turn's own text, and sends no other model traffic around the proxy. Claude Code's own
+  permission settings, not runtime-agent's folder containment, bound what its tools do. Do not
+  widen this exception.
 
 ## Security invariants
 
@@ -28,6 +38,13 @@ release signing and deployment configuration do not belong here.
   in server-side tooling and test fixtures.
 - Keep credential refresh and source material controller-owned. Renderers and runtime agents
   must not receive refresh tokens or raw credential-storage files.
+- Never accept, store, refresh, forward or deliver a Claude sign-in. The controller refuses
+  Claude sign-in material in credentials and project secrets (`claude_material.rs`): `sk-ant-`
+  values other than Claude API and Admin API keys, `claudeAiOauth` bodies and the secret name
+  `CLAUDE_CODE_OAUTH_TOKEN`; do not add a path around that refusal. A local-engine turn runs
+  only for its agent's owner, on a computer that owner runs and set up, never for anyone else:
+  keep every dispatch path's Claude Code targets behind `claude_code_lane::check_target` and the
+  lease's owner clause.
 - Constrain filesystem operations to the active project root, reject traversal and symlink
   escapes, and preserve the existing permission checks.
 - Treat public pull requests as untrusted. Public CI must use hosted runners and must not
@@ -71,9 +88,13 @@ pnpm --filter @instafy/frontend test:unit
 pnpm --filter @instafy/frontend build
 ```
 
-For Rust packages, run `cargo fmt --check` and the affected crate's `cargo check --tests` or
-targeted tests. For scripts and packaging changes, run their focused Node tests and prove the
-generated or packed artifact from a clean temporary directory.
+For Rust packages, run `cargo fmt --check`, targeted tests and the affected crate's check as CI
+runs it, which fails on the dead code and unused imports that a local build only warns about
+([Bounded Rust CI](docs/Testing.md#bounded-rust-ci)). In `packages/runtime-agent` that is
+`cargo clippy --locked --all-targets -- -A clippy::all -D dead_code -D unused_imports`, and in
+any other crate `RUSTFLAGS="-D dead_code -D unused_imports" cargo check --locked --all-targets`.
+For scripts and packaging changes, run their focused Node tests and prove the generated or packed
+artifact from a clean temporary directory.
 
 Environment-gated browser, mobile, Desktop, Docker and hardware suites should stay explicit.
 Do not silently turn a missing external dependency into a passing test.
@@ -156,6 +177,11 @@ its credentials, decide production rollout policy or bypass the exact-commit man
   application state.
 - Keep integrations optional and capability-driven rather than embedding a single deployment
   pipeline into core conversation or workspace APIs.
+- `packages/frontend/src/mobile/ota/` (tests included) and `packages/ota-contracts/` are the mobile
+  updater, together with the lines in `packages/frontend/src/main.tsx` and `src/router.tsx` that
+  reference it. A web-only OTA bundle must carry the same updater source as the native build it is
+  sent to, so change them only when the change is meant to ship with a new native build, and never
+  as part of a refactor. See [OTA packaging boundary](docs/Capacitor.md#ota-packaging-boundary).
 
 ## Before submitting
 

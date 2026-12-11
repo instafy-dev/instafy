@@ -124,6 +124,54 @@ state, and endpoint ownership. Revoked access also hides existing center entries
 Displaying an in-app toast, reading, or archiving before a job is delivered
 cancels its pending external presentation. A queued toast is acknowledged only
 when it actually becomes visible; the center entry remains unread until read.
+A notification about the conversation open on screen (its target names that
+`conversationControllerId`: a reply, a failed run, an automation outcome) shows no
+toast while the app is in the foreground; the chat already shows it, so the
+center marks it seen instead. The conversation counts as on screen while its Chat
+view or its Browser view is in front (the reply belongs to the turn the person is
+watching there), not while one of its files or previews is. An in-app toast starts
+under the chat's view bar (Chat | Browser) when that bar is at the top of the
+screen, and under the address bar of the Browser view, a preview or the browser in
+the desktop app while one is on screen. Across, it sits over Studio's workspace (or
+the search that takes its place), right of the navigation beside it, so never over the
+sidebar or its drawers, and left of the participants drawer while that is open over the
+workspace's right edge (with less than a phone's width, 320 px, left beside that drawer,
+it spans the workspace, as on a phone). Placement follows banners that move that
+bar without resizing it, the navigation opening, collapsing or being resized, and the
+participants drawer opening and closing (`toastClearance.ts`, `BrowserChromeShell.tsx`). When a
+keyboard leaves too little height below the bar, the notice moves into the visible
+viewport and scrolls. When that viewport ends above the device edge, placement
+does not subtract the bottom safe-area inset again. Extremely short viewports
+(for example, landscape Safari with expanded browser chrome and the keyboard)
+may not fit a full control; closing the keyboard restores the notice and draft.
+In Electron's active native Personal Browser, notifications occupy a reserved row
+above the live page instead; see [Personal Browser](Personal-Browser.md).
+
+Short copy confirmations are passive, politely announced feedback without a tab
+stop. They never replace active errors, Undo actions or waiting approvals, and are
+suppressed instead of queued behind them. `statusBehavior` provides four lifetime
+presets for the shared status provider:
+
+- `acknowledgement`: a short, passive confirmation (2.2 seconds by default).
+- `informational`: visible reading time, paused while hovered, focused, clipped,
+  or in a hidden document. Without an explicit duration it allows 5–30 seconds
+  according to message length; existing explicit durations remain supported.
+- `actionRequired`: persists until dismissed, acted on, or hidden by its owner.
+  Waiting approvals must be hidden when the request resolves or becomes stale.
+- `deadline(expiresAt)`: an absolute offer deadline. Hover, focus and waiting in
+  the queue do not extend it, and an expired action cannot run.
+
+The trash Undo offer keeps its six-second deadline. This is a client offer limit,
+not a backend expiry or a concurrency guarantee. Undo also checks that the local
+conversation still has the expected lifecycle state before restoring it.
+Active errors and actions are protected from unrelated replacement. Pending
+notices are deduplicated, with priority for actionable work. Routine timed
+background notices are bounded to five and discarded after a minute waiting.
+Persistent approvals/recovery and deadline actions are retained until their owner
+clears them or their deadline expires; the noise limit cannot silently discard an
+unseen approval. A queued notice is never acknowledged as presented until it is
+actually shown. Legacy
+callers keep their explicit durations and the default five-second allowance.
 
 The worker's `NotificationTransport` interface accepts an account-bound, static
 envelope and returns a classified delivery result. Its registered implementation
@@ -150,7 +198,10 @@ endpoint tables directly.
 
 iOS uses APNs. Android token registration is explicitly disabled until an FCM
 adapter is implemented and verified. Historical Android tokens can still be
-unregistered. Android's durable in-app center remains available.
+removed from the controller during sign-out. Android does not call the native FCM
+register/unregister methods, so builds without Firebase configuration can sign out
+safely. iOS continues to detach its OS token before server cleanup. Android's durable
+in-app center remains available.
 
 Registrations and presentation state are scoped to the authenticated account.
 Sign-out/account changes remove the previous account's registration and clear
@@ -176,7 +227,10 @@ Home is the single catch-up surface on browser, mobile and Desktop. Unread updat
 appear in its existing Unread lane; read updates appear in Recent activity, newest
 first. Conversation replies share a row with the existing conversation summary;
 support updates group by report and automation outcomes by automation identity.
-The Octo badge counts unread destinations using the same grouping. Unknown and
+A failed run's notification does not keep its chat unread by itself: the chat is
+shown with its failure, so it is read with the chat, and a failed run in no chat
+is not listed. Nor is a read update about a chat Home cannot name ("New conversation
+reply", "Run failed"), unless it shares that chat's row. The Octo badge counts unread destinations using the same grouping. Unknown and
 account-wide support updates appear under All, not an inferred organization.
 Older unread support reports remain visible even when they predate the ledger.
 
@@ -211,9 +265,12 @@ separate snapshot route so older servers reject it without silently acknowledgin
 newer activity. Mutation callers pin their account and access token across async
 work and reject a substituted controller credential.
 
-Reading a normal conversation acknowledges only persisted message IDs actually
-visible in the chat viewport while the document and chat pane are visible.
-Offscreen messages and messages covered by a dialog are not acknowledged. The
+Reading a normal conversation acknowledges the persisted message IDs actually
+visible in the chat viewport while the document and chat pane are visible;
+offscreen messages and messages covered by a dialog are not acknowledged. A
+message that lands while its conversation is open, in Chat or in its Browser
+view, with the document visible, is acknowledged as it lands: the person is in
+that chat. The history the conversation opened on never is. The
 account-pinned `POST /me/notifications/conversation-read` endpoint accepts a
 `conversationId`, at most 100 `messageIds`, and `expectedUserId`; it rechecks
 current access and marks only that user's matching `conversation.reply` events

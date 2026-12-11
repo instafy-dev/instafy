@@ -1,15 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { resolveAiFace } from "../../../../utils/aiFace";
 import {
+  resolveConversationRosterAgents,
   resolveConversationRosterHumans,
-  shouldShowConversationRoster,
   type ConversationRosterAgent,
 } from "../conversationRosterMembers";
-
-const OCTO_AGENT: ConversationRosterAgent = {
-  handle: "octo",
-  displayName: "Octo",
-  avatarSeed: "octo",
-};
 
 function createInput(
   overrides: Partial<Parameters<typeof resolveConversationRosterHumans>[0]> = {},
@@ -115,38 +110,32 @@ describe("resolveConversationRosterHumans", () => {
   });
 });
 
-describe("shouldShowConversationRoster", () => {
-  it("hides the roster while humans are unresolved", () => {
-    expect(shouldShowConversationRoster({ agents: [OCTO_AGENT], humans: [] })).toBe(false);
+describe("resolveConversationRosterAgents", () => {
+  const ownBuild = { id: "own-bot", handle: "build", displayName: "My build bot", avatarSeed: "hatchling:8" };
+  const face = (agent: ConversationRosterAgent | undefined) =>
+    resolveAiFace({ handle: agent?.handle, avatarSeed: agent?.avatarSeed, agentId: agent?.agentId, textOnly: agent?.textOnly });
+
+  it("draws the viewer's own saved agent as its profile has it, once per handle", () => {
+    const agents = resolveConversationRosterAgents({
+      agentHandles: ["build", " BUILD "],
+      agentByHandle: new Map([["build", ownBuild]]),
+    });
+    expect(agents).toEqual([
+      { handle: "build", displayName: "My build bot", avatarSeed: "hatchling:8", agentId: "own-bot" },
+    ]);
+    expect(face(agents[0])).toEqual({ kind: "hatchling", n: 8, reason: "stamp" });
   });
 
-  it("hides the roster for a solo human with no active AI", () => {
-    expect(
-      shouldShowConversationRoster({
-        agents: [],
-        humans: [{ userId: "user-self", label: "You", isSelf: true }],
-      }),
-    ).toBe(false);
-  });
-
-  it("shows the roster for a solo human once an AI is active", () => {
-    expect(
-      shouldShowConversationRoster({
-        agents: [OCTO_AGENT],
-        humans: [{ userId: "user-self", label: "You", isSelf: true }],
-      }),
-    ).toBe(true);
-  });
-
-  it("always shows the roster for multi-human conversations", () => {
-    expect(
-      shouldShowConversationRoster({
-        agents: [],
-        humans: [
-          { userId: "user-self", label: "You", isSelf: true },
-          { userId: "user-peer", label: "Ada", isSelf: false },
-        ],
-      }),
-    ).toBe(true);
+  it("draws a handle the viewer has no saved agent for with the hollow face, as the mention picker does", () => {
+    // Not the handle's hash (kimbot is 2): nothing the Studio has says which
+    // face the AI's rows wear.
+    const [kimbot] = resolveConversationRosterAgents({ agentHandles: ["kimbot"], agentByHandle: new Map() });
+    expect(kimbot).toMatchObject({ handle: "kimbot", displayName: "@kimbot", agentId: null, textOnly: true });
+    expect(face(kimbot)).toEqual({ kind: "unknown" });
+    expect(resolveAiFace({ handle: "kimbot" })).toMatchObject({ kind: "hatchling", n: 2 });
+    // Octo is Octo all the same.
+    const [octo] = resolveConversationRosterAgents({ agentHandles: ["octo"], agentByHandle: new Map() });
+    expect(octo).toMatchObject({ displayName: "Octo", textOnly: true });
+    expect(face(octo)).toEqual({ kind: "octo" });
   });
 });

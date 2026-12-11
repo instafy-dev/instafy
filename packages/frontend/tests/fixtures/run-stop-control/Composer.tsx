@@ -10,10 +10,16 @@ import type { PendingChatImageAttachment } from "../../../src/screens/studio/com
 import reviewImageUrl from "../../../public/og-image.png?inline";
 
 const noop = () => {};
+// Keep the pre-preset appearance when the same fixture loads baseline sources.
+// Current production sources ignore these former presentation props.
+const baselineActionAppearance = {
+  composerGhostActionClass: "[&_svg]:text-slate-600 dark:[&_svg]:text-slate-300",
+  composerPrimaryActionClass: "shadow-none",
+};
 const reviewImageBytes = Uint8Array.from(atob(reviewImageUrl.split(",")[1]), character => character.charCodeAt(0));
 
 /** The real composer and Lexical editor; only submission and peripheral panes are inert. */
-export function Composer({ controller, readOnly, recording, viewNavigation, queueReview, utilityReview, attachmentCount, attachmentSending = false, fullPage = false, newTab = false, stashMessages, composerActions }: { controller: ChatRunStopController; readOnly: boolean; recording: boolean; viewNavigation?: ReactNode; queueReview?: { count: number; initialDraft?: string; withStash?: boolean }; utilityReview?: { goalStatus: "active" | "paused" | "blocked" }; attachmentCount?: number; attachmentSending?: boolean; fullPage?: boolean; newTab?: boolean; stashMessages?: string[]; composerActions?: Partial<Parameters<typeof ChatComposerSurface>[0]["composerActionMenuProps"]> }) {
+export function Composer({ controller, readOnly, recording, viewNavigation, queueReview, utilityReview, attachmentCount, attachmentSending = false, fullPage = false, newTab = false, stashMessages, composerActions, scrollbarInset, accessNotice, accessChecking, chatInputOverrides }: { controller: ChatRunStopController; readOnly: boolean; recording: boolean; viewNavigation?: ReactNode; queueReview?: { count: number; initialDraft?: string; withStash?: boolean }; utilityReview?: { goalStatus: "active" | "paused" | "blocked" }; attachmentCount?: number; attachmentSending?: boolean; fullPage?: boolean; newTab?: boolean; stashMessages?: string[]; composerActions?: Partial<Parameters<typeof ChatComposerSurface>[0]["composerActionMenuProps"]>; scrollbarInset?: number; accessNotice?: string; accessChecking?: boolean; chatInputOverrides?: Partial<Parameters<typeof ChatComposerSurface>[0]["chatInputProps"]> }) {
   const overlay = useRef<HTMLDivElement>(null);
   const input = useRef<ChatInputHandle>(null);
   const image = useRef<HTMLInputElement>(null);
@@ -66,7 +72,8 @@ export function Composer({ controller, readOnly, recording, viewNavigation, queu
   return <>
     <div className={[fullPage ? "" : "relative", viewNavigation ? "min-h-48" : "min-h-28"].filter(Boolean).join(" ")} data-testid="composer-preview">
       <ChatComposerSurface
-        composerOverlayRef={overlay} composerAutoHidden={false} compactBrowserViewport={matchMedia("(max-width: 639px)").matches}
+        accessNotice={accessNotice} accessChecking={accessChecking}
+        composerOverlayRef={overlay} {...{scrollbarInset}} composerAutoHidden={false} compactBrowserViewport={matchMedia("(max-width: 639px)").matches}
         viewNavigation={viewNavigation} touchLikeInput={Boolean(viewNavigation)}
         pendingNewTab={newTabPending ? { onCancel: () => setNewTabPending(false) } : null}
         onSubmit={event => { event.preventDefault(); send(); }}
@@ -85,7 +92,7 @@ export function Composer({ controller, readOnly, recording, viewNavigation, queu
         onDragOver={noop} onDrop={noop} chatInputRef={input}
         chatInputProps={{ draftKey: "playground-draft", value: draft, editorState, placeholder: "Message Octo…",
           agentHandles: ["octo", "scribe"], onChange: onDraftChange,
-          onKeyDown: event => { if (!viewNavigation && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); send(); } } }}
+          onKeyDown: event => { if (!viewNavigation && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); send(); } }, ...chatInputOverrides }}
         imageInputRef={image} onImageInputChange={noop} imageAttachments={attachments} onOpenImage={(src, alt) => setImageLightbox({ src, alt })} onRemoveImageAttachment={id => setAttachments(current => current.filter(attachment => attachment.id !== id))}
         showVoiceStatus={recording} voiceStatusMessage={recording ? "Recording…" : ""} providerTriggerNoticeProps={null}
         showComposerNavigationButton={new URLSearchParams(location.search).get("navigation") === "compact"}
@@ -101,8 +108,7 @@ export function Composer({ controller, readOnly, recording, viewNavigation, queu
           voiceRoute: "fixture", voiceCapture: "fixture", onVoicePressStart: noop, onVoicePressEnd: noop,
           onVoiceTap: noop, voiceInteractionMode: "tap" }}
         sendButtonDisabled={readOnly || recording} sendButtonVariant={draft.trim() ? "primary" : "ghost"}
-        onSendButtonPress={send} composerGhostActionClass="[&_svg]:text-slate-600 dark:[&_svg]:text-slate-300"
-        composerPrimaryActionClass="shadow-none" composerActionIconClass="h-[22px] w-[22px]"
+        onSendButtonPress={send} {...baselineActionAppearance} composerActionIconClass="h-[22px] w-[22px]"
         inviteModalProps={{ isOpen: false, onOpenChange: noop, mentionableUsers: [], inviteParticipantIdSet: new Set(),
           inviteParticipantBusyUserId: null, inviteParticipantsLoading: false, onInviteTeammate: async () => {},
           activeConversationVisibility: null, activeConversationControllerId: null, activeOrgId: null, activeProjectId: null,

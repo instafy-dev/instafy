@@ -1,6 +1,7 @@
 import type {
   ChangeEventHandler,
   ComponentProps,
+  CSSProperties,
   DragEventHandler,
   FormEventHandler,
   KeyboardEventHandler,
@@ -17,7 +18,6 @@ import {
   Check,
   Lock,
   Menu,
-  Microphone,
   NavArrowDown,
   NavArrowLeft,
   Pause,
@@ -29,14 +29,12 @@ import {
 } from "iconoir-react";
 import { Button, IconButton } from "../../../components/Button";
 import { useNativeBackButtonAction } from "../../../native/useNativeBackButtonAction";
+import { useVisualViewportBounds } from "../../../hooks/useVisualViewportBounds";
 import { Surface } from "../../../components/Surface";
 import { AttachmentThumbnail } from "../../../components/AttachmentThumbnail";
+import { AttentionBadge } from "../../../components/AttentionBadge";
 import { Text } from "../../../components/Text";
 import { ComposerMessagePopover } from "./ComposerMessagePanel";
-import {
-  DARK_PANEL_BORDER_CLASS,
-  DARK_RAISED_CONTROL_BG_CLASS,
-} from "../../../theme/darkSurfaces";
 import { ComposerActionMenu } from "./ComposerActionMenu";
 import { ComposerInviteModal } from "./ComposerInviteModal";
 import { ChatComposerRunActions, resolveComposerRunStopPlacement } from "./ChatComposerRunActions";
@@ -63,6 +61,7 @@ import {
 import { OctoSilenceHint } from "./OctoSilenceHint";
 import { StatusPill, StatusPillButton, type StatusPillTone } from "./StatusPill";
 import { VoiceConversationActionStrip } from "./VoiceConversationActionStrip";
+import { RecordingIndicator } from "./RecordingIndicator";
 import { ProviderTriggerNotice } from "../../../extensions/ProviderTriggerNotice";
 import {
   normalizeConversationGoalProgressSummaryForDisplay,
@@ -76,11 +75,14 @@ import {
 } from "./useChatComposerAttachments";
 import { CHAT_IMAGE_ACCEPT } from "../../../lib/chatAttachments";
 import { CHAT_COMPOSER_COLUMN_CLASS_NAME } from "./ChatColumn";
+import "./ChatReadingLayout.css";
 import { useTouchSendModePicker } from "./useTouchSendModePicker";
 import type { TouchSendModePickerOutcome } from "./touchSendModePicker";
 
 type ChatComposerSurfaceProps = {
   overlayWidth?: string;
+  /** Native scrollbar space reserved by the transcript in this pane. */
+  scrollbarInset?: number;
   composerOverlayRef: RefObject<HTMLDivElement | null>;
   composerAutoHidden: boolean;
   aboveComposer?: ReactNode;
@@ -129,10 +131,8 @@ type ChatComposerSurfaceProps = {
   composerNavigationLabel?: string;
   onOpenNavigation: () => void;
   homeAttentionCount: number;
-  homeAttentionBadge: string;
-  // The surface dresses the "+" trigger and the mic itself (see the class
-  // props below) — the box from the ghost family and the glyph from the one
-  // icon class — so every rest-row control resolves to the one dress here.
+  // The surface supplies corner and glyph geometry; shared buttons own tone
+  // and elevation for every rest-row control.
   composerActionMenuProps: Omit<
     ComponentProps<typeof ComposerActionMenu>,
     "triggerClassName" | "triggerIconClassName"
@@ -147,7 +147,7 @@ type ChatComposerSurfaceProps = {
   showVoiceSecondaryAction: boolean;
   voiceConversationActionStripProps: Omit<
     ComponentProps<typeof VoiceConversationActionStrip>,
-    "primaryActionClassName" | "ghostActionClassName" | "actionIconClassName"
+    "actionClassName" | "actionIconClassName"
   >;
   sendButtonDisabled: boolean;
   sendButtonVariant: ComponentProps<typeof IconButton>["variant"];
@@ -160,8 +160,6 @@ type ChatComposerSurfaceProps = {
   primaryActionBlockedStatus?: string | null;
   onSendButtonPress: ComponentProps<typeof IconButton>["onPress"];
   // Shared control geometry keeps the primary slot steady as mic becomes Send.
-  composerGhostActionClass: string;
-  composerPrimaryActionClass: string;
   composerActionIconClass: string;
   inviteModalProps: ComponentProps<typeof ComposerInviteModal>;
   mutationDisabled?: boolean;
@@ -170,6 +168,12 @@ type ChatComposerSurfaceProps = {
   silenceHintProps?: ComponentProps<typeof OctoSilenceHint> | null;
   composerRunStopController?: ChatRunStopController | null;
 };
+
+// These notices occupy the same strip above the field. Their tone and type
+// come from the shared components; only placement and attempted-input feedback
+// belong to the composer.
+const ACCESS_NOTICE_LAYOUT = "mx-1 px-3 py-2 transition-shadow sm:mx-2";
+const ACCESS_NOTICE_ATTENTION = "ring-2 ring-current/30";
 
 // The access check is a pending state, not a warning: neutral, quiet, with the
 // product's standard working shimmer instead of an amber slab. If it runs long
@@ -184,9 +188,12 @@ function AccessCheckingNotice({ flash }: { flash: boolean }) {
     ? "Still checking your access. The workspace may be slow to respond."
     : "Checking your access…";
   return (
-    <div
-      className={`mx-2 rounded-lg px-1.5 py-1 text-xs text-slate-500 transition-shadow dark:text-slate-400 ${
-        flash ? "ring-2 ring-slate-400/50 dark:ring-slate-500/50" : ""
+    <Text
+      as="div"
+      variant="caption"
+      tone="muted"
+      className={`${ACCESS_NOTICE_LAYOUT} rounded-xl ${
+        flash ? ACCESS_NOTICE_ATTENTION : ""
       }`}
       data-testid="project-access-checking-notice"
       role="status"
@@ -195,7 +202,7 @@ function AccessCheckingNotice({ flash }: { flash: boolean }) {
       <span className="instafy-status-sweep" data-sweep-text={text}>
         {text}
       </span>
-    </div>
+    </Text>
   );
 }
 
@@ -253,9 +260,6 @@ function resolveGoalStatusPillTone(tone: ConversationGoalHealth["tone"]): Status
   return "primary";
 }
 
-// Clients without voice capture retain a quiet Send affordance at rest.
-export const COMPOSER_SEND_REST_CLASS = "[&_svg]:text-slate-400 dark:[&_svg]:text-slate-500";
-
 // The editor wrapper in the one-row composer is exactly as tall as the row's
 // controls (IconButton md: h-9 on a fine pointer, min-h-11 on a coarse one —
 // the same tokens chatInputGrowth.ts sizes the editor by) and centres the
@@ -265,25 +269,30 @@ export const COMPOSER_SEND_REST_CLASS = "[&_svg]:text-slate-400 dark:[&_svg]:tex
 export const COMPOSER_EDITOR_WRAPPER_CLASS = `flex ${CHAT_INPUT_CONTROL_HEIGHT_CLASS} min-w-0 flex-1 flex-col justify-center`;
 
 /**
- * The next message asks Octo for a new browser tab. One removable token in
- * the composer's context row, like a reply recipient: the browser pane's own
- * tab picker chooses every other tab a message refers to.
+ * Where the next message goes, as one removable token in the composer's
+ * context row, like a reply recipient: a new browser tab. The browser pane's
+ * own tab picker chooses every other tab a message refers to.
  */
-function ComposerNewTabToken({ onCancel }: { onCancel: () => void }) {
+function ComposerContextToken({ label, cancelLabel, onCancel, testId }: {
+  label: string;
+  cancelLabel: string;
+  onCancel: () => void;
+  testId: string;
+}) {
   return (
-    <div className="flex min-w-0 px-2 pt-1" data-testid="composer-new-tab-token">
-      <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full bg-slate-100 py-0.5 pl-2.5 pr-0.5 text-slate-600 dark:bg-[var(--color-studio-dark-active)] dark:text-slate-300">
+    <div className="flex min-w-0 max-w-full" data-testid={`${testId}-token`}>
+      <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full bg-slate-100 py-0.5 pl-2.5 pr-0.5 text-slate-700 dark:bg-[var(--color-studio-dark-active)] dark:text-slate-300">
         <Globe className="h-3.5 w-3.5 flex-none" aria-hidden="true" />
-        <Text as="span" variant="caption" tone="inherit" className="truncate">New tab for the next message</Text>
+        <Text as="span" variant="caption" tone="inherit" className="truncate">{label}</Text>
         <IconButton
           type="button"
           variant="ghost"
           size="xs"
           radius="full"
           onPress={onCancel}
-          aria-label="Cancel new tab"
-          title="Cancel new tab"
-          data-testid="composer-new-tab-cancel"
+          aria-label={cancelLabel}
+          title={cancelLabel}
+          data-testid={`${testId}-cancel`}
         >
           <Xmark className="h-3.5 w-3.5" aria-hidden="true" />
         </IconButton>
@@ -294,6 +303,7 @@ function ComposerNewTabToken({ onCancel }: { onCancel: () => void }) {
 
 export function ChatComposerSurface({
   overlayWidth,
+  scrollbarInset = 0,
   composerOverlayRef,
   composerAutoHidden,
   aboveComposer,
@@ -331,7 +341,6 @@ export function ChatComposerSurface({
   composerNavigationLabel = "Back to chats",
   onOpenNavigation,
   homeAttentionCount,
-  homeAttentionBadge,
   composerActionMenuProps,
   onOpenImagePicker,
   imageUploadUnavailableReason = null,
@@ -347,8 +356,6 @@ export function ChatComposerSurface({
   sendActionLabel,
   primaryActionBlockedStatus = null,
   onSendButtonPress,
-  composerGhostActionClass: ghostActionClass,
-  composerPrimaryActionClass: primaryActionClass,
   composerActionIconClass,
   inviteModalProps,
   mutationDisabled = false,
@@ -357,9 +364,9 @@ export function ChatComposerSurface({
   silenceHintProps = null,
   composerRunStopController = null,
 }: ChatComposerSurfaceProps) {
-  const composerGhostActionClass = `chat-composer-action ${ghostActionClass}`;
-  const composerPrimaryActionClass = `chat-composer-action ${primaryActionClass}`;
+  const composerActionClass = "chat-composer-action";
   const [draftExpanded, setDraftExpanded] = useState(false);
+  const visibleViewport = useVisualViewportBounds(imageAttachments.length > 0);
   useEffect(() => setDraftExpanded(false), [chatInputProps.draftKey]);
   // Dialogs and menus keep precedence over this in-pane layout change.
   useNativeBackButtonAction(draftExpanded, () => setDraftExpanded(false), 90);
@@ -466,7 +473,7 @@ export function ChatComposerSurface({
     hasUsablePayload: composerHasUsablePayload,
     voiceCaptureInProgress: Boolean(voiceCaptureInProgress),
     mutationDisabled: mutationDisabled || accessChecking,
-    actionClassName: composerGhostActionClass,
+    actionClassName: composerActionClass,
     iconClassName: composerActionIconClass,
   };
   const runStopPlacement = resolveComposerRunStopPlacement(runStopActionProps);
@@ -476,7 +483,9 @@ export function ChatComposerSurface({
       ? "Stop requested."
       : composerRunStopController?.phase === "error"
         ? "Stop was not confirmed. Retry is available."
-        : "A reply is in progress. Stop is available, or press Escape.";
+        : composerRunStopController?.escapeStops
+          ? "A reply is in progress. Stop is available, or press Escape."
+          : "A reply is in progress. Stop is available.";
   const modifierPreviewBaseAvailable =
     !showVoicePrimaryAction &&
     !editingQueueMessage &&
@@ -1003,7 +1012,8 @@ export function ChatComposerSurface({
       {...composerActionMenuProps}
       queueDisabled={editingQueueMessage || composerActionMenuProps.queueDisabled}
       stashDisabled={editingQueueMessage || composerActionMenuProps.stashDisabled}
-      onExpandDraft={draftExpanded ? undefined : () => setDraftExpanded(true)}
+      // An empty draft (no words, no pictures) has nothing to expand.
+      onExpandDraft={draftExpanded || !composerHasUsablePayload ? undefined : () => setDraftExpanded(true)}
       mutationDisabled={mutationDisabled}
       onUploadImage={onOpenImagePicker}
       uploadImageDisabled={imageUploadDisabled}
@@ -1024,7 +1034,7 @@ export function ChatComposerSurface({
       }
       voiceRepliesEnabled={voiceConversationActionStripProps.voiceRepliesEnabled}
       voiceRepliesDisabled={voiceConversationActionStripProps.disabled}
-      triggerClassName={composerGhostActionClass}
+      triggerClassName={composerActionClass}
       triggerIconClassName={composerActionIconClass}
     />
   );
@@ -1039,29 +1049,26 @@ export function ChatComposerSurface({
       title={mobileChatsNavigation ? composerNavigationLabel : "Open navigation"}
       aria-haspopup={mobileChatsNavigation ? undefined : "dialog"}
       data-testid="chat-composer-navigation-button"
-      className={composerGhostActionClass}
+      className={composerActionClass}
     >
       <span className="relative flex h-full w-full items-center justify-center">
         {mobileChatsNavigation
           ? <NavArrowLeft className={composerActionIconClass} aria-hidden="true" />
           : <Menu className={composerActionIconClass} aria-hidden="true" />}
         {!mobileChatsNavigation && homeAttentionCount > 0 ? (
-          <span
-            aria-hidden="true"
-            data-testid="chat-composer-navigation-badge"
-            className="absolute right-[1px] top-[1px] flex h-3.5 min-w-[0.875rem] items-center justify-center rounded-full bg-primary-600 px-1 text-3xs font-semibold leading-none text-white ring-2 ring-white translate-x-[16%] -translate-y-[16%] dark:bg-primary-500 dark:ring-[color:var(--color-studio-dark-panel)]"
-          >
-            {homeAttentionBadge}
-          </span>
+          <AttentionBadge
+            count={homeAttentionCount}
+            aria-hidden={true}
+            testId="chat-composer-navigation-badge"
+            className="absolute right-[1px] top-[1px] ring-2 ring-white translate-x-[16%] -translate-y-[16%] dark:ring-[color:var(--color-studio-dark-panel)]"
+          />
         ) : null}
       </span>
     </IconButton>
   ) : null;
-  // The mic wears the same two dresses as Send: ghost at rest, primary while
-  // it is the active control.
+  // The mic shares Send's geometry in both its quiet and active states.
   const voiceStripDressProps = {
-    primaryActionClassName: composerPrimaryActionClass,
-    ghostActionClassName: composerGhostActionClass,
+    actionClassName: composerActionClass,
     actionIconClassName: composerActionIconClass,
   };
   const voiceStripNode = showInlineVoiceAction ? (
@@ -1093,13 +1100,12 @@ export function ChatComposerSurface({
           title={primaryActionLabel}
           style={{ touchAction: "none" }}
           variant={sendButtonVariant === "primary" ? "primary" : "ghost"}
+          tone="muted"
+          elevation="none"
           size="md"
           radius="xl"
           className={[
-            "chat-composer-action",
-            sendButtonVariant === "primary"
-              ? composerPrimaryActionClass
-              : COMPOSER_SEND_REST_CLASS,
+            composerActionClass,
             sendingAttachment ? "opacity-70" : "",
           ]
             .filter(Boolean)
@@ -1135,11 +1141,23 @@ export function ChatComposerSurface({
         </IconButton>
     ) : null;
 
+  // Where the next message goes, when that is not this chat as usual: in the
+  // composer's own row, beside the view switch, so it never floats above the
+  // composer over the newest message.
+  const contextToken = pendingNewTab ? (
+    <ComposerContextToken
+      label="New tab for the next message"
+      cancelLabel="Cancel new tab"
+      onCancel={pendingNewTab.onCancel}
+      testId="composer-new-tab"
+    />
+  ) : null;
+
   return (
     <>
       <div
         ref={composerOverlayRef}
-        className={`pointer-events-none absolute inset-x-0 bottom-0 z-20 transition-transform duration-200 ease-out ${
+        className={`chat-composer-reading-area pointer-events-none absolute inset-x-0 bottom-0 z-20 transition-transform duration-200 ease-out ${
           // One mechanism at a time: Tailwind's translate-y-full sets the CSS `translate` property, which adds to an
           // inline `transform`, so the compact peek (inline) must not also get the class or it slides fully off.
           composerHidden && !compactBrowserViewport ? "translate-y-full" : "translate-y-0"
@@ -1157,6 +1175,7 @@ export function ChatComposerSurface({
         {aboveComposer ? <div className="pointer-events-none absolute inset-x-0 bottom-full flex justify-center pb-2">
           {aboveComposer}
         </div> : null}
+        <div className={draftExpanded ? "h-full min-h-0" : undefined} style={{ paddingInlineEnd: Math.max(0, scrollbarInset) }}>
         <form
           onSubmit={onSubmit}
           onKeyDown={(event) => {
@@ -1166,26 +1185,23 @@ export function ChatComposerSurface({
               setDraftExpanded(false);
             }
           }}
-          className={`${
-            compactNavigationLayout
-              ? `pointer-events-auto ${CHAT_COMPOSER_COLUMN_CLASS_NAME} px-3.5`
-              : `pointer-events-auto ${CHAT_COMPOSER_COLUMN_CLASS_NAME} px-3 sm:px-4`
-          } ${draftExpanded ? "h-full min-h-0" : ""}`}
+          className={`chat-composer-reading-column chat-reading-inset pointer-events-none ${CHAT_COMPOSER_COLUMN_CLASS_NAME} ${draftExpanded ? "h-full min-h-0" : ""}`}
           style={{
-            paddingInline: compactNavigationLayout
-              ? "clamp(0.875rem, var(--instafy-safe-area-inset-bottom), 1.125rem)"
-              : undefined,
             paddingBottom: nativeKeyboardOpen
               ? "0.5rem"
               : "max(var(--instafy-safe-area-inset-bottom), 0.5rem)",
           }}
         >
-          <div className={draftExpanded ? "flex h-full min-h-0 flex-col gap-2" : "space-y-2"}>
+          {/* Only visible composer content catches input. Transparent reading
+              gutters let wheel/touch scrolling reach the transcript below. */}
+          <div className={`pointer-events-auto ${draftExpanded ? "flex h-full min-h-0 flex-col gap-2" : "space-y-2"}`}>
             {replyContext}
-            {pendingNewTab ? <ComposerNewTabToken onCancel={pendingNewTab.onCancel} /> : null}
             {showActiveGoal && !draftExpanded ? (
-              <div
-                className={`@container/goal pointer-events-auto flex min-w-0 flex-col gap-2 rounded-2xl border border-slate-200/70 bg-white/95 px-3 py-2 text-sm shadow-sm dark:border-[color:var(--color-studio-dark-panel-border)] dark:bg-[var(--color-studio-dark-panel-strong)] ${
+              <Surface
+                tone="subtle"
+                radius="2xl"
+                shadow="none"
+                className={`@container/goal pointer-events-auto flex min-w-0 flex-col gap-2 px-3 py-2 ${
                   compactBrowserViewport ? "mx-2" : "mx-1 sm:mx-2"
                 }`}
                 data-testid="chat-active-goal"
@@ -1199,40 +1215,47 @@ export function ChatComposerSurface({
                     <Archery className="h-4 w-4" aria-hidden="true" />
                   </span>
                   {hasGoalDetails ? (
-                    <button
+                    <Button
                       type="button"
+                      preset="inline"
+                      variant="ghost"
+                      tone="muted"
                       aria-controls={goalDetailsId}
                       aria-expanded={goalDetailsExpanded}
                       onClick={toggleGoalDetails}
-                      className="-m-1 min-w-0 flex-1 rounded-xl p-1 text-left transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 dark:hover:bg-slate-900/40"
+                      className="min-w-0 flex-1 justify-start text-left"
                       data-testid="chat-active-goal-summary"
                     >
-                      <span className="block truncate font-medium text-slate-700 dark:text-slate-200">
-                        {activeGoal.objective}
+                      <span className="min-w-0 flex-1">
+                        <Text as="span" variant="bodyStrong" tone="secondary" className="block truncate">
+                          {activeGoal.objective}
+                        </Text>
+                        {/* Follows the button's muted tone, which darkens on its
+                            slate-100 hover where plain muted text reads 4.39:1. */}
+                        <Text as="span" variant="caption" tone="inherit" className="block truncate">
+                          {goalDetail}
+                        </Text>
+                        {activeGoalHealth && activeGoalHealth.turnCount > 0 ? (
+                          <span className="mt-1 block h-1 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                            <span
+                              className={`block h-full rounded-full ${
+                                goalHealthTone === "blocked"
+                                  ? "bg-rose-500"
+                                  : goalHealthTone === "warning"
+                                    ? "bg-amber-500"
+                                    : "bg-primary-500"
+                              }`}
+                              style={{ width: `${Math.max(4, activeGoalHealth.progressRatio * 100)}%` }}
+                            />
+                          </span>
+                        ) : null}
                       </span>
-                      <span className="block truncate text-xs text-slate-500 dark:text-slate-400">
-                        {goalDetail}
-                      </span>
-                      {activeGoalHealth && activeGoalHealth.turnCount > 0 ? (
-                        <span className="mt-1 block h-1 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
-                          <span
-                            className={`block h-full rounded-full ${
-                              goalHealthTone === "blocked"
-                                ? "bg-rose-500"
-                                : goalHealthTone === "warning"
-                                  ? "bg-amber-500"
-                                  : "bg-primary-500"
-                            }`}
-                            style={{ width: `${Math.max(4, activeGoalHealth.progressRatio * 100)}%` }}
-                          />
-                        </span>
-                      ) : null}
-                    </button>
+                    </Button>
                   ) : (
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium text-slate-700 dark:text-slate-200">
+                      <Text as="span" variant="bodyStrong" tone="secondary" className="block truncate">
                         {activeGoal.objective}
-                      </span>
+                      </Text>
                       {activeGoalHealth && activeGoalHealth.turnCount > 0 ? (
                         <span className="mt-1 block h-1 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
                           <span
@@ -1337,9 +1360,9 @@ export function ChatComposerSurface({
                   <div
                     id={goalDetailsId}
                     data-testid="chat-active-goal-details"
-                    className="rounded-xl bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-600 dark:bg-slate-900/40 dark:text-slate-300"
+                    className="px-3 py-2"
                   >
-                    <p>{goalDetail}</p>
+                    <Text variant="caption" tone="muted">{goalDetail}</Text>
                     {showGoalHelpAction ? (
                       <Button
                         type="button"
@@ -1354,40 +1377,43 @@ export function ChatComposerSurface({
                     ) : null}
                   </div>
                 ) : null}
-              </div>
+              </Surface>
             ) : null}
             {accessNotice ? (
-              <div
-                className={`mx-1 flex items-center gap-2 rounded-xl border border-secondary-300/70 bg-secondary-50/90 px-3 py-2 text-xs font-medium text-secondary-900 shadow-sm transition-shadow dark:border-secondary-400/30 dark:bg-secondary-400/10 dark:text-secondary-100 sm:mx-2 ${
-                  blockedInputFlash ? "ring-2 ring-secondary-400/70 dark:ring-secondary-300/50" : ""
+              <Surface
+                tone="warning"
+                radius="xl"
+                shadow="none"
+                className={`${ACCESS_NOTICE_LAYOUT} ${
+                  blockedInputFlash ? ACCESS_NOTICE_ATTENTION : ""
                 }`}
                 data-testid="project-read-only-notice"
                 role="status"
               >
-                <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{accessNotice}</span>
-              </div>
+                <Text as="div" variant="caption" tone="warning" className="flex items-start gap-2">
+                  <Lock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{accessNotice}</span>
+                </Text>
+              </Surface>
             ) : accessChecking ? (
               <AccessCheckingNotice flash={blockedInputFlash} />
             ) : null}
             {silenceHintProps ? <OctoSilenceHint {...silenceHintProps} /> : null}
             <Surface
-              tone="default"
+              preset="composer"
               radius="none"
-              shadow="none"
-              // The composer keeps the raised-control background but borrows the
-              // panel border tier: raised-control (13%) is meant for small
-              // controls, and reads too hard along a full-width composer edge.
-              className={`chat-composer-surface flex flex-col overflow-hidden border-slate-200/70 bg-slate-50 p-1.5 ${DARK_RAISED_CONTROL_BG_CLASS} ${DARK_PANEL_BORDER_CLASS} ${draftExpanded ? "min-h-0 flex-1" : ""}`}
+              className={`chat-composer-surface flex flex-col overflow-hidden p-1.5 ${draftExpanded ? "min-h-0 flex-1" : ""}`}
               data-compact-navigation={compactNavigationLayout ? "true" : undefined}
+              style={{ "--chat-composer-viewport-height": `${visibleViewport.height}px` } as CSSProperties}
               data-testid="chat-composer-surface"
             >
-              {viewNavigation || stashTrayProps?.stashes.length || queuedMessageCount > 0 || queueEditingItem ? (
+              {contextToken || viewNavigation || stashTrayProps?.stashes.length || queuedMessageCount > 0 || queueEditingItem ? (
                 <div
                   ref={joinedToolbarRef}
                   className="flex min-w-0 flex-wrap items-center gap-2 px-1 pb-1"
                   data-testid="chat-composer-joined-toolbar"
                 >
+                  {contextToken}
                   {/* Wrap the saved controls before squeezing the view labels into
                       an overflowing strip (font metrics vary across platforms). */}
                   {viewNavigation ? <div className="min-w-0 max-w-full flex-auto">{viewNavigation}</div> : null}
@@ -1517,13 +1543,14 @@ export function ChatComposerSurface({
                   data-testid="chat-image-upload-preview"
                 >
                   <div
-                    className={`space-y-2 overflow-y-auto p-2 ${draftExpanded ? "max-h-24" : "max-h-40"}`}
+                    className="chat-composer-attachment-list space-y-2 overflow-y-auto p-2"
+                    data-expanded={draftExpanded ? "true" : undefined}
                     data-testid="chat-image-upload-list"
                   >
                     {imageAttachments.map((attachment, index) => attachment.page ? (
                       <div
                         key={attachment.id}
-                        className={`flex items-center gap-3 ${attachment.sending ? "opacity-60" : ""}`}
+                        className={`chat-composer-attachment flex items-center gap-3 ${attachment.sending ? "opacity-60" : ""}`}
                         data-sending={attachment.sending ? "true" : undefined}
                         data-testid="chat-sent-page-attachment"
                       >
@@ -1536,12 +1563,12 @@ export function ChatComposerSurface({
                         >
                           <Globe className="h-5 w-5" />
                         </Surface>
-                        <div className="min-w-0 flex-1">
+                        <div className="chat-composer-attachment-metadata min-w-0 flex-1">
                           <Text as="div" variant="captionStrong" tone="secondary" className="truncate" title={attachment.page.url}>
                             {attachment.page.title || attachment.page.host}
                           </Text>
                           <Text as="div" variant="captionSmall" tone="muted" className="truncate">
-                            {`Page from ${attachment.page.host} · ${attachment.page.viewer === "personal" ? "This device" : "Workspace"} browser · ${formatAttachmentSize(attachment.file.size)}`}
+                            {`Page from ${attachment.page.host} · ${attachment.page.viewer === "personal" ? "This device" : "This space"}'s browser · ${formatAttachmentSize(attachment.file.size)}`}
                           </Text>
                         </div>
                         <IconButton
@@ -1559,7 +1586,7 @@ export function ChatComposerSurface({
                     ) : (
                       <div
                         key={attachment.id}
-                        className={`flex items-center gap-3 ${attachment.sending ? "opacity-60" : ""}`}
+                        className={`chat-composer-attachment flex items-center gap-3 ${attachment.sending ? "opacity-60" : ""}`}
                         data-sending={attachment.sending ? "true" : undefined}
                       >
                         <AttachmentThumbnail
@@ -1570,7 +1597,7 @@ export function ChatComposerSurface({
                           aria-label={`Preview uploaded image ${index + 1}`}
                           data-testid={`chat-image-upload-preview-item-${index}`}
                         />
-                        <div className="min-w-0 flex-1">
+                        <div className="chat-composer-attachment-metadata min-w-0 flex-1">
                           <Text as="div" variant="captionStrong" tone="secondary" className="truncate">
                             {attachment.file.name}
                           </Text>
@@ -1625,7 +1652,7 @@ export function ChatComposerSurface({
               {/* The editor stays mounted while the primary slot switches from
                   mic to Send. Controls stay bottom-aligned as the text grows. */}
               <div
-                className={`relative ${draftExpanded ? "grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] grid-rows-[minmax(0,1fr)_auto] gap-1" : `flex items-end ${compactNavigationLayout ? "gap-1" : "gap-2"}`}`}
+                className={`relative ${draftExpanded ? "grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] grid-rows-[minmax(0,1fr)_auto] gap-1" : `flex items-end ${composerInlineControlsInTextRow ? "chat-composer-text-row--inline" : ""} ${compactNavigationLayout ? "gap-1" : "gap-2"}`}`}
                 data-testid="chat-composer-text-row"
                 onDragOver={onDragOver}
                 onDrop={onDrop}
@@ -1640,13 +1667,13 @@ export function ChatComposerSurface({
                   </div>
                 ) : null}
                 <div
-                  className={
+                  className={`chat-composer-editor ${
                     draftExpanded
                       ? "col-span-3 row-start-1 h-full min-h-0 min-w-0 px-2"
                       : composerInlineControlsInTextRow
                       ? COMPOSER_EDITOR_WRAPPER_CLASS
                       : "min-w-0 flex-1"
-                  }
+                  }`}
                 >
                   <ChatInput
                     ref={chatInputRef}
@@ -1660,7 +1687,7 @@ export function ChatComposerSurface({
                 </div>
                 {composerInlineControlsInTextRow ? (
                   <div
-                    className={`flex flex-none items-center justify-end gap-0.5 ${draftExpanded ? "col-start-3 row-start-2" : ""}`}
+                    className={`chat-composer-trailing-controls flex flex-none items-center justify-end gap-0.5 ${draftExpanded ? "col-start-3 row-start-2" : ""}`}
                     data-testid="chat-composer-trailing-controls"
                   >
                     {compactNavigationLayout ? actionMenuNode : null}
@@ -1696,20 +1723,20 @@ export function ChatComposerSurface({
               {showVoiceActiveStrip ? (
                 <div className="pt-1.5">
                   <div className="space-y-2">
-                    <div
-                      className="flex min-h-[3.5rem] items-center justify-between gap-3 rounded-2xl border border-slate-200/70 bg-slate-50/90 px-3 py-2 dark:border-[color:var(--color-studio-dark-panel-border)] dark:bg-[var(--color-studio-dark-panel-soft)]"
+                    <Surface
+                      tone="muted"
+                      radius="2xl"
+                      shadow="none"
+                      className="flex min-h-14 items-center justify-between gap-3 px-3 py-2"
                       data-testid="chat-voice-active-strip"
                     >
                       <div className="flex min-w-0 items-center gap-3">
-                        <span className="relative inline-flex h-9 w-9 flex-none items-center justify-center rounded-full border border-primary-300/70 bg-primary-500/10 text-primary-600 shadow-[0_0_0_10px_rgba(59,130,246,0.08)] dark:border-primary-400/50 dark:bg-primary-400/10 dark:text-primary-200 dark:shadow-[0_0_0_8px_rgba(96,165,250,0.06)]">
-                          <span className="absolute inset-0 rounded-full bg-primary-500/20 animate-ping dark:bg-primary-400/20" />
-                          <Microphone className="relative h-4.5 w-4.5" aria-hidden="true" />
-                        </span>
+                        <RecordingIndicator presentation="strip" />
                         <Text
                           as="div"
-                          variant="body"
+                          variant="bodyStrong"
                           tone="secondary"
-                          className="min-w-0 truncate text-sm font-medium text-slate-700 dark:text-slate-200"
+                          className="min-w-0 truncate"
                           data-testid="chat-voice-active-strip-status"
                         >
                           {displayedVoiceStatusMessage}
@@ -1725,13 +1752,14 @@ export function ChatComposerSurface({
                             showVoiceRepliesToggle={false}
                           />} />
                       </div>
-                    </div>
+                    </Surface>
                   </div>
                 </div>
               ) : null}
             </Surface>
           </div>
         </form>
+        </div>
         <ComposerInviteModal {...inviteModalProps} />
         {touchSendModePicker.overlay}
       </div>

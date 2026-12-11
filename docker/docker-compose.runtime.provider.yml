@@ -20,6 +20,16 @@ services:
       # PROXY_PINNED_MODEL, this entry overrides one in the env_file above,
       # so set it where compose runs.
       PROXY_PLATFORM_SERVICE_TIER_ENDPOINTS: ${PROXY_PLATFORM_SERVICE_TIER_ENDPOINTS:-}
+      # Native search for managed runs, off unless set where compose runs; see
+      # "Native search for managed runs" in packages/openai-proxy-server/README.md.
+      PROXY_MANAGED_NATIVE_WEB_SEARCH: ${PROXY_MANAGED_NATIVE_WEB_SEARCH:-}
+      PROXY_MANAGED_WEB_SEARCH_MODEL: ${PROXY_MANAGED_WEB_SEARCH_MODEL:-}
+      # Whether this sidecar's own OPENAI_API_KEY or auth.json serve managed
+      # runs: 1 keeps them, 0 never reads them. Unset keeps them with warnings
+      # in this release and means 0 from the next. Like PROXY_PINNED_MODEL,
+      # set it where compose runs. See "Static credentials with a controller"
+      # in packages/openai-proxy-server/README.md.
+      PROXY_STATIC_PLATFORM_CREDENTIALS: ${PROXY_STATIC_PLATFORM_CREDENTIALS:-}
       PROXY_CONTROLLER_BASE_URL: ${PROXY_CONTROLLER_BASE_URL:-http://host.docker.internal:80}
       CONTROLLER_INTERNAL_TOKEN: ${CONTROLLER_INTERNAL_TOKEN:-}
       PROXY_SIGNING_SECRET: ${PROXY_SIGNING_SECRET:-}
@@ -38,6 +48,9 @@ services:
     # Hosted/provider launches must select a reviewed OCI manifest by digest.
     # Local development builds docker/runtime/Dockerfile via docker-compose.runtime.yml.
     image: "${RUNTIME_AGENT_IMAGE:?Set RUNTIME_AGENT_IMAGE to an immutable ghcr.io/instafy-dev/instafy-runtime-agent@sha256 digest}"
+    # An init as PID 1 reaps what the agent's tools leave behind (git's helpers,
+    # the browser's); runtime-agent runs under it and still gets the stop signal.
+    init: true
     cpus: ${RUNTIME_CPU_LIMIT:-2}
     mem_limit: ${RUNTIME_MEMORY_LIMIT:-4g}
     cap_drop:
@@ -87,6 +100,15 @@ services:
       INSTAFY_PLAYWRIGHT_MCP_PORT: ${INSTAFY_PLAYWRIGHT_MCP_PORT:-}
       INSTAFY_PLAYWRIGHT_MCP_PROFILE_DIR: ${INSTAFY_PLAYWRIGHT_MCP_PROFILE_DIR:-}
       INSTAFY_PLAYWRIGHT_MCP_ALLOW_ISOLATED: ${INSTAFY_PLAYWRIGHT_MCP_ALLOW_ISOLATED:-}
+      # The held-pages off switch (docs/Previews.md, "The switch"). The
+      # provider runs Compose with its own environment, so set
+      # INSTAFY_HOLD_PAGES=0 on the provider service to stop holding pages on
+      # the runtimes it starts from then on. Unset or empty keeps holding on.
+      INSTAFY_HOLD_PAGES: ${INSTAFY_HOLD_PAGES:-1}
+      # Research that ends in a page searches before the browser where the
+      # job's AI can search the web (packages/runtime-agent/README.md). Off
+      # unless the provider service sets it to 1.
+      INSTAFY_RESEARCH_PAGES_SEARCH_FIRST: ${INSTAFY_RESEARCH_PAGES_SEARCH_FIRST:-0}
       CONTROLLER_BASE_URL: ${CONTROLLER_BASE_URL:-http://host.docker.internal:80}
       SPACE_ID: ${SPACE_ID:-00000000-0000-0000-0000-000000000000}
       PROJECT_ID: ${SPACE_ID:-00000000-0000-0000-0000-000000000000}

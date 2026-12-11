@@ -14,7 +14,8 @@ use runtime_agent::{
     agent::{AgentExit, RuntimeAgent, SPACE_DELETED_EXIT_CODE, exits_when_space_deleted},
     code_mode_host, config,
     config::Config,
-    local_browser, loopback_proxy, personal_browser, process_hardening, shared_browser,
+    local_browser, loopback_proxy, personal_browser, process_hardening, provider_mcp,
+    shared_browser,
 };
 use tokio::signal;
 use tracing::{Level, error, info, warn};
@@ -23,6 +24,16 @@ use tracing_subscriber::EnvFilter;
 const APPLY_PATCH_COMMANDS: [&str; 2] = ["apply_patch", "applypatch"];
 
 fn main() -> anyhow::Result<()> {
+    // Codex's command hook (docs/Local-Engine-Turns.md, D22): it runs before each command of a
+    // Codex turn, so it answers before anything else here can fail or slow it down. Codex lets a
+    // command through when its hook fails, so nothing may stand between the flag and the answer.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|flag| flag == runtime_agent::codex_claude_guard::HOOK_FLAG)
+        && std::env::args_os().count() == 2
+    {
+        std::process::exit(runtime_agent::codex_claude_guard::run_hook());
+    }
     // Electron-owned Windows runtimes join a KILL_ON_JOB_CLOSE Job Object
     // before any model-controlled process can spawn. If the Rust root exits,
     // Windows then terminates the full descendant tree as one lifetime unit.
@@ -73,11 +84,21 @@ fn main() -> anyhow::Result<()> {
         let runtime = build_cli_tokio_runtime()?;
         return runtime.block_on(shared_browser::run_mcp_stdio());
     }
+    if provider_mcp::is_mcp_command(&args) {
+        let runtime = build_cli_tokio_runtime()?;
+        return runtime.block_on(provider_mcp::run_mcp_stdio());
+    }
     if local_browser::is_mcp_command(&args) {
         let runtime = build_cli_tokio_runtime()?;
         return runtime.block_on(local_browser::run_mcp_stdio());
     }
     personal_browser::capture_and_scrub_process_capability()?;
+    // The local-engine lane's launch grant (`INSTAFY_CLAUDE_CODE_*`) and the launch environment
+    // its `claude` process gets, captured before any thread, the skill-pack export,
+    // `arg0_dispatch`, the credential scrub or the skill-pack shims can change that environment.
+    // A bad value leaves the lane not ready; it never stops startup.
+    // SAFETY: no other thread exists yet.
+    unsafe { runtime_agent::claude_code::capture_and_scrub_launch_grant() };
     // Skill packs ship once with the runtime; the small launchers in each space, and model shells,
     // find them through INSTAFY_SKILL_PACKS_DIR.
     // SAFETY: no other thread exists yet.

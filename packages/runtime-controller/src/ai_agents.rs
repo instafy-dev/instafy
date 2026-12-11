@@ -5,6 +5,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
+use runtime_contracts::agent_face;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use tokio_postgres::error::SqlState;
@@ -20,6 +21,9 @@ use crate::projects::{
     ensure_project_access, ensure_project_read_access, ensure_project_write_access,
     load_project_record,
 };
+use crate::sign_in_room::{self, OwnerSignIns, SignIn};
+use crate::typed_sql::typed;
+use crate::utils::double_option;
 use crate::{bad_request, forbidden, internal_error, not_found, ApiError, AppState};
 
 const MAX_HANDLE_LEN: usize = 20;
@@ -32,6 +36,10 @@ const PROVIDER_DEEPSEEK: &str = "deepseek";
 const PROVIDER_ZAI: &str = "zai";
 const PROVIDER_GEMINI: &str = "gemini";
 const PROVIDER_ASSISTANT: &str = "assistant";
+/// An agent whose turns run on its owner's own Claude Code, on their own
+/// computer (docs/Local-Engine-Turns.md 11.3). Only its owner chooses it, and
+/// only with no credential: no credential's hint ever makes an agent one.
+const PROVIDER_CLAUDE_CODE: &str = crate::claude_code_lane::PROVIDER;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +54,16 @@ pub(crate) struct AgentProfile {
     model: Option<String>,
     reasoning_effort: Option<String>,
     credential_id: Option<String>,
+    /// The Claude Code login a Claude Code agent's turns run on
+    /// (docs/Local-Engine-Turns.md 11.19); null for its owner's first login,
+    /// and for every other agent.
+    claude_code_login_id: Option<String>,
+    /// Its backup AIs (docs/Local-Engine-Turns.md 11.20), in order, only the
+    /// live ones: a connection its owner holds and has not revoked, a Claude
+    /// Code login that exists for them. Each `{"credentialId": "<uuid>"}` or
+    /// `{"claudeCodeLoginId": "<uuid>"}`; empty for an agent on Instafy AI or
+    /// the default.
+    backup_ais: Vec<JsonValue>,
     runtime_id: Option<String>,
     deleted_at: Option<String>,
     created_at: String,
@@ -70,20 +88,12 @@ pub(crate) struct CreateAgentBody {
     provider: Option<String>,
     model: Option<String>,
     reasoning_effort: Option<String>,
-}
-
-/// Distinguish "field absent" (keep) from "field: null" (clear) for PATCH
-/// bodies. A bare `Option<Option<T>>` with `#[serde(default)]` collapses JSON
-/// null into the OUTER None — identical to an absent field — which made every
-/// nullable clear (unpin runtime, reset model/credential to default) a silent
-/// no-op: the `Some(None)` clear branches below were unreachable. With this
-/// deserializer, present-but-null becomes `Some(None)` as the handlers expect.
-fn double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: serde::Deserializer<'de>,
-{
-    Deserialize::deserialize(deserializer).map(Some)
+    /// One of the owner's own Claude Code logins, with `provider:
+    /// "claude-code"` only (11.19).
+    claude_code_login_id: Option<String>,
+    /// Its backup AIs, in order (11.20, crate::sign_in_room): absent or null
+    /// for none.
+    backup_ais: Option<JsonValue>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,6 +114,20 @@ pub(crate) struct UpdateAgentBody {
     model: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")]
     reasoning_effort: Option<Option<String>>,
+    /// The agent's AI when it has no credential: `"claude-code"` makes it a
+    /// Claude Code agent (11.3), which takes no credential in the same body.
+    provider: Option<String>,
+    /// The Claude Code login its turns run on (11.19): absent keeps it, null
+    /// clears it (its owner's first login), and a value, one of the owner's
+    /// own logins, sets it on an agent whose AI is Claude Code after the
+    /// request.
+    #[serde(default, deserialize_with = "double_option")]
+    claude_code_login_id: Option<Option<String>>,
+    /// Its backup AIs (11.20, crate::sign_in_room): absent keeps them, a
+    /// list replaces them, and `[]` or null clears them. Choosing Instafy AI
+    /// or the default clears them too.
+    #[serde(default, deserialize_with = "double_option")]
+    backup_ais: Option<Option<JsonValue>>,
     project_id: Option<String>,
     #[serde(default, deserialize_with = "double_option")]
     runtime_id: Option<Option<String>>,
@@ -221,6 +245,31 @@ fn normalize_optional_text(value: Option<String>) -> Option<String> {
         .filter(|entry| !entry.is_empty())
 }
 
+/// A saved agent's face (docs/Brand.md, "Octo's hatchlings") is a picture or the
+/// hatchling its owner picked, exactly `hatchling:1` to `hatchling:8`; Octo keeps
+/// its own tile and takes no hatchling. Studio sends the agent's own id
+/// (`agent_id`, once there is an agent) when Octo's picture is removed, and an
+/// older Studio sends it for any agent; it saves as before. Any other seed is
+/// refused, a value that only looks like a stamp included.
+fn validate_avatar_seed(
+    seed: &str,
+    agent_id: Option<&Uuid>,
+    octo: bool,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    if agent_face::is_picture_seed(seed) || agent_id.is_some_and(|id| seed == id.to_string()) {
+        return Ok(());
+    }
+    if octo {
+        return Err(bad_request("Octo's avatarSeed must be a picture"));
+    }
+    if agent_face::parse_hatchling_seed(seed).is_none() {
+        return Err(bad_request(
+            "avatarSeed must be a picture or hatchling:1 to hatchling:8",
+        ));
+    }
+    Ok(())
+}
+
 fn normalize_optional_description(
     value: Option<String>,
 ) -> Result<Option<String>, (StatusCode, Json<ApiError>)> {
@@ -262,6 +311,110 @@ fn normalize_provider_id(raw: Option<&str>) -> Option<String> {
             PROVIDER_ASSISTANT => PROVIDER_ASSISTANT.to_string(),
             _ => PROVIDER_OPENAI.to_string(),
         })
+}
+
+/// Whether a request body's `provider` chooses Claude Code.
+fn chooses_claude_code(provider: Option<&str>) -> bool {
+    provider.is_some_and(|value| value.trim().eq_ignore_ascii_case(PROVIDER_CLAUDE_CODE))
+}
+
+/// Refuses Claude Code as an agent's AI when the rollout switch does not cover
+/// its owner, or when the same body also picks a credential.
+fn ensure_claude_code_choice(
+    state: &AppState,
+    user_id: Uuid,
+    picks_credential: bool,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    if picks_credential {
+        return Err(bad_request(
+            "A Claude Code agent takes no credential: send provider or credentialId, not both.",
+        ));
+    }
+    if !state.config.claude_code_lane.allow(user_id) {
+        return Err(crate::claude_code_lane::not_allowed());
+    }
+    Ok(())
+}
+
+/// A `claudeCodeLoginId` that names no Claude Code login of the agent
+/// owner's own.
+const CLAUDE_CODE_LOGIN_UNKNOWN: &str = "claude_code_login_unknown";
+
+/// The Claude Code login `raw` names for an agent whose provider after the
+/// request is `provider` (docs/Local-Engine-Turns.md 11.19): one of
+/// `user_id`'s own logins, on a Claude Code agent only. The login is held
+/// until the request ends, so a delete of it waits for the agent's save and
+/// then clears it there too (`on delete set null`). The composite reference
+/// on `user_agents` keeps any other person's login out whoever writes the
+/// row; this answers the person with the reason instead.
+async fn resolve_claude_code_login(
+    transaction: &Transaction<'_>,
+    user_id: &Uuid,
+    provider: &str,
+    raw: &str,
+) -> Result<Uuid, (StatusCode, Json<ApiError>)> {
+    if provider != PROVIDER_CLAUDE_CODE {
+        return Err(bad_request(
+            "claudeCodeLoginId goes only with an agent whose AI is Claude Code.",
+        ));
+    }
+    let unknown = || {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ApiError::with_details(
+                "That Claude Code login isn't one of yours.",
+                CLAUDE_CODE_LOGIN_UNKNOWN,
+                serde_json::json!({ "reason": "unknown" }),
+            )),
+        )
+    };
+    let login_id = Uuid::from_str(raw.trim()).map_err(|_| unknown())?;
+    let owned = transaction
+        .query_opt(
+            "select 1 from claude_code_logins
+              where id = $1 and user_id = $2
+              for key share",
+            &[&login_id, user_id],
+        )
+        .await
+        .map_err(|error| {
+            internal_error(format!("failed to check the Claude Code login: {error}"))
+        })?;
+    match owned {
+        Some(_) => Ok(login_id),
+        None => Err(unknown()),
+    }
+}
+
+/// The live backups of the agent `row` holds (its `credential_id`,
+/// `provider`, `claude_code_login_id` and `backup_ais`), as the agent list
+/// returns them (docs/Local-Engine-Turns.md 11.20): in order, each one of
+/// `owner`'s live connections or logins and not the agent's first AI, and
+/// none for an agent on Instafy AI or the default.
+fn live_backup_ais(row: &tokio_postgres::Row, owner: &OwnerSignIns) -> Vec<JsonValue> {
+    let credential_id: Option<Uuid> = row.get("credential_id");
+    let provider: String = row.get("provider");
+    let agent_ai = sign_in_room::AgentAiRow {
+        credential_id,
+        claude_code: provider == PROVIDER_CLAUDE_CODE && credential_id.is_none(),
+        claude_code_login_id: row.get("claude_code_login_id"),
+        backup_ais: row.get("backup_ais"),
+    };
+    sign_in_room::AgentAis::of(&agent_ai, owner)
+        .backups()
+        .into_iter()
+        .map(SignIn::entry)
+        .collect()
+}
+
+/// The AI an agent with no credential falls back to when it stops using
+/// Claude Code: @octo's own, or Instafy AI's default for any other agent.
+fn provider_without_credential(handle: &str) -> String {
+    if agent_face::is_octo_handle(handle) {
+        PROVIDER_ASSISTANT.to_string()
+    } else {
+        PROVIDER_OPENAI.to_string()
+    }
 }
 
 fn normalize_optional_model(
@@ -324,12 +477,12 @@ pub(crate) async fn load_or_create_octo_agent_profile(
     user_id: &Uuid,
 ) -> Result<OctoAgentProfile, (StatusCode, Json<ApiError>)> {
     let existing = transaction
-        .query_opt(
+        .query_typed_opt(
             "select id, display_name, description
              from user_agents
              where user_id = $1 and lower(handle) = 'octo' and deleted_at is null
              limit 1",
-            &[user_id],
+            typed![user_id],
         )
         .await
         .map_err(|error| internal_error(format!("failed to check octo agent profile: {error}")))?;
@@ -387,12 +540,12 @@ pub(crate) async fn load_or_create_octo_agent_profile(
     }
 
     let row = transaction
-        .query_one(
+        .query_typed_one(
             "select id, display_name, description
              from user_agents
              where user_id = $1 and lower(handle) = 'octo' and deleted_at is null
              limit 1",
-            &[user_id],
+            typed![user_id],
         )
         .await
         .map_err(|error| internal_error(format!("failed to reload octo agent profile: {error}")))?;
@@ -611,6 +764,8 @@ async fn list_my_agents(
                     ua.model,
                     ua.reasoning_effort,
                     ua.credential_id,
+                    ua.claude_code_login_id,
+                    ua.backup_ais,
                     ua.deleted_at,
                     ua.created_at,
                     ua.updated_at,
@@ -627,10 +782,12 @@ async fn list_my_agents(
         )
         .await
         .map_err(|error| internal_error(format!("failed to list agents: {error}")))?;
+    let owner_sign_ins = OwnerSignIns::load(&transaction, &user_id).await?;
 
     let agents = rows
         .into_iter()
         .map(|row| {
+            let backup_ais = live_backup_ais(&row, &owner_sign_ins);
             let id: Uuid = row.get("id");
             let handle: String = row.get("handle");
             let display_name: Option<String> = row.get("display_name");
@@ -641,6 +798,7 @@ async fn list_my_agents(
             let model: Option<String> = row.get("model");
             let reasoning_effort: Option<String> = row.get("reasoning_effort");
             let credential_id: Option<Uuid> = row.get("credential_id");
+            let claude_code_login_id: Option<Uuid> = row.get("claude_code_login_id");
             let runtime_id: Option<Uuid> = row.get("runtime_id");
             let deleted_at: Option<DateTime<Utc>> = row.get("deleted_at");
             let created_at: DateTime<Utc> = row.get("created_at");
@@ -657,6 +815,8 @@ async fn list_my_agents(
                 model,
                 reasoning_effort,
                 credential_id: credential_id.map(|value| value.to_string()),
+                claude_code_login_id: claude_code_login_id.map(|value| value.to_string()),
+                backup_ais,
                 runtime_id: runtime_id.map(|value| value.to_string()),
                 deleted_at: deleted_at.map(|dt| dt.to_rfc3339()),
                 created_at: created_at.to_rfc3339(),
@@ -707,12 +867,40 @@ async fn create_my_agent(
         .await
         .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
 
-    let provider = match credential_id.as_ref() {
-        Some(credential_id) => {
-            resolve_agent_provider_for_credential(&transaction, &user_id, credential_id).await?
+    let provider = if chooses_claude_code(body.provider.as_deref()) {
+        ensure_claude_code_choice(&state, user_id, credential_id.is_some())?;
+        PROVIDER_CLAUDE_CODE.to_string()
+    } else {
+        match credential_id.as_ref() {
+            Some(credential_id) => {
+                resolve_agent_provider_for_credential(&transaction, &user_id, credential_id).await?
+            }
+            None => normalize_provider_id(body.provider.as_deref())
+                .unwrap_or_else(|| PROVIDER_OPENAI.to_string()),
         }
-        None => normalize_provider_id(body.provider.as_deref())
-            .unwrap_or_else(|| PROVIDER_OPENAI.to_string()),
+    };
+    // The login a Claude Code agent's turns run on, one of the owner's own
+    // (11.19). None: their first login.
+    let claude_code_login_id = match body.claude_code_login_id.as_deref() {
+        Some(raw) => Some(resolve_claude_code_login(&transaction, &user_id, &provider, raw).await?),
+        None => None,
+    };
+    // Its backups (11.20): each one of the owner's own live connections and
+    // logins, after a first AI of their own (crate::sign_in_room).
+    let owner_sign_ins = OwnerSignIns::load(&transaction, &user_id).await?;
+    let backup_ais = match body.backup_ais.as_ref() {
+        Some(requested) => sign_in_room::checked_backup_ais(
+            requested,
+            sign_in_room::FirstAi::of(
+                credential_id,
+                provider == PROVIDER_CLAUDE_CODE,
+                claude_code_login_id,
+                &owner_sign_ins,
+            ),
+            &owner_sign_ins,
+            state.config.claude_code_lane.allow(user_id),
+        )?,
+        None => Vec::new(),
     };
 
     let (agent_id, _handle) = if let Some(handle) = body
@@ -725,13 +913,16 @@ async fn create_my_agent(
             return Err(bad_request("handle is already in use"));
         }
         let agent_id = Uuid::new_v4();
-        let avatar_seed =
-            normalize_optional_text(body.avatar_seed).unwrap_or_else(|| agent_id.to_string());
+        let avatar_seed = normalize_optional_text(body.avatar_seed);
+        if let Some(seed) = avatar_seed.as_deref() {
+            validate_avatar_seed(seed, None, false)?;
+        }
+        let avatar_seed = avatar_seed.unwrap_or_else(|| agent_id.to_string());
         transaction
             .execute(
                 "insert into user_agents (
-                     id, user_id, credential_id, provider, model, reasoning_effort, handle, display_name, description, avatar_seed
-                 ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                     id, user_id, credential_id, provider, model, reasoning_effort, handle, display_name, description, avatar_seed, claude_code_login_id
+                 ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
                 &[
                     &agent_id,
                     &user_id,
@@ -743,6 +934,7 @@ async fn create_my_agent(
                     &display_name,
                     &description,
                     &avatar_seed,
+                    &claude_code_login_id,
                 ],
             )
             .await
@@ -778,6 +970,16 @@ async fn create_my_agent(
         .await?
     };
 
+    if !backup_ais.is_empty() {
+        transaction
+            .execute(
+                "update user_agents set backup_ais = $3 where id = $1 and user_id = $2",
+                &[&agent_id, &user_id, &sign_in_room::entries(&backup_ais)],
+            )
+            .await
+            .map_err(|error| internal_error(format!("failed to save agent backups: {error}")))?;
+    }
+
     // Credential-created defaults also accept public profile text without
     // feeding it into the runtime description or credential bootstrap path.
     if bio.is_some() {
@@ -792,7 +994,7 @@ async fn create_my_agent(
 
     let row = transaction
         .query_one(
-            "select id, handle, display_name, description, bio, avatar_seed, provider, model, reasoning_effort, credential_id, deleted_at, created_at, updated_at
+            "select id, handle, display_name, description, bio, avatar_seed, provider, model, reasoning_effort, credential_id, claude_code_login_id, backup_ais, deleted_at, created_at, updated_at
              from user_agents
              where id = $1 and user_id = $2
              limit 1",
@@ -800,6 +1002,7 @@ async fn create_my_agent(
         )
         .await
         .map_err(|error| internal_error(format!("failed to load new agent: {error}")))?;
+    let backup_ais = live_backup_ais(&row, &owner_sign_ins);
 
     transaction
         .commit()
@@ -816,6 +1019,7 @@ async fn create_my_agent(
     let model: Option<String> = row.get("model");
     let reasoning_effort: Option<String> = row.get("reasoning_effort");
     let credential_id: Option<Uuid> = row.get("credential_id");
+    let claude_code_login_id: Option<Uuid> = row.get("claude_code_login_id");
     let deleted_at: Option<DateTime<Utc>> = row.get("deleted_at");
     let created_at: DateTime<Utc> = row.get("created_at");
     let updated_at: DateTime<Utc> = row.get("updated_at");
@@ -831,6 +1035,8 @@ async fn create_my_agent(
         model,
         reasoning_effort,
         credential_id: credential_id.map(|value| value.to_string()),
+        claude_code_login_id: claude_code_login_id.map(|value| value.to_string()),
+        backup_ais,
         runtime_id: None,
         deleted_at: deleted_at.map(|dt| dt.to_rfc3339()),
         created_at: created_at.to_rfc3339(),
@@ -871,7 +1077,7 @@ async fn update_my_agent(
 
     let existing = transaction
         .query_opt(
-            "select handle, display_name, description, avatar_seed, provider, model, reasoning_effort, credential_id
+            "select handle, display_name, description, avatar_seed, provider, model, reasoning_effort, credential_id, claude_code_login_id
              from user_agents
              where id = $1 and user_id = $2 and deleted_at is null
              limit 1",
@@ -892,6 +1098,7 @@ async fn update_my_agent(
     let existing_model: Option<String> = existing.get("model");
     let existing_reasoning_effort: Option<String> = existing.get("reasoning_effort");
     let existing_credential_id: Option<Uuid> = existing.get("credential_id");
+    let existing_claude_code_login_id: Option<Uuid> = existing.get("claude_code_login_id");
 
     let next_handle = desired_handle.unwrap_or_else(|| existing_handle.clone());
     if next_handle != existing_handle {
@@ -921,13 +1128,27 @@ async fn update_my_agent(
 
     let next_avatar_seed = match body.avatar_seed {
         None => existing_avatar_seed,
-        Some(value) => {
-            let candidate = normalize_optional_text(value);
-            candidate.unwrap_or_else(|| existing_avatar_seed.clone())
-        }
+        Some(value) => match normalize_optional_text(value) {
+            // A seed the agent already has saves unchecked, as before.
+            Some(candidate) if candidate != existing_avatar_seed => {
+                validate_avatar_seed(
+                    &candidate,
+                    Some(&agent_id),
+                    agent_face::is_octo_handle(&existing_handle),
+                )?;
+                candidate
+            }
+            _ => existing_avatar_seed,
+        },
     };
 
+    let claude_code_chosen = chooses_claude_code(body.provider.as_deref());
+    if claude_code_chosen {
+        ensure_claude_code_choice(&state, user_id, body.credential_id.is_some())?;
+    }
+    let credential_cleared = matches!(body.credential_id, Some(None));
     let next_credential_id = match body.credential_id {
+        None if claude_code_chosen => None,
         None => existing_credential_id,
         Some(None) => None,
         Some(Some(value)) => {
@@ -956,11 +1177,62 @@ async fn update_my_agent(
     };
 
     let next_provider = match next_credential_id.as_ref() {
+        _ if claude_code_chosen => PROVIDER_CLAUDE_CODE.to_string(),
         Some(credential_id) => {
             resolve_agent_provider_for_credential(&transaction, &user_id, credential_id).await?
         }
+        // Another AI with no credential, named in the body: Instafy AI.
+        None if body.provider.is_some() => normalize_provider_id(body.provider.as_deref())
+            .unwrap_or_else(|| provider_without_credential(&next_handle)),
+        // Clearing a Claude Code agent's credential, which it never has,
+        // chooses Instafy AI: it stops using Claude Code.
+        None if credential_cleared && existing_provider == PROVIDER_CLAUDE_CODE => {
+            provider_without_credential(&next_handle)
+        }
         None => existing_provider,
     };
+    // The login a Claude Code agent's turns run on (11.19): set or cleared as
+    // the body says while the agent's AI is Claude Code, and cleared whenever
+    // it no longer is, as choosing a connection or Instafy AI does. Otherwise
+    // the update leaves the column as the row holds it then, never as this
+    // request read it: a delete of the login since then has cleared it, and
+    // writing the old id back would name a login that is gone.
+    let claude_code_login_update: Option<Option<Uuid>> = match body.claude_code_login_id.as_ref() {
+        Some(Some(raw)) => Some(Some(
+            resolve_claude_code_login(&transaction, &user_id, &next_provider, raw).await?,
+        )),
+        Some(None) => Some(None),
+        None if next_provider == PROVIDER_CLAUDE_CODE => None,
+        None => Some(None),
+    };
+    let update_claude_code_login = claude_code_login_update.is_some();
+    // The agent's first AI after the request, and its backups (11.20,
+    // crate::sign_in_room): a list in the body replaces them, checked against
+    // that first AI, and `[]` or null clears them, as choosing Instafy AI or
+    // the default does. Absent keeps them as the row holds them then, less an
+    // entry that has become the agent's own first AI.
+    let owner_sign_ins = OwnerSignIns::load(&transaction, &user_id).await?;
+    let first_ai = sign_in_room::FirstAi::of(
+        next_credential_id,
+        next_provider == PROVIDER_CLAUDE_CODE,
+        claude_code_login_update.unwrap_or(existing_claude_code_login_id),
+        &owner_sign_ins,
+    );
+    let backup_update: Option<Vec<SignIn>> = match body.backup_ais.as_ref() {
+        Some(Some(requested)) => Some(sign_in_room::checked_backup_ais(
+            requested,
+            first_ai,
+            &owner_sign_ins,
+            state.config.claude_code_lane.allow(user_id),
+        )?),
+        Some(None) => Some(Vec::new()),
+        None if !first_ai.is_own() => Some(Vec::new()),
+        None => None,
+    };
+    let replace_backup_ais = backup_update.is_some();
+    let next_backup_ais = sign_in_room::entries(&backup_update.unwrap_or_default());
+    let first_ai_entry: Option<JsonValue> = first_ai.sign_in().map(SignIn::entry);
+    let next_claude_code_login_id = claude_code_login_update.flatten();
 
     let next_model = match body.model {
         None => existing_model,
@@ -1100,9 +1372,22 @@ async fn update_my_agent(
                  model = $9,
                  reasoning_effort = $10,
                  bio = case when $12 then $11 else bio end,
+                 claude_code_login_id = case when $14 then $13 else claude_code_login_id end,
+                 backup_ais = case
+                     when $15 then $16::jsonb
+                     else coalesce(
+                         (select jsonb_agg(kept.entry order by kept.position)
+                            from jsonb_array_elements(
+                                     case when jsonb_typeof(user_agents.backup_ais) = 'array'
+                                          then user_agents.backup_ais else '[]'::jsonb end
+                                 ) with ordinality as kept(entry, position)
+                           where $17::jsonb is null or kept.entry <> $17::jsonb),
+                         '[]'::jsonb
+                     )
+                 end,
                  updated_at = now()
              where id = $1 and user_id = $2 and deleted_at is null
-             returning id, handle, display_name, description, bio, avatar_seed, provider, model, reasoning_effort, credential_id, deleted_at, created_at, updated_at",
+             returning id, handle, display_name, description, bio, avatar_seed, provider, model, reasoning_effort, credential_id, claude_code_login_id, backup_ais, deleted_at, created_at, updated_at",
             &[
                 &agent_id,
                 &user_id,
@@ -1116,6 +1401,11 @@ async fn update_my_agent(
                 &next_reasoning_effort,
                 &next_bio,
                 &update_bio,
+                &next_claude_code_login_id,
+                &update_claude_code_login,
+                &replace_backup_ais,
+                &next_backup_ais,
+                &first_ai_entry,
             ],
         )
         .await
@@ -1124,6 +1414,7 @@ async fn update_my_agent(
     let Some(row) = updated else {
         return Err(not_found("agent not found"));
     };
+    let backup_ais = live_backup_ais(&row, &owner_sign_ins);
 
     transaction
         .commit()
@@ -1140,6 +1431,7 @@ async fn update_my_agent(
     let model: Option<String> = row.get("model");
     let reasoning_effort: Option<String> = row.get("reasoning_effort");
     let credential_id: Option<Uuid> = row.get("credential_id");
+    let claude_code_login_id: Option<Uuid> = row.get("claude_code_login_id");
     let deleted_at: Option<DateTime<Utc>> = row.get("deleted_at");
     let created_at: DateTime<Utc> = row.get("created_at");
     let updated_at: DateTime<Utc> = row.get("updated_at");
@@ -1155,6 +1447,8 @@ async fn update_my_agent(
         model,
         reasoning_effort,
         credential_id: credential_id.map(|value| value.to_string()),
+        claude_code_login_id: claude_code_login_id.map(|value| value.to_string()),
+        backup_ais,
         runtime_id: agent_runtime_id.map(|value| value.to_string()),
         deleted_at: deleted_at.map(|dt| dt.to_rfc3339()),
         created_at: created_at.to_rfc3339(),
@@ -1234,9 +1528,57 @@ async fn delete_my_agent(
 #[cfg(test)]
 mod tests {
     use super::UpdateAgentBody;
-    use super::{agent_runtime_is_selectable, normalize_optional_bio, CreateAgentBody};
+    use super::{
+        agent_runtime_is_selectable, normalize_optional_bio, validate_avatar_seed, CreateAgentBody,
+    };
     use serde_json::json;
     use uuid::Uuid;
+
+    #[test]
+    fn saved_agents_wear_a_picture_or_one_of_the_eight_hatchlings() {
+        for seed in [
+            "hatchling:1",
+            "hatchling:8",
+            "https://cdn.example.com/pia.png",
+            "/identity-images/agents/pia.png",
+            "data:image/png;base64,AAAA",
+        ] {
+            assert!(validate_avatar_seed(seed, None, false).is_ok(), "{seed}");
+        }
+        // An older Studio removing a picture sends the agent's own id, which still saves.
+        let id = Uuid::parse_str("3f6c1f0e-8a1b-4c55-9d1e-2b7a6c9e4f10").unwrap();
+        assert!(validate_avatar_seed(&id.to_string(), Some(&id), false).is_ok());
+        for seed in [
+            "hatchling",
+            "hatchling:",
+            "hatchling:0",
+            "hatchling:9",
+            "hatchling:03",
+            "hatchling: 3",
+            "Hatchling:3",
+            "HATCHLING:2",
+            "hatchlings",
+            // JavaScript's trim drops a byte-order mark, so a client could read this as face 3.
+            "\u{feff}hatchling:3",
+            "reviewer",
+            "octo",
+            "data:text/plain,hatchling:3",
+            "3f6c1f0e-8a1b-4c55-9d1e-2b7a6c9e4f10",
+        ] {
+            assert!(validate_avatar_seed(seed, None, false).is_err(), "{seed}");
+        }
+        assert!(validate_avatar_seed(&Uuid::new_v4().to_string(), Some(&id), false).is_err());
+        // Octo keeps its own tile, but may still take a picture, or its id, which Studio
+        // sends when its picture is removed.
+        for seed in ["hatchling:3", "\u{feff}hatchling:3", "reviewer"] {
+            assert!(
+                validate_avatar_seed(seed, Some(&id), true).is_err(),
+                "{seed}"
+            );
+        }
+        assert!(validate_avatar_seed("https://cdn.example.com/octo.png", Some(&id), true).is_ok());
+        assert!(validate_avatar_seed(&id.to_string(), Some(&id), true).is_ok());
+    }
 
     #[test]
     fn agent_bio_normalizes_blank_and_counts_unicode_code_points() {
@@ -1330,5 +1672,30 @@ mod tests {
         let set: UpdateAgentBody = serde_json::from_str(r#"{"model": "gpt-5.5"}"#).expect("parse");
         assert_eq!(set.model, Some(Some("gpt-5.5".to_string())));
         assert_eq!(set.runtime_id, None);
+
+        // An agent's Claude Code login: absent keeps, null clears, a value sets.
+        assert_eq!(absent.claude_code_login_id, None);
+        let cleared: UpdateAgentBody =
+            serde_json::from_str(r#"{"claudeCodeLoginId": null}"#).expect("parse");
+        assert_eq!(cleared.claude_code_login_id, Some(None));
+        let login = Uuid::new_v4().to_string();
+        let set: UpdateAgentBody =
+            serde_json::from_value(json!({ "claudeCodeLoginId": login })).expect("parse");
+        assert_eq!(set.claude_code_login_id, Some(Some(login)));
+
+        // Its backups: absent keeps them, null or a list sets them.
+        assert_eq!(absent.backup_ais, None);
+        let cleared: UpdateAgentBody =
+            serde_json::from_str(r#"{"backupAis": null}"#).expect("parse");
+        assert_eq!(cleared.backup_ais, Some(None));
+        let list = json!([{ "credentialId": Uuid::new_v4().to_string() }]);
+        let set: UpdateAgentBody =
+            serde_json::from_value(json!({ "backupAis": list })).expect("parse");
+        assert_eq!(set.backup_ais, Some(Some(list.clone())));
+        let created: CreateAgentBody =
+            serde_json::from_value(json!({ "backupAis": list })).expect("parse");
+        assert_eq!(created.backup_ais, Some(list));
+        let created: CreateAgentBody = serde_json::from_value(json!({})).expect("parse");
+        assert_eq!(created.backup_ais, None);
     }
 }

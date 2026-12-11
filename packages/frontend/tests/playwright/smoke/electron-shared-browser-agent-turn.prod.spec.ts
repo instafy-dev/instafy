@@ -30,6 +30,7 @@ import {
   resolveElectronBrowserRecoveryJournalPath,
   writeElectronBrowserRecoveryJournal,
 } from "../utils/electronBrowserLiveRecovery.js";
+import { chooseBrowserLocation } from "../utils/browserLocation.js";
 import { focusLastConversationTab } from "../utils/chatUi.js";
 import { openSidebarSecondaryItem } from "../utils/sidebar.js";
 
@@ -334,24 +335,22 @@ async function approveExpectedSharedBrowserRequest(
 ): Promise<string> {
   const prompt = sharedBrowser.getByTestId("shared-browser-approval-prompt");
   await expect(prompt).toBeVisible({ timeout: 60_000 });
+  // The sheet asks in Octo's words: "Octo wants to use iana.org." for a
+  // site, "Octo wants to click …" for a step.
   await expect(prompt.getByRole("heading")).toHaveText(
-    expected.kind === "origin"
-      ? "Allow the AI agent to use this site?"
-      : "Allow this browser action?",
+    expected.kind === "origin" ? /^\S+ wants to (?:use|open) / : /^\S+ wants to (?!use |open )/,
     { timeout: 60_000 },
   );
-  const destination = prompt.getByTestId("shared-browser-approval-destination");
-  await expect(destination).toHaveText(expected.destination, { timeout: 60_000 });
-  const approvedDestination = (await destination.textContent())?.trim() ?? "";
+  // The origin the request is bound to, and the words the person reads name
+  // its host: the sentence for a site, "It goes to …" or "It may go to …" for a
+  // step that leaves it.
+  await expect(prompt).toHaveAttribute("data-approval-origin", expected.destination, { timeout: 60_000 });
+  const approvedDestination = (await prompt.getAttribute("data-approval-origin"))?.trim() ?? "";
   expect(approvedDestination).not.toBe("");
-  if (expected.kind === "action") {
-    await expect(prompt).toContainText("This approval is used once.");
-  } else {
-    await expect(prompt).toContainText("Allow applies to this site for the current AI turn.");
-  }
+  await expect(prompt).toContainText(new URL(approvedDestination).hostname.replace(/^www\./, ""));
   await expect(prompt.getByTestId("shared-browser-approval-deny")).toBeFocused();
   const allow = prompt.getByTestId("shared-browser-approval-allow");
-  await expect(allow).toHaveText(expected.kind === "origin" ? "Allow site" : "Allow once");
+  await expect(allow).toHaveText(expected.kind === "origin" ? "Allow site" : "Allow");
   await allow.click();
   return approvedDestination;
 }
@@ -410,19 +409,13 @@ async function approveIanaRedirectOriginsUntilAgentYields(
             return false;
           }
           const heading = (await prompt.getByRole("heading").textContent())?.trim() ?? "";
-          if (heading === "Allow this browser action?") {
+          if (!/ wants to (?:use|open) /.test(heading)) {
             // The just-approved action card can remain mounted for one render
             // while its decision is applied. Keep polling; a genuinely stuck
             // card still fails at the bounded timeout.
             return false;
           }
-          if (heading !== "Allow the AI agent to use this site?") {
-            throw new Error(`Unexpected Shared Browser approval after click: ${heading}`);
-          }
-          const rawDestination =
-            (await prompt
-              .getByTestId("shared-browser-approval-destination")
-              .textContent())?.trim() ?? "";
+          const rawDestination = (await prompt.getAttribute("data-approval-origin"))?.trim() ?? "";
           const origin = normalizedIanaOrigin(rawDestination);
           if (!origin) {
             throw new Error(
@@ -831,10 +824,7 @@ test.describe("Electron Shared Browser real agent turn", () => {
       await expect(page.getByTestId("composer-action-menu")).toBeVisible();
       await page.getByTestId("composer-action-menu-open-browser").click();
 
-      await page.getByTestId("browser-location-menu").click();
-      const sharedButton = page.getByTestId("browser-transport-shared");
-      await expect(sharedButton).toBeVisible({ timeout: 30_000 });
-      await sharedButton.click();
+      await chooseBrowserLocation(page, "shared");
 
       const shared = page.getByTestId("browser-session-modal");
       await expect(shared).toBeVisible({ timeout: 60_000 });
@@ -1083,7 +1073,8 @@ test.describe("Electron Shared Browser real agent turn", () => {
           "human",
           { timeout: 30_000 },
         );
-        await expect(controlState).toHaveText("You control");
+        // Back with the person, who is alone in the browser: no control chip.
+        await expect(controlState).toHaveCount(0);
         await expect
           .poll(() => serverControl.agentReturnedToHuman(), {
             message:

@@ -8,6 +8,15 @@ globalThis.__instafyCreateSharedBrowserApprovalProtocol = (() => {
   const DECISION_MAX_BYTES = 8 * 1024;
   const STATE_MAX_BYTES = 16 * 1024;
   const WITHHOLD_MAX_BYTES = 4 * 1024;
+  const OBSERVED_FIELDS_MAX_BYTES = 8 * 1024;
+  // The most fields a snapshot's record keeps (observedFields): a pause on
+  // fields further down the page checks the whole page instead.
+  const MAX_OBSERVED_FIELDS = 64;
+  // The latest reading's controls (observedControls): as many as a reading
+  // lists, each a fingerprint and its name as the reading gave it, cut.
+  const MAX_OBSERVED_CONTROLS = 200;
+  const MAX_OBSERVED_CONTROL_NAME_CHARS = 80;
+  const OBSERVED_CONTROLS_MAX_BYTES = 128 * 1024;
   const MAX_APPROVED_ORIGINS = 32;
   // A site the person declined stays closed for the rest of the run, without
   // another prompt. The first site declined in a run leaves the run going, so
@@ -49,11 +58,59 @@ globalThis.__instafyCreateSharedBrowserApprovalProtocol = (() => {
   // for as long as it is open; a run numbers its tabs 1, 2, 3, ... and never
   // reuses a number. The origin shows the same number to every viewer.
   const MAX_AGENT_TAB_NUMBER = 999;
+  // The addresses that did not answer in the chat's browser turns: a load a
+  // step stopped because its site sent nothing back in time. navigate and
+  // open_tab refuse such an address at once for UNANSWERED_ADDRESS_MS, in this
+  // run and, through runtime-agent, in the chat's later runs: another try only
+  // waited the same 20 seconds for nothing. Kept as fingerprints, newest last.
+  // runtime-agent holds the same bounds (`shared_browser.rs`).
+  const UNANSWERED_FILE = "unanswered.json";
+  const UNANSWERED_MAX_BYTES = 8 * 1024;
+  const MAX_UNANSWERED_ADDRESSES = 32;
+  // The same record keeps, under `openedLate`, the addresses a navigate or
+  // open_tab of this run opened only as its step's time ran out: a page that
+  // answered and was read, but slowly. navigate and open_tab refuse them for
+  // the rest of the request only (runtime-agent carries them into the run
+  // that carries it on after a pause, Let Octo continue, and only `addresses`
+  // into the chat's next runs), so the turn goes on to the place's own site
+  // instead of opening the same slow page again. Fingerprints as `addresses`
+  // keeps them.
+  const MAX_OPENED_LATE_ADDRESSES = 16;
+  // The addresses a message or a page gave the chat's browser turns: the ones
+  // the person's messages and the turn's task name and the pages the chat's
+  // browser turns read (runtime-agent writes them when the run starts, with
+  // the ones the chat's earlier runs were given), and each page this run
+  // reads, its own address, its links and those its text spells out. navigate and
+  // open_tab open a path past a site's root only when one of them gave it: a
+  // turn opened article addresses it made up. Kept as fingerprints of the
+  // address's site and path (givenAddressKey), newest last, with those of the
+  // sites the messages named and the pages read were on (givenSiteKey), for a
+  // refused address's way on. Beside them, `typed` holds the addresses the
+  // person's own messages gave (typedAddressKey), which only runtime-agent
+  // writes: one opens without the word check (`shared-browser-cli.js`).
+  // runtime-agent holds the same bounds and keys (`shared_browser.rs`).
+  const GIVEN_FILE = "given.json";
+  const GIVEN_MAX_BYTES = 192 * 1024;
+  const MAX_GIVEN_ADDRESSES = 4_000;
+  const MAX_TYPED_ADDRESSES = 256;
+  const HEX_32_PATTERN = /^[0-9a-f]{32}$/;
+  const UNANSWERED_ADDRESS_MS = 10 * 60 * 1000;
+  // That a step of this run acted in the chat's own tab, the page the person
+  // chose: until one has, open_tab opens its page there instead of in a tab of
+  // Octo's own, as a turn's first page. Bound to the run; it says nothing more.
+  const CHAT_TAB_USED_FILE = "chat-tab-used.json";
+  const CHAT_TAB_USED_MAX_BYTES = 1024;
   const FIXED_FILES = new Set([
     "request.json",
     "decision.json",
     "state.json",
     "withhold-next.json",
+    // The editable fields of Octo's latest snapshot of the page the person
+    // chose, so a pause on fields checks only the fields it highlights.
+    "observed-fields.json",
+    // The controls of Octo's latest reading of a page, in any tab, so a step
+    // nobody is asked about is judged by its own control.
+    "observed-controls.json",
     // The tabs Octo opened in this run, each with its number and its own site
     // approvals.
     "tabs.json",
@@ -63,6 +120,22 @@ globalThis.__instafyCreateSharedBrowserApprovalProtocol = (() => {
     // Octo's tabs from an earlier run that could not be closed yet. runtime-
     // agent writes it; it gives this run nothing, and this script never reads it.
     "leftover-tabs.json",
+    // The tab each earlier run left open as its chat's page. runtime-agent
+    // writes it; it gives this run nothing, and this script never reads it.
+    "chat-tabs.json",
+    // The addresses that did not answer in the chat's browser turns, bound to
+    // this run: runtime-agent seeds it with the chat's earlier ones (and, for
+    // a Let Octo continue run, the pages the paused run opened late), and this
+    // script adds this run's, and the pages this run opened only as a step's
+    // time ran out, which only a run carrying on the same request gets.
+    UNANSWERED_FILE,
+    // The addresses a message or a page gave the chat's browser turns, bound
+    // to this run: runtime-agent seeds it, and this script adds what this
+    // run's pages give.
+    GIVEN_FILE,
+    // That a step of this run acted in the chat's own tab. This script writes
+    // it; runtime-agent clears it with the run.
+    CHAT_TAB_USED_FILE,
   ]);
   // Every writer of the approval directory publishes through a temporary
   // file with this prefix (runtime-agent's cleanup accepts the same prefix).
@@ -121,6 +194,16 @@ globalThis.__instafyCreateSharedBrowserApprovalProtocol = (() => {
       bytes += size;
     }
     return bounded.trimEnd();
+  }
+
+  // The label a step's request shows (`display.label`), exactly as the origin
+  // and Studio get it: the step's category leads the label, so the person
+  // sees what kind of step this is ("Download or export: Export CSV")
+  // without a protocol change.
+  function displayLabel(details) {
+    const categoryTitle = boundedText(details.categoryTitle, MAX_LABEL_BYTES);
+    const label = boundedText(details.label, MAX_LABEL_BYTES);
+    return boundedText(categoryTitle && label ? `${categoryTitle}: ${label}` : label || categoryTitle, MAX_LABEL_BYTES);
   }
 
   function sha256(value) {
@@ -342,6 +425,69 @@ globalThis.__instafyCreateSharedBrowserApprovalProtocol = (() => {
     }
   }
 
+  // The fingerprint an address is kept by once it did not answer: the address
+  // as a load asks for it, without its fragment, which never reaches the site.
+  function unansweredAddressFingerprint(rawUrl) {
+    try {
+      const url = new URL(String(rawUrl || ""));
+      if (!["http:", "https:"].includes(url.protocol) || !url.hostname) {
+        return null;
+      }
+      url.hash = "";
+      return sha256(url.toString());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // The site and path of an http(s) address, as a given address is kept: the
+  // host in lower case without "www.", a port other than the scheme's own, and
+  // the path without a trailing slash ("/" for the site's root). A page's
+  // links differ in their query and fragment, so neither counts.
+  function givenAddressSitePath(rawUrl) {
+    try {
+      const url = new URL(String(rawUrl || ""));
+      if (!["http:", "https:"].includes(url.protocol) || !url.hostname) {
+        return null;
+      }
+      const host = url.hostname.toLowerCase().replace(/^www\./u, "");
+      const sitePath = url.pathname.replace(/\/+$/u, "") || "/";
+      return { site: `${host}${url.port ? `:${url.port}` : ""}`, path: sitePath };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // The fingerprint a given address is kept by: the first 32 hex digits of
+  // the SHA-256 of its site and path. runtime-agent keys the addresses a
+  // message names the same way.
+  function givenAddressKey(rawUrl) {
+    const address = givenAddressSitePath(rawUrl);
+    return address ? sha256(`${address.site}${address.path}`).slice(0, 32) : null;
+  }
+
+  // The fingerprint a site is kept by among the given addresses: the first 32
+  // hex digits of the SHA-256 of the site alone, which no address's equals,
+  // since an address's always ends in its path. runtime-agent keys a site the
+  // same way.
+  function givenSiteKey(rawUrl) {
+    const address = givenAddressSitePath(rawUrl);
+    return address ? sha256(address.site).slice(0, 32) : null;
+  }
+
+  // The fingerprint an address the person typed is kept by: its site and path
+  // as givenAddressKey has them, then its query and fragment as written, so
+  // another query or fragment on the same path is another address.
+  // runtime-agent keys the addresses the person's messages name the same way.
+  function typedAddressKey(rawUrl) {
+    const address = givenAddressSitePath(rawUrl);
+    if (!address) {
+      return null;
+    }
+    const url = new URL(String(rawUrl));
+    return sha256(`${address.site}${address.path}${url.search}${url.hash}`).slice(0, 32);
+  }
+
   function destinationBinding(rawUrl) {
     if (!rawUrl) {
       return { destinationOrigin: null, destinationFingerprint: sha256("no-destination") };
@@ -373,6 +519,8 @@ globalThis.__instafyCreateSharedBrowserApprovalProtocol = (() => {
     const decisionPath = path.join(approvalDir, "decision.json");
     const statePath = path.join(approvalDir, "state.json");
     const withholdPath = path.join(approvalDir, "withhold-next.json");
+    const observedFieldsPath = path.join(approvalDir, "observed-fields.json");
+    const observedControlsPath = path.join(approvalDir, "observed-controls.json");
 
     function readAuthority(expected = null) {
       const marker = exactObject(
@@ -649,13 +797,9 @@ globalThis.__instafyCreateSharedBrowserApprovalProtocol = (() => {
       if (!operation) {
         fail("approval_protocol_invalid", "Shared Browser approval operation is missing");
       }
-      // The step's category leads the label, so the person sees what kind of
-      // step this is ("Download or export: Export CSV") without a protocol
-      // change. Callers pass labels that are already masked.
-      const categoryTitle = boundedText(details.categoryTitle, MAX_LABEL_BYTES);
-      const label = boundedText(details.label, MAX_LABEL_BYTES);
+      // Callers pass labels that are already masked.
       const display = {
-        label: boundedText(categoryTitle && label ? `${categoryTitle}: ${label}` : label || categoryTitle, MAX_LABEL_BYTES),
+        label: displayLabel(details),
         destinationOrigin: details.destinationOrigin || null,
       };
       const requestCore = {
@@ -917,6 +1061,471 @@ globalThis.__instafyCreateSharedBrowserApprovalProtocol = (() => {
       removeRegularFile(withholdPath, false);
     }
 
+    // The editable fields Octo's latest snapshot of the page the person chose
+    // showed: each field's index and a fingerprint of its label and kind
+    // (`field`). A pause on fields (request_human_input) checks the fields it
+    // highlights against this, so a control the page adds elsewhere after it
+    // loads (a passkey button under a sign-in form) does not stop the pause.
+    // Run-scoped like the rest of the directory.
+    function recordObservedFields(snapshotId, fields) {
+      if (
+        typeof snapshotId !== "string" ||
+        !HEX_64_PATTERN.test(snapshotId) ||
+        !Array.isArray(fields) ||
+        fields.length > MAX_OBSERVED_FIELDS ||
+        fields.some(
+          (entry) =>
+            !entry ||
+            !Number.isSafeInteger(entry.index) ||
+            entry.index < 0 ||
+            typeof entry.field !== "string" ||
+            !HEX_64_PATTERN.test(entry.field),
+        )
+      ) {
+        fail("approval_protocol_invalid", "Shared Browser observed fields are out of bounds");
+      }
+      const authority = readAuthority(initialAuthority);
+      atomicWriteJson(
+        observedFieldsPath,
+        {
+          version: 1,
+          ...authority,
+          snapshotId,
+          fields: fields.map(({ index, field }) => ({ index, field })),
+        },
+        OBSERVED_FIELDS_MAX_BYTES,
+      );
+    }
+
+    // The controls Octo's latest reading of a page listed, in any tab: the
+    // reading's snapshot id, a fingerprint of the page's address and the tab
+    // it is in, and each control's fingerprint (`target`), a fingerprint of
+    // the text around it (`around`, null when the page could not say) and its
+    // name as the reading gave it (`name`), by index. A step nobody is asked
+    // about is judged by its own control against this, so a carousel's next
+    // slide or a clock elsewhere on the page leaves it standing. Run-scoped like the
+    // rest of the directory, and only the latest reading is kept.
+    function recordObservedControls(snapshotId, reading) {
+      if (
+        typeof snapshotId !== "string" ||
+        !HEX_64_PATTERN.test(snapshotId) ||
+        !reading ||
+        typeof reading.address !== "string" ||
+        !HEX_64_PATTERN.test(reading.address) ||
+        typeof reading.pageId !== "string" ||
+        !PAGE_ID_PATTERN.test(reading.pageId) ||
+        byteLength(reading.pageId) > MAX_PAGE_ID_BYTES ||
+        !Array.isArray(reading.controls) ||
+        reading.controls.length > MAX_OBSERVED_CONTROLS ||
+        reading.controls.some(
+          (entry) =>
+            !entry ||
+            typeof entry.target !== "string" ||
+            !HEX_64_PATTERN.test(entry.target) ||
+            (entry.around !== null && (typeof entry.around !== "string" || !HEX_64_PATTERN.test(entry.around))) ||
+            typeof entry.name !== "string",
+        )
+      ) {
+        fail("approval_protocol_invalid", "Shared Browser observed controls are out of bounds");
+      }
+      const authority = readAuthority(initialAuthority);
+      atomicWriteJson(
+        observedControlsPath,
+        {
+          version: 1,
+          ...authority,
+          snapshotId,
+          address: reading.address,
+          pageId: reading.pageId,
+          controls: reading.controls.map(({ target, around, name }) => ({
+            target,
+            around,
+            name: Array.from(name).slice(0, MAX_OBSERVED_CONTROL_NAME_CHARS).join(""),
+          })),
+        },
+        OBSERVED_CONTROLS_MAX_BYTES,
+      );
+    }
+
+    // The reading recorded for `snapshotId`: `{address, pageId, controls}`,
+    // or null when there is none (none yet, another reading's, or one this
+    // run cannot read). A step then checks the whole page, as before.
+    function observedControls(snapshotId) {
+      const authority = readAuthority(initialAuthority);
+      let raw;
+      try {
+        raw = readJson(observedControlsPath, OBSERVED_CONTROLS_MAX_BYTES, false);
+      } catch (_) {
+        return null;
+      }
+      if (
+        raw === null ||
+        typeof raw !== "object" ||
+        Array.isArray(raw) ||
+        Object.keys(raw).length !== 9 ||
+        raw.version !== 1 ||
+        Object.keys(authority).some((key) => raw[key] !== authority[key]) ||
+        raw.snapshotId !== snapshotId ||
+        typeof raw.address !== "string" ||
+        !HEX_64_PATTERN.test(raw.address) ||
+        typeof raw.pageId !== "string" ||
+        !PAGE_ID_PATTERN.test(raw.pageId) ||
+        !Array.isArray(raw.controls) ||
+        raw.controls.length > MAX_OBSERVED_CONTROLS ||
+        raw.controls.some(
+          (entry) =>
+            !entry ||
+            typeof entry !== "object" ||
+            Object.keys(entry).length !== 3 ||
+            typeof entry.target !== "string" ||
+            !HEX_64_PATTERN.test(entry.target) ||
+            (entry.around !== null && (typeof entry.around !== "string" || !HEX_64_PATTERN.test(entry.around))) ||
+            typeof entry.name !== "string" ||
+            entry.name.length > 4 * MAX_OBSERVED_CONTROL_NAME_CHARS,
+        )
+      ) {
+        return null;
+      }
+      return {
+        address: raw.address,
+        pageId: raw.pageId,
+        controls: raw.controls.map(({ target, around, name }) => ({ target, around, name })),
+      };
+    }
+
+    // The fields recorded for `snapshotId` as a map of index to fingerprint,
+    // or null when there is no such record (none yet, another snapshot's, or
+    // one this run cannot read): the pause then checks the whole page.
+    function observedFields(snapshotId) {
+      const authority = readAuthority(initialAuthority);
+      let raw;
+      try {
+        raw = readJson(observedFieldsPath, OBSERVED_FIELDS_MAX_BYTES, false);
+      } catch (_) {
+        return null;
+      }
+      if (
+        raw === null ||
+        typeof raw !== "object" ||
+        Array.isArray(raw) ||
+        Object.keys(raw).length !== 7 ||
+        raw.version !== 1 ||
+        Object.keys(authority).some((key) => raw[key] !== authority[key]) ||
+        raw.snapshotId !== snapshotId ||
+        !Array.isArray(raw.fields) ||
+        raw.fields.length > MAX_OBSERVED_FIELDS
+      ) {
+        return null;
+      }
+      const fields = new Map();
+      for (const entry of raw.fields) {
+        if (
+          !entry ||
+          typeof entry !== "object" ||
+          Object.keys(entry).length !== 2 ||
+          !Number.isSafeInteger(entry.index) ||
+          entry.index < 0 ||
+          typeof entry.field !== "string" ||
+          !HEX_64_PATTERN.test(entry.field) ||
+          fields.has(entry.index)
+        ) {
+          return null;
+        }
+        fields.set(entry.index, entry.field);
+      }
+      return fields;
+    }
+
+    // This run's record of the addresses navigate and open_tab refuse: those
+    // that did not answer in the chat's browser turns in the last
+    // UNANSWERED_ADDRESS_MS (`addresses`, entries of `{address, atMs}`, newest
+    // last), and those this run opened only as a step's time ran out
+    // (`openedLate`, fingerprints, newest last). The record only ever refuses
+    // an address, so one that cannot be read, or belongs to another run,
+    // names none.
+    function unansweredRecord(authority) {
+      const none = { addresses: [], openedLate: [] };
+      let raw;
+      try {
+        raw = readJson(path.join(approvalDir, UNANSWERED_FILE), UNANSWERED_MAX_BYTES, false);
+      } catch (_) {
+        return none;
+      }
+      if (
+        raw === null ||
+        typeof raw !== "object" ||
+        Array.isArray(raw) ||
+        raw.version !== 1 ||
+        Object.keys(authority).some((key) => raw[key] !== authority[key]) ||
+        !Array.isArray(raw.addresses)
+      ) {
+        return none;
+      }
+      const now = Date.now();
+      return {
+        addresses: raw.addresses
+          .filter(
+            (entry) =>
+              entry &&
+              typeof entry.address === "string" &&
+              HEX_64_PATTERN.test(entry.address) &&
+              Number.isSafeInteger(entry.atMs) &&
+              entry.atMs <= now + CLOCK_SKEW_MS &&
+              now - entry.atMs < UNANSWERED_ADDRESS_MS,
+          )
+          .map(({ address, atMs }) => ({ address, atMs }))
+          .slice(-MAX_UNANSWERED_ADDRESSES),
+        openedLate: (Array.isArray(raw.openedLate) ? raw.openedLate : [])
+          .filter((address) => typeof address === "string" && HEX_64_PATTERN.test(address))
+          .slice(-MAX_OPENED_LATE_ADDRESSES),
+      };
+    }
+
+    function unansweredAddresses(authority) {
+      return unansweredRecord(authority).addresses;
+    }
+
+    // Writes the run's record of refused addresses, bound to the run.
+    function writeUnansweredRecord(authority, { addresses, openedLate }) {
+      atomicWriteJson(
+        path.join(approvalDir, UNANSWERED_FILE),
+        {
+          version: 1,
+          ...authority,
+          addresses: addresses.slice(-MAX_UNANSWERED_ADDRESSES),
+          ...(openedLate.length ? { openedLate: openedLate.slice(-MAX_OPENED_LATE_ADDRESSES) } : {}),
+        },
+        UNANSWERED_MAX_BYTES,
+      );
+    }
+
+    // Whether `rawUrl` did not answer in the chat's browser turns in the last
+    // UNANSWERED_ADDRESS_MS.
+    function didNotAnswerRecently(rawUrl) {
+      const address = unansweredAddressFingerprint(rawUrl);
+      if (!address) {
+        return false;
+      }
+      let authority;
+      try {
+        authority = readAuthority(initialAuthority);
+      } catch (_) {
+        // The step's own authority check says why it cannot go on.
+        return false;
+      }
+      return unansweredAddresses(authority).some((entry) => entry.address === address);
+    }
+
+    // Keeps the addresses a load asked for whose site did not answer. Best
+    // effort: the step already fails with its own words.
+    function rememberUnanswered(rawUrls) {
+      const addresses = [...new Set(rawUrls.map(unansweredAddressFingerprint).filter(Boolean))];
+      if (!addresses.length) {
+        return;
+      }
+      try {
+        const authority = readAuthority(initialAuthority);
+        const atMs = Date.now();
+        const record = unansweredRecord(authority);
+        const kept = record.addresses.filter((entry) => !addresses.includes(entry.address));
+        writeUnansweredRecord(authority, {
+          addresses: [...kept, ...addresses.map((address) => ({ address, atMs }))],
+          openedLate: record.openedLate,
+        });
+      } catch (_) {
+        // Nothing is refused later; the address is tried again then.
+      }
+    }
+
+    // Whether a navigate or open_tab of this run opened `rawUrl` only as its
+    // step's time ran out (rememberOpenedLate).
+    function openedLateThisRun(rawUrl) {
+      const address = unansweredAddressFingerprint(rawUrl);
+      if (!address) {
+        return false;
+      }
+      let authority;
+      try {
+        authority = readAuthority(initialAuthority);
+      } catch (_) {
+        // The step's own authority check says why it cannot go on.
+        return false;
+      }
+      return unansweredRecord(authority).openedLate.includes(address);
+    }
+
+    // Keeps, for the rest of this request (this run, and the Let Octo
+    // continue run runtime-agent hands them to), the addresses of a page a
+    // navigate or open_tab opened only as its step's time ran out. Best
+    // effort: the step already answered with the page and its words.
+    function rememberOpenedLate(rawUrls) {
+      const addresses = [...new Set(rawUrls.map(unansweredAddressFingerprint).filter(Boolean))];
+      if (!addresses.length) {
+        return;
+      }
+      try {
+        const authority = readAuthority(initialAuthority);
+        const record = unansweredRecord(authority);
+        writeUnansweredRecord(authority, {
+          addresses: record.addresses,
+          openedLate: [...record.openedLate.filter((address) => !addresses.includes(address)), ...addresses],
+        });
+      } catch (_) {
+        // Nothing is refused later; the page may be opened again then.
+      }
+    }
+
+    // Whether a step of this run acted in the chat's own tab (markChatTabUsed).
+    // A record that cannot be read counts as one, so open_tab opens a tab of
+    // Octo's own as it does once the turn has used its tab; a record of
+    // another run counts as none.
+    function chatTabUsed() {
+      let raw;
+      try {
+        raw = readJson(path.join(approvalDir, CHAT_TAB_USED_FILE), CHAT_TAB_USED_MAX_BYTES, false);
+      } catch (_) {
+        return true;
+      }
+      if (raw === null) {
+        return false;
+      }
+      if (typeof raw !== "object" || Array.isArray(raw) || raw.version !== 1) {
+        return true;
+      }
+      const authority = readAuthority(initialAuthority);
+      return Object.keys(authority).every((key) => raw[key] === authority[key]);
+    }
+
+    // Records that a step of this run acted in the chat's own tab. Best
+    // effort: the step itself already happened.
+    function markChatTabUsed() {
+      try {
+        if (chatTabUsed()) {
+          return;
+        }
+        atomicWriteJson(
+          path.join(approvalDir, CHAT_TAB_USED_FILE),
+          { version: 1, ...readAuthority(initialAuthority) },
+          CHAT_TAB_USED_MAX_BYTES,
+        );
+      } catch (_) {
+        // Nothing records it; a later open_tab may then open in the chat's tab.
+      }
+    }
+
+    // The run's record of the addresses and sites a message or a page gave
+    // (`addresses`), and of the addresses the person's own messages gave
+    // (`typed`, which only runtime-agent writes), as fingerprints, or null
+    // when the run has none (runtime-agent starts one with every run; a run it
+    // did not start, as in a test, has none) or it cannot be read or belongs
+    // to another run.
+    function givenRecord(authority) {
+      let raw;
+      try {
+        raw = readJson(path.join(approvalDir, GIVEN_FILE), GIVEN_MAX_BYTES, false);
+      } catch (_) {
+        return null;
+      }
+      if (
+        raw === null ||
+        typeof raw !== "object" ||
+        Array.isArray(raw) ||
+        raw.version !== 1 ||
+        Object.keys(authority).some((key) => raw[key] !== authority[key]) ||
+        !Array.isArray(raw.addresses)
+      ) {
+        return null;
+      }
+      const fingerprints = (list, max) => (Array.isArray(list) ? list : [])
+        .filter((address) => typeof address === "string" && HEX_32_PATTERN.test(address))
+        .slice(-max);
+      return {
+        addresses: fingerprints(raw.addresses, MAX_GIVEN_ADDRESSES),
+        typed: fingerprints(raw.typed, MAX_TYPED_ADDRESSES),
+      };
+    }
+
+    // The run's record as of the step, or null (givenRecord).
+    function currentGivenRecord() {
+      try {
+        return givenRecord(readAuthority(initialAuthority));
+      } catch (_) {
+        // The step's own authority check says why it cannot go on.
+        return null;
+      }
+    }
+
+    // Whether `rawUrl` is a path past a site's root that no message and no
+    // page of the chat's browser turns gave. A site's root is always open, and
+    // a run with no record refuses nothing.
+    function addressNotGiven(rawUrl) {
+      const address = givenAddressSitePath(rawUrl);
+      if (!address || address.path === "/") {
+        return false;
+      }
+      const record = currentGivenRecord();
+      return record !== null && !record.addresses.includes(givenAddressKey(rawUrl));
+    }
+
+    // Whether the chat was given the site of `rawUrl`: the person's messages
+    // or the task named an address on it, or the chat's browser turns read a
+    // page on it. A page's link to a site gives that address, not the site: a
+    // review page's link to a search engine (to follow it there) would
+    // otherwise send a refused search back to that search engine. A run with
+    // no record was given none.
+    function siteGiven(rawUrl) {
+      const key = givenSiteKey(rawUrl);
+      const record = key ? currentGivenRecord() : null;
+      return record !== null && record.addresses.includes(key);
+    }
+
+    // Whether the person's own messages gave exactly this address, its query
+    // and fragment included: their words only, never a page's, the task's or a
+    // tool's. A run with no record has none.
+    function typedByThePerson(rawUrl) {
+      const key = typedAddressKey(rawUrl);
+      const record = key ? currentGivenRecord() : null;
+      return record !== null && record.typed.includes(key);
+    }
+
+    // Keeps the addresses a page gave (its own, its links and those its text
+    // spells out), and the sites of the pages read past their site's root
+    // (`siteUrls`: the page's own address), in the run's record. A site's root
+    // opens without anyone giving it, so reading one gives nothing of its
+    // site: a search engine's home page a turn opened by itself would come
+    // back as the way on after a refusal there. Best effort: one that is not
+    // kept is refused later, and found again from the site's root.
+    function rememberGiven(rawUrls, siteUrls = []) {
+      const sites = siteUrls.filter((rawUrl) => givenAddressSitePath(rawUrl)?.path !== "/");
+      const keys = [
+        ...new Set([...rawUrls.map(givenAddressKey), ...sites.map(givenSiteKey)].filter(Boolean)),
+      ];
+      if (!keys.length) {
+        return;
+      }
+      try {
+        const authority = readAuthority(initialAuthority);
+        const record = givenRecord(authority);
+        if (record === null) {
+          return;
+        }
+        const given = record.addresses;
+        const added = new Set(keys);
+        const next = [...given.filter((address) => !added.has(address)), ...keys].slice(-MAX_GIVEN_ADDRESSES);
+        // A page read again gives nothing new.
+        if (next.length === given.length && next.every((address, index) => address === given[index])) {
+          return;
+        }
+        atomicWriteJson(
+          path.join(approvalDir, GIVEN_FILE),
+          { version: 1, ...authority, addresses: next, typed: record.typed },
+          GIVEN_MAX_BYTES,
+        );
+      } catch (_) {
+        // Nothing more is open; the page's links are read again next time.
+      }
+    }
+
     function redactedPageResult(extra = {}) {
       return {
         ...extra,
@@ -941,9 +1550,26 @@ globalThis.__instafyCreateSharedBrowserApprovalProtocol = (() => {
       ensureOriginApproved,
       routineBrowsingAllowed,
       allowOnce,
+      displayLabel,
       withholdNextDocumentAfter,
       withholdNextDocument,
       clearWithholdNextDocument,
+      recordObservedFields,
+      observedFields,
+      maxObservedFields: MAX_OBSERVED_FIELDS,
+      recordObservedControls,
+      observedControls,
+      didNotAnswerRecently,
+      rememberUnanswered,
+      openedLateThisRun,
+      rememberOpenedLate,
+      addressNotGiven,
+      siteGiven,
+      typedByThePerson,
+      rememberGiven,
+      chatTabUsed,
+      markChatTabUsed,
+      maxLabelBytes: MAX_LABEL_BYTES,
       redactedPageResult,
       readTabs,
       writeTabs,

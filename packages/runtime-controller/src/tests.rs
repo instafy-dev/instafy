@@ -24,6 +24,7 @@ use crate::origins::{
     resolve_origin_for_protocol, upsert_workspace_origin, AccessTokenRequest, CommitReceiptBody,
     LeaseAcquireOutcome, OriginMode, OriginPresenceStatus, OriginRegisterBody,
 };
+use crate::projects::ensure_project_scoped_write_access;
 use crate::rate_limit::RateLimiter;
 use crate::tokens::{decode_scoped_token, mint_scoped_token, ScopedTokenRequest};
 use crate::tunnels::{
@@ -66,6 +67,12 @@ mod browser_profile_e2e_fixture;
 #[path = "support_workflow_tests.rs"]
 mod support_workflow_tests;
 
+#[path = "system_turns_tests.rs"]
+mod system_turns_tests;
+
+#[path = "credits_ledger_tests.rs"]
+mod credits_ledger_tests;
+
 #[path = "notification_platform_http_tests.rs"]
 mod notification_platform_http_tests;
 
@@ -75,6 +82,8 @@ mod conversation_notification_http_tests;
 #[path = "notification_conversation_read_tests.rs"]
 mod notification_conversation_read_tests;
 
+#[path = "managed_ai_mixed_dispatch_tests.rs"]
+mod managed_ai_mixed_dispatch_tests;
 #[path = "multi_agent_settings/tests.rs"]
 mod multi_agent_settings_tests;
 #[path = "org_accent_tests.rs"]
@@ -83,6 +92,8 @@ mod org_accent_tests;
 mod participation_billing_tests;
 #[path = "project_identity_tests.rs"]
 mod project_identity_tests;
+#[path = "research_budget_tests.rs"]
+mod research_budget_tests;
 #[path = "self_hosted_platform_lane_tests.rs"]
 mod self_hosted_platform_lane_tests;
 
@@ -91,6 +102,9 @@ mod human_profile_http_tests;
 
 #[path = "agent_profile_http_tests.rs"]
 mod agent_profile_http_tests;
+
+#[path = "agent_context_http_tests.rs"]
+mod agent_context_http_tests;
 
 #[path = "message_search_http_tests.rs"]
 mod message_search_http_tests;
@@ -234,7 +248,6 @@ pub(crate) fn build_app_config(private_key: &str, public_key: &str, key_id: &str
         browser_profile_persist_project_ids: vec![],
         browser_profile_snapshot_secs: 30,
         hosted_browser_host: Default::default(),
-        progress_callback_secret: None,
         git_remote_base_url: None,
         git_remote_public_base_url: None,
         git_shards: vec![],
@@ -266,6 +279,9 @@ pub(crate) fn build_app_config(private_key: &str, public_key: &str, key_id: &str
             DEFAULT_MANAGED_AI_CACHED_INPUT_USD_MICROS_PER_1K,
         managed_ai_output_usd_micros_per_1k: DEFAULT_MANAGED_AI_OUTPUT_USD_MICROS_PER_1K,
         managed_ai_startup_check: true,
+        managed_ai_web_search_usd_micros_per_search:
+            crate::model_defaults::DEFAULT_MANAGED_AI_WEB_SEARCH_USD_MICROS_PER_SEARCH,
+        managed_ai_native_web_search: false,
         managed_ai_openai_api_key: None,
         tunnel_broker_hook_secret: None,
         git_event_hook_secret: None,
@@ -276,6 +292,8 @@ pub(crate) fn build_app_config(private_key: &str, public_key: &str, key_id: &str
         strict_mode: false,
         dev_isolation_mode: false,
         dev_mode: false,
+        device_grants: Default::default(),
+        claude_code_lane: Default::default(),
         runtime_idle_release_seconds: 150,
         runtime_idle_stop_seconds: 1800,
         runtime_limit_reclaim_idle_seconds: 120,
@@ -349,7 +367,9 @@ pub(crate) fn build_test_state(pool: PgPool, config: AppConfig) -> AppState {
         .unwrap_or_else(|| "default".to_string());
     let provider_registry =
         crate::state::ProviderRegistry::new(provider_configs, default_provider_id);
-    let ota_registry = crate::ota::OtaRegistry::new_in_memory();
+    let ota_registry = crate::ota::OtaRegistry::new_postgres(pool.clone());
+    let desktop_update_registry =
+        crate::desktop_updates::DesktopUpdateRegistry::new_postgres(pool.clone());
 
     let events = crate::state::EventHub::new();
     AppState {
@@ -369,15 +389,10 @@ pub(crate) fn build_test_state(pool: PgPool, config: AppConfig) -> AppState {
         tunnel_broker: None,
         device_auth_sessions: crate::device_auth::DeviceAuthRegistry::new(),
         ota_registry,
-        desktop_update_registry: crate::desktop_updates::DesktopUpdateRegistry::new_in_memory(),
+        desktop_update_registry,
         credential_refresh_locks: crate::state::CredentialRefreshLocks::new(),
         runtime_drain: crate::runtime::RuntimeDrainState::default(),
     }
-}
-
-fn test_ota_registry(config: &AppConfig) -> crate::ota::OtaRegistry {
-    let _ = config;
-    crate::ota::OtaRegistry::new_in_memory()
 }
 
 #[test]
@@ -434,43 +449,11 @@ fn decode_scoped_token_round_trip() {
 }
 
 #[tokio::test]
-async fn concurrent_browser_profile_table_initialization_is_deadlock_free() -> anyhow::Result<()> {
-    let Some(pool) = setup_origin_test_pool().await? else {
-        eprintln!("skipping browser profile schema concurrency test: TEST_DATABASE_URL not set");
-        return Ok(());
-    };
-
-    let initialize_all = async {
-        let mut initializers = tokio::task::JoinSet::new();
-        for _ in 0..10 {
-            let pool = pool.clone();
-            initializers.spawn(async move {
-                crate::browser_profile::ensure_browser_profiles_table(&pool).await
-            });
-        }
-        while let Some(result) = initializers.join_next().await {
-            result.map_err(|error| {
-                anyhow::anyhow!("browser profile initializer panicked: {error}")
-            })??;
-        }
-        Ok::<_, anyhow::Error>(())
-    };
-
-    timeout(std::time::Duration::from_secs(10), initialize_all)
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!("parallel browser profile table initialization timed out")
-        })??;
-    Ok(())
-}
-
-#[tokio::test]
 async fn delete_project_purges_durable_browser_profile() -> anyhow::Result<()> {
     let Some(pool) = setup_origin_test_pool().await? else {
         eprintln!("skipping browser profile deletion test: TEST_DATABASE_URL not set");
         return Ok(());
     };
-    crate::browser_profile::ensure_browser_profiles_table(&pool).await?;
 
     let project_id = Uuid::new_v4();
     let profile_id = Uuid::new_v4();
@@ -581,7 +564,6 @@ async fn project_builder_can_reset_browser_profile_after_policy_revocation() -> 
         eprintln!("skipping browser profile reset authorization test: TEST_DATABASE_URL not set");
         return Ok(());
     };
-    crate::browser_profile::ensure_browser_profiles_table(&pool).await?;
 
     let project_id = Uuid::new_v4();
     let builder_user_id = Uuid::new_v4();
@@ -727,7 +709,6 @@ async fn browser_profile_reset_retains_profile_when_provider_release_cannot_be_p
         eprintln!("skipping browser profile reset release test: TEST_DATABASE_URL not set");
         return Ok(());
     };
-    crate::browser_profile::ensure_browser_profiles_table(&pool).await?;
 
     let project_id = Uuid::new_v4();
     let runtime_id = Uuid::new_v4();
@@ -899,7 +880,6 @@ async fn browser_profile_reset_retains_profile_when_provider_release_cannot_be_p
 async fn browser_profile_reset_accepts_removed_runtime_with_ordered_provider_release_ack(
 ) -> anyhow::Result<()> {
     let pool = require_origin_test_pool("acknowledged browser profile reset test").await?;
-    crate::browser_profile::ensure_browser_profiles_table(&pool).await?;
 
     let project_id = Uuid::new_v4();
     let runtime_id = Uuid::new_v4();
@@ -1150,7 +1130,6 @@ async fn active_self_hosted_runtimes_cannot_access_browser_profiles() -> anyhow:
         eprintln!("skipping self-hosted browser-profile boundary test: TEST_DATABASE_URL not set");
         return Ok(());
     };
-    crate::browser_profile::ensure_browser_profiles_table(&pool).await?;
 
     let project_id = Uuid::new_v4();
     let self_hosted_runtime_id = Uuid::new_v4();
@@ -1306,7 +1285,6 @@ async fn active_managed_cloud_runtime_can_put_and_get_browser_profile() -> anyho
         eprintln!("skipping managed-cloud browser-profile test: TEST_DATABASE_URL not set");
         return Ok(());
     };
-    crate::browser_profile::ensure_browser_profiles_table(&pool).await?;
 
     let project_id = Uuid::new_v4();
     let runtime_id = Uuid::new_v4();
@@ -1788,7 +1766,6 @@ async fn stopped_self_hosted_runtime_loses_browser_profile_capability() -> anyho
         eprintln!("skipping stopped browser-profile runtime test: TEST_DATABASE_URL not set");
         return Ok(());
     };
-    crate::browser_profile::ensure_browser_profiles_table(&pool).await?;
 
     let project_id = Uuid::new_v4();
     let runtime_id = Uuid::new_v4();
@@ -1937,6 +1914,12 @@ async fn create_runtime_spread_scope_tables(client: &tokio_postgres::Client) -> 
     client
         .batch_execute(
             "ALTER TABLE agent_jobs ADD COLUMN IF NOT EXISTS agent_role text;
+            CREATE TEMP TABLE claude_code_logins (
+                id uuid PRIMARY KEY,
+                user_id uuid NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                limit_resets_at timestamptz
+            );
             CREATE TEMP TABLE upstream_pacing (
                 upstream_key text PRIMARY KEY,
                 cooldown_until timestamptz,
@@ -2218,6 +2201,106 @@ pub(crate) async fn require_origin_test_pool_with_max_size(
         })
 }
 
+/// Runs one statement on a connection of its own from `pool`, returned as
+/// soon as it ends, and gives the number of rows it changed.
+pub(crate) async fn sql(
+    pool: &PgPool,
+    statement: &str,
+    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+) -> anyhow::Result<u64> {
+    Ok(pool.get().await?.execute(statement, params).await?)
+}
+
+/// Runs one query on a connection of its own from `pool`, and gives the first
+/// column of the one row it returns.
+pub(crate) async fn sql_one<T: tokio_postgres::types::FromSqlOwned>(
+    pool: &PgPool,
+    query: &str,
+    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+) -> anyhow::Result<T> {
+    Ok(pool
+        .get()
+        .await?
+        .query_one(query, params)
+        .await?
+        .try_get(0)?)
+}
+
+/// Polls `check` every 20 ms for up to 10 s, and gives what it first finds.
+pub(crate) async fn eventually<T, F, Fut>(what: &str, mut check: F) -> anyhow::Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Option<T>>>,
+{
+    for _ in 0..500 {
+        if let Some(found) = check().await? {
+            return Ok(found);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    anyhow::bail!("timed out waiting for {what}")
+}
+
+/// Only the controller reaches `tables`: each has row level security on, and
+/// neither browser role holds a privilege on it, whatever Supabase's default
+/// grants give a new public table.
+pub(crate) async fn assert_controller_only(pool: &PgPool, tables: &[&str]) -> anyhow::Result<()> {
+    let db = pool.get().await?;
+    for table in tables {
+        let table = format!("public.{table}");
+        let row = db
+            .query_one(
+                "select relrowsecurity from pg_class where oid=$1::text::regclass",
+                &[&table],
+            )
+            .await?;
+        assert!(row.get::<_, bool>(0), "{table} has row level security");
+        for role in ["anon", "authenticated"] {
+            let privilege: bool = db
+                .query_one(
+                    "select has_table_privilege($1,$2,'SELECT,INSERT,UPDATE,DELETE')",
+                    &[&role, &table],
+                )
+                .await?
+                .get(0);
+            assert!(
+                !privilege,
+                "{role} must not bypass the controller via {table}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Sends one request to `app` with `authorization` as its header, and returns
+/// the status and the JSON body, which is null when the body is empty or not
+/// JSON.
+pub(crate) async fn call_router(
+    app: &Router,
+    authorization: Option<&str>,
+    method: &str,
+    uri: String,
+    body: Option<serde_json::Value>,
+) -> anyhow::Result<(StatusCode, serde_json::Value)> {
+    let mut request = Request::builder().method(method).uri(uri);
+    if let Some(authorization) = authorization {
+        request = request.header(axum::http::header::AUTHORIZATION, authorization);
+    }
+    let request = match body {
+        Some(body) => request
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))?,
+        None => request.body(Body::empty())?,
+    };
+    let response = app.clone().oneshot(request).await?;
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await?;
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+    ))
+}
+
 /// Rows a shared-database test creates, deleted by [`with_shared_db_fixture`]
 /// however the test ends. Deleting an organization or a project cascades to
 /// its runtimes, leases, runtime events and tunnel grants.
@@ -2277,6 +2360,34 @@ where
     F: FnOnce(PgPool) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<()>>,
 {
+    with_table_copies(tables, "including defaults", body).await
+}
+
+/// [`with_empty_tables`] for a body that writes to the copies: each also
+/// keeps the real table's checks and indexes, its keys among them, so an
+/// upsert finds the key its `on conflict` names. No copy has a foreign key.
+///
+/// A read of every row, such as the OTA and desktop update download insights
+/// or an unfiltered device state listing, then sees only the rows the body
+/// wrote.
+pub(crate) async fn with_empty_keyed_tables<F, Fut>(tables: &[&str], body: F) -> anyhow::Result<()>
+where
+    F: FnOnce(PgPool) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<()>>,
+{
+    with_table_copies(tables, "including all", body).await
+}
+
+/// Makes each copy as `like public.<table> <like_options>`.
+async fn with_table_copies<F, Fut>(
+    tables: &[&str],
+    like_options: &str,
+    body: F,
+) -> anyhow::Result<()>
+where
+    F: FnOnce(PgPool) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<()>>,
+{
     use futures_util::FutureExt;
 
     // Creates the shared schema the copies are made from.
@@ -2288,7 +2399,7 @@ where
     let mut statements = vec![format!("create schema {schema}")];
     for table in tables {
         statements.push(format!(
-            "create table {schema}.{table} (like public.{table} including defaults)"
+            "create table {schema}.{table} (like public.{table} {like_options})"
         ));
     }
     client.batch_execute(&statements.join("; ")).await?;
@@ -10151,6 +10262,27 @@ async fn event_stream_hides_private_runtime_lifecycle_from_project_teammates() -
     Ok(())
 }
 
+/// Whom a message `sender` writes into `conversation_id` notifies: the
+/// recipient query the notification outbox's producer runs in the message's
+/// own transaction (`notification_conversation_recipients`).
+async fn notification_outbox_recipients(
+    pool: &PgPool,
+    conversation_id: &Uuid,
+    sender: &Uuid,
+) -> anyhow::Result<Vec<Uuid>> {
+    let mut recipients: Vec<Uuid> = pool
+        .get()
+        .await?
+        .query_one(
+            "select public.notification_conversation_recipients($1, $2)",
+            &[conversation_id, sender],
+        )
+        .await?
+        .get(0);
+    recipients.sort();
+    Ok(recipients)
+}
+
 #[tokio::test]
 async fn notification_inbox_and_push_recipients_require_current_project_access(
 ) -> anyhow::Result<()> {
@@ -10226,25 +10358,10 @@ async fn notification_inbox_and_push_recipients_require_current_project_access(
     let state = build_test_state(pool.clone(), config);
     let app = crate::notifications::router().with_state(state);
 
-    let recipients_before = {
-        let mut connection = pool.get().await?;
-        let transaction = connection.transaction().await?;
-        let conversation =
-            crate::conversations::load_conversation_record(&transaction, &conversation_id)
-                .await
-                .map_err(|error| {
-                    controller_error("load notification conversation before revocation", error)
-                })?;
-        let recipients = crate::notifications::load_notification_recipients(
-            &transaction,
-            &conversation,
-            Some(owner_user_id),
-        )
-        .await?;
-        transaction.commit().await?;
-        recipients
-    };
-    assert_eq!(recipients_before, vec![revoked_user_id]);
+    assert_eq!(
+        notification_outbox_recipients(&pool, &conversation_id, &owner_user_id).await?,
+        vec![revoked_user_id]
+    );
 
     let inbox_before = app
         .clone()
@@ -10281,25 +10398,12 @@ async fn notification_inbox_and_push_recipients_require_current_project_access(
             .await?;
     }
 
-    let recipients_after = {
-        let mut connection = pool.get().await?;
-        let transaction = connection.transaction().await?;
-        let conversation =
-            crate::conversations::load_conversation_record(&transaction, &conversation_id)
-                .await
-                .map_err(|error| {
-                    controller_error("load notification conversation after revocation", error)
-                })?;
-        let recipients = crate::notifications::load_notification_recipients(
-            &transaction,
-            &conversation,
-            Some(owner_user_id),
-        )
-        .await?;
-        transaction.commit().await?;
-        recipients
-    };
-    assert!(recipients_after.is_empty());
+    assert!(
+        notification_outbox_recipients(&pool, &conversation_id, &owner_user_id)
+            .await?
+            .is_empty(),
+        "a stale participant row must not make a revoked member a push recipient"
+    );
 
     let inbox_after = app
         .oneshot(
@@ -10631,7 +10735,9 @@ async fn tunnel_routes_issue_list_revoke() -> anyhow::Result<()> {
         crate::state::ProviderRegistry::new(provider_configs, "default".to_string());
     let http_client = reqwest::Client::new();
     let tunnel_broker: DynTunnelBroker = Arc::new(StubTunnelBroker::default());
-    let ota_registry = test_ota_registry(&config);
+    let ota_registry = crate::ota::OtaRegistry::new_postgres(pool.clone());
+    let desktop_update_registry =
+        crate::desktop_updates::DesktopUpdateRegistry::new_postgres(pool.clone());
     let state = AppState {
         config: config.clone(),
         pool: pool.clone(),
@@ -10649,7 +10755,7 @@ async fn tunnel_routes_issue_list_revoke() -> anyhow::Result<()> {
         tunnel_broker: Some(tunnel_broker.clone()),
         device_auth_sessions: crate::device_auth::DeviceAuthRegistry::new(),
         ota_registry,
-        desktop_update_registry: crate::desktop_updates::DesktopUpdateRegistry::new_in_memory(),
+        desktop_update_registry,
         credential_refresh_locks: crate::state::CredentialRefreshLocks::new(),
         runtime_drain: crate::runtime::RuntimeDrainState::default(),
     };
@@ -11616,7 +11722,9 @@ async fn hosted_runtime_sweep_burns_credits() -> anyhow::Result<()> {
     provider_configs.insert("instafy-cloud".to_string(), instafy_cloud_provider.clone());
     let provider_registry =
         crate::state::ProviderRegistry::new(provider_configs, "default".to_string());
-    let ota_registry = test_ota_registry(&config);
+    let ota_registry = crate::ota::OtaRegistry::new_postgres(pool.clone());
+    let desktop_update_registry =
+        crate::desktop_updates::DesktopUpdateRegistry::new_postgres(pool.clone());
 
     let state = AppState {
         config,
@@ -11635,7 +11743,7 @@ async fn hosted_runtime_sweep_burns_credits() -> anyhow::Result<()> {
         tunnel_broker: None,
         device_auth_sessions: crate::device_auth::DeviceAuthRegistry::new(),
         ota_registry,
-        desktop_update_registry: crate::desktop_updates::DesktopUpdateRegistry::new_in_memory(),
+        desktop_update_registry,
         credential_refresh_locks: crate::state::CredentialRefreshLocks::new(),
         runtime_drain: crate::runtime::RuntimeDrainState::default(),
     };
@@ -11794,7 +11902,9 @@ async fn tunnel_broker_acl_hook_burns_credits() -> anyhow::Result<()> {
     );
     let provider_registry =
         crate::state::ProviderRegistry::new(provider_configs, "default".to_string());
-    let ota_registry = test_ota_registry(&config);
+    let ota_registry = crate::ota::OtaRegistry::new_postgres(pool.clone());
+    let desktop_update_registry =
+        crate::desktop_updates::DesktopUpdateRegistry::new_postgres(pool.clone());
     let state = AppState {
         config,
         pool: pool.clone(),
@@ -11812,7 +11922,7 @@ async fn tunnel_broker_acl_hook_burns_credits() -> anyhow::Result<()> {
         tunnel_broker: None,
         device_auth_sessions: crate::device_auth::DeviceAuthRegistry::new(),
         ota_registry,
-        desktop_update_registry: crate::desktop_updates::DesktopUpdateRegistry::new_in_memory(),
+        desktop_update_registry,
         credential_refresh_locks: crate::state::CredentialRefreshLocks::new(),
         runtime_drain: crate::runtime::RuntimeDrainState::default(),
     };
@@ -12017,7 +12127,9 @@ async fn tunnel_request_burns_credits_when_not_using_broker_hook() -> anyhow::Re
     );
     let provider_registry =
         crate::state::ProviderRegistry::new(provider_configs, "default".to_string());
-    let ota_registry = test_ota_registry(&config);
+    let ota_registry = crate::ota::OtaRegistry::new_postgres(pool.clone());
+    let desktop_update_registry =
+        crate::desktop_updates::DesktopUpdateRegistry::new_postgres(pool.clone());
     let tunnel_broker: DynTunnelBroker = Arc::new(StubTunnelBroker::default());
     let state = AppState {
         config,
@@ -12036,7 +12148,7 @@ async fn tunnel_request_burns_credits_when_not_using_broker_hook() -> anyhow::Re
         tunnel_broker: Some(tunnel_broker.clone()),
         device_auth_sessions: crate::device_auth::DeviceAuthRegistry::new(),
         ota_registry,
-        desktop_update_registry: crate::desktop_updates::DesktopUpdateRegistry::new_in_memory(),
+        desktop_update_registry,
         credential_refresh_locks: crate::state::CredentialRefreshLocks::new(),
         runtime_drain: crate::runtime::RuntimeDrainState::default(),
     };
@@ -12159,7 +12271,9 @@ async fn tunnel_request_rejects_insufficient_credits_without_reporting_a_burn_fa
     );
     let provider_registry =
         crate::state::ProviderRegistry::new(provider_configs, "default".to_string());
-    let ota_registry = test_ota_registry(&config);
+    let ota_registry = crate::ota::OtaRegistry::new_postgres(pool.clone());
+    let desktop_update_registry =
+        crate::desktop_updates::DesktopUpdateRegistry::new_postgres(pool.clone());
     let tunnel_broker: DynTunnelBroker = Arc::new(StubTunnelBroker::default());
     let state = AppState {
         config,
@@ -12178,7 +12292,7 @@ async fn tunnel_request_rejects_insufficient_credits_without_reporting_a_burn_fa
         tunnel_broker: Some(tunnel_broker.clone()),
         device_auth_sessions: crate::device_auth::DeviceAuthRegistry::new(),
         ota_registry,
-        desktop_update_registry: crate::desktop_updates::DesktopUpdateRegistry::new_in_memory(),
+        desktop_update_registry,
         credential_refresh_locks: crate::state::CredentialRefreshLocks::new(),
         runtime_drain: crate::runtime::RuntimeDrainState::default(),
     };
@@ -12252,8 +12366,9 @@ async fn post_commit_receipt_emits_workspace_commit_event() -> anyhow::Result<()
         let connection = pool.get().await?;
         connection
             .execute(
-                "INSERT INTO projects (id, project_type, status) VALUES ($1, 'customer', 'active')",
-                &[&project_id],
+                "INSERT INTO projects (id, project_type, status, owner_user_id)
+                 VALUES ($1, 'customer', 'active', $2)",
+                &[&project_id, &user_id],
             )
             .await?;
         connection
@@ -12319,7 +12434,9 @@ async fn post_commit_receipt_emits_workspace_commit_event() -> anyhow::Result<()
     );
     let provider_registry =
         crate::state::ProviderRegistry::new(provider_configs, "default".to_string());
-    let ota_registry = test_ota_registry(&config);
+    let ota_registry = crate::ota::OtaRegistry::new_postgres(pool.clone());
+    let desktop_update_registry =
+        crate::desktop_updates::DesktopUpdateRegistry::new_postgres(pool.clone());
 
     let state = AppState {
         config,
@@ -12338,7 +12455,7 @@ async fn post_commit_receipt_emits_workspace_commit_event() -> anyhow::Result<()
         tunnel_broker: None,
         device_auth_sessions: crate::device_auth::DeviceAuthRegistry::new(),
         ota_registry,
-        desktop_update_registry: crate::desktop_updates::DesktopUpdateRegistry::new_in_memory(),
+        desktop_update_registry,
         credential_refresh_locks: crate::state::CredentialRefreshLocks::new(),
         runtime_drain: crate::runtime::RuntimeDrainState::default(),
     };
@@ -12404,6 +12521,7 @@ async fn post_commit_receipt_emits_workspace_commit_event() -> anyhow::Result<()
     assert_eq!(rev, "rev-123");
 
     cleanup_origin_project(&pool, &project_id).await?;
+    cleanup_test_user(&pool, &user_id).await?;
 
     Ok(())
 }
@@ -12668,6 +12786,28 @@ async fn agent_lease_requires_signed_runtime_identity_before_claiming_private_jo
         anyhow::ensure!(body["jobs"][0]["payload"]["conversation_history"]
             .to_string()
             .contains("private-lease-history-marker"));
+        // Every lease of a conversation's job says which browser turns its
+        // building thread has not read yet: none here.
+        anyhow::ensure!(
+            body["jobs"][0]["payload"]["browser_turns_since"] == json!([]),
+            "{body}"
+        );
+        anyhow::ensure!(
+            body["jobs"][0]["payload"]["browser_turns_since_earlier_left_out"] == json!(false),
+            "{body}"
+        );
+        // And that this controller reads the note of a browser turn that
+        // posted no words as its reply, so such a turn may post none.
+        anyhow::ensure!(
+            body["jobs"][0]["payload"]["browser_hand_back_reads_note"] == json!(true),
+            "{body}"
+        );
+        // And that it hands back a browser turn a person's answer to a step's
+        // prompt ended, so such a turn may end as any finished turn.
+        anyhow::ensure!(
+            body["jobs"][0]["payload"]["browser_hand_back_after_a_prompt"] == json!(true),
+            "{body}"
+        );
         let row = pool
             .get()
             .await?
@@ -13502,7 +13642,13 @@ async fn lease_next_agent_job_leases_queued_work() -> anyhow::Result<()> {
                 active_input_ready_expires_at timestamptz,
                 active_input_ready_turn_id text,
                 created_at timestamptz NOT NULL DEFAULT now(),
-                updated_at timestamptz NOT NULL DEFAULT now()
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                trigger_received_at timestamptz,
+                grant_ids uuid[],
+                engine text,
+                claude_code_login_ids uuid[],
+                claude_code_login_id uuid,
+                after_job_ids uuid[]
             );",
         )
         .await?;
@@ -13568,6 +13714,209 @@ async fn lease_next_agent_job_leases_queued_work() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A queued job that a Stop cancels while a lease waits for its row is not leased. The lease
+/// picks its job from its statement's snapshot, where the job is still queued, and waits for the
+/// Stop's lock on its row; once the Stop commits, the job is cancelled. The lease used to take it
+/// anyway, and its machine ran the turn the person had stopped.
+#[tokio::test]
+async fn a_job_a_stop_cancels_while_a_lease_waits_is_not_leased() -> anyhow::Result<()> {
+    let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+        eprintln!("skipping lease race test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    // Tables of their own, which the Stop's session and the lease's both see.
+    let schema = format!("lease_race_{}", Uuid::new_v4().simple());
+    async fn connect(
+        url: &str,
+        schema: &str,
+    ) -> anyhow::Result<(
+        tokio_postgres::Client,
+        JoinHandle<Result<(), tokio_postgres::Error>>,
+    )> {
+        let (client, connection) = tokio_postgres::connect(url, NoTls).await?;
+        let driver = tokio::spawn(connection);
+        client
+            .batch_execute(&format!("SET search_path TO {schema}"))
+            .await?;
+        Ok((client, driver))
+    }
+    let (setup, setup_driver) = connect(&url, &schema).await?;
+    setup
+        .batch_execute(&format!(
+            "CREATE SCHEMA {schema};
+            SET search_path TO {schema};
+            CREATE TABLE agent_jobs (
+                id uuid PRIMARY KEY,
+                project_id uuid NOT NULL,
+                run_id uuid,
+                prompt_id uuid,
+                session_id uuid,
+                conversation_id uuid,
+                intent text,
+                credential_id uuid,
+                status text NOT NULL,
+                outcome text,
+                payload jsonb NOT NULL,
+                priority integer NOT NULL DEFAULT 100,
+                lease_attempts integer NOT NULL DEFAULT 0,
+                leased_at timestamptz,
+                lease_expires_at timestamptz,
+                leased_by_runtime_id uuid,
+                heartbeat_at timestamptz,
+                target_runtime_id uuid,
+                active_input_ready_runtime_id uuid,
+                active_input_ready_expires_at timestamptz,
+                active_input_ready_turn_id text,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                completed_at timestamptz,
+                trigger_received_at timestamptz,
+                grant_ids uuid[],
+                agent_role text,
+                engine text,
+                claude_code_login_ids uuid[],
+                claude_code_login_id uuid,
+                after_job_ids uuid[]
+            );
+            CREATE TABLE claude_code_logins (
+                id uuid PRIMARY KEY,
+                user_id uuid NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                limit_resets_at timestamptz
+            );
+            CREATE TABLE upstream_pacing (
+                upstream_key text PRIMARY KEY,
+                cooldown_until timestamptz,
+                ceiling double precision NOT NULL,
+                last_rate_limited_at timestamptz NOT NULL,
+                decreased_at timestamptz NOT NULL,
+                updated_at timestamptz NOT NULL DEFAULT now()
+            );
+            CREATE TABLE project_multi_agent_settings (
+                project_id uuid PRIMARY KEY,
+                max_agents_per_plan integer NOT NULL DEFAULT 64,
+                max_concurrent_agents integer NOT NULL DEFAULT 8,
+                max_native_subagents integer NOT NULL DEFAULT 3
+            );
+            CREATE TABLE runtimes (
+                id uuid PRIMARY KEY,
+                project_id uuid NOT NULL,
+                provider text NOT NULL DEFAULT 'instafy-cloud',
+                status text NOT NULL,
+                capabilities jsonb NOT NULL DEFAULT '{{}}'::jsonb,
+                active_lease_id uuid,
+                last_seen_at timestamptz DEFAULT now()
+            );
+            CREATE TABLE runtime_leases (
+                id uuid PRIMARY KEY,
+                metadata jsonb,
+                released_at timestamptz
+            );"
+        ))
+        .await?;
+
+    let outcome = async {
+        let project_id = Uuid::new_v4();
+        let runtime_id = Uuid::new_v4();
+        let job_id = Uuid::new_v4();
+        setup
+            .execute(
+                "INSERT INTO agent_jobs (id, project_id, status, payload)
+                 VALUES ($1, $2, 'queued', $3)",
+                &[
+                    &job_id,
+                    &project_id,
+                    &PgJson(json!({ "prompt_text": "test" })),
+                ],
+            )
+            .await?;
+
+        // The Stop has cancelled the job and not committed yet.
+        let (mut stopper, stopper_driver) = connect(&url, &schema).await?;
+        let stop = stopper.transaction().await?;
+        let stopper_pid: i32 = stop.query_one("select pg_backend_pid()", &[]).await?.get(0);
+        stop.execute(
+            "UPDATE agent_jobs SET status = 'canceled', outcome = 'canceled', completed_at = now()
+             WHERE id = $1 AND status IN ('queued', 'leased')",
+            &[&job_id],
+        )
+        .await?;
+
+        // A machine's lease starts meanwhile, and waits for the Stop.
+        let (mut leaser, leaser_driver) = connect(&url, &schema).await?;
+        let lease = tokio::spawn(async move {
+            let transaction = leaser.transaction().await?;
+            let leased = agent::lease_next_agent_job(
+                &transaction,
+                &project_id,
+                Some(&runtime_id),
+                120,
+                true,
+                false,
+                false,
+                false,
+                None,
+                None,
+                false,
+            )
+            .await
+            .map_err(|error| controller_error("lease job", error))?;
+            transaction.commit().await?;
+            drop(leaser);
+            leaser_driver.abort();
+            anyhow::Ok(leased.map(|job| job.id))
+        });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let waiting: i64 = stop
+                .query_one(
+                    "select count(*) from pg_stat_activity where $1 = any(pg_blocking_pids(pid))",
+                    &[&stopper_pid],
+                )
+                .await?
+                .get(0);
+            if waiting > 0 || lease.is_finished() {
+                break;
+            }
+            anyhow::ensure!(
+                tokio::time::Instant::now() < deadline,
+                "the lease never reached the job"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        stop.commit().await?;
+        drop(stopper);
+        stopper_driver.abort();
+
+        // Checked without a panic, so the schema goes either way.
+        let leased = lease.await??;
+        anyhow::ensure!(
+            leased.is_none(),
+            "the lease took the stopped job: {leased:?}"
+        );
+        let row = setup
+            .query_one(
+                "SELECT status, leased_by_runtime_id FROM agent_jobs WHERE id = $1",
+                &[&job_id],
+            )
+            .await?;
+        let status: String = row.get("status");
+        let leased_by: Option<Uuid> = row.get("leased_by_runtime_id");
+        anyhow::ensure!(
+            status == "canceled" && leased_by.is_none(),
+            "the stopped job is {status}, leased by {leased_by:?}"
+        );
+        anyhow::Ok(())
+    }
+    .await;
+    let cleanup = setup
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .await;
+    drop(setup);
+    setup_driver.abort();
+    outcome.and(cleanup.map_err(anyhow::Error::from))
+}
+
 #[tokio::test]
 async fn lease_next_agent_job_can_filter_for_read_only_batches() -> anyhow::Result<()> {
     let Some((mut client, connection_handle)) = connect_test_db().await? else {
@@ -13600,7 +13949,13 @@ async fn lease_next_agent_job_can_filter_for_read_only_batches() -> anyhow::Resu
                 active_input_ready_expires_at timestamptz,
                 active_input_ready_turn_id text,
                 created_at timestamptz NOT NULL DEFAULT now(),
-                updated_at timestamptz NOT NULL DEFAULT now()
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                trigger_received_at timestamptz,
+                grant_ids uuid[],
+                engine text,
+                claude_code_login_ids uuid[],
+                claude_code_login_id uuid,
+                after_job_ids uuid[]
             );",
         )
         .await?;
@@ -13709,7 +14064,13 @@ async fn lease_next_agent_job_scopes_read_only_batch_to_same_team_group() -> any
                 active_input_ready_expires_at timestamptz,
                 active_input_ready_turn_id text,
                 created_at timestamptz NOT NULL DEFAULT now(),
-                updated_at timestamptz NOT NULL DEFAULT now()
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                trigger_received_at timestamptz,
+                grant_ids uuid[],
+                engine text,
+                claude_code_login_ids uuid[],
+                claude_code_login_id uuid,
+                after_job_ids uuid[]
             );",
         )
         .await?;
@@ -13817,7 +14178,13 @@ async fn lease_next_agent_job_can_lease_runtime_spread_jobs_when_preference_pinn
                 active_input_ready_expires_at timestamptz,
                 active_input_ready_turn_id text,
                 created_at timestamptz NOT NULL DEFAULT now(),
-                updated_at timestamptz NOT NULL DEFAULT now()
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                trigger_received_at timestamptz,
+                grant_ids uuid[],
+                engine text,
+                claude_code_login_ids uuid[],
+                claude_code_login_id uuid,
+                after_job_ids uuid[]
             );",
         )
         .await?;
@@ -13923,7 +14290,13 @@ async fn lease_next_agent_job_isolates_personal_browser_runtimes_and_jobs() -> a
                 active_input_ready_expires_at timestamptz,
                 active_input_ready_turn_id text,
                 created_at timestamptz NOT NULL DEFAULT now(),
-                updated_at timestamptz NOT NULL DEFAULT now()
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                trigger_received_at timestamptz,
+                grant_ids uuid[],
+                engine text,
+                claude_code_login_ids uuid[],
+                claude_code_login_id uuid,
+                after_job_ids uuid[]
             );",
         )
         .await?;
@@ -14211,7 +14584,13 @@ async fn lease_next_agent_job_never_spreads_shared_browser_work_off_target() -> 
                 active_input_ready_expires_at timestamptz,
                 active_input_ready_turn_id text,
                 created_at timestamptz NOT NULL DEFAULT now(),
-                updated_at timestamptz NOT NULL DEFAULT now()
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                trigger_received_at timestamptz,
+                grant_ids uuid[],
+                engine text,
+                claude_code_login_ids uuid[],
+                claude_code_login_id uuid,
+                after_job_ids uuid[]
             );",
         )
         .await?;
@@ -14320,9 +14699,21 @@ async fn lease_next_agent_job_scopes_grouped_runtime_spread_to_plan_runtimes() -
                 active_input_ready_expires_at timestamptz,
                 active_input_ready_turn_id text,
                 created_at timestamptz NOT NULL DEFAULT now(),
-                updated_at timestamptz NOT NULL DEFAULT now()
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                trigger_received_at timestamptz,
+                grant_ids uuid[],
+                engine text,
+                claude_code_login_ids uuid[],
+                claude_code_login_id uuid,
+                after_job_ids uuid[]
             );
             ALTER TABLE agent_jobs ADD COLUMN agent_role text;
+            CREATE TEMP TABLE claude_code_logins (
+                id uuid PRIMARY KEY,
+                user_id uuid NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                limit_resets_at timestamptz
+            );
             CREATE TEMP TABLE upstream_pacing (
                 upstream_key text PRIMARY KEY,
                 cooldown_until timestamptz,
@@ -14487,7 +14878,13 @@ async fn lease_next_agent_job_yields_spread_group_to_unused_group_runtime() -> a
                 active_input_ready_expires_at timestamptz,
                 active_input_ready_turn_id text,
                 created_at timestamptz NOT NULL DEFAULT now(),
-                updated_at timestamptz NOT NULL DEFAULT now()
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                trigger_received_at timestamptz,
+                grant_ids uuid[],
+                engine text,
+                claude_code_login_ids uuid[],
+                claude_code_login_id uuid,
+                after_job_ids uuid[]
             );",
         )
         .await?;
@@ -14659,7 +15056,13 @@ async fn lease_next_agent_job_batches_exact_write_scoped_siblings() -> anyhow::R
                 active_input_ready_expires_at timestamptz,
                 active_input_ready_turn_id text,
                 created_at timestamptz NOT NULL DEFAULT now(),
-                updated_at timestamptz NOT NULL DEFAULT now()
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                trigger_received_at timestamptz,
+                grant_ids uuid[],
+                engine text,
+                claude_code_login_ids uuid[],
+                claude_code_login_id uuid,
+                after_job_ids uuid[]
             );",
         )
         .await?;
@@ -14799,7 +15202,13 @@ async fn lease_next_agent_job_excludes_runtime_spread_jobs_from_secondary_batch_
                 active_input_ready_expires_at timestamptz,
                 active_input_ready_turn_id text,
                 created_at timestamptz NOT NULL DEFAULT now(),
-                updated_at timestamptz NOT NULL DEFAULT now()
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                trigger_received_at timestamptz,
+                grant_ids uuid[],
+                engine text,
+                claude_code_login_ids uuid[],
+                claude_code_login_id uuid,
+                after_job_ids uuid[]
             );",
         )
         .await?;
@@ -14882,7 +15291,13 @@ async fn lease_next_agent_job_skips_runtime_spread_when_runtime_is_busy() -> any
                 active_input_ready_expires_at timestamptz,
                 active_input_ready_turn_id text,
                 created_at timestamptz NOT NULL DEFAULT now(),
-                updated_at timestamptz NOT NULL DEFAULT now()
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                trigger_received_at timestamptz,
+                grant_ids uuid[],
+                engine text,
+                claude_code_login_ids uuid[],
+                claude_code_login_id uuid,
+                after_job_ids uuid[]
             );",
         )
         .await?;
@@ -15270,6 +15685,7 @@ async fn post_origin_register_upserts_origin() -> anyhow::Result<()> {
     // signed runtime identity; callers may not select a separate origin UUID.
     let origin_id = runtime_id;
     let owner_user_id = Uuid::new_v4();
+    ensure_test_user(&pool, &owner_user_id).await?;
     let capabilities = json!({
         "_instafySelfHostedAccess": {
             "mode": "private",
@@ -15281,8 +15697,9 @@ async fn post_origin_register_upserts_origin() -> anyhow::Result<()> {
         let connection = pool.get().await?;
         connection
             .execute(
-                "INSERT INTO projects (id, project_type, status) VALUES ($1, 'customer', 'active')",
-                &[&project_id],
+                "INSERT INTO projects (id, project_type, status, owner_user_id)
+                 VALUES ($1, 'customer', 'active', $2)",
+                &[&project_id, &owner_user_id],
             )
             .await?;
         connection
@@ -15318,7 +15735,9 @@ async fn post_origin_register_upserts_origin() -> anyhow::Result<()> {
     );
     let provider_registry =
         crate::state::ProviderRegistry::new(provider_configs, "default".to_string());
-    let ota_registry = test_ota_registry(&config);
+    let ota_registry = crate::ota::OtaRegistry::new_postgres(pool.clone());
+    let desktop_update_registry =
+        crate::desktop_updates::DesktopUpdateRegistry::new_postgres(pool.clone());
 
     let state = AppState {
         config,
@@ -15337,7 +15756,7 @@ async fn post_origin_register_upserts_origin() -> anyhow::Result<()> {
         tunnel_broker: None,
         device_auth_sessions: crate::device_auth::DeviceAuthRegistry::new(),
         ota_registry,
-        desktop_update_registry: crate::desktop_updates::DesktopUpdateRegistry::new_in_memory(),
+        desktop_update_registry,
         credential_refresh_locks: crate::state::CredentialRefreshLocks::new(),
         runtime_drain: crate::runtime::RuntimeDrainState::default(),
     };
@@ -15479,6 +15898,7 @@ async fn post_origin_register_upserts_origin() -> anyhow::Result<()> {
     assert_eq!(binding.get::<_, String>("status"), "online");
 
     cleanup_origin_project(&pool, &project_id).await?;
+    cleanup_test_user(&pool, &owner_user_id).await?;
 
     Ok(())
 }
@@ -15690,7 +16110,9 @@ async fn post_origin_register_updates_origin_instance_state() -> anyhow::Result<
     );
     let provider_registry =
         crate::state::ProviderRegistry::new(provider_configs, "default".to_string());
-    let ota_registry = test_ota_registry(&config);
+    let ota_registry = crate::ota::OtaRegistry::new_postgres(pool.clone());
+    let desktop_update_registry =
+        crate::desktop_updates::DesktopUpdateRegistry::new_postgres(pool.clone());
     let state = AppState {
         config,
         pool: pool.clone(),
@@ -15708,7 +16130,7 @@ async fn post_origin_register_updates_origin_instance_state() -> anyhow::Result<
         tunnel_broker: None,
         device_auth_sessions: crate::device_auth::DeviceAuthRegistry::new(),
         ota_registry,
-        desktop_update_registry: crate::desktop_updates::DesktopUpdateRegistry::new_in_memory(),
+        desktop_update_registry,
         credential_refresh_locks: crate::state::CredentialRefreshLocks::new(),
         runtime_drain: crate::runtime::RuntimeDrainState::default(),
     };
@@ -15783,304 +16205,6 @@ async fn post_origin_register_updates_origin_instance_state() -> anyhow::Result<
     Ok(())
 }
 
-// Superseded contract: this test asserts the pre-collaboration desktop
-// origin-register flow (arbitrary origin_id != runtime_id, subject "origin.test",
-// 401 on a second UUID). origin/main's shipped shared-browser hardening rebound
-// origin-register to origin_id == runtime_id + controller-attested owner subjects
-// + active-lease binding, and returns 403 on rebinding. The new contract is
-// covered by post_origin_register_upserts_origin; this test needs the
-// shared-browser author to reconcile the desktop-instance-claim path against it.
-#[ignore = "superseded desktop origin-register contract; reconcile with origin/main shared-browser hardening"]
-#[tokio::test]
-async fn post_origin_register_claims_unassigned_desktop_instance_once() -> anyhow::Result<()> {
-    let Some(pool) = setup_origin_test_pool().await? else {
-        eprintln!("skipping origin register test: TEST_DATABASE_URL not set");
-        return Ok(());
-    };
-
-    use axum::http::{HeaderMap, HeaderValue};
-
-    let project_id = Uuid::new_v4();
-    let assignment_id = Uuid::new_v4();
-    let origin_id = Uuid::new_v4();
-    let runtime_id = Uuid::new_v4();
-    let lease_id = Uuid::new_v4();
-    let tunnel_grant_id = Uuid::new_v4();
-    let tunnel_endpoint = format!("https://origin-{runtime_id}.example.test");
-    let tunnel_hostname = format!("origin-{runtime_id}.example.test");
-
-    {
-        let connection = pool.get().await?;
-        connection
-            .execute(
-                "INSERT INTO projects (id, project_type, status) VALUES ($1, 'customer', 'active')",
-                &[&project_id],
-            )
-            .await?;
-        connection
-            .execute(
-                "INSERT INTO runtimes (id, project_id, provider, status, idle_ttl_seconds, last_seen_at)
-                 VALUES ($1, $2, 'runtime', 'ready', 600, now())",
-                &[&runtime_id, &project_id],
-            )
-            .await?;
-        connection
-            .execute(
-                "INSERT INTO runtime_leases (id, project_id, runtime_id, status, requested_at, launched_at)
-                 VALUES ($1, $2, $3, 'active', now(), now())",
-                &[&lease_id, &project_id, &runtime_id],
-            )
-            .await?;
-        connection
-            .execute(
-                "INSERT INTO origin_instances
-                   (id, project_id, runtime_id, lease_id, required, mode, status, protocols, metadata)
-                 VALUES ($1, $2, $3, $4, true, 'desktop', 'requested',
-                         ARRAY['http']::text[], '{}'::jsonb)",
-                &[&assignment_id, &project_id, &runtime_id, &lease_id],
-            )
-            .await?;
-        connection
-            .execute(
-                "INSERT INTO runtime_tunnel_grants
-                   (id, project_id, runtime_id, runtime_lease_id, provider, tunnel_id,
-                    hostname, url, status, expires_at, metadata)
-                 VALUES ($1, $2, $3, $4, 'self_hosted', $5, $6, $7, 'active',
-                         now() + interval '10 minutes', '{}'::jsonb)",
-                &[
-                    &tunnel_grant_id,
-                    &project_id,
-                    &runtime_id,
-                    &lease_id,
-                    &format!("test-{runtime_id}"),
-                    &tunnel_hostname,
-                    &tunnel_endpoint,
-                ],
-            )
-            .await?;
-    }
-
-    let mut config = build_app_config(
-        test_origin_private_key(),
-        test_origin_public_key(),
-        "test-origin-key",
-    );
-    config.dev_mode = false;
-    let mut provider_configs = HashMap::new();
-    provider_configs.insert(
-        "default".to_string(),
-        RuntimeProviderConfig {
-            id: "default".to_string(),
-            display_name: "Default".to_string(),
-            kind: "noop".to_string(),
-            owner_org_id: None,
-            allowed_org_ids: vec![],
-            endpoint: None,
-            auth_token: None,
-            metadata: None,
-        },
-    );
-    let provider_registry =
-        crate::state::ProviderRegistry::new(provider_configs, "default".to_string());
-    let ota_registry = test_ota_registry(&config);
-    let state = AppState {
-        config,
-        pool: pool.clone(),
-        rate_limiter: RateLimiter::new(),
-        connection_limiter: ConnectionLimiter::new(),
-        events: crate::state::EventHub::new(),
-        follow: crate::previews::FollowHub::detached(),
-        http_client: reqwest::Client::new(),
-        origin_proxy_client: reqwest::Client::new(),
-        runtime_activity: crate::state::RuntimeActivityTracker::new(150),
-        local_workspaces: crate::state::LocalWorkspaceRegistry::new(),
-        runtime_preferences: crate::state::RuntimePreferenceRegistry::new(),
-        runtime_resource_usage: crate::state::RuntimeResourceUsageRegistry::new(),
-        provider_registry,
-        tunnel_broker: None,
-        device_auth_sessions: crate::device_auth::DeviceAuthRegistry::new(),
-        ota_registry,
-        desktop_update_registry: crate::desktop_updates::DesktopUpdateRegistry::new_in_memory(),
-        credential_refresh_locks: crate::state::CredentialRefreshLocks::new(),
-        runtime_drain: crate::runtime::RuntimeDrainState::default(),
-    };
-
-    let token = mint_scoped_token(
-        &state.config,
-        ScopedTokenRequest {
-            audience: runtime_id.to_string(),
-            subject: "origin.test".to_string(),
-            project_id: project_id.to_string(),
-            origin_id: None,
-            runtime_id: Some(runtime_id.to_string()),
-            protocol: None,
-            scopes: vec!["origin.register".to_string(), "origin.presence".to_string()],
-            lease_id: Some(lease_id.to_string()),
-            run_id: None,
-            prefer_runtime: None,
-            ttl_seconds: None,
-        },
-    )
-    .expect("mint origin register token");
-
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        axum::http::header::AUTHORIZATION,
-        HeaderValue::from_str(&format!("Bearer {}", token.token)).unwrap(),
-    );
-
-    let request = OriginRegisterBody {
-        project_id: project_id.to_string(),
-        origin_id: origin_id.to_string(),
-        mode: Some("desktop".to_string()),
-        endpoint: tunnel_endpoint.clone(),
-        protocols: Some(vec!["HTTP".to_string()]),
-        region: None,
-        device_id: None,
-        metadata: None,
-    };
-
-    let _response = post_origin_register(
-        axum::extract::State(state.clone()),
-        headers.clone(),
-        AxumJson(request),
-    )
-    .await
-    .expect("origin register response");
-
-    let row = {
-        let connection = pool.get().await?;
-        connection
-            .query_one(
-                "SELECT status, endpoint, origin_id, protocols
-                 FROM origin_instances
-                 WHERE id = $1",
-                &[&assignment_id],
-            )
-            .await?
-    };
-
-    let status: String = row.get("status");
-    let endpoint: Option<String> = row.get("endpoint");
-    let stored_origin_id: Option<Uuid> = row.get("origin_id");
-    let stored_protocols: Vec<String> = row.get("protocols");
-
-    assert_eq!(status, "online");
-    assert_eq!(endpoint.as_deref(), Some(tunnel_endpoint.as_str()));
-    assert_eq!(stored_origin_id, Some(origin_id));
-    assert_eq!(stored_protocols, vec!["http".to_string()]);
-
-    let presence = origins::router()
-        .with_state(state.clone())
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!("/projects/{project_id}/origin/presence/beat"))
-                .header(axum::http::header::CONTENT_TYPE, "application/json")
-                .header(
-                    axum::http::header::AUTHORIZATION,
-                    format!("Bearer {}", token.token),
-                )
-                .body(Body::from(
-                    json!({ "originId": origin_id, "status": "online" }).to_string(),
-                ))?,
-        )
-        .await?;
-    assert_eq!(presence.status(), StatusCode::OK);
-
-    let rejected_origin_id = Uuid::new_v4();
-    let rejected = post_origin_register(
-        axum::extract::State(state.clone()),
-        headers,
-        AxumJson(OriginRegisterBody {
-            project_id: project_id.to_string(),
-            origin_id: rejected_origin_id.to_string(),
-            mode: Some("desktop".to_string()),
-            endpoint: tunnel_endpoint,
-            protocols: Some(vec!["http".to_string()]),
-            region: None,
-            device_id: None,
-            metadata: None,
-        }),
-    )
-    .await
-    .expect_err("runtime assignment must reject a second origin UUID");
-    assert_eq!(rejected.0, StatusCode::UNAUTHORIZED);
-
-    let rejected_origin_count: i64 = pool
-        .get()
-        .await?
-        .query_one(
-            "select count(*) from workspace_origins where id = $1",
-            &[&rejected_origin_id],
-        )
-        .await?
-        .get(0);
-    assert_eq!(rejected_origin_count, 0);
-
-    {
-        let mut connection = pool.get().await?;
-        let transaction = connection.transaction().await?;
-        runtime::release_origin_instances_for_runtime(&transaction, &runtime_id)
-            .await
-            .map_err(|error| controller_error("release runtime origin assignment", error))?;
-        transaction.commit().await?;
-    }
-    let released_row = pool
-        .get()
-        .await?
-        .query_one(
-            "select status, origin_id from origin_instances where id = $1",
-            &[&assignment_id],
-        )
-        .await?;
-    assert_eq!(released_row.get::<_, String>("status"), "released");
-    assert_eq!(
-        released_row.get::<_, Option<Uuid>>("origin_id"),
-        Some(origin_id)
-    );
-
-    let offline = origins::router()
-        .with_state(state.clone())
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!("/projects/{project_id}/origin/presence/beat"))
-                .header(axum::http::header::CONTENT_TYPE, "application/json")
-                .header(
-                    axum::http::header::AUTHORIZATION,
-                    format!("Bearer {}", token.token),
-                )
-                .body(Body::from(
-                    json!({ "originId": origin_id, "status": "offline" }).to_string(),
-                ))?,
-        )
-        .await?;
-    assert_eq!(offline.status(), StatusCode::OK);
-
-    let online_after_release = origins::router()
-        .with_state(state)
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!("/projects/{project_id}/origin/presence/beat"))
-                .header(axum::http::header::CONTENT_TYPE, "application/json")
-                .header(
-                    axum::http::header::AUTHORIZATION,
-                    format!("Bearer {}", token.token),
-                )
-                .body(Body::from(
-                    json!({ "originId": origin_id, "status": "online" }).to_string(),
-                ))?,
-        )
-        .await?;
-    assert_eq!(online_after_release.status(), StatusCode::UNAUTHORIZED);
-
-    cleanup_origin_project(&pool, &project_id).await?;
-
-    Ok(())
-}
-
 #[tokio::test]
 async fn origin_registration_rejects_reserved_missing_and_hijacked_bindings() -> anyhow::Result<()>
 {
@@ -16094,6 +16218,7 @@ async fn origin_registration_rejects_reserved_missing_and_hijacked_bindings() ->
     let project_id = Uuid::new_v4();
     let foreign_project_id = Uuid::new_v4();
     let owner_user_id = Uuid::new_v4();
+    ensure_test_user(&pool, &owner_user_id).await?;
     let private_runtime_id = Uuid::new_v4();
     let managed_runtime_id = Uuid::new_v4();
     let managed_lease_id = Uuid::new_v4();
@@ -16123,9 +16248,10 @@ async fn origin_registration_rejects_reserved_missing_and_hijacked_bindings() ->
         let connection = pool.get().await?;
         connection
             .execute(
-                "insert into projects (id, project_type, status)
-                 values ($1, 'customer', 'active'), ($2, 'customer', 'active')",
-                &[&project_id, &foreign_project_id],
+                "insert into projects (id, project_type, status, owner_user_id)
+                 values ($1, 'customer', 'active', $3::uuid),
+                        ($2, 'customer', 'active', null)",
+                &[&project_id, &foreign_project_id, &owner_user_id],
             )
             .await?;
         connection
@@ -16422,6 +16548,7 @@ async fn origin_registration_rejects_reserved_missing_and_hijacked_bindings() ->
 
     cleanup_origin_project(&pool, &project_id).await?;
     cleanup_origin_project(&pool, &foreign_project_id).await?;
+    cleanup_test_user(&pool, &owner_user_id).await?;
     Ok(())
 }
 
@@ -16452,13 +16579,24 @@ async fn concurrent_private_origin_preclaim_attempts_are_rejected() -> anyhow::R
             "ownerUserId": second_owner_id.to_string(),
         }
     }));
+    // Both owners can write the space, so a runtime's owner re-check passes
+    // and the preclaim reaches the binding check this test is about.
+    ensure_test_user(&pool, &first_owner_id).await?;
+    ensure_test_user(&pool, &second_owner_id).await?;
     {
         let connection = pool.get().await?;
         connection
             .execute(
-                "insert into projects (id, project_type, status)
-                 values ($1, 'customer', 'active')",
-                &[&project_id],
+                "insert into projects (id, project_type, status, owner_user_id)
+                 values ($1, 'customer', 'active', $2)",
+                &[&project_id, &first_owner_id],
+            )
+            .await?;
+        connection
+            .execute(
+                "insert into project_memberships (project_id, user_id, role)
+                 values ($1, $2, 'builder')",
+                &[&project_id, &second_owner_id],
             )
             .await?;
         connection
@@ -16533,18 +16671,14 @@ async fn concurrent_private_origin_preclaim_attempts_are_rejected() -> anyhow::R
         AxumJson(request),
     );
     let (first, second) = tokio::join!(first, second);
-    assert_eq!(
-        first
-            .expect_err("first arbitrary private origin preclaim must fail")
-            .0,
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        second
-            .expect_err("second arbitrary private origin preclaim must fail")
-            .0,
-        StatusCode::FORBIDDEN
-    );
+    for (label, result) in [("first", first), ("second", second)] {
+        let error = result.expect_err("an arbitrary private origin preclaim must fail");
+        assert_eq!(error.0, StatusCode::FORBIDDEN, "{label}");
+        assert_eq!(
+            error.1 .0.message, "origin id does not match the controller-bound runtime identity",
+            "{label}"
+        );
+    }
 
     {
         let connection = pool.get().await?;
@@ -16568,6 +16702,8 @@ async fn concurrent_private_origin_preclaim_attempts_are_rejected() -> anyhow::R
     }
 
     cleanup_origin_project(&pool, &project_id).await?;
+    cleanup_test_user(&pool, &first_owner_id).await?;
+    cleanup_test_user(&pool, &second_owner_id).await?;
     Ok(())
 }
 
@@ -18472,7 +18608,9 @@ async fn post_access_token_mints_signed_token_and_publishes_event() -> anyhow::R
     );
     let provider_registry =
         crate::state::ProviderRegistry::new(provider_configs, "default".to_string());
-    let ota_registry = test_ota_registry(&config);
+    let ota_registry = crate::ota::OtaRegistry::new_postgres(pool.clone());
+    let desktop_update_registry =
+        crate::desktop_updates::DesktopUpdateRegistry::new_postgres(pool.clone());
 
     let state = AppState {
         config,
@@ -18491,7 +18629,7 @@ async fn post_access_token_mints_signed_token_and_publishes_event() -> anyhow::R
         tunnel_broker: None,
         device_auth_sessions: crate::device_auth::DeviceAuthRegistry::new(),
         ota_registry,
-        desktop_update_registry: crate::desktop_updates::DesktopUpdateRegistry::new_in_memory(),
+        desktop_update_registry,
         credential_refresh_locks: crate::state::CredentialRefreshLocks::new(),
         runtime_drain: crate::runtime::RuntimeDrainState::default(),
     };
@@ -18759,7 +18897,9 @@ async fn post_access_token_recovers_stale_service_runtime_user_id() -> anyhow::R
     );
     let provider_registry =
         crate::state::ProviderRegistry::new(provider_configs, "default".to_string());
-    let ota_registry = test_ota_registry(&config);
+    let ota_registry = crate::ota::OtaRegistry::new_postgres(pool.clone());
+    let desktop_update_registry =
+        crate::desktop_updates::DesktopUpdateRegistry::new_postgres(pool.clone());
 
     let state = AppState {
         config,
@@ -18778,7 +18918,7 @@ async fn post_access_token_recovers_stale_service_runtime_user_id() -> anyhow::R
         tunnel_broker: None,
         device_auth_sessions: crate::device_auth::DeviceAuthRegistry::new(),
         ota_registry,
-        desktop_update_registry: crate::desktop_updates::DesktopUpdateRegistry::new_in_memory(),
+        desktop_update_registry,
         credential_refresh_locks: crate::state::CredentialRefreshLocks::new(),
         runtime_drain: crate::runtime::RuntimeDrainState::default(),
     };
@@ -18938,7 +19078,9 @@ async fn post_access_token_requires_managed_cloud_for_browser_runtime_origin() -
     );
     let provider_registry =
         crate::state::ProviderRegistry::new(provider_configs, "default".to_string());
-    let ota_registry = test_ota_registry(&config);
+    let ota_registry = crate::ota::OtaRegistry::new_postgres(pool.clone());
+    let desktop_update_registry =
+        crate::desktop_updates::DesktopUpdateRegistry::new_postgres(pool.clone());
 
     let state = AppState {
         config,
@@ -18957,7 +19099,7 @@ async fn post_access_token_requires_managed_cloud_for_browser_runtime_origin() -
         tunnel_broker: None,
         device_auth_sessions: crate::device_auth::DeviceAuthRegistry::new(),
         ota_registry,
-        desktop_update_registry: crate::desktop_updates::DesktopUpdateRegistry::new_in_memory(),
+        desktop_update_registry,
         credential_refresh_locks: crate::state::CredentialRefreshLocks::new(),
         runtime_drain: crate::runtime::RuntimeDrainState::default(),
     };
@@ -19246,7 +19388,9 @@ async fn post_access_token_prefers_hosted_origin_when_prefer_hosted_is_set() -> 
     );
     let provider_registry =
         crate::state::ProviderRegistry::new(provider_configs, "default".to_string());
-    let ota_registry = test_ota_registry(&config);
+    let ota_registry = crate::ota::OtaRegistry::new_postgres(pool.clone());
+    let desktop_update_registry =
+        crate::desktop_updates::DesktopUpdateRegistry::new_postgres(pool.clone());
 
     let state = AppState {
         config,
@@ -19265,7 +19409,7 @@ async fn post_access_token_prefers_hosted_origin_when_prefer_hosted_is_set() -> 
         tunnel_broker: None,
         device_auth_sessions: crate::device_auth::DeviceAuthRegistry::new(),
         ota_registry,
-        desktop_update_registry: crate::desktop_updates::DesktopUpdateRegistry::new_in_memory(),
+        desktop_update_registry,
         credential_refresh_locks: crate::state::CredentialRefreshLocks::new(),
         runtime_drain: crate::runtime::RuntimeDrainState::default(),
     };
@@ -19493,25 +19637,60 @@ fn ambient_group_dispatch_request(
     .map_err(|error| controller_error("normalize ambient group dispatch", error))
 }
 
-fn mint_agent_message_token(config: &AppConfig, project_id: &Uuid) -> anyhow::Result<String> {
-    let minted = mint_scoped_token(
-        config,
-        ScopedTokenRequest {
-            audience: project_id.to_string(),
-            subject: "agent:skill-mode-test".to_string(),
-            project_id: project_id.to_string(),
-            origin_id: None,
-            runtime_id: None,
-            protocol: None,
-            scopes: vec!["agent.message".to_string(), "agent.complete".to_string()],
-            lease_id: None,
-            run_id: None,
-            prefer_runtime: None,
-            ttl_seconds: Some(300),
-        },
+/// Leases `job_id` to its space's runtime, as `/agent/lease` leaves a job
+/// (`status = 'leased'`, `leased_by_runtime_id` that runtime), and gives that
+/// runtime's agent token: only the runtime that leased a job posts to it or
+/// ends it (docs/Self-Hosted-Runtime-Security.md). The runtime is a ready
+/// hosted one, which may lease any job of the space; the space's first lease
+/// registers it and its later leases reuse it. Nothing else of the job
+/// changes, so a job that already ended can be leased again to deliver its
+/// end twice.
+pub(crate) async fn lease_job_to_space_runtime(
+    pool: &PgPool,
+    config: &AppConfig,
+    project_id: &Uuid,
+    job_id: &Uuid,
+) -> anyhow::Result<String> {
+    const TASK_REF: &str = "agent-route-test-runtime";
+    let connection = pool.get().await?;
+    let runtime_id: Uuid = match connection
+        .query_opt(
+            "select id from runtimes where project_id = $1 and task_ref = $2",
+            &[project_id, &TASK_REF],
+        )
+        .await?
+    {
+        Some(row) => row.get(0),
+        None => {
+            let runtime_id = Uuid::new_v4();
+            connection
+                .execute(
+                    "insert into runtimes (
+                         id, project_id, provider, status, task_ref, idle_ttl_seconds,
+                         last_seen_at, capabilities
+                     ) values (
+                         $1, $2, 'instafy-cloud', 'ready', $3, 600, now(),
+                         '{\"agent\": true, \"origin\": true}'::jsonb
+                     )",
+                    &[&runtime_id, project_id, &TASK_REF],
+                )
+                .await?;
+            runtime_id
+        }
+    };
+    let leased = connection
+        .execute(
+            "update agent_jobs set status = 'leased', leased_by_runtime_id = $3
+              where id = $1 and project_id = $2",
+            &[job_id, project_id, &runtime_id],
+        )
+        .await?;
+    anyhow::ensure!(leased == 1, "the space has no job {job_id} to lease");
+    Ok(
+        crate::auth::issue_agent_token(config, project_id, &runtime_id, None, None)
+            .map_err(|error| controller_error("the space runtime's agent token", error))?
+            .token,
     )
-    .map_err(|error| controller_error("mint agent token", error))?;
-    Ok(minted.token)
 }
 
 async fn post_agent_endpoint(
@@ -19532,6 +19711,29 @@ async fn post_agent_endpoint(
         )
         .await?;
     Ok(response.status())
+}
+
+/// The notification outbox's rows about `conversation_id`, one per event and
+/// recipient: (producer key, event name, recipient). Producers write them in
+/// the transaction of the message or run they announce.
+async fn conversation_notification_rows(
+    pool: &PgPool,
+    conversation_id: &Uuid,
+) -> anyhow::Result<std::collections::BTreeSet<(String, String, Uuid)>> {
+    Ok(pool
+        .get()
+        .await?
+        .query(
+            "select e.producer_key, e.event_name, r.user_id
+               from notification_events e
+               join notification_recipients r on r.event_id = e.id
+              where e.conversation_id = $1",
+            &[conversation_id],
+        )
+        .await?
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect())
 }
 
 #[tokio::test]
@@ -19645,7 +19847,6 @@ async fn automation_silence_is_opt_in_success_only_and_keeps_runs_observable() -
         "silent-automation",
     );
     let state = build_test_state(pool.clone(), config.clone());
-    let token = mint_agent_message_token(&config, &project_id)?;
 
     // Dispatch sequentially. The scheduler itself supports concurrency, but
     // concurrently bootstrapping several default-agent rows for the same new
@@ -19754,19 +19955,15 @@ async fn automation_silence_is_opt_in_success_only_and_keeps_runs_observable() -
                 .as_str()
                 .is_some_and(|prompt| prompt.contains("Scheduled automation run")));
         }
-        if case.stream_plain_text_decline {
-            connection
-                .execute(
-                    "update agent_jobs set status = 'leased' where id = $1",
-                    &[&job_id],
-                )
-                .await?;
-        }
         drop(connection);
+        // The space's runtime runs the automation: only the runtime that
+        // leased a job posts to it or ends it.
+        let token = lease_job_to_space_runtime(&pool, &config, &project_id, &job_id).await?;
 
-        // Ignore any dispatch-time delivery attempts; the assertions below
-        // cover only the streamed/final result paths.
-        crate::notifications::take_test_push_enqueue_count(conversation_id);
+        // What the dispatch notified stays out of the completion assertion
+        // below, which covers only the final result.
+        let dispatched_notifications =
+            conversation_notification_rows(&pool, &conversation_id).await?;
 
         if case.stream_plain_text_decline {
             let status = post_agent_endpoint(
@@ -19793,12 +19990,47 @@ async fn automation_silence_is_opt_in_success_only_and_keeps_runs_observable() -
                 "streamed plain-text decline failed for {}",
                 case.name
             );
+            // The controller swallows the decline: it persists nothing and
+            // records the decline on the job and its run. (The outbox cannot
+            // show a leak here: notification_conversation_reply skips every
+            // /agent/message row, whose top-level kind is "update".)
+            let connection = pool.get().await?;
+            let persisted: i64 = connection
+                .query_one(
+                    "select count(*)::bigint from conversation_messages
+                      where conversation_id = $1
+                        and role = 'assistant'
+                        and coalesce(metadata ->> 'kind', '') <> 'runtime_alert'",
+                    &[&conversation_id],
+                )
+                .await?
+                .get(0);
             assert_eq!(
-                crate::notifications::take_test_push_enqueue_count(conversation_id),
-                0,
-                "streamed decline must not enqueue a push for {}",
+                persisted, 0,
+                "streamed decline must not be persisted for {}",
                 case.name
             );
+            let declined_job: PgJson<serde_json::Value> = connection
+                .query_one("select payload from agent_jobs where id = $1", &[&job_id])
+                .await?
+                .get("payload");
+            assert_eq!(
+                declined_job.0["metadata"]["groupParticipation"],
+                crate::group_participation::agent_declined_marker(),
+                "streamed decline must be recorded on the job for {}",
+                case.name
+            );
+            let declined_run: PgJson<serde_json::Value> = connection
+                .query_one("select metadata from runs where id = $1", &[&run_id])
+                .await?
+                .get("metadata");
+            assert_eq!(
+                declined_run.0["groupParticipation"],
+                crate::group_participation::agent_declined_marker(),
+                "streamed decline must be recorded on the run for {}",
+                case.name
+            );
+            drop(connection);
         }
 
         let mut completion = json!({
@@ -19818,10 +20050,26 @@ async fn automation_silence_is_opt_in_success_only_and_keeps_runs_observable() -
             "completion failed for {}",
             case.name
         );
+        // A visible result notifies the automation's owner once, with the
+        // automation's own event; a quiet one notifies nobody.
+        let completion_notifications: Vec<(String, Uuid)> =
+            conversation_notification_rows(&pool, &conversation_id)
+                .await?
+                .difference(&dispatched_notifications)
+                .map(|(_, event_name, user_id)| (event_name.clone(), *user_id))
+                .collect();
+        let expected_event = if case.outcome == "succeeded" {
+            "automation.completed"
+        } else {
+            "automation.failed"
+        };
         assert_eq!(
-            crate::notifications::take_test_push_enqueue_count(conversation_id),
-            usize::from(case.expected_content.is_some()),
-            "unexpected completion push enqueue count for {}",
+            completion_notifications,
+            case.expected_content
+                .map(|_| (expected_event.to_string(), owner_user_id))
+                .into_iter()
+                .collect::<Vec<_>>(),
+            "unexpected completion notifications for {}",
             case.name
         );
 
@@ -20901,16 +21149,9 @@ async fn skill_mode_ambient_turn_dispatches_evaluation_and_swallows_decline() ->
         .await?
         .get(0);
     assert_eq!(ledger_count, 0, "an undecided evaluation must not burn");
-
-    connection
-        .execute(
-            "update agent_jobs set status = 'leased' where id = $1",
-            &[&job_id],
-        )
-        .await?;
     drop(connection);
 
-    let token = mint_agent_message_token(&config, &project_id)?;
+    let token = lease_job_to_space_runtime(&pool, &config, &project_id, &job_id).await?;
     let status = post_agent_endpoint(
         &state,
         &token,
@@ -21107,15 +21348,9 @@ async fn skill_mode_answered_evaluation_bills_on_first_visible_message() -> anyh
         )
         .await?
         .get("id");
-    connection
-        .execute(
-            "update agent_jobs set status = 'leased' where id = $1",
-            &[&job_id],
-        )
-        .await?;
     drop(connection);
 
-    let token = mint_agent_message_token(&config, &project_id)?;
+    let token = lease_job_to_space_runtime(&pool, &config, &project_id, &job_id).await?;
     let _watch = state.events.watch_project(project_id);
     let mut credit_events = state.events.subscribe();
     let status = post_agent_endpoint(
@@ -21344,15 +21579,9 @@ async fn no_response_on_direct_turn_persists_as_a_normal_message() -> anyhow::Re
         )
         .await?
         .get("id");
-    connection
-        .execute(
-            "update agent_jobs set status = 'leased' where id = $1",
-            &[&job_id],
-        )
-        .await?;
     drop(connection);
 
-    let token = mint_agent_message_token(&config, &project_id)?;
+    let token = lease_job_to_space_runtime(&pool, &config, &project_id, &job_id).await?;
     let status = post_agent_endpoint(
         &state,
         &token,
@@ -21595,16 +21824,9 @@ async fn skill_mode_multi_ai_ambient_turn_evaluates_every_agent_and_swallows_cus
         .await?
         .get(0);
     assert_eq!(ledger_count, 0, "undecided evaluations must not burn");
-
-    connection
-        .execute(
-            "update agent_jobs set status = 'leased' where id = $1",
-            &[&reviewer_job_id],
-        )
-        .await?;
     drop(connection);
 
-    let token = mint_agent_message_token(&config, &project_id)?;
+    let token = lease_job_to_space_runtime(&pool, &config, &project_id, &reviewer_job_id).await?;
     let status = post_agent_endpoint(
         &state,
         &token,
@@ -22716,7 +22938,7 @@ async fn group_participation_job_lock_fences_human_octo_answer_races() -> anyhow
         )
         .await
         .map_err(|error| controller_error("cancel human-covered Octo answer", error))?;
-        assert!(canceled);
+        assert!(canceled.is_some());
         transaction.commit().await?;
     }
     {
@@ -22813,7 +23035,7 @@ async fn group_participation_job_lock_fences_human_octo_answer_races() -> anyhow
 
     let canceled = timeout(std::time::Duration::from_secs(2), cancel_task).await???;
     assert!(
-        !canceled,
+        canceled.is_none(),
         "a delivered correct Octo answer must defeat stale cancellation"
     );
     {
@@ -22971,8 +23193,8 @@ async fn dispatch_prompt_dedupes_nested_client_message_id() -> anyhow::Result<()
 
     let project_id = Uuid::new_v4();
     let conversation_id = Uuid::new_v4();
-    let client_message_id = format!("goal-continuation:{}:{}", Uuid::new_v4(), Uuid::new_v4());
-    let prompt = "Continue goal: count to 3";
+    let client_message_id = format!("dispatch-retry:{}:{}", Uuid::new_v4(), Uuid::new_v4());
+    let prompt = "Continue the review";
 
     {
         let connection = pool.get().await?;
@@ -23005,11 +23227,7 @@ async fn dispatch_prompt_dedupes_nested_client_message_id() -> anyhow::Result<()
         intent: Some("feature".to_string()),
         plan_seed: None,
         metadata: Some(json!({
-            "clientMessageId": client_message_id,
-            "goalContinuation": {
-                "triggerRunId": Uuid::new_v4().to_string(),
-                "turn": 1
-            }
+            "clientMessageId": client_message_id
         })),
         conversation_metadata: None,
         parent_conversation_id: None,
@@ -23542,6 +23760,22 @@ async fn conversation_message_dispatch_uses_one_pool_connection() -> anyhow::Res
     assert_ne!(
         run_metadata.0["runtimeAlert"]["reason"],
         json!("runtime_unavailable")
+    );
+    // The run keeps the send's phases, written on the send's one connection
+    // after its job became visible: `txMs` is the time no runtime could see
+    // the job, `committedAt` when that ended.
+    let dispatch_timings = &run_metadata.0["dispatchTimings"];
+    for phase in ["preMs", "txMs", "postMs"] {
+        anyhow::ensure!(
+            dispatch_timings[phase].is_u64(),
+            "dispatchTimings.{phase} is missing: {dispatch_timings}"
+        );
+    }
+    anyhow::ensure!(
+        dispatch_timings["committedAt"]
+            .as_str()
+            .is_some_and(|value| chrono::DateTime::parse_from_rfc3339(value).is_ok()),
+        "dispatchTimings.committedAt is missing: {dispatch_timings}"
     );
     let runtime_alert_message_count: i64 = connection
         .query_one(
@@ -24194,6 +24428,114 @@ async fn dispatch_prompt_preserves_write_scope_metadata_for_agent_thread() -> an
     Ok(())
 }
 
+/// History is the whole space's, so every job says who can read the chat it
+/// runs in, and the runtime titles a version with the person's words only
+/// for one everyone reads. A thread takes no visibility from the chat it is a
+/// thread of, so a thread of a private chat counts as private; and the
+/// sender's own word for it is never taken.
+#[tokio::test]
+async fn a_job_says_whether_everyone_in_the_space_reads_its_chat() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping chat visibility test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+
+    let project_id = Uuid::new_v4();
+    let shared_chat = Uuid::new_v4();
+    let private_chat = Uuid::new_v4();
+    {
+        let connection = pool.get().await?;
+        connection
+            .execute(
+                "INSERT INTO projects (id, project_type, status) VALUES ($1, 'customer', 'active')",
+                &[&project_id],
+            )
+            .await?;
+        for (conversation, visibility) in [(shared_chat, "public"), (private_chat, "private")] {
+            connection
+                .execute(
+                    "INSERT INTO conversations (id, project_id, metadata, visibility)
+                     VALUES ($1, $2, '{}'::jsonb, $3)",
+                    &[&conversation, &project_id, &visibility],
+                )
+                .await?;
+        }
+    }
+
+    let state = build_test_state(
+        pool.clone(),
+        build_app_config(
+            test_origin_private_key(),
+            test_origin_public_key(),
+            "dispatch-chat-visibility",
+        ),
+    );
+    let context = RequestContext {
+        user_id: None,
+        is_service_role: true,
+        scoped_claims: None,
+    };
+    // The chat, the chat a new thread is a thread of, and who reads it.
+    for (conversation_id, parent, expected) in [
+        (shared_chat, None, "public"),
+        (private_chat, None, "private"),
+        (Uuid::new_v4(), Some(shared_chat), "public"),
+        (Uuid::new_v4(), Some(private_chat), "private"),
+    ] {
+        let mut metadata = json!({
+            "conversationVisibility": "public",
+            "agentSelection": { "active": ["octo"], "mentions": ["octo"] },
+        });
+        if parent.is_some() {
+            metadata["agentCollaboration"] = json!({ "mode": "thread" });
+        }
+        let request = dispatch::normalize_dispatch_request(DispatchPromptRequest {
+            project_id: Some(project_id.to_string()),
+            session_id: None,
+            prompt_text: Some("@octo add a one-line tip about the best time to visit.".to_string()),
+            intent: Some("feature".to_string()),
+            plan_seed: None,
+            metadata: Some(metadata),
+            conversation_metadata: None,
+            parent_conversation_id: parent.map(|id| id.to_string()),
+            thread_kind: parent.map(|_| "agent".to_string()),
+            tool_limits: None,
+            repo: None,
+            ui: None,
+            priority: None,
+            runtime_type: None,
+            idle_ttl_seconds: None,
+            conversation_id: Some(conversation_id.to_string()),
+            runtime_id: None,
+            runtime_display_name: None,
+            prefer_runtime: None,
+        })
+        .map_err(|error| controller_error("normalize dispatch request", error))?;
+        let response = dispatch::process_dispatch_prompt(&state, &context, request)
+            .await
+            .map_err(|error| controller_error("process dispatch prompt", error))?;
+        let row = pool
+            .get()
+            .await?
+            .query_one(
+                "SELECT payload #>> '{metadata,conversationVisibility}' AS visibility
+                 FROM agent_jobs
+                 WHERE project_id = $1
+                   AND prompt_id = $2",
+                &[&project_id, &response.prompt_id],
+            )
+            .await?;
+        assert_eq!(
+            row.get::<_, Option<String>>("visibility").as_deref(),
+            Some(expected),
+            "{conversation_id}, a thread of {parent:?}"
+        );
+    }
+
+    cleanup_origin_project(&pool, &project_id).await?;
+    Ok(())
+}
+
 #[test]
 fn human_recorded_messages_cannot_claim_reserved_controller_notice_identity() {
     let forged = json!({
@@ -24261,12 +24603,27 @@ fn human_recorded_messages_cannot_claim_a_teams_plan() {
             "continuation": { "of": "2f0c4d2e-0000-4000-8000-000000000002" }
         },
         "multi_agent_plan": { "rateLimitRetry": { "of": "2f0c4d2e-0000-4000-8000-000000000002" } },
+        "details": { "multiAgentPlan": { "groupId": "g", "role": "lead_continuation" }, "note": "kept" },
+        "prompt_metadata": { "details": { "multi_agent_plan": { "groupId": "g" } } },
+        "promptMetadata": { "multiAgentPlan": { "groupId": "g" } },
         "custom": "kept"
     });
     let sanitized =
         crate::conversations::sanitize_client_recorded_message_metadata(forged.clone(), false);
     assert!(sanitized.get("multiAgentPlan").is_none(), "{sanitized}");
     assert!(sanitized.get("multi_agent_plan").is_none(), "{sanitized}");
+    // nor a nested copy
+    assert!(
+        sanitized["details"].get("multiAgentPlan").is_none(),
+        "{sanitized}"
+    );
+    assert_eq!(sanitized["details"]["note"], "kept");
+    assert_eq!(
+        sanitized["prompt_metadata"]["details"],
+        json!({}),
+        "{sanitized}"
+    );
+    assert_eq!(sanitized["promptMetadata"], json!({}), "{sanitized}");
     assert_eq!(sanitized["custom"], "kept");
     // the controller's own records keep it
     assert_eq!(
@@ -24843,7 +25200,13 @@ async fn create_runtime_tables(client: &mut tokio_postgres::Client) -> anyhow::R
                 active_input_ready_expires_at timestamptz,
                 active_input_ready_turn_id text,
                 created_at timestamptz NOT NULL DEFAULT now(),
-                updated_at timestamptz NOT NULL DEFAULT now()
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                trigger_received_at timestamptz,
+                grant_ids uuid[],
+                engine text,
+                claude_code_login_ids uuid[],
+                claude_code_login_id uuid,
+                after_job_ids uuid[]
             );
             CREATE TEMP TABLE agent_job_inputs (
                 id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -25210,17 +25573,20 @@ async fn runtime_idle_sweep_removes_stale_terminal_records() -> anyhow::Result<(
             Some(stale_offline_runtime)
         );
 
-        let personal_run_row = connection
-            .query_one(
-                "SELECT status, last_message FROM runs WHERE id = $1",
-                &[&personal_browser_run_id],
-            )
-            .await?;
-        assert_eq!(personal_run_row.get::<_, String>("status"), "failed");
+        // The run ends just after the stop commits, in a write of its own.
+        let personal_run_message = eventually("the Personal Browser run to fail", || async {
+            let row = connection
+                .query_one(
+                    "SELECT status, last_message FROM runs WHERE id = $1",
+                    &[&personal_browser_run_id],
+                )
+                .await?;
+            Ok((row.get::<_, String>("status") == "failed")
+                .then(|| row.get::<_, Option<String>>("last_message")))
+        })
+        .await?;
         assert_eq!(
-            personal_run_row
-                .get::<_, Option<String>>("last_message")
-                .as_deref(),
+            personal_run_message.as_deref(),
             Some(runtime::PERSONAL_BROWSER_DISCONNECTED_ERROR)
         );
 
@@ -26866,6 +27232,68 @@ async fn runtime_stop_fails_browser_bound_jobs_without_unpinning_them() -> anyho
     assert!(outcome
         .failed_shared_browser_jobs
         .contains(&shared_queued_job_id));
+    // The same four turns, each with its own transport, run and payload, for
+    // the write that ends their runs once the stop has committed.
+    let mut stopped_turns = outcome
+        .failed_browser_turns
+        .iter()
+        .map(|turn| (turn.job_id, turn.transport, turn.run_id))
+        .collect::<Vec<_>>();
+    stopped_turns.sort_unstable_by_key(|(job_id, _, _)| *job_id);
+    let mut expected_turns = vec![
+        (
+            personal_leased_job_id,
+            runtime::BrowserTransport::Personal,
+            Some(personal_leased_run_id),
+        ),
+        (
+            personal_queued_job_id,
+            runtime::BrowserTransport::Personal,
+            Some(personal_queued_run_id),
+        ),
+        (
+            shared_leased_job_id,
+            runtime::BrowserTransport::Shared,
+            Some(shared_leased_run_id),
+        ),
+        (
+            shared_queued_job_id,
+            runtime::BrowserTransport::Shared,
+            Some(shared_queued_run_id),
+        ),
+    ];
+    expected_turns.sort_unstable_by_key(|(job_id, _, _)| *job_id);
+    assert_eq!(stopped_turns, expected_turns);
+    transaction.commit().await?;
+
+    // The stop's own transaction fails only the browser jobs: their runs are
+    // still as they were until the write after the commit ends them.
+    for (run_id, status) in [
+        (personal_leased_run_id, "in_progress"),
+        (personal_queued_run_id, "queued"),
+        (shared_leased_run_id, "in_progress"),
+        (shared_queued_run_id, "queued"),
+    ] {
+        let unfinished: String = client
+            .query_one("SELECT status FROM runs WHERE id = $1", &[&run_id])
+            .await?
+            .get(0);
+        assert_eq!(unfinished, status, "the stop itself ended run {run_id}");
+    }
+    let transaction = client.transaction().await?;
+    for turn in &outcome.failed_browser_turns {
+        let recorded = runtime::record_failed_browser_turn_in(&transaction, turn)
+            .await
+            .map_err(|error| controller_error("end a stopped browser turn's run", error))?;
+        assert_eq!(
+            recorded,
+            runtime::RecordedBrowserTurnEnd {
+                ended_run: true,
+                refunded_org_id: None,
+            },
+            "{turn:?}"
+        );
+    }
     transaction.commit().await?;
 
     let normal_row = client
@@ -27002,6 +27430,18 @@ async fn runtime_stop_fails_browser_bound_jobs_without_unpinning_them() -> anyho
             .and_then(serde_json::Value::as_u64),
         Some(2)
     );
+    assert_eq!(
+        disconnect_event
+            .get("run_count")
+            .and_then(serde_json::Value::as_u64),
+        Some(2)
+    );
+    assert_eq!(
+        disconnect_event
+            .get("transport")
+            .and_then(serde_json::Value::as_str),
+        Some("desktop-personal")
+    );
     assert!(disconnect_event.get("job_ids").is_none());
     assert!(disconnect_event.get("run_ids").is_none());
 
@@ -27025,6 +27465,18 @@ async fn runtime_stop_fails_browser_bound_jobs_without_unpinning_them() -> anyho
             .get("job_count")
             .and_then(serde_json::Value::as_u64),
         Some(2)
+    );
+    assert_eq!(
+        shared_disconnect_event
+            .get("run_count")
+            .and_then(serde_json::Value::as_u64),
+        Some(2)
+    );
+    assert_eq!(
+        shared_disconnect_event
+            .get("transport")
+            .and_then(serde_json::Value::as_str),
+        Some("shared")
     );
     assert!(shared_disconnect_event.get("job_ids").is_none());
     assert!(shared_disconnect_event.get("run_ids").is_none());
@@ -27076,6 +27528,14 @@ async fn runtime_stop_fails_browser_bound_jobs_without_unpinning_them() -> anyho
     .map_err(|error| controller_error("repeat Personal Browser stop", error))?;
     assert!(repeated.status_changed);
     assert_eq!(repeated.failed_personal_browser_jobs, vec![raced_job_id]);
+    assert_eq!(
+        repeated
+            .failed_browser_turns
+            .iter()
+            .map(|turn| (turn.job_id, turn.run_id))
+            .collect::<Vec<_>>(),
+        vec![(raced_job_id, Some(raced_run_id))]
+    );
     transaction.commit().await?;
 
     let raced_job_status: String = client
@@ -27086,6 +27546,30 @@ async fn runtime_stop_fails_browser_bound_jobs_without_unpinning_them() -> anyho
         .await?
         .get(0);
     assert_eq!(raced_job_status, "failed");
+
+    // Its run ends through the write after the repeated stop, once.
+    let transaction = client.transaction().await?;
+    for expected_end in [true, false] {
+        let recorded =
+            runtime::record_failed_browser_turn_in(&transaction, &repeated.failed_browser_turns[0])
+                .await
+                .map_err(|error| controller_error("end the raced turn's run", error))?;
+        assert_eq!(recorded.ended_run, expected_end);
+    }
+    transaction.commit().await?;
+    let raced_run = client
+        .query_one(
+            "SELECT status, last_message FROM runs WHERE id = $1",
+            &[&raced_run_id],
+        )
+        .await?;
+    assert_eq!(raced_run.get::<_, String>("status"), "failed");
+    assert_eq!(
+        raced_run
+            .get::<_, Option<String>>("last_message")
+            .as_deref(),
+        Some(runtime::PERSONAL_BROWSER_DISCONNECTED_ERROR)
+    );
 
     connection_handle.abort();
     Ok(())
@@ -28073,8 +28557,8 @@ async fn runtime_safe_stop_skips_when_locked_identity_no_longer_matches() -> any
 }
 
 #[tokio::test]
-async fn persist_run_completion_metadata_merges_provider_and_credit_snapshot() -> anyhow::Result<()>
-{
+async fn persist_run_completion_metadata_merges_provider_summary_and_task_usage(
+) -> anyhow::Result<()> {
     let Some((mut client, connection_handle)) = connect_test_db().await? else {
         eprintln!("skipping run completion metadata test: TEST_DATABASE_URL not set");
         return Ok(());
@@ -28089,7 +28573,11 @@ async fn persist_run_completion_metadata_merges_provider_and_credit_snapshot() -
             CREATE TEMP TABLE agent_jobs (
                 id uuid PRIMARY KEY,
                 run_id uuid NOT NULL,
-                proxy_metadata jsonb NOT NULL DEFAULT '{}'::jsonb
+                proxy_metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+                engine text,
+                claude_code_login_ids uuid[],
+                claude_code_login_id uuid,
+                after_job_ids uuid[]
             );",
         )
         .await?;
@@ -28130,9 +28618,6 @@ async fn persist_run_completion_metadata_merges_provider_and_credit_snapshot() -
         &job_id,
         Some("openai"),
         None,
-        Some(&json!({
-            "remainingCredits": 17
-        })),
         Some("Final summary"),
         None,
         Some(2),
@@ -28152,7 +28637,6 @@ async fn persist_run_completion_metadata_merges_provider_and_credit_snapshot() -
         metadata["provider"]["conversation"]["responseId"],
         json!("resp_existing")
     );
-    assert_eq!(metadata["creditSnapshot"]["remainingCredits"], json!(17));
     assert_eq!(metadata["summary"], json!("Final summary"));
     assert_eq!(metadata["artifactsCount"], json!(2));
     assert_eq!(metadata["custom"], json!(true));
@@ -28164,7 +28648,6 @@ async fn persist_run_completion_metadata_merges_provider_and_credit_snapshot() -
         &transaction,
         &run_id,
         &job_id,
-        None,
         None,
         None,
         None,
@@ -28202,7 +28685,11 @@ async fn create_provider_state_test_tables(client: &tokio_postgres::Client) -> a
                 conversation_id uuid NOT NULL,
                 credential_id uuid,
                 status text NOT NULL,
-                proxy_metadata jsonb NOT NULL DEFAULT '{}'::jsonb
+                proxy_metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+                engine text,
+                claude_code_login_ids uuid[],
+                claude_code_login_id uuid,
+                after_job_ids uuid[]
             );
             CREATE TEMP TABLE ai_usage_jobs (
                 job_id uuid PRIMARY KEY,
@@ -28306,7 +28793,6 @@ async fn load_previous_provider_conversation_state_restores_codex_completion() -
         None,
         None,
         None,
-        None,
     )
     .await?;
     transaction.commit().await?;
@@ -28346,7 +28832,6 @@ async fn load_previous_provider_conversation_state_restores_codex_completion() -
         &run_id,
         &job_id,
         Some("codex-embedded"),
-        None,
         None,
         None,
         None,
@@ -28477,6 +28962,7 @@ async fn load_skill_setup_openers_finds_openers_behind_the_history_window() -> a
                 id uuid PRIMARY KEY,
                 conversation_id uuid not null,
                 prompt_id uuid,
+                run_id uuid,
                 role text not null,
                 content text not null,
                 metadata jsonb,
@@ -28656,10 +29142,22 @@ async fn load_conversation_history_for_agent_limit_skips_progress_rows() -> anyh
                 id uuid PRIMARY KEY,
                 conversation_id uuid not null,
                 prompt_id uuid,
+                run_id uuid,
                 role text not null,
                 content text not null,
                 metadata jsonb,
                 created_at timestamptz not null default now()
+            );
+            -- The history marks a browser turn's rows by its job's transport.
+            CREATE TEMP TABLE agent_jobs (
+                id uuid PRIMARY KEY,
+                run_id uuid,
+                conversation_id uuid,
+                payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+                engine text,
+                claude_code_login_ids uuid[],
+                claude_code_login_id uuid,
+                after_job_ids uuid[]
             );",
         )
         .await?;
@@ -28727,6 +29225,7 @@ async fn load_conversation_history_for_agent_limit_skips_progress_rows() -> anyh
         &conversation_id,
         None,
         None,
+        None,
         80,
     )
     .await
@@ -28752,6 +29251,204 @@ async fn load_conversation_history_for_agent_limit_skips_progress_rows() -> anyh
     Ok(())
 }
 
+/// A local test, Nov 7: three question turns in Instafy's browser, then "Put
+/// the hours and the metro route on a small page I can share.". The page's
+/// build read each browser turn as `{"findings":[]}` and read their sites
+/// again itself: each turn's findings note, which a later building turn reads
+/// it by, wears a progress row's stamp, and the history left it out with the
+/// progress rows. The notes stay now, in their browser turns, while every
+/// other progress row of those turns stays out before the limit.
+#[tokio::test]
+async fn load_conversation_history_for_agent_keeps_browser_findings_notes() -> anyhow::Result<()> {
+    let Some((mut client, connection_handle)) = connect_test_db().await? else {
+        eprintln!("skipping agent history test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+
+    client
+        .batch_execute(
+            "CREATE TEMP TABLE conversation_messages (
+                id uuid PRIMARY KEY,
+                conversation_id uuid not null,
+                prompt_id uuid,
+                run_id uuid,
+                role text not null,
+                content text not null,
+                metadata jsonb,
+                created_at timestamptz not null default now()
+            );
+            CREATE TEMP TABLE agent_jobs (
+                id uuid PRIMARY KEY,
+                run_id uuid,
+                conversation_id uuid,
+                payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+                engine text,
+                claude_code_login_ids uuid[],
+                claude_code_login_id uuid,
+                after_job_ids uuid[]
+            );",
+        )
+        .await?;
+
+    let conversation_id = Uuid::new_v4();
+    let progress = |message_type: &str| {
+        json!({
+            "source": "agent",
+            "kind": "update",
+            "outcome": "in_progress",
+            "messageType": message_type,
+        })
+    };
+    // As the controller stamps the note the runtime posts
+    // (`build_agent_update_metadata`).
+    let note = |pages: usize, read: usize| {
+        let mut note = progress("status");
+        note["details"] = json!({
+            "kind": "agent_message",
+            "browserFindings": { "pages": pages, "pagesRead": read },
+        });
+        note
+    };
+    let hours = r#"{"url":"https://visitporto.travel/en-GB","stopped":"timed-out"}"#;
+    let metro = r#"{"url":"https://www.metrodoporto.pt/","title":"Metro do Porto - A Vida em Movimento","facts":["The journey planner's start station was São Bento."]}"#;
+    let planner = r#"{"url":"https://en.metrodoporto.pt/","title":"Metro do Porto - A Vida em Movimento","facts":["The journey planner allowed selecting São Bento as the start, but did not display a route result."]}"#;
+    let turns = [
+        (
+            "Open www.visitporto.travel in your browser and find the Livraria Lello opening hours.",
+            hours,
+            note(1, 0),
+            "I couldn't read Visit Porto because the page stayed busy and showed no content.",
+        ),
+        (
+            "Now find how to get there by metro from São Bento.",
+            metro,
+            note(1, 1),
+            "The Metro do Porto journey planner shows São Bento as the starting station.",
+        ),
+        (
+            "Confirm the metro route in the operator's journey planner.",
+            planner,
+            note(1, 1),
+            "Finished in the browser.",
+        ),
+    ];
+    let mut minute = 0;
+    let mut insert =
+        |run_id: Option<Uuid>, role: &str, content: &str, metadata: serde_json::Value| {
+            minute += 1;
+            (
+                Uuid::new_v4(),
+                run_id,
+                role.to_string(),
+                content.to_string(),
+                metadata,
+                minute,
+            )
+        };
+    let mut rows = Vec::new();
+    for (request, lines, metadata, reply) in &turns {
+        let run_id = Uuid::new_v4();
+        client
+            .execute(
+                "INSERT INTO agent_jobs (id, run_id, conversation_id, payload)
+                 VALUES ($1, $2, $3, '{\"metadata\": {\"browserTransport\": \"shared\"}}'::jsonb)",
+                &[&Uuid::new_v4(), &run_id, &conversation_id],
+            )
+            .await?;
+        rows.push(insert(None, "user", request, json!({})));
+        rows.push(insert(Some(run_id), "user", request, json!({})));
+        for index in 0..40 {
+            let message_type = ["mcp_tool_call", "token_usage", "reasoning", "status"][index % 4];
+            rows.push(insert(
+                Some(run_id),
+                "assistant",
+                &format!("step {index}"),
+                progress(message_type),
+            ));
+        }
+        rows.push(insert(Some(run_id), "assistant", lines, metadata.clone()));
+        rows.push(insert(
+            Some(run_id),
+            "assistant",
+            reply,
+            json!({"source": "agent", "outcome": "succeeded"}),
+        ));
+    }
+    let page = "Put the hours and the metro route on a small page I can share.";
+    rows.push(insert(None, "user", page, json!({})));
+    for (id, run_id, role, content, metadata, minute) in &rows {
+        client
+            .execute(
+                "INSERT INTO conversation_messages
+                   (id, conversation_id, run_id, role, content, metadata, created_at)
+                 VALUES ($1, $2, $3, $4, $5, $6::jsonb,
+                         '2026-01-01T00:00:00Z'::timestamptz + ($7::int * interval '1 minute'))",
+                &[
+                    id,
+                    &conversation_id,
+                    run_id,
+                    role,
+                    content,
+                    &PgJson(metadata),
+                    &(*minute as i32),
+                ],
+            )
+            .await?;
+    }
+
+    let transaction = client.transaction().await?;
+    let history = crate::agent::load_conversation_history_for_agent(
+        &transaction,
+        &conversation_id,
+        None,
+        None,
+        None,
+        20,
+    )
+    .await
+    .expect("load agent history");
+    let seen: Vec<(&str, &str, Option<&str>)> = history
+        .iter()
+        .map(|entry| {
+            (
+                entry["role"].as_str().expect("role"),
+                entry["content"].as_str().expect("content"),
+                entry["lane"].as_str(),
+            )
+        })
+        .collect();
+    let mut expected = Vec::new();
+    for (request, lines, _, reply) in &turns {
+        expected.extend([
+            ("user", *request, None),
+            ("user", *request, Some("browser")),
+            ("assistant", *lines, Some("browser")),
+            ("assistant", *reply, Some("browser")),
+        ]);
+    }
+    expected.push(("user", page, None));
+    assert_eq!(seen, expected);
+    // The note keeps what a later building turn reads it by.
+    let notes: Vec<&serde_json::Value> = history
+        .iter()
+        .filter(|entry| {
+            entry["metadata"]["details"]
+                .get("browserFindings")
+                .is_some()
+        })
+        .collect();
+    assert_eq!(notes.len(), 3);
+    assert_eq!(
+        notes[0]["metadata"]["details"]["browserFindings"],
+        json!({ "pages": 1, "pagesRead": 0 })
+    );
+    assert_eq!(notes[0]["runId"], history[1]["runId"]);
+
+    transaction.rollback().await?;
+    connection_handle.abort();
+    Ok(())
+}
+
 /// Oct 1: the agent read the controller's startup notice and an earlier run's
 /// raw 429 error as its own replies. Its leased history now leaves the
 /// dispatch notice out and reads the failed run as a label, while a scheduled
@@ -28771,10 +29468,22 @@ async fn load_conversation_history_for_agent_drops_dispatch_alerts_and_labels_fa
                 id uuid PRIMARY KEY,
                 conversation_id uuid not null,
                 prompt_id uuid,
+                run_id uuid,
                 role text not null,
                 content text not null,
                 metadata jsonb,
                 created_at timestamptz not null default now()
+            );
+            -- The history marks a browser turn's rows by its job's transport.
+            CREATE TEMP TABLE agent_jobs (
+                id uuid PRIMARY KEY,
+                run_id uuid,
+                conversation_id uuid,
+                payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+                engine text,
+                claude_code_login_ids uuid[],
+                claude_code_login_id uuid,
+                after_job_ids uuid[]
             );",
         )
         .await?;
@@ -28782,7 +29491,8 @@ async fn load_conversation_history_for_agent_drops_dispatch_alerts_and_labels_fa
     let conversation_id = Uuid::new_v4();
     let question = "What's next in the setup?";
     let rate_limited = "exceeded retry limit, last status: 429 Too Many Requests";
-    let startup_failed = "Workspace startup failed. Open Machines to reconnect Instafy Cloud.";
+    let startup_failed =
+        "Workspace startup failed. Open Machines to reconnect this space's machine.";
     let canceled = "Stopped by the person. (pending work canceled.)";
     let launch_failed =
         "This scheduled run couldn't start: no self-hosted runtime was online for this space";
@@ -28851,6 +29561,7 @@ async fn load_conversation_history_for_agent_drops_dispatch_alerts_and_labels_fa
     let history = crate::agent::load_conversation_history_for_agent(
         &transaction,
         &conversation_id,
+        None,
         None,
         None,
         80,
@@ -29137,6 +29848,13 @@ async fn agent_context_cards_round_trip_scoped_by_agent_and_conversation() -> an
             &[&project_id, &user_id],
         )
         .await?;
+    connection
+        .execute(
+            "insert into conversations(id, project_id, created_by, visibility, metadata)
+             values ($1, $2, $3, 'private', '{}')",
+            &[&conversation_id, &project_id, &user_id],
+        )
+        .await?;
 
     let config = build_app_config(
         test_origin_private_key(),
@@ -29255,6 +29973,8 @@ async fn agent_context_cards_prune_oldest_per_user_project_agent() -> anyhow::Re
 
     let user_id = Uuid::new_v4();
     let project_id = Uuid::new_v4();
+    let seed_conversation_id = Uuid::new_v4();
+    let fresh_conversation_id = Uuid::new_v4();
     ensure_agent_context_cards_test_table(&pool).await?;
     ensure_test_user(&pool, &user_id).await?;
     let connection = pool.get().await?;
@@ -29263,6 +29983,18 @@ async fn agent_context_cards_prune_oldest_per_user_project_agent() -> anyhow::Re
             "insert into projects (id, owner_user_id, project_type, status)
              values ($1, $2, 'customer', 'active')",
             &[&project_id, &user_id],
+        )
+        .await?;
+    connection
+        .execute(
+            "insert into conversations(id, project_id, created_by, visibility, metadata)
+             values ($1, $3, $4, 'public', '{}'), ($2, $3, $4, 'public', '{}')",
+            &[
+                &seed_conversation_id,
+                &fresh_conversation_id,
+                &project_id,
+                &user_id,
+            ],
         )
         .await?;
 
@@ -29279,7 +30011,7 @@ async fn agent_context_cards_prune_oldest_per_user_project_agent() -> anyhow::Re
     let seed_payload = json!({
         "agent": "@octo",
         "scopeKind": "conversation",
-        "scopeId": Uuid::new_v4().to_string(),
+        "scopeId": seed_conversation_id.to_string(),
         "title": "Seed",
         "context": "Seed context card."
     });
@@ -29335,7 +30067,7 @@ async fn agent_context_cards_prune_oldest_per_user_project_agent() -> anyhow::Re
         )
         .await?;
 
-    let fresh_scope_id = Uuid::new_v4().to_string();
+    let fresh_scope_id = fresh_conversation_id.to_string();
     let fresh_payload = json!({
         "agent": "@octo",
         "scopeKind": "conversation",
@@ -29669,7 +30401,7 @@ fn dispatch_reconnect_test_config(label: &str) -> AppConfig {
 }
 
 const WORKSPACE_STARTUP_FAILED_ALERT: &str =
-    "Workspace startup failed. Open Machines to reconnect Instafy Cloud.";
+    "Workspace startup failed. Open Machines to reconnect this space's machine.";
 
 /// The dispatch reconnect used to name no flavor, and reuse refuses a request
 /// whose flavor differs from the live lease's ("managed runtime flavor does
@@ -32420,7 +33152,6 @@ async fn persist_canceled_run_metadata_merges_summary_and_cancellation_details(
     assert!(metadata["cancellation"]["errorMessage"].is_null());
     assert!(metadata["cancellation"]["artifactsCount"].is_null());
     assert!(metadata["cancellation"]["provider"].is_null());
-    assert!(metadata["cancellation"]["creditSnapshot"].is_null());
 
     connection_handle.abort();
     Ok(())
@@ -32910,7 +33641,7 @@ fn controller_error(context: &str, error: (StatusCode, axum::Json<ApiError>)) ->
 }
 
 #[tokio::test]
-async fn provider_dispatch_authorizes_job_tokens_with_provider_call_scope() -> anyhow::Result<()> {
+async fn provider_dispatch_takes_a_person_but_no_scoped_token() -> anyhow::Result<()> {
     let Some(pool) = setup_origin_test_pool().await? else {
         eprintln!("skipping provider dispatch scope test: TEST_DATABASE_URL not set");
         return Ok(());
@@ -33000,12 +33731,10 @@ async fn provider_dispatch_authorizes_job_tokens_with_provider_call_scope() -> a
         .map_err(|error| controller_error("mint scoped token", error))?
         .token)
     };
-    // An explicitly scoped token reserved for a future bounded provider grant.
-    // Ordinary job-token minting deliberately withholds provider.call.
-    let job_token = mint(vec!["prompt.execute", "provider.call"], project_id)?;
-    // A job token that predates (or was stripped of) provider.call.
+    // The scope once reserved for model-made provider calls reaches no device:
+    // no scoped token dispatches a provider request, whatever its scopes.
+    let provider_call_token = mint(vec!["prompt.execute", "provider.call"], project_id)?;
     let scopeless_job_token = mint(vec!["prompt.execute", "fs.write"], project_id)?;
-    // provider.call for a different project must not cross project boundaries.
     let cross_project_token = mint(vec!["prompt.execute", "provider.call"], other_project_id)?;
     let user_token = crate::auth::issue_controller_token(&config, &owner_id)
         .map_err(|error| controller_error("mint controller user token", error))?
@@ -33019,9 +33748,14 @@ async fn provider_dispatch_authorizes_job_tokens_with_provider_call_scope() -> a
         "arguments": { "quality": "low" },
         "timeoutMs": 5000,
     });
-    let dispatch_tool_call = |token: String, body: serde_json::Value| {
+    let resource_read_body = json!({
+        "providerId": provider_id,
+        "uri": "camera://front/latest",
+        "timeoutMs": 5000,
+    });
+    let dispatch = |route: &'static str, token: String, body: serde_json::Value| {
         let app = app.clone();
-        let uri = format!("/projects/{project_id}/provider-tools/call");
+        let uri = format!("/projects/{project_id}/{route}");
         async move {
             app.oneshot(
                 Request::builder()
@@ -33036,17 +33770,19 @@ async fn provider_dispatch_authorizes_job_tokens_with_provider_call_scope() -> a
         }
     };
 
-    // A job token without provider.call keeps getting 403 even though the
-    // subject user owns the project: scoped tokens are capabilities, not
-    // memberships.
-    let denied_missing_scope =
-        dispatch_tool_call(scopeless_job_token, tool_call_body.clone()).await?;
-    assert_eq!(denied_missing_scope.status(), StatusCode::FORBIDDEN);
-
-    // provider.call scoped to another project is rejected by project match.
-    let denied_cross_project =
-        dispatch_tool_call(cross_project_token, tool_call_body.clone()).await?;
-    assert_eq!(denied_cross_project.status(), StatusCode::FORBIDDEN);
+    for token in [
+        provider_call_token,
+        scopeless_job_token,
+        cross_project_token,
+    ] {
+        for (route, body) in [
+            ("provider-tools/call", tool_call_body.clone()),
+            ("provider-resources/read", resource_read_body.clone()),
+        ] {
+            let denied = dispatch(route, token.clone(), body).await?;
+            assert_eq!(denied.status(), StatusCode::FORBIDDEN, "{route}");
+        }
+    }
 
     {
         let connection = pool.get().await?;
@@ -33063,9 +33799,9 @@ async fn provider_dispatch_authorizes_job_tokens_with_provider_call_scope() -> a
         );
     }
 
-    // Background "device" that completes the next pending request over SQL so
-    // the dispatch long-poll resolves without standing up the device routes.
-    let spawn_completer = |response: serde_json::Value| {
+    // A person's own session dispatches the tool call end to end, answered by
+    // a background "device" that completes the pending request over SQL.
+    let completer = {
         let pool = pool.clone();
         tokio::spawn(async move {
             for _ in 0..200u32 {
@@ -33086,7 +33822,10 @@ async fn provider_dispatch_authorizes_job_tokens_with_provider_call_scope() -> a
                                  limit 1
                           )
                       returning id",
-                        &[&project_id, &PgJson(&response)],
+                        &[
+                            &project_id,
+                            &PgJson(&json!({ "ok": true, "result": "snapshot-42" })),
+                        ],
                     )
                     .await
                 else {
@@ -33098,64 +33837,35 @@ async fn provider_dispatch_authorizes_job_tokens_with_provider_call_scope() -> a
             }
         })
     };
-
-    // A job token carrying provider.call for the right project dispatches the
-    // tool call end to end.
-    let completer = spawn_completer(json!({ "ok": true, "result": "snapshot-42" }));
-    let allowed_job_token = dispatch_tool_call(job_token.clone(), tool_call_body.clone()).await?;
-    assert_eq!(allowed_job_token.status(), StatusCode::OK);
+    let allowed = dispatch(
+        "provider-tools/call",
+        user_token.clone(),
+        tool_call_body.clone(),
+    )
+    .await?;
+    assert_eq!(allowed.status(), StatusCode::OK);
     let allowed_payload: serde_json::Value =
-        serde_json::from_slice(&to_bytes(allowed_job_token.into_body(), usize::MAX).await?)?;
-    assert_eq!(allowed_payload["ok"], json!(true));
+        serde_json::from_slice(&to_bytes(allowed.into_body(), usize::MAX).await?)?;
     assert_eq!(allowed_payload["result"], json!("snapshot-42"));
     completer.await?;
     {
         let connection = pool.get().await?;
         let row = connection
             .query_one(
-                "select status, requested_by, tool_name from project_provider_requests
+                "select requested_by, job_id from project_provider_requests
                   where project_id = $1
                   order by created_at desc
                   limit 1",
                 &[&project_id],
             )
             .await?;
-        assert_eq!(row.get::<_, String>("status"), "completed");
         assert_eq!(row.get::<_, Option<Uuid>>("requested_by"), Some(owner_id));
-        assert_eq!(
-            row.get::<_, Option<String>>("tool_name").as_deref(),
-            Some("camera.snapshot")
-        );
+        assert_eq!(row.get::<_, Option<Uuid>>("job_id"), None);
     }
-
-    // The resource-read dispatch route accepts the same job token.
-    let completer = spawn_completer(json!({ "ok": true, "exists": true, "text": "hello" }));
-    let resource_response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!("/projects/{project_id}/provider-resources/read"))
-                .header("authorization", format!("Bearer {job_token}"))
-                .header("content-type", "application/json")
-                .body(Body::from(serde_json::to_vec(&json!({
-                    "providerId": provider_id,
-                    "uri": "camera://front/latest",
-                    "timeoutMs": 5000,
-                }))?))?,
-        )
-        .await
-        .map_err(|error| anyhow::anyhow!("resource dispatch failed: {error}"))?;
-    assert_eq!(resource_response.status(), StatusCode::OK);
-    let resource_payload: serde_json::Value =
-        serde_json::from_slice(&to_bytes(resource_response.into_body(), usize::MAX).await?)?;
-    assert_eq!(resource_payload["ok"], json!(true));
-    assert_eq!(resource_payload["text"], json!("hello"));
-    completer.await?;
 
     // User-session dispatch still works, and an unanswered request drains
     // through the pending -> expired path instead of hanging.
-    let unanswered = dispatch_tool_call(user_token, tool_call_body).await?;
+    let unanswered = dispatch("provider-tools/call", user_token, tool_call_body).await?;
     assert_eq!(unanswered.status(), StatusCode::OK);
     let unanswered_payload: serde_json::Value =
         serde_json::from_slice(&to_bytes(unanswered.into_body(), usize::MAX).await?)?;
@@ -33833,7 +34543,9 @@ mod billing_service_tests {
         let provider_registry =
             crate::state::ProviderRegistry::new(provider_configs, "default".to_string());
         let http_client = reqwest::Client::new();
-        let ota_registry = test_ota_registry(&config);
+        let ota_registry = crate::ota::OtaRegistry::new_postgres(pool.clone());
+        let desktop_update_registry =
+            crate::desktop_updates::DesktopUpdateRegistry::new_postgres(pool.clone());
         let state = AppState {
             config: config.clone(),
             pool: pool.clone(),
@@ -33851,7 +34563,7 @@ mod billing_service_tests {
             tunnel_broker: None,
             device_auth_sessions: crate::device_auth::DeviceAuthRegistry::new(),
             ota_registry,
-            desktop_update_registry: crate::desktop_updates::DesktopUpdateRegistry::new_in_memory(),
+            desktop_update_registry,
             credential_refresh_locks: crate::state::CredentialRefreshLocks::new(),
             runtime_drain: crate::runtime::RuntimeDrainState::default(),
         };
@@ -33930,12 +34642,17 @@ mod billing_service_tests {
         };
 
         let project_id = Uuid::new_v4();
+        // Registration renews a self-hosted runtime's token only while the
+        // person it acts for can write the space, so that person owns it.
+        let runtime_owner_id = Uuid::new_v4();
+        ensure_test_user(&pool, &runtime_owner_id).await?;
         {
             let connection = pool.get().await?;
             connection
                 .execute(
-                    "INSERT INTO projects (id, project_type, status) VALUES ($1, 'customer', 'active')",
-                    &[&project_id],
+                    "INSERT INTO projects (id, project_type, status, owner_user_id)
+                     VALUES ($1, 'customer', 'active', $2)",
+                    &[&project_id, &runtime_owner_id],
                 )
                 .await?;
         }
@@ -33963,7 +34680,9 @@ mod billing_service_tests {
         let provider_registry =
             crate::state::ProviderRegistry::new(provider_configs, "default".to_string());
         let http_client = reqwest::Client::new();
-        let ota_registry = test_ota_registry(&config);
+        let ota_registry = crate::ota::OtaRegistry::new_postgres(pool.clone());
+        let desktop_update_registry =
+            crate::desktop_updates::DesktopUpdateRegistry::new_postgres(pool.clone());
         let state = AppState {
             config: config.clone(),
             pool: pool.clone(),
@@ -33981,7 +34700,7 @@ mod billing_service_tests {
             tunnel_broker: None,
             device_auth_sessions: crate::device_auth::DeviceAuthRegistry::new(),
             ota_registry,
-            desktop_update_registry: crate::desktop_updates::DesktopUpdateRegistry::new_in_memory(),
+            desktop_update_registry,
             credential_refresh_locks: crate::state::CredentialRefreshLocks::new(),
             runtime_drain: crate::runtime::RuntimeDrainState::default(),
         };
@@ -34020,7 +34739,6 @@ mod billing_service_tests {
             "origin.presence",
             "origin.apply",
         ];
-        let runtime_owner_id = Uuid::new_v4();
         let minted = mint_scoped_token(
             &config,
             ScopedTokenRequest {
@@ -34059,6 +34777,8 @@ mod billing_service_tests {
         assert_eq!(parsed.agent_token.is_empty(), false);
         assert_eq!(parsed.lease_url.contains(&config.lease_path), true);
 
+        cleanup_origin_project(&pool, &project_id).await?;
+        cleanup_test_user(&pool, &runtime_owner_id).await?;
         Ok(())
     }
 

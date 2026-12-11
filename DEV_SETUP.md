@@ -14,7 +14,6 @@ Install the tooling below before you start:
 - **Node.js** 18 or newer (ships with a compatible `npm`)
 - **Supabase CLI** `>=1.165` (requires Docker when you run `pnpm supabase:up`, which wraps `supabase start`)
 - **Git** and a terminal with `bash`/`zsh`
-- *(Optional)* **Ollama** for local LLMs
 - **Rust toolchain** (stable) for the controller and runtime binaries. The desktop shell is Electron.
 
 > Tip: the project uses ES modules; ensure your Node install is recent enough to support them.
@@ -70,7 +69,7 @@ Need to run the Rust controller (or the tunnel-enabled Playwright suite) locally
 2. (Optional) Export the self-hosted tunnel broker env vars (`TUNNEL_BROKER_BASE_URL`, `TUNNEL_BROKER_TOKEN`, etc.) if you are running tunnel grant/desktop-origin tests.
 3. When you are finished, `pnpm supabase:down` tears the containers down if you no longer need the local database.
    Supabase images come from ECR Public by default. If its anonymous pull limit gets in the way, `SUPABASE_IMAGE_MIRROR=ghcr pnpm supabase:up` pulls the same pinned digests from the project's GHCR mirror first, as CI does (see [Supabase CI image mirror](docs/Testing.md#supabase-ci-image-mirror)).
-4. Providers: the controller now loads runtime providers from the `runtime_providers` table (seeded by a migration). `pnpm stack:up` starts a local external_http provider (wrapping the docker allocator) unless you set `DEV_PROVIDER_ENDPOINT`; it seeds three provider rows (`runtime`, `instafy-cloud`, `self-hosted`) pointing at that endpoint with `DEV_PROVIDER_AUTH_TOKEN` (defaults to `dev-provider-token`). You can also seed manually with `pnpm providers:seed:default`. Admin API (service-role only): `GET /providers` (list) and `POST /providers` (upsert: `id`, `displayName`, `kind`, optional `ownerOrgId`, `allowedOrgIds`, `endpoint`, `authToken`, `metadata`). Metadata supports allocator-specific config (e.g. `dockerComposeFile`, `dockerService`, `dockerProjectPrefix`, `dockerRepoHost`, `dockerCodexRoot`, `hetznerToken`, `hetznerServerType`, `hetznerImage`, `hetznerLocation`, `hetznerNetworkId`, `hetznerFirewallId`, `hetznerUserData`).
+4. Providers: the controller now loads runtime providers from the `runtime_providers` table (seeded by a migration). `pnpm stack:up` starts a local external_http provider (wrapping the docker allocator) unless you set `DEV_PROVIDER_ENDPOINT`; it seeds three provider rows (`runtime`, `instafy-cloud`, `self-hosted`) pointing at that endpoint with `DEV_PROVIDER_AUTH_TOKEN` (defaults to `dev-provider-token`). You can also seed manually with `pnpm providers:seed:default`. Admin API (service-role only): `GET /providers` (list) and `POST /providers` (upsert: `id`, `displayName`, `kind`, optional `ownerOrgId`, `allowedOrgIds`, `endpoint`, `authToken`, `metadata`). A row's metadata is merged into each launch's metadata, which the launched runtime receives, so keep anything a runtime must not see out of it; its `billing` object sets hosted credit rates (see [Credits and Billing](docs/Credits-Billing.md)). Allocator settings, the Hetzner API token among them, belong in the provider service's environment (`DOCKER_COMPOSE_FILE`, `DOCKER_SERVICE`, `DOCKER_PROJECT_PREFIX`, `DOCKER_REPO_HOST`, `DOCKER_CODEX_ROOT`, `HETZNER_TOKEN`, `HETZNER_SERVER_TYPE`, `HETZNER_IMAGE`, `HETZNER_LOCATION`, `HETZNER_NETWORK_ID`, `HETZNER_FIREWALL_ID`, `HETZNER_USER_DATA`). In row metadata they configure nothing, and the controller leaves the matching keys (`dockerComposeFile`, `hetznerToken` and the rest) out of every launch.
 
 ---
 
@@ -115,7 +114,8 @@ checksums, it beside the bundled runtime-agent (a prebuilt `INSTAFY_RUNTIME_AGEN
 the host in the same directory). The
 runtime-agent integration tests link a built host next to their test binaries automatically; a
 `proxy_retry_budget` run for a code-mode-only model (the default `gpt-6-luna`, or whatever
-`INSTAFY_TEST_CODEX_MODEL` names) fails with this build command when the host is missing. CI
+`INSTAFY_TEST_CODEX_MODEL` names) and the code-mode cases of `proxy_integration granted_turns::`
+fail with this build command when the host is missing. CI
 builds the host and runs `proxy_retry_budget` for `gpt-6-luna`, the own-AI default
 (`INSTAFY_TEST_CODEX_MODEL=own-ai-default`, a test-only name) and `gpt-5.5`.
 
@@ -327,9 +327,6 @@ can reach, because `DEV_MODE` signs sessions with the development value publishe
 - Provide `RUNTIME_ACCESS_TOKEN` (minted via `POST /projects/:id/runtime/token`) and ensure the controller is started with
   `RUNTIME_SIGNING_PRIVATE_KEY` / `RUNTIME_SIGNING_PUBLIC_KEY` so access tokens can be minted when Studio or Playwright calls
   `/projects/:id/access_token`.
-- The `instafy-desktop` helper mints short-lived runtime tokens via
-  `POST /projects/:id/runtime/token`. Export `CONTROLLER_ACCESS_TOKEN` (or pass
-  `--controller-access-token`) to exchange a Supabase/Instafy bearer token for the runtime/origin credential automatically.
 - Playwright’s desktop origin harness no longer spins up a shim binary. It calls `/runtime/ensure`, waits for the
   controller to report the origin endpoint, and drives presence beats via `/projects/:id/origin/presence/beat`. Make sure
   your `.env` exposes `PLAYWRIGHT_CONTROLLER_URL` and a `SUPABASE_SERVICE_ROLE_KEY` so the helper can mint tokens.
@@ -350,46 +347,36 @@ Vite dev server on http://localhost:5173
 
 Hot reload enabled
 
-## 7. Browser Editing with WebContainers (optional but recommended)
+### Instafy's browser the way users get it
 
-1. Install the API dependency (already checked in, but rerun if you reset `node_modules`):
-   ```bash
-   pnpm add -D @webcontainer/api
-   ```
-2. Ensure cross-origin isolation so WebContainers can boot. In `vite.config.ts`:
-   ```ts
-   export default defineConfig({
-     server: {
-       headers: {
-         'Cross-Origin-Opener-Policy': 'same-origin',
-         'Cross-Origin-Embedder-Policy': 'require-corp'
-       }
-     }
-   });
-   ```
-   Mirror the same COOP/COEP headers on the production Studio origin.
-3. Enable the driver:
-   ```bash
-   VITE_USE_WEBCONTAINERS=1
-   ```
+Users' spaces run Instafy's browser on their own machine, on demand, and its
+turns start in routine browsing ("Browser on the space's own machine" in
+`docs/Shared-Browser.md`). The local stack's default takes an older path: every
+space machine runs the webdev image, and the first browser press restarts the
+machine as a browser of its own, whose turns ask for every site and step. A
+local drive of a browser turn on that path sees prompts users never see.
 
-The Studio now ships with a prebuilt React/Vite snapshot (deps + template). On first run we expand it inside WebContainers, cache the exported tree in `localStorage`, and reuse it on subsequent runs so installs are skipped. Each prompt overwrites `App.tsx`, runs `pnpm run generate` + `pnpm run build`, and streams logs into the chat. If the runtime can’t start, a toast appears and we fall back to the Supabase edge driver automatically.
+To drive the browser as users get it, start the stack with:
 
-See `docs/Architecture.md` for WebContainer architecture details and follow-up tasks (snapshot persistence, richer logging).
+```bash
+STACK_BROWSER_HOST=1 pnpm stack:refresh
+```
 
-Secrets never live in the browser container. Use only public data (e.g. Supabase anon key).
+On a stack that is stopped, `STACK_BROWSER_HOST=1 pnpm stack:up` does the
+same. `stack:up` reuses a controller and a provider that are already running,
+and they keep the settings they started with, so on a running stack it says so
+and changes nothing: use `stack:refresh` there, or `pnpm stack:down` first.
 
-## 8. Module-driven Content
+The first run builds the base runtime image with the on-demand browser host
+(`runtime-agent:host-local`, target `runtime`; add `STACK_FORCE_RUNTIME_BUILD=1`
+to rebuild it), the provider launches space machines from it, and the
+controller covers every space (`HOSTED_BROWSER_HOST=all`). Webdev launches keep
+`runtime-agent:webdev`. A machine started before the switch keeps its launch
+settings until it is stopped, so stop the space's machine (or start a new
+space) after switching. An explicit `RUNTIME_AGENT_IMAGE` or
+`HOSTED_BROWSER_HOST` is kept.
 
-Instafy keeps project content intentionally open-ended. Modules define their own schema via `packages/frontend/src/data/modules.ts`, then map settings into the generic `state.content` object using `contentPath`.
-
-- Add or edit module settings in that file; avoid hard-coding industry-specific fields in global types.
-- When reading from `state.content`, use optional chaining or sensible fallbacks (e.g. `content.heroImage ?? defaultImage`).
-- Preview components and tests should tolerate missing fields, since modules populate them lazily.
-
-This pattern lets new verticals ship as module packs without touching shared typings.
-
-## 9. AI Providers
+## 7. AI Providers
 
 Studio sends model work through the runtime controller and AI proxy. Managed-AI configuration is
 server-side (`MANAGED_AI_MODEL_ID` plus the proxy configuration); provider credentials must never
@@ -400,7 +387,7 @@ The old Ollama/OpenAI Supabase Edge Function generation lane has been removed; i
 template is not exported and those variables are not read by the controller-backed path.
 
 
-## 10. GitHub Version Control (optional)
+## 8. GitHub Version Control (optional)
 
 1. Create a GitHub App with repository permissions for the organisation where Instafy should provision code.
 2. Add the credentials to `supabase/.env.dev.local`:
@@ -416,12 +403,11 @@ template is not exported and those variables are not read by the controller-back
 
 
 
-## 11. Troubleshooting
+## 9. Troubleshooting
 
 | Issue | Fix |
 | ----- | ---- |
 | `supabase start is not running` | Run `pnpm supabase:up` (wraps `supabase start --debug`) or inspect `pnpm supabase:down && pnpm supabase:up` for fresh logs. |
-| `Ollama API error` | Ensure `ollama serve` is running and the model is pulled; verify `OLLAMA_API_URL`. |
 | `GitHub link failed` | Confirm the GitHub App credentials and that the app has access to the target organisation. |
 | `Credits panel disabled` | Ensure `VITE_CONTROLLER_URL` is set and the controller is running; sign in so the browser can fetch a Supabase session token for `/credits/status`. |
 | Dev server port conflict | Pass `--host`/`--port` to `vite` or set `PORT` env variable. |
@@ -429,7 +415,7 @@ template is not exported and those variables are not read by the controller-back
 
 ---
 
-## 12. Credits, Billing & Domains
+## 10. Credits, Billing & Domains
 
 Org credits live behind the runtime controller’s `/credits` API. The Studio UI reads that state directly from the controller, and `/billing/checkout` now supports multiple processors:
 
@@ -479,7 +465,7 @@ Domain purchase/availability helpers also moved out of Supabase Edge; keep regis
 
 ---
 
-## 12. Useful Scripts
+## 11. Useful Scripts
 
 | Command | Description |
 | ------- | ----------- |
@@ -491,30 +477,9 @@ Domain purchase/availability helpers also moved out of Supabase Edge; keep regis
 
 Happy building! If you add migrations or scripts, mirror their setup steps here so the rest of the team can iterate quickly.
 
-> **Migration note:** the release script relies on Supabase CLI migrations under `supabase/migrations/`. Convert any ad-hoc SQL in `supabase/sql/` into versioned migrations before shipping.
+> **Migration note:** the release script relies on Supabase CLI migrations under `supabase/migrations/`.
 
-## 13. Apply Credit Ledger Schema
-
-This repo ships with `supabase/migrations/20250919121107_credit-ledger.sql`. Apply it to your project with:
-
-```bash
-npx supabase db push
-```
-
-If you need to evolve the schema, generate a follow-up migration:
-
-```bash
-npx supabase migration new credit-ledger-update
-# edit the generated file with your changes, then push again
-npx supabase db push
-```
-
-Credits are served by the runtime controller's authenticated `/credits` API; there is no public
-`credits` Edge Function to deploy.
-
-> RLS policies for the credit tables are still pending — restrict access to project/org owners before going live.
-
-### Tests
+## 12. End-to-end Tests
 
 End-to-end UI checks use Playwright. After completing the steps above, run:
 

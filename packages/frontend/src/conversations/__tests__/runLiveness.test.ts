@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { RunRecord } from "../../types";
 import {
   STALE_AWAITING_LEASE_RUN_TIMEOUT_MS,
+  STALE_DISPATCHING_SEND_TIMEOUT_MS,
   STALE_IN_PROGRESS_RUN_TIMEOUT_MS,
   STALE_QUEUED_RUN_TIMEOUT_MS,
+  hasDispatchingSend,
   isAwaitingLeaseRunStale,
+  isDispatchingSendStale,
   isInProgressRunStale,
   isQueuedRunStale,
   isRunActivelyProgressing,
@@ -50,6 +53,37 @@ describe("runLiveness", () => {
     });
     expect(isQueuedRunStale(run, nowMs)).toBe(true);
     expect(isRunActivelyProgressing(run, nowMs)).toBe(false);
+  });
+
+  // docs/Local-Engine-Turns.md 11.22: a turn of a message's agents waits,
+  // queued, for the turns of the agents named before it.
+  it("never counts a queued turn that waits for an earlier agent's turn as stale", () => {
+    const nowMs = Date.now();
+    const earlier = createRun({
+      id: "run-earlier",
+      status: "in_progress",
+      updatedAt: new Date(nowMs - 1_000).toISOString(),
+    });
+    const run = createRun({
+      status: "queued",
+      updatedAt: new Date(nowMs - STALE_QUEUED_RUN_TIMEOUT_MS - 60_000).toISOString(),
+      metadata: { takesTurns: { version: 1, after: [{ runId: "run-earlier", agent: "a" }] } },
+    });
+    const runs = { [earlier.id]: earlier, [run.id]: run };
+    expect(isQueuedRunStale(run, nowMs, runs)).toBe(false);
+    expect(isRunActivelyProgressing(run, nowMs, runs)).toBe(true);
+    // Without the page's runs, it reads as any queued run.
+    expect(isQueuedRunStale(run, nowMs)).toBe(true);
+
+    // Once the earlier turn has ended, its own wait counts from that end.
+    const endedJustNow = { ...earlier, status: "success" as const, updatedAt: new Date(nowMs - 1_000).toISOString() };
+    expect(isQueuedRunStale(run, nowMs, { ...runs, [earlier.id]: endedJustNow })).toBe(false);
+    const endedLongAgo = {
+      ...earlier,
+      status: "success" as const,
+      updatedAt: new Date(nowMs - STALE_QUEUED_RUN_TIMEOUT_MS - 1_000).toISOString(),
+    };
+    expect(isQueuedRunStale(run, nowMs, { ...runs, [earlier.id]: endedLongAgo })).toBe(true);
   });
 
   it("keeps fresh in-progress runs active", () => {
@@ -156,5 +190,30 @@ describe("runLiveness", () => {
     );
     expect(isAwaitingLeaseRunStale(submittedAt, nowMs)).toBe(true);
     expect(isAwaitingLeaseRunStale(nowMs - 5_000, nowMs)).toBe(false);
+  });
+});
+
+// A send on its way to the controller shows the typing row from the press of
+// Send. The send ends its own mark when the controller answers or it fails;
+// the timeout only bounds a request that never settles.
+describe("a send on its way to the controller", () => {
+  const nowMs = 1_800_000_000_000;
+
+  it("shows the typing row until the controller answers, at most for its timeout", () => {
+    expect(isDispatchingSendStale(nowMs - 2_000, nowMs)).toBe(false);
+    expect(isDispatchingSendStale(nowMs - STALE_DISPATCHING_SEND_TIMEOUT_MS, nowMs)).toBe(false);
+    expect(isDispatchingSendStale(nowMs - STALE_DISPATCHING_SEND_TIMEOUT_MS - 1, nowMs)).toBe(true);
+    // A mark without a usable time never holds the row up.
+    for (const startedAt of [null, undefined, 0, -1, Number.NaN]) {
+      expect(isDispatchingSendStale(startedAt, nowMs)).toBe(true);
+    }
+  });
+
+  it("counts a chat as sending while any of its sends is still on its way", () => {
+    expect(hasDispatchingSend(undefined, nowMs)).toBe(false);
+    expect(hasDispatchingSend({}, nowMs)).toBe(false);
+    expect(hasDispatchingSend({ a: nowMs - 1_000 }, nowMs)).toBe(true);
+    expect(hasDispatchingSend({ a: nowMs - STALE_DISPATCHING_SEND_TIMEOUT_MS - 1 }, nowMs)).toBe(false);
+    expect(hasDispatchingSend({ a: nowMs - STALE_DISPATCHING_SEND_TIMEOUT_MS - 1, b: nowMs - 500 }, nowMs)).toBe(true);
   });
 });

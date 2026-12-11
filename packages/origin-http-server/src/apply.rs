@@ -26,9 +26,11 @@ use crate::safe_fs::{
     read_nofollow_options, remove_child_entry, sync_dir, ScopedTempDir,
 };
 
-const MAX_APPLY_ENTRY_COUNT: usize = 50_000;
+/// The most files and deletions one apply takes together.
+pub const MAX_APPLY_ENTRY_COUNT: usize = 50_000;
 const MAX_APPLY_PATH_BYTES: usize = 4096;
-const MAX_APPLY_TOTAL_PATH_BYTES: usize = 12 * 1024 * 1024;
+/// The most bytes one apply's normalized paths take together.
+pub const MAX_APPLY_TOTAL_PATH_BYTES: usize = 12 * 1024 * 1024;
 // Exact rollback through concurrent ancestor renames requires one retained
 // capability per unique destination parent. Keep that set bounded even when a
 // service has a very high descriptor limit; lower-limit processes derive a
@@ -62,7 +64,10 @@ fn apply_rollback_dir_capability_limit_for_nofile(soft_limit: Option<usize>) -> 
         .clamp(1, MAX_APPLY_ROLLBACK_DIR_CAPABILITIES)
 }
 
-fn apply_rollback_dir_capability_limit() -> usize {
+/// How many folders, one more among them, an apply in this process may hold
+/// open to roll back: the [`planned_install_parent_keys`] of what it writes
+/// and the existing folders above what it deletes.
+pub fn apply_rollback_dir_capability_limit() -> usize {
     apply_rollback_dir_capability_limit_for_nofile(process_nofile_soft_limit())
 }
 
@@ -346,6 +351,12 @@ pub(crate) fn stage_archive<R: Read + Seek>(
             "archive exceeds entry count limit ({MAX_APPLY_ENTRY_COUNT})"
         )));
     }
+    // zip keeps only the last entry for a repeated name, so the member count below cannot see
+    // duplicates, and it reads local headers without comparing them to the central directory.
+    // Both have to be asked for.
+    archive
+        .validate_header_consistency()
+        .map_err(|error| OriginError::bad_request(format!("invalid workspace archive: {error}")))?;
 
     let selected_paths = validated_files
         .iter()
@@ -356,10 +367,11 @@ pub(crate) fn stage_archive<R: Read + Seek>(
         let zip_file = archive.by_index(index).map_err(|error| {
             OriginError::bad_request(format!("invalid workspace archive entry: {error}"))
         })?;
-        if selected_paths.contains(zip_file.name()) {
-            let count = archive_member_counts
-                .entry(zip_file.name().to_string())
-                .or_default();
+        let name = zip_file.name().map_err(|error| {
+            OriginError::bad_request(format!("invalid workspace archive entry: {error}"))
+        })?;
+        if selected_paths.contains(name.as_ref()) {
+            let count = archive_member_counts.entry(name.into_owned()).or_default();
             *count = count
                 .checked_add(1)
                 .ok_or_else(|| OriginError::bad_request("archive entry count overflow"))?;
@@ -542,6 +554,14 @@ fn validate_manifest_path(path: &str, delete: bool) -> Result<String, OriginErro
         validate_portable_component(component)?;
     }
     Ok(normalized)
+}
+
+/// Whether an apply's manifest takes `path` as a file to write, as it is:
+/// not reserved, portable, and unchanged by normalizing. A caller that
+/// leaves out what this refuses keeps one bad name from refusing a whole
+/// apply.
+pub fn manifest_takes(path: &str) -> bool {
+    validate_manifest_path(path, false).is_ok_and(|normalized| normalized == path)
 }
 
 fn validate_portable_component(component: &str) -> Result<(), OriginError> {
@@ -939,7 +959,8 @@ fn rollback_dir_capability_limit_error(limit: usize) -> OriginError {
     ))
 }
 
-fn planned_install_parent_keys(install_paths: &[&str]) -> Result<HashSet<String>, OriginError> {
+/// The folders above `install_paths` (`a`, `a/b`), whether they exist or not.
+pub fn planned_install_parent_keys(install_paths: &[&str]) -> Result<HashSet<String>, OriginError> {
     let mut planned_parent_keys = HashSet::new();
     for relative in install_paths {
         let names = apply_path_names(relative)?;
@@ -2283,6 +2304,34 @@ mod tests {
         (staging, result)
     }
 
+    /// zip will not write a repeated name or a local header that disagrees with the central
+    /// directory, so tests write a same-length stand-in and patch it: in both of its places,
+    /// or only in the local header, which comes first.
+    fn patch_member_name(
+        archive: &[u8],
+        from: &[u8],
+        to: &[u8],
+        local_header_only: bool,
+    ) -> Vec<u8> {
+        assert_eq!(from.len(), to.len(), "a patched name must keep its length");
+        let offsets: Vec<usize> = archive
+            .windows(from.len())
+            .enumerate()
+            .filter_map(|(offset, window)| (window == from).then_some(offset))
+            .collect();
+        assert_eq!(
+            offsets.len(),
+            2,
+            "{} must appear in one local header and the central directory",
+            String::from_utf8_lossy(from)
+        );
+        let mut patched = archive.to_vec();
+        for offset in &offsets[..if local_header_only { 1 } else { 2 }] {
+            patched[*offset..*offset + to.len()].copy_from_slice(to);
+        }
+        patched
+    }
+
     #[cfg(unix)]
     #[test]
     fn staging_extracts_only_into_the_given_folder_with_sizes_and_exec_bits() {
@@ -2386,5 +2435,39 @@ mod tests {
         // A partly written file is all that remains, in the caller's
         // folder; the gateway removes the folder.
         assert!(std::fs::read_dir(staging.path()).unwrap().count() <= 1);
+    }
+
+    #[test]
+    fn staging_refuses_repeated_and_mismatched_member_names() {
+        let two = zip_archive(&[("a.txt", b"one"), ("b.txt", b"two")]);
+        let two_spellings = zip_archive(&[("\u{e9}.txt", b"one"), ("X.txt", b"two")]);
+        let one = zip_archive(&[("a.txt", b"one")]);
+        let cases = [
+            // The central directory names one path twice.
+            (
+                "a.txt",
+                patch_member_name(&two, b"b.txt", b"a.txt", false),
+                "duplicate file names",
+            ),
+            // A UTF-8 name and a CP437 one that both read as the manifest path.
+            (
+                "\u{e9}.txt",
+                patch_member_name(&two_spellings, b"X.txt", b"\x82.txt", false),
+                "duplicate manifest file",
+            ),
+            // The local header names a different file than the central directory.
+            (
+                "a.txt",
+                patch_member_name(&one, b"a.txt", b"z.txt", true),
+                "filename mismatch",
+            ),
+        ];
+        for (path, archive, expected) in cases {
+            let (staging, staged) = stage(&archive, entries(&[path]), &[], 1 << 20);
+            let error = staged.expect_err("an ambiguous archive must be refused");
+            assert!(matches!(error, OriginError::BadRequest(_)), "{error}");
+            assert!(error.to_string().contains(expected), "{error}");
+            assert_eq!(std::fs::read_dir(staging.path()).unwrap().count(), 0);
+        }
     }
 }

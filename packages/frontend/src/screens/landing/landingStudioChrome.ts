@@ -6,6 +6,8 @@
 // Crew colours are inline styles at the call sites (landingCrew.ts), never
 // classes, and so are the label colours that read on them.
 
+import { AI_TILE_SHAPE_CLASS } from "../../components/OctoCoin";
+import { OWN_MESSAGE_BUBBLE_CLASS } from "../../components/messageStyles";
 import {
   DARK_ACTIVE_BG_CLASS,
   DARK_CANVAS_CLASS,
@@ -85,23 +87,23 @@ export const DECK_SHELL_COLLAPSED = "relative flex h-8 w-8 shrink-0 items-center
 export const RAIL_LABEL = "flex flex-1 items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-200";
 // StudioSidebar.tsx:1424-1436 the two-line team-and-spaces label.
 export const RAIL_TEAM_LABEL = "flex min-w-0 flex-1 items-center justify-between gap-2 text-left";
-// StudioRecentChats.tsx:134-139 the Chats trigger label.
+// The Chats trigger label (landing-only, as is every recent-chats string below).
 export const RAIL_CHATS_LABEL = "flex min-w-0 flex-1 items-center justify-between gap-2 text-sm font-medium";
 
-// StudioRecentChats.tsx:180 (expanded list wrapper) and 50 (list).
+// The expanded list wrapper and the list.
 export const RECENT_LIST_WRAP = "ml-6 mr-3 py-2";
 export const RECENT_LIST = "space-y-1";
-// StudioRecentChats.tsx:74-79 recent chat row (Button ghost sm lg fullWidth).
+// Recent chat row (Button ghost sm lg fullWidth).
 export const RECENT_CHAT_ROW = "inline-flex w-full min-h-9 min-w-0 items-center gap-2 rounded-lg px-2.5 text-left";
 export const RECENT_CHAT_ROW_SELECTED = `bg-white text-slate-900 ${DARK_ACTIVE_BG_CLASS} dark:text-slate-50`;
 export const RECENT_CHAT_ROW_IDLE = "text-slate-600 dark:text-slate-300";
-// StudioRecentChats.tsx:81 the title span.
+// The title span.
 export const RECENT_CHAT_TITLE = "min-w-0 flex-1 truncate text-sm";
 export const RECENT_CHAT_TITLE_SELECTED = "font-medium text-slate-900 dark:text-slate-50";
 export const RECENT_CHAT_TITLE_IDLE = "font-normal text-slate-700 dark:text-slate-300";
-// StudioRecentChats.tsx:86 the "Running" status text.
+// The "Running" status text.
 export const RECENT_CHAT_STATUS = "shrink-0 text-xs font-normal text-slate-600 dark:text-slate-400";
-// StudioRecentChats.tsx:99-117 Browse all chats.
+// Browse all chats.
 export const BROWSE_ALL_ROW = "mt-1 inline-flex w-full min-h-9 items-center rounded-lg px-2.5 text-left";
 export const BROWSE_ALL_LABEL = "flex w-full min-w-0 items-center justify-between gap-2 text-sm font-normal text-slate-600 dark:text-slate-400";
 
@@ -188,9 +190,10 @@ export const ROSTER =
 // The ring is a 1px separator in the bar's own colour, not an outline: on the
 // bar it does not show, and where Cub's arm passes behind a coin it keeps a
 // sliver of bar between them. The coin's avatar coin shadow draws over it.
+// People's ring is round; every AI's (Octo's included) follows its tile
+// (AI_TILE_SHAPE_CLASS, docs/Brand.md "One rule for faces").
 export const ROSTER_RING = "rounded-full ring-1 ring-white dark:ring-[var(--color-studio-dark-panel)]";
-// The scenario agent's coin is a rounded square (AVATAR_SHELL_AGENT); its ring follows it.
-export const ROSTER_RING_AGENT = "rounded-[30%] ring-1 ring-white dark:ring-[var(--color-studio-dark-panel)]";
+export const ROSTER_RING_AGENT = `${AI_TILE_SHAPE_CLASS} ring-1 ring-white dark:ring-[var(--color-studio-dark-panel)]`;
 
 // ChatTranscriptViewport.tsx:82-90 without the scrollbar. Landing-only:
 // isolate keeps the transcript's own z-indexes below the hero's creature
@@ -203,24 +206,23 @@ export const TRANSCRIPT = "relative isolate flex min-h-0 flex-1 flex-col overflo
 // first paint and on a scenario change, eased afterwards.
 export const TRANSCRIPT_SCROLL = "transition-transform duration-0 ease-out group-data-[deck-settled]/deck:duration-500 motion-reduce:transition-none";
 
-// ChatMessageAvatar.tsx wrapper: in light the coin's only edge is the avatar
-// coin shadow every coin shares, Octo's included (docs/Brand.md); in dark a
-// hairline border, the cool-slate border (700/800) replaced by the
-// raised-control border tier, and the small shadow. Humans fill with their
-// crew colour inline, label colour included.
+// ChatMessageAvatar.tsx wrapper for a person, always round: in light the
+// coin's only edge is the avatar coin shadow every face shares, Octo's included
+// (docs/Brand.md); in dark a hairline border, the cool-slate border (700/800)
+// replaced by the raised-control border tier, and the small shadow. Humans fill
+// with their crew colour inline, label colour included.
 export const AVATAR_SHELL = `flex shrink-0 items-center justify-center overflow-hidden rounded-full shadow-avatar-coin dark:border dark:shadow-sm ${DARK_RAISED_CONTROL_BORDER_CLASS}`;
-// An agent other than Octo: the same coin as a rounded square (the prototype's
-// roster), crew fill and initial inline; the shadow follows the square.
-export const AVATAR_SHELL_AGENT = `flex shrink-0 items-center justify-center overflow-hidden rounded-[30%] shadow-avatar-coin dark:border dark:shadow-sm ${DARK_RAISED_CONTROL_BORDER_CLASS}`;
 export const AVATAR_2XS = "h-6 w-6 text-xxs";
 // The roster's coins (the approved hero's 28px, 11.5px initials; 24px on phones).
 export const AVATAR_ROSTER = "h-6 w-6 text-xxs md:h-7 md:w-7 md:text-[11.5px]";
 export const AVATAR_SM = "h-8 w-8 text-xs";
 export const AVATAR_HUMAN = "font-semibold";
-// Octo's coin is not copied here: the landing renders the studio's own
-// OctoCoin (src/components/OctoCoin.tsx), sized by AVATAR_ROSTER / AVATAR_SM.
+// No AI tile is copied here: the landing renders the studio's own OctoCoin
+// for Octo and AiFace for the scenario agent (src/components/), sized by
+// AVATAR_ROSTER / AVATAR_SM. In dark their only edge is the tile's hairline,
+// so they take none of the people's dark border or small shadow.
 
-// AssistantSpeakerIdentityPill.tsx:100-138 and chatHumanIdentity.tsx:52-75.
+// AssistantSpeakerIdentityLabel (AssistantSpeakerIdentityPill.tsx) and HumanSpeakerIdentityLabel (chatHumanIdentity.tsx).
 export const SPEAKER_LABEL = "inline-flex max-w-full items-center gap-2 text-xs text-slate-500 dark:text-slate-400";
 export const SPEAKER_NAME = "min-w-0 truncate font-semibold text-slate-600 dark:text-slate-300";
 export const SPEAKER_TIME = "flex-none text-xxs font-medium text-slate-400 dark:text-slate-500";
@@ -228,8 +230,8 @@ export const SPEAKER_TIME = "flex-none text-xxs font-medium text-slate-400 dark:
 // ChatMessageEntries.tsx:101-137 NotchedMessageShell with the teammate tone (327-331).
 export const SHELL_MESSAGE = "group relative inline-flex w-fit max-w-[min(92%,56rem)] min-w-0 flex-col items-start py-1 text-sm text-slate-800 dark:text-slate-200";
 export const SHELL_MESSAGE_BODY = "w-full min-w-0";
-// ChatMessageEntries.tsx:325-330 the current user's own bubble.
-export const OWN_BUBBLE = `group relative inline-flex w-fit max-w-[min(92%,56rem)] min-w-0 flex-col items-start rounded-2xl rounded-br-none bg-slate-50/90 px-3.5 py-2.5 text-sm text-slate-800 ring-1 ring-inset ring-slate-200/70 ${DARK_RAISED_CONTROL_BG_CLASS} dark:text-slate-200 dark:ring-[color:var(--color-studio-dark-raised-control-border)]`;
+// Share the current user's message appearance with Studio; only the shell is local.
+export const OWN_BUBBLE = `group relative inline-flex w-fit max-w-[min(92%,56rem)] min-w-0 flex-col items-start text-sm ${OWN_MESSAGE_BUBBLE_CLASS}`;
 
 
 // AgentJobThreadPreviewLayout.tsx:1283-1290 thread root; spine offsets from
@@ -251,12 +253,13 @@ export const THREAD_SPINE_NOTCH = "pointer-events-none absolute top-0 h-full lef
 // TurnActivityLine.tsx: the turn's one activity line, muted caption text on
 // one 20px line that truncates, at every beat, so the pinned transcript never
 // bobs as its words change; while the turn runs its words sweep, and once it
-// ended Details follows them.
+// ended a small arrow in the line's own colour follows them: the line opens
+// Details, and adds no words of its own.
 export const ACTIVITY_SECTION = "relative py-1";
-export const ACTIVITY_ROW = "flex h-5 max-w-full min-w-0 items-center gap-1.5 pl-1 text-xs leading-5 text-slate-500 dark:text-slate-400";
+export const ACTIVITY_ROW = "flex h-5 max-w-full min-w-0 items-center gap-0.5 pl-1 text-xs leading-5 text-slate-500 dark:text-slate-400";
 export const ACTIVITY_TEXT = "min-w-0 truncate";
 export const ACTIVITY_TEXT_LIVE = "instafy-status-sweep min-w-0 truncate";
-export const ACTIVITY_DETAILS = "inline-flex flex-none items-center gap-0.5 font-medium";
+export const ACTIVITY_ARROW = "h-3 w-3 flex-none";
 // AgentJobThreadPreviewLayout.tsx:1626-1650 the completed summary section.
 export const SUMMARY_SECTION = "relative pt-2 pb-0";
 export const SUMMARY_STACK = "space-y-1.5";
@@ -300,7 +303,7 @@ export const FILE_RAIL_DIVIDER = "mx-0.5 h-4 w-px shrink-0 self-center bg-slate-
 export const DIFF_CARD = "mt-2 overflow-hidden rounded-xl border border-slate-200/70 bg-white/75 shadow-sm shadow-slate-900/5 dark:border-white/[0.08] dark:bg-white/[0.035] dark:shadow-none";
 export const DIFF_CARD_HEADER = "flex items-center justify-between gap-3 px-3 py-1.5";
 // ChatFileChangeList.tsx:39-44 resolveChangeMeta("changed") and 50-57 ("created").
-export const DIFF_BADGE_UPDATED = "shrink-0 rounded-full border border-secondary-200/80 bg-secondary-50/80 px-2 py-0.5 text-3xs font-medium text-secondary-700 dark:border-secondary-400/25 dark:bg-secondary-400/[0.07] dark:text-secondary-200/85";
+export const DIFF_BADGE_UPDATED = "shrink-0 rounded-full border border-secondary-200/80 bg-secondary-50/80 px-2 py-0.5 text-3xs font-medium text-secondary-800 dark:border-secondary-400/25 dark:bg-secondary-400/[0.07] dark:text-secondary-200/85";
 export const DIFF_BADGE_CREATED = "shrink-0 rounded-full border border-primary-200/80 bg-primary-50/80 px-2 py-0.5 text-3xs font-medium text-primary-700 dark:border-primary-400/25 dark:bg-primary-400/[0.07] dark:text-primary-200/85";
 export const DIFF_FILENAME = "min-w-0 truncate font-mono text-xs text-slate-700 dark:text-slate-300";
 export const DIFF_GLYPHS = "flex shrink-0 items-center gap-1 text-slate-400 dark:text-slate-500";
@@ -415,17 +418,12 @@ export const BROWSER_PARTICIPANT_STACK = "flex shrink-0 items-center -space-x-1.
 export const BROWSER_PARTICIPANT = "inline-flex h-5 w-5 items-center justify-center rounded-full border-2 border-slate-50 text-[9px] font-semibold dark:border-[color:var(--color-studio-dark-panel-soft)]";
 export const BROWSER_PARTICIPANT_MORE = "inline-flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-slate-50 bg-slate-600 px-1 text-[9px] font-semibold text-white dark:border-[color:var(--color-studio-dark-panel-soft)]";
 export const BROWSER_OPTIONS = "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-slate-700 dark:text-slate-200";
-// BrowserSessionModal.tsx:2669 the routine-browsing status row, which wraps
-// rather than truncates (dark cool-slate border 800 replaced by the divider
-// tier). Landing-only: it opens and closes with a height transition, so the
-// stage under it slides rather than jumps when the turn ends.
-export const BROWSER_ROUTINE_COLLAPSE = "grid shrink-0 transition-[grid-template-rows] duration-300 ease-out motion-reduce:transition-none";
-export const BROWSER_ROUTINE_ROW = `border-b border-slate-200 px-3 py-1 text-xs text-slate-500 ${DARK_DIVIDER_BORDER_CLASS} dark:text-slate-400`;
-// BrowserSessionModal.tsx:2335 the viewport: black under a live page, slate
-// while the session starts (dark cool-slate 950 replaced by the canvas tier).
+// BrowserSessionModal.tsx the viewport: slate under a live page, black only in
+// dark mode (BROWSER_LIVE_STAGE_CLASS), and slate while the session starts
+// (dark cool-slate 950 replaced by the canvas tier).
 export const BROWSER_VIEWPORT = "relative min-h-0 flex-1 overflow-hidden";
 export const BROWSER_VIEWPORT_STARTING = `bg-slate-100 ${DARK_CANVAS_CLASS}`;
-export const BROWSER_VIEWPORT_LIVE = "bg-black";
+export const BROWSER_VIEWPORT_LIVE = "bg-slate-100 dark:bg-black";
 // :2855-2941 the starting card.
 export const BROWSER_STATE_WRAP = "pointer-events-none absolute inset-0 flex items-center justify-center p-6";
 export const BROWSER_STATE_CARD = `w-full max-w-md rounded-2xl border border-slate-200 bg-white p-4 text-left text-sm text-slate-700 shadow-xl ${DARK_PANEL_SURFACE_CLASS} dark:text-slate-200`;
@@ -457,28 +455,23 @@ export const TICKER_DOT_TONE = {
   scroll: "bg-slate-400",
 } as const;
 
-// SharedBrowserApprovalPrompt.tsx:79-215 the site approval over the stage
-// (dark cool-slate 700/900/950 replaced by the panel, raised-control and
-// canvas tiers; the scrim never scrolls, so it holds no tab stop).
+// SharedBrowserApprovalPrompt.tsx: the site approval over the stage. Surface,
+// Text and the dialog footer are shared components; the drawn controls and
+// animated content remain noninteractive so the demo holds no tab stop.
 export const APPROVAL_SCRIM = "absolute inset-0 z-30 flex items-end justify-center overflow-hidden bg-slate-950/60 p-2 backdrop-blur-[2px] sm:items-center sm:p-4";
-export const APPROVAL_SHEET = `flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white p-4 shadow-2xl sm:p-5 ${DARK_PANEL_SURFACE_CLASS}`;
-// :113 the content area. The studio's scrolls (overflow-y-auto); the landing's
-// is drawn scrolled (APPROVAL_CONTENT_SCROLL, eased as Ada scrolls it to the
-// routine browsing box) and never user-scrollable, so it holds no tab stop.
-// Landing-only: where the content is still cut off below, it fades out at the
-// cut (APPROVAL_CONTENT_CUT) instead of slicing a line.
-export const APPROVAL_CONTENT = "min-h-0 overflow-hidden";
-export const APPROVAL_CONTENT_CUT = "[mask-image:linear-gradient(to_bottom,#000_calc(100%-1rem),transparent)]";
-export const APPROVAL_CONTENT_SCROLL = "transition-transform duration-500 ease-in-out motion-reduce:transition-none";
-export const APPROVAL_LOCK = "flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300";
-export const APPROVAL_SITE = `mt-4 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 ${DARK_RAISED_CONTROL_BORDER_CLASS} ${DARK_CANVAS_CLASS}`;
-export const APPROVAL_SITE_TEXT = "mt-0.5 break-all font-mono text-xs font-medium text-slate-800 dark:text-slate-100";
-export const APPROVAL_ROUTINE = `mt-3 flex items-start gap-2 rounded-xl border border-slate-200 p-3 text-xs leading-snug ${DARK_RAISED_CONTROL_BORDER_CLASS}`;
-// A native checkbox, drawn.
-export const APPROVAL_CHECKBOX = "mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[3px] border transition-colors duration-150 motion-reduce:transition-none";
-export const APPROVAL_CHECKBOX_OFF = "border-slate-400 bg-white dark:border-slate-500 dark:bg-transparent";
-export const APPROVAL_CHECKBOX_ON = "border-primary-600 bg-primary-600 text-white";
-export const APPROVAL_ACTIONS = "mt-4 flex shrink-0 flex-col gap-2 min-[420px]:flex-row min-[420px]:justify-end";
+export const APPROVAL_SHEET = "flex max-h-full w-full max-w-md flex-col overflow-hidden";
+// StudioDialogBody's responsive gutter and geometry. The studio's content
+// scrolls (overflow-y-auto); the landing's never does, so it holds no tab stop.
+export const APPROVAL_CONTENT = "min-h-0 flex-1 overflow-hidden overscroll-contain px-4 py-4 sm:px-5 space-y-4";
+export const APPROVAL_LOCK = "mt-0.5 h-4 w-4 shrink-0";
+// The sentence the studio's sheet asks with (its title).
+export const APPROVAL_SENTENCE = "min-w-0 flex-1 break-words";
+export const APPROVAL_ACTIONS = "flex flex-col gap-2 min-[420px]:flex-row min-[420px]:justify-end";
+// Button preset=form: flat 12px corners and pointer-adaptive targets. These
+// spans retain the landing's simulation rather than introducing real controls.
+const APPROVAL_BUTTON = "inline-flex w-full items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-sm font-medium pointer-coarse:min-h-11 pointer-coarse:min-w-11 min-[420px]:w-auto";
+export const APPROVAL_BUTTON_SECONDARY = `${APPROVAL_BUTTON} bg-slate-100 text-slate-700 dark:bg-[var(--color-studio-dark-active)] dark:text-slate-100`;
+export const APPROVAL_BUTTON_PRIMARY = `${APPROVAL_BUTTON} bg-primary-600 text-white transition-[background-color,transform] duration-150 ease-out motion-reduce:transition-none`;
 
 // Button.tsx at sm, radius full: secondary (Deny) and primary.
 export const BUTTON_SECONDARY = "inline-flex w-full items-center justify-center gap-2 rounded-full bg-slate-100 px-2.5 py-1.5 text-sm font-medium text-slate-700 shadow-sm shadow-slate-200/60 min-[420px]:w-auto dark:bg-[var(--color-studio-dark-active)] dark:text-slate-100 dark:shadow-none";
@@ -497,8 +490,8 @@ export const ACTION_CARD = "max-w-[min(80%,42rem)] px-3 py-2.5 text-sm text-slat
 // chat-input/ChatInput.tsx:343, Button.tsx primary)
 
 export const COMPOSER_WRAP = "px-3 pb-2 sm:px-4";
-// ChatComposerSurface.tsx:1301-1312 Surface overrides.
-export const COMPOSER_SURFACE = `flex flex-col overflow-hidden border-slate-200/70 bg-slate-50 p-1.5 ${DARK_RAISED_CONTROL_BG_CLASS} ${DARK_PANEL_BORDER_CLASS}`;
+// Appearance comes from Surface's composer preset; only layout belongs here.
+export const COMPOSER_SURFACE = "flex flex-col overflow-hidden p-1.5";
 export const COMPOSER_ROW = "relative flex items-end gap-2";
 export const COMPOSER_LEADING = "flex flex-none items-center gap-0.5";
 export const COMPOSER_TRAILING = "flex flex-none items-center justify-end gap-0.5";

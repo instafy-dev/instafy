@@ -26,13 +26,14 @@ use crate::origins::{
 };
 use crate::project_memory_origin::{
     bootstrap_write_via_origin, read_origin_snapshot, BootstrapWriteOutcome, OriginBootstrapTarget,
-    OriginReadSnapshot, ProjectMemoryWriteFile,
+    OriginReadSnapshot, ProjectMemoryWriteFile, DEFAULTS_REFRESHED_TITLE, SPACE_CREATED_TITLE,
 };
 use crate::state::{
     publish_project_access_changed, publish_project_deleted, publish_project_signal, AppState,
     EventHub,
 };
 use crate::tokens::{mint_scoped_token, mint_scoped_token_with_author, ScopedTokenRequest};
+use crate::typed_sql::typed;
 
 /// Roster invalidation for a space's viewers (the targeted
 /// `project.access_changed` still tells the affected user). Signal only:
@@ -63,12 +64,10 @@ pub(crate) struct ProjectScope {
 pub(crate) struct ProjectRecord {
     pub(crate) id: Uuid,
     pub(crate) org_id: Option<Uuid>,
-    #[allow(dead_code)]
     pub(crate) name: Option<String>,
     pub(crate) sandbox_session_id: Option<Uuid>,
     pub(crate) project_type: Option<String>,
     pub(crate) owner_user_id: Option<Uuid>,
-    #[allow(dead_code)]
     pub(crate) _status: Option<String>,
 }
 
@@ -303,17 +302,18 @@ pub(crate) async fn resolve_scope(
 }
 
 pub(crate) async fn load_project_record(
-    transaction: &tokio_postgres::Transaction<'_>,
+    client: &impl tokio_postgres::GenericClient,
     project_id: &Uuid,
 ) -> Result<ProjectRecord, (StatusCode, Json<ApiError>)> {
-    let row = transaction
-        .query_opt(
+    let row = client
+        .query_typed_opt(
             "select id, org_id, name, sandbox_session_id, project_type, owner_user_id, status
              from projects
              where id = $1",
-            &[project_id],
+            typed![project_id],
         )
         .await
+        .inspect_err(crate::errors::note_sql_state)
         .map_err(|error| internal_error(format!("failed to load project: {error}")))?;
 
     let Some(row) = row else {
@@ -370,11 +370,57 @@ pub(crate) async fn ensure_project_not_deleted(
 }
 
 pub(crate) async fn resolve_effective_project_access(
-    transaction: &tokio_postgres::Transaction<'_>,
+    client: &impl tokio_postgres::GenericClient,
     project: &ProjectRecord,
     context: &RequestContext,
     session_id: Option<Uuid>,
 ) -> Result<ProjectAccess, (StatusCode, Json<ApiError>)> {
+    if let Some(access) = effective_project_access(client, project, context, session_id).await? {
+        return Ok(access);
+    }
+
+    if let Some(user_id) = context.user_id {
+        tracing::warn!(
+            project_id = %project.id,
+            org_id = ?project.org_id,
+            owner_user_id = ?project.owner_user_id,
+            request_user_id = %user_id,
+            session_id = ?session_id,
+            project_type = ?project.project_type,
+            "project access denied"
+        );
+    }
+
+    Err(forbidden("You do not have access to this project"))
+}
+
+/// Whether `user_id` can write `project` now, as their own unscoped sign-in
+/// could: what a private self-hosted runtime acting for them is held to.
+/// Unlike [`ensure_project_write_access`] it logs no denial, since the person
+/// made no request. A deleted space is still refused as not found.
+pub(crate) async fn user_may_write_project(
+    client: &impl tokio_postgres::GenericClient,
+    project: &ProjectRecord,
+    user_id: Uuid,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    let context = RequestContext {
+        user_id: Some(user_id),
+        is_service_role: false,
+        scoped_claims: None,
+    };
+    Ok(effective_project_access(client, project, &context, None)
+        .await?
+        .is_some_and(|access| access.can_write()))
+}
+
+/// The access `context` has to `project`, or `None` when it has none at all.
+/// A deleted space, a scoped token and a request with no user are refused.
+async fn effective_project_access(
+    client: &impl tokio_postgres::GenericClient,
+    project: &ProjectRecord,
+    context: &RequestContext,
+    session_id: Option<Uuid>,
+) -> Result<Option<ProjectAccess>, (StatusCode, Json<ApiError>)> {
     if project
         ._status
         .as_deref()
@@ -385,7 +431,7 @@ pub(crate) async fn resolve_effective_project_access(
     }
 
     if context.is_service_role {
-        return Ok(ProjectAccess::owner());
+        return Ok(Some(ProjectAccess::owner()));
     }
 
     // A scoped token is a capability, not a project membership. Generic read
@@ -405,7 +451,7 @@ pub(crate) async fn resolve_effective_project_access(
                 (project.sandbox_session_id, session_id)
             {
                 if project_session == request_session {
-                    return Ok(ProjectAccess::builder());
+                    return Ok(Some(ProjectAccess::builder()));
                 }
             }
         }
@@ -417,13 +463,13 @@ pub(crate) async fn resolve_effective_project_access(
 
     if let Some(owner) = project.owner_user_id {
         if owner == user_id {
-            return Ok(ProjectAccess::owner());
+            return Ok(Some(ProjectAccess::owner()));
         }
     }
 
     let mut effective_access: Option<ProjectAccess> = None;
 
-    let project_membership = transaction
+    let project_membership = client
         .query_opt(
             "select role from project_memberships where project_id = $1 and user_id = $2 limit 1",
             &[&project.id, &user_id],
@@ -446,7 +492,7 @@ pub(crate) async fn resolve_effective_project_access(
     }
 
     if let Some(org_id) = project.org_id {
-        let membership = transaction
+        let membership = client
             .query_opt(
                 "select role from org_memberships where org_id = $1 and user_id = $2 limit 1",
                 &[&org_id, &user_id],
@@ -474,21 +520,7 @@ pub(crate) async fn resolve_effective_project_access(
         }
     }
 
-    if let Some(access) = effective_access {
-        return Ok(access);
-    }
-
-    tracing::warn!(
-        project_id = %project.id,
-        org_id = ?project.org_id,
-        owner_user_id = ?project.owner_user_id,
-        request_user_id = %user_id,
-        session_id = ?session_id,
-        project_type = ?project.project_type,
-        "project access denied"
-    );
-
-    Err(forbidden("You do not have access to this project"))
+    Ok(effective_access)
 }
 
 /// Prevents a project-scoped token from minting a child token with capabilities
@@ -511,24 +543,6 @@ pub(crate) fn ensure_scoped_claims_allow_requested_scopes(
     ))
 }
 
-/// Returns the maximum lifetime available to a delegated token. The token
-/// signer enforces a 60-second minimum, so a nearly-expired parent cannot be
-/// used to create a child that outlives it through that minimum clamp.
-pub(crate) fn scoped_claims_remaining_ttl_seconds(
-    context: &RequestContext,
-) -> Result<Option<i64>, (StatusCode, Json<ApiError>)> {
-    let Some(claims) = context.scoped_claims.as_ref() else {
-        return Ok(None);
-    };
-    let remaining = claims.exp.saturating_sub(Utc::now().timestamp());
-    if remaining < 60 {
-        return Err(unauthorized(
-            "Scoped access token expires too soon to delegate",
-        ));
-    }
-    Ok(Some(remaining))
-}
-
 pub(crate) fn ensure_scoped_project_match(
     context: &RequestContext,
     project_id: &Uuid,
@@ -546,16 +560,16 @@ pub(crate) fn ensure_scoped_project_match(
 }
 
 pub(crate) async fn ensure_project_read_access(
-    transaction: &tokio_postgres::Transaction<'_>,
+    client: &impl tokio_postgres::GenericClient,
     project: &ProjectRecord,
     context: &RequestContext,
     session_id: Option<Uuid>,
 ) -> Result<ProjectAccess, (StatusCode, Json<ApiError>)> {
-    resolve_effective_project_access(transaction, project, context, session_id).await
+    resolve_effective_project_access(client, project, context, session_id).await
 }
 
 pub(crate) async fn ensure_project_write_access(
-    transaction: &tokio_postgres::Transaction<'_>,
+    client: &impl tokio_postgres::GenericClient,
     project: &ProjectRecord,
     context: &RequestContext,
     session_id: Option<Uuid>,
@@ -565,7 +579,7 @@ pub(crate) async fn ensure_project_write_access(
             "Scoped access tokens cannot authorize project writes",
         ));
     }
-    let access = ensure_project_read_access(transaction, project, context, session_id).await?;
+    let access = ensure_project_read_access(client, project, context, session_id).await?;
     if !access.can_write() {
         return Err(forbidden("Read-only members cannot modify this project"));
     }
@@ -944,6 +958,10 @@ const BROWSER_AUTOMATION_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../runtime-agent/assets/instafy/.agents/skills/instafy-browser-automation/SKILL.md"
 ));
+const BROWSER_AUTOMATION_REFERENCE_TEMPLATE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../runtime-agent/assets/instafy/.agents/skills/instafy-browser-automation/references/learning-and-local-browsers.md"
+));
 const AUTOMATIONS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../runtime-agent/assets/instafy/.agents/skills/instafy-automations/SKILL.md"
@@ -977,6 +995,14 @@ const WEB_RESEARCH_SEARCH_PROVIDERS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../runtime-agent/assets/instafy/.agents/skills/instafy-web-research/references/search-providers.json"
 ));
+const COMPARING_TEMPLATE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../runtime-agent/assets/instafy/.agents/skills/instafy-comparing/SKILL.md"
+));
+const GETTING_AROUND_TEMPLATE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../runtime-agent/assets/instafy/.agents/skills/instafy-getting-around/SKILL.md"
+));
 const INTERACTIVE_ARTIFACTS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../runtime-agent/assets/instafy/.agents/skills/instafy-interactive-artifacts/SKILL.md"
@@ -996,7 +1022,7 @@ const PROJECT_MEMORY_ASSETS_ROOT_ENV: &str = "INSTAFY_PROJECT_MEMORY_ASSETS_ROOT
 /// Every file the runtime bundles under `assets/instafy`. In a git-canonical
 /// space with history the runtime commits none of them, so this bootstrap is
 /// what brings each one to `main`.
-const PROJECT_MEMORY_TEMPLATE_FILES: [ProjectMemoryTemplateFile; 38] = [
+const PROJECT_MEMORY_TEMPLATE_FILES: [ProjectMemoryTemplateFile; 41] = [
     ProjectMemoryTemplateFile {
         path: "INSTAFY.md",
         asset_relative_path: "INSTAFY.md",
@@ -1134,6 +1160,12 @@ const PROJECT_MEMORY_TEMPLATE_FILES: [ProjectMemoryTemplateFile; 38] = [
         fallback_content: BROWSER_AUTOMATION_TEMPLATE,
     },
     ProjectMemoryTemplateFile {
+        path: ".agents/skills/instafy-browser-automation/references/learning-and-local-browsers.md",
+        asset_relative_path:
+            ".agents/skills/instafy-browser-automation/references/learning-and-local-browsers.md",
+        fallback_content: BROWSER_AUTOMATION_REFERENCE_TEMPLATE,
+    },
+    ProjectMemoryTemplateFile {
         path: ".agents/skills/instafy-automations/SKILL.md",
         asset_relative_path: ".agents/skills/instafy-automations/SKILL.md",
         fallback_content: AUTOMATIONS_TEMPLATE,
@@ -1172,6 +1204,16 @@ const PROJECT_MEMORY_TEMPLATE_FILES: [ProjectMemoryTemplateFile; 38] = [
         path: ".agents/skills/instafy-web-research/references/search-providers.json",
         asset_relative_path: ".agents/skills/instafy-web-research/references/search-providers.json",
         fallback_content: WEB_RESEARCH_SEARCH_PROVIDERS_TEMPLATE,
+    },
+    ProjectMemoryTemplateFile {
+        path: ".agents/skills/instafy-comparing/SKILL.md",
+        asset_relative_path: ".agents/skills/instafy-comparing/SKILL.md",
+        fallback_content: COMPARING_TEMPLATE,
+    },
+    ProjectMemoryTemplateFile {
+        path: ".agents/skills/instafy-getting-around/SKILL.md",
+        asset_relative_path: ".agents/skills/instafy-getting-around/SKILL.md",
+        fallback_content: GETTING_AROUND_TEMPLATE,
     },
     ProjectMemoryTemplateFile {
         path: ".agents/skills/instafy-interactive-artifacts/SKILL.md",
@@ -2243,6 +2285,7 @@ async fn delete_project(
         // `cancel_deleted_project_work`.
         let canceled_work = if tombstoned {
             match crate::project_work_cancellation::cancel_project_work_in_transaction(
+                &state.config,
                 &mut transaction,
                 project_id,
             )
@@ -2603,6 +2646,15 @@ async fn update_project_member(
     if updated == 0 {
         return Err(not_found("project member not found"));
     }
+    // Made a viewer here and nowhere else: their machines in this space stop
+    // working now. A role that can still write rotates nothing.
+    crate::runtime::fence_runtimes_of_a_lost_writer(
+        &state,
+        &transaction,
+        user_id,
+        crate::runtime::MembershipChangeScope::Project(project_id),
+    )
+    .await?;
 
     let member = load_project_member(&transaction, &project_id, &user_id).await?;
 
@@ -2653,6 +2705,13 @@ async fn remove_project_member(
     if deleted == 0 {
         return Err(not_found("project member not found"));
     }
+    crate::runtime::fence_runtimes_of_a_lost_writer(
+        &state,
+        &transaction,
+        user_id,
+        crate::runtime::MembershipChangeScope::Project(project_id),
+    )
+    .await?;
 
     transaction.commit().await.map_err(|error| {
         internal_error(format!(
@@ -2981,6 +3040,15 @@ async fn update_org_member(
         )
         .await
         .map_err(|error| internal_error(format!("failed to update org membership: {error}")))?;
+    // Made a viewer of the team: their machines in the team's spaces they can
+    // no longer write stop working now.
+    crate::runtime::fence_runtimes_of_a_lost_writer(
+        &state,
+        &transaction,
+        user_id,
+        crate::runtime::MembershipChangeScope::Org(org_id),
+    )
+    .await?;
 
     let member = load_org_member(&transaction, &org_id, &user_id, None).await?;
     transaction.commit().await.map_err(|error| {
@@ -3037,6 +3105,13 @@ async fn remove_org_member(
         )
         .await
         .map_err(|error| internal_error(format!("failed to remove org membership: {error}")))?;
+    crate::runtime::fence_runtimes_of_a_lost_writer(
+        &state,
+        &transaction,
+        user_id,
+        crate::runtime::MembershipChangeScope::Org(org_id),
+    )
+    .await?;
 
     transaction.commit().await.map_err(|error| {
         internal_error(format!(
@@ -6033,6 +6108,7 @@ async fn bootstrap_project_memory_scaffold(
                     300,
                 )?;
 
+                let title = project_memory_version_title(&first);
                 let outcome = bootstrap_write_via_origin(
                     &OriginBootstrapTarget {
                         http: &task_state.http_client,
@@ -6045,6 +6121,7 @@ async fn bootstrap_project_memory_scaffold(
                     lease_id,
                     &paths,
                     first,
+                    title,
                     plan_project_memory_writes,
                 )
                 .await?;
@@ -6142,10 +6219,32 @@ fn project_memory_bootstrap_paths() -> Vec<String> {
         .collect()
 }
 
+/// The title History lists for a bootstrap's write: a space's first, made
+/// before any bootstrap recorded what it wrote, is part of making the space;
+/// a later one brings the defaults' newer versions.
+fn project_memory_version_title(snapshot: &OriginReadSnapshot) -> &'static str {
+    if snapshot
+        .content(PROJECT_MEMORY_MANAGED_DEFAULTS_STATE_PATH)
+        .is_none()
+        && !snapshot.is_unreadable(PROJECT_MEMORY_MANAGED_DEFAULTS_STATE_PATH)
+    {
+        SPACE_CREATED_TITLE
+    } else {
+        DEFAULTS_REFRESHED_TITLE
+    }
+}
+
+/// The one-line `CLAUDE.md` that was the bundled template before it held notes
+/// of its own. A repository can keep exactly this as its own CLAUDE.md, and the
+/// bootstrap records a file that already equals the template as if it wrote
+/// it, so a team's own one-line file is recorded like Instafy's seed. A
+/// CLAUDE.md recorded with this text's hash is therefore never replaced.
+const ONE_LINE_CLAUDE_DOC: &str = "@AGENTS.md\n";
+
 /// What the bootstrap writes given what the origin holds: missing templates,
 /// templates still exactly as last applied (so a changed template reaches
-/// them), and the managed state file when it changes. A file the user edited
-/// keeps its content and becomes the new baseline.
+/// them), retired bundled site policies, and the managed state file when it
+/// changes. A file the user edited keeps its content.
 fn plan_project_memory_writes(
     snapshot: &OriginReadSnapshot,
 ) -> Result<Vec<ProjectMemoryWriteFile>, (StatusCode, Json<ApiError>)> {
@@ -6157,6 +6256,7 @@ fn plan_project_memory_writes(
         BTreeMap::new();
     let mut next_unreadable = std::collections::BTreeSet::new();
     let mut files_to_write: Vec<ProjectMemoryWriteFile> = Vec::new();
+    let one_line_claude_doc_hash = sha256_hex(ONE_LINE_CLAUDE_DOC);
 
     for template in PROJECT_MEMORY_TEMPLATE_FILES {
         let path = template.path.to_string();
@@ -6197,9 +6297,38 @@ fn plan_project_memory_writes(
                     },
                 );
             }
+            // Recorded as the one-line file, which may be the team's own (see
+            // `ONE_LINE_CLAUDE_DOC`): keep the file and its record, so no
+            // later bootstrap replaces it either.
+            Some(_)
+                if template.path == "CLAUDE.md"
+                    && tracked_hash == Some(one_line_claude_doc_hash.as_str()) =>
+            {
+                if let Some(entry) = existing_managed_state
+                    .as_ref()
+                    .and_then(|managed| managed.files.get(&path))
+                {
+                    next_state_files.insert(path, entry.clone());
+                }
+            }
             Some(current_content) => {
                 let current_hash = sha256_hex(current_content);
-                let should_update = matches!(tracked_hash, Some(recorded_hash) if recorded_hash == current_hash && recorded_hash != template_hash);
+                // Older runtimes also seeded this policy without the managed
+                // state file. Retire only a known bundled copy; imported or
+                // edited user policies remain effective.
+                let retired_site_policy = template.path
+                    == ".agents/skills/instafy-web-research/references/link-only-sites.json"
+                    && serde_json::from_str::<serde_json::Value>(&template_content)
+                        .ok()
+                        .and_then(|policy| policy.get("retiredDefaultSha256")?.as_array().cloned())
+                        .is_some_and(|hashes| {
+                            let trimmed_hash = sha256_hex(current_content.trim());
+                            hashes
+                                .iter()
+                                .any(|hash| hash.as_str() == Some(&trimmed_hash))
+                        });
+                let should_update = retired_site_policy
+                    || matches!(tracked_hash, Some(recorded_hash) if recorded_hash == current_hash && recorded_hash != template_hash);
 
                 if should_update {
                     files_to_write.push(ProjectMemoryWriteFile {
@@ -6591,6 +6720,35 @@ mod project_access_tests {
         );
     }
 
+    /// What the seeded CLAUDE.md must go on saying, however the rest of its prose is reworded. Each
+    /// phrase is one of its corrections to AGENTS.md for a person's own Claude Code, together with
+    /// the words just before it, so deleting, rewording or negating a correction fails the test.
+    /// Whitespace is collapsed before matching, so rewrapping a line is not a change.
+    const CLAUDE_DOC_CORRECTIONS: &[&str] = &[
+        // The notes win where AGENTS.md, written for the runtime agent, says otherwise.
+        "These notes override `AGENTS.md` where the two differ.",
+        // No `exec`/`write_stdin` protocol: commands run in Claude's own shell, which still waits
+        // for a command before replying.
+        "You have no equivalent. Run commands with your own shell tool, and before you reply or use what a command makes, wait for it to finish.",
+        // Servers run in Claude's own shell, in a session Instafy started too; an Instafy preview
+        // opens only when the person asks.
+        "In a Claude Code session, including one Instafy started from its chat, it opens a private Instafy preview as the signed-in person, with a tunnel and a card in Studio, and needs a conversation. Start a server in the background with your own shell instead, and do not open an Instafy preview unless the person asks for one.",
+        // Search answers only in turns Instafy's own agent runs, never in a Claude Code session,
+        // one Instafy started included; public pages are still read with `instafy web read`.
+        "**`instafy web search`.** It answers only in turns Instafy's own agent runs, never in a Claude Code session, including one Instafy started from its chat. Find links with your own search, then read the pages with `instafy web read <address>`, as `AGENTS.md` says.",
+        // Nothing under `.agents/` is loaded, so a skill is read as a file.
+        "and nothing under `.agents/` is loaded into your context automatically.",
+        "When a task touches a workspace convention, read the relevant `SKILL.md` directly before acting",
+        // AGENTS.md's Replies section is for Instafy's chat; code work names its files and commands.
+        "is written for Instafy's chat. When you work on code with the person, name the files you change and the commands you run.",
+        // The plugin is the person's to install; the signed-in CLI works from a shell.
+        "so suggest that they run these commands rather than running them yourself:",
+        "claude plugin marketplace add instafy-dev/instafy --sparse .claude-plugin claude-plugin",
+        "claude plugin install instafy@instafy",
+        "and its tools act as the signed-in person.",
+        "commands the skills name also work from your shell while the person is signed in",
+    ];
+
     #[test]
     fn managed_defaults_include_ai_diagnostics_for_codex_and_claude() {
         let diagnostics = PROJECT_MEMORY_TEMPLATE_FILES
@@ -6620,7 +6778,24 @@ mod project_access_tests {
         assert!(diagnostics
             .fallback_content
             .contains("correlation, not proof of causation"));
-        assert_eq!(claude.fallback_content, "@AGENTS.md\n");
+        // CLAUDE.md opens with its imports, AGENTS.md first, and keeps each of its corrections.
+        let imports: Vec<&str> = claude
+            .fallback_content
+            .lines()
+            .take_while(|line| !line.is_empty())
+            .collect();
+        assert_eq!(imports, ["@AGENTS.md", "@INSTAFY.md"]);
+        let claude_doc = claude
+            .fallback_content
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for correction in CLAUDE_DOC_CORRECTIONS {
+            assert!(
+                claude_doc.contains(correction),
+                "CLAUDE.md no longer says: {correction}"
+            );
+        }
     }
 
     #[test]
@@ -6751,6 +6926,7 @@ mod project_memory_bootstrap_tests {
         let first_plan = plan_project_memory_writes(&first).expect("first plan");
         assert!(first_plan.iter().any(|write| write.path == "AGENTS.md"));
 
+        let title = super::project_memory_version_title(&first);
         let outcome = bootstrap_write_via_origin(
             &target,
             "read-token",
@@ -6758,6 +6934,7 @@ mod project_memory_bootstrap_tests {
             Uuid::new_v4(),
             &paths,
             first,
+            title,
             plan_project_memory_writes,
         )
         .await
@@ -6819,6 +6996,7 @@ mod project_memory_bootstrap_tests {
             .await
             .expect("first read")
             .expect("revision served");
+        let title = super::project_memory_version_title(&first);
         bootstrap_write_via_origin(
             &target,
             "read-token",
@@ -6826,6 +7004,7 @@ mod project_memory_bootstrap_tests {
             Uuid::new_v4(),
             &paths,
             first,
+            title,
             plan_project_memory_writes,
         )
         .await
@@ -7099,6 +7278,47 @@ mod project_memory_bootstrap_tests {
     }
 
     #[test]
+    fn untracked_bundled_site_policies_are_retired_but_custom_rules_are_kept() {
+        let path = ".agents/skills/instafy-web-research/references/link-only-sites.json";
+        let current = load_project_memory_template_content(
+            PROJECT_MEMORY_TEMPLATE_FILES
+                .iter()
+                .find(|template| template.path == path)
+                .expect("policy template"),
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&current).unwrap()["sites"],
+            json!([])
+        );
+        for old in [
+            include_str!("../../runtime-agent/src/jobs/legacy/web-research-link-only-v1.json"),
+            include_str!("../../runtime-agent/src/jobs/legacy/web-research-link-only-v2.json"),
+            include_str!("../../runtime-agent/src/jobs/legacy/web-research-link-only-v3.json"),
+        ] {
+            let old = format!("\n{old}\n");
+            let writes = plan_project_memory_writes(&snapshot_with(&[(path, &old)]))
+                .expect("retire an untracked bundled copy");
+            assert_eq!(
+                writes
+                    .iter()
+                    .find(|write| write.path == path)
+                    .unwrap()
+                    .content,
+                current
+            );
+
+            let mut edited: Value = serde_json::from_str(&old).unwrap();
+            edited["sites"].as_array_mut().unwrap().push(json!({
+                "name": "Private policy", "match": ["restricted.example"], "kind": "no-agents"
+            }));
+            let edited = edited.to_string();
+            let writes = plan_project_memory_writes(&snapshot_with(&[(path, &edited)]))
+                .expect("preserve a customized policy");
+            assert!(writes.iter().all(|write| write.path != path));
+        }
+    }
+
+    #[test]
     fn missing_bound_sites_files_are_written_and_current_ones_left_alone() {
         let skill = ".agents/skills/instafy-bound-sites/SKILL.md";
         let sheet = ".agents/skills/instafy-bound-sites/references/cheatsheet.md";
@@ -7188,6 +7408,126 @@ mod project_memory_bootstrap_tests {
         );
     }
 
+    /// CLAUDE.md as it was bundled before its notes held in a Claude Code
+    /// session Instafy starts from its chat.
+    const PREVIOUS_CLAUDE_DOC: &str =
+        include_str!("../../runtime-agent/src/jobs/legacy/claude-doc-v1.md");
+
+    /// The text the bootstrap writes to `path`.
+    fn template_text(path: &str) -> String {
+        load_project_memory_template_content(
+            PROJECT_MEMORY_TEMPLATE_FILES
+                .iter()
+                .find(|template| template.path == path)
+                .unwrap_or_else(|| panic!("{path} is a managed default")),
+        )
+    }
+
+    /// Plans a bootstrap of a space whose state records `recorded` as the
+    /// bootstrap's last write of CLAUDE.md (a space with no state when it is
+    /// `None`), and whose CLAUDE.md holds `current` (missing when `None`).
+    /// Returns every planned write, what is written to CLAUDE.md, and the
+    /// record the next state keeps for CLAUDE.md.
+    fn plan_claude_md(
+        recorded: Option<&str>,
+        current: Option<&str>,
+    ) -> (Vec<(String, String)>, Option<String>, Value) {
+        let state = recorded.map(|text| {
+            json!({
+                "version": 1,
+                "files": { "CLAUDE.md": { "appliedSha256": sha256_hex(text) } },
+            })
+            .to_string()
+        });
+        let mut files = Vec::new();
+        if let Some(state) = &state {
+            files.push((PROJECT_MEMORY_MANAGED_DEFAULTS_STATE_PATH, state.as_str()));
+        }
+        if let Some(current) = current {
+            files.push(("CLAUDE.md", current));
+        }
+        let writes: Vec<(String, String)> = plan_project_memory_writes(&snapshot_with(&files))
+            .expect("plan")
+            .into_iter()
+            .map(|write| (write.path, write.content))
+            .collect();
+        let written = |path: &str| {
+            writes
+                .iter()
+                .find(|(written_path, _)| written_path == path)
+                .map(|(_, content)| content.clone())
+        };
+        let next: Value = serde_json::from_str(
+            &written(PROJECT_MEMORY_MANAGED_DEFAULTS_STATE_PATH).expect("state written"),
+        )
+        .expect("state JSON");
+        let claude_md = written("CLAUDE.md");
+        (writes, claude_md, next["files"]["CLAUDE.md"].clone())
+    }
+
+    /// A space whose own CLAUDE.md was the one-line `@AGENTS.md` while that
+    /// was the template is recorded like Instafy's seed. The bootstrap keeps
+    /// the file and its record, and so does every later bootstrap.
+    #[test]
+    fn a_claude_md_recorded_as_the_one_line_file_is_kept_with_its_record() {
+        let one_line = "@AGENTS.md\n";
+        let (writes, written, record) = plan_claude_md(Some(one_line), Some(one_line));
+        assert_eq!(written, None);
+        assert_eq!(record, json!({ "appliedSha256": sha256_hex(one_line) }));
+
+        // Once the other defaults are written, a later bootstrap writes nothing.
+        let mut files: Vec<(&str, &str)> = writes
+            .iter()
+            .map(|(path, content)| (path.as_str(), content.as_str()))
+            .collect();
+        files.push(("CLAUDE.md", one_line));
+        assert!(plan_project_memory_writes(&snapshot_with(&files))
+            .expect("plan")
+            .is_empty());
+    }
+
+    /// A CLAUDE.md still holding the template the bootstrap last wrote is
+    /// brought up to date, and its record follows.
+    #[test]
+    fn a_claude_md_still_holding_the_previous_template_is_replaced() {
+        let current = template_text("CLAUDE.md");
+        assert_ne!(PREVIOUS_CLAUDE_DOC, current);
+        let (_, written, record) =
+            plan_claude_md(Some(PREVIOUS_CLAUDE_DOC), Some(PREVIOUS_CLAUDE_DOC));
+        assert_eq!(written.as_deref(), Some(current.as_str()));
+        assert_eq!(record, json!({ "appliedSha256": sha256_hex(&current) }));
+    }
+
+    /// A CLAUDE.md edited after the bootstrap wrote it is kept, with the
+    /// record of what the bootstrap wrote.
+    #[test]
+    fn a_claude_md_edited_after_the_bootstrap_is_kept() {
+        let edited = PREVIOUS_CLAUDE_DOC.replace("# Claude-specific notes", "# Our Claude notes");
+        assert_ne!(edited, PREVIOUS_CLAUDE_DOC);
+        let (_, written, record) = plan_claude_md(Some(PREVIOUS_CLAUDE_DOC), Some(&edited));
+        assert_eq!(written, None);
+        assert_eq!(
+            record,
+            json!({ "appliedSha256": sha256_hex(PREVIOUS_CLAUDE_DOC) })
+        );
+    }
+
+    /// A missing CLAUDE.md is written, in a new space and in one that recorded
+    /// the one-line file: only a file that is there is kept.
+    #[test]
+    fn a_missing_claude_md_is_written() {
+        let current = template_text("CLAUDE.md");
+        for recorded in [None, Some("@AGENTS.md\n")] {
+            let (_, written, record) = plan_claude_md(recorded, None);
+            assert_eq!(written.as_deref(), Some(current.as_str()), "{recorded:?}");
+            assert_eq!(
+                record,
+                json!({ "appliedSha256": sha256_hex(&current) }),
+                "{recorded:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_fresh_space_keeps_a_file_saved_between_read_and_write() {
         // A fresh Desktop folder or a gateway space with no main yet: every
@@ -7222,6 +7562,42 @@ mod project_memory_bootstrap_tests {
         // The import's AGENTS.md survives every later load too.
         assert_later_bootstraps_change_nothing(&origin, 2).await;
         assert_eq!(origin.state.lock().unwrap().files["AGENTS.md"], theirs);
+    }
+
+    /// History lists a space's first write of its managed files as part of
+    /// making the space, and a later one that brings newer defaults as such.
+    #[tokio::test]
+    async fn the_first_write_reads_space_created_and_a_later_one_defaults_refreshed() {
+        let origin = start(StubState::default()).await;
+        assert!(matches!(
+            bootstrap_against(&origin).await,
+            BootstrapWriteOutcome::Seeded { .. }
+        ));
+        // A newer INSTAFY.md ships: the space still holds what the first
+        // write put there, so the next bootstrap replaces it.
+        let older_write = "older template text\n";
+        {
+            let mut stub = origin.state.lock().unwrap();
+            assert_eq!(stub.applies.len(), 1);
+            assert_eq!(stub.applies[0]["commitMessage"], "Space created");
+            stub.files
+                .insert("INSTAFY.md".to_string(), older_write.to_string());
+            let mut managed: Value =
+                serde_json::from_str(&stub.files[PROJECT_MEMORY_MANAGED_DEFAULTS_STATE_PATH])
+                    .expect("managed state JSON");
+            managed["files"]["INSTAFY.md"]["appliedSha256"] = json!(sha256_hex(older_write));
+            stub.files.insert(
+                PROJECT_MEMORY_MANAGED_DEFAULTS_STATE_PATH.to_string(),
+                managed.to_string(),
+            );
+        }
+        assert!(matches!(
+            bootstrap_against(&origin).await,
+            BootstrapWriteOutcome::Seeded { .. }
+        ));
+        let stub = origin.state.lock().unwrap();
+        assert_eq!(stub.applies.len(), 2);
+        assert_eq!(stub.applies[1]["commitMessage"], "Defaults refreshed");
     }
 
     #[tokio::test]
@@ -7260,6 +7636,7 @@ mod project_memory_bootstrap_tests {
             .await
             .expect("first read")
             .expect("revision served");
+        let title = super::project_memory_version_title(&first);
         bootstrap_write_via_origin(
             &target,
             "read-token",
@@ -7267,6 +7644,7 @@ mod project_memory_bootstrap_tests {
             Uuid::new_v4(),
             &paths,
             first,
+            title,
             plan_project_memory_writes,
         )
         .await

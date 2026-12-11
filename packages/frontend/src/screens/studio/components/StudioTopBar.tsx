@@ -37,6 +37,7 @@ import { ConversationQuickTabs } from "../../../workspace/ConversationQuickTabs"
 import { WorkspaceTabs } from "../../../workspace/WorkspaceTabs";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import { useConversations } from "../../../conversations/ConversationsProvider";
+import { isDefaultConversationTitle } from "../../../conversations/conversationAutoTitle";
 import {
   desktopSpeechTunnelBridgeAvailable,
   readDesktopSpeechTunnelStatus,
@@ -151,6 +152,11 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
   const returnConversation = conversationWorkspace && !conversationsSpaceRemoved
     && activeWorkspaceTab?.kind !== "conversation" && !activeWorkspaceTab?.workspaceOwner
     ? conversations.find(conversation => conversation.localId === activeConversationId && conversation.lifecycleStatus !== "deleted") : null;
+  // An untitled chat is called "New chat", the name of the command that starts
+  // a chat, so the way back to it says where it goes instead of that name.
+  const returnTitle = returnConversation && !isDefaultConversationTitle(returnConversation.title)
+    ? returnConversation.title.trim() || null : null;
+  const returnLabel = returnTitle ? `Back to ${returnTitle}` : "Back to chat";
   const parentConversation = useMemo(() => {
     const parentId = activeConversation?.parentConversationId?.trim() ?? "";
     if (!parentId) {
@@ -305,7 +311,8 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
                   aria-label={`Keep ${tab.title} open`}
                   title="Keep open"
                   data-testid={`topbar-tab-keep-open-${tab.id}`}
-                  className={`text-slate-400 hover:bg-slate-100 data-[hovered]:bg-slate-100 dark:text-slate-400 ${DARK_CONTROL_HOVER_CLASS}`}
+                  // The title truncates first; the row's own controls keep their size.
+                  className={`shrink-0 text-slate-400 hover:bg-slate-100 data-[hovered]:bg-slate-100 dark:text-slate-400 ${DARK_CONTROL_HOVER_CLASS}`}
                 >
                   <Pin className="h-4 w-4" aria-hidden="true" />
                 </IconButton>
@@ -318,7 +325,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
                   radius="full"
                   aria-label={`Close ${tab.title}`}
                   data-testid={`topbar-tab-close-${tab.id}`}
-                  className={`text-slate-400 hover:bg-slate-100 data-[hovered]:bg-slate-100 dark:text-slate-400 ${DARK_CONTROL_HOVER_CLASS}`}
+                  className={`shrink-0 text-slate-400 hover:bg-slate-100 data-[hovered]:bg-slate-100 dark:text-slate-400 ${DARK_CONTROL_HOVER_CLASS}`}
                 >
                   <Xmark className="h-4 w-4" aria-hidden="true" />
                 </IconButton>
@@ -532,7 +539,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
               <h1 className="sr-only" data-testid="conversation-workspace-title">{topbarLocationTitle}</h1>
               <ConversationQuickTabs tabs={openChatTabs}
                 activeId={activeChatTabId}
-                scopeName={organizationChatTabs ? resolvedTeamName : resolvedProjectName}
+                scopeName={resolvedProjectName}
                 newChat={showChatActions && !isGlobalPage && !controllerProjectMissing && activeProjectId && onStartNewConversation
                   ? { spaceName: resolvedProjectName, onCreate: onStartNewConversation } : undefined}
                 onSelect={selectOpenChat}
@@ -545,8 +552,8 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
           ) : projectNameLabel}</div>
           {participantsControl}
           {returnConversation ? <Button variant="ghost" size="sm" className="min-w-0 max-w-60 gap-1.5"
-            aria-label={`Return to ${returnConversation.title}`} onPress={() => { requestUrlPush(); openConversationTab(returnConversation.localId, { restoreWorkspace: true }); }}>
-            <NavArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" /><span className="truncate">{returnConversation.title}</span>
+            aria-label={returnLabel} title={returnLabel} onPress={() => { requestUrlPush(); openConversationTab(returnConversation.localId, { restoreWorkspace: true }); }}>
+            <NavArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" /><span className="truncate">{returnTitle ?? returnLabel}</span>
           </Button> : null}
           {shouldShowNewChat && !showConversationQuickTabs ? <StudioNewChatButton /> : null}
         </div>
@@ -629,58 +636,52 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
           </div>
         </div>
       ) : mobileNavigation ? (
-        <StudioNewChatButton
-          dismissalKey={mobileNavigation.visitKey}
-          renderTrigger={({ onNewChat, onNewPrivateChat }) => (
-            <MobileStudioNavigationHeader
-              key={JSON.stringify([currentUserId, activeProjectId, mobileNavigation.visitKey])}
-              {...mobileNavigation}
-              historyInMenu={Boolean(compactMobileContext) || showTouchBottomDock && !topbarLocationOverride && (
-                activeWorkspaceTab?.kind === "conversation" ||
-                activeWorkspaceTab?.kind === "jobThread" ||
-                (activeWorkspaceTab?.kind === "panel" && activeWorkspaceTab.panel === "chat")
-              )}
-              onOpenPicker={onToggleSidebar ?? mobileNavigation.onOpenPicker}
-              title={mobilePageHeader?.title ?? topbarLocationTitle}
-              conversationSwitcher={showConversationQuickTabs && !mobilePageHeader && !topbarLocationOverride && !controllerProjectMissing ? {
-                tabs: openChatTabs.map(tab => ({ ...tab, spaceName: "spaceName" in tab ? tab.spaceName : resolvedProjectName })),
-                activeId: activeChatTabId,
-                onSelect: selectOpenChat,
-                onBrowseChats,
-                onSwitchSpace: mobileNavigation.onSwitchSpace,
-              } : undefined}
-              titleIcon={mobilePageHeader || compactMobileContext ? undefined : topbarLocationOverride ? topbarLocationOverride.icon : activeWorkspaceTab?.icon}
-              primaryActions={mobilePageHeader?.actions ?? participantsControl}
-              pageMenuActions={[
-                ...(compactMobileContext ? [
-                  ...(onOpenHome ? [{ label: "Home, all teams", icon: <span aria-hidden="true"><OctoMark className="h-5 w-5" /></span>, onPress: onOpenHome }] : []),
-                  { label: "Search", icon: <Search className="h-5 w-5" aria-hidden="true" />, onPress: compactMobileContext.onSearch, testId: "mobile-header-search" },
-                ] : []),
-                ...(mobilePageHeader?.menuActions ?? []),
-              ]}
-              spaceName={resolvedProjectName}
-              teamName={compactMobileContext ? resolvedTeamName : undefined}
-              showSpaceName={!contextHeaderAbove}
-              moreButtonRef={compactMobileContext?.searchTriggerRef}
-              sidebarOpen={sidebarOpen}
-              onOpenSettings={onOpenProjectSettings}
-              onNewChat={onNewChat}
-              onNewPrivateChat={onNewPrivateChat}
-              parentConversation={parentConversation ? {
-                title: parentConversation.title || "Conversation",
-                onOpen: handleOpenParentConversation,
-              } : undefined}
-              onMoreOpenChange={(open) => { if (!open) setTabMenuOpen(false); }}
-              tabsAction={workspaceTabs.length > 0 && !controllerProjectMissing ? (
-                <DialogTrigger isOpen={tabMenuOpen} onOpenChange={setTabMenuOpen}>
-                  <Button variant="ghost" className="!min-h-12 !min-w-12 justify-start px-3" aria-label="Browse tabs" data-testid="topbar-tab-overflow">
-                    Browse tabs
-                  </Button>
-                  {tabsMenu}
-                </DialogTrigger>
-              ) : undefined}
-            />
+        <MobileStudioNavigationHeader
+          key={JSON.stringify([currentUserId, activeProjectId, mobileNavigation.visitKey])}
+          {...mobileNavigation}
+          historyInMenu={Boolean(compactMobileContext) || showTouchBottomDock && !topbarLocationOverride && (
+            activeWorkspaceTab?.kind === "conversation" ||
+            activeWorkspaceTab?.kind === "jobThread" ||
+            (activeWorkspaceTab?.kind === "panel" && activeWorkspaceTab.panel === "chat")
           )}
+          onOpenPicker={onToggleSidebar ?? mobileNavigation.onOpenPicker}
+          title={mobilePageHeader?.title ?? topbarLocationTitle}
+          conversationSwitcher={showConversationQuickTabs && !mobilePageHeader && !topbarLocationOverride && !controllerProjectMissing ? {
+            tabs: openChatTabs.map(tab => ({ ...tab, spaceName: "spaceName" in tab ? tab.spaceName : resolvedProjectName })),
+            activeId: activeChatTabId,
+            onSelect: selectOpenChat,
+            onBrowseChats,
+            onSwitchSpace: mobileNavigation.onSwitchSpace,
+          } : undefined}
+          titleIcon={mobilePageHeader || compactMobileContext ? undefined : topbarLocationOverride ? topbarLocationOverride.icon : activeWorkspaceTab?.icon}
+          primaryActions={mobilePageHeader?.actions ?? participantsControl}
+          pageMenuActions={[
+            ...(compactMobileContext ? [
+              ...(onOpenHome ? [{ label: "Home, all teams", icon: <span aria-hidden="true"><OctoMark className="h-5 w-5" /></span>, onPress: onOpenHome }] : []),
+              { label: "Search", icon: <Search className="h-5 w-5" aria-hidden="true" />, onPress: compactMobileContext.onSearch, testId: "mobile-header-search" },
+            ] : []),
+            ...(mobilePageHeader?.menuActions ?? []),
+          ]}
+          spaceName={resolvedProjectName}
+          teamName={compactMobileContext ? resolvedTeamName : undefined}
+          showSpaceName={!contextHeaderAbove}
+          moreButtonRef={compactMobileContext?.searchTriggerRef}
+          sidebarOpen={sidebarOpen}
+          onOpenSettings={onOpenProjectSettings}
+          onNewChat={showChatActions && onStartNewConversation ? onStartNewConversation : undefined}
+          parentConversation={parentConversation ? {
+            title: parentConversation.title || "Conversation",
+            onOpen: handleOpenParentConversation,
+          } : undefined}
+          onMoreOpenChange={(open) => { if (!open) setTabMenuOpen(false); }}
+          tabsAction={workspaceTabs.length > 0 && !controllerProjectMissing ? (
+            <DialogTrigger isOpen={tabMenuOpen} onOpenChange={setTabMenuOpen}>
+              <Button variant="ghost" className="!min-h-12 !min-w-12 justify-start px-3" aria-label="Browse tabs" data-testid="topbar-tab-overflow">
+                Browse tabs
+              </Button>
+              {tabsMenu}
+            </DialogTrigger>
+          ) : undefined}
         />
       ) : (
         <div className="flex min-w-0 items-center gap-1 px-3 py-2 max-[375px]:px-2" data-testid="topbar-workspace-navigation">

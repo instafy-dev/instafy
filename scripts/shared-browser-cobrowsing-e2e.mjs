@@ -190,6 +190,41 @@ ${body}<script>${script}</script></html>`;
 <div style="width:40px;height:40px;overflow:hidden;transform:translateZ(0)"><dialog id="confirm"><p>Delete this receipt permanently?</p><button type="button">Confirm delete</button><button type="button">Cancel</button></dialog></div>`,
     `document.getElementById("confirm").showModal();`);
   }
+  if (name === "consent") {
+    return page("Opening hours", "", `<h1>Opening hours</h1><p>Open daily.</p>
+<div id="cookie-banner" class="cookie-consent"><p>This site uses cookies.</p>
+<a href="/rules/accepted">aceitar e continuar</a> <a href="/rules/visible">Pol\u00edtica de cookies</a>
+<button type="button">Consent</button></div>`, "");
+  }
+  // A page whose root and body a consent plugin names after cookies, with
+  // no banner on it.
+  if (name === "marked") {
+    return page("Invitation", "", `<h1>Team invitation</h1><p>You were invited to join the team.</p>
+<button type="button">Accept invitation</button>`,
+    `document.documentElement.classList.add("cookie-consent-pending"); document.body.classList.add("cookies-not-set");`);
+  }
+  if (name === "order") {
+    return page("Order", "", `<h1>Order</h1><form id="order" method="post" action="/rules/ordered">
+<input type="hidden" name="csrf" value="inert-fixture">
+<p><label>Customer name: <input name="custname"></label></p>
+<p><label>Telephone: <input type="tel" name="custtel"></label></p>
+<fieldset><legend>Pizza Size</legend><label><input type="radio" name="size" value="small"> Small</label>
+<label><input type="radio" name="size" value="medium"> Medium</label></fieldset>
+<p><label>Delivery instructions: <textarea name="comments"></textarea></label></p>
+<p><button>Submit order</button></p></form>`,
+    `document.getElementById("order").addEventListener("submit", (event) => {
+  event.preventDefault(); event.currentTarget.dataset.sent = "1";
+});`);
+  }
+  // A form of 30 short fields, all filled: more than the page names (24).
+  if (name === "application") {
+    return page("Application", "", `<h1>Application</h1><form id="application" method="post" action="/rules/applied">
+${Array.from({ length: 30 }, (_, index) => `<p><label>Q${index + 1} <input name="q${index + 1}" value="answer ${index + 1}"></label></p>`).join("\n")}
+<p><button>Send application</button></p></form>`,
+    `document.getElementById("application").addEventListener("submit", (event) => {
+  event.preventDefault(); event.currentTarget.dataset.sent = "1";
+});`);
+  }
   if (name === "transition") {
     return page("Menu", `#belege-sub{max-height:0;overflow:hidden;transition:max-height 900ms linear}#belege-sub[data-open]{max-height:336px}#belege-sub a{display:block;height:28px}`,
       `<button type="button" aria-expanded="false" aria-controls="belege-sub">Belege öffnen</button>
@@ -465,7 +500,7 @@ export async function runSharedBrowserCobrowsingFixture() {
     let authority;
     function freshTurn() {
       assert.equal(children.size, 0, "A fresh fixture turn requires previous CLI process exit");
-      for (const name of ["request.json", "decision.json", "state.json", "withhold-next.json"]) {
+      for (const name of ["request.json", "decision.json", "state.json", "withhold-next.json", "observed-fields.json"]) {
         fs.rmSync(path.join(approvalDirectory, name), { force: true });
       }
       authority = {
@@ -785,10 +820,11 @@ export async function runSharedBrowserCobrowsingFixture() {
       .slice(0, 200 - shellControls.length);
     assert.deepEqual(erp.interactiveElements.filter((entry) => !entry.area).map((entry) => entry.label), receiptControls,
       "Controls other than the receipts' took the limit");
-    // The count of controls left out: the closed account menu and the
-    // collapsed sections' links.
+    // The count of controls left out: the closed account menu, the
+    // collapsed sections' links, and the receipts' controls past the limit.
     assert.equal(erp.omittedControls,
-      ERP_ACCOUNT.length + ERP_SECTIONS.flatMap(([, items]) => items).length - ERP_SECTIONS[1][1].length);
+      ERP_ACCOUNT.length + ERP_SECTIONS.flatMap(([, items]) => items).length - ERP_SECTIONS[1][1].length +
+        shellControls.length + receiptRow(0).length * 50 - 200);
     for (const entry of erp.interactiveElements) {
       assert.equal("box" in entry, false, "A control's box reached the model");
       assert.ok(Object.values(entry).every((value) => value !== "" && value !== null), `Empty field in ${JSON.stringify(entry)}`);
@@ -842,6 +878,49 @@ export async function runSharedBrowserCobrowsingFixture() {
     assert.deepEqual(linksTo(rules, /\/rules\/belege\//), RULE_TRANSITION_ITEMS, "The click's result showed the menu half open");
     assert.equal(observedApprovals.length, 2 + expectedSubmissions + 2, "Routine snapshots, menus and drawers repeated a prompt");
 
+    // A cookie banner's accept is never listed, so no step can press it:
+    // neither its accept link, though a plain link would be navigation, nor
+    // its "Consent" button, which says neither "accept" nor "agree". The
+    // reading counts both among the controls it leaves out, the banner's
+    // cookie policy link stays listed, nobody is asked, and the page stays.
+    rules = (await successfulTool("POST", "/v1/navigate", { url: "/rules/consent" })).payload;
+    for (const accept of ["aceitar e continuar", "Consent"]) {
+      assert.ok(!labels(rules).includes(accept), `The banner's ${accept} is listed`);
+    }
+    assert.ok(labels(rules).includes("Pol\u00edtica de cookies"), "The banner's policy link is not listed");
+    assert.equal(rules.omittedControls, 2, "The banner's accepts are not counted as left out");
+    assert.equal(observedApprovals.length, 2 + expectedSubmissions + 2, "The banner asked");
+    assert.equal(new URL(page.url()).pathname, "/rules/consent", "The banner's accept link navigated");
+    // A page a consent plugin names after cookies from its root down is no
+    // banner: an accept on it asks once, as anywhere, and is not refused.
+    rules = (await successfulTool("POST", "/v1/navigate", { url: "/rules/marked" })).payload;
+    const invited = await runTool("POST", "/v1/click", target(rules, "Accept invitation"), "allow_once");
+    assert.equal(invited.code, 0, `The invitation's accept failed: ${invited.stderr}`);
+    assert.equal(observedApprovals.length, 2 + expectedSubmissions + 3, "The invitation's accept did not ask once");
+    freshTurn();
+    // A form's submit says which fields it sends, by the page's names for
+    // them, and never their values.
+    rules = (await successfulTool("POST", "/v1/navigate", { url: "/rules/order" }, "allow_routine")).payload;
+    await page.locator("input[name=custname]").fill("Inert Visitor");
+    await page.locator("input[name=custtel]").fill("555-0100");
+    await page.locator("input[value=medium]").check();
+    const ordered = await runTool("POST", "/v1/click", target(rules, "Submit order"), "allow_once", async (request) => {
+      assert.equal(request.display.label, "Change something: Submit order \u00b7 Sends: Customer name, Telephone, Pizza Size");
+    });
+    assert.equal(ordered.code, 0, `Approved order submit failed: ${ordered.stderr}`);
+    assert.equal(await page.locator("#order").getAttribute("data-sent"), "1");
+    // A form that sends more fields than the page names (its first 24) says
+    // how many more it sends, so its list never reads as the whole form, and
+    // still names no value.
+    rules = (await successfulTool("POST", "/v1/navigate", { url: "/rules/application" })).payload;
+    const firstFields = Array.from({ length: 24 }, (_, index) => `Q${index + 1}`).join(", ");
+    const applied = await runTool("POST", "/v1/click", target(rules, "Send application"), "allow_once", async (request) => {
+      assert.equal(request.display.label, `Send a message: Send application \u00b7 Sends: ${firstFields} and 6 more`);
+      assert.doesNotMatch(request.display.label, /answer/u);
+    });
+    assert.equal(applied.code, 0, `Approved application submit failed: ${applied.stderr}`);
+    assert.equal(await page.locator("#application").getAttribute("data-sent"), "1");
+
     const result = {
       status: "passed", fixtureVersion: 1, browserVersion: context.browser()?.version() ?? "unknown",
       platform: process.platform, architecture: process.arch, nodeVersion: process.version,
@@ -858,7 +937,7 @@ export async function runSharedBrowserCobrowsingFixture() {
         compactSnapshotWithinBudget: true, receiptsFillTheLimit: true, omittedControlsCounted: true,
         linkPathNavigation: true, ariaHiddenAndInertLeftOut: true, libraryDrawnCheckboxesListed: true,
         clipsFollowContainingBoxes: true, topLayerListed: true, transitionsSettleBeforeResult: true,
-        selectReadsAsAWord: true, controlsNamedByWhatTheyDraw: true,
+        selectReadsAsAWord: true, controlsNamedByWhatTheyDraw: true, longFormSaysHowManyMoreItSends: true,
       },
       measurements,
       erpSnapshotTokens,
@@ -893,6 +972,29 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     // (scripts/shared-browser-form-submission-e2e.mjs).
     const { runSharedBrowserFormSubmissionFixture } = await import("./shared-browser-form-submission-e2e.mjs");
     console.log(JSON.stringify(await runSharedBrowserFormSubmissionFixture(), null, 2));
+    // And that one step answers within its time, while a prompt waits as long
+    // as the person takes (scripts/shared-browser-step-time-e2e.mjs).
+    const { runSharedBrowserStepTimeFixture } = await import("./shared-browser-step-time-e2e.mjs");
+    console.log(JSON.stringify(await runSharedBrowserStepTimeFixture(), null, 2));
+    // And that a sign-in a task goes on past pauses on its fields, and the
+    // next run goes on after it (scripts/shared-browser-sign-in-e2e.mjs).
+    const { runSharedBrowserSignInFixture } = await import("./shared-browser-sign-in-e2e.mjs");
+    console.log(JSON.stringify(await runSharedBrowserSignInFixture(), null, 2));
+    // And that a step the person allowed runs while the page changes around
+    // its control, and asks again when the control itself changed
+    // (scripts/shared-browser-allowed-step-e2e.mjs).
+    const { runSharedBrowserAllowedStepFixture } = await import("./shared-browser-allowed-step-e2e.mjs");
+    console.log(JSON.stringify(await runSharedBrowserAllowedStepFixture(), null, 2));
+    // And that a page's reading says what it cannot read and what is chosen
+    // or turned off, and reads a long page to its end by scrolling
+    // (scripts/shared-browser-page-reading-e2e.mjs).
+    const { runSharedBrowserPageReadingFixture } = await import("./shared-browser-page-reading-e2e.mjs");
+    console.log(JSON.stringify(await runSharedBrowserPageReadingFixture(), null, 2));
+    // And that a scroll over a part that took the wheel and moved nothing
+    // scrolls the page, and only the page it was made in
+    // (scripts/shared-browser-scroll-e2e.mjs).
+    const { runSharedBrowserScrollFixture } = await import("./shared-browser-scroll-e2e.mjs");
+    console.log(JSON.stringify(await runSharedBrowserScrollFixture(), null, 2));
   }).catch((error) => {
     fs.mkdirSync(resultDirectory, { recursive: true });
     fs.writeFileSync(path.join(resultDirectory, "result.json"), `${JSON.stringify({ status: "failed", fixtureVersion: 1 })}\n`);

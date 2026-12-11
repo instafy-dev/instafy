@@ -6,8 +6,12 @@ use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use serde_json::json;
 
 use super::*;
+use crate::mcp_test_wire::{McpWire, wire_result};
 
 const SNAPSHOT_ID: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+/// The run's record that a step acted in the chat's own tab (the approval script's
+/// `CHAT_TAB_USED_FILE`).
+const CHAT_TAB_USED_FIXTURE_FILE: &str = "chat-tab-used.json";
 
 fn strings(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_string()).collect()
@@ -30,6 +34,11 @@ const currentDocument = () => {
     return "DOCUMENT1";
   }
 };
+// A move to another site that a scroll step set off, as its pointer came
+// ("scroll-moves-on-at-pointer") or at its wheel ("scroll-moves-on-in-check"),
+// and that commits as the step next reads the page's document (the mouse and
+// the CDP session below).
+let moveOnAtRead = null;
 const formButtonTypes = { "form-button": "button", "form-reset": "reset", "form-submit-button": "submit" };
 const formInputTypes = { "form-submit-input": "submit", "form-image-input": "image" };
 const isFormButton = Object.hasOwn(formButtonTypes, mode);
@@ -69,20 +78,175 @@ const siteSearch = {
 };
 // The entries the form sends, as the page's form-entries helper reports
 // them: the field's own (its text left out for a type step), then the rest.
-const formEntriesFor = (arg) => ({
-  kind: "form-entries",
-  complete: true,
-  entries: [
-    ["q", arg.keepOwn === false ? null : "Belém Tower"],
-    ["lang", "en"],
-    ...(mode === "site-search-key" ? [["k", ["sk", "live", "SEARCHKEY0123456789abcdef"].join("_")]] : []),
-  ],
-  own: 0,
+// A field with no name is in none of them ("site-search-unnamed*"): the
+// helper reports the rest of its form, with the field's own at -1. A field
+// in no form has no entries the helper can read ("find-no-form").
+const UNNAMED_REST = {
+  "site-search-unnamed": [["lang", "en"]],
+  "site-search-unnamed-key": [["lang", "en"], ["k", ["sk", "live", "SEARCHKEY0123456789abcdef"].join("_")]],
+  "site-search-unnamed-table": [["lang", "en"], ["format", "csv"]],
+};
+const formEntriesFor = (arg) => mode === "find-no-form"
+  ? { kind: "form-entries", complete: false, entries: [], own: -1 }
+  : Object.hasOwn(UNNAMED_REST, mode)
+  ? { kind: "form-entries", complete: true, entries: UNNAMED_REST[mode], own: -1 }
+  : {
+    kind: "form-entries",
+    complete: true,
+    entries: [
+      // "-ticked-empty": Enter in the box while it holds no text.
+      ["q", arg.keepOwn === false ? null : mode === "site-search-ticked-empty" ? "" : "Belém Tower"],
+      ["lang", "en"],
+      ...(mode === "site-search-key" ? [["k", ["sk", "live", "SEARCHKEY0123456789abcdef"].join("_")]] : []),
+      ...(mode.startsWith("site-search-ticked") ? [["offers", "on"]] : []),
+    ],
+    own: 0,
+  };
+// A select's options, as the page's select-options helper reports them for
+// the option a step names (`arg.wanted`): the options whose label reads the
+// same, as written or with case, accents and spacing aside, and the list.
+const listOptions = () => mode === "bulk-actions"
+  ? BULK_ACTIONS
+  : mode === "line-list" ? LINES : mode.startsWith("station-list") ? STATIONS
+  : mode === "planner-end-moved" ? MOVED_STATIONS : mode.startsWith("planner") ? STATIONS : null;
+const selectOptionsFor = (arg) => {
+  const options = listOptions();
+  if (!options) {
+    return { kind: "select-options", select: false, multiple: false, matches: [], options: [], count: 0, enabled: 0 };
+  }
+  const entries = options.map((label, index) => ({
+    index,
+    label,
+    disabled: mode === "station-list-turned-off" && label === "Campanh\u00e3",
+  }));
+  const key = (value) => String(value || "").normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
+  const wanted = String(arg.wanted || "").replace(/\s+/g, " ").trim();
+  const exact = entries.filter((entry) => entry.label === wanted);
+  return {
+    kind: "select-options",
+    select: true,
+    multiple: false,
+    matches: exact.length ? exact : entries.filter((entry) => key(entry.label) === key(wanted)),
+    options: entries,
+    count: entries.length,
+    enabled: entries.filter((entry) => !entry.disabled).length,
+  };
+};
+// The fields a form step sends something from, by name, and how many it
+// sends in all, as the page's sent-fields helper reports them.
+const SENT_BY_MODE = {
+  "site-search-unnamed": ["Enter a search term"],
+  "site-search-unnamed-key": ["Enter a search term"],
+  "site-search-unnamed-table": ["Enter a search term"],
+  "site-search-two-fields": ["Search places", "Category"],
+  // A box ticked beside the search box, and the same box beside an empty one.
+  "site-search-ticked": ["Search places", "Email me offers"],
+  "site-search-ticked-empty": ["Email me offers"],
+  "find-posts": ["Find a store"],
+  "engine-box": ["Search"],
+};
+const sentFieldNamesFor = () => mode === "submit-order"
+  ? ["Customer name", "Telephone", "E-mail address", "Pizza Size", "Delivery instructions"]
+  : mode === "submit-order-many"
+    ? ["Customer name", "Telephone", "E-mail address", "Pizza Size", "Pizza Toppings", "Preferred delivery time", "Delivery instructions"]
+    // As many fields as the page names (24), each of the longest name it
+    // reports (40 characters): more than a prompt's label holds.
+    : mode === "submit-order-huge"
+      ? Array.from({ length: 24 }, (_, index) => `Field ${String(index + 1).padStart(2, "0")} of a long job application form`)
+      // A form of 30 short fields: the page names the first 24.
+      : mode === "submit-order-long-form"
+        ? Array.from({ length: 24 }, (_, index) => `Q${index + 1}`)
+        // A field a step typed into comes first, by its label, whether or
+        // not it has a name.
+        : SENT_BY_MODE[mode] || [];
+const sentFieldsFor = () => {
+  const names = sentFieldNamesFor();
+  return { names, count: mode === "submit-order-long-form" ? 30 : names.length };
+};
+// A journey planner's station list and a bulk-actions list, as the page
+// describer reports a select: its text is every option run together, it
+// shows the option it holds, and it counts its options.
+const STATIONS = ["24 Agosto", "Aeroporto", "Aliados", "Campanh\u00e3", "S\u00e3o Bento", "Trindade"];
+const MOVED_STATIONS = ["24 Agosto", "Aeroporto", "Aliados", "Campanh\u00e3", "Trindade", "S\u00e3o Bento"];
+const BULK_ACTIONS = ["Select all", "Delete selected"];
+const LINES = ["All lines", "Line A", "Line D"];
+const list = (label, options, shownText) => ({
+  description: control(options.join(""), {
+    tag: "select", inputType: "", labels: label, shownText, optionCount: options.length,
+  }),
 });
 const special = {
+  "station-list": list("Start", STATIONS, "Trindade"),
+  // The same list as an older describer named it: by every option, run together.
+  "station-list-run-together": list("Start", STATIONS, STATIONS.join("")),
+  // Campanhã is an option the page turned off.
+  "station-list-turned-off": list("Start", STATIONS, "Trindade"),
+  "station-list-secret-screen": list("Start", STATIONS, "Trindade"),
+  // The page moves São Bento and Trindade while a step chooses.
+  "station-list-moving": list("Start", STATIONS, "Trindade"),
+  "bulk-actions": list("Bulk actions", BULK_ACTIONS, "Select all"),
+  // A list with no label of its own, which a snapshot names by the option it holds.
+  "line-list": list("", LINES, "All lines"),
+  // A form's checkbox, which a click checks.
+  "topping-checkbox": {
+    description: control("", { tag: "input", inputType: "checkbox", ariaLabel: "Extra Cheese", labels: "Extra Cheese" }),
+  },
   "invite-button": { description: control("Invite member") },
   "generate-key": { description: control("Generate API key") },
   "plain-button": { description: control("Show details") },
+  // The same button, with another control in its middle, where a click lands.
+  "click-lands-inside": { description: control("Show details") },
+  // The same button under a cover: a cookie notice with no reject button, a
+  // dialog that is no notice, and a toast that fades within the click's settle.
+  "click-covered-by-notice": { description: control("Show details") },
+  "click-covered": { description: control("Show details") },
+  // The same button under a page's own date picker, which the look names.
+  "click-covered-by-picker": { description: control("Show details") },
+  "click-cover-goes": { description: control("Show details") },
+  // The same button, drawn anew by the page before the first click reaches it.
+  "click-redrawn": { description: control("Show details") },
+  // A click Playwright fails with its call log: a plain failure, and one it
+  // gave up waiting on.
+  "click-playwright-log": { description: control("Show details") },
+  "click-times-out": { description: control("Show details") },
+  // A cookie banner's refusal, and the same words where no banner is.
+  "cookie-reject": { description: control("Reject all"), policy: { consentContext: true, areas: "dialog" } },
+  "cookie-reject-pt": { description: control("Rejeitar todos"), policy: { consentContext: true, areas: "dialog" } },
+  "cookie-reject-posts": { description: control("Reject all"), policy: { consentContext: true, areas: "dialog" } },
+  "cookie-accept": { description: control("Accept all"), policy: { consentContext: true, areas: "dialog" } },
+  // The accept of a common consent dialog says "Consent"; "accept" is not in it.
+  "cookie-consent": { description: control("Consent"), policy: { consentContext: true, areas: "dialog" } },
+  // Accepts limited to the necessary cookies: refusals in effect.
+  "cookie-accept-necessary": {
+    description: control("Accept only necessary"), policy: { consentContext: true, areas: "dialog" },
+  },
+  "cookie-accept-necessary-pt": {
+    description: control("Aceitar apenas necess\u00e1rios"), policy: { consentContext: true, areas: "dialog" },
+  },
+  // A banner's accept as a link ("aceitar e continuar" is <a href>), which
+  // the plain-link rule would otherwise take as navigation.
+  "cookie-accept-link": {
+    description: control("aceitar e continuar", { tag: "a", inputType: "", href: "https://example.test/pages/329" }),
+    policy: { href: "https://example.test/pages/329", linkSelf: true, consentContext: true },
+  },
+  "reject-outside-banner": { description: control("Reject all") },
+  // A form's submit button, and the fields its form sends something from,
+  // as the page's sent-fields helper names them.
+  "submit-order": {
+    description: control("Submit order", {
+      inputType: "submit", formMethod: "post", formAction: "https://example.test/post",
+      formActionText: "form post https://example.test/post Submit order",
+    }),
+    policy: {
+      formActionUrl: "https://example.test/post", formSubmission: "button", formSubmits: true,
+      formName: "Submit order", formSubmitLabels: "Submit order", formFieldCount: 4,
+    },
+  },
+  // A banner button whose name says more than the text it shows.
+  "learn-more": {
+    description: control("Learn More \u2192", { ariaLabel: "Learn More: Configure your consents" }),
+    policy: { consentContext: true, areas: "dialog" },
+  },
   // Script-driven save buttons: no form owner, only the commit word.
   "save-button": { description: control("Speichern") },
   "save-button-en": { description: control("Save changes") },
@@ -198,6 +362,60 @@ const special = {
   "site-search": siteSearch,
   "site-search-posts-own": siteSearch,
   "site-search-key": siteSearch,
+  // The same box in a form with a second field the person can fill.
+  "site-search-two-fields": { description: siteSearch.description, policy: { ...siteSearch.policy, formFieldCount: 2 } },
+  // A site's own search box whose field has no name, which only its words
+  // say is a search box: the page's own script runs the search, and the
+  // entries its form sends do not hold the field (formEntriesFor).
+  "site-search-unnamed": {
+    description: control("", {
+      tag: "input", inputType: "text", placeholder: "Enter a search term", labels: "Enter a search term",
+      nameAttribute: "", idAttribute: "", formMethod: "get", formAction: "https://example.test/en/discover",
+      formActionText: "form get https://example.test/en/discover Search",
+    }),
+    policy: {
+      formActionUrl: "https://example.test/en/discover", formSubmission: "implicit", formSubmits: true,
+      formName: "Search", formSubmitLabels: "Search", formFieldCount: 1,
+    },
+  },
+  // A site's own search box with a box ticked beside it, which its form
+  // sends too, and the same box when it holds no text (formEntriesFor).
+  "site-search-ticked": siteSearch,
+  "site-search-ticked-empty": siteSearch,
+  // A field in no form whose words read as a search ("find"), as a sign-up
+  // box's can: the policy takes it for a search box, and Enter there does
+  // whatever the page's script does.
+  "find-no-form": {
+    description: control("", {
+      tag: "input", inputType: "text", placeholder: "Your email to find out first",
+      labels: "Your email to find out first", nameAttribute: "email", idAttribute: "",
+    }),
+  },
+  // A field whose words read as a search, in a form that posts.
+  "find-posts": {
+    description: control("", {
+      tag: "input", inputType: "text", ariaLabel: "Find a store", labels: "Find a store", placeholder: "Find\u2026",
+      nameAttribute: "q", idAttribute: "", formMethod: "post", formAction: "https://example.test/stores",
+      formActionText: "form post https://example.test/stores Find",
+    }),
+    policy: {
+      formActionUrl: "https://example.test/stores", formSubmission: "implicit", formSubmits: true,
+      formName: "Find", formSubmitLabels: "Find", formFieldCount: 1,
+    },
+  },
+  // A search engine's box: a text area in a form that sends a GET to the
+  // engine's own results page.
+  "engine-box": {
+    description: control("", {
+      tag: "textarea", inputType: "", ariaLabel: "Search", labels: "Search", nameAttribute: "q", idAttribute: "",
+      formMethod: "get", formAction: "https://example.test/search",
+      formActionText: "form get https://example.test/search Search",
+    }),
+    policy: {
+      formActionUrl: "https://example.test/search", formSubmission: "implicit", formSubmits: true,
+      formName: "Search", formSubmitLabels: "Search", formFieldCount: 1,
+    },
+  },
   "canary-label": { description: control(`Copy ${CANARY}`) },
   "click-error-canary": { description: control("Show details") },
   "no-policy": { description: control("Show details"), policy: null },
@@ -313,6 +531,13 @@ const special = {
     nameHints: { innerName: "Delete account", position: "top right" },
   },
 };
+// The box whose field has no name beside a hidden key-like value, and beside
+// a hidden file format, which the rest of its form sends (formEntriesFor).
+special["site-search-unnamed-key"] = special["site-search-unnamed"];
+special["site-search-unnamed-table"] = special["site-search-unnamed"];
+special["submit-order-many"] = special["submit-order"];
+special["submit-order-huge"] = special["submit-order"];
+special["submit-order-long-form"] = special["submit-order"];
 // "<mode>-typeless": the same button with no type attribute, which the
 // browser reports as type "submit" even outside a form.
 const typeless = mode.endsWith("-typeless");
@@ -332,12 +557,23 @@ if (mode.startsWith("long-label-")) {
 // "button:<label>": a script-driven button with that label and no form
 // (add "-typeless" for one without a type attribute). "post-form-button:<label>":
 // a type="button" control inside a page-wide POST form whose own submit is
-// "Speichern". "menu-item:<label>": a menu item with that label.
-const labelled = /^(button|post-form-button|menu-item):(.+)$/u.exec(specialMode);
+// "Speichern". "menu-item:<label>": a menu item with that label. "link:<label>":
+// a link to an article on the same site whose address holds its label, as a
+// news site's does. "small-print-button:<label>": a button in a small part of
+// the page whose text speaks of cookies (a booking's "you agree to our cookie
+// policy"), which the describer reads as a consent context.
+const labelled = /^(button|post-form-button|menu-item|link|small-print-button):(.+)$/u.exec(specialMode);
+const slugOf = (label) => label.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+  .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 if (labelled) {
   const [, kind, label] = labelled;
+  const article = `https://example.test/2026/10/31/${slugOf(label)}`;
   special[specialMode] = kind === "menu-item"
     ? { description: control(label, { tag: "li", role: "menuitem", inputType: "" }), policy: { areas: "menu" } }
+    : kind === "small-print-button"
+    ? { description: control(label), policy: { consentContext: true } }
+    : kind === "link"
+    ? { description: control(label, { tag: "a", inputType: "", href: article }), policy: { href: article, linkSelf: true } }
     : kind === "post-form-button"
       ? {
           description: control(label, {
@@ -396,6 +632,60 @@ const controlsFor = (targetId) => {
       { shown: false, name: "" },
     ];
   }
+  // A sign-in form as the page describer reports it: the account's email
+  // (the field right before the password), the password, "Keep me signed in"
+  // and the form's submit button. "sign-in-page-drawn" is the same page once
+  // its script drew the rest of it: a passkey button under the form.
+  // "sign-in-page-changed" has a one-time code field where the password was,
+  // "sign-in-page-relabelled" a phone number field where the email was, of
+  // the same kind, "sign-in-page-sent-elsewhere" a form that now sends to
+  // another site, and "sign-in-page-moved" the same form at another address
+  // of the site.
+  if (mode === "sign-in-page" || mode.startsWith("sign-in-page-")) {
+    const field = (label, inputType, autocomplete, policy = {}) => ({
+      ...descriptionFor(targetId), idAttribute: label, ariaLabel: label, labels: label, placeholder: "",
+      nameAttribute: label, inputType, autocomplete,
+      formAction: mode === "sign-in-page-sent-elsewhere" ? "https://elsewhere.example/session" : "https://example.test/session",
+      formMethod: "post", formActionText: "Sign in",
+      policy: { ...basePolicy, formName: "Sign in", formSubmitLabels: "Sign in", formHasPassword: true,
+        formPasswordCount: 1, formFieldCount: 2, ...policy },
+    });
+    return [
+      field(mode === "sign-in-page-relabelled" ? "Phone number" : "Email", "email", "username", { signInIdentifier: true }),
+      mode === "sign-in-page-changed"
+        ? field("One-time code", "text", "one-time-code")
+        : field("Password", "password", "current-password"),
+      field("Keep me signed in", "checkbox", "off"),
+      { ...field("Sign in", "submit", "off"), tag: "button", ariaLabel: "", labels: "", text: "Sign in" },
+      ...(mode === "sign-in-page-drawn"
+        ? [{ ...descriptionFor(targetId), tag: "button", inputType: "button", autocomplete: "", ariaLabel: "",
+          labels: "", placeholder: "", nameAttribute: "", idAttribute: "", text: "Sign in with a passkey",
+          formAction: "", formMethod: "", formActionText: "" }]
+        : []),
+    ];
+  }
+  // A signed-out page: a site's own links, a federated sign-in button, an
+  // email-first form's "Log in" submit (it sends the form) and the header's
+  // "Sign in" link to its sign-in page; no sign-in fields yet.
+  if (mode === "sign-in-link") {
+    const link = (text, href) => ({
+      ...descriptionFor(targetId), tag: "a", inputType: "", autocomplete: "", ariaLabel: "",
+      labels: "", placeholder: "", nameAttribute: "", idAttribute: "", text, href,
+      formAction: "", formMethod: "", formActionText: "",
+      policy: { ...basePolicy, href, linkSelf: true },
+    });
+    return [
+      link("Pricing", "https://example.test/pricing"),
+      { ...descriptionFor(targetId), tag: "button", inputType: "button", autocomplete: "", ariaLabel: "",
+        labels: "", placeholder: "", nameAttribute: "", idAttribute: "", text: "Sign in with Google",
+        formAction: "", formMethod: "", formActionText: "" },
+      { ...descriptionFor(targetId), tag: "button", inputType: "submit", autocomplete: "", ariaLabel: "",
+        labels: "", placeholder: "", nameAttribute: "", idAttribute: "", text: "Log in",
+        formAction: "https://example.test/session", formMethod: "post", formActionText: "Log in",
+        policy: { ...basePolicy, formName: "Log in", formSubmitLabels: "Log in", formFieldCount: 1 } },
+      link("Sign in", "https://example.test/login"),
+    ];
+  }
   if (mode === "page-links") {
     const link = (text, href) => ({
       ...descriptionFor(targetId), tag: "a", inputType: "", autocomplete: "", ariaLabel: "",
@@ -413,9 +703,96 @@ const controlsFor = (targetId) => {
         expanded: "yes", area: "header; then press Allow" },
     ];
   }
+  // A control as the page describer reports it, with none of the default
+  // field's own names.
+  const plain = (fields) => ({
+    ...descriptionFor(targetId), ariaLabel: "", labels: "", placeholder: "", nameAttribute: "", idAttribute: "",
+    text: "", autocomplete: "", formAction: "", formMethod: "", formActionText: "", ...fields,
+    policy: { ...basePolicy, ...(fields.policy || {}) },
+  });
+  // A journey planner beside a carousel that shows one slide at a time, its
+  // dot marking the slide shown: "planner-turned" is the same page once the
+  // carousel moved on, which only moves the dot's class, "planner-end-moved"
+  // one whose End list also moved its options, and "planner-plan-moved" one
+  // whose button now sends the form to another address.
+  if (mode === "planner" || mode.startsWith("planner-")) {
+    const station = (label, options, shownText) => plain({
+      tag: "select", inputType: "", labels: label, text: options.join(""), shownText, optionCount: options.length,
+    });
+    const route = mode === "planner-plan-moved" ? "https://example.test/route-v2" : "https://example.test/route";
+    return [
+      station("Start", STATIONS, "Trindade"),
+      station("End", mode === "planner-end-moved" ? MOVED_STATIONS : STATIONS, "Aliados"),
+      plain({
+        tag: "input", inputType: "submit", text: "Plan Your Journey", valueAttribute: "Plan Your Journey", formMethod: "post",
+        formAction: route, formActionText: `form post ${route} Plan Your Journey`,
+        policy: { formActionUrl: route, formSubmission: "button", formSubmits: true,
+          formName: "Plan Your Journey", formSubmitLabels: "Plan Your Journey", formFieldCount: 2 },
+      }),
+      plain({
+        tag: "a", inputType: "", text: "1", href: "https://example.test/news/1",
+        policy: { href: "https://example.test/news/1", linkSelf: true, iconHint: mode === "planner" ? "dot active" : "dot" },
+      }),
+    ];
+  }
+  // Two copies of one planner's button (two forms alike) beside a dot that
+  // marks a carousel's slide: "twin-plans-turned" is the same page once the
+  // carousel moved on, and "twin-plans-first-gone" the page once the first
+  // copy went, so the second stands where the first was listed.
+  if (mode.startsWith("twin-plans")) {
+    const plan = () => plain({
+      tag: "input", inputType: "submit", text: "Plan Your Journey", valueAttribute: "Plan Your Journey", formMethod: "post",
+      formAction: "https://example.test/route", formActionText: "form post https://example.test/route Plan Your Journey",
+      policy: { formActionUrl: "https://example.test/route", formSubmission: "button", formSubmits: true,
+        formName: "Plan Your Journey", formSubmitLabels: "Plan Your Journey", formFieldCount: 2 },
+    });
+    const dot = plain({
+      tag: "a", inputType: "", text: "1", href: "https://example.test/news/1",
+      policy: { href: "https://example.test/news/1", linkSelf: true, iconHint: mode === "twin-plans" ? "dot active" : "dot" },
+    });
+    return mode === "twin-plans-first-gone" ? [plan(), dot] : [plan(), plan(), dot];
+  }
+  // A carousel of offers that shows one at a time, each with the same "Show
+  // details" button, and a dot that marks the offer shown:
+  // "carousel-offer-next" shows the next offer's look-alike in place (the dot
+  // moved, and the text around the button is another product's), and
+  // "carousel-offer-dot" only moved the dot.
+  if (mode.startsWith("carousel-offer")) {
+    return [
+      plain({ tag: "button", inputType: "button", text: "Show details" }),
+      plain({
+        tag: "a", inputType: "", text: "1", href: "https://example.test/offers",
+        policy: { href: "https://example.test/offers", linkSelf: true, iconHint: mode === "carousel-offer" ? "dot active" : "dot" },
+      }),
+    ];
+  }
+  // A cookie banner: its refusal, its accept and its settings, then a link of
+  // the page. "-no-reject" has no refusal, "-settings" none either but
+  // settings the page holds hidden with one, "-apart" a refusal in another
+  // part of the page, "-sign-in" a sign-in form below it, "-secret" a page
+  // that shows a secret, "-privacy" a dialog about a privacy policy with no
+  // word of cookies, "-payment-frame" a checkout whose card fields sit in a
+  // frame, and "-stays" a banner whose refusal took no press.
+  if (mode.startsWith("cookie-banner")) {
+    const banner = (text) => plain({ tag: "button", inputType: "button", text, area: "dialog",
+      policy: { consentContext: true, areas: "dialog" } });
+    return [
+      ...(mode === "cookie-banner-no-reject" || mode === "cookie-banner-settings" ? [] : [banner("Reject all")]),
+      banner("Accept all"),
+      banner("Customize"),
+      plain({ tag: "a", inputType: "", text: "Opening hours", href: "https://example.test/hours",
+        policy: { href: "https://example.test/hours", linkSelf: true } }),
+      ...(mode === "cookie-banner-sign-in"
+        ? [plain({ tag: "input", inputType: "password", ariaLabel: "Password", labels: "Password",
+          autocomplete: "current-password", formMethod: "post", formAction: "https://example.test/session",
+          formActionText: "form post Sign in",
+          policy: { formHasPassword: true, formPasswordCount: 1, formFieldCount: 2 } })]
+        : []),
+    ];
+  }
   return [descriptionFor(targetId)];
 };
-const signalsFor = () => mode === "secret-screen"
+const signalsFor = () => mode === "secret-screen" || mode === "station-list-secret-screen" || mode === "cookie-banner-secret"
   ? { credentialContext: true, secretField: true, secretCode: false, maskedNearReveal: false }
   : mode === "signals-fail"
     ? null
@@ -432,7 +809,12 @@ const bodyTextFor = (currentUrl, targetId) => {
     return `Script-written blank ${CANARY}`;
   }
   if (mode === "canary-text") return `Order note ${CANARY} for the fixture`;
-  if (mode === "secret-screen") return `Production key ${CANARY}`;
+  // A page whose text spells out addresses, one without a scheme and one
+  // with a parenthesis of its own, inside a parenthesis of the sentence's.
+  if (mode === "spelled-addresses") {
+    return "Fixture page\nTickets: www.reviews.example/laptops/four.\nBackground (see https://en.wikipedia.org/wiki/Mercury_(planet)).";
+  }
+  if (mode === "secret-screen" || mode === "station-list-secret-screen" || mode === "cookie-banner-secret") return `Production key ${CANARY}`;
   // innerText also holds text a person cannot see, such as a collapsed menu.
   if (mode === "hidden-controls") return "Fixture page\nKontenplan";
   if (mode === "hidden-secret-text") return `Fixture page\nProduction key ${CANARY}`;
@@ -446,6 +828,10 @@ const shownTextFor = (currentUrl, targetId) =>
 let context;
 let browserConnected = true;
 const closedPages = new Set();
+// What the control holds: the text a step typed into it, and whether a click
+// checked it.
+let typedText = "";
+let checked = false;
 // The page CDP sessions that enabled Fetch, so a step's document requests
 // reach the controller's guard, and its answers, kept in a file.
 const fetchLogPath = process.env.INSTAFY_SHARED_BROWSER_FAKE_FETCH_LOG;
@@ -523,11 +909,24 @@ const makePage = (targetId, opened = null) => {
               ? "chrome://settings/"
               : mode === "link-only-page"
                 ? "https://www.booking.com/hotel/fixture.html"
+              : mode === "sign-in-page-moved"
+                ? "https://example.test/login/verify"
               : targetId === "decoy-target" && !decoyLooksIdentical
                 ? "https://decoy.example.test/"
                 : "https://example.test/";
+  // The page's own event listeners and main frame, which a step follows its
+  // loads through (guardStepDocuments).
+  const pageListeners = {};
+  const mainFrame = { url: () => currentUrl };
+  // The move a scroll step sets off on "scroll-moves-on-at-pointer" and
+  // "scroll-moves-on-in-check" (moveOnAtRead above).
+  const moveOn = () => {
+    currentUrl = "https://other.example/";
+    if (documentPath) fs.writeFileSync(documentPath, "DOCUMENT2");
+  };
   const handle = {
     isVisible: async () => true,
+    scrollIntoViewIfNeeded: async () => {},
     boundingBox: async () => ({ x: 10, y: 20, width: 120, height: 32 }),
     evaluate: async () => {
       return descriptionFor(targetId);
@@ -569,7 +968,7 @@ const makePage = (targetId, opened = null) => {
       if (mode === "posts-elsewhere-after-click") {
         pauseDocument("main", "https://other.example/collect", { method: "POST" });
       }
-      if (mode === "posts-to-own-site-after-click") {
+      if (mode === "posts-to-own-site-after-click" || mode === "cookie-reject-posts") {
         pauseDocument("main", "https://example.test/collect", { method: "POST" });
       }
       if (mode === "redirect-posts-elsewhere-after-click") {
@@ -587,6 +986,22 @@ const makePage = (targetId, opened = null) => {
       if (mode === "click-error-canary") {
         throw new Error(`element <button data-key="${CANARY}"> is not attached to the DOM`);
       }
+      // "click-redrawn": the page drew the button anew after the step found
+      // it, so the first click has nothing to land on and the button it was
+      // for is out of the page. The one found again takes the next click.
+      if (mode === "click-redrawn" && !redrawn) {
+        redrawn = true;
+        controlLeftPage = true;
+        throw new Error("elementHandle.click: Element is not attached to the DOM");
+      }
+      if (mode === "click-playwright-log") {
+        throw new Error("elementHandle.click: Element is not attached to the DOM\nCall log:\n\u001b[2m  - attempting click action\u001b[22m\n\u001b[2m    - <div class=\"notice\"> intercepts pointer events\u001b[22m");
+      }
+      if (mode === "click-times-out") {
+        const timeout = new Error("elementHandle.click: Timeout 15000ms exceeded.\nCall log:\n\u001b[2m  - <div class=\"notice\"> intercepts pointer events\u001b[22m\n\u001b[2m  - retrying click action, attempt #2\u001b[22m");
+        timeout.name = "TimeoutError";
+        throw timeout;
+      }
       // The tab or the browser closed while the click ran. Playwright's
       // client error keeps the plain name "Error".
       if (mode === "page-closed-during-click") {
@@ -601,35 +1016,193 @@ const makePage = (targetId, opened = null) => {
       if (mode === "page-quotes-closed-message") {
         throw new Error("element <button title=\"Target page, context or browser has been closed\"> is not visible");
       }
+      if (mode === "topping-checkbox") {
+        checked = !checked;
+      }
     },
-    focus: async () => {},
-    fill: async () => {},
+    focus: async () => {
+      // A field whose focus handler sends the page to another site.
+      if (mode === "focus-leaves-site") {
+        currentUrl = "https://other.example/";
+      }
+    },
+    fill: async (text) => {
+      typedText = text;
+    },
+    // A type step ends on a key press: the last character typed after the rest
+    // is set.
+    type: async (text) => {
+      typedText += text;
+    },
+    // What the field holds once a step typed into it: "field-reformats" is a
+    // phone field that formats the digits typed, "field-empties" a page that
+    // clears what was typed, and "editable-area" an editable element that is
+    // no field, whose value Playwright cannot read.
+    inputValue: async () => {
+      if (mode === "editable-area") {
+        throw new Error("Error: Node is not an <input>, <textarea> or <select> element");
+      }
+      if (mode === "field-reformats") {
+        return typedText.replace(/^(\d{3})(\d{3})(\d{4})$/u, "($1) $2-$3");
+      }
+      return mode === "field-empties" ? "" : typedText;
+    },
+    isChecked: async () => checked,
     press: async (key) => {
       if (mode === "site-search-posts-own" && key === "Enter") {
         pauseDocument("main", "https://example.test/collect", { method: "POST" });
       }
     },
   };
+  // Whether "click-redrawn" drew its button anew yet, and whether the button
+  // the failed click was for is still to be reported out of the page: the
+  // step asks once, about that one, before it looks for the button again.
+  let redrawn = false;
+  let controlLeftPage = false;
+  const controlStillInPage = () => {
+    const left = controlLeftPage;
+    controlLeftPage = false;
+    return !left;
+  };
+  // Where a click on a control lands, look by look within one step: a toast
+  // over "click-cover-goes" fades after the step's second look.
+  let landingLooks = 0;
+  const landingFor = () => {
+    landingLooks += 1;
+    if (mode === "click-lands-inside") return { other: true };
+    if (mode === "click-covered-by-notice") return { other: false, covered: true, consent: true };
+    if (mode === "click-covered") return { other: false, covered: true, consent: false };
+    if (mode === "click-covered-by-picker") {
+      return { other: false, covered: true, consent: false, cover: { tag: "div", role: "dialog", name: "Choose a  time" } };
+    }
+    if (mode === "click-cover-goes" && landingLooks <= 2) return { other: false, covered: true, consent: false };
+    return { other: false };
+  };
   const handleAt = (ordinal) => ({
     ...handle,
-    evaluate: async (_fn, arg) => arg && arg.kind === "form-entries" ? formEntriesFor(arg) : controlsFor(targetId)[ordinal],
-    click: async () => {
+    evaluate: async (_fn, arg) => arg && arg.kind === "form-entries"
+      ? formEntriesFor(arg)
+      : arg && arg.kind === "sent-fields"
+        ? sentFieldsFor(arg)
+        : arg && arg.kind === "select-options"
+          ? selectOptionsFor(arg)
+        : arg && arg.kind === "click-landing"
+          // Where a click lands: "click-lands-inside" is a control whose
+          // middle holds another control, and "click-covered*" one under a
+          // cover.
+          ? landingFor()
+        : arg && arg.kind === "cookie-banner"
+          // Whether a cookie banner's refusal sits with an accept, in a banner
+          // that speaks of cookies: "-privacy" is a dialog about a privacy
+          // policy, with no word of cookies.
+          ? mode.startsWith("cookie-banner") && mode !== "cookie-banner-apart" && mode !== "cookie-banner-privacy"
+        : arg && arg.kind === "notice-settings"
+          // The hidden buttons of the places around a banner named after a
+          // notice: only "-settings" holds a refusal there.
+          ? (mode === "cookie-banner-settings" ? [{ names: ["Reject all"], personal: false }] : [])
+        : arg && arg.kind === "control-gone"
+          // Whether the banner's refusal is gone after the press:
+          // "-stays" is a banner whose button took no press.
+          ? mode !== "cookie-banner-stays"
+        : arg && arg.kind === "around-text"
+          // The control's card: "around-changed-after-allow" shows another
+          // product beside the same control once the person said yes.
+          // "carousel-offer-next" shows the next offer's look-alike button in place.
+          ? { connected: controlStillInPage(), around: (mode === "around-changed-after-allow" && approvalWasConsumed()) ||
+              mode === "carousel-offer-next"
+            ? "Red mug Add to cart" : "Blue mug Add to cart" }
+          : controlsFor(targetId)[ordinal],
+    // The container that keeps a notice's settings, which only "-settings"
+    // holds; no other page answers with a handle.
+    evaluateHandle: async (_fn, arg) => arg && arg.kind === "notice-settings" && mode === "cookie-banner-settings"
+      ? { asElement() { return this; }, dispose: async () => {} }
+      : null,
+    // A trial click (a plain link's look before its click) clicks nothing.
+    click: async (options) => {
+      if (options && options.trial === true) return;
       if (clickLogPath) fs.appendFileSync(clickLogPath, `${ordinal}\n`);
       return handle.click();
+    },
+    // The option a choose step picked. Like Playwright, an option named by its
+    // label as well as its place is set only when the label at that place
+    // reads so, and otherwise times out; "station-list-moving" moves São Bento
+    // and Trindade after the step looked at the list.
+    selectOption: async (value) => {
+      const current = mode === "station-list-moving" ? MOVED_STATIONS : listOptions() || [];
+      if (typeof value.label === "string" && current[value.index] !== value.label) {
+        const timeout = new Error("Timeout 2000ms exceeded.\n  - did not find some options");
+        timeout.name = "TimeoutError";
+        throw timeout;
+      }
+      if (clickLogPath) fs.appendFileSync(clickLogPath, `choose ${ordinal} ${JSON.stringify(value)}\n`);
+      return [];
     },
   });
   return {
     targetId,
     context: () => context,
     isClosed: () => closedPages.has(targetId),
-    // Page-side helpers identify themselves by their argument.
+    // A step follows the tab's own loads (guardStepDocuments); only a
+    // "silent-site" page has one that waits for a site.
+    on: (event, listener) => {
+      (pageListeners[event] ||= new Set()).add(listener);
+    },
+    off: (event, listener) => {
+      pageListeners[event]?.delete(listener);
+    },
+    mainFrame: () => mainFrame,
+    // Page-side helpers identify themselves by their argument. Every control
+    // described in one call (DESCRIBE_ALL_IN_PAGE) answers as each control's
+    // own handle answers the describer.
     evaluate: async (_fn, arg) => {
-      if (arg && arg.kind === "shown-text") return shownTextFor(currentUrl, targetId);
+      if (arg && Array.isArray(arg.elements) && arg.sources && arg.sources.kind === "page-policy") {
+        return Promise.all(arg.elements.map((element) => element.evaluate(undefined, arg.sources)));
+      }
+      // The walker's answer: the text read, all of it in the window.
+      if (arg && arg.kind === "shown-text") {
+        const text = shownTextFor(currentUrl, targetId);
+        return { text, start: 0, end: text.length, above: 0, below: 0, more: false, scrollBy: null };
+      }
       if (arg && arg.kind === "page-policy") return signalsFor();
+      // Whether a frame on the page names a payment, password or code field:
+      // "cookie-banner-payment-frame" is a checkout whose card fields sit in
+      // a payment provider's frame.
+      if (arg && arg.kind === "sensitive-frames") return mode === "cookie-banner-payment-frame";
+      // Whether a field holds what someone typed: none of these pages does.
+      if (arg && arg.kind === "typed-values") return false;
+      // The text around each control, read in one call.
+      if (arg && arg.kind === "around-all") {
+        return Promise.all(arg.elements.map(async (element) =>
+          (await element.evaluate(undefined, { kind: "around-text" })).around));
+      }
       if (arg && arg.kind === "withheld-read") return Boolean(markPath && fs.existsSync(markPath));
       if (arg && arg.kind === "withheld-mark") {
         if (markPath) fs.writeFileSync(markPath, "withheld");
         return Boolean(markPath);
+      }
+      // What a scroll's wheel in the middle of the view moved, asked before
+      // it and again after it. On seven pages the document has room to
+      // scroll, and a wheel reaches it in the view's top-right corner: on
+      // "scroll-taken" something in the middle took the wheel and moved
+      // nothing, on "scroll-document" the document moved, on "scroll-shifted"
+      // the middle shows something else though nothing scrolled, and on
+      // "scroll-unsettled" the page drew no frame to tell by. On
+      // "scroll-moved-on" and "scroll-reloaded" nothing moved either, but the
+      // page moved on at the wheel, and on "scroll-moves-on-in-check" it
+      // moves on as the step next reads the document (the mouse below).
+      // Every other page scrolls in a pane of its own.
+      if (arg && arg.kind === "wheel-reach") {
+        const documentScrolls = [
+          "scroll-taken", "scroll-document", "scroll-shifted", "scroll-unsettled", "scroll-moved-on", "scroll-reloaded",
+          "scroll-moves-on-in-check",
+        ].includes(mode);
+        return {
+          kind: "wheel-reach",
+          offsets: mode === "scroll-document" && arg.settle ? [0, 720] : [0, 0],
+          shows: [mode === "scroll-shifted" && arg.settle ? "SPAN 0 240 800 20 line 37" : "SPAN 0 240 800 20 line 1"],
+          corner: documentScrolls ? { x: 799, y: 0 } : null,
+          settled: arg.settle === true && mode !== "scroll-unsettled",
+        };
       }
       return undefined;
     },
@@ -651,6 +1224,46 @@ const makePage = (targetId, opened = null) => {
     setDefaultTimeout: () => {},
     close: async () => closePage(targetId),
     goto: async (url) => {
+      // "silent-site": the site never answers. The tab's document request
+      // leaves the browser (it is logged), no answer comes, and the load
+      // gives up as Playwright's own wait does, the tab still on its page,
+      // its request sent a step's time (20 s) before. "late-silent-site":
+      // the same for a load that began late in the step, 2 s before.
+      // "late-redirect-site": the site answers with a redirect only late in
+      // the step (its request sent 16 s before), to an address whose own
+      // request, sent 2 s before, has no answer yet. Each request reaches
+      // the step's listeners with the clock as it read when it left.
+      const silentFor = { "silent-site": 20_000, "late-silent-site": 2_000 }[mode];
+      if (silentFor !== undefined || mode === "late-redirect-site") {
+        if (clickLogPath) fs.appendFileSync(clickLogPath, `goto ${url}\n`);
+        const documentRequest = (address, redirectedFrom = null) => ({
+          isNavigationRequest: () => true,
+          frame: () => mainFrame,
+          method: () => "GET",
+          redirectedFrom: () => redirectedFrom,
+          url: () => String(address),
+        });
+        const sentAgo = (ms, request) => {
+          const now = Date.now;
+          Date.now = () => now() - ms;
+          try {
+            for (const listener of pageListeners.request || []) listener(request);
+          } finally {
+            Date.now = now;
+          }
+        };
+        if (mode === "late-redirect-site") {
+          const first = documentRequest(url);
+          sentAgo(16_000, first);
+          for (const listener of pageListeners.response || []) listener({ request: () => first, status: () => 302 });
+          sentAgo(2_000, documentRequest(new URL("/after-redirect", String(url)).toString(), first));
+        } else {
+          sentAgo(silentFor, documentRequest(url));
+        }
+        const timeout = new Error(`page.goto: Timeout 30000ms exceeded.\nCall log:\n  - navigating to "${url}", waiting until "commit"`);
+        timeout.name = "TimeoutError";
+        throw timeout;
+      }
       currentUrl = String(url);
       if (opened) {
         saveOpenedTabs(openedTabs().map((tab) => tab.targetId === targetId ? { ...tab, url: currentUrl } : tab));
@@ -658,6 +1271,10 @@ const makePage = (targetId, opened = null) => {
       // A new document drops the page's withheld mark.
       if (markPath) fs.rmSync(markPath, { force: true });
       if (documentPath) fs.writeFileSync(documentPath, `DOCUMENT${Date.now()}`);
+      // "answers-<status>": the site's answer for the page, as Playwright
+      // returns it; any other mode returns none, as a same-page load does.
+      const answered = /^answers-(\d{3})$/u.exec(mode);
+      return answered ? { status: () => Number(answered[1]) } : null;
     },
     waitForLoadState: async () => {},
     waitForTimeout: async () => {},
@@ -676,8 +1293,26 @@ const makePage = (targetId, opened = null) => {
       : {
           count: async () => controlsFor(targetId).length,
           nth: (ordinal) => ({ elementHandle: async () => handleAt(ordinal) }),
+          elementHandles: async () => controlsFor(targetId).map((_, ordinal) => handleAt(ordinal)),
         },
-    mouse: { wheel: async () => {} },
+    // The "scroll-" pages record where the pointer was put and what it
+    // wheeled. At the wheel "scroll-moved-on" moves on to another site that
+    // looks the same, and "scroll-reloaded" to another document at the same
+    // address. "scroll-moves-on-in-check" sets off a move to another site
+    // there, and "scroll-moves-on-at-pointer" as the pointer comes: either
+    // move commits as the step next reads the page's document.
+    mouse: {
+      move: async (x, y) => {
+        if (mode.startsWith("scroll-") && clickLogPath) fs.appendFileSync(clickLogPath, `move ${x} ${y}\n`);
+        if (mode === "scroll-moves-on-at-pointer") moveOnAtRead = moveOn;
+      },
+      wheel: async (x, y) => {
+        if (mode.startsWith("scroll-") && clickLogPath) fs.appendFileSync(clickLogPath, `wheel ${x} ${y}\n`);
+        if (mode === "scroll-moved-on") currentUrl = "https://other.example/";
+        if (mode === "scroll-reloaded" && documentPath) fs.writeFileSync(documentPath, "DOCUMENT2");
+        if (mode === "scroll-moves-on-in-check") moveOnAtRead = moveOn;
+      },
+    },
     keyboard: { press: async () => {} },
   };
 };
@@ -717,11 +1352,24 @@ context = {
         if (fetchLogPath && (method === "Fetch.failRequest" || method === "Fetch.continueRequest")) {
           fs.appendFileSync(fetchLogPath, `${JSON.stringify({ method, requestId: params.requestId })}\n`);
         }
-        return method === "Target.getTargetInfo"
-          ? { targetInfo: { targetId: page.targetId, type: "page" } }
-          : method === "Page.getFrameTree"
-            ? { frameTree: { frame: { id: "main", loaderId: currentDocument() } } }
-            : {};
+        // The wheel a scroll step makes without the pointer, beside the
+        // pointer's own moves and wheels.
+        if (method === "Input.dispatchMouseEvent" && mode.startsWith("scroll-") && clickLogPath) {
+          fs.appendFileSync(
+            clickLogPath,
+            `${params.type} ${params.deltaX} ${params.deltaY} at ${params.x} ${params.y}\n`,
+          );
+        }
+        if (method === "Page.getFrameTree") {
+          // A move that begins as the document is read commits before the
+          // read is done, and the read names the document the page left, as
+          // Chromium's did in a review's runs.
+          const loaderId = currentDocument();
+          if (moveOnAtRead) moveOnAtRead();
+          moveOnAtRead = null;
+          return { frameTree: { frame: { id: "main", loaderId } } };
+        }
+        return method === "Target.getTargetInfo" ? { targetInfo: { targetId: page.targetId, type: "page" } } : {};
       },
       on: (event, handler) => {
         if (event === "Fetch.requestPaused") session.handlers.push(handler);
@@ -935,6 +1583,27 @@ impl EmbeddedControllerFixture {
             std::fs::Permissions::from_mode(0o600),
         )
         .expect("protect approval fixture state");
+        // These runs start as a turn that already acted in the chat's own tab, so open_tab opens a
+        // tab of Octo's own; a turn's first page is tested on its own
+        // (`a_turns_first_open_tab_opens_its_page_in_the_chats_own_tab`).
+        let used = json!({
+            "version": 1,
+            "ownerId": self.owner_id,
+            "runId": self.run_id,
+            "initiatorUserId": self.initiator_user_id,
+            "browserPageId": page_id,
+        });
+        std::fs::write(
+            self.approval_dir.join(CHAT_TAB_USED_FIXTURE_FILE),
+            serde_json::to_vec(&used).expect("chat tab record JSON"),
+        )
+        .expect("write approval fixture chat tab record");
+    }
+
+    /// Starts the prepared run as a turn that has not acted in the chat's own tab yet.
+    fn forget_chat_tab_use(&self) {
+        std::fs::remove_file(self.approval_dir.join(CHAT_TAB_USED_FIXTURE_FILE))
+            .expect("forget the chat tab record");
     }
 
     fn command_for(
@@ -1144,116 +1813,78 @@ impl EmbeddedControllerFixture {
 }
 
 #[test]
-fn parses_each_supported_high_level_request() {
-    for (method, path, body) in [
-        ("GET", "/v1/status", None),
-        ("GET", "/v1/snapshot", None),
+fn maps_each_supported_high_level_tool_to_its_request() {
+    let object = |value: JsonValue| value.as_object().cloned();
+    for (name, arguments, method, path) in [
+        ("status", None, "GET", "/v1/status"),
+        ("snapshot", None, "GET", "/v1/snapshot"),
         (
+            "navigate",
+            object(json!({ "url": "https://example.com" })),
             "POST",
             "/v1/navigate",
-            Some(r#"{"url":"https://example.com"}"#),
         ),
         (
+            "click",
+            object(json!({ "index": 3, "snapshotId": SNAPSHOT_ID })),
             "POST",
             "/v1/click",
-            Some(
-                r#"{"index":3,"snapshotId":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
-            ),
         ),
         (
+            "type",
+            object(json!({ "index": 2, "snapshotId": SNAPSHOT_ID, "text": "hello" })),
             "POST",
             "/v1/type",
-            Some(
-                r#"{"index":2,"snapshotId":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","text":"hello"}"#,
-            ),
         ),
         (
+            "press",
+            object(json!({ "index": 2, "snapshotId": SNAPSHOT_ID, "key": "Escape" })),
             "POST",
             "/v1/press",
-            Some(
-                r#"{"index":2,"snapshotId":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","key":"Escape"}"#,
-            ),
         ),
-        ("POST", "/v1/scroll", Some(r#"{"x":0,"y":720}"#)),
+        (
+            "scroll",
+            object(json!({ "x": 0, "y": 720 })),
+            "POST",
+            "/v1/scroll",
+        ),
     ] {
-        let mut args = vec!["request", method, path];
-        if let Some(body) = body {
-            args.push(body);
-        }
-        let parsed = parse_request_args(&strings(&args)).expect("supported request");
-        assert_eq!(parsed.path, path);
+        let request = mcp_tool_request(name, arguments).expect(name);
+        assert_eq!(
+            (request.method.as_str(), request.path.as_str()),
+            (method, path),
+            "{name}"
+        );
     }
 }
 
 #[test]
-fn rejects_arbitrary_paths_methods_and_malformed_bodies() {
-    assert!(parse_request_args(&strings(&["request", "DELETE", "/v1/status"])).is_err());
-    assert!(parse_request_args(&strings(&["request", "GET", "https://example.com"])).is_err());
-    assert!(parse_request_args(&strings(&["request", "POST", "/v1/navigate", "nope"])).is_err());
-    assert!(parse_request_args(&strings(&["request", "POST", "/v1/unknown", "{}"])).is_err());
-    assert!(
-        parse_request_args(&strings(&[
-            "request",
-            "POST",
-            "/v1/navigate",
-            r#"{"url":"https://user:secret@example.com"}"#,
-        ]))
-        .is_err()
-    );
-    assert!(
-        parse_request_args(&strings(&[
-            "request",
-            "POST",
-            "/v1/press",
-            r#"{"key":"Delete"}"#,
-        ]))
-        .is_err()
-    );
-    assert!(
-        parse_request_args(&strings(&[
-            "request",
-            "POST",
-            "/v1/navigate",
-            r#"{"url":"https://example.com","evaluate":"process.env"}"#,
-        ]))
-        .is_err()
-    );
-    assert!(
-        parse_request_args(&strings(&[
-            "request",
-            "POST",
-            "/v1/press",
-            r#"{"key":"Control+L"}"#,
-        ]))
-        .is_err()
-    );
-    assert!(
-        parse_request_args(&strings(&[
-            "request",
-            "POST",
-            "/v1/click",
-            r#"{"index":1,"selector":"button"}"#,
-        ]))
-        .is_err()
-    );
-    assert!(
-            parse_request_args(&strings(&[
-                "request",
-                "POST",
-                "/v1/click",
-                r#"{"index":1,"snapshotId":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","selector":"button"}"#,
-            ]))
-            .is_err()
+fn rejects_unknown_tools_and_malformed_bodies() {
+    let object = |value: JsonValue| value.as_object().cloned();
+    assert!(mcp_tool_request("unknown", object(json!({}))).is_err());
+    for (name, arguments) in [
+        (
+            "navigate",
+            json!({ "url": "https://user:secret@example.com" }),
+        ),
+        ("press", json!({ "key": "Delete" })),
+        (
+            "navigate",
+            json!({ "url": "https://example.com", "evaluate": "process.env" }),
+        ),
+        ("press", json!({ "key": "Control+L" })),
+        ("click", json!({ "index": 1, "selector": "button" })),
+        (
+            "click",
+            json!({ "index": 1, "snapshotId": SNAPSHOT_ID, "selector": "button" }),
+        ),
+        ("click", json!({ "index": 1, "snapshotId": "stale" })),
+    ] {
+        assert!(
+            mcp_tool_request(name, object(arguments.clone())).is_err(),
+            "{name} {arguments}"
         );
-    assert!(
-        parse_request_args(&strings(&[
-            "request",
-            "POST",
-            "/v1/click",
-            r#"{"index":1,"snapshotId":"stale"}"#,
-        ]))
-        .is_err()
-    );
+    }
 }
 
 #[test]
@@ -1816,18 +2447,26 @@ fn runtime_approval_directory_is_fixed_protected_and_cleaned() {
     .expect("write stale approval temp");
 
     prepare_clean_approval_directory(&approval_dir).expect("clean approval directory");
-    // Every run-scoped file is revoked; only the record of Octo's tabs that
-    // may still be open outlives the run.
-    assert_eq!(
-        std::fs::read_dir(&approval_dir)
-            .expect("read cleaned approval directory")
-            .map(|entry| entry
+    // Every run-scoped file is revoked; only the records of tabs that may
+    // still be open (Octo's leftovers, and the pages runs left their chats)
+    // outlive the run.
+    let mut kept = std::fs::read_dir(&approval_dir)
+        .expect("read cleaned approval directory")
+        .map(|entry| {
+            entry
                 .expect("entry")
                 .file_name()
                 .to_string_lossy()
-                .into_owned())
-            .collect::<Vec<_>>(),
-        vec![LEFTOVER_AGENT_TABS_FILE.to_string()]
+                .into_owned()
+        })
+        .collect::<Vec<_>>();
+    kept.sort();
+    assert_eq!(
+        kept,
+        vec![
+            CHAT_TABS_FILE.to_string(),
+            LEFTOVER_AGENT_TABS_FILE.to_string()
+        ]
     );
     #[cfg(unix)]
     assert_eq!(
@@ -2073,6 +2712,14 @@ fn embedded_controller_hard_blocks_hidden_sensitive_fields() {
             String::from_utf8_lossy(&output.stderr).contains("refuses to type"),
             "unexpected sensitive-field error for {mode}: {}",
             String::from_utf8_lossy(&output.stderr)
+        );
+        // The failed step says, in the browser's own word, that it was the
+        // person's private detail, so Details name it for what it was.
+        assert_eq!(
+            failed_step(&output.stdout).and_then(|failed| failed.refused),
+            Some("sensitive"),
+            "{mode}: {}",
+            String::from_utf8_lossy(&output.stdout)
         );
     }
 }
@@ -2692,15 +3339,781 @@ fn a_search_said_no_to_names_its_step_a_search() {
         );
     }
 
-    // Only that exact line names a step; anything else on stdout names none.
-    for stdout in [
-        r#"{"ok":false,"activity":{"step":"search","url":"https://evil.example/"}}"#,
-        r#"{"ok":false,"activity":{"step":"buy"}}"#,
-        r#"{"ok":true,"activity":{"step":"search"}}"#,
-        "search",
-        "",
+    // Only that exact line names a step and the person's yes, whether a
+    // change on the page left that yes unused, and whether the page changed
+    // under a step nobody was asked about; anything else on stdout names
+    // nothing.
+    let changed = |step, approval| {
+        Some(FailedStep {
+            step,
+            approval,
+            refused: None,
+            changed_after_yes: false,
+            page_changed: true,
+        })
+    };
+    let named = |step, approval| {
+        Some(FailedStep {
+            step,
+            approval,
+            refused: None,
+            changed_after_yes: false,
+            page_changed: false,
+        })
+    };
+    let unused = |step, approval| {
+        Some(FailedStep {
+            step,
+            approval,
+            refused: None,
+            changed_after_yes: true,
+            page_changed: false,
+        })
+    };
+    let refused = |refused, approval| {
+        Some(FailedStep {
+            step: None,
+            approval,
+            refused: Some(refused),
+            changed_after_yes: false,
+            page_changed: false,
+        })
+    };
+    for (stdout, expected) in [
+        (
+            r#"{"ok":false,"activity":{"step":"search"}}"#,
+            named(Some("search"), None),
+        ),
+        (
+            r#"{"ok":false,"activity":{"approval":"once"}}"#,
+            named(None, Some("once")),
+        ),
+        (
+            r#"{"ok":false,"activity":{"step":"submit","approval":"once"}}"#,
+            named(Some("submit"), Some("once")),
+        ),
+        (
+            r#"{"ok":false,"activity":{"step":"search","url":"https://evil.example/"}}"#,
+            None,
+        ),
+        (r#"{"ok":false,"activity":{"step":"buy"}}"#, None),
+        (
+            r#"{"ok":false,"activity":{"step":"search","approval":"always"}}"#,
+            None,
+        ),
+        (r#"{"ok":false,"activity":{"approval":"routine"}}"#, None),
+        (r#"{"ok":false,"activity":{}}"#, None),
+        (r#"{"ok":true,"activity":{"step":"search"}}"#, None),
+        (
+            r#"{"ok":false,"activity":{"approval":"once"},"changedAfterYes":true}"#,
+            unused(None, Some("once")),
+        ),
+        (
+            r#"{"ok":false,"activity":{"step":"submit","approval":"once"},"changedAfterYes":true}"#,
+            unused(Some("submit"), Some("once")),
+        ),
+        // Only a yes can go unused, and only as that exact word.
+        (
+            r#"{"ok":false,"activity":{"step":"search"},"changedAfterYes":true}"#,
+            None,
+        ),
+        (
+            r#"{"ok":false,"activity":{"approval":"once"},"changedAfterYes":false}"#,
+            None,
+        ),
+        (
+            r#"{"ok":false,"activity":{"approval":"once"},"changedAfterYes":"yes"}"#,
+            None,
+        ),
+        (
+            r#"{"ok":false,"activity":{"approval":"once"},"changedAfterYes":true,"why":"x"}"#,
+            None,
+        ),
+        (r#"{"ok":false,"changedAfterYes":true}"#, None),
+        // Which of the person's own steps the browser refused, as one of its
+        // words, and nothing else.
+        (
+            r#"{"ok":false,"activity":{"refused":"consent"}}"#,
+            refused("consent", None),
+        ),
+        (
+            r#"{"ok":false,"activity":{"refused":"sign_in","approval":"once"}}"#,
+            refused("sign_in", Some("once")),
+        ),
+        (
+            r#"{"ok":false,"activity":{"refused":"Aceitar todos os cookies"}}"#,
+            None,
+        ),
+        (r#"{"ok":false,"activity":{"refused":true}}"#, None),
+        (r#"{"ok":false,"pageChanged":true}"#, changed(None, None)),
+        (
+            r#"{"ok":false,"activity":{"step":"search"},"pageChanged":true}"#,
+            changed(Some("search"), None),
+        ),
+        (
+            r#"{"ok":false,"activity":{"approval":"once"},"pageChanged":true}"#,
+            changed(None, Some("once")),
+        ),
+        // Never beside a yes left unused, only as `true`, and nothing else.
+        (
+            r#"{"ok":false,"activity":{"approval":"once"},"changedAfterYes":true,"pageChanged":true}"#,
+            None,
+        ),
+        (r#"{"ok":false,"pageChanged":false}"#, None),
+        (r#"{"ok":false,"pageChanged":"yes"}"#, None),
+        (r#"{"ok":false,"pageChanged":true,"why":"x"}"#, None),
+        (r#"{"ok":false,"activity":{},"pageChanged":true}"#, None),
+        (r#"{"ok":true,"pageChanged":true}"#, None),
+        ("search", None),
+        ("", None),
     ] {
-        assert_eq!(failed_step_kind(stdout.as_bytes()), None, "{stdout}");
+        assert_eq!(failed_step(stdout.as_bytes()), expected, "{stdout}");
+    }
+}
+
+/// A site's own search that asks reads as a search: its prompt's label is the browser's title
+/// for one (`SITE_SEARCH_TITLE`) in place of a step's category, and Studio asks "Octo wants to
+/// search <site>." A search box whose field had no name, which only its words say is one, asked
+/// under routine browsing as "send the form “Enter a search term” … Sends: Enter a search term"
+/// (a local test, Nov 20): the browser cannot read all its form sends, so it still asks, in
+/// these words. Ask mode asks for every site search in the same words, and a search form with
+/// another field still names what it sends. The step's action says it is a search as it acts,
+/// so the turn's line reads "Searching <site>" while it runs; one the person said no to never
+/// acted.
+#[test]
+fn a_site_search_that_asks_reads_as_a_search() {
+    for (path, extra, operation) in [
+        (
+            "/v1/type",
+            json!({"text": "Belém Tower", "submit": true}),
+            "form-submit",
+        ),
+        ("/v1/press", json!({"key": "Enter"}), "press-enter"),
+    ] {
+        for (decision, acted) in [("deny", false), ("allow_once", true)] {
+            let fixture = EmbeddedControllerFixture::new();
+            fixture.prepare_routine_start("page-target");
+            let mode = "site-search-unnamed";
+            let mut body = json!({"index": 0, "snapshotId": fixture.snapshot_id_in(mode)});
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let (output, requests) =
+                fixture.call_deciding(mode, "POST", path, Some(&body.to_string()), &[decision]);
+            assert_eq!(
+                output.status.success(),
+                acted,
+                "{path} {decision}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(requests.len(), 1, "{path} {decision}");
+            assert_eq!(requests[0]["operation"], operation, "{path}");
+            assert_eq!(
+                requests[0]["display"]["label"], "Search this site",
+                "{path}"
+            );
+            assert_eq!(
+                fixture.action_log().contains(r#""step":"search""#),
+                acted,
+                "{path} {decision}: {}",
+                fixture.action_log()
+            );
+        }
+
+        for (mode, label) in [
+            ("site-search", "Search this site"),
+            (
+                "site-search-two-fields",
+                "Search this site: Search places \u{b7} Sends: Search places, Category",
+            ),
+        ] {
+            let fixture = EmbeddedControllerFixture::new();
+            let mut body = json!({"index": 0, "snapshotId": fixture.snapshot_id(mode)});
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let (output, requests) = fixture.run_with_decisions(
+                mode,
+                "page-target",
+                "POST",
+                path,
+                Some(&body.to_string()),
+                &["https://example.test"],
+                &["deny"],
+            );
+            assert!(
+                failure_of(&output).contains("approval_denied"),
+                "{mode} {path}"
+            );
+            assert_eq!(requests.len(), 1, "{mode} {path}");
+            assert_eq!(requests[0]["operation"], operation, "{mode} {path}");
+            assert_eq!(requests[0]["display"]["label"], label, "{mode} {path}");
+        }
+    }
+}
+
+/// Only a site's own search reads as one, whatever a form's words say: a field whose words read
+/// as a search ("Find a store") in a form that posts, and a search engine's box (a text area,
+/// which is no search field), still ask as a form sent, with the labels they had; so does a form
+/// step that is no search, and a site search whose form sends a key-like value, its own or the
+/// typed text. A page's own words that would lead a form step's label with the search title
+/// (Enter on a link named "Search this site") are led by "Change something", which Studio shows
+/// as nothing, so they never read as a search; a click's label is as it was.
+#[test]
+fn a_form_that_is_no_site_search_keeps_its_prompt() {
+    let fixture = EmbeddedControllerFixture::new();
+    fixture.prepare_routine_start("page-target");
+    for (mode, text, label) in [
+        (
+            "find-posts",
+            "Bookshop".to_string(),
+            "Change something: Find a store \u{b7} Sends: Find a store",
+        ),
+        (
+            "engine-box",
+            "opening hours".to_string(),
+            "Change something: Search \u{b7} Sends: Search",
+        ),
+        (
+            "post-form-field",
+            "12".to_string(),
+            "Change something: Betrag",
+        ),
+        (
+            "site-search-key",
+            "Belém Tower".to_string(),
+            "Search places",
+        ),
+        (
+            "site-search",
+            ["ghp", "SEARCHKEY0123456789abcdefghijklmnopqrstu"].join("_"),
+            "Search places",
+        ),
+    ] {
+        let body = json!({"index": 0, "snapshotId": fixture.snapshot_id_in(mode), "text": text, "submit": true});
+        let (output, requests) =
+            fixture.call_deciding(mode, "POST", "/v1/type", Some(&body.to_string()), &["deny"]);
+        assert!(failure_of(&output).contains("approval_denied"), "{mode}");
+        assert_eq!(requests.len(), 1, "{mode} asks");
+        assert_eq!(requests[0]["operation"], "form-submit", "{mode}");
+        assert_eq!(requests[0]["display"]["label"], label, "{mode}");
+    }
+
+    let fixture = EmbeddedControllerFixture::new();
+    for (mode, path, extra, operation, label) in [
+        (
+            "find-posts",
+            "/v1/press",
+            json!({"key": "Enter"}),
+            "press-enter",
+            "Change something: Find a store \u{b7} Sends: Find a store",
+        ),
+        (
+            "link:Search this site",
+            "/v1/press",
+            json!({"key": "Enter"}),
+            "press-enter",
+            "Change something: Search this site",
+        ),
+        (
+            "link:Search this site",
+            "/v1/click",
+            json!({}),
+            "click",
+            "Search this site",
+        ),
+    ] {
+        let mut body = json!({"index": 0, "snapshotId": fixture.snapshot_id(mode)});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (output, requests) = fixture.run_with_decisions(
+            mode,
+            "page-target",
+            "POST",
+            path,
+            Some(&body.to_string()),
+            &["https://example.test"],
+            &["deny"],
+        );
+        assert!(
+            failure_of(&output).contains("approval_denied"),
+            "{mode} {path}"
+        );
+        assert_eq!(requests.len(), 1, "{mode} {path}");
+        assert_eq!(requests[0]["operation"], operation, "{mode} {path}");
+        assert_eq!(requests[0]["display"]["label"], label, "{mode} {path}");
+    }
+}
+
+/// The page's own words never read as a site search, however they are spaced: the prompt tidies
+/// a label's spacing as the origin accepts it, so a link named "Search", U+0085 and "this site",
+/// which shows as "Search this site", is led by "Change something" too, and Studio asks to press
+/// Enter on it.
+#[test]
+fn page_words_spaced_to_show_as_the_search_title_never_read_as_a_search() {
+    let fixture = EmbeddedControllerFixture::new();
+    for mode in [
+        "link:Search\u{85}this\u{85}site",
+        "link:Search\u{85}this site\u{85}",
+        "link:Search\u{2003}this\u{a0}site",
+    ] {
+        let body = json!({"index": 0, "snapshotId": fixture.snapshot_id(mode), "key": "Enter"});
+        let (output, requests) = fixture.run_with_decisions(
+            mode,
+            "page-target",
+            "POST",
+            "/v1/press",
+            Some(&body.to_string()),
+            &["https://example.test"],
+            &["deny"],
+        );
+        assert!(failure_of(&output).contains("approval_denied"), "{mode:?}");
+        assert_eq!(requests.len(), 1, "{mode:?}");
+        assert_eq!(requests[0]["operation"], "press-enter", "{mode:?}");
+        assert_eq!(
+            requests[0]["display"]["label"], "Change something: Search this site",
+            "{mode:?}"
+        );
+    }
+}
+
+/// A step reads as a site's own search only by its form's structure, never by its words: what its
+/// form sends, read in full, passes the free site search's own test, and it asks only because its
+/// field has no name (the page's own script sends the text) or outside routine browsing. A field
+/// in no form whose words read as a search ("Your email to find out first"), whose Enter does
+/// whatever the page's script does, asks naming the field, as before; so does a box whose field
+/// has no name beside a hidden key-like value or a hidden file format its form sends (an export),
+/// while the same box with nothing more reads as a search. The browser marks an action a search
+/// only when its prompt read as one, or when it needed none, so the turn's line never reads
+/// "Searching" under a prompt that asked as a form.
+#[test]
+fn a_site_search_reads_as_one_only_by_its_forms_structure() {
+    for (path, extra, operation) in [
+        (
+            "/v1/type",
+            json!({"text": "Lisbon", "submit": true}),
+            "form-submit",
+        ),
+        ("/v1/press", json!({"key": "Enter"}), "press-enter"),
+    ] {
+        for (mode, label, searched) in [
+            ("find-no-form", "Your email to find out first", false),
+            (
+                "site-search-unnamed-key",
+                "Enter a search term \u{b7} Sends: Enter a search term",
+                false,
+            ),
+            (
+                "site-search-unnamed-table",
+                "Enter a search term \u{b7} Sends: Enter a search term",
+                false,
+            ),
+            ("site-search-key", "Search places", false),
+            ("site-search-unnamed", "Search this site", true),
+        ] {
+            let fixture = EmbeddedControllerFixture::new();
+            fixture.prepare_routine_start("page-target");
+            let mut body = json!({"index": 0, "snapshotId": fixture.snapshot_id_in(mode)});
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let (output, requests) =
+                fixture.call_deciding(mode, "POST", path, Some(&body.to_string()), &["allow_once"]);
+            assert!(
+                output.status.success(),
+                "{mode} {path}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(requests.len(), 1, "{mode} {path} asks");
+            assert_eq!(requests[0]["operation"], operation, "{mode} {path}");
+            assert_eq!(requests[0]["display"]["label"], label, "{mode} {path}");
+            assert_eq!(
+                fixture.action_log().contains(r#""step":"search""#),
+                searched,
+                "{mode} {path}: {}",
+                fixture.action_log()
+            );
+        }
+    }
+
+    // A site search that needs no prompt is marked a search as it acts.
+    let fixture = EmbeddedControllerFixture::new();
+    fixture.prepare_routine_start("page-target");
+    let body = json!({
+        "index": 0,
+        "snapshotId": fixture.snapshot_id_in("site-search"),
+        "text": "Belém Tower",
+        "submit": true,
+    });
+    let (output, requests) = fixture.call_deciding(
+        "site-search",
+        "POST",
+        "/v1/type",
+        Some(&body.to_string()),
+        &[],
+    );
+    assert!(requests.is_empty(), "{requests:?}");
+    assert_eq!(payload_of(&output)["activity"]["approval"], "free");
+    assert!(
+        fixture.action_log().contains(r#""step":"search""#),
+        "{}",
+        fixture.action_log()
+    );
+}
+
+/// A site search that asks names everything else its form sends of the person's, as any form step
+/// does: a box ticked beside the search box ("Email me offers"), which the form's field count
+/// leaves out, and that box alone when Enter is pressed in an empty search box. Only a search
+/// that is all its form sends asks in the bare words ("Octo wants to search example.test.").
+#[test]
+fn a_site_search_names_whatever_else_its_form_sends() {
+    for (mode, path, extra, operation, label) in [
+        (
+            "site-search-ticked",
+            "/v1/type",
+            json!({"text": "Belém Tower", "submit": true}),
+            "form-submit",
+            "Search this site: Search places \u{b7} Sends: Search places, Email me offers",
+        ),
+        (
+            "site-search-ticked",
+            "/v1/press",
+            json!({"key": "Enter"}),
+            "press-enter",
+            "Search this site: Search places \u{b7} Sends: Search places, Email me offers",
+        ),
+        (
+            "site-search-ticked-empty",
+            "/v1/press",
+            json!({"key": "Enter"}),
+            "press-enter",
+            "Search this site: Search places \u{b7} Sends: Email me offers",
+        ),
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        let mut body = json!({"index": 0, "snapshotId": fixture.snapshot_id(mode)});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (output, requests) = fixture.run_with_decisions(
+            mode,
+            "page-target",
+            "POST",
+            path,
+            Some(&body.to_string()),
+            &["https://example.test"],
+            &["deny"],
+        );
+        assert!(
+            failure_of(&output).contains("approval_denied"),
+            "{mode} {path}"
+        );
+        assert_eq!(requests.len(), 1, "{mode} {path}");
+        assert_eq!(requests[0]["operation"], operation, "{mode} {path}");
+        assert_eq!(requests[0]["display"]["label"], label, "{mode} {path}");
+    }
+}
+
+/// A step the person allowed whose control then changed fails without ending
+/// the run, and its failed result keeps their yes for the turn's Details; a
+/// failure with nothing said of its step carries no activity.
+#[test]
+fn a_failed_step_keeps_the_persons_yes_in_its_result() {
+    let failure = |stdout: &str| -> anyhow::Error {
+        let FailedStep {
+            step,
+            approval,
+            refused,
+            changed_after_yes,
+            page_changed,
+        } = failed_step(stdout.as_bytes()).unwrap_or_default();
+        ControllerFailure {
+            message: "The page changed after the person said yes".to_string(),
+            step,
+            approval,
+            refused,
+            changed_after_yes,
+            page_changed,
+        }
+        .into()
+    };
+    // Beside the failure's own words (see
+    // `a_failed_step_with_facts_still_tells_the_model_what_failed`).
+    let words = json!({
+        "reason": "The page changed after the person said yes",
+    });
+    let allowed = failed_call_result(&failure(r#"{"ok":false,"activity":{"approval":"once"}}"#));
+    assert_eq!(allowed.is_error, Some(true));
+    assert_eq!(
+        allowed.structured_content.expect("structured"),
+        json!({"activity": {"approval": "once"}, "error": words})
+    );
+    // A step refused as the person's says which it was.
+    let consent = failed_call_result(&failure(r#"{"ok":false,"activity":{"refused":"consent"}}"#));
+    assert_eq!(consent.is_error, Some(true));
+    assert_eq!(
+        consent.structured_content.expect("structured"),
+        json!({"activity": {"refused": "consent"}, "error": words})
+    );
+    // With nothing said of its step, only its words.
+    let plain = failed_call_result(&failure(""));
+    assert_eq!(plain.is_error, Some(true));
+    assert_eq!(plain.structured_content, Some(json!({"error": words})));
+    // A page the network did not deliver keeps its own plain reason beside it.
+    let network: anyhow::Error = ControllerFailure {
+        message: "page.goto: net::ERR_CONNECTION_REFUSED at https://example.test/".to_string(),
+        step: None,
+        approval: Some("once"),
+        refused: None,
+        changed_after_yes: false,
+        page_changed: false,
+    }
+    .into();
+    let structured = failed_call_result(&network)
+        .structured_content
+        .expect("structured");
+    assert_eq!(structured["activity"], json!({"approval": "once"}));
+    assert_eq!(
+        structured["error"]["details"],
+        "net::ERR_CONNECTION_REFUSED"
+    );
+}
+
+/// What a model that calls the browser's tools one at a time (not from code)
+/// reads of a failed step: Codex gives it a result's structured content alone
+/// when the result has one. A failed step's facts for Details (which of the
+/// person's steps the browser refused, their yes) are structured content, so a
+/// refused step read `{"activity":{"refused":"consent"}}` there: none of the
+/// refusal's words, and no `[step_refused_…]` code for the run's instructions
+/// to act on. The failure's own words come with its facts, as a page the
+/// network did not deliver gives its reason.
+#[tokio::test]
+async fn a_failed_step_with_facts_still_tells_the_model_what_failed() {
+    use std::os::unix::process::ExitStatusExt;
+    for (stderr, stdout, words) in [
+        (
+            "Shared Browser command failed: Octo never accepts cookies, so nothing was pressed. Carry on under the notice from a fresh snapshot. If it covers what you need, open that link by its address, or another official source. [step_refused_consent]",
+            r#"{"ok":false,"activity":{"refused":"consent"}}"#,
+            "Carry on under the notice from a fresh snapshot.",
+        ),
+        (
+            "Shared Browser command failed: Shared Browser refuses to type authentication, payment, or identity secrets; let the user enter this value directly",
+            r#"{"ok":false,"activity":{"refused":"sensitive"}}"#,
+            "let the user enter this value directly",
+        ),
+        (
+            "Shared Browser command failed: The page changed after the person said yes",
+            r#"{"ok":false,"activity":{"approval":"once"}}"#,
+            "The page changed after the person said yes",
+        ),
+    ] {
+        let failure = controller_failure(
+            std::process::ExitStatus::from_raw(1 << 8),
+            stderr.as_bytes(),
+            stdout.as_bytes(),
+        );
+        let result = failed_call_result(&failure);
+        assert!(result.structured_content.is_some(), "{stdout}");
+        let wire = wire_result(result).await;
+        let result: codex_protocol::mcp::CallToolResult =
+            serde_json::from_value(wire.clone()).expect("a tool result");
+        let read = result
+            .as_function_call_output_payload()
+            .body
+            .to_text()
+            .unwrap_or_default();
+        assert!(read.contains(words), "{read}");
+        // The browser's own sentence, with nothing of how its command exited before it.
+        for prefix in [
+            "Shared Browser action failed",
+            "exited with",
+            "exit status",
+            "Shared Browser command failed",
+        ] {
+            assert!(!read.contains(prefix), "{read}");
+            assert!(!wire.to_string().contains(prefix), "{wire}");
+        }
+        // Details still read the step's facts from the same result.
+        assert!(wire["structuredContent"]["activity"].is_object(), "{wire}");
+    }
+    // A command that wrote no sentence of its own (killed, or Node failed before the
+    // script ran) still says how it exited, for a person reading the logs.
+    let killed = controller_failure(std::process::ExitStatus::from_raw(9), b"", b"");
+    assert!(
+        format!("{killed:#}").contains("no error details"),
+        "{killed:#}"
+    );
+}
+
+/// A local test, Nov 7: a comparison's browser part printed each step's
+/// `r.structuredContent`, as a successful step's text tells it to, and read two
+/// refused addresses, a stale snapshot and the tab limit as "undefined". A
+/// refusal's own way on ("Open https://www.tomshardware.com/ and follow its
+/// links to the page") never reached it, and it wrote the refused address as a
+/// page that doesn't exist. Every failed step's structured content now holds
+/// its words (`error.reason`), whatever else it carries, and nothing they
+/// don't say: the run reads an address refused because nothing gave it by
+/// those words.
+#[tokio::test]
+async fn no_failed_step_reads_as_undefined() {
+    use std::os::unix::process::ExitStatusExt;
+    let refused = "No message and no page Octo read gave this address, so it was not opened and gets no finding line: Octo opens only addresses it was given, and this site's home page, https://www.tomshardware.com/, always opens. Go on in this turn as \"Finding a page\" says.";
+    let failed = |stderr: &str, stdout: &str, exit: i32| {
+        failed_call_result(&controller_failure(
+            std::process::ExitStatus::from_raw(exit << 8),
+            format!("Shared Browser command failed: {stderr}").as_bytes(),
+            stdout.as_bytes(),
+        ))
+    };
+    for (result, words) in [
+        (failed(refused, "", 1), refused),
+        (
+            failed(
+                "Shared Browser snapshot is stale; take a fresh snapshot before acting",
+                "",
+                1,
+            ),
+            "Shared Browser snapshot is stale; take a fresh snapshot before acting",
+        ),
+        (
+            failed(
+                "Octo already has 3 tabs open, so no tab was opened. Close one with close_tab, or reuse one with select_tab and navigate.",
+                "",
+                1,
+            ),
+            "Octo already has 3 tabs open, so no tab was opened.",
+        ),
+        (
+            failed(
+                "Octo never accepts cookies, so nothing was pressed. [step_refused_consent]",
+                r#"{"ok":false,"activity":{"refused":"consent"}}"#,
+                1,
+            ),
+            "Octo never accepts cookies, so nothing was pressed. [step_refused_consent]",
+        ),
+        (
+            failed(
+                "Instafy's browser could not be reached",
+                "",
+                BROWSER_UNAVAILABLE_EXIT_CODE,
+            ),
+            "Instafy's browser could not be reached",
+        ),
+        (
+            failed(
+                "page.goto: net::ERR_NAME_NOT_RESOLVED at https://nowhere.example/",
+                "",
+                1,
+            ),
+            SITE_NOT_FOUND_REASON,
+        ),
+    ] {
+        let view = model_view(result).await;
+        let structured = view.structured.expect("r.structuredContent");
+        let structured: JsonValue = serde_json::from_str(&structured).expect("JSON");
+        assert!(
+            structured["error"]["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains(words)),
+            "{structured}"
+        );
+        // A call made outside a cell reads the structured content alone, as JSON, so the words'
+        // own quotes come escaped there.
+        let escaped = serde_json::to_string(words).expect("JSON string");
+        let escaped = &escaped[1..escaped.len() - 1];
+        assert!(
+            view.direct.contains(words) || view.direct.contains(escaped),
+            "{}",
+            view.direct
+        );
+    }
+    // Nothing beyond the step's own words: the refusal of an address nothing gave is read by
+    // those words, as the run's steps read it, by the address the step asked for.
+    let refusal = failed(refused, "", 1);
+    assert_eq!(
+        refusal.structured_content,
+        Some(json!({ "error": { "reason": refused } }))
+    );
+    let stale = failed(
+        "Shared Browser snapshot is stale; take a fresh snapshot before acting",
+        "",
+        1,
+    );
+    let structured = refusal.structured_content.clone();
+    let asked =
+        json!({ "url": "https://www.tomshardware.com/search?searchTerm=Framework%20Laptop%2012" });
+    assert_eq!(
+        address_not_given("navigate", Some(&asked), structured.as_ref()).as_deref(),
+        Some("https://www.tomshardware.com/search?searchTerm=Framework%20Laptop%2012")
+    );
+    assert!(address_not_given("click", Some(&asked), structured.as_ref()).is_none());
+    assert!(
+        address_not_given("navigate", Some(&asked), stale.structured_content.as_ref()).is_none()
+    );
+    // The words are the controller's own refusal's, whatever it says of a home page after them.
+    assert!(SHARED_BROWSER_SCRIPT.contains(&format!(
+        "so it was not opened and gets no finding line: {ADDRESS_NOT_GIVEN_WORDS}${{opens}}. "
+    )));
+}
+
+/// A step that failed, and a result that ends the run (the sign-in pause, a
+/// denial, a prompt left unanswered, the browser gone), reach the model with
+/// their words whichever way it reads them: a code cell's `text(r)`, or a call
+/// made outside a cell, which gets the structured content alone when there is
+/// one. A result that ends the run carried only its code there
+/// (`{"terminalConsent":…}`), so such a call was never told to end the turn;
+/// it now carries its words beside the code, which still drives the runtime.
+#[tokio::test]
+async fn a_failed_step_or_the_end_of_the_run_reaches_the_model_in_its_own_words() {
+    for (result, words) in [
+        (
+            failed_tool_result(
+                "Shared Browser snapshot is stale; take a fresh snapshot before acting",
+            ),
+            "Shared Browser snapshot is stale; take a fresh snapshot before acting",
+        ),
+        (
+            failed_tool_result("page.goto: net::ERR_CONNECTION_REFUSED at https://down.example/"),
+            SITE_UNREACHABLE_REASON,
+        ),
+    ] {
+        let view = model_view(result).await;
+        assert!(view.cell.contains(words), "{}", view.cell);
+        assert!(view.direct.contains(words), "{}", view.direct);
+    }
+    for (code, words) in [
+        (
+            "human_input_required",
+            "Human input is needed. End this turn now.",
+        ),
+        (
+            "approval_denied",
+            "The person said no, so this step didn't happen. Don't try it another way.",
+        ),
+        (
+            "approval_timeout",
+            "The person has not answered the browser's approval prompt yet",
+        ),
+        (
+            BROWSER_UNAVAILABLE_CODE,
+            "Instafy's browser closed or stopped responding",
+        ),
+    ] {
+        let view = model_view(terminal_consent_call_result_with_step(
+            code,
+            Some("click"),
+            false,
+        ))
+        .await;
+        assert!(view.cell.contains(words), "{code}: {}", view.cell);
+        assert!(view.direct.contains(words), "{code}: {}", view.direct);
+        let direct: JsonValue = serde_json::from_str(&view.direct).expect("structured content");
+        assert_eq!(
+            direct["terminalConsent"],
+            terminal_consent_signal(code)["terminalConsent"]
+        );
+        assert_eq!(direct["activity"], json!({ "step": "click" }));
     }
 }
 
@@ -2719,6 +4132,10 @@ async fn the_call_that_ends_the_run_names_its_step_in_its_answer() {
             Err(ControllerFailure {
                 message: "the person denied it [approval_denied_non_retryable]".to_string(),
                 step: Some("search"),
+                approval: None,
+                refused: None,
+                changed_after_yes: false,
+                page_changed: false,
             }
             .into())
         })
@@ -2731,7 +4148,7 @@ async fn the_call_that_ends_the_run_names_its_step_in_its_answer() {
     ));
     let step = server.terminal_step.lock().await.take();
     assert_eq!(step, Some("search"));
-    let answer = terminal_consent_call_result_with_step("approval_denied", step);
+    let answer = terminal_consent_call_result_with_step("approval_denied", step, false);
     let structured = answer.structured_content.expect("structured");
     assert_eq!(structured["activity"], json!({"step": "search"}));
     assert_eq!(structured["terminalConsent"]["code"], "approval_denied");
@@ -2746,6 +4163,1768 @@ async fn the_call_that_ends_the_run_names_its_step_in_its_answer() {
         ))
     ));
     assert_eq!(server.terminal_step.lock().await.take(), None);
+}
+
+/// The answer of a step whose site did not answer in time says not to open that address again
+/// in this turn, then where to go next, whatever page the tab still shows: a turn told "Open the
+/// place's own site now (the venue's or the operator's)" opened the address that had just failed
+/// a second time, 20 seconds each (a local test, Nov 2). navigate and open_tab then refuse that
+/// address for a while with the same hint (see
+/// `an_address_that_did_not_answer_is_not_opened_again_in_that_chat_for_ten_minutes`).
+#[test]
+fn a_site_that_did_not_answer_says_not_to_open_it_again() {
+    let source = SHARED_BROWSER_SCRIPT
+        .lines()
+        .find(|line| line.starts_with("const UNANSWERED_NEXT_SOURCE = "))
+        .expect("the next-source hint");
+    assert_eq!(
+        source,
+        "const UNANSWERED_NEXT_SOURCE = `Don't open this address again in this turn. ${NEXT_SOURCE}`;"
+    );
+    for message in ["UNANSWERED_PAGE_MESSAGE", "UNANSWERED_LOADED_PAGE_MESSAGE"] {
+        let line = SHARED_BROWSER_SCRIPT
+            .lines()
+            .find(|line| line.starts_with(&format!("const {message} = ")))
+            .unwrap_or_else(|| panic!("{message}"));
+        assert!(
+            line.starts_with(&format!(
+                "const {message} = `The site did not answer in time, so nothing was opened and "
+            )) && line.ends_with(" ${UNANSWERED_NEXT_SOURCE}`;"),
+            "{line}"
+        );
+    }
+    assert!(!SHARED_BROWSER_SCRIPT.contains("Open the place's own site now"));
+}
+
+/// Every step that ends a page or an address (a link-only site, a cookie notice the browser
+/// could not decline, an address with no page, one that did not answer or was read only as its
+/// time ran out, one nobody gave, a page that keeps changing) says where to go next with one
+/// generic fact, the same in the Shared Browser's own steps and in runtime-agent's: the browser
+/// skill's "Finding a page" says which source comes next. Each once named its own next source
+/// (the maker's, venue's, shop's, operator's or reviewer's own site, the operator's journey
+/// planner, a planner or search page on the same site), the lists disagreed, and what a kind of
+/// task reads first is a skill's judgement. Each step keeps only its facts: nothing under a
+/// cookie notice was clicked (a plain link under it opens its own address instead), and a site's
+/// home page always opens.
+#[test]
+fn every_step_that_ends_a_page_points_to_finding_a_page_and_names_no_source() {
+    let next = next_source!();
+    assert_eq!(next, "Go on in this turn as \"Finding a page\" says.");
+    assert!(SHARED_BROWSER_SCRIPT.contains(&format!("const NEXT_SOURCE = '{next}';")));
+    for (name, uses) in [
+        ("SEND_PAGE_HINT", "const SEND_PAGE_HINT = `${NEXT_SOURCE} "),
+        (
+            "CONSENT_COVER_MESSAGE",
+            "const CONSENT_COVER_MESSAGE = `A cookie notice covers this page, and the browser could not decline it, so nothing was clicked. ${HOME_PAGE_OPENS} ${NEXT_SOURCE}`;",
+        ),
+        (
+            "NoPageError",
+            "super(`This address has no page. ${NEXT_SOURCE}`);",
+        ),
+        (
+            "UNANSWERED_NEXT_SOURCE",
+            "const UNANSWERED_NEXT_SOURCE = `Don't open this address again in this turn. ${NEXT_SOURCE}`;",
+        ),
+        (
+            "OPENED_LATE_NEXT_SOURCE",
+            "const OPENED_LATE_NEXT_SOURCE = `If this page doesn't show what you need, don't open it again in this turn. ${NEXT_SOURCE}`;",
+        ),
+        (
+            "refuseUngivenAddress",
+            "Octo opens only addresses it was given${opens}. ${NEXT_SOURCE}`,",
+        ),
+    ] {
+        assert_eq!(SHARED_BROWSER_SCRIPT.matches(uses).count(), 1, "{name}");
+    }
+    assert!(
+        PAGE_KEEPS_CHANGING_MESSAGE
+            .ends_with(&format!("That ends this page, not the task. {next}"))
+    );
+    // No step names a source of its own any more.
+    let steps: Vec<&str> = SHARED_BROWSER_SCRIPT
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| !line.starts_with("//"))
+        .collect();
+    for source in [
+        "maker's",
+        "venue's",
+        "reviewer's",
+        "operator's own site",
+        "journey planner",
+        "another official source",
+        "the place or service the task is about",
+        "Open a link from a page you read",
+        "follow its links to the page",
+    ] {
+        assert!(!steps.iter().any(|line| line.contains(source)), "{source}");
+        assert!(!PAGE_KEEPS_CHANGING_MESSAGE.contains(source), "{source}");
+    }
+    assert!(!PAGE_KEEPS_CHANGING_MESSAGE.contains("a planner"));
+    // The skill's one list, which the steps point to.
+    let skill = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/instafy/.agents/skills/instafy-browser-automation/SKILL.md"
+    ));
+    let finding = &skill[skill.find("## Finding a page").expect("section")..];
+    let finding = &finding[..finding.find("\n## ").expect("next section")];
+    assert!(finding.contains(
+        "- A page that ends without what you need (it has no page, fails, is refused or covered, reads as only its menu or keeps changing) ends that page, not the task. Go on in this turn, never to the same address again: a link on a page you read; then that site's home page, menu and search box, unless it didn't answer, is closed to Octo (link-only, declined) or is a search engine nobody named; then the official site of what the task names; then another official source."
+    ));
+    // The list sends a page that ended to its site's home page only where that page opens: a
+    // link-only site refuses every address, its root too, a site the person declined is not
+    // asked for again in the run, and a search engine opens only when someone named it, so a
+    // refused results page nobody gave goes on to the official site, not to that engine's
+    // search box. That a home page always opens is said only by the refusal of an address
+    // nobody gave and a cookie notice's over a control, both of an address the browser's rule
+    // never refuses (a site's root).
+    assert!(!finding.contains("always opens"), "{finding}");
+    let said: Vec<&str> = SHARED_BROWSER_SCRIPT
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .filter(|line| line.contains("always opens"))
+        .collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(
+        said.iter()
+            .any(|line| line.contains("const HOME_PAGE_OPENS = "))
+    );
+    // And by that refusal only where a home page is the way on: never after a search nobody
+    // gave on a site nobody gave (`a_refused_search_nobody_gave_is_told_of_no_home_page`).
+    assert!(said.iter().any(|line| {
+        line.contains("const opens = home ? `, and ${home} always opens` : \"\";")
+    }));
+    assert!(SHARED_BROWSER_SCRIPT.contains("is link-only: Octo never opens it, in any tab."));
+}
+
+/// The chat's browser turns, one run each, as runtime-agent holds them: the
+/// run's marker and approval state (routine browsing, as on the space's own
+/// machine) at the fixture's paths, started with what `chat` left.
+fn chat_browser_run(
+    fixture: &EmbeddedControllerFixture,
+    chat: Uuid,
+    now_ms: u64,
+) -> (SharedBrowserAgentControlGuard, JobCancelSignal) {
+    let cancel_signal = JobCancelSignal::new();
+    let mut guard = SharedBrowserAgentControlGuard::acquire_with_path(
+        fixture.authority_path.clone(),
+        fixture.approval_dir.clone(),
+        ApprovalStart::Routine,
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        "page-target",
+        "Octo",
+        cancel_signal.clone(),
+        Duration::from_secs(60),
+    )
+    .expect("a chat's browser run");
+    guard.carry_unanswered_addresses(Some(chat), now_ms);
+    (guard, cancel_signal)
+}
+
+/// Ends a run the way a confirmed shutdown does.
+fn end_chat_browser_run(run: (SharedBrowserAgentControlGuard, JobCancelSignal)) {
+    let (guard, cancel_signal) = run;
+    cancel_signal.confirm_shared_browser_shutdown();
+    drop(guard);
+}
+
+/// An address whose site did not answer is not opened again in that chat's
+/// browser turns for 10 minutes: navigate and open_tab refuse it at once,
+/// before anything asks or loads, so nothing is sent to its site, with the
+/// hint the step that found it gave. In the same turn and in the chat's next
+/// one. Another chat's turns still try it, and so does the chat once 10
+/// minutes have passed. A local test, Nov 2: a tourism site that never
+/// answered was opened three times in one chat (20.6, 21.4 and 20.7 s), the
+/// second in the chat's next turn, the third by open_tab 64 s after the step's
+/// own "Don't open this address again in this turn".
+#[tokio::test]
+async fn an_address_that_did_not_answer_is_not_opened_again_in_that_chat_for_ten_minutes() {
+    let fixture = EmbeddedControllerFixture::new();
+    let chat = Uuid::new_v4();
+    let other_chat = Uuid::new_v4();
+    let step = |path: &str, body: JsonValue| {
+        fixture
+            .command_for(
+                "silent-site",
+                "page-target",
+                "POST",
+                path,
+                Some(&body.to_string()),
+            )
+            .output()
+            .expect("run the controller")
+    };
+    let navigate = |url: &str| step("/v1/navigate", json!({ "url": url }));
+    let open_tab = |url: &str| step("/v1/tabs/open", json!({ "url": url }));
+    // The loads that left the browser for the site.
+    let tries = || {
+        std::fs::read_to_string(&fixture.click_log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.starts_with("goto "))
+            .count()
+    };
+    let opened_tabs = || std::fs::read_to_string(&fixture.opened_tabs).unwrap_or_default();
+    let did_not_answer = "The site did not answer in time, so nothing was opened and the tab still shows the page it showed before. Don't open this address again in this turn. Go on in this turn as \"Finding a page\" says.";
+    let refused = "This address did not answer in Instafy's browser in the last 10 minutes, so it was not opened again. Don't open this address again in this turn. Go on in this turn as \"Finding a page\" says.";
+    let failure = |output: &Output| {
+        assert!(!output.status.success());
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+
+    // The chat's turn: the site does not answer, so the step opened nothing.
+    let run = chat_browser_run(&fixture, chat, unix_time_millis());
+    assert!(failure(&navigate("https://down.example/")).contains(did_not_answer));
+    assert_eq!(tries(), 1);
+    // The run keeps the address by its fingerprint, never the address itself.
+    let record = std::fs::read_to_string(fixture.approval_dir.join(UNANSWERED_ADDRESSES_FILE))
+        .expect("the run's record of addresses that did not answer");
+    assert!(!record.contains("down.example"), "{record}");
+    let fingerprint = approval_test_sha256("https://down.example/");
+    assert!(record.contains(&fingerprint), "{record}");
+    // The same address again, as written or with a fragment, in the same
+    // turn: refused at once, and nothing goes to the site.
+    for again in [
+        navigate("https://down.example"),
+        open_tab("https://down.example/#hours"),
+    ] {
+        let words = failure(&again);
+        assert!(words.contains(refused), "{words}");
+        assert!(!words.contains("did not answer in time"), "{words}");
+    }
+    assert_eq!(tries(), 1);
+    assert!(!opened_tabs().contains("octo-tab"), "{}", opened_tabs());
+    assert!(!fixture.approval_dir.join("request.json").exists());
+    end_chat_browser_run(run);
+
+    // The chat's next turn: still refused at once.
+    let run = chat_browser_run(&fixture, chat, unix_time_millis());
+    assert!(failure(&navigate("https://down.example/")).contains(refused));
+    assert_eq!(tries(), 1);
+    // Another address on the same site is its own.
+    assert!(failure(&navigate("https://down.example/en/")).contains(did_not_answer));
+    assert_eq!(tries(), 2);
+    end_chat_browser_run(run);
+
+    // Another chat's turn on this browser tries it.
+    let run = chat_browser_run(&fixture, other_chat, unix_time_millis());
+    assert!(failure(&navigate("https://down.example/")).contains(did_not_answer));
+    assert_eq!(tries(), 3);
+    end_chat_browser_run(run);
+
+    // The chat, 10 minutes on: tried again.
+    let ten_minutes_on = unix_time_millis() + UNANSWERED_ADDRESS_TTL.as_millis() as u64 + 1_000;
+    let run = chat_browser_run(&fixture, chat, ten_minutes_on);
+    assert!(
+        !fixture
+            .approval_dir
+            .join(UNANSWERED_ADDRESSES_FILE)
+            .exists()
+    );
+    assert!(failure(&navigate("https://down.example/")).contains(did_not_answer));
+    assert_eq!(tries(), 4);
+    end_chat_browser_run(run);
+}
+
+/// A chat's browser run as runtime-agent starts it for a job with `payload`
+/// (`acquire`'s own run start), with its record of the addresses it was given:
+/// those the job's task and the chat's history name and those the chat's
+/// earlier runs were given, and those the person's own messages name.
+fn chat_browser_run_given(
+    fixture: &EmbeddedControllerFixture,
+    chat: Uuid,
+    payload: JsonValue,
+) -> (SharedBrowserAgentControlGuard, JobCancelSignal) {
+    let cancel_signal = JobCancelSignal::new();
+    let mut guard = SharedBrowserAgentControlGuard::acquire_with_path(
+        fixture.authority_path.clone(),
+        fixture.approval_dir.clone(),
+        ApprovalStart::Routine,
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        "page-target",
+        "Octo",
+        cancel_signal.clone(),
+        Duration::from_secs(60),
+    )
+    .expect("a chat's browser run");
+    guard.start_chat_records(
+        Some(chat),
+        unix_time_millis(),
+        &given_addresses_from_payload(&payload),
+        &crate::jobs::persons_typed_addresses(&payload),
+        false,
+    );
+    (guard, cancel_signal)
+}
+
+/// An address no message and no page gave is never opened: navigate and
+/// open_tab open a path past a site's root only when the run's task named it
+/// (with a scheme or without, its query and fragment aside) or a page the
+/// chat's browser turns read gave it, in this run or the chat's earlier ones.
+/// Any other is refused at once, before anything asks or loads, with where to
+/// go instead; a site's root always opens, and a link-only site keeps its own
+/// refusal. A turn opened two article addresses it made up on a reviewer's
+/// site, one of which waited 20 seconds for nothing.
+#[tokio::test]
+async fn an_address_no_message_or_page_gave_is_not_opened() {
+    let fixture = EmbeddedControllerFixture::new().with_site_policy();
+    let chat = Uuid::new_v4();
+    let step = |mode: &str, path: &str, body: JsonValue| {
+        fixture
+            .command_for(mode, "page-target", "POST", path, Some(&body.to_string()))
+            .output()
+            .expect("run the controller")
+    };
+    let navigate = |url: &str| step("safe", "/v1/navigate", json!({ "url": url }));
+    // Whether a navigation to an address holding `part` went out.
+    let opened = |part: &str| {
+        fixture
+            .action_log()
+            .lines()
+            .any(|line| line.contains("\"type\":\"navigate\"") && line.contains(part))
+    };
+    let made_up = |site: &str| made_up_address_words(site);
+    let failure = |output: &Output| {
+        assert!(!output.status.success());
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+
+    let run = chat_browser_run_given(
+        &fixture,
+        chat,
+        json!({ "prompt_text": "Compare the laptops (read https://www.reviews.example/laptops/one?ref=chat and reviews.example/laptops/two)." }),
+    );
+    // A made-up review on the same site: refused, and nothing loads, in the
+    // chat's own tab and as a tab of Octo's own. The turn uses the chat's tab
+    // first (the site's root), so open_tab opens a tab of its own and refuses
+    // the address itself, not as the turn's first page in the chat's tab.
+    let words = failure(&navigate("https://reviews.example/laptops/three"));
+    assert!(
+        words.contains(&made_up("https://reviews.example")),
+        "{words}"
+    );
+    payload_of(&navigate("https://reviews.example"));
+    let words = failure(&step(
+        "safe",
+        "/v1/tabs/open",
+        json!({ "url": "https://reviews.example/laptops/three" }),
+    ));
+    assert!(
+        words.contains(&made_up("https://reviews.example")),
+        "{words}"
+    );
+    assert!(!opened("laptops/three"));
+    assert_eq!(
+        std::fs::read_to_string(&fixture.opened_tabs).unwrap_or_default(),
+        ""
+    );
+    // The addresses the task names open, and so does the site's root.
+    for url in [
+        "https://reviews.example/laptops/one",
+        "https://www.reviews.example/laptops/two/#specs",
+        "https://reviews.example",
+    ] {
+        payload_of(&navigate(url));
+    }
+    assert!(opened("laptops/one") && opened("laptops/two"));
+    // A link-only site keeps its own refusal.
+    let words = failure(&navigate("https://www.booking.com/hotel/fixture.html"));
+    assert!(words.contains("Booking.com is link-only"), "{words}");
+    // A page's link opens once the page was read; a path beside it does not.
+    payload_of(&fixture.call("long-label-0", "GET", "/v1/snapshot", None));
+    payload_of(&navigate("https://example.test/reports/q3"));
+    let words = failure(&navigate("https://example.test/reports/q4"));
+    assert!(words.contains(&made_up("https://example.test")), "{words}");
+    // The record holds fingerprints, never the addresses.
+    let record = std::fs::read_to_string(fixture.approval_dir.join(GIVEN_ADDRESSES_FILE))
+        .expect("the run's record of the addresses it was given");
+    assert!(!record.contains("reviews.example"), "{record}");
+    assert!(!record.contains("reports"), "{record}");
+    end_chat_browser_run(run);
+
+    // The chat's next turn opens what the earlier one was given.
+    let run = chat_browser_run_given(
+        &fixture,
+        chat,
+        json!({ "prompt_text": "Fill in what's still missing." }),
+    );
+    payload_of(&navigate("https://example.test/reports/q3"));
+    payload_of(&navigate("https://reviews.example/laptops/one"));
+    end_chat_browser_run(run);
+
+    // Another chat's turn was given none of it, its site included: the way on
+    // is only that a site's home page always opens, naming no site.
+    let run = chat_browser_run_given(
+        &fixture,
+        Uuid::new_v4(),
+        json!({ "prompt_text": "Read the report." }),
+    );
+    let words = failure(&navigate("https://example.test/reports/q3"));
+    assert!(words.contains(MADE_UP_ON_A_SITE_NOBODY_GAVE), "{words}");
+    assert!(!words.contains("example.test"), "{words}");
+    end_chat_browser_run(run);
+}
+
+/// A card gives the browser only the addresses its turn was given. The turn's record starts with
+/// what its request and chat named, holds the pages its reader read and what its searches found,
+/// and its card names its site's home page in place of a path nothing gave: a reply's card
+/// carried a product address no page had given, which the browser opened as the shop's own page.
+/// When the turn ends its record is the chat's, so the card's browser run opens the page the turn
+/// read and the search result's address, opens the shop's home page, and refuses the made-up path
+/// with that home page as the way on.
+#[tokio::test]
+async fn a_card_naming_a_made_up_path_opens_its_home_page_and_what_its_turn_was_given() {
+    let fixture = EmbeddedControllerFixture::new();
+    let chat = Uuid::new_v4();
+    let key = |site_path: &str| approval_test_sha256(site_path)[..32].to_string();
+    let navigate = |url: &str| {
+        fixture
+            .command_for(
+                "safe",
+                "page-target",
+                "POST",
+                "/v1/navigate",
+                Some(&json!({ "url": url }).to_string()),
+            )
+            .output()
+            .expect("run the controller")
+    };
+    let asked = "What's the cheapest price for the dual-zone air fryer at shop.example and on reviews.example?";
+    let record = tempfile::tempdir().unwrap();
+    let seed = given_addresses_for_a_turn_at(
+        &fixture.approval_dir,
+        &json!({ "prompt_text": asked, "conversation_history": [{ "role": "user", "content": asked }] }),
+        Some(chat),
+        true,
+    );
+    write_turn_given(record.path(), TURN_GIVEN_SEED, &seed).unwrap();
+    // What the AI's own search found, as the run's search ends, and a page the reader read.
+    keep_what_a_search_found(
+        record.path(),
+        Some(&[
+            json!({ "type": "text_result", "url": "https://reviews.example/laptops/one?utm_source=openai", "title": "Review" }),
+            json!({ "type": "search_usage", "searches": 1 }),
+        ]),
+    );
+    write_turn_given(
+        record.path(),
+        "read-1.json",
+        &[key("example.test/reports/q3")],
+    )
+    .unwrap();
+    let given: std::collections::HashSet<String> = read_turn_given(record.path())
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert!(given.contains(&key("reviews.example/laptops/one")));
+    let made_up = "https://www.shop.example/products/air-fryer-dual-zone-10219916.html";
+    let task = with_home_pages_where_not_given(
+        &format!("Open {made_up}, https://reviews.example/laptops/one and https://example.test/reports/q3, and note the prices."),
+        &given,
+    )
+    .expect("the made-up path goes");
+    assert_eq!(
+        task,
+        "Open https://www.shop.example/, https://reviews.example/laptops/one and https://example.test/reports/q3, and note the prices."
+    );
+    // The turn ends: its record is the chat's.
+    remember_given_addresses(
+        &fixture.approval_dir,
+        chat,
+        read_turn_given(record.path()).unwrap(),
+    );
+
+    let run = chat_browser_run_given(
+        &fixture,
+        chat,
+        json!({
+            "prompt_text": task,
+            "metadata": { "browserTransport": "shared", "browserRequestOf": "job:00000000-0000-4000-8000-0000000000b2" },
+            "conversation_history": [{ "role": "user", "content": asked }],
+        }),
+    );
+    for url in [
+        "https://www.shop.example/",
+        "https://reviews.example/laptops/one",
+        "https://example.test/reports/q3",
+    ] {
+        payload_of(&navigate(url));
+    }
+    let words = failure_of(&navigate(made_up));
+    assert!(
+        words.contains(&made_up_address_words("https://www.shop.example")),
+        "{words}"
+    );
+    end_chat_browser_run(run);
+
+    // Before, the card's own words gave the browser the path a turn made up.
+    let before = chat_browser_run_given(
+        &fixture,
+        Uuid::new_v4(),
+        json!({ "prompt_text": format!("Open {made_up} and note the price.") }),
+    );
+    payload_of(&navigate(made_up));
+    end_chat_browser_run(before);
+}
+
+/// A turn's record of the addresses it was given is fingerprints in files of their writers' own:
+/// without its seed there is none, a file that isn't one of its records is skipped, and a search
+/// gives each result's own address, never its site, and nothing for an answer that names no page.
+/// A search that lists none of its pages (a provider's own search tool) leaves the record taking
+/// any address, and keeping what it holds.
+#[test]
+fn a_turns_record_is_its_seed_and_what_its_tools_added() {
+    let key = |site_path: &str| approval_test_sha256(site_path)[..32].to_string();
+    let record = tempfile::tempdir().unwrap();
+    assert_eq!(read_turn_given(record.path()), None);
+    write_turn_given(record.path(), "read-1.json", &[key("example.test/a")]).unwrap();
+    assert_eq!(read_turn_given(record.path()), None, "no seed");
+    assert!(!turn_given_takes_any_address(record.path()), "no seed");
+    write_turn_given(record.path(), TURN_GIVEN_SEED, &[key("example.test/seed")]).unwrap();
+    std::fs::write(record.path().join("read-2.json"), "{not json").unwrap();
+    std::fs::write(
+        record.path().join("read-3.json"),
+        json!({ "version": 1, "addresses": ["https://example.test/clear", "ABC", key("example.test/b")] }).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        record.path().join(".read-4.json.tmp"),
+        json!({ "version": 1, "addresses": [key("example.test/c")] }).to_string(),
+    )
+    .unwrap();
+    keep_what_a_search_found(
+        record.path(),
+        Some(&[json!({ "type": "search_usage", "searches": 1 })]),
+    );
+    keep_what_a_search_found(
+        record.path(),
+        Some(&[
+            json!({ "url": "https://www.found.example/page/?x=1" }),
+            json!({ "url": "https://www.found.example/page" }),
+            json!({ "url": "ftp://found.example/file" }),
+        ]),
+    );
+    assert!(!turn_given_takes_any_address(record.path()));
+    let held = read_turn_given(record.path()).unwrap();
+    assert_eq!(held.first(), Some(&key("example.test/seed")));
+    for kept in ["example.test/a", "example.test/b", "found.example/page"] {
+        assert!(held.contains(&key(kept)), "{kept}: {held:?}");
+    }
+    assert!(!held.contains(&key("example.test/c")));
+    assert!(!held.contains(&key("found.example")));
+    assert_eq!(
+        held.iter()
+            .filter(|address| **address == key("found.example/page"))
+            .count(),
+        1
+    );
+    let files = std::fs::read_dir(record.path()).unwrap().count();
+    assert_eq!(
+        files, 6,
+        "the seed, three reads, a search and a temporary file; an empty search wrote none"
+    );
+    for entry in std::fs::read_dir(record.path()).unwrap() {
+        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        assert!(!text.contains("found.example"), "{text}");
+    }
+    // A search that lists none of the pages it found: any of them may be read now.
+    keep_what_a_search_found(record.path(), None);
+    assert!(turn_given_takes_any_address(record.path()));
+    assert_eq!(read_turn_given(record.path()).unwrap(), held);
+}
+
+/// The words an address no message and no page gave is refused with, on a site the chat was
+/// given: that site's home page, by its address, always opens, and the next source is the one
+/// the browser skill's "Finding a page" names.
+fn made_up_address_words(site: &str) -> String {
+    format!(
+        "No message and no page Octo read gave this address, so it was not opened and gets no finding line: Octo opens only addresses it was given, and this site's home page, {site}/, always opens. Go on in this turn as \"Finding a page\" says."
+    )
+}
+
+/// The words an address no message and no page gave is refused with, on a site the chat was
+/// not given: a site's home page always opens, never by the refused site's address, and the
+/// next source is the one "Finding a page" names.
+const MADE_UP_ON_A_SITE_NOBODY_GAVE: &str = "No message and no page Octo read gave this address, so it was not opened and gets no finding line: Octo opens only addresses it was given, and a site's home page always opens. Go on in this turn as \"Finding a page\" says.";
+
+/// A page gives the addresses its text spells out, read as a task's are: with
+/// a scheme or without, and with a parenthesis of its own
+/// ("/wiki/Mercury_(planet)") inside one of the sentence's.
+#[tokio::test]
+async fn a_page_gives_the_addresses_its_text_spells_out() {
+    let fixture = EmbeddedControllerFixture::new();
+    let navigate = |url: &str| {
+        fixture
+            .command_for(
+                "safe",
+                "page-target",
+                "POST",
+                "/v1/navigate",
+                Some(&json!({ "url": url }).to_string()),
+            )
+            .output()
+            .expect("run the controller")
+    };
+    let spelled = [
+        "https://www.reviews.example/laptops/four",
+        "https://en.wikipedia.org/wiki/Mercury_(planet)",
+    ];
+    let run = chat_browser_run_given(
+        &fixture,
+        Uuid::new_v4(),
+        json!({ "prompt_text": "Read the page." }),
+    );
+    // Nothing gave them, nor their sites, before the page is read.
+    for url in spelled {
+        let words = failure_of(&navigate(url));
+        assert!(
+            words.contains(MADE_UP_ON_A_SITE_NOBODY_GAVE),
+            "{url}: {words}"
+        );
+    }
+    payload_of(&fixture.call("spelled-addresses", "GET", "/v1/snapshot", None));
+    for url in spelled {
+        payload_of(&navigate(url));
+    }
+    end_chat_browser_run(run);
+}
+
+/// A refused address's way on names its site's root only on a site the chat
+/// was given: one the person's messages or the task named, by an address or by
+/// its name alone, or one the chat's browser turns read a page on past the
+/// site's root. On any other site, a search engine's included, it says only
+/// that a site's home page always opens, naming no site, in the chat's own tab
+/// and in a tab of Octo's own alike. Sent to the root of whatever site it refused, a route
+/// question opened a search engine nobody named and asked the person to let it
+/// send a search, which they refused (a local test, Nov 8). A page's link or
+/// text gives its address, never its site, and a site's root, which opens
+/// without anyone giving it, gives nothing of its site when read.
+#[tokio::test]
+async fn a_refused_address_names_its_sites_root_only_on_a_site_the_chat_was_given() {
+    let fixture = EmbeddedControllerFixture::new();
+    let step = |path: &str, url: &str| {
+        fixture
+            .command_for(
+                "safe",
+                "page-target",
+                "POST",
+                path,
+                Some(&json!({ "url": url }).to_string()),
+            )
+            .output()
+            .expect("run the controller")
+    };
+    let asked =
+        "When is the bookshop open? Check www.visit.example, then how to get there by metro.";
+    let chat = Uuid::new_v4();
+    let run = chat_browser_run_given(
+        &fixture,
+        chat,
+        json!({
+            "prompt_text": asked,
+            "conversation_history": [{ "role": "user", "content": asked }],
+        }),
+    );
+    // The site the person named by its name alone: back to its root.
+    let words = failure_of(&step(
+        "/v1/navigate",
+        "https://www.visit.example/en/bookshop",
+    ));
+    assert!(
+        words.contains(&made_up_address_words("https://www.visit.example")),
+        "{words}"
+    );
+    // A site nobody named: only that a site's home page always opens, and no
+    // word of the refused site, in either tab.
+    for path in ["/v1/tabs/open", "/v1/navigate"] {
+        let words = failure_of(&step(path, "https://www.search.example/maps"));
+        assert!(
+            words.contains(MADE_UP_ON_A_SITE_NOBODY_GAVE),
+            "{path}: {words}"
+        );
+        assert!(!words.contains("search.example"), "{path}: {words}");
+    }
+    assert!(!fixture.approval_dir.join("request.json").exists());
+    // A site's root opens without anyone giving it, so reading one gives
+    // nothing of its site: a search engine's home page the turn opened by
+    // itself doesn't come back as the way on.
+    payload_of(&step("/v1/navigate", "https://www.search.example/"));
+    let words = failure_of(&step("/v1/navigate", "https://www.search.example/maps"));
+    assert!(words.contains(MADE_UP_ON_A_SITE_NOBODY_GAVE), "{words}");
+    assert!(!words.contains("search.example"), "{words}");
+    // Nor does the home page the chat's tab shows, read.
+    payload_of(&fixture.call("spelled-addresses", "GET", "/v1/snapshot", None));
+    let words = failure_of(&step("/v1/navigate", "https://example.test/made-up/page"));
+    assert!(words.contains(MADE_UP_ON_A_SITE_NOBODY_GAVE), "{words}");
+    // An address its text spells out on another site gives that address, not
+    // the site, until the turn reads a page there past its root, which gives
+    // its own site.
+    let words = failure_of(&step(
+        "/v1/navigate",
+        "https://www.reviews.example/laptops/five",
+    ));
+    assert!(words.contains(MADE_UP_ON_A_SITE_NOBODY_GAVE), "{words}");
+    payload_of(&step(
+        "/v1/navigate",
+        "https://www.reviews.example/laptops/four",
+    ));
+    let words = failure_of(&step(
+        "/v1/navigate",
+        "https://www.reviews.example/laptops/five",
+    ));
+    assert!(
+        words.contains(&made_up_address_words("https://www.reviews.example")),
+        "{words}"
+    );
+    end_chat_browser_run(run);
+
+    // The chat's next run keeps the sites it was given, the page's included,
+    // and nothing of the roots it read; another chat's run was given none of
+    // them.
+    let run = chat_browser_run_given(&fixture, chat, json!({ "prompt_text": "Read the page." }));
+    let words = failure_of(&step(
+        "/v1/navigate",
+        "https://www.reviews.example/laptops/five",
+    ));
+    assert!(
+        words.contains(&made_up_address_words("https://www.reviews.example")),
+        "{words}"
+    );
+    for url in [
+        "https://www.search.example/maps",
+        "https://example.test/made-up/page",
+    ] {
+        let words = failure_of(&step("/v1/navigate", url));
+        assert!(
+            words.contains(MADE_UP_ON_A_SITE_NOBODY_GAVE),
+            "{url}: {words}"
+        );
+    }
+    end_chat_browser_run(run);
+    let run = chat_browser_run_given(
+        &fixture,
+        Uuid::new_v4(),
+        json!({ "prompt_text": "Read the page." }),
+    );
+    let words = failure_of(&step(
+        "/v1/navigate",
+        "https://www.reviews.example/laptops/five",
+    ));
+    assert!(words.contains(MADE_UP_ON_A_SITE_NOBODY_GAVE), "{words}");
+    end_chat_browser_run(run);
+}
+
+/// The words a search nobody gave is refused with on a site the chat was not given: the same
+/// refusal (`shared_browser::address_not_given` reads it by "Octo opens only addresses it was
+/// given"), and no word of a home page.
+const SEARCH_NOBODY_GAVE: &str = "No message and no page Octo read gave this address, so it was not opened and gets no finding line: Octo opens only addresses it was given. Go on in this turn as \"Finding a page\" says.";
+
+/// A search nobody gave (an address with a query) on a site nobody gave is refused without the
+/// words that a site's home page always opens. Told so, a fill-in's turn refused a search
+/// engine's results address opened that engine's home page, typed the search into its box and
+/// left the person a prompt for a search nobody had asked for, on an engine nobody had named (a
+/// local test, Nov 20). The home page itself still opens, so a reviewer's own site is still read
+/// from its home page, its links and its own search box; a made-up page with no query still
+/// hears that a home page opens, and a search on a site the chat was given still names that
+/// site's home page.
+#[tokio::test]
+async fn a_refused_search_nobody_gave_is_told_of_no_home_page() {
+    let fixture = EmbeddedControllerFixture::new();
+    let step = |path: &str, url: &str| {
+        fixture
+            .command_for(
+                "safe",
+                "page-target",
+                "POST",
+                path,
+                Some(&json!({ "url": url }).to_string()),
+            )
+            .output()
+            .expect("run the controller")
+    };
+    let asked = "Fill in what's still missing. The maker's site is www.maker.example.";
+    let run = chat_browser_run_given(
+        &fixture,
+        Uuid::new_v4(),
+        json!({
+            "prompt_text": asked,
+            "conversation_history": [{ "role": "user", "content": asked }],
+        }),
+    );
+    // A search engine's results address, in the chat's own tab and in a tab of Octo's own: the
+    // refusal, with no home page to go to and no word of the engine.
+    for path in ["/v1/tabs/open", "/v1/navigate"] {
+        let words = failure_of(&step(
+            path,
+            "https://www.search.example/search?q=Laptop+12+review",
+        ));
+        assert!(words.contains(SEARCH_NOBODY_GAVE), "{path}: {words}");
+        assert!(!words.contains("home page"), "{path}: {words}");
+        assert!(!words.contains("search.example"), "{path}: {words}");
+    }
+    // The runtime still reads it as an address nobody gave, never opened.
+    assert_eq!(
+        crate::shared_browser::address_not_given(
+            "navigate",
+            Some(&json!({ "url": "https://www.search.example/search?q=Laptop+12+review" })),
+            Some(&json!({ "error": { "reason": SEARCH_NOBODY_GAVE } })),
+        )
+        .as_deref(),
+        Some("https://www.search.example/search?q=Laptop+12+review")
+    );
+    // A made-up page with no query still hears that a home page opens.
+    let words = failure_of(&step(
+        "/v1/navigate",
+        "https://www.reviews.example/laptop-12-review",
+    ));
+    assert!(words.contains(MADE_UP_ON_A_SITE_NOBODY_GAVE), "{words}");
+    // A search on the site the person named goes back to that site's home page, by its address.
+    let words = failure_of(&step(
+        "/v1/navigate",
+        "https://www.maker.example/search?q=warranty",
+    ));
+    assert!(
+        words.contains(&made_up_address_words("https://www.maker.example")),
+        "{words}"
+    );
+    // And a reviewer's home page nobody gave opens, with no prompt, as any site's does.
+    payload_of(&step("/v1/navigate", "https://www.reviews.example/"));
+    assert!(!fixture.approval_dir.join("request.json").exists());
+    end_chat_browser_run(run);
+}
+
+/// An address the person's own message gave opens without the word check:
+/// "post" in httpbin.org/forms/post, the address in the person's message,
+/// asked before anything else (a local test, Nov 8). The policy's own address
+/// check still judges it, and the form's submit still asks. The same address
+/// given only by a page, by a task the person didn't write, by another message
+/// of the chat (a teammate's, in a shared chat) or by a site's Ask Octo still
+/// asks to open.
+#[tokio::test]
+async fn an_address_the_person_typed_opens_without_the_word_check() {
+    let fixture = EmbeddedControllerFixture::new();
+    let address = "https://example.test/forms/post";
+    let navigate = |url: &str| {
+        fixture.call_deciding(
+            "safe",
+            "POST",
+            "/v1/navigate",
+            Some(&json!({ "url": url }).to_string()),
+            &["deny"],
+        )
+    };
+    let asked = "Open example.test/forms/post in your browser, fill in a test pizza order with made-up details and submit it.";
+    let run = chat_browser_run_given(
+        &fixture,
+        Uuid::new_v4(),
+        json!({
+            "prompt_text": asked,
+            "metadata": routed_card_turn(),
+            "conversation_history": [{ "role": "user", "content": asked }],
+        }),
+    );
+    // How many times a navigation to the form went out.
+    let went = || {
+        fixture
+            .action_log()
+            .lines()
+            .filter(|line| line.contains("\"type\":\"navigate\"") && line.contains("forms/post"))
+            .count()
+    };
+    // The address as the person typed it opens with no prompt.
+    let (opened, requests) = navigate(address);
+    assert!(requests.is_empty(), "{requests:?}");
+    payload_of(&opened);
+    assert_eq!(went(), 1, "{}", fixture.action_log());
+    // Another address on that path with an action word of its own is not
+    // what they typed: it still asks.
+    let (other, requests) = navigate("https://example.test/forms/post?then=delete");
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests[0]["kind"], "action", "{requests:?}");
+    assert!(!other.status.success());
+    assert!(!fixture.action_log().contains("then=delete"));
+    end_chat_browser_run(run);
+
+    let run = chat_browser_run_given(
+        &fixture,
+        Uuid::new_v4(),
+        json!({
+            "prompt_text": asked,
+            "metadata": routed_card_turn(),
+            "conversation_history": [{ "role": "user", "content": asked }],
+        }),
+    );
+    // The form's submit still asks, and nothing is sent without an answer.
+    let snapshot_id = fixture.snapshot_id_in("submit-order");
+    let (submitted, requests) = fixture.call_deciding(
+        "submit-order",
+        "POST",
+        "/v1/click",
+        Some(&json!({ "index": 0, "snapshotId": snapshot_id }).to_string()),
+        &["deny"],
+    );
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(
+        requests[0]["display"]["label"]
+            .as_str()
+            .is_some_and(|label| label.contains("Submit order")),
+        "{requests:?}"
+    );
+    assert!(!submitted.status.success());
+    end_chat_browser_run(run);
+
+    // Given only by a page the chat read, by a card's task a turn wrote, by
+    // another message of the chat or by a site's Ask Octo the routing step sent
+    // to the browser, the address opens (it was given) but asks first.
+    let read = json!({ "url": address, "title": "Pizza order", "facts": ["An order form."] });
+    let ask_octo = "Check the order form (example.test/forms/post) · via example.test";
+    for payload in [
+        json!({
+            "prompt_text": "Fill in a test pizza order on that form and submit it.",
+            "conversation_history": [
+                { "role": "user", "content": "Order a test pizza on the form you found." },
+                { "role": "assistant", "lane": "browser", "content": read.to_string() },
+            ],
+        }),
+        json!({ "prompt_text": "Open example.test/forms/post and submit a test order." }),
+        json!({
+            "prompt_text": "Fill in a test pizza order on it and submit it.",
+            "metadata": routed_card_turn(),
+            "conversation_history": [
+                { "role": "user", "content": "The form is at example.test/forms/post." },
+                { "role": "user", "content": "Fill in a test pizza order on it and submit it." },
+            ],
+        }),
+        json!({
+            "prompt_text": ask_octo,
+            "metadata": routed_card_turn(),
+            "conversation_history": [{
+                "role": "user",
+                "content": ask_octo,
+                "metadata": { "siteIntent": { "verified": true, "previewId": "preview-1", "intent": "checkout" } },
+            }],
+        }),
+    ] {
+        let run = chat_browser_run_given(&fixture, Uuid::new_v4(), payload.clone());
+        let (asked_first, requests) = navigate(address);
+        assert_eq!(requests.len(), 1, "{payload}: {requests:?}");
+        assert_eq!(requests[0]["kind"], "action", "{payload}: {requests:?}");
+        assert!(!asked_first.status.success(), "{payload}");
+        assert_eq!(went(), 1, "{payload}: {}", fixture.action_log());
+        end_chat_browser_run(run);
+    }
+}
+
+/// The stamp the controller puts on a browser turn that carries on the card the routing step
+/// posted for the sender's own message (`browserCardTurn.routed`).
+fn routed_card_turn() -> JsonValue {
+    json!({
+        "browserTransport": "shared",
+        "browserRequestOf": "job:00000000-0000-4000-8000-0000000000a1",
+        "browserCardTurn": {
+            "version": 1,
+            "cardJobId": "00000000-0000-4000-8000-0000000000a1",
+            "routed": true,
+        },
+    })
+}
+
+/// Only the person's own words give an address they typed: the request of a run that carries
+/// on the card the routing step posted for their message (the controller checked on its send
+/// that the card was for the sender's own message), without the routing step's summary line,
+/// and only when the chat's history holds those words as a message of theirs. No other message
+/// of the history gives one: it doesn't say who wrote each, and in a shared chat a teammate's
+/// address is not the person's OK. Nor does a site's Ask Octo routed to the browser, whose words
+/// the page chose, Octo's replies, a page the chat read, an earlier browser task or a card a
+/// turn wrote.
+#[test]
+fn only_the_persons_own_words_give_an_address_they_typed() {
+    let key = |address: &str| approval_test_sha256(address)[..32].to_string();
+    let asked = "Open https://WWW.Example.test/forms/post/?size=m#order and example.test/forms/post, then submit it.";
+    let mut payload = json!({
+        "prompt_text": format!("{asked}\n\nWhat this carries on: \"Then open https://example.test/forms/delete.\""),
+        "metadata": routed_card_turn(),
+        "conversation_history": [
+            // Another message: the person's or a teammate's, which the history doesn't say.
+            { "role": "user", "content": "Pay on https://shop.example/basket/checkout first." },
+            { "role": "assistant", "content": "Its form is at https://example.test/forms/send." },
+            {
+                "role": "assistant",
+                "lane": "browser",
+                "content": json!({ "url": "https://example.test/forms/save", "title": "Form", "facts": ["A form."] }).to_string(),
+            },
+            { "role": "user", "lane": "browser", "content": "Open https://example.test/forms/publish." },
+            { "role": "user", "content": asked },
+        ],
+    });
+    assert_eq!(
+        crate::jobs::persons_typed_addresses(&payload),
+        vec![
+            key("example.test/forms/post?size=m#order"),
+            key("example.test/forms/post"),
+        ]
+    );
+    // A site's Ask Octo the routing step sent to the browser: the page chose its words.
+    for metadata in [
+        json!({ "siteIntent": { "verified": true, "previewId": "preview-1", "intent": "checkout" } }),
+        json!({ "prompt_metadata": { "siteIntent": { "verified": true } } }),
+    ] {
+        let mut asked_by_a_page = payload.clone();
+        asked_by_a_page["conversation_history"][4]["metadata"] = metadata;
+        assert!(
+            crate::jobs::persons_typed_addresses(&asked_by_a_page).is_empty(),
+            "{asked_by_a_page}"
+        );
+    }
+    // Words the history doesn't hold as a message of theirs.
+    let mut not_theirs = payload.clone();
+    not_theirs["conversation_history"][4]["content"] = json!("Open the order form.");
+    assert!(crate::jobs::persons_typed_addresses(&not_theirs).is_empty());
+    // A card a turn wrote is no message of the person's.
+    payload["metadata"] = json!({ "browserTransport": "shared" });
+    assert!(crate::jobs::persons_typed_addresses(&payload).is_empty());
+}
+
+/// A chat's history gives the addresses the person named in it, those its
+/// browser turns were asked about and the pages they read (their finding
+/// lines), as a runtime that started again finds them, with nothing of the
+/// chat's earlier runs in its memory. No reply gives one by its words, and a
+/// page that stopped a turn was not read: a turn's findings listed an article
+/// address it made up as stopped.
+#[tokio::test]
+async fn a_chats_history_gives_what_the_person_and_its_browser_turns_named() {
+    let fixture = EmbeddedControllerFixture::new();
+    let navigate = |url: &str| {
+        fixture
+            .command_for(
+                "safe",
+                "page-target",
+                "POST",
+                "/v1/navigate",
+                Some(&json!({ "url": url }).to_string()),
+            )
+            .output()
+            .expect("run the controller")
+    };
+    let findings = [
+        json!({ "url": "https://maker.example/laptops/five/specs", "title": "Specs", "facts": ["Battery: 61 Wh"] }),
+        json!({ "url": "https://reviews.example/article/3200000/made-up.html", "stopped": "blocked" }),
+    ]
+    .map(|finding| finding.to_string())
+    .join("\n");
+    let run = chat_browser_run_given(
+        &fixture,
+        Uuid::new_v4(),
+        json!({
+            "prompt_text": "Use the browser to check its battery.",
+            "conversation_history": [
+                { "role": "user", "content": "Here's the review: https://reviews.example/laptops/five" },
+                { "role": "assistant", "content": "Its maker's page is https://maker.example/laptops/five, I think." },
+                { "role": "user", "lane": "browser", "content": "Read maker.example/laptops/five/press." },
+                { "role": "assistant", "lane": "browser", "content": "I read the specs; the manual is at https://maker.example/laptops/five/manual." },
+                { "role": "assistant", "lane": "browser", "content": findings },
+            ],
+        }),
+    );
+    for url in [
+        "https://reviews.example/laptops/five",
+        "https://maker.example/laptops/five/press",
+        "https://maker.example/laptops/five/specs",
+    ] {
+        payload_of(&navigate(url));
+    }
+    for (url, site) in [
+        (
+            "https://maker.example/laptops/five",
+            "https://maker.example",
+        ),
+        (
+            "https://maker.example/laptops/five/manual",
+            "https://maker.example",
+        ),
+        (
+            "https://reviews.example/article/3200000/made-up.html",
+            "https://reviews.example",
+        ),
+    ] {
+        let words = failure_of(&navigate(url));
+        assert!(
+            words.contains(&made_up_address_words(site)),
+            "{url}: {words}"
+        );
+    }
+    end_chat_browser_run(run);
+}
+
+/// A finding line gives the site of the page it read only past the site's root: a site's root
+/// opens without anyone giving it, so a search engine's home page a turn opened by itself and
+/// read gives the chat nothing of that site, only that page's own address.
+#[test]
+fn a_root_page_a_turn_read_gives_no_site() {
+    let key = |text: &str| approval_test_sha256(text)[..32].to_string();
+    let finding = |url: &str| {
+        json!({
+            "role": "assistant",
+            "lane": "browser",
+            "content": json!({ "url": url, "title": "Page", "facts": ["A fact."] }).to_string(),
+        })
+    };
+    let given = given_addresses_from_payload(&json!({
+        "prompt_text": "Read on.",
+        "conversation_history": [
+            finding("https://www.search.example/?q=metro"),
+            finding("https://maker.example/laptops/five"),
+        ],
+    }));
+    assert!(given.contains(&key("search.example/")), "{given:?}");
+    assert!(!given.contains(&key("search.example")), "{given:?}");
+    assert!(
+        given.contains(&key("maker.example/laptops/five")),
+        "{given:?}"
+    );
+    assert!(given.contains(&key("maker.example")), "{given:?}");
+}
+
+/// The site and path a task's address is kept by match the approval script's
+/// (`givenAddressKey`): the host in lower case without `www.`, a port other
+/// than the scheme's own, the path without a trailing slash, and neither query
+/// nor fragment. A word that is no site with a path names nothing.
+#[test]
+fn a_tasks_addresses_are_kept_by_their_site_and_path() {
+    let key = |site_path: &str| approval_test_sha256(site_path)[..32].to_string();
+    assert_eq!(
+        given_addresses_in_text(
+            "Read <https://WWW.Reviews.example:443/Laptops/One/?a=1#b>, \"reviews.example:8443/x\" and [two](http://reviews.example/two)."
+        ),
+        vec![
+            key("reviews.example/Laptops/One"),
+            key("reviews.example/two"),
+        ]
+    );
+    assert_eq!(
+        given_addresses_in_text("Open visitporto.travel/en/lello, then www.livrarialello.pt/en/."),
+        vec![
+            key("visitporto.travel/en/lello"),
+            key("livrarialello.pt/en")
+        ]
+    );
+    assert!(
+        given_addresses_in_text(
+            "See src/main.rs, 1.5/2, e.g./this, name@example.com/x and ftp://example.com/file."
+        )
+        .is_empty()
+    );
+    // With the address, the run is given its site (a fingerprint of the site alone).
+    assert_eq!(
+        given_addresses_from_payload(&json!({ "prompt_text": "Open https://example.test/a b" })),
+        vec![key("example.test/a"), key("example.test")]
+    );
+    // A parenthesis is part of an address only when the address opens it.
+    assert_eq!(
+        given_addresses_in_text(
+            "Read https://en.wikipedia.org/wiki/Mercury_(planet). (See https://example.org/a), (visitporto.travel/en/lello) and https://example.org/b_(c))."
+        ),
+        vec![
+            key("en.wikipedia.org/wiki/Mercury_(planet)"),
+            key("example.org/a"),
+            key("visitporto.travel/en/lello"),
+            key("example.org/b_(c)"),
+        ]
+    );
+    // A Chinese, Japanese or Korean sentence's own marks end an address as a space does, and so
+    // do an ellipsis and a dash; letters of any script in a path stay (`instafy web read`'s
+    // `addressesInText`, the same cases). The person's "…營業時間：https://…/museum/hours。謝謝"
+    // named "/museum/hours。謝謝", and the address they gave was refused as one nobody gave.
+    let message = "請幫我看這個頁面的營業時間：https://news.example.org/museum/hours。謝謝 公式サイト（https://news.example.org/access）をご覧ください、またはhttps://news.example.org/map，";
+    assert_eq!(
+        given_addresses_in_text(&format!(
+            "{message} ja.wikipedia.org/wiki/東京、「https://example.org/c」 https://example.org/a…and https://example.org/b—then"
+        )),
+        vec![
+            key("news.example.org/museum/hours"),
+            key("news.example.org/access"),
+            key("news.example.org/map"),
+            key("ja.wikipedia.org/wiki/%E6%9D%B1%E4%BA%AC"),
+            key("example.org/c"),
+            key("example.org/a"),
+            key("example.org/b"),
+        ]
+    );
+    // Emphasis's asterisks around an address go, as a skill's own text may write the address its
+    // setup opens.
+    assert_eq!(
+        given_addresses_in_text(
+            "Sign in at **https://app.provider.example/settings/api-keys**, or *visitporto.travel/en/lello*."
+        ),
+        vec![
+            key("app.provider.example/settings/api-keys"),
+            key("visitporto.travel/en/lello"),
+        ]
+    );
+    // A card in the person's language keeps the address they gave, with the sentence's own mark
+    // after it, and names the home page in place of one nobody gave.
+    let given: std::collections::HashSet<String> =
+        given_addresses_from_payload(&json!({ "prompt_text": message }))
+            .into_iter()
+            .collect();
+    assert_eq!(
+        with_home_pages_where_not_given(
+            "打開https://news.example.org/museum/hours。查看營業時間（https://news.example.org/access）",
+            &given
+        ),
+        None
+    );
+    assert_eq!(
+        with_home_pages_where_not_given("打開https://news.example.org/museum/tickets。", &given)
+            .as_deref(),
+        Some("打開https://news.example.org/。")
+    );
+}
+
+/// Only an address that waited for nothing for a while is refused later: a
+/// load a step began late in its time, and the address a redirect sent late
+/// in the step led to, had barely waited when the step stopped them. Both
+/// fail their step as a site that did not answer, and both are tried again;
+/// the address the step asked for, whose load waited through the late
+/// redirect, is refused. A page's own server picks where a redirect leads and
+/// when it sends it, so refusing its target would let it close any address it
+/// names (a real browser showed it: an address that answers in 3 s was refused
+/// for 10 minutes).
+#[tokio::test]
+async fn only_an_address_that_waited_is_refused_again() {
+    let fixture = EmbeddedControllerFixture::new();
+    let chat = Uuid::new_v4();
+    let navigate = |mode: &str, url: &str| {
+        fixture
+            .command_for(
+                mode,
+                "page-target",
+                "POST",
+                "/v1/navigate",
+                Some(&json!({ "url": url }).to_string()),
+            )
+            .output()
+            .expect("run the controller")
+    };
+    let tries = || {
+        std::fs::read_to_string(&fixture.click_log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.starts_with("goto "))
+            .count()
+    };
+    let did_not_answer = "The site did not answer in time, so nothing was opened";
+    let refused = "so it was not opened again";
+    let failure = |output: &Output| {
+        assert!(!output.status.success());
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+
+    let run = chat_browser_run(&fixture, chat, unix_time_millis());
+    // A load that began late in the step: it fails as one that did not
+    // answer, and is tried again.
+    for attempt in 1..=2 {
+        let words = failure(&navigate("late-silent-site", "https://slow.example/"));
+        assert!(
+            words.contains(did_not_answer) && !words.contains(refused),
+            "{attempt}: {words}"
+        );
+        assert_eq!(tries(), attempt);
+    }
+    // A redirect sent late in the step, to an address that had barely
+    // waited when the step stopped it.
+    let words = failure(&navigate(
+        "late-redirect-site",
+        "https://news.example/story",
+    ));
+    assert!(words.contains(did_not_answer), "{words}");
+    assert_eq!(tries(), 3);
+    end_chat_browser_run(run);
+
+    // The chat's next turn: the redirect's target is tried, and the address
+    // the step asked for is refused.
+    let run = chat_browser_run(&fixture, chat, unix_time_millis());
+    let words = failure(&navigate(
+        "silent-site",
+        "https://news.example/after-redirect",
+    ));
+    assert!(
+        words.contains(did_not_answer) && !words.contains(refused),
+        "{words}"
+    );
+    assert_eq!(tries(), 4);
+    let words = failure(&navigate("silent-site", "https://news.example/story"));
+    assert!(words.contains(refused), "{words}");
+    assert_eq!(tries(), 4);
+    end_chat_browser_run(run);
+}
+
+/// The script refuses only an address its run's record names within the last
+/// 10 minutes, and reads a record of another run, or one it cannot read, as
+/// naming none: the record only ever refuses, so a bad one costs one more try.
+#[test]
+fn only_the_runs_own_recent_record_refuses_an_address() {
+    let fixture = EmbeddedControllerFixture::new();
+    let path = fixture.approval_dir.join(UNANSWERED_ADDRESSES_FILE);
+    let record = |run_id: Uuid, at_ms: u64| {
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "ownerId": fixture.owner_id,
+            "runId": run_id,
+            "initiatorUserId": fixture.initiator_user_id,
+            "browserPageId": "page-target",
+            "addresses": [{ "address": approval_test_sha256("https://down.example/"), "atMs": at_ms }],
+        }))
+        .expect("record JSON")
+    };
+    // The run's files are cleared first, then the record is written, the way
+    // the guard starts a run with one.
+    let navigate_with = |record: Option<Vec<u8>>| {
+        fixture.prepare_authority("page-target", &["https://down.example"]);
+        if let Some(record) = record {
+            std::fs::write(&path, record).expect("write the record");
+            #[cfg(unix)]
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("protect the record");
+        }
+        let output = fixture
+            .command_for(
+                "silent-site",
+                "page-target",
+                "POST",
+                "/v1/navigate",
+                Some(&json!({ "url": "https://down.example/" }).to_string()),
+            )
+            .output()
+            .expect("run the controller");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let refused = "so it was not opened again";
+    let tried = "did not answer in time";
+    let now = unix_time_millis();
+    let ttl_ms = UNANSWERED_ADDRESS_TTL.as_millis() as u64;
+    assert!(navigate_with(Some(record(fixture.run_id, now - 60_000))).contains(refused));
+    for (case, record) in [
+        (
+            "older than 10 minutes",
+            record(fixture.run_id, now - ttl_ms - 1_000),
+        ),
+        ("another run's", record(Uuid::new_v4(), now - 60_000)),
+        ("unreadable", b"{not json".to_vec()),
+    ] {
+        let words = navigate_with(Some(record));
+        assert!(
+            words.contains(tried) && !words.contains(refused),
+            "{case}: {words}"
+        );
+    }
+    assert!(navigate_with(None).contains(tried));
+}
+
+/// A browser turn goes on past a step that failed on the page rather than on
+/// the person: a stale snapshot, a site that did not answer in time and a
+/// refused address each fail only their own call, and the next call (another
+/// snapshot, the next source) answers in the same run. Only an approval's own
+/// outcome ends the run; the run's policy says the same.
+#[tokio::test]
+async fn a_stale_unanswered_or_refused_step_fails_only_its_own_call() {
+    let server = SharedBrowserMcpServer::new();
+    let request = |path: &str, body: JsonValue| SharedBrowserRequest {
+        method: "POST".to_string(),
+        path: path.to_string(),
+        body: Some(body),
+    };
+    let click = request(
+        "/v1/click",
+        json!({ "index": 8, "snapshotId": SNAPSHOT_ID }),
+    );
+    let navigate = request("/v1/navigate", json!({ "url": "https://example.test/" }));
+    for (step, message, page_changed) in [
+        (
+            &click,
+            "Shared Browser snapshot is stale; take a fresh snapshot before acting",
+            true,
+        ),
+        (
+            &navigate,
+            "The site did not answer in time, so nothing was opened and the page is still blank.",
+            false,
+        ),
+        (
+            &navigate,
+            "Google search, Maps, Travel and Hotels is link-only: Octo never opens it, in any tab. Nothing was opened.",
+            false,
+        ),
+    ] {
+        let failed = server
+            .execute_with_failure_latch(step, || async move {
+                Err(ControllerFailure {
+                    message: message.to_string(),
+                    step: None,
+                    approval: None,
+                    refused: None,
+                    changed_after_yes: false,
+                    page_changed,
+                }
+                .into())
+            })
+            .await;
+        // Its own words: a stale snapshot is looked at again.
+        assert!(
+            matches!(&failed, Err(SharedBrowserMcpExecutionFailure::Other(error)) if format!("{error:#}") == message),
+            "{message}"
+        );
+        let next = server
+            .execute_with_failure_latch(&navigate, || async {
+                Ok(json!({ "ok": true, "url": "https://example.test/" }))
+            })
+            .await
+            .expect("the next call answers");
+        assert_eq!(next["url"], "https://example.test/", "{message}");
+    }
+}
+
+/// A yes the page's change left unused (the control changed while the prompt
+/// waited) is asked about again once in a run. The second ends the run with
+/// `approval_stale`, its answer names the step's kind, and nothing runs after
+/// it, so a countdown beside a control never turns into a chain of prompts.
+/// Other failures, a yes that went through and failures with no yes do not
+/// count.
+#[tokio::test]
+async fn a_second_yes_left_unused_by_a_changing_page_ends_the_run() {
+    let server = SharedBrowserMcpServer::new();
+    let request = SharedBrowserRequest {
+        method: "POST".to_string(),
+        path: "/v1/click".to_string(),
+        body: Some(json!({ "index": 0, "snapshotId": SNAPSHOT_ID })),
+    };
+    let failure = |approval: Option<&'static str>, changed_after_yes: bool| {
+        move || async move {
+            Err(ControllerFailure {
+                message: "The page changed after the person said yes".to_string(),
+                step: Some("submit"),
+                approval,
+                refused: None,
+                changed_after_yes,
+                page_changed: false,
+            }
+            .into())
+        }
+    };
+    let other = |result: &std::result::Result<JsonValue, SharedBrowserMcpExecutionFailure>| {
+        matches!(result, Err(SharedBrowserMcpExecutionFailure::Other(_)))
+    };
+    // The first is asked about again; failures that left no yes unused,
+    // answers and successes in between do not count.
+    assert!(other(
+        &server
+            .execute_with_failure_latch(&request, failure(Some("once"), true))
+            .await
+    ));
+    assert!(other(
+        &server
+            .execute_with_failure_latch(&request, failure(Some("once"), false))
+            .await
+    ));
+    assert!(other(
+        &server
+            .execute_with_failure_latch(&request, failure(None, false))
+            .await
+    ));
+    assert!(
+        server
+            .execute_with_failure_latch(&request, || async { Ok(json!({ "ok": true })) })
+            .await
+            .is_ok()
+    );
+    // The second ends the run.
+    let second = server
+        .execute_with_failure_latch(&request, failure(Some("once"), true))
+        .await;
+    assert!(matches!(
+        second,
+        Err(SharedBrowserMcpExecutionFailure::TerminalConsent(
+            "approval_stale"
+        ))
+    ));
+    let step = server.terminal_step.lock().await.take();
+    assert_eq!(step, Some("submit"));
+    let answer = terminal_consent_call_result_with_step("approval_stale", step, false);
+    let structured = answer.structured_content.expect("structured");
+    assert_eq!(structured["terminalConsent"]["code"], "approval_stale");
+    assert_eq!(structured["activity"], json!({"step": "submit"}));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let later_calls = Arc::clone(&calls);
+    let later = server
+        .execute_with_failure_latch(&request, || async move {
+            later_calls.fetch_add(1, AtomicOrdering::SeqCst);
+            Ok(json!({ "unexpected": "ran after the stop" }))
+        })
+        .await;
+    assert!(matches!(
+        later,
+        Err(SharedBrowserMcpExecutionFailure::TerminalConsent(
+            "approval_stale"
+        ))
+    ));
+    assert_eq!(calls.load(AtomicOrdering::SeqCst), 0);
+}
+
+/// A stale snapshot is looked at again, so a page that never holds still (a
+/// live count or a ticker in a link) would make every step on it stale, and
+/// the turn would take snapshot after snapshot until its time ran out. The
+/// page changing under a step is counted in a row: the first answer keeps the
+/// controller's "take a fresh snapshot", and the second says the page keeps
+/// changing, which ends that page, not the run. Looking at the page or
+/// scrolling between steps does not start the count again; a step on a
+/// control of a fresh snapshot, or on another page, does. What the controller
+/// said of the step stays in its answer.
+#[tokio::test]
+async fn a_page_that_keeps_changing_ends_that_page_not_the_run() {
+    let server = SharedBrowserMcpServer::new();
+    let request = |method: &str, path: &str, body: Option<JsonValue>| SharedBrowserRequest {
+        method: method.to_string(),
+        path: path.to_string(),
+        body,
+    };
+    let click = request(
+        "POST",
+        "/v1/click",
+        Some(json!({ "index": 2, "snapshotId": SNAPSHOT_ID })),
+    );
+    let look = request("GET", "/v1/snapshot", None);
+    let scroll = request("POST", "/v1/scroll", Some(json!({ "y": 400 })));
+    let navigate = request(
+        "POST",
+        "/v1/navigate",
+        Some(json!({ "url": "https://example.test/next" })),
+    );
+    let stale = |step: Option<&'static str>| {
+        move || async move {
+            Err(ControllerFailure {
+                message: "Shared Browser command exited with exit status: 1: Shared Browser command failed: Shared Browser snapshot is stale; take a fresh snapshot before acting".to_string(),
+                step,
+                approval: None,
+                refused: None,
+                changed_after_yes: false,
+                page_changed: true,
+            }
+            .into())
+        }
+    };
+    let answered = || async { Ok(json!({ "ok": true })) };
+    let words =
+        |result: &std::result::Result<JsonValue, SharedBrowserMcpExecutionFailure>| match result {
+            Err(SharedBrowserMcpExecutionFailure::Other(error)) => format!("{error:#}"),
+            other => panic!("not a step's own failure: {other:?}"),
+        };
+
+    // The first is looked at again.
+    let first = server.execute_with_failure_latch(&click, stale(None)).await;
+    assert!(
+        words(&first).contains("take a fresh snapshot"),
+        "{}",
+        words(&first)
+    );
+    // A snapshot and a scroll between steps prove nothing.
+    assert!(
+        server
+            .execute_with_failure_latch(&look, answered)
+            .await
+            .is_ok()
+    );
+    assert!(
+        server
+            .execute_with_failure_latch(&scroll, answered)
+            .await
+            .is_ok()
+    );
+    // The second in a row ends that page, not the run, and keeps the step's kind.
+    let second = server
+        .execute_with_failure_latch(&click, stale(Some("search")))
+        .await;
+    let second_words = words(&second);
+    assert!(
+        second_words.contains("This page keeps changing"),
+        "{second_words}"
+    );
+    // It sends the turn on as "Finding a page" says, whose list puts a link on a
+    // page read and the site's own menu before any other source: a turn told
+    // only "the next source" went back to a site that had not answered, while
+    // the planner's own page held still.
+    assert!(
+        second_words.contains(&format!(
+            "That ends this page, not the task. {}",
+            next_source!()
+        )),
+        "{second_words}"
+    );
+    assert!(
+        !second_words.contains("take a fresh snapshot"),
+        "{second_words}"
+    );
+    let Err(SharedBrowserMcpExecutionFailure::Other(error)) = &second else {
+        unreachable!()
+    };
+    assert_eq!(
+        failed_call_result(error)
+            .structured_content
+            .expect("structured")["activity"],
+        json!({"step": "search"})
+    );
+    assert_eq!(*server.terminal_consent_failure.lock().await, None);
+    // The next source opens, and the count starts again after it.
+    assert!(
+        server
+            .execute_with_failure_latch(&navigate, answered)
+            .await
+            .is_ok()
+    );
+    let after_navigate = server.execute_with_failure_latch(&click, stale(None)).await;
+    assert!(words(&after_navigate).contains("take a fresh snapshot"));
+    // So does a step on a fresh snapshot's control.
+    assert!(
+        server
+            .execute_with_failure_latch(&click, answered)
+            .await
+            .is_ok()
+    );
+    let after_click = server.execute_with_failure_latch(&click, stale(None)).await;
+    assert!(words(&after_click).contains("take a fresh snapshot"));
+    // A failure of another kind leaves the count where it was.
+    let refused = server
+        .execute_with_failure_latch(&navigate, || async {
+            Err(anyhow::anyhow!("The site did not answer in time"))
+        })
+        .await;
+    assert!(words(&refused).contains("did not answer in time"));
+    let again = server.execute_with_failure_latch(&click, stale(None)).await;
+    assert!(
+        words(&again).contains("This page keeps changing"),
+        "{}",
+        words(&again)
+    );
+}
+
+/// The controller says so on stdout when the page changed under a step nobody
+/// was asked about (`pageChanged`): the field a click names relabelled after
+/// its snapshot, and a field a pause would highlight that changed. Through
+/// runtime-agent, the second such step in a row ends that page with "This page
+/// keeps changing", and the next source opens in the same run.
+#[tokio::test]
+async fn the_controller_says_when_the_page_changed_under_a_step() {
+    let fixture = EmbeddedControllerFixture::new();
+    fixture.prepare_authority("page-target", &["https://example.test"]);
+    let server = SharedBrowserMcpServer::new();
+    let through_the_latch = |mode, method, path, body| {
+        controller_command_through_the_latch(&fixture, &server, mode, method, path, body)
+    };
+    let snapshot_id =
+        |result: &std::result::Result<JsonValue, SharedBrowserMcpExecutionFailure>| {
+            result.as_ref().expect("a snapshot")["snapshotId"]
+                .as_str()
+                .expect("snapshot id")
+                .to_string()
+        };
+    let words =
+        |result: &std::result::Result<JsonValue, SharedBrowserMcpExecutionFailure>| match result {
+            Err(SharedBrowserMcpExecutionFailure::Other(error)) => format!("{error:#}"),
+            other => panic!("not a step's own failure: {other:?}"),
+        };
+
+    // The page reads one way, then another: the field a click is for
+    // relabelled.
+    let (first_look, _) = through_the_latch("sign-in-page", "GET", "/v1/snapshot", None).await;
+    let (first, stdout) = through_the_latch(
+        "sign-in-page-relabelled",
+        "POST",
+        "/v1/click",
+        Some(json!({ "index": 0, "snapshotId": snapshot_id(&first_look) })),
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<JsonValue>(&stdout).expect("one JSON line"),
+        json!({"ok": false, "pageChanged": true})
+    );
+    assert!(
+        words(&first).contains("\"Email\" changed after the snapshot this step names"),
+        "{}",
+        words(&first)
+    );
+
+    // A pause on fields that changed since the snapshot it names says so too.
+    let (second_look, _) =
+        through_the_latch("sign-in-page-drawn", "GET", "/v1/snapshot", None).await;
+    let (second, stdout) = through_the_latch(
+        "sign-in-page-changed",
+        "POST",
+        "/v1/request-human-input",
+        Some(json!({ "indices": [0, 1], "snapshotId": snapshot_id(&second_look) })),
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<JsonValue>(&stdout).expect("one JSON line"),
+        json!({"ok": false, "pageChanged": true})
+    );
+    let second_words = words(&second);
+    assert!(
+        second_words.contains("This page keeps changing"),
+        "{second_words}"
+    );
+    assert!(!second_words.contains("_non_retryable"), "{second_words}");
+    assert!(!fixture.action_log().contains("human_input"));
+
+    // The run goes on: the next source opens.
+    let (next, _) = through_the_latch(
+        "safe",
+        "POST",
+        "/v1/navigate",
+        Some(json!({ "url": "https://example.test/next" })),
+    )
+    .await;
+    assert_eq!(
+        next.expect("the next source opens")["url"],
+        "https://example.test/next"
+    );
+}
+
+/// One controller command in `mode`, through runtime-agent's count of the
+/// run's failures, and what the controller printed on stdout.
+async fn controller_command_through_the_latch(
+    fixture: &EmbeddedControllerFixture,
+    server: &SharedBrowserMcpServer,
+    mode: &str,
+    method: &str,
+    path: &str,
+    body: Option<JsonValue>,
+) -> (
+    std::result::Result<JsonValue, SharedBrowserMcpExecutionFailure>,
+    String,
+) {
+    let text = body.as_ref().map(JsonValue::to_string);
+    let output = fixture.call(mode, method, path, text.as_deref());
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let request = SharedBrowserRequest {
+        method: method.to_string(),
+        path: path.to_string(),
+        body,
+    };
+    let result = server
+        .execute_with_failure_latch(&request, || async move {
+            if output.status.success() {
+                Ok(serde_json::from_slice::<JsonValue>(&output.stdout)?)
+            } else {
+                Err(controller_failure(
+                    output.status,
+                    &output.stderr,
+                    &output.stdout,
+                ))
+            }
+        })
+        .await;
+    (result, stdout)
 }
 
 #[test]
@@ -3053,6 +6232,158 @@ fn ordinary_type_and_every_non_activation_press_use_exact_one_shot_consent() {
     }
 }
 
+// A type step's result says what it did: the field, how many characters went in and what the
+// field holds when that differs, never the text. A page's reading never shows typed text, so
+// the reading after typing matches the one before, and a turn that could not tell its text went
+// in gave up a form after its first field. One not sent says nothing was searched yet: a turn
+// typed into a site's search, never sent it, and wrote that the page returned no results.
+#[test]
+fn a_type_step_names_the_field_and_how_many_characters_went_in_never_the_text() {
+    let after = " A page's reading never shows typed text. Nothing was searched yet.";
+    for (mode, text, submit, done) in [
+        (
+            "form-input",
+            "Alex Example",
+            false,
+            format!("Typed 12 characters into \"Search\".{after}"),
+        ),
+        // A phone field that formats the digits typed.
+        (
+            "field-reformats",
+            "5550102048",
+            false,
+            format!(
+                "Typed 10 characters into \"Search\", and the field holds 14 characters now.{after}"
+            ),
+        ),
+        (
+            "field-empties",
+            "Alex Example",
+            false,
+            format!("Typed 12 characters into \"Search\", and the field is empty now.{after}"),
+        ),
+        // An editable element that is no field: there is no value to read.
+        (
+            "editable-area",
+            "Alex Example",
+            false,
+            format!("Typed 12 characters into \"Search\".{after}"),
+        ),
+        (
+            "form-input",
+            "",
+            false,
+            format!("Cleared \"Search\".{after}"),
+        ),
+        // A field that is no search (its form posts): nothing was sent yet.
+        (
+            "field-inside-submit-button",
+            "Forty two",
+            false,
+            "Typed 9 characters into \"Shoe size\". A page's reading never shows typed text. Nothing was sent yet.".to_string(),
+        ),
+        (
+            "site-search",
+            "Belém Tower",
+            true,
+            "Typed 11 characters into \"Search places\" and pressed Enter.".to_string(),
+        ),
+        // The same site search without submit searched nothing yet: Enter in it goes without
+        // a prompt, so the step says to press it. A turn typed into a site's search, never
+        // sent it, and read the list the page still showed as no result.
+        (
+            "site-search",
+            "Belém Tower",
+            false,
+            "Typed 11 characters into \"Search places\". A page's reading never shows typed text. Nothing was searched yet: press Enter to search (no prompt needed).".to_string(),
+        ),
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        fixture.prepare_routine_start("page-target");
+        let before = payload_of(&fixture.call(mode, "GET", "/v1/snapshot", None));
+        let body = json!({
+            "index": 0,
+            "snapshotId": before["snapshotId"],
+            "text": text,
+            "submit": submit,
+        });
+        let output = fixture.call(mode, "POST", "/v1/type", Some(&body.to_string()));
+        let typed = payload_of(&output);
+        assert_eq!(typed["done"], done.as_str(), "{mode}");
+        if !submit {
+            // The reading itself is the one before: it never shows the text.
+            assert_eq!(
+                typed["interactiveElements"], before["interactiveElements"],
+                "{mode}"
+            );
+            assert_eq!(typed["snapshotId"], before["snapshotId"], "{mode}");
+        }
+        if !text.is_empty() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(!stdout.contains(text), "{mode} carried the text: {stdout}");
+        }
+    }
+}
+
+// A click on a checkbox says whether it is checked now. Any other click says which control it hit
+// and what it was seen to change: every click answered "Clicked the control.", and a turn that
+// clicked a planner's map after typing a stop wrote that it had chosen the stop and sent the
+// journey. This page's reading cannot be had, before the click or after, so nothing was compared
+// and the click names its control alone: it said "the page changed" of a button that did
+// nothing. The checkbox's click chose an option, and its activity says so: a form's clicks on its
+// size and toppings read "Browsed httpbin.org" between the rows of its typing (a local test,
+// Nov 5), where they are part of filling the form in.
+#[test]
+fn a_click_on_a_checkbox_says_whether_it_is_checked_now() {
+    for (mode, done, step) in [
+        (
+            "topping-checkbox",
+            Some("Clicked \"Extra Cheese\", and it is checked now."),
+            "choose",
+        ),
+        ("plain-button", Some("Clicked \"Show details\"."), "click"),
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        fixture.prepare_routine_start("page-target");
+        let snapshot_id = fixture.snapshot_id_in(mode);
+        let clicked = payload_of(&fixture.call(
+            mode,
+            "POST",
+            "/v1/click",
+            Some(&json!({"index": 0, "snapshotId": snapshot_id}).to_string()),
+        ));
+        assert_eq!(
+            clicked.get("done").and_then(JsonValue::as_str),
+            done,
+            "{mode}"
+        );
+        assert_eq!(clicked["activity"]["step"], json!(step), "{mode}");
+    }
+}
+
+// A click lands in the middle of its control. When another control sits there inside it (a
+// form's button in a section), the click would act on that one, which the step was not judged
+// or asked for: nothing is clicked.
+#[test]
+fn a_click_that_would_land_on_another_control_inside_it_clicks_nothing() {
+    let fixture = EmbeddedControllerFixture::new();
+    fixture.prepare_routine_start("page-target");
+    let snapshot_id = fixture.snapshot_id_in("click-lands-inside");
+    let error = failure_of(&fixture.call(
+        "click-lands-inside",
+        "POST",
+        "/v1/click",
+        Some(&json!({"index": 0, "snapshotId": snapshot_id}).to_string()),
+    ));
+    assert!(
+        error.contains(
+            "A click in the middle of \"Show details\" would land on something else inside it (another control, or a frame), so nothing was done."
+        ),
+        "{error}"
+    );
+    assert!(!fixture.click_log.exists(), "the control was clicked");
+}
+
 #[test]
 fn deny_timeout_replay_and_stale_target_fail_closed_without_action() {
     let fixture = EmbeddedControllerFixture::new();
@@ -3116,6 +6447,55 @@ fn deny_timeout_replay_and_stale_target_fail_closed_without_action() {
             .contains("approval_stale_or_replayed_non_retryable")
     );
 
+    // A control that changed after the person's yes is not acted on. The
+    // step is asked about again instead of ending the run: its error is not
+    // terminal, the failed command still says the person allowed it, and
+    // says that yes went unused, which the run counts.
+    let changed_after_yes = |output: &Output, what: &str| {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "{what} ran after its control changed"
+        );
+        assert!(
+            stderr.contains("The page changed after the person said yes")
+                && stderr.contains("it asks the person again"),
+            "unexpected {what} error: {stderr}"
+        );
+        assert!(
+            !stderr.contains("_non_retryable"),
+            "{what} ended the run: {stderr}"
+        );
+        // The step's own action line is written just before it acts.
+        let actions = std::fs::read_to_string(&fixture.actions_path).unwrap_or_default();
+        assert!(
+            !actions.contains(r#""type":"click""#) && !actions.contains(r#""type":"type""#),
+            "{what} was done: {actions}"
+        );
+        assert_eq!(
+            serde_json::from_slice::<JsonValue>(&output.stdout).expect("one JSON line"),
+            json!({"ok": false, "activity": {"approval": "once"}, "changedAfterYes": true}),
+            "{what}"
+        );
+        let error = controller_failure(output.status, &output.stderr, &output.stdout);
+        assert!(
+            terminal_consent_failure_code_from_error(&error).is_none(),
+            "{what}"
+        );
+        assert!(
+            error
+                .downcast_ref::<ControllerFailure>()
+                .is_some_and(|failure| failure.changed_after_yes),
+            "{what}"
+        );
+        let result = failed_call_result(&error);
+        assert_eq!(result.is_error, Some(true), "{what}");
+        assert_eq!(
+            result.structured_content.expect("structured")["activity"],
+            json!({"approval": "once"}),
+            "{what}"
+        );
+    };
     let stale_snapshot_id = fixture.snapshot_id("stale-after-allow");
     let stale_body = json!({ "index": 0, "snapshotId": stale_snapshot_id }).to_string();
     let (stale, stale_requests) = fixture.run_with_decisions(
@@ -3128,11 +6508,10 @@ fn deny_timeout_replay_and_stale_target_fail_closed_without_action() {
         &["allow_once"],
     );
     assert_eq!(stale_requests.len(), 1);
-    assert!(!stale.status.success());
+    changed_after_yes(&stale, "click");
     assert!(
-        String::from_utf8_lossy(&stale.stderr).contains("approval_stale_non_retryable"),
-        "unexpected stale-action error: {}",
-        String::from_utf8_lossy(&stale.stderr)
+        !fixture.click_log.exists(),
+        "the changed control was clicked"
     );
 
     let stale_type_body = json!({
@@ -3153,12 +6532,7 @@ fn deny_timeout_replay_and_stale_target_fail_closed_without_action() {
     );
     assert_eq!(stale_type_requests.len(), 1);
     assert_eq!(stale_type_requests[0]["operation"], "type");
-    assert!(!stale_type.status.success());
-    assert!(
-        String::from_utf8_lossy(&stale_type.stderr).contains("approval_stale_non_retryable"),
-        "unexpected stale-type error: {}",
-        String::from_utf8_lossy(&stale_type.stderr)
-    );
+    changed_after_yes(&stale_type, "typing");
 
     let stale_press_body = json!({
         "index": 0,
@@ -3177,12 +6551,102 @@ fn deny_timeout_replay_and_stale_target_fail_closed_without_action() {
     );
     assert_eq!(stale_press_requests.len(), 1);
     assert_eq!(stale_press_requests[0]["operation"], "press-key");
-    assert!(!stale_press.status.success());
-    assert!(
-        String::from_utf8_lossy(&stale_press.stderr).contains("approval_stale_non_retryable"),
-        "unexpected stale-press error: {}",
-        String::from_utf8_lossy(&stale_press.stderr)
+    changed_after_yes(&stale_press, "key press");
+
+    // The same control, unchanged, with another product beside it once the
+    // person said yes (a card the page drew again in place) is asked about
+    // again too.
+    let around_body = json!({
+        "index": 0,
+        "snapshotId": fixture.snapshot_id("around-changed-after-allow")
+    })
+    .to_string();
+    let (around, around_requests) = fixture.run_with_decisions(
+        "around-changed-after-allow",
+        "page-target",
+        "POST",
+        "/v1/click",
+        Some(&around_body),
+        &["https://example.test"],
+        &["allow_once"],
     );
+    assert_eq!(around_requests.len(), 1);
+    changed_after_yes(&around, "click beside another product");
+    assert!(
+        !fixture.click_log.exists(),
+        "the control was clicked beside another product"
+    );
+}
+
+/// A page that leaves its site during a step is never acted on. After the
+/// person's yes it ends the browser run, and the failed command still lists
+/// their yes; with nobody asked it only fails the step, so the run goes on and
+/// a fresh snapshot judges the new site.
+#[test]
+fn a_page_that_leaves_its_site_ends_the_run_only_after_a_yes() {
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot_id = fixture.snapshot_id("focus-leaves-site");
+    let body = json!({
+        "index": 0,
+        "snapshotId": snapshot_id,
+        "text": "must not be entered",
+        "submit": false
+    })
+    .to_string();
+    let (asked, requests) = fixture.run_with_decisions(
+        "focus-leaves-site",
+        "page-target",
+        "POST",
+        "/v1/type",
+        Some(&body),
+        &["https://example.test"],
+        &["allow_once"],
+    );
+    assert_eq!(requests.len(), 1);
+    assert!(!asked.status.success());
+    let stderr = String::from_utf8_lossy(&asked.stderr);
+    assert!(
+        stderr.contains("The page moved to another site after the person said yes")
+            && stderr.contains("[approval_stale_non_retryable]"),
+        "unexpected error: {stderr}"
+    );
+    assert_eq!(
+        serde_json::from_slice::<JsonValue>(&asked.stdout).expect("one JSON line"),
+        json!({"ok": false, "activity": {"approval": "once"}})
+    );
+    let error = controller_failure(asked.status, &asked.stderr, &asked.stdout);
+    assert_eq!(
+        terminal_consent_failure_code_from_error(&error),
+        Some("approval_stale")
+    );
+
+    // Under routine browsing typing asks nobody: the step fails, the run goes on.
+    fixture.prepare_routine_start("page-target");
+    let unasked = fixture
+        .command_for(
+            "focus-leaves-site",
+            "page-target",
+            "POST",
+            "/v1/type",
+            Some(&body),
+        )
+        .output()
+        .expect("run embedded Shared Browser controller");
+    assert!(!unasked.status.success());
+    let stderr = String::from_utf8_lossy(&unasked.stderr);
+    assert!(
+        stderr.contains(
+            "The page moved to another site, so nothing was done. Take a fresh snapshot."
+        ),
+        "unexpected error: {stderr}"
+    );
+    assert!(
+        !stderr.contains("_non_retryable"),
+        "the run ended: {stderr}"
+    );
+    assert!(unasked.stdout.is_empty(), "nothing was allowed or judged");
+    let error = controller_failure(unasked.status, &unasked.stderr, &unasked.stdout);
+    assert_eq!(terminal_consent_failure_code_from_error(&error), None);
 }
 
 #[test]
@@ -3207,7 +6671,21 @@ fn blank_page_is_observed_as_blank_without_any_approval_or_page_content() {
     assert_eq!(payload["visibleText"], "");
     assert_eq!(payload["originApproved"], false);
     assert_eq!(payload["interactiveElements"], json!([]));
-    assert!(payload["message"].as_str().unwrap().contains("navigate"));
+    // It says where to go: the address the task names, or the official site of what it names.
+    // A task that names nothing ends at once: given "the official site of what the task is
+    // about", a routed task that named no laptop opened a site it never named (a local test,
+    // Nov 6).
+    let message = payload["message"].as_str().unwrap();
+    assert!(message.contains("navigate"), "{message}");
+    assert!(
+        message.contains("with the official site of what the task names;"),
+        "{message}"
+    );
+    assert!(
+        message.contains("A task that names nothing to look up ends at once, with no page opened."),
+        "{message}"
+    );
+    assert!(!message.contains("what the task is about"), "{message}");
     let raw = String::from_utf8_lossy(&output.stdout);
     assert!(!raw.contains("Script-written"));
     assert_no_canary("blank snapshot", &raw);
@@ -3217,8 +6695,8 @@ fn blank_page_is_observed_as_blank_without_any_approval_or_page_content() {
     .expect("approval state JSON");
     assert_eq!(state["approvedOrigins"], json!([]));
     assert_ne!(state["routineBrowsingAllowed"], true);
-    // A blank observation is not action evidence, so a turn that stops on it
-    // is retried with the instruction to navigate.
+    // A blank observation is not action evidence: a turn that stops on it
+    // opened no page.
     assert_eq!(
         fixture.action_log(),
         "",
@@ -3522,7 +7000,7 @@ async fn terminal_consent_failure_latches_mutations_and_keeps_status_redacted() 
     ));
     assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
 
-    let tool_result = terminal_consent_call_result("approval_denied");
+    let tool_result = terminal_consent_call_result("approval_denied", false);
     assert_eq!(tool_result.is_error, Some(true));
     assert_eq!(
         tool_result
@@ -3585,6 +7063,7 @@ fn mcp_exposes_only_the_bounded_shared_browser_operations() {
             "navigate",
             "click",
             "type",
+            "choose",
             "press",
             "scroll",
             "list_tabs",
@@ -3607,6 +7086,47 @@ fn mcp_exposes_only_the_bounded_shared_browser_operations() {
         press.input_schema.get("required"),
         Some(&json!(["index", "snapshotId", "key"]))
     );
+    let choose = tools
+        .iter()
+        .find(|tool| tool.name.as_ref() == "choose")
+        .expect("choose tool");
+    assert_eq!(
+        choose.input_schema.get("required"),
+        Some(&json!(["index", "snapshotId", "option"]))
+    );
+    assert_eq!(
+        choose.input_schema["properties"]["option"],
+        json!({ "type": "string", "minLength": 1, "maxLength": MAX_OPTION_CHARS })
+    );
+}
+
+/// `choose` names one option of a list by its label, from a fresh snapshot, and nothing else.
+#[test]
+fn choose_requests_name_one_option_of_one_observed_list() {
+    let body = |value: JsonValue| value.as_object().cloned();
+    let request = mcp_tool_request(
+        "choose",
+        body(json!({ "index": 4, "snapshotId": SNAPSHOT_ID, "option": "São Bento" })),
+    )
+    .expect("bounded choose");
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, "/v1/choose");
+    for invalid in [
+        json!({ "index": 4, "snapshotId": SNAPSHOT_ID }),
+        json!({ "index": 4, "snapshotId": SNAPSHOT_ID, "option": "" }),
+        json!({ "index": 4, "snapshotId": SNAPSHOT_ID, "option": "   " }),
+        json!({ "index": 4, "snapshotId": SNAPSHOT_ID, "option": 5 }),
+        json!({ "index": 4, "snapshotId": SNAPSHOT_ID, "option": "x".repeat(MAX_OPTION_CHARS + 1) }),
+        json!({ "index": 4, "snapshotId": "stale", "option": "Trindade" }),
+        json!({ "snapshotId": SNAPSHOT_ID, "option": "Trindade" }),
+        json!({ "index": 4, "snapshotId": SNAPSHOT_ID, "option": "Trindade", "value": "trindade" }),
+        json!({ "index": 4, "snapshotId": SNAPSHOT_ID, "option": "Trindade", "submit": true }),
+    ] {
+        assert!(
+            mcp_tool_request("choose", body(invalid.clone())).is_err(),
+            "{invalid}"
+        );
+    }
 }
 
 #[test]
@@ -3714,11 +7234,68 @@ async fn human_input_latch_blocks_every_later_observation_or_action() {
             "human_input_required"
         ))
     ));
-    let result = terminal_consent_call_result("human_input_required");
+    let result = terminal_consent_call_result("human_input_required", false);
     assert_ne!(result.is_error, Some(true));
     assert_eq!(
         result.structured_content.unwrap()["terminalConsent"]["retryable"],
         false
+    );
+}
+
+/// A pause on a cookie notice the browser could not decline ends the run as a
+/// sign-in pause does, under its own code, so the person's reply asks them to
+/// answer the notice, and nothing the page shows is read until they continue.
+#[tokio::test]
+async fn a_cookie_notice_pause_ends_the_run_like_a_sign_in_pause() {
+    let server = SharedBrowserMcpServer::new();
+    let request = mcp_tool_request(
+        "request_human_input",
+        json!({ "indices": [0, 1], "snapshotId": "a".repeat(64) })
+            .as_object()
+            .cloned(),
+    )
+    .unwrap();
+    let outcome = server
+        .execute_with_failure_latch(&request, || async {
+            Err(anyhow::anyhow!(
+                "The person answers the cookie notice on the page. [cookie_notice_required_non_retryable]"
+            ))
+        })
+        .await;
+    assert!(matches!(
+        outcome,
+        Err(SharedBrowserMcpExecutionFailure::TerminalConsent(
+            "cookie_notice_required"
+        ))
+    ));
+    let snapshot = mcp_tool_request("snapshot", None).unwrap();
+    let denied = server
+        .execute_with_failure_latch(&snapshot, || async {
+            panic!("a cookie notice pause must not read the page")
+        })
+        .await;
+    assert!(matches!(
+        denied,
+        Err(SharedBrowserMcpExecutionFailure::TerminalConsent(
+            "cookie_notice_required"
+        ))
+    ));
+    let result = terminal_consent_call_result("cookie_notice_required", false);
+    assert_ne!(result.is_error, Some(true));
+    let structured = result.structured_content.unwrap();
+    assert_eq!(
+        structured["terminalConsent"]["code"],
+        "cookie_notice_required"
+    );
+    assert!(
+        structured["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("End this turn now")),
+        "{structured}"
+    );
+    assert_eq!(
+        canonical_terminal_consent_failure_code("cookie_notice_required"),
+        Some("cookie_notice_required")
     );
 }
 
@@ -3815,7 +7392,7 @@ async fn a_run_stops_after_two_calls_in_a_row_find_the_browser_unavailable() {
         "browser_unavailable"
     );
 
-    let result = terminal_consent_call_result("browser_unavailable");
+    let result = terminal_consent_call_result("browser_unavailable", false);
     assert_eq!(result.is_error, Some(true));
     let text = format!("{:?}", result.content);
     assert!(text.contains("End this turn now"), "{text}");
@@ -3823,6 +7400,70 @@ async fn a_run_stops_after_two_calls_in_a_row_find_the_browser_unavailable() {
     let signal = result.structured_content.expect("terminal signal")["terminalConsent"].clone();
     assert_eq!(signal["retryable"], false);
     assert_eq!(signal["code"], "browser_unavailable");
+}
+
+/// A call that could not reach the browser at all says so in its result, so
+/// the turn does not count it as a step the browser answered; a step the
+/// browser answered with an error, and a page the network did not deliver,
+/// carry no such mark.
+#[test]
+fn a_call_that_could_not_reach_the_browser_is_marked_in_its_result() {
+    use std::os::unix::process::ExitStatusExt;
+    let unreachable = failed_call_result(&controller_failure(
+        std::process::ExitStatus::from_raw(BROWSER_UNAVAILABLE_EXIT_CODE << 8),
+        b"Shared Browser command failed: Instafy's browser could not be reached: browserType.connectOverCDP: Timeout 15000ms exceeded.",
+        b"",
+    ));
+    assert_eq!(unreachable.is_error, Some(true));
+    let text = unreachable.content[0]
+        .as_text()
+        .expect("text content")
+        .text
+        .clone();
+    assert_eq!(
+        unreachable.structured_content,
+        Some(json!({ "browserUnavailable": true, "error": { "reason": text } }))
+    );
+
+    let answered = failed_call_result(&controller_failure(
+        std::process::ExitStatus::from_raw(1 << 8),
+        b"Shared Browser command failed: The site did not answer in time, so nothing was opened and the page is still blank.",
+        b"",
+    ));
+    assert_eq!(answered.is_error, Some(true));
+    // Its own words, with no mark.
+    assert_eq!(
+        answered.structured_content,
+        Some(json!({
+            "error": {
+                "reason": "The site did not answer in time, so nothing was opened and the page is still blank.",
+            }
+        }))
+    );
+
+    let undelivered = failed_call_result(&controller_failure(
+        std::process::ExitStatus::from_raw(1 << 8),
+        b"Shared Browser command failed: page.goto: net::ERR_CONNECTION_REFUSED at https://down.example/",
+        b"",
+    ));
+    assert_eq!(
+        undelivered.structured_content,
+        Some(json!({
+            "error": {
+                "reason": SITE_UNREACHABLE_REASON,
+                "details": "net::ERR_CONNECTION_REFUSED",
+            }
+        }))
+    );
+    // A tab that closed under a load keeps the network's plain reason too.
+    let closed = failed_call_result(&controller_failure(
+        std::process::ExitStatus::from_raw(BROWSER_UNAVAILABLE_EXIT_CODE << 8),
+        b"Shared Browser command failed: Instafy's browser or the run's tab closed: page.goto: net::ERR_ABORTED at https://example.test/",
+        b"",
+    ));
+    let content = closed.structured_content.expect("structured content");
+    assert_eq!(content["browserUnavailable"], true);
+    assert_eq!(content["error"]["details"], "net::ERR_ABORTED");
 }
 
 /// An approval code still ends a run on its first failure, whatever the
@@ -3973,7 +7614,7 @@ impl EmbeddedControllerFixture {
 }
 
 #[test]
-fn the_sent_page_reader_carries_the_link_only_list_and_marks_links_with_it() {
+fn the_sent_page_reader_does_not_mark_sites_without_an_explicit_policy() {
     use std::process::Stdio;
     // What the origin evaluates for Send page to Octo, run against a results
     // page with a link to a link-only site, a script link and an ordinary one.
@@ -4014,7 +7655,7 @@ globalThis.document = { title: "museum", baseURI: "https://search.example/", bod
         links,
         serde_json::json!([
             { "text": "City Museum", "href": "https://museum.example/hours" },
-            { "text": "Hotels nearby", "href": "https://www.booking.com/hotel/x.html", "linkOnly": "Booking.com" }
+            { "text": "Hotels nearby", "href": "https://www.booking.com/hotel/x.html" }
         ])
     );
 }
@@ -4247,6 +7888,341 @@ fn a_snapshot_lists_only_what_a_person_can_see_and_actions_index_the_same_list()
     );
 }
 
+/// A sign-in page names its fields and says to pause on them with
+/// `request_human_input` (a task that went on past a sign-in ended the turn
+/// with "sign in yourself, then tell me", twice). The pause on
+/// those fields ends the turn for the person; Octo still never types into
+/// them. A page without sign-in fields, and Octo's own tabs, which are for
+/// reading, say nothing of it. The hint states the one rule the policies and
+/// the browser skill state: a sign-in the person asked for, or one a step
+/// they asked for needs, is paused on; any other ends that page, not the task.
+#[test]
+fn a_sign_in_page_names_its_fields_and_says_to_pause_on_them() {
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot = payload_of(&fixture.run("sign-in-page", "GET", "/v1/snapshot", None));
+    // The email and the password; never the checkbox or the button.
+    assert_eq!(snapshot["signIn"]["fields"], json!([0, 1]));
+    assert!(snapshot["signIn"].get("open").is_none(), "{snapshot}");
+    let next = snapshot["signIn"]["next"]
+        .as_str()
+        .expect("what to do next");
+    for words in [
+        "Signing in is the person's step.",
+        "If the person asked to sign in, or a step they asked for needs it, call request_human_input with this snapshotId and these fields' indices, then end the turn",
+        "choose Let Octo continue",
+        "Otherwise never sign in: use what the page shows without it and go on with the task.",
+        "Never type into these fields.",
+    ] {
+        assert!(next.contains(words), "{words}: {next}");
+    }
+    assert!(!next.contains("goes on past"), "{next}");
+    let snapshot_id = snapshot["snapshotId"].as_str().expect("snapshot id");
+
+    // Typing there is still refused, before any prompt.
+    let typed = fixture.run(
+        "sign-in-page",
+        "POST",
+        "/v1/type",
+        Some(
+            &json!({ "index": 0, "snapshotId": snapshot_id, "text": "someone@example.test" })
+                .to_string(),
+        ),
+    );
+    assert!(!typed.status.success());
+    assert!(
+        String::from_utf8_lossy(&typed.stderr).contains("step_refused_sign_in"),
+        "{}",
+        String::from_utf8_lossy(&typed.stderr)
+    );
+
+    // The pause on the named fields ends the turn and asks the person.
+    let paused = fixture.run(
+        "sign-in-page",
+        "POST",
+        "/v1/request-human-input",
+        Some(&json!({ "indices": [0, 1], "snapshotId": snapshot_id }).to_string()),
+    );
+    assert!(!paused.status.success());
+    assert!(
+        String::from_utf8_lossy(&paused.stderr).contains("[human_input_required_non_retryable]"),
+        "{}",
+        String::from_utf8_lossy(&paused.stderr)
+    );
+    let log = fixture.action_log();
+    let request = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<JsonValue>(line).ok())
+        .find(|action| action["type"] == "human_input")
+        .expect("the pause asks the person");
+    assert_eq!(
+        request["humanInputRequest"]["fields"],
+        json!([{ "label": "Highlighted field 1" }, { "label": "Highlighted field 2" }])
+    );
+    assert!(!log.contains("someone@example.test"));
+
+    // A page with no sign-in fields and nothing that opens a sign-in page
+    // says nothing of it.
+    let plain = payload_of(&fixture.run("safe", "GET", "/v1/snapshot", None));
+    assert!(plain.get("signIn").is_none(), "{plain}");
+
+    // Nor does Octo's own tab, where the person is never asked to fill fields.
+    let fixture = EmbeddedControllerFixture::new();
+    fixture.prepare_routine_start("page-target");
+    fixture.open_tab("https://example.test/login");
+    let in_tab = payload_of(&fixture.call("sign-in-page", "GET", "/v1/snapshot", None));
+    assert!(in_tab["tabId"].is_string(), "{in_tab}");
+    assert!(in_tab.get("signIn").is_none(), "{in_tab}");
+    let in_tab = payload_of(&fixture.call("sign-in-link", "GET", "/v1/snapshot", None));
+    assert!(in_tab.get("signIn").is_none(), "{in_tab}");
+}
+
+/// A local test, Nov 1: the click that opened a sign-in page read it with its two
+/// fields, then the page drew more buttons under its form (other ways to sign
+/// in, a passkey). The pause on the two fields, 2 s later, failed with "The
+/// page changed; take a fresh snapshot before requesting human input": it
+/// checked every control on the page. It checks only the fields it highlights
+/// now, each at its index with the same label and kind, so the turn pauses on
+/// both. A field that changed still fails the pause (its kind, or its label
+/// alone), as does a form that now sends elsewhere or the same form at another
+/// address of the site.
+#[test]
+fn a_sign_in_page_that_draws_more_controls_after_it_loads_still_pauses_on_its_fields() {
+    let fixture = EmbeddedControllerFixture::new();
+    // One run: the record of the observed fields lasts from step to step.
+    fixture.prepare_authority("page-target", &["https://example.test"]);
+    let snapshot = payload_of(&fixture.call("sign-in-page", "GET", "/v1/snapshot", None));
+    assert_eq!(snapshot["signIn"]["fields"], json!([0, 1]));
+    assert!(
+        snapshot["signIn"]["next"]
+            .as_str()
+            .is_some_and(|next| next.contains("choose Let Octo continue")),
+        "{snapshot}"
+    );
+    let snapshot_id = snapshot["snapshotId"].as_str().expect("snapshot id");
+    let pause = json!({ "indices": [0, 1], "snapshotId": snapshot_id }).to_string();
+
+    // A field it would highlight changed (a one-time code where the password
+    // was), or only its label did (a phone number where the email was), its
+    // form now sends elsewhere, or the same form is at another address of the
+    // site: nothing is highlighted, and the turn takes a fresh snapshot.
+    for mode in [
+        "sign-in-page-changed",
+        "sign-in-page-relabelled",
+        "sign-in-page-sent-elsewhere",
+        "sign-in-page-moved",
+    ] {
+        let changed = fixture.call(mode, "POST", "/v1/request-human-input", Some(&pause));
+        let error = failure_of(&changed);
+        assert!(
+            error.contains("The page changed; take a fresh snapshot before requesting human input"),
+            "{mode}: {error}"
+        );
+        assert!(!error.contains("_non_retryable"), "{mode}: {error}");
+        assert!(!fixture.action_log().contains("human_input"), "{mode}");
+    }
+
+    // The two fields are as they were: the pause highlights them and ends the
+    // turn for the person.
+    let paused = fixture.call(
+        "sign-in-page-drawn",
+        "POST",
+        "/v1/request-human-input",
+        Some(&pause),
+    );
+    assert!(
+        String::from_utf8_lossy(&paused.stderr).contains("[human_input_required_non_retryable]"),
+        "{}",
+        String::from_utf8_lossy(&paused.stderr)
+    );
+    let request = fixture
+        .action_log()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<JsonValue>(line).ok())
+        .find(|action| action["type"] == "human_input")
+        .expect("the pause asks the person");
+    assert_eq!(
+        request["humanInputRequest"]["fields"],
+        json!([{ "label": "Highlighted field 1" }, { "label": "Highlighted field 2" }])
+    );
+}
+
+/// A step only the person may do is handed to them as a sign-in is, a button too: a booking's
+/// or a payment's final button, a sign-in's own button, a part of a page Octo can't reach. The
+/// pause highlights it, names it a button in the hand-off in fixed words (nothing of the page),
+/// and ends the turn with a code of its own. A pause on fields alone stays a sign-in's. A cookie
+/// notice's own choices are a cookie notice's pause, and its accept is never listed, so never
+/// highlighted; a booking's button in a part of the page that speaks of cookies is a step, never
+/// a notice's. A control that may show or change a secret is never handed over in this browser:
+/// the next reading would show Octo the value. Nor is a step the browser asks the person about
+/// before Octo takes it (deleting, sharing, moving money or ownership, sending a message,
+/// downloading): its highlight would say nothing of what it does. Neither outlines or publishes
+/// anything, and the turn goes on.
+#[test]
+fn a_pause_hands_the_person_a_button_as_it_does_fields() {
+    let human_input = |fixture: &EmbeddedControllerFixture| {
+        fixture
+            .action_log()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<JsonValue>(line).ok())
+            .filter(|action| action["type"] == "human_input")
+            .collect::<Vec<_>>()
+    };
+    let pause_on = |fixture: &EmbeddedControllerFixture, mode: &str, indices: JsonValue| {
+        let snapshot = payload_of(&fixture.run(mode, "GET", "/v1/snapshot", None));
+        let snapshot_id = snapshot["snapshotId"]
+            .as_str()
+            .expect("snapshot id")
+            .to_string();
+        (
+            snapshot,
+            fixture.run(
+                mode,
+                "POST",
+                "/v1/request-human-input",
+                Some(&json!({ "indices": indices, "snapshotId": snapshot_id }).to_string()),
+            ),
+        )
+    };
+
+    // A booking's final button: the person's to press.
+    let fixture = EmbeddedControllerFixture::new();
+    let (snapshot, paused) = pause_on(&fixture, "button:Reserva y paga", json!([0]));
+    assert_eq!(
+        snapshot["interactiveElements"][0]["label"],
+        "Reserva y paga"
+    );
+    let error = failure_of(&paused);
+    assert!(
+        error.contains("[human_step_required_non_retryable]"),
+        "{error}"
+    );
+    assert!(
+        !error.contains("[human_input_required_non_retryable]"),
+        "{error}"
+    );
+    let requests = human_input(&fixture);
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let request = &requests[0]["humanInputRequest"];
+    assert_eq!(
+        request["fields"],
+        json!([{ "label": "Highlighted button 1" }])
+    );
+    assert!(request.get("kind").is_none(), "{request}");
+    assert!(
+        !fixture.action_log().contains("Reserva"),
+        "nothing of the page goes along"
+    );
+
+    // Fields alone are still a sign-in's pause.
+    let fixture = EmbeddedControllerFixture::new();
+    let (_, paused) = pause_on(&fixture, "sign-in-page", json!([0, 1]));
+    assert!(failure_of(&paused).contains("[human_input_required_non_retryable]"));
+
+    // A cookie notice's own choices are the person's choice on it; its accept is not listed.
+    let fixture = EmbeddedControllerFixture::new();
+    let (snapshot, paused) = pause_on(&fixture, "cookie-banner", json!([0, 1]));
+    let labels: Vec<&str> = snapshot["interactiveElements"]
+        .as_array()
+        .expect("controls")
+        .iter()
+        .filter_map(|control| control["label"].as_str())
+        .collect();
+    assert!(!labels.contains(&"Accept all"), "{labels:?}");
+    assert_eq!(&labels[..2], ["Reject all", "Customize"], "{labels:?}");
+    let error = failure_of(&paused);
+    assert!(
+        error.contains("[cookie_notice_required_non_retryable]"),
+        "{error}"
+    );
+    let requests = human_input(&fixture);
+    assert_eq!(requests[0]["humanInputRequest"]["kind"], "cookies");
+    assert_eq!(
+        requests[0]["humanInputRequest"]["fields"],
+        json!([{ "label": "Highlighted button 1" }, { "label": "Highlighted button 2" }])
+    );
+    // A notice's choice beside a control of the page is a step of the person's, not a notice's.
+    let fixture = EmbeddedControllerFixture::new();
+    let (_, paused) = pause_on(&fixture, "cookie-banner", json!([0, 2]));
+    assert!(failure_of(&paused).contains("[human_step_required_non_retryable]"));
+
+    // A payment's, a booking's and a sign-in's own buttons are the person's steps.
+    for mode in [
+        "button:Pay now",
+        "button:Book now",
+        "button:Sign in with Google",
+        "small-print-button:Book now",
+        "small-print-button:Complete booking",
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        let (_, paused) = pause_on(&fixture, mode, json!([0]));
+        let error = failure_of(&paused);
+        assert!(
+            error.contains("[human_step_required_non_retryable]"),
+            "{mode}: {error}"
+        );
+        let requests = human_input(&fixture);
+        assert_eq!(requests.len(), 1, "{mode}: {requests:?}");
+        assert!(
+            requests[0]["humanInputRequest"].get("kind").is_none(),
+            "{mode}: a booking's button is never named a cookie notice's"
+        );
+    }
+
+    // A control that may show or change a secret, or a step the browser asks the person about
+    // first, is never highlighted, and nothing is handed over.
+    for (mode, says) in [
+        ("button:Delete my account", "only with the person's yes"),
+        ("button:Transfer ownership", "only with the person's yes"),
+        ("button:Send money", "only with the person's yes"),
+        ("button:Send message", "only with the person's yes"),
+        ("button:Share", "only with the person's yes"),
+        ("button:Download", "only with the person's yes"),
+        ("button:Generate new token", "may show or change a secret"),
+        ("button:Create API key", "may show or change a secret"),
+        ("credential-row", "may show or change a secret"),
+        ("reveal-key", "may show or change a secret"),
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        let (_, refused) = pause_on(&fixture, mode, json!([0]));
+        let error = failure_of(&refused);
+        assert!(error.contains(says), "{mode}: {error}");
+        assert!(
+            error.contains("so nothing was highlighted"),
+            "{mode}: {error}"
+        );
+        assert!(!error.contains("_non_retryable"), "{mode}: {error}");
+        assert!(human_input(&fixture).is_empty(), "{mode}");
+    }
+}
+
+/// The same task stopped on the site's home page, whose header has only a
+/// "Sign in" link, with "use its Sign in control … tell me when you're ready":
+/// a page without sign-in fields named nothing. Such a page names the control
+/// that opens the sign-in page (never a federated sign-in, nor a form's submit
+/// that would send it), so the turn reaches the fields and pauses there; the
+/// real-Chromium sign-in fixture clicks it without a prompt.
+#[test]
+fn a_page_with_a_sign_in_link_names_it_so_a_needed_sign_in_reaches_its_fields() {
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot = payload_of(&fixture.run("sign-in-link", "GET", "/v1/snapshot", None));
+    assert_eq!(snapshot["interactiveElements"][2]["label"], "Log in");
+    assert_eq!(snapshot["interactiveElements"][3]["label"], "Sign in");
+    assert_eq!(snapshot["signIn"]["open"], json!(3), "{snapshot}");
+    assert!(snapshot["signIn"].get("fields").is_none(), "{snapshot}");
+    let next = snapshot["signIn"]["next"]
+        .as_str()
+        .expect("what to do next");
+    for words in [
+        "This opens the site's sign-in page.",
+        "If the person asked to sign in, or a step they asked for needs it, click it, then pause on the sign-in page's fields with request_human_input.",
+        "Otherwise leave it.",
+    ] {
+        assert!(next.contains(words), "{words}: {next}");
+    }
+    // A readable page with a sign-in link is still read: nothing says it ends.
+    assert!(!next.contains("ends"), "{next}");
+}
+
 #[test]
 fn a_page_is_withheld_when_its_unseen_text_or_controls_would_withhold_it() {
     // A credential page whose secret sits only in a control or text a person
@@ -4326,23 +8302,188 @@ fn snapshot_controls_leave_out_empty_fields_and_name_same_site_links_by_path() {
     assert_eq!(requests[0]["destinationFingerprint"], full_address);
 }
 
-#[test]
-fn mcp_results_carry_compact_json_text_beside_the_structured_payload() {
-    let payload = json!({
-        "ok": true,
-        "visibleText": "Fixture page",
-        "interactiveElements": [{ "index": 0, "label": "Search", "tag": "input" }],
-    });
-    let result = successful_tool_result(payload.clone());
-    assert_eq!(result.is_error, Some(false));
-    assert_eq!(result.content.len(), 1);
-    let text = &result.content[0].raw.as_text().expect("text content").text;
-    assert_eq!(
-        text,
-        &serde_json::to_string(&payload).expect("compact JSON")
+/// What a model reads of `result`, the ways Codex hands it over: a code cell's
+/// `r` is the result off the wire without `_meta` (Codex's `code_mode_result`),
+/// which `text(r)` prints whole, and a call made outside a cell gets the
+/// structured content alone when there is one
+/// (`CallToolResult::as_function_call_output_payload`).
+struct ModelView {
+    /// A cell's `text(r)`.
+    cell: String,
+    /// A cell's `text(r.structuredContent)`.
+    structured: Option<String>,
+    /// A call made outside a cell.
+    direct: String,
+}
+
+async fn model_view(result: CallToolResult) -> ModelView {
+    let read: codex_protocol::mcp::CallToolResult =
+        serde_json::from_value(wire_result(result).await).expect("a result Codex reads");
+    ModelView {
+        cell: serde_json::to_string(&read).expect("the cell's result"),
+        structured: read.structured_content.as_ref().map(JsonValue::to_string),
+        direct: read
+            .as_function_call_output_payload()
+            .body
+            .to_text()
+            .expect("the call's text"),
+    }
+}
+
+/// Every way a model reads a step's result holds the page it returned once: a
+/// code cell's `text(r)` and `text(r.structuredContent)`, and a call made
+/// outside a cell, which gets the structured content alone. The text was the
+/// page again, as JSON, so a cell's `text(r)` printed every page twice: in a
+/// 22-page browser turn (a local test, Nov 4), half of the 409k characters its
+/// 15 uncut steps sent, and 7 more steps cut at the cell's output limit. The
+/// text now says what the step did, in the controller's own words when it has
+/// them: a step that ran out of time, a typed field, a click, a withheld page.
+#[tokio::test]
+async fn every_way_a_model_reads_a_step_holds_its_page_once() {
+    const PAGE_TEXT: &str = "Battery: up to 20 hours on one charge";
+    let page = |extra: JsonValue| {
+        let mut page = json!({
+            "snapshotId": SNAPSHOT_ID,
+            "url": "https://maker.example/laptop",
+            "title": "Laptop",
+            "visibleText": PAGE_TEXT,
+            "secretScreen": false,
+            "interactiveElements": [{ "index": 0, "label": "Reviews", "tag": "a", "href": "/reviews" }],
+            "activity": { "step": "navigate", "url": "https://maker.example/laptop" },
+        });
+        for (field, value) in extra.as_object().cloned().unwrap_or_default() {
+            page[field] = value;
+        }
+        page
+    };
+    let timed_out = "This step was still running after 20 seconds, so it stopped where it was. This is the page as it is now: check what the step did before you act again.";
+    let typed = "Typed 12 characters into \"Customer name:\". A page's reading never shows typed text. Nothing was sent yet.";
+    let clicked = "Clicked \"Zoom in\": the page changed. \"Origin\" still holds what was typed: none of its suggestions is chosen.";
+    for (tool, payload, did) in [
+        ("navigate", page(json!({})), "Opened the page."),
+        ("snapshot", page(json!({})), "Read the page."),
+        (
+            "open_tab",
+            page(json!({ "openedTab": true })),
+            "Opened the page in a new tab.",
+        ),
+        (
+            "navigate",
+            page(json!({ "stepTimedOut": true, "message": timed_out })),
+            timed_out,
+        ),
+        ("type", page(json!({ "done": typed })), typed),
+        ("click", page(json!({ "done": clicked })), clicked),
+    ] {
+        let view = model_view(successful_tool_result(tool, payload.clone())).await;
+        assert_eq!(
+            view.cell.matches(PAGE_TEXT).count(),
+            1,
+            "{tool}: {}",
+            view.cell
+        );
+        let line = serde_json::to_string(&format!("{did} Its result is in structuredContent."))
+            .expect("the line as JSON");
+        assert!(view.cell.contains(&line), "{tool}: {}", view.cell);
+        assert_eq!(view.structured, Some(payload.to_string()), "{tool}");
+        assert_eq!(view.direct, payload.to_string(), "{tool}");
+    }
+
+    // A page that shows a secret: its text withheld, the controller's words
+    // about it say what happened, and the signal stays for the runtime.
+    let withheld = "This page appears to show a credential value, so its text is withheld until a new page loads. Do not try to reveal, copy or read the value. Stop here and tell the user in words which control on this page shows it; they can open the page in their own browser to see it.";
+    let secret = page(json!({ "visibleText": "", "secretScreen": true, "message": withheld }));
+    let view = model_view(successful_tool_result("click", secret.clone())).await;
+    let line = serde_json::to_string(&format!("{withheld} Its result is in structuredContent."))
+        .expect("the line as JSON");
+    assert!(view.cell.contains(&line), "{}", view.cell);
+    assert_eq!(view.structured, Some(secret.to_string()));
+    assert_eq!(view.direct, secret.to_string());
+    assert!(
+        view.direct.contains(r#""secretScreen":true"#),
+        "{}",
+        view.direct
     );
-    assert!(!text.contains('\n'));
-    assert_eq!(result.structured_content, Some(payload));
+}
+
+/// The runtime reads a step's signals from its structured content, which still
+/// holds the whole payload: the page a step opened (for the hand-back), a page
+/// that shows a secret (the run stops there for the person), and a result that
+/// ends the run (its code, never its words, reaches the turn's activity).
+#[tokio::test]
+async fn the_runtime_reads_each_steps_signals_from_its_result() {
+    use codex_protocol::protocol::{Event, EventMsg, McpInvocation, McpToolCallEndEvent};
+    let end = |tool: &str, result: codex_protocol::mcp::CallToolResult| Event {
+        id: "evt_mcp_end".to_string(),
+        msg: EventMsg::McpToolCallEnd(McpToolCallEndEvent {
+            call_id: format!("call_{tool}"),
+            invocation: McpInvocation {
+                server: "instafy_shared_browser".to_string(),
+                tool: tool.to_string(),
+                arguments: None,
+            },
+            connector_id: None,
+            mcp_app_resource_uri: None,
+            link_id: None,
+            app_name: None,
+            action_name: None,
+            plugin_id: None,
+            duration: std::time::Duration::from_millis(1),
+            result: Ok(result),
+            mcp_app_ui: None,
+            read_only_hint: None,
+            turn_id: "turn-1".to_string(),
+        }),
+    };
+    let read = |result: CallToolResult| async move {
+        serde_json::from_value::<codex_protocol::mcp::CallToolResult>(wire_result(result).await)
+            .expect("a result Codex reads")
+    };
+    let page = |secret: bool| {
+        json!({
+            "url": "https://maker.example/laptop",
+            "title": "Laptop",
+            "visibleText": if secret { "" } else { "Battery: up to 20 hours" },
+            "secretScreen": secret,
+            "interactiveElements": [],
+            "activity": { "step": "navigate", "url": "https://maker.example/laptop" },
+        })
+    };
+    let mut adapter = crate::codex::CodexEventStreamAdapter::default();
+    let projected = adapter.collect(&end(
+        "navigate",
+        read(successful_tool_result("navigate", page(false))).await,
+    ));
+    assert_eq!(projected[0]["item"]["status"], "completed");
+    assert_eq!(projected[0]["item"]["browserStep"]["host"], "maker.example");
+    assert_eq!(
+        adapter.browser_pages(),
+        ["https://maker.example/laptop".to_string()]
+    );
+    assert!(!adapter.browser_secret_screen());
+
+    adapter.collect(&end(
+        "navigate",
+        read(successful_tool_result("navigate", page(true))).await,
+    ));
+    assert!(adapter.browser_secret_screen());
+
+    for code in [
+        "human_input_required",
+        "approval_denied",
+        BROWSER_UNAVAILABLE_CODE,
+    ] {
+        let result = terminal_consent_call_result_with_step(code, Some("click"), false);
+        let words = result.content[0].as_text().expect("text").text.clone();
+        let projected = adapter.collect(&end("click", read(result).await));
+        assert_eq!(projected[0]["item"]["terminalConsent"]["code"], code);
+        assert_eq!(projected[0]["item"]["browserStep"]["step"], "click");
+        assert!(
+            !projected[0].to_string().contains(&words),
+            "{}",
+            projected[0]
+        );
+    }
 }
 
 #[test]
@@ -4515,17 +8656,32 @@ fn routine_asks_for_named_categories_with_the_category_in_the_label() {
     assert_eq!(requests.len(), 2);
 }
 
+/// The failed step also says which of the person's steps it was, in the
+/// controller's own word, for the turn's Details.
 #[test]
 fn reveal_sign_in_and_upload_steps_are_refused_without_a_prompt_in_every_mode() {
-    for (mode, path, extra, code) in [
-        ("reveal-key", "/v1/click", json!({}), "step_refused_secret"),
+    for (mode, path, extra, code, refused) in [
+        (
+            "reveal-key",
+            "/v1/click",
+            json!({}),
+            "step_refused_secret",
+            "reveal_secret",
+        ),
         (
             "sign-in-email",
             "/v1/type",
             json!({"text": "person@example.test"}),
             "step_refused_sign_in",
+            "sign_in",
         ),
-        ("file-input", "/v1/click", json!({}), "step_refused_upload"),
+        (
+            "file-input",
+            "/v1/click",
+            json!({}),
+            "step_refused_upload",
+            "upload",
+        ),
     ] {
         // Ask mode.
         let fixture = EmbeddedControllerFixture::new();
@@ -4549,6 +8705,12 @@ fn reveal_sign_in_and_upload_steps_are_refused_without_a_prompt_in_every_mode() 
             String::from_utf8_lossy(&output.stderr).contains(code),
             "{mode}: {}",
             String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            failed_step(&output.stdout).and_then(|failed| failed.refused),
+            Some(refused),
+            "{mode}: {}",
+            String::from_utf8_lossy(&output.stdout)
         );
 
         // Routine browsing.
@@ -4694,7 +8856,13 @@ fn long_approval_labels_stay_valid_for_the_origin() {
             label,
             "{mode}"
         );
-        assert!(label.contains("Open report (shown as"), "{mode}: {label}");
+        // The text the control shows leads, cut on its own, and its other
+        // name follows whole.
+        assert!(label.contains("Quarterly team"), "{mode}: {label}");
+        assert!(
+            label.ends_with("\u{2026} (also called \"Open report\")"),
+            "{mode}: {label}"
+        );
         assert!(!label.contains('\u{FFFD}'), "{mode}: {label}");
     }
 }
@@ -4830,6 +8998,7 @@ async fn a_jobs_guard_starts_its_run_as_the_runtime_decides() {
             "page-target",
             "Octo",
             None,
+            &[],
             cancel_signal.clone(),
         )
         .expect("acquire a job's guard");
@@ -5197,6 +9366,683 @@ fn a_routine_start_runs_menus_tabs_and_openers_with_commit_words_without_a_promp
     }
 }
 
+/// The lines the fake page wrote for each step that chose an option: `choose <index> <value>`.
+fn chosen_options(fixture: &EmbeddedControllerFixture) -> Vec<String> {
+    std::fs::read_to_string(&fixture.click_log)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.starts_with("choose "))
+        .map(str::to_string)
+        .collect()
+}
+
+/// A journey planner's station list labelled "Start" asked as a commit, named by all of its
+/// stations run together, and no step could pick one. Under routine browsing Octo chooses an
+/// option by its label with no prompt, case and accents aside; the list is named by its own
+/// label and says which option it holds and how many it has (a turn that saw only the one it
+/// held took it for the whole list and said a station wasn't on it); and a click on it is no
+/// commit button.
+#[test]
+fn a_routine_start_chooses_a_station_by_its_label_without_a_prompt() {
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot = fixture.routine_snapshot("station-list");
+    let station = &snapshot["interactiveElements"][0];
+    assert_eq!(station["label"], "Start");
+    assert_eq!(station["tag"], "select");
+    assert_eq!(station["chosen"], "Trindade");
+    // How many stations the list has, so the one it holds never reads as the whole list.
+    assert_eq!(station["options"], 6);
+    let body = json!({"index": 0, "snapshotId": snapshot["snapshotId"], "option": "sao bento"})
+        .to_string();
+    // "100" fails any prompt this step would publish as unanswered.
+    let output = fixture
+        .command_for_with_timeout(
+            "station-list",
+            "page-target",
+            "POST",
+            "/v1/choose",
+            Some(&body),
+            "100",
+        )
+        .output()
+        .expect("routine choose");
+    let chosen = payload_of(&output);
+    assert!(
+        !fixture.approval_dir.join("request.json").exists(),
+        "choosing asked"
+    );
+    assert_eq!(
+        chosen["activity"],
+        json!({"step": "choose", "url": "https://example.test/", "approval": "routine"})
+    );
+    assert_eq!(
+        chosen_options(&fixture),
+        ["choose 0 {\"index\":4,\"label\":\"S\u{e3}o Bento\"}"]
+    );
+    assert!(
+        fixture
+            .action_log()
+            .contains(r#""type":"click","label":"Choose \"São Bento\" in \"Start\"""#),
+        "{}",
+        fixture.action_log()
+    );
+
+    // A click on the list opens it; "Start" names a value, not a step.
+    let body = json!({"index": 0, "snapshotId": snapshot["snapshotId"]}).to_string();
+    let output = fixture
+        .command_for_with_timeout(
+            "station-list",
+            "page-target",
+            "POST",
+            "/v1/click",
+            Some(&body),
+            "100",
+        )
+        .output()
+        .expect("routine click on a list");
+    payload_of(&output);
+    assert!(
+        !fixture.approval_dir.join("request.json").exists(),
+        "a click on a list asked"
+    );
+}
+
+/// A local test (Nov 5), the seventh with no metro route: `choose` set the planner's Start station,
+/// then `choose` End, with the snapshot that step returned, was refused as stale, and once more
+/// after a fresh snapshot, which ended the page. The planner had not changed: its 39 listed
+/// controls read the same in both snapshots, while the snapshot ids differed. The whole page's
+/// fingerprint holds what a reading does not show, such as a carousel's dots and the slide it
+/// shows, which turn by themselves. A step nobody is asked about is now judged by its own control,
+/// as a step the person said yes to already was: the End list goes ahead on a page whose carousel
+/// moved on since the snapshot, and an End list that changed itself is refused, by its name.
+#[test]
+fn a_step_nobody_is_asked_about_is_judged_by_its_own_control() {
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot = fixture.routine_snapshot("planner");
+    assert_eq!(snapshot["interactiveElements"][1]["label"], "End");
+    let snapshot_id = snapshot["snapshotId"]
+        .as_str()
+        .expect("snapshot id")
+        .to_string();
+    let choose = |mode: &str, snapshot_id: &str| {
+        let body =
+            json!({"index": 1, "snapshotId": snapshot_id, "option": "São Bento"}).to_string();
+        // "100" fails any prompt this step would publish as unanswered.
+        fixture
+            .command_for_with_timeout(
+                mode,
+                "page-target",
+                "POST",
+                "/v1/choose",
+                Some(&body),
+                "100",
+            )
+            .output()
+            .expect("choose")
+    };
+    // A choice made with the snapshot from before the carousel moved on goes ahead, asking
+    // nobody.
+    let chosen = payload_of(&choose("planner-turned", &snapshot_id));
+    assert_eq!(chosen["activity"]["step"], "choose");
+    assert_eq!(chosen["activity"]["approval"], "routine");
+    assert_eq!(
+        chosen_options(&fixture),
+        ["choose 1 {\"index\":4,\"label\":\"S\u{e3}o Bento\"}"]
+    );
+    assert!(
+        !fixture.approval_dir.join("request.json").exists(),
+        "choosing asked"
+    );
+    // The page did read differently: its snapshot id is another.
+    assert_ne!(chosen["snapshotId"], snapshot["snapshotId"]);
+
+    // A list that changed itself is refused by the name its snapshot gave it, nothing is
+    // chosen, and the step counts as one the page changed under.
+    let snapshot_id = fixture.routine_snapshot("planner")["snapshotId"]
+        .as_str()
+        .expect("snapshot id")
+        .to_string();
+    let moved = choose("planner-end-moved", &snapshot_id);
+    let stderr = failure_of(&moved);
+    assert!(
+        stderr.contains("\"End\" changed after the snapshot this step names, so nothing was done. Take a fresh snapshot, and do the step again if it still fits the request."),
+        "{stderr}"
+    );
+    assert_eq!(
+        serde_json::from_slice::<JsonValue>(&moved.stdout).expect("one JSON line"),
+        json!({"ok": false, "pageChanged": true})
+    );
+    assert_eq!(
+        chosen_options(&fixture).len(),
+        1,
+        "the moved list was chosen in"
+    );
+
+    // A snapshot of another address, or one no reading recorded, is judged whole, as before.
+    let unknown = choose("planner-turned", &"0".repeat(64));
+    assert!(failure_of(&unknown).contains("snapshot is stale"));
+}
+
+/// A carousel that turns shows the next offer's look-alike button where the snapshot showed the
+/// first one: the same name and the same fingerprint, around another product's text. A step
+/// nobody is asked about is judged by its control and the text around it, as a step the person
+/// said yes to is, so it is refused by its name, never done on the look-alike; a turn that only
+/// moved the carousel's dot leaves it standing.
+#[test]
+fn a_look_alike_a_carousel_shows_in_a_controls_place_is_not_it() {
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot = fixture.routine_snapshot("carousel-offer");
+    assert_eq!(snapshot["interactiveElements"][0]["label"], "Show details");
+    let body = json!({"index": 0, "snapshotId": snapshot["snapshotId"]}).to_string();
+    let swapped = routine_click(&fixture, "carousel-offer-next", &body);
+    let stderr = failure_of(&swapped);
+    assert!(
+        stderr.contains(
+            "\"Show details\" changed after the snapshot this step names, so nothing was done."
+        ),
+        "{stderr}"
+    );
+    assert_eq!(
+        serde_json::from_slice::<JsonValue>(&swapped.stdout).expect("one JSON line"),
+        json!({"ok": false, "pageChanged": true})
+    );
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        ""
+    );
+    let clicked = routine_click(&fixture, "carousel-offer-dot", &body);
+    payload_of(&clicked);
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        "0\n"
+    );
+}
+
+/// A step that asks the person is judged by its own control too: its prompt is built from that
+/// control as it is now, and the control is checked again after the answer. The planner's button,
+/// which asks under routine browsing too since it sends the form, asks once with the snapshot from
+/// before the carousel moved on and is done (it was refused before it asked, uncounted, on every
+/// try while the carousel turned between a snapshot and the click). A button that changed itself
+/// asks nobody and is refused by its name, as one the page changed under.
+#[test]
+fn a_step_that_asks_is_judged_by_its_own_control_too() {
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot = fixture.routine_snapshot("planner");
+    let plan = snapshot["interactiveElements"][2].clone();
+    assert_eq!(plan["label"], "Plan Your Journey");
+    let body = json!({"index": 2, "snapshotId": snapshot["snapshotId"]}).to_string();
+    let (output, requests) = fixture.decide_prepared(
+        fixture.command_for(
+            "planner-turned",
+            "page-target",
+            "POST",
+            "/v1/click",
+            Some(&body),
+        ),
+        &["allow_once"],
+    );
+    payload_of(&output);
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests[0]["operation"], "click");
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        "2\n"
+    );
+
+    let snapshot = payload_of(&fixture.call("planner", "GET", "/v1/snapshot", None));
+    let body = json!({"index": 2, "snapshotId": snapshot["snapshotId"]}).to_string();
+    let (output, requests) = fixture.decide_prepared(
+        fixture.command_for(
+            "planner-plan-moved",
+            "page-target",
+            "POST",
+            "/v1/click",
+            Some(&body),
+        ),
+        &["allow_once"],
+    );
+    let stderr = failure_of(&output);
+    assert!(
+        stderr.contains(
+            "\"Plan Your Journey\" changed after the snapshot this step names, so nothing was done."
+        ),
+        "{stderr}"
+    );
+    assert!(
+        requests.is_empty(),
+        "the changed button asked: {requests:?}"
+    );
+    assert_eq!(
+        serde_json::from_slice::<JsonValue>(&output.stdout).expect("one JSON line"),
+        json!({"ok": false, "pageChanged": true})
+    );
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        "2\n",
+        "the changed button was clicked"
+    );
+}
+
+/// Two copies of one form: the index a step names is all that tells which of two buttons alike it
+/// is for. Once the copy ahead of it went, its index names the other copy, which reads the same in
+/// every way a reading can tell, so the step asks nobody and is refused by its name, as a step
+/// after a yes never uses a twin. With both copies where they were and only a carousel moved on,
+/// the step asks and is done.
+#[test]
+fn a_step_on_one_of_two_alike_is_refused_once_one_went_ahead_of_it() {
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot = fixture.routine_snapshot("twin-plans");
+    assert_eq!(
+        snapshot["interactiveElements"][0]["label"],
+        "Plan Your Journey"
+    );
+    assert_eq!(
+        snapshot["interactiveElements"][1]["label"],
+        "Plan Your Journey"
+    );
+    let body = json!({"index": 0, "snapshotId": snapshot["snapshotId"]}).to_string();
+    let (output, requests) = fixture.decide_prepared(
+        fixture.command_for(
+            "twin-plans-first-gone",
+            "page-target",
+            "POST",
+            "/v1/click",
+            Some(&body),
+        ),
+        &["allow_once"],
+    );
+    let stderr = failure_of(&output);
+    assert!(
+        stderr.contains(
+            "\"Plan Your Journey\" changed after the snapshot this step names, so nothing was done."
+        ),
+        "{stderr}"
+    );
+    assert!(requests.is_empty(), "the step asked: {requests:?}");
+    assert_eq!(
+        serde_json::from_slice::<JsonValue>(&output.stdout).expect("one JSON line"),
+        json!({"ok": false, "pageChanged": true})
+    );
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        "",
+        "the other copy was clicked"
+    );
+
+    let (output, requests) = fixture.decide_prepared(
+        fixture.command_for(
+            "twin-plans-turned",
+            "page-target",
+            "POST",
+            "/v1/click",
+            Some(&body),
+        ),
+        &["allow_once"],
+    );
+    payload_of(&output);
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        "0\n"
+    );
+}
+
+/// Through runtime-agent's count: a step whose own control changed counts, whether it asks the
+/// person or not, so two in a row end the page with "This page keeps changing"; a step that asks
+/// is never refused, uncounted, over a change elsewhere on the page, which would loop on a page
+/// that never holds still.
+#[tokio::test]
+async fn a_control_that_keeps_changing_ends_the_page_whether_its_step_asks_or_not() {
+    let fixture = EmbeddedControllerFixture::new();
+    let server = SharedBrowserMcpServer::new();
+    let snapshot = fixture.routine_snapshot("planner");
+    let snapshot_id = snapshot["snapshotId"]
+        .as_str()
+        .expect("snapshot id")
+        .to_string();
+    let words =
+        |result: &std::result::Result<JsonValue, SharedBrowserMcpExecutionFailure>| match result {
+            Err(SharedBrowserMcpExecutionFailure::Other(error)) => format!("{error:#}"),
+            other => panic!("not a step's own failure: {other:?}"),
+        };
+    let (first, stdout) = controller_command_through_the_latch(
+        &fixture,
+        &server,
+        "planner-plan-moved",
+        "POST",
+        "/v1/click",
+        Some(json!({"index": 2, "snapshotId": snapshot_id})),
+    )
+    .await;
+    assert!(
+        words(&first).contains("\"Plan Your Journey\" changed after the snapshot"),
+        "{}",
+        words(&first)
+    );
+    assert!(stdout.contains("pageChanged"), "{stdout}");
+    let (second, _) = controller_command_through_the_latch(
+        &fixture,
+        &server,
+        "planner-end-moved",
+        "POST",
+        "/v1/choose",
+        Some(json!({"index": 1, "snapshotId": snapshot_id, "option": "São Bento"})),
+    )
+    .await;
+    assert!(
+        words(&second).contains("This page keeps changing"),
+        "{}",
+        words(&second)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        "",
+        "a changed control was used"
+    );
+}
+
+/// A choice whose list or option says it is risky asks, in every mode, naming the option and
+/// the list by its own label ("Delete selected" in "Bulk actions"). It is bound to the page's own
+/// site and sends nothing; nothing is chosen until the person allows it.
+#[test]
+fn a_risky_choice_asks_naming_the_option_and_the_list() {
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot = fixture.routine_snapshot("bulk-actions");
+    let body =
+        json!({"index": 0, "snapshotId": snapshot["snapshotId"], "option": "Delete selected"})
+            .to_string();
+    let (output, requests) = fixture.decide_prepared(
+        fixture.command_for(
+            "bulk-actions",
+            "page-target",
+            "POST",
+            "/v1/choose",
+            Some(&body),
+        ),
+        &["deny"],
+    );
+    assert!(
+        !output.status.success(),
+        "a risky choice ran without asking"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("approval_denied"));
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["kind"], "action");
+    assert_eq!(requests[0]["operation"], "choose");
+    assert_eq!(
+        requests[0]["display"]["label"],
+        "Delete, cancel or sign out: Delete selected \u{b7} In: Bulk actions"
+    );
+    assert_eq!(requests[0]["destinationOrigin"], JsonValue::Null);
+    assert_eq!(requests[0]["sourceOrigin"], "https://example.test");
+    assert!(
+        chosen_options(&fixture).is_empty(),
+        "chosen before the person allowed it"
+    );
+
+    let snapshot = fixture.routine_snapshot("bulk-actions");
+    let body =
+        json!({"index": 0, "snapshotId": snapshot["snapshotId"], "option": "Delete selected"})
+            .to_string();
+    let (output, requests) = fixture.decide_prepared(
+        fixture.command_for(
+            "bulk-actions",
+            "page-target",
+            "POST",
+            "/v1/choose",
+            Some(&body),
+        ),
+        &["allow_once"],
+    );
+    let chosen = payload_of(&output);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(chosen["activity"]["approval"], "once");
+    assert_eq!(
+        chosen_options(&fixture),
+        ["choose 0 {\"index\":1,\"label\":\"Delete selected\"}"]
+    );
+
+    // Selecting every row is an ordinary choice.
+    let snapshot = fixture.routine_snapshot("bulk-actions");
+    let body = json!({"index": 0, "snapshotId": snapshot["snapshotId"], "option": "Select all"})
+        .to_string();
+    let output = fixture
+        .command_for_with_timeout(
+            "bulk-actions",
+            "page-target",
+            "POST",
+            "/v1/choose",
+            Some(&body),
+            "100",
+        )
+        .output()
+        .expect("routine choice");
+    payload_of(&output);
+}
+
+/// In Ask mode every choice asks, as every typed text does, and a click on a list asks under
+/// the list's own label, never its options run together as an older describer reported them.
+#[test]
+fn ask_mode_asks_for_each_choice_and_names_a_clicked_list_by_its_label() {
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot_id = fixture.snapshot_id("station-list-run-together");
+    let body = json!({"index": 0, "snapshotId": snapshot_id, "option": "Aliados"}).to_string();
+    let (output, requests) = fixture.run_with_decisions(
+        "station-list-run-together",
+        "page-target",
+        "POST",
+        "/v1/choose",
+        Some(&body),
+        &["https://example.test"],
+        &["deny"],
+    );
+    assert!(!output.status.success());
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["operation"], "choose");
+    assert_eq!(
+        requests[0]["display"]["label"],
+        "Change something: Aliados \u{b7} In: Start"
+    );
+    assert!(chosen_options(&fixture).is_empty());
+
+    let body = json!({"index": 0, "snapshotId": snapshot_id}).to_string();
+    let (output, requests) = fixture.run_with_decisions(
+        "station-list-run-together",
+        "page-target",
+        "POST",
+        "/v1/click",
+        Some(&body),
+        &["https://example.test"],
+        &["deny"],
+    );
+    assert!(!output.status.success());
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["operation"], "click");
+    assert_eq!(requests[0]["display"]["label"], "Change something: Start");
+
+    // A list with no label of its own: the prompt names the option alone, never the option the
+    // list holds as if it were the list's name ("Line D" in "All lines").
+    let snapshot_id = fixture.snapshot_id("line-list");
+    let body = json!({"index": 0, "snapshotId": snapshot_id, "option": "Line D"}).to_string();
+    let (output, requests) = fixture.run_with_decisions(
+        "line-list",
+        "page-target",
+        "POST",
+        "/v1/choose",
+        Some(&body),
+        &["https://example.test"],
+        &["deny"],
+    );
+    assert!(!output.status.success());
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["operation"], "choose");
+    assert_eq!(requests[0]["display"]["label"], "Change something: Line D");
+}
+
+/// A list with no label of its own is named in a choice's step line by neither the option it
+/// holds nor its options: the line names the option chosen alone.
+#[test]
+fn a_choice_in_a_list_with_no_label_names_the_option_alone() {
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot = fixture.routine_snapshot("line-list");
+    assert_eq!(snapshot["interactiveElements"][0]["label"], "All lines");
+    let body =
+        json!({"index": 0, "snapshotId": snapshot["snapshotId"], "option": "Line D"}).to_string();
+    let output = fixture
+        .command_for_with_timeout(
+            "line-list",
+            "page-target",
+            "POST",
+            "/v1/choose",
+            Some(&body),
+            "100",
+        )
+        .output()
+        .expect("routine choose");
+    payload_of(&output);
+    let log = fixture.action_log();
+    assert!(
+        log.contains(r#""type":"click","label":"Choose \"Line D\"","url""#),
+        "{log}"
+    );
+    assert!(!log.contains("in \\\"All lines"), "{log}");
+}
+
+/// The option a choice was judged on, and the person was asked about, is the one set: the
+/// selection is bound to the option's label as well as its place, so a page that moves its
+/// options after the step's last look chooses nothing rather than the option now in that place.
+#[test]
+fn a_choice_is_bound_to_the_option_it_was_judged_on() {
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot = fixture.routine_snapshot("station-list-moving");
+    let body = json!({"index": 0, "snapshotId": snapshot["snapshotId"], "option": "São Bento"})
+        .to_string();
+    let output = fixture
+        .command_for_with_timeout(
+            "station-list-moving",
+            "page-target",
+            "POST",
+            "/v1/choose",
+            Some(&body),
+            "100",
+        )
+        .output()
+        .expect("choose on a list that moves");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "chose Trindade in São Bento's place"
+    );
+    assert!(
+        stderr.contains("The page changed before this step ran"),
+        "{stderr}"
+    );
+    // runtime-agent counts it among the steps the page changed under.
+    assert_eq!(
+        serde_json::from_slice::<JsonValue>(&output.stdout).expect("one JSON line"),
+        json!({"ok": false, "pageChanged": true})
+    );
+    assert!(
+        chosen_options(&fixture).is_empty(),
+        "{:?}",
+        chosen_options(&fixture)
+    );
+}
+
+/// `choose` sets a select and nothing else; an option the list does not have, or one the page
+/// turned off, chooses nothing, and the answer lists the options so the next try names one
+/// exactly. A secret screen says neither which option a list holds nor how many it has.
+#[test]
+fn choose_refuses_what_is_no_list_and_options_a_list_does_not_offer() {
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot = fixture.routine_snapshot("safe");
+    let body =
+        json!({"index": 0, "snapshotId": snapshot["snapshotId"], "option": "Belém"}).to_string();
+    let output = fixture
+        .command_for_with_timeout(
+            "safe",
+            "page-target",
+            "POST",
+            "/v1/choose",
+            Some(&body),
+            "100",
+        )
+        .output()
+        .expect("choose on a field");
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("choose sets a list the page draws as a select, and this control is not one"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    for (mode, option, reason) in [
+        (
+            "station-list",
+            "Sao Bentoo",
+            "No option in \"Start\" is called \"Sao Bentoo\", so nothing was chosen. Its options: 24 Agosto, Aeroporto, Aliados, Campanhã, São Bento, Trindade. Choose one of them by its label.",
+        ),
+        (
+            "station-list-turned-off",
+            "Campanhã",
+            "The page has turned off \"Campanhã\" in \"Start\", so nothing was chosen. Its options: 24 Agosto, Aeroporto, Aliados, São Bento, Trindade.",
+        ),
+    ] {
+        let snapshot = fixture.routine_snapshot(mode);
+        let body =
+            json!({"index": 0, "snapshotId": snapshot["snapshotId"], "option": option}).to_string();
+        let output = fixture
+            .command_for_with_timeout(
+                mode,
+                "page-target",
+                "POST",
+                "/v1/choose",
+                Some(&body),
+                "100",
+            )
+            .output()
+            .expect("choose an option the list does not offer");
+        assert!(!output.status.success(), "{mode}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(reason), "{mode}: {stderr}");
+        assert!(!stderr.contains("_non_retryable"), "{mode}: {stderr}");
+    }
+    assert!(chosen_options(&fixture).is_empty());
+    assert!(!fixture.approval_dir.join("request.json").exists());
+
+    let snapshot = fixture.routine_snapshot("station-list-secret-screen");
+    assert_eq!(snapshot["secretScreen"], true);
+    assert_eq!(snapshot["interactiveElements"][0]["tag"], "select");
+    assert_eq!(snapshot["interactiveElements"][0].get("chosen"), None);
+    assert_eq!(snapshot["interactiveElements"][0].get("options"), None);
+    // There, an option the list does not have chooses nothing, and the answer names none of the
+    // list's options, which are the page's text.
+    let body = json!({"index": 0, "snapshotId": snapshot["snapshotId"], "option": "Sao Bentoo"})
+        .to_string();
+    let output = fixture
+        .command_for_with_timeout(
+            "station-list-secret-screen",
+            "page-target",
+            "POST",
+            "/v1/choose",
+            Some(&body),
+            "100",
+        )
+        .output()
+        .expect("choose on a secret screen");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("No option in \"Start\" is called \"Sao Bentoo\", so nothing was chosen. This page may show a secret, so its options are not listed"),
+        "{stderr}"
+    );
+    for station in ["24 Agosto", "Aeroporto", "Aliados", "Trindade"] {
+        assert!(!stderr.contains(station), "{station}: {stderr}");
+    }
+    assert!(chosen_options(&fixture).is_empty());
+}
+
 /// In a dogfood run a bookkeeping app's hamburger ("Menü ein-/ausklappen")
 /// and its unnamed avatar button asked under routine browsing. Both are <button>s without a
 /// type attribute, which the browser reports as type "submit" even outside a
@@ -5402,6 +10248,258 @@ fn a_routine_start_asks_for_menu_items_that_write_and_frees_menu_items_that_name
             fixture.action_log().contains("\"type\":\"click\""),
             "{mode}"
         );
+    }
+}
+
+/// Buying, paying, ordering, sending, deleting, cancelling, confirming and
+/// saving ask under routine browsing in French, Spanish, Italian, Portuguese
+/// and Dutch too, the languages the cookie banner words cover. On a
+/// Portuguese shop page a script-driven "Comprar", "Finalizar compra",
+/// "Pagar", "Enviar mensagem" or "Eliminar conta" asks with its category, a
+/// save asks as a commit, on a menu item too as "Speichern" does, and an
+/// address with those words asks before it opens. A journey planner's
+/// "Planear Viagem", "Ver horários", a sort by price and a list of houses for
+/// sale ("te koop") run without a prompt.
+#[test]
+fn a_routine_start_asks_for_risk_words_in_the_cookie_banner_languages() {
+    for (label, category) in [
+        ("Comprar", "Purchase or payment"),
+        ("Finalizar compra", "Purchase or payment"),
+        ("Pagar", "Purchase or payment"),
+        ("Enviar mensagem", "Send a message"),
+        ("Eliminar conta", "Delete, cancel or sign out"),
+        ("Guardar alterações", "Change something"),
+        ("Passer la commande", "Purchase or payment"),
+        ("Supprimer le compte", "Delete, cancel or sign out"),
+        ("Valider", "Change something"),
+        ("Tramitar pedido", "Purchase or payment"),
+        ("Cancelar suscripción", "Delete, cancel or sign out"),
+        ("Acquista ora", "Purchase or payment"),
+        ("Invia messaggio", "Send a message"),
+        ("Afrekenen", "Purchase or payment"),
+        ("Opslaan", "Change something"),
+        ("Je valide ma commande", "Purchase or payment"),
+        ("Je paie", "Purchase or payment"),
+        ("Procedi all'ordine", "Purchase or payment"),
+        ("Fechar pedido", "Purchase or payment"),
+        ("Naar de kassa", "Purchase or payment"),
+        ("Paga ora", "Purchase or payment"),
+        ("Sì, elimina", "Delete, cancel or sign out"),
+        ("Bericht verzenden", "Send a message"),
+        ("Reserva y paga", "Purchase or payment"),
+        ("Envía tu mensaje", "Send a message"),
+    ] {
+        let mode = format!("button:{label}");
+        let fixture = EmbeddedControllerFixture::new();
+        let snapshot_id = fixture.snapshot_id(&mode);
+        fixture.prepare_routine_start("page-target");
+        let body = json!({"index": 0, "snapshotId": snapshot_id}).to_string();
+        let (output, requests) = fixture.decide_prepared(
+            fixture.command_for(&mode, "page-target", "POST", "/v1/click", Some(&body)),
+            &["deny"],
+        );
+        assert!(!output.status.success(), "{mode} ran without asking");
+        assert_eq!(requests.len(), 1, "{mode}");
+        assert_eq!(requests[0]["kind"], "action", "{mode}");
+        assert_eq!(
+            requests[0]["display"]["label"],
+            format!("{category}: {label}"),
+            "{mode}"
+        );
+        assert!(
+            !fixture.action_log().contains("\"type\":\"click\""),
+            "{mode} clicked"
+        );
+    }
+
+    for label in [
+        "Guardar",
+        "Enregistrer",
+        "Salva",
+        "Opslaan",
+        "Modifica e salva",
+    ] {
+        let mode = format!("menu-item:{label}");
+        let fixture = EmbeddedControllerFixture::new();
+        let snapshot_id = fixture.snapshot_id(&mode);
+        fixture.prepare_routine_start("page-target");
+        let body = json!({"index": 0, "snapshotId": snapshot_id}).to_string();
+        // "100" fails the prompt this click must publish as unanswered.
+        let output = fixture
+            .command_for_with_timeout(
+                &mode,
+                "page-target",
+                "POST",
+                "/v1/click",
+                Some(&body),
+                "100",
+            )
+            .output()
+            .expect("routine click");
+        assert!(!output.status.success(), "{mode} ran without asking");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("approval_timeout_non_retryable"),
+            "{mode}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    for url in [
+        "https://example.test/carrinho/finalizar-compra",
+        "https://example.test/conta/eliminar",
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        fixture.prepare_routine_start("page-target");
+        let body = json!({ "url": url }).to_string();
+        let (output, requests) = fixture.decide_prepared(
+            fixture.command_for("safe", "page-target", "POST", "/v1/navigate", Some(&body)),
+            &["deny"],
+        );
+        assert!(!output.status.success(), "{url} opened without asking");
+        assert_eq!(requests.len(), 1, "{url}");
+        assert_eq!(requests[0]["operation"], "navigate");
+        assert!(!fixture.action_log().contains("\"type\":\"navigate\""));
+    }
+
+    for mode in [
+        "button:Planear Viagem",
+        "button:Ver horários",
+        "button:Ordina per prezzo",
+        "button:Huizen te koop",
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        let snapshot_id = fixture.snapshot_id(mode);
+        fixture.prepare_routine_start("page-target");
+        let body = json!({"index": 0, "snapshotId": snapshot_id}).to_string();
+        let output = fixture
+            .command_for_with_timeout(mode, "page-target", "POST", "/v1/click", Some(&body), "100")
+            .output()
+            .expect("routine click");
+        assert!(
+            output.status.success(),
+            "{mode} asked: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            fixture.action_log().contains("\"type\":\"click\""),
+            "{mode}"
+        );
+    }
+}
+
+/// A word that is also a headline's verb ("Governo elimina portagens", "Apple
+/// acquista una startup") asks only first in a control's name, where a button
+/// puts it, and never in an address, which holds an article's headline; Dutch
+/// "verzenden" is also shipping, and "commander" and "payer" are English too.
+/// So under a routine start such headlines, a shipping page and an English
+/// title open and click without a prompt, in the person's tab and in Octo's
+/// own, which are for reading.
+#[test]
+fn a_routine_start_reads_headlines_whose_verb_is_also_a_button_word() {
+    const HEADLINES: [&str; 9] = [
+        "Governo elimina portagens nas antigas SCUT",
+        "Apple acquista una startup di intelligenza artificiale",
+        "Quem paga a conta da luz?",
+        "Sciopero: Trenitalia cancella 200 treni",
+        "La NASA invia una sonda verso Europa",
+        "Decreto Salva Casa",
+        "Salva-Milano: cosa prevede la legge",
+        "Verzenden en retourneren",
+        "Commander of the Order of the British Empire",
+    ];
+    for label in HEADLINES {
+        let mode = format!("link:{label}");
+        let fixture = EmbeddedControllerFixture::new();
+        let snapshot_id = fixture.snapshot_id(&mode);
+        fixture.prepare_routine_start("page-target");
+        let body = json!({"index": 0, "snapshotId": snapshot_id}).to_string();
+        let output = fixture
+            .command_for_with_timeout(
+                &mode,
+                "page-target",
+                "POST",
+                "/v1/click",
+                Some(&body),
+                "100",
+            )
+            .output()
+            .expect("routine click");
+        assert!(
+            output.status.success(),
+            "{mode} asked: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            fixture.action_log().contains("\"type\":\"click\""),
+            "{mode}"
+        );
+    }
+
+    for url in [
+        "https://example.test/2026/10/31/governo-elimina-portagens-nas-antigas-scut",
+        "https://example.test/2026/10/31/apple-acquista-una-startup",
+        "https://example.test/verzenden-en-retourneren",
+        "https://example.test/betaal-en-verzendmethoden",
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        fixture.prepare_routine_start("page-target");
+        let body = json!({ "url": url }).to_string();
+        let output = fixture
+            .command_for_with_timeout(
+                "safe",
+                "page-target",
+                "POST",
+                "/v1/navigate",
+                Some(&body),
+                "100",
+            )
+            .output()
+            .expect("routine navigate");
+        assert!(
+            output.status.success(),
+            "{url} asked: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            fixture.action_log().contains("\"type\":\"navigate\""),
+            "{url}"
+        );
+    }
+
+    // Octo's own tabs are for reading: an article's address opens one, and
+    // its headline links click there.
+    let fixture = EmbeddedControllerFixture::new();
+    fixture.prepare_routine_start("page-target");
+    let opened = fixture.open_tab("https://example.test/2026/10/31/apple-acquista-una-startup");
+    assert!(opened["tabId"].as_str().is_some(), "{opened}");
+    let snapshot_in = |mode: &str| {
+        payload_of(&fixture.call(mode, "GET", "/v1/snapshot", None))["snapshotId"]
+            .as_str()
+            .expect("snapshot id")
+            .to_string()
+    };
+    for label in HEADLINES {
+        let mode = format!("link:{label}");
+        let body = json!({ "index": 0, "snapshotId": snapshot_in(&mode) }).to_string();
+        let (output, requests) =
+            fixture.call_deciding(&mode, "POST", "/v1/click", Some(&body), &["deny"]);
+        payload_of(&output);
+        assert!(requests.is_empty(), "{mode} asked: {requests:?}");
+    }
+    // The same words where a button puts its verb still ask, so Octo's tab
+    // refuses them, and leaves a deletion, a payment and a message to the
+    // person.
+    for mode in [
+        "button:Elimina account",
+        "button:Paga ora",
+        "button:Invia messaggio",
+    ] {
+        let body = json!({ "index": 0, "snapshotId": snapshot_in(mode) }).to_string();
+        let (output, requests) =
+            fixture.call_deciding(mode, "POST", "/v1/click", Some(&body), &["deny"]);
+        let refused = failure_of(&output);
+        assert!(refused.contains(OWN_TAB_READING_WORDS), "{mode}: {refused}");
+        assert!(requests.is_empty(), "{mode} asked: {requests:?}");
     }
 }
 
@@ -5756,7 +10854,7 @@ fn a_site_prompt_and_its_step_prompt_share_one_deadline() {
 
 #[test]
 fn an_unanswered_prompt_ends_the_turn_without_reading_as_a_denial() {
-    let unanswered = terminal_consent_call_result("approval_timeout");
+    let unanswered = terminal_consent_call_result("approval_timeout", false);
     assert_ne!(unanswered.is_error, Some(true));
     let text = serde_json::to_string(&unanswered.content).expect("content JSON");
     assert!(text.contains("has not answered"), "{text}");
@@ -5776,7 +10874,7 @@ fn an_unanswered_prompt_ends_the_turn_without_reading_as_a_denial() {
         })
     );
 
-    let denied = terminal_consent_call_result("approval_denied");
+    let denied = terminal_consent_call_result("approval_denied", false);
     assert_eq!(denied.is_error, Some(true));
     assert_eq!(
         denied.structured_content.expect("terminal consent signal")["terminalConsent"]["code"],
@@ -5907,6 +11005,128 @@ fn failure_of(output: &Output) -> String {
         String::from_utf8_lossy(&output.stdout)
     );
     String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// A turn opened a journey planner with `open_tab`, in a tab of its own, for the third time
+/// running: there neither a cookie notice's pause nor the planner's prompt can happen, though its
+/// run instructions say to work in the chat's own tab and open a tab of its own only to keep a
+/// second page open (a local test, Nov 7). A turn's first open_tab, before any step of it acted in
+/// the chat's own tab, opens its page there, as navigate does, and says so; reading the page first
+/// does not count. Once the turn has used that tab, open_tab opens a tab of Octo's own.
+#[test]
+fn a_turns_first_open_tab_opens_its_page_in_the_chats_own_tab() {
+    let fixture = EmbeddedControllerFixture::new();
+    fixture.prepare_routine_start("page-target");
+    fixture.forget_chat_tab_use();
+    let tabs_before = fixture.browser_tabs();
+    payload_of(&fixture.call("safe", "GET", "/v1/snapshot", None));
+    let first = payload_of(&fixture.call(
+        "safe",
+        "POST",
+        "/v1/tabs/open",
+        Some(&json!({ "url": "https://example.test/planner" }).to_string()),
+    ));
+    assert!(first.get("openedTab").is_none(), "{first}");
+    assert!(first.get("tabId").is_none(), "{first}");
+    assert!(
+        first["message"].as_str().unwrap_or_default().contains(
+            "This turn's first page opened in the chat's own tab, not in a new one: open_tab opens a tab of Octo's own only to keep a second page open at the same time."
+        ),
+        "{first}"
+    );
+    assert_eq!(first["activity"]["step"], "navigate", "{first}");
+    assert_eq!(fixture.browser_tabs(), tabs_before, "a tab was opened");
+    assert!(
+        fixture
+            .approval_dir
+            .join(CHAT_TAB_USED_FIXTURE_FILE)
+            .exists(),
+        "the chat's tab was not marked used"
+    );
+
+    let second = fixture.open_tab("https://example.test/hours");
+    assert_eq!(second["openedTab"], true, "{second}");
+    let tab_id = second["tabId"].as_str().expect("Octo's own tab");
+    assert_eq!(
+        fixture.tab_record()["tabs"]
+            .as_array()
+            .expect("tabs")
+            .iter()
+            .map(|tab| tab["tabId"].as_str().unwrap_or_default())
+            .collect::<Vec<_>>(),
+        vec![tab_id]
+    );
+    assert!(
+        !second["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("first page"),
+        "{second}"
+    );
+}
+
+/// A guessed address, or a page that is gone: the site answers 404 or 410 for
+/// the page a navigate or open_tab loads, which Details read as opened. The
+/// step fails instead, saying the address has no page and where to look, as
+/// an error result whose step names the site it tried (Details:
+/// "Tried opening <site>", not done), and never as the browser going away.
+/// The tab open_tab opened for it closes again. Any other answer is the
+/// step's page.
+#[test]
+fn an_address_with_no_page_fails_its_navigate_and_open_tab() {
+    const NO_PAGE: &str =
+        "This address has no page. Go on in this turn as \"Finding a page\" says.";
+    let arguments = json!({ "url": "https://example.test/reviews/guessed" });
+    let body = arguments.to_string();
+    for status in ["404", "410"] {
+        let mode = format!("answers-{status}");
+        let fixture = EmbeddedControllerFixture::new();
+        fixture.prepare_routine_start("page-target");
+        for (path, tool) in [("/v1/navigate", "navigate"), ("/v1/tabs/open", "open_tab")] {
+            let output = fixture.call(&mode, "POST", path, Some(&body));
+            let stderr = failure_of(&output);
+            assert!(stderr.contains(NO_PAGE), "{mode} {tool}: {stderr}");
+            assert_eq!(output.status.code(), Some(1), "{mode} {tool}: {stderr}");
+            assert!(
+                output.stdout.is_empty(),
+                "{mode} {tool}: nothing was allowed or read"
+            );
+            let error = controller_failure(output.status, &output.stderr, &output.stdout);
+            let result = failed_call_result(&error);
+            assert_eq!(result.is_error, Some(true), "{mode} {tool}");
+            let text = &result.content[0].as_text().expect("text content").text;
+            assert!(text.contains(NO_PAGE), "{mode} {tool}: {text}");
+            assert_eq!(
+                crate::shared_browser_activity::browser_step_facts(
+                    tool,
+                    Some(&arguments),
+                    result.structured_content.as_ref(),
+                    None,
+                    &mut None,
+                ),
+                Some(json!({ "step": tool, "host": "example.test" })),
+                "{mode} {tool}"
+            );
+        }
+        assert!(
+            fixture.browser_tabs().is_empty(),
+            "{mode}: the tab closed again"
+        );
+        assert_eq!(fixture.tab_record()["tabs"], json!([]), "{mode}");
+        assert_eq!(
+            fixture.tab_record()["currentTabId"],
+            JsonValue::Null,
+            "{mode}"
+        );
+    }
+    let fixture = EmbeddedControllerFixture::new();
+    fixture.prepare_routine_start("page-target");
+    let opened = payload_of(&fixture.call("answers-200", "POST", "/v1/navigate", Some(&body)));
+    assert_eq!(opened["url"], "https://example.test/reviews/guessed");
+    assert_eq!(opened["activity"]["step"], "navigate");
+    let tab = payload_of(&fixture.call("answers-200", "POST", "/v1/tabs/open", Some(&body)));
+    assert_eq!(tab["openedTab"], true);
+    assert_eq!(fixture.browser_tabs().len(), 1);
 }
 
 #[test]
@@ -6260,6 +11480,7 @@ async fn a_run_keeps_the_last_runs_approvals_only_when_it_continues_that_run_for
             page,
             "Octo",
             continues,
+            &[],
             cancel_signal.clone(),
             Duration::from_secs(60),
         )
@@ -6284,7 +11505,7 @@ async fn a_run_keeps_the_last_runs_approvals_only_when_it_continues_that_run_for
     end(run);
     assert!(state().is_none(), "the run's own records are revoked");
 
-    // Let AI continue names that run: the new run starts with its grants,
+    // Let Octo continue names that run: the new run starts with its grants,
     // bound to the new run.
     let second = Uuid::new_v4();
     let run = acquire(second, person, "page-target", Some(first));
@@ -6365,6 +11586,7 @@ async fn let_ai_continue_keeps_the_site_the_person_approved_and_a_fresh_turn_ask
             "page-target",
             "Octo",
             continues,
+            &[],
             cancel_signal.clone(),
             Duration::from_secs(60),
         )
@@ -6393,7 +11615,7 @@ async fn let_ai_continue_keeps_the_site_the_person_approved_and_a_fresh_turn_ask
     assert_eq!(requests.len(), 1);
     end(run);
 
-    // Let AI continue: the approved site opens without asking again.
+    // Let Octo continue: the approved site opens without asking again.
     let run = acquire(Uuid::new_v4(), Some(first));
     let (page, requests) = navigate("https://transport.example/tram-15", &[]);
     assert_eq!(page["url"], "https://transport.example/tram-15");
@@ -6405,6 +11627,143 @@ async fn let_ai_continue_keeps_the_site_the_person_approved_and_a_fresh_turn_ask
     let (_, requests) = navigate("https://transport.example/tram-15", &["allow_origin"]);
     assert_eq!(requests.len(), 1);
     end(run);
+}
+
+/// A page a run opened only as a step's time ran out is refused for the rest
+/// of that request: the run that carries it on after a pause (Let Octo
+/// continue, which names the run and no card) starts with it, and so does the
+/// next one in that chain. A follow-up message's card turn, which names the
+/// run too, a fresh turn, and the chat's later turns start without it, and the
+/// chat's ten-minute record of sites that did not answer never holds it. A
+/// turn read a tourism site at 20 seconds, paused on its cookie notice, and
+/// once let continue opened the same page again, 20 seconds more.
+#[tokio::test]
+async fn a_page_opened_late_is_refused_only_in_the_run_that_carries_on_its_request() {
+    let directory = tempfile::tempdir().expect("marker tempdir");
+    let path = directory.path().join("agent-control.json");
+    let approval_dir = directory.path().join("approvals");
+    let person = Uuid::new_v4();
+    let chat = Uuid::new_v4();
+    let late = "a".repeat(64);
+    let acquire = |run_id: Uuid, continues: Option<Uuid>, same_request: bool| {
+        let cancel_signal = JobCancelSignal::new();
+        let mut guard = SharedBrowserAgentControlGuard::acquire_continuing(
+            path.clone(),
+            approval_dir.clone(),
+            ApprovalStart::Routine,
+            run_id,
+            person,
+            "page-target",
+            "Octo",
+            continues,
+            &[],
+            cancel_signal.clone(),
+            Duration::from_secs(60),
+        )
+        .expect("acquire run");
+        guard.start_chat_records(Some(chat), unix_time_millis(), &[], &[], same_request);
+        (guard, cancel_signal)
+    };
+    let end = |(guard, cancel_signal): (SharedBrowserAgentControlGuard, JobCancelSignal)| {
+        cancel_signal.confirm_shared_browser_shutdown();
+        drop(guard);
+    };
+    let record = || -> Option<JsonValue> {
+        std::fs::read(approval_dir.join("unanswered.json"))
+            .ok()
+            .map(|bytes| serde_json::from_slice(&bytes).expect("record JSON"))
+    };
+    // What the controller script writes once a navigate's page is read only
+    // as its time ran out: the run's own record, bound to the run.
+    let open_late = || {
+        let marker: JsonValue =
+            serde_json::from_slice(&std::fs::read(&path).expect("marker")).expect("marker JSON");
+        let mut written = record().unwrap_or_else(|| {
+            json!({
+                "version": 1,
+                "ownerId": marker["ownerId"],
+                "runId": marker["runId"],
+                "initiatorUserId": marker["initiatorUserId"],
+                "browserPageId": marker["browserPageId"],
+                "addresses": [],
+            })
+        });
+        written["openedLate"] = json!([late]);
+        let record_path = approval_dir.join("unanswered.json");
+        std::fs::write(
+            &record_path,
+            serde_json::to_vec(&written).expect("record JSON"),
+        )
+        .expect("write record");
+        #[cfg(unix)]
+        std::fs::set_permissions(&record_path, std::fs::Permissions::from_mode(0o600))
+            .expect("protect record");
+    };
+
+    // The turn opens a page late, then pauses for the person: the run ends.
+    let first = Uuid::new_v4();
+    let run = acquire(first, None, false);
+    open_late();
+    end(run);
+    assert!(record().is_none(), "the run's own records are revoked");
+
+    // Let Octo continue carries on that request: its record refuses the page,
+    // bound to the new run, and keeps no address as one that did not answer.
+    let second = Uuid::new_v4();
+    let run = acquire(second, Some(first), true);
+    let carried = record().expect("the continued run's record");
+    assert_eq!(carried["openedLate"], json!([late]));
+    assert_eq!(carried["addresses"], json!([]));
+    assert_eq!(carried["runId"], second.to_string());
+    end(run);
+
+    // It pauses again, and the next Let Octo continue still refuses the page.
+    let third = Uuid::new_v4();
+    let run = acquire(third, Some(second), true);
+    assert_eq!(
+        record().expect("the chain's record")["openedLate"],
+        json!([late])
+    );
+    end(run);
+
+    // A follow-up message's turn names the run it goes on from, with its
+    // grants, but carries on a request of its own: nothing is refused.
+    let run = acquire(Uuid::new_v4(), Some(third), false);
+    assert!(record().is_none(), "{:?}", record());
+    end(run);
+
+    // Nor in the chat's later turns: the page was never kept as a site that
+    // did not answer.
+    let fresh = Uuid::new_v4();
+    let run = acquire(fresh, None, false);
+    open_late();
+    end(run);
+    let run = acquire(Uuid::new_v4(), None, false);
+    assert!(record().is_none(), "{:?}", record());
+    end(run);
+    assert!(unanswered_addresses_of(&approval_dir, chat, unix_time_millis()).is_empty());
+}
+
+/// Let Octo continue carries on the request of the run it names; a follow-up
+/// message's card turn names a run too, but carries on its own card.
+#[test]
+fn only_let_octo_continue_carries_on_the_request_of_the_run_it_names() {
+    let run = Uuid::new_v4().to_string();
+    assert!(continues_same_request_from_payload(
+        &json!({ "metadata": { "browserContinuesRunId": run } })
+    ));
+    assert!(continues_same_request_from_payload(
+        &json!({ "metadata": { "browserContinuesRunId": run, "browserRequestOf": " " } })
+    ));
+    for payload in [
+        json!({}),
+        json!({ "metadata": {} }),
+        json!({ "metadata": { "browserContinuesRunId": "not-a-run" } }),
+        json!({ "metadata": { "browserRequestOf": "job:card" } }),
+        json!({ "metadata": { "browserContinuesRunId": run, "browserRequestOf": "job:card" } }),
+    ] {
+        assert!(!continues_same_request_from_payload(&payload), "{payload}");
+    }
 }
 
 #[test]
@@ -6427,6 +11786,11 @@ fn the_continued_run_is_read_from_studio_metadata_and_nothing_else_names_one() {
     }
 }
 
+/// What a step Octo's own tabs do not take answers: where to take it instead.
+const OWN_TAB_STEP_WORDS: &str = "Octo's own tabs don't take this step, so nothing was done there. Open this page in the chat's own tab with navigate (its tabId is the one list_tabs shows opened by the person) and take the step there; the browser asks the person as usual.";
+/// What a step with a named risk in Octo's own tabs answers: it is the person's.
+const OWN_TAB_READING_WORDS: &str = "Octo's own tabs are for reading, so this step was not performed there. Leave it to the person, or take it on the page they chose when they asked for it.";
+
 #[test]
 fn octos_tabs_are_for_reading_and_refuse_every_other_step_before_any_prompt() {
     let fixture = EmbeddedControllerFixture::new();
@@ -6440,17 +11804,51 @@ fn octos_tabs_are_for_reading_and_refuse_every_other_step_before_any_prompt() {
             .to_string()
     };
 
-    for (mode, path, extra) in [
-        ("form-submit-input", "/v1/click", json!({})),
-        ("save-button", "/v1/click", json!({})),
-        ("export-link", "/v1/click", json!({})),
-        ("invite-button", "/v1/click", json!({})),
+    // A step with no named risk (a form post, a commit button, a search sent
+    // by typing, an activation key) is sent to the chat's own tab, where the
+    // browser asks the person as usual: a turn that read a journey planner in
+    // its own tab stopped at the planner's button and never ran it. A named
+    // risk (a download, an access change, a key change) stays the person's,
+    // in the words it had.
+    for (mode, path, extra, words) in [
+        (
+            "form-submit-input",
+            "/v1/click",
+            json!({}),
+            OWN_TAB_STEP_WORDS,
+        ),
+        ("save-button", "/v1/click", json!({}), OWN_TAB_STEP_WORDS),
         (
             "safe",
             "/v1/type",
             json!({ "text": "hotels near the station", "submit": true }),
+            OWN_TAB_STEP_WORDS,
         ),
-        ("safe", "/v1/press", json!({ "key": "Enter" })),
+        (
+            "safe",
+            "/v1/press",
+            json!({ "key": "Enter" }),
+            OWN_TAB_STEP_WORDS,
+        ),
+        ("export-link", "/v1/click", json!({}), OWN_TAB_READING_WORDS),
+        (
+            "invite-button",
+            "/v1/click",
+            json!({}),
+            OWN_TAB_READING_WORDS,
+        ),
+        (
+            "generate-key",
+            "/v1/click",
+            json!({}),
+            OWN_TAB_READING_WORDS,
+        ),
+        (
+            "invite-button",
+            "/v1/press",
+            json!({ "key": "Enter" }),
+            OWN_TAB_READING_WORDS,
+        ),
     ] {
         let snapshot_id = snapshot_in(mode);
         let mut body = json!({ "index": 0, "snapshotId": snapshot_id });
@@ -6460,7 +11858,13 @@ fn octos_tabs_are_for_reading_and_refuse_every_other_step_before_any_prompt() {
         let (output, requests) =
             fixture.call_deciding(mode, "POST", path, Some(&body.to_string()), &["allow_once"]);
         let error = failure_of(&output);
-        assert!(error.contains("for reading"), "{mode} {path}: {error}");
+        assert!(error.contains(words), "{mode} {path}: {error}");
+        let other = if words == OWN_TAB_STEP_WORDS {
+            OWN_TAB_READING_WORDS
+        } else {
+            OWN_TAB_STEP_WORDS
+        };
+        assert!(!error.contains(other), "{mode} {path}: {error}");
         assert!(requests.is_empty(), "{mode} {path} asked: {requests:?}");
     }
     assert!(
@@ -6475,13 +11879,23 @@ fn octos_tabs_are_for_reading_and_refuse_every_other_step_before_any_prompt() {
         Some(&json!({ "indices": [0], "snapshotId": snapshot_id }).to_string()),
     ));
     assert!(human_input.contains("for reading"), "{human_input}");
+    // A sign-in or form found while reading stops there. A cookie notice is
+    // never the person's step, so the turn is never sent to move the person's
+    // page to pause on one.
+    assert!(!human_input.contains("cookie notice"), "{human_input}");
+    assert!(!human_input.contains("select_tab"), "{human_input}");
+    assert!(
+        human_input.contains("Stop at a sign-in or form and tell the person."),
+        "{human_input}"
+    );
     let risky = failure_of(&fixture.call(
         "safe",
         "POST",
         "/v1/navigate",
         Some(r#"{"url":"https://example.test/logout"}"#),
     ));
-    assert!(risky.contains("for reading"), "{risky}");
+    // A risky address is left to the person, in the words it had.
+    assert!(risky.contains(OWN_TAB_READING_WORDS), "{risky}");
 
     // Reading steps still run there: typing that does not submit, a plain click.
     let typed = payload_of(
@@ -6504,9 +11918,78 @@ fn octos_tabs_are_for_reading_and_refuse_every_other_step_before_any_prompt() {
     ));
 }
 
+#[tokio::test]
+async fn shared_browser_has_no_curated_site_bans_and_ignores_retired_defaults() {
+    let fixture = EmbeddedControllerFixture::new();
+    let navigate = |url: &str| {
+        fixture.call(
+            "safe",
+            "POST",
+            "/v1/navigate",
+            Some(&json!({ "url": url }).to_string()),
+        )
+    };
+    let urls = [
+        "https://www.booking.com/hotel/fixture.html",
+        "https://runrepeat.com/review",
+        "https://www.google.com/search?q=reviews",
+        "https://www.nike.com/shoes",
+        "https://web.archive.org/web/2026/https://www.booking.com/",
+        "https://www-booking-com.translate.goog/hotel",
+    ];
+    // Domain-policy assertions use addresses supplied by the task, through the real chat record.
+    let run = chat_browser_run_given(
+        &fixture,
+        Uuid::new_v4(),
+        json!({ "prompt_text": format!("Read these pages: {}", urls.join(" ")) }),
+    );
+    for url in urls {
+        payload_of(&navigate(url));
+    }
+    assert!(
+        failure_of(&navigate("https://www.nike.com/not-given"))
+            .contains("only addresses it was given")
+    );
+    for retired in [
+        include_str!("jobs/legacy/web-research-link-only-v1.json"),
+        include_str!("jobs/legacy/web-research-link-only-v2.json"),
+        include_str!("jobs/legacy/web-research-link-only-v3.json"),
+    ] {
+        fixture.write_space_link_only(&format!("\n{retired}\n"));
+        payload_of(&navigate("https://www.booking.com/hotel/fixture.html"));
+    }
+    // Minimal custom policies retain the generic wrapper handling they previously inherited.
+    fixture.write_space_link_only(
+        &json!({"schema": "instafy.link-only-sites@1", "sites": [{"name": "Booking.com", "match": ["booking.com"]}]}).to_string(),
+    );
+    for url in [
+        "https://www.booking.com/hotel/fixture.html",
+        "https://web.archive.org/web/2026/https://www.booking.com/",
+        "https://www-booking-com.translate.goog/hotel",
+    ] {
+        assert!(failure_of(&navigate(url)).contains("Booking.com"), "{url}");
+    }
+    let edited = include_str!("jobs/legacy/web-research-link-only-v3.json").replace(
+        "\"reviewed\": \"2026-10-27\"",
+        "\"reviewed\": \"2026-11-07\"",
+    );
+    assert_ne!(
+        edited,
+        include_str!("jobs/legacy/web-research-link-only-v3.json")
+    );
+    fixture.write_space_link_only(&edited);
+    assert!(
+        failure_of(&navigate("https://www.booking.com/hotel/fixture.html"))
+            .contains("Booking.com is link-only")
+    );
+    fixture.write_space_link_only(LINK_ONLY_SITES_DATA);
+    payload_of(&navigate("https://www.booking.com/hotel/fixture.html"));
+    end_chat_browser_run(run);
+}
+
 #[test]
 fn octos_tab_that_moved_itself_onto_a_link_only_site_is_not_read() {
-    let fixture = EmbeddedControllerFixture::new();
+    let fixture = EmbeddedControllerFixture::new().with_site_policy();
     fixture.prepare_routine_start("page-target");
     let tab_id = fixture.open_tab("https://example.test/report")["tabId"]
         .as_str()
@@ -6549,7 +12032,7 @@ fn octos_tab_that_moved_itself_onto_a_link_only_site_is_not_read() {
 
 #[test]
 fn octos_tabs_never_open_a_link_only_site() {
-    let fixture = EmbeddedControllerFixture::new();
+    let fixture = EmbeddedControllerFixture::new().with_site_policy();
     fixture.prepare_routine_start("page-target");
     let refused = failure_of(&fixture.call(
         "safe",
@@ -6707,17 +12190,6 @@ fn tab_tools_map_to_bounded_controller_requests() {
         )
         .is_err()
     );
-    assert!(parse_request_args(&strings(&["request", "GET", "/v1/tabs"])).is_ok());
-    assert!(
-        parse_request_args(&strings(&[
-            "request",
-            "POST",
-            "/v1/tabs/open",
-            r#"{"url":"https://example.test/"}"#
-        ]))
-        .is_ok()
-    );
-    assert!(parse_request_args(&strings(&["request", "POST", "/v1/tabs/new", "{}"])).is_err());
 }
 
 #[test]
@@ -6876,6 +12348,543 @@ async fn the_end_of_a_run_closes_octos_tabs_apart_from_those_the_person_kept() {
     );
     drop(guard);
     assert!(requests.lock().expect("requests").is_empty());
+}
+
+/// A loopback stand-in for Chromium's DevTools HTTP endpoint whose tab list
+/// (`/json/list`) shows the run's page at `run_page_url`; every other request
+/// succeeds. It records the request line of every connection.
+fn devtools_listing_run_page(run_page_url: &str) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+    devtools_listing(json!([
+        { "id": "TAB-OTHER-CHAT", "type": "page", "url": "https://roborock.example/" },
+        { "id": "page-target", "type": "page", "url": run_page_url },
+        { "id": "TAB-A", "type": "page", "url": "https://metro.example/maps" },
+        { "id": "TAB-B", "type": "page", "url": "https://trams.example/planner" }
+    ]))
+}
+
+/// A loopback DevTools endpoint that lists these tabs, and records each
+/// request it answers.
+fn devtools_listing(list: JsonValue) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("fake devtools");
+    let port = listener.local_addr().expect("fake devtools address").port();
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&requests);
+    let list = list.to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut line = String::new();
+            let mut reader = BufReader::new(stream.try_clone().expect("stream"));
+            if reader.read_line(&mut line).is_err() {
+                continue;
+            }
+            let line = line.trim().to_string();
+            let body = if line.starts_with("GET /json/list ") {
+                list.clone()
+            } else {
+                String::new()
+            };
+            seen.lock().expect("requests").push(line);
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    (port, requests)
+}
+
+/// A browser turn that read only in its own tabs, while the chat's own tab
+/// (the run's page) stayed blank: the tab it worked in last stays open as the
+/// chat's page, untouched (a cookie banner it refused stays refused), and
+/// comes to the front. Without this, every tab Octo read closed and Chromium
+/// showed its neighbour, another chat's page.
+///
+/// The chat tab record names that tab with its run, and outlives the run, so
+/// Studio finds the chat's page after a reload, on another device or for
+/// another member too, not only in a page that watched the turn.
+#[tokio::test]
+async fn a_run_that_read_only_in_its_own_tabs_leaves_the_last_one_as_the_chats_page() {
+    let directory = tempfile::tempdir().expect("marker tempdir");
+    let approval_dir = directory.path().join("approvals");
+    let chat_tabs = || -> JsonValue {
+        serde_json::from_slice(
+            &std::fs::read(approval_dir.join("chat-tabs.json")).expect("chat tabs"),
+        )
+        .expect("chat tabs JSON")
+    };
+    let end_run = |run_page_url: &str, current: JsonValue| {
+        let (port, requests) = devtools_listing_run_page(run_page_url);
+        let cancel_signal = JobCancelSignal::new();
+        let run_id = Uuid::new_v4();
+        let mut guard = SharedBrowserAgentControlGuard::acquire_with_path(
+            directory.path().join("agent-control.json"),
+            approval_dir.clone(),
+            ApprovalStart::Routine,
+            run_id,
+            Uuid::new_v4(),
+            "page-target",
+            "Octo",
+            cancel_signal.clone(),
+            Duration::from_secs(60),
+        )
+        .expect("acquire run");
+        guard.cdp_base = Some(("127.0.0.1".to_string(), port));
+        write_run_record(
+            &approval_dir,
+            "tabs.json",
+            &guard,
+            json!({
+                "currentTabId": current,
+                "tabs": [
+                    { "tabId": "TAB-A", "approvedOrigins": [] },
+                    { "tabId": "TAB-B", "approvedOrigins": [] }
+                ]
+            }),
+        );
+        cancel_signal.confirm_shared_browser_shutdown();
+        drop(guard);
+        let seen = requests.lock().expect("requests").clone();
+        (seen, run_id)
+    };
+
+    // Octo worked in tab B last: it stays, A closes, and B comes to the front.
+    let (seen, first) = end_run("about:blank", json!("TAB-B"));
+    assert_eq!(
+        seen,
+        strings(&[
+            "GET /json/list HTTP/1.1",
+            "GET /json/close/TAB-A HTTP/1.1",
+            "GET /json/activate/TAB-B HTTP/1.1",
+        ])
+    );
+    // The record names B as the page that run left its chat, and outlives the
+    // run's own records.
+    assert_eq!(
+        chat_tabs(),
+        json!({ "version": 1, "tabs": [{ "tabId": "TAB-B", "runId": first.to_string() }] })
+    );
+    assert!(!approval_dir.join("tabs.json").exists());
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::metadata(approval_dir.join("chat-tabs.json"))
+            .expect("chat tabs")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    // Back on the chat's own page at the end: the newest of its tabs stays,
+    // and the record names it for this run, the latest one for that tab.
+    let (seen, second) = end_run("chrome://newtab/", JsonValue::Null);
+    assert_eq!(
+        seen,
+        strings(&[
+            "GET /json/list HTTP/1.1",
+            "GET /json/close/TAB-A HTTP/1.1",
+            "GET /json/activate/TAB-B HTTP/1.1",
+        ])
+    );
+    assert_eq!(
+        chat_tabs(),
+        json!({ "version": 1, "tabs": [{ "tabId": "TAB-B", "runId": second.to_string() }] })
+    );
+    // The chat's page shows a page of its own, and Octo went back to it at
+    // the end: every tab of Octo's closes, and that page comes to the front,
+    // never the neighbour Chromium would show. Nothing is added to the record.
+    let (seen, _) = end_run(
+        "https://www.visitlisboa.example/en/places/belem",
+        JsonValue::Null,
+    );
+    assert_eq!(
+        seen,
+        strings(&[
+            "GET /json/list HTTP/1.1",
+            "GET /json/close/TAB-A HTTP/1.1",
+            "GET /json/close/TAB-B HTTP/1.1",
+            "GET /json/activate/page-target HTTP/1.1",
+        ])
+    );
+    assert_eq!(
+        chat_tabs(),
+        json!({ "version": 1, "tabs": [{ "tabId": "TAB-B", "runId": second.to_string() }] })
+    );
+}
+
+/// A browser turn that read the chat's own page, then went on in a tab of
+/// its own and read there last (local test, Oct 30: Visit Porto's search in
+/// the chat's tab, then Metro do Porto in Octo's tab 2). The page the person
+/// is left with is the one Octo read last: that tab stays as the chat's page
+/// and comes to the front, although the chat's own tab shows a page. Before,
+/// it closed, and the chat went back to the older page.
+#[tokio::test]
+async fn a_run_that_read_last_in_its_own_tab_leaves_that_tab_as_the_chats_page() {
+    let directory = tempfile::tempdir().expect("marker tempdir");
+    let approval_dir = directory.path().join("approvals");
+    let (port, requests) =
+        devtools_listing_run_page("https://www.visitporto.example/en-GB/search?q=lello");
+    let cancel_signal = JobCancelSignal::new();
+    let run_id = Uuid::new_v4();
+    let mut guard = SharedBrowserAgentControlGuard::acquire_with_path(
+        directory.path().join("agent-control.json"),
+        approval_dir.clone(),
+        ApprovalStart::Routine,
+        run_id,
+        Uuid::new_v4(),
+        "page-target",
+        "Octo",
+        cancel_signal.clone(),
+        Duration::from_secs(60),
+    )
+    .expect("acquire run");
+    guard.cdp_base = Some(("127.0.0.1".to_string(), port));
+    write_run_record(
+        &approval_dir,
+        "tabs.json",
+        &guard,
+        json!({
+            "currentTabId": "TAB-A",
+            "tabs": [
+                { "tabId": "TAB-A", "approvedOrigins": [] },
+                { "tabId": "TAB-B", "approvedOrigins": [] }
+            ]
+        }),
+    );
+    cancel_signal.confirm_shared_browser_shutdown();
+    drop(guard);
+    assert_eq!(
+        *requests.lock().expect("requests"),
+        strings(&[
+            "GET /json/list HTTP/1.1",
+            "GET /json/close/TAB-B HTTP/1.1",
+            "GET /json/activate/TAB-A HTTP/1.1",
+        ])
+    );
+    let chat_tabs: JsonValue = serde_json::from_slice(
+        &std::fs::read(approval_dir.join("chat-tabs.json")).expect("chat tabs"),
+    )
+    .expect("chat tabs JSON");
+    assert_eq!(
+        chat_tabs,
+        json!({ "version": 1, "tabs": [{ "tabId": "TAB-A", "runId": run_id.to_string() }] })
+    );
+}
+
+/// Ends a run on page `page-target` whose tab record names Octo's tabs A and
+/// B (with the sites approved in each) and the tab it acts on at the end,
+/// against a loopback DevTools endpoint that lists `list`. The requests that
+/// endpoint answered, and the run.
+fn end_run_listing(
+    approval_dir: &Path,
+    marker_path: &Path,
+    list: JsonValue,
+    current: JsonValue,
+    tab_origins: [&[&str]; 2],
+) -> (Vec<String>, Uuid) {
+    let (port, requests) = devtools_listing(list);
+    let cancel_signal = JobCancelSignal::new();
+    let run_id = Uuid::new_v4();
+    let mut guard = SharedBrowserAgentControlGuard::acquire_with_path(
+        marker_path.to_path_buf(),
+        approval_dir.to_path_buf(),
+        ApprovalStart::Routine,
+        run_id,
+        Uuid::new_v4(),
+        "page-target",
+        "Octo",
+        cancel_signal.clone(),
+        Duration::from_secs(60),
+    )
+    .expect("acquire run");
+    guard.cdp_base = Some(("127.0.0.1".to_string(), port));
+    write_run_record(
+        approval_dir,
+        "tabs.json",
+        &guard,
+        json!({
+            "currentTabId": current,
+            "tabs": [
+                { "tabId": "TAB-A", "approvedOrigins": tab_origins[0] },
+                { "tabId": "TAB-B", "approvedOrigins": tab_origins[1] }
+            ]
+        }),
+    );
+    cancel_signal.confirm_shared_browser_shutdown();
+    drop(guard);
+    let seen = requests.lock().expect("requests").clone();
+    (seen, run_id)
+}
+
+/// A turn whose last step opened a tab of Octo's that never loaded (local
+/// test, Oct 30: "Tried opening google.com") left that tab, blank or the
+/// browser's error page, as the chat's page, and the page Octo had read in the
+/// chat's own tab stopped being the chat's. A tab that shows no page is not
+/// kept: Octo's tabs close, and the chat's own page comes to the front.
+#[tokio::test]
+async fn a_tab_of_octos_whose_page_never_loaded_is_not_left_as_the_chats_page() {
+    for failed in ["chrome-error://chromewebdata/", "about:blank"] {
+        let directory = tempfile::tempdir().expect("marker tempdir");
+        let approval_dir = directory.path().join("approvals");
+        let (seen, _) = end_run_listing(
+            &approval_dir,
+            &directory.path().join("agent-control.json"),
+            json!([
+                { "id": "TAB-B", "type": "page", "url": failed },
+                { "id": "page-target", "type": "page", "url": "https://www.visitporto.example/en-GB/search?q=lello" },
+                { "id": "TAB-A", "type": "page", "url": "https://metro.example/maps" }
+            ]),
+            json!("TAB-B"),
+            [&[], &[]],
+        );
+        assert_eq!(
+            seen,
+            strings(&[
+                "GET /json/list HTTP/1.1",
+                "GET /json/close/TAB-A HTTP/1.1",
+                "GET /json/close/TAB-B HTTP/1.1",
+                "GET /json/activate/page-target HTTP/1.1",
+            ]),
+            "{failed}"
+        );
+        assert!(!approval_dir.join("chat-tabs.json").exists(), "{failed}");
+    }
+    // While the chat's own page is still blank, the newest of Octo's tabs
+    // that shows a page stays instead.
+    let directory = tempfile::tempdir().expect("marker tempdir");
+    let approval_dir = directory.path().join("approvals");
+    let (seen, run_id) = end_run_listing(
+        &approval_dir,
+        &directory.path().join("agent-control.json"),
+        json!([
+            { "id": "TAB-B", "type": "page", "url": "chrome-error://chromewebdata/" },
+            { "id": "page-target", "type": "page", "url": "about:blank" },
+            { "id": "TAB-A", "type": "page", "url": "https://metro.example/maps" }
+        ]),
+        json!("TAB-B"),
+        [&[], &[]],
+    );
+    assert_eq!(
+        seen,
+        strings(&[
+            "GET /json/list HTTP/1.1",
+            "GET /json/close/TAB-B HTTP/1.1",
+            "GET /json/activate/TAB-A HTTP/1.1",
+        ])
+    );
+    let chat_tabs: JsonValue = serde_json::from_slice(
+        &std::fs::read(approval_dir.join("chat-tabs.json")).expect("chat tabs"),
+    )
+    .expect("chat tabs JSON");
+    assert_eq!(
+        chat_tabs,
+        json!({ "version": 1, "tabs": [{ "tabId": "TAB-A", "runId": run_id.to_string() }] })
+    );
+}
+
+/// A follow-up goes on in the tab the turn left the chat (Studio's
+/// `leftByRun`, naming the run it continues). The run's approvals were tied
+/// to the run's own page, so the follow-up in the kept tab lost them: it
+/// asked again for every site, and off an attested host lost routine
+/// browsing too. It now carries routine browsing and the sites approved in
+/// that tab, never those approved on the chat's earlier page.
+#[tokio::test]
+async fn a_follow_up_in_the_tab_a_turn_left_its_chat_keeps_that_tabs_approvals() {
+    let directory = tempfile::tempdir().expect("marker tempdir");
+    let approval_dir = directory.path().join("approvals");
+    let marker_path = directory.path().join("agent-control.json");
+    let person = Uuid::new_v4();
+    let (port, _) =
+        devtools_listing_run_page("https://www.visitporto.example/en-GB/search?q=lello");
+    let acquire = |run_id: Uuid, page: &str, continues: Option<Uuid>| {
+        let cancel_signal = JobCancelSignal::new();
+        let mut guard = SharedBrowserAgentControlGuard::acquire_continuing(
+            marker_path.clone(),
+            approval_dir.clone(),
+            ApprovalStart::Ask,
+            run_id,
+            person,
+            page,
+            "Octo",
+            continues,
+            &[],
+            cancel_signal.clone(),
+            Duration::from_secs(60),
+        )
+        .expect("acquire run");
+        guard.cdp_base = Some(("127.0.0.1".to_string(), port));
+        (guard, cancel_signal)
+    };
+    let end = |(guard, cancel_signal): (SharedBrowserAgentControlGuard, JobCancelSignal)| {
+        cancel_signal.confirm_shared_browser_shutdown();
+        drop(guard);
+    };
+    let state = || -> Option<JsonValue> {
+        std::fs::read(approval_dir.join("state.json"))
+            .ok()
+            .map(|bytes| serde_json::from_slice(&bytes).expect("state JSON"))
+    };
+
+    // The turn: a site approved on the chat's page, routine browsing allowed,
+    // and the metro site approved in Octo's tab A, where it read last.
+    let first = Uuid::new_v4();
+    let run = acquire(first, "page-target", None);
+    write_run_state(
+        &marker_path,
+        &approval_dir,
+        &["https://www.visitporto.example"],
+        true,
+    );
+    write_run_record(
+        &approval_dir,
+        "tabs.json",
+        &run.0,
+        json!({
+            "currentTabId": "TAB-A",
+            "tabs": [
+                { "tabId": "TAB-A", "approvedOrigins": ["https://metro.example"] },
+                { "tabId": "TAB-B", "approvedOrigins": [] }
+            ]
+        }),
+    );
+    end(run);
+
+    // The follow-up, in tab A.
+    let run = acquire(Uuid::new_v4(), "TAB-A", Some(first));
+    let carried = state().expect("carried state");
+    assert_eq!(carried["approvedOrigins"], json!(["https://metro.example"]));
+    assert_eq!(carried["routineBrowsingAllowed"], true);
+    assert_eq!(carried["browserPageId"], "TAB-A");
+    end(run);
+
+    // Only in that tab: a run in another tab of the turn carries nothing.
+    let second = Uuid::new_v4();
+    let run = acquire(second, "page-target", None);
+    write_run_state(
+        &marker_path,
+        &approval_dir,
+        &["https://www.visitporto.example"],
+        true,
+    );
+    write_run_record(
+        &approval_dir,
+        "tabs.json",
+        &run.0,
+        json!({
+            "currentTabId": "TAB-A",
+            "tabs": [
+                { "tabId": "TAB-A", "approvedOrigins": ["https://metro.example"] },
+                { "tabId": "TAB-B", "approvedOrigins": [] }
+            ]
+        }),
+    );
+    end(run);
+    let run = acquire(Uuid::new_v4(), "TAB-B", Some(second));
+    assert!(state().is_none());
+    end(run);
+}
+
+/// Each turn that ends in a tab of Octo's keeps it as the chat's page, one
+/// more tab of the person's. As when Studio opens a tab for a chat, past 24
+/// tabs the one used least recently closes: never the kept tab, the chat's
+/// earlier page, the tab used last, or one of Octo's.
+#[tokio::test]
+async fn a_tab_kept_as_the_chats_page_makes_room_past_twenty_four_tabs() {
+    let directory = tempfile::tempdir().expect("marker tempdir");
+    let approval_dir = directory.path().join("approvals");
+    let page = |id: &str, url: &str| json!({ "id": id, "type": "page", "url": url });
+    let mut list = vec![
+        page("TAB-A", "https://metro.example/maps"),
+        page(
+            "page-target",
+            "https://www.visitporto.example/en-GB/search?q=lello",
+        ),
+        page("TAB-B", "https://trams.example/planner"),
+    ];
+    for index in 1..=23 {
+        list.push(page(
+            &format!("OLD-{index}"),
+            &format!("https://site-{index}.example/"),
+        ));
+    }
+    let (seen, _) = end_run_listing(
+        &approval_dir,
+        &directory.path().join("agent-control.json"),
+        JsonValue::Array(list.clone()),
+        json!("TAB-A"),
+        [&[], &[]],
+    );
+    // 25 tabs once B closes: the one used least recently makes room.
+    assert_eq!(
+        seen,
+        strings(&[
+            "GET /json/list HTTP/1.1",
+            "GET /json/close/TAB-B HTTP/1.1",
+            "GET /json/activate/TAB-A HTTP/1.1",
+            "GET /json/close/OLD-23 HTTP/1.1",
+        ])
+    );
+    // At 24 tabs, none closes.
+    list.pop();
+    let directory = tempfile::tempdir().expect("marker tempdir");
+    let (seen, _) = end_run_listing(
+        &directory.path().join("approvals"),
+        &directory.path().join("agent-control.json"),
+        JsonValue::Array(list),
+        json!("TAB-A"),
+        [&[], &[]],
+    );
+    assert_eq!(
+        seen,
+        strings(&[
+            "GET /json/list HTTP/1.1",
+            "GET /json/close/TAB-B HTTP/1.1",
+            "GET /json/activate/TAB-A HTTP/1.1",
+        ])
+    );
+}
+
+/// The record of the pages earlier runs left their chats (`chat-tabs.json`)
+/// outlives the runs, so a later run's controller works beside it.
+#[test]
+fn a_run_works_beside_the_record_of_pages_earlier_runs_left_their_chats() {
+    let fixture = EmbeddedControllerFixture::new();
+    fixture.prepare_routine_start("page-target");
+    record_tab_left_for_chat(&fixture.approval_dir, "TAB-EARLIER", Uuid::new_v4()).expect("record");
+    payload_of(&fixture.call("safe", "GET", "/v1/snapshot", None));
+}
+
+/// The chat tab record is bounded, newest last, and one that cannot be read
+/// safely names no tab.
+#[test]
+fn the_chat_tab_record_keeps_the_newest_tabs() {
+    let directory = tempfile::tempdir().expect("approval tempdir");
+    let approval_dir = directory.path().join("approvals");
+    prepare_clean_approval_directory(&approval_dir).expect("approval directory");
+    let runs: Vec<Uuid> = (0..MAX_CHAT_TABS + 2).map(|_| Uuid::new_v4()).collect();
+    for (index, run_id) in runs.iter().enumerate() {
+        record_tab_left_for_chat(&approval_dir, &format!("TAB-{index}"), *run_id).expect("record");
+    }
+    let entries = read_chat_tabs(&approval_dir);
+    assert_eq!(entries.len(), MAX_CHAT_TABS);
+    assert_eq!(entries.first(), Some(&("TAB-2".to_string(), runs[2])));
+    assert_eq!(
+        entries.last(),
+        Some(&(
+            format!("TAB-{}", MAX_CHAT_TABS + 1),
+            runs[MAX_CHAT_TABS + 1]
+        ))
+    );
+    std::fs::write(
+        approval_dir.join("chat-tabs.json"),
+        br#"{"version":1,"tabs":[{"tabId":"TAB-1","runId":"not-a-run"}]}"#,
+    )
+    .expect("write");
+    assert!(read_chat_tabs(&approval_dir).is_empty());
+    assert!(record_tab_left_for_chat(&approval_dir, "../TAB", runs[0]).is_err());
 }
 
 // Hardening of Octo's tabs: the link-only guard in every tab Octo drives,
@@ -7065,7 +13074,7 @@ fn each_of_octos_tabs_keeps_one_label_in_prompts_and_list_tabs_while_it_is_open(
 
 #[test]
 fn octo_never_opens_or_reads_a_link_only_site_on_the_page_the_person_chose() {
-    let fixture = EmbeddedControllerFixture::new();
+    let fixture = EmbeddedControllerFixture::new().with_site_policy();
     let decisions = ["allow_origin", "allow_once", "allow_once"];
     for url in [
         "https://www.booking.com/hotel/fixture.html",
@@ -7154,6 +13163,50 @@ fn octo_never_opens_or_reads_a_link_only_site_on_the_page_the_person_chose() {
         !fixture.action_log().contains("booking"),
         "{}",
         fixture.action_log()
+    );
+}
+
+/// A local test, Nov 1: a comparison's browser turn read the maker's home page,
+/// tried a search engine for reviews, and replied 3.7 s after the refusal,
+/// which said only "Give the person the plain link". A refused address ends
+/// that address, not the task: the refusal sends the turn on as the browser
+/// skill's "Finding a page" says, and gives the person the link only when they
+/// asked for that site. Nothing is opened or asked, the refusal does not end
+/// the run, and the next source opens in the same run.
+#[test]
+fn a_refused_search_the_turn_chose_goes_on_to_the_next_source() {
+    let fixture = EmbeddedControllerFixture::new().with_site_policy();
+    fixture.prepare_routine_start("page-target");
+    let (refused, requests) = fixture.call_deciding(
+        "safe",
+        "POST",
+        "/v1/navigate",
+        Some(&json!({ "url": "https://www.google.com/search?q=laptop+13+review" }).to_string()),
+        &[],
+    );
+    let error = failure_of(&refused);
+    for words in [
+        "is link-only: Octo never opens it, in any tab. Nothing was opened.",
+        "Go on in this turn as \"Finding a page\" says. Give the person this link only if they asked for this site",
+        "Send page to Octo",
+    ] {
+        assert!(error.contains(words), "{words}: {error}");
+    }
+    assert!(!error.contains("Give the person the plain link"), "{error}");
+    assert!(!error.contains("_non_retryable"), "{error}");
+    assert!(requests.is_empty(), "the refusal asked: {requests:?}");
+
+    let (next, requests) = fixture.call_deciding(
+        "safe",
+        "POST",
+        "/v1/navigate",
+        Some(&json!({ "url": "https://example.test/reviews/laptop-13" }).to_string()),
+        &[],
+    );
+    assert!(requests.is_empty(), "{requests:?}");
+    assert_eq!(
+        payload_of(&next)["url"],
+        "https://example.test/reviews/laptop-13"
     );
 }
 
@@ -7738,7 +13791,7 @@ impl EmbeddedControllerFixture {
 
 #[test]
 fn octo_reads_nothing_of_a_page_that_reached_a_link_only_site_while_or_before_it_was_read() {
-    let fixture = EmbeddedControllerFixture::new();
+    let fixture = EmbeddedControllerFixture::new().with_site_policy();
     fixture.prepare_routine_start("page-target");
 
     // A timed redirect to a link-only site commits while the snapshot reads
@@ -7796,7 +13849,7 @@ fn octo_reads_nothing_of_a_page_that_reached_a_link_only_site_while_or_before_it
 
 #[test]
 fn a_frame_from_a_link_only_site_inside_an_ordinary_page_does_not_fail_octos_step() {
-    let fixture = EmbeddedControllerFixture::new();
+    let fixture = EmbeddedControllerFixture::new().with_site_policy();
     fixture.prepare_routine_start("page-target");
     let click = |mode: &str| {
         let snapshot_id = fixture.snapshot_id_in(mode);
@@ -7843,7 +13896,7 @@ fn a_frame_from_a_link_only_site_inside_an_ordinary_page_does_not_fail_octos_ste
 
 #[test]
 fn a_link_only_site_is_refused_however_its_address_writes_the_host() {
-    let fixture = EmbeddedControllerFixture::new();
+    let fixture = EmbeddedControllerFixture::new().with_site_policy();
     fixture.prepare_routine_start("page-target");
     for url in [
         "https://WWW.BOOKING.COM./hotel",
@@ -7871,6 +13924,8 @@ fn a_link_only_site_is_refused_however_its_address_writes_the_host() {
 // The link-only list on every route Octo uses: the readers' shared table of
 // cases (wrappers, host spelling), and the sites a space's own copy adds.
 
+const EXPLICIT_SITE_POLICY: &str =
+    include_str!("../../browser-action-policy/test/link-only-policy.json");
 const LINK_ONLY_CASES: &str = include_str!("../../browser-action-policy/test/link-only-cases.json");
 
 impl EmbeddedControllerFixture {
@@ -7907,6 +13962,11 @@ impl EmbeddedControllerFixture {
             .env("INSTAFY_SHARED_BROWSER_FAKE_REDIRECT_URL", url)
             .env("INSTAFY_SHARED_BROWSER_FAKE_ANSWER_LINK", link);
         command.output().expect("run the answered click")
+    }
+
+    fn with_site_policy(self) -> Self {
+        self.write_space_link_only(EXPLICIT_SITE_POLICY);
+        self
     }
 
     fn write_space_link_only(&self, content: &str) {
@@ -8003,14 +14063,12 @@ fn check_link_only_case(
 #[test]
 fn every_case_in_the_readers_shared_table_is_stopped_or_let_through_at_the_redirect_hop() {
     let cases: JsonValue = serde_json::from_str(LINK_ONLY_CASES).expect("cases JSON");
-    let fixture = EmbeddedControllerFixture::new();
+    let fixture = EmbeddedControllerFixture::new().with_site_policy();
     fixture.prepare_routine_start("page-target");
     let mut authority_since = std::time::Instant::now();
     let bundled = cases["bundled"].as_array().expect("bundled cases");
     let space_cases = cases["spaceCopy"]["cases"].as_array().expect("space cases");
-    // Both kinds are in the table: sites refused and sites that load (the
-    // bundled list bars agents on every site, so a "no-reuse" one comes from
-    // the space's copy).
+    // Both kinds are in the explicit test policy table: sites refused and sites that load.
     for kind in ["no-agents", "no-reuse"] {
         assert!(
             space_cases
@@ -8024,9 +14082,17 @@ fn every_case_in_the_readers_shared_table_is_stopped_or_let_through_at_the_redir
     for case in bundled {
         check_link_only_case(&fixture, case, false, &mut authority_since);
     }
-    // With the space's copy, its additions hold too, and the bundled list
-    // still does: a copy can make a site stricter, never looser.
-    fixture.write_space_link_only(&cases["spaceCopy"]["list"].to_string());
+    // Combine explicit policy entries to exercise strictest-match behavior.
+    let mut policy: JsonValue = serde_json::from_str(EXPLICIT_SITE_POLICY).unwrap();
+    for field in ["sites", "wrappers"] {
+        if let Some(extra) = cases["spaceCopy"]["list"][field].as_array() {
+            policy[field]
+                .as_array_mut()
+                .unwrap()
+                .extend(extra.iter().cloned());
+        }
+    }
+    fixture.write_space_link_only(&policy.to_string());
     for case in space_cases {
         check_link_only_case(&fixture, case, false, &mut authority_since);
     }
@@ -8037,7 +14103,7 @@ fn every_case_in_the_readers_shared_table_is_stopped_or_let_through_at_the_redir
 
 #[test]
 fn octo_never_opens_a_translator_cache_or_archive_copy_of_a_link_only_site() {
-    let fixture = EmbeddedControllerFixture::new();
+    let fixture = EmbeddedControllerFixture::new().with_site_policy();
     fixture.prepare_routine_start("page-target");
     for (path, url, named) in [
         (
@@ -8080,7 +14146,7 @@ fn octo_never_opens_a_translator_cache_or_archive_copy_of_a_link_only_site() {
 }
 
 #[test]
-fn the_spaces_copy_of_the_list_adds_sites_and_never_removes_a_bundled_one() {
+fn the_spaces_explicit_policy_controls_its_sites_and_can_be_removed() {
     let fixture = EmbeddedControllerFixture::new();
     fixture.prepare_routine_start("page-target");
     let navigate = |url: &str| {
@@ -8094,12 +14160,14 @@ fn the_spaces_copy_of_the_list_adds_sites_and_never_removes_a_bundled_one() {
     // Without a copy, a site only a space lists is opened.
     payload_of(&navigate("https://www.shop.example/item"));
 
-    // The space's copy adds a site and a wrapper; a copy without Booking.com
-    // does not unlist it.
+    // Explicit rules apply only to the sites the workspace names.
     fixture.write_space_link_only(
         &json!({
             "schema": "instafy.link-only-sites@1",
-            "sites": [{ "name": "Example Shop", "match": ["shop.example"], "why": "terms bar AI agents" }],
+            "sites": [
+                { "name": "Example Shop", "match": ["shop.example"], "why": "workspace policy" },
+                { "name": "Booking.com", "match": ["booking.com"], "why": "workspace policy" }
+            ],
             "wrappers": [{ "name": "Example proxy", "match": ["proxy.example"], "embeds": ["subdomain"] }],
         })
         .to_string(),
@@ -8122,7 +14190,7 @@ fn the_spaces_copy_of_the_list_adds_sites_and_never_removes_a_bundled_one() {
     assert!(status.get("linkOnlyListWarnings").is_none(), "{status}");
 
     // A copy that is not a list, or not a plain file, is left out with a
-    // warning, and the bundled list still applies.
+    // warning. It does not introduce a product-level domain restriction.
     let outside = fixture.hostile_cwd.join("elsewhere.json");
     std::fs::write(
         &outside,
@@ -8146,11 +14214,7 @@ fn the_spaces_copy_of_the_list_adds_sites_and_never_removes_a_bundled_one() {
         } else {
             fixture.write_space_link_only(copy);
         }
-        let error = failure_of(&navigate("https://www.booking.com/hotel/fixture.html"));
-        assert!(
-            error.contains("Booking.com is link-only"),
-            "{copy}: {error}"
-        );
+        payload_of(&navigate("https://www.booking.com/hotel/fixture.html"));
         payload_of(&navigate("https://www.shop.example/item"));
         payload_of(&navigate("https://linked.example/"));
         let status = payload_of(&fixture.call("safe", "GET", "/v1/status", None));
@@ -8169,7 +14233,7 @@ fn the_spaces_copy_of_the_list_adds_sites_and_never_removes_a_bundled_one() {
 
 #[test]
 fn octos_step_never_loads_a_page_that_says_it_is_a_copy_of_a_link_only_site() {
-    let fixture = EmbeddedControllerFixture::new();
+    let fixture = EmbeddedControllerFixture::new().with_site_policy();
     fixture.prepare_routine_start("page-target");
     let answer = |name: &str| (format!("Fetch.continueRequest"), name.to_string());
     // A short archive address names no site; the answer's Memento header
@@ -8216,8 +14280,7 @@ fn octos_step_never_loads_a_page_that_says_it_is_a_copy_of_a_link_only_site() {
 
 #[cfg(unix)]
 #[test]
-fn a_space_copy_too_large_to_read_or_that_is_a_pipe_is_left_out_and_the_bundled_list_still_applies()
-{
+fn a_space_copy_too_large_to_read_or_that_is_a_pipe_does_not_add_restrictions() {
     let fixture = EmbeddedControllerFixture::new();
     fixture.prepare_routine_start("page-target");
     let navigate = |url: &str| {
@@ -8243,7 +14306,7 @@ fn a_space_copy_too_large_to_read_or_that_is_a_pipe_is_left_out_and_the_bundled_
             .contains("Example Shop is link-only")
     );
 
-    // Over 256 KiB, the copy is left out and the bundled list still applies.
+    // Over 256 KiB, the copy is left out without introducing domain restrictions.
     fixture.write_space_link_only(&space_copy("x".repeat(300 * 1024)));
     // A named pipe in its place is not waited on: no writer ever opens it.
     let pipe = fixture.hostile_cwd.join("link-only-pipe");
@@ -8254,11 +14317,7 @@ fn a_space_copy_too_large_to_read_or_that_is_a_pipe_is_left_out_and_the_bundled_
             std::fs::remove_file(&fixture.space_link_only).expect("remove the large copy");
             std::fs::rename(&pipe, &fixture.space_link_only).expect("put the pipe in its place");
         }
-        let error = failure_of(&navigate("https://www.booking.com/hotel/fixture.html"));
-        assert!(
-            error.contains("Booking.com is link-only"),
-            "{case}: {error}"
-        );
+        payload_of(&navigate("https://www.booking.com/hotel/fixture.html"));
         payload_of(&navigate("https://www.shop.example/item"));
         let status = payload_of(&fixture.call("safe", "GET", "/v1/status", None));
         let warnings = status["linkOnlyListWarnings"].to_string();
@@ -8268,4 +14327,1631 @@ fn a_space_copy_too_large_to_read_or_that_is_a_pipe_is_left_out_and_the_bundled_
             "{case}: {status}"
         );
     }
+}
+
+/// Live drive, Oct 28: Octo's reply quoted "net::ERR_TUNNEL_CONNECTION_FAILED",
+/// the raw text of a navigation the network did not deliver. The result now
+/// leads with a plain reason and keeps the code only in `error.details`.
+#[test]
+fn a_page_the_network_did_not_deliver_fails_with_a_plain_reason_and_the_code_only_in_details() {
+    use std::os::unix::process::ExitStatusExt;
+    // The exact stderr of that run's failed navigation.
+    let stderr = "Shared Browser command failed: page.goto: net::ERR_TUNNEL_CONNECTION_FAILED at https://roborock.com/\nCall log:\n  - navigating to \"https://roborock.com/\", waiting until \"domcontentloaded\"\n";
+    let error = controller_failure(
+        std::process::ExitStatus::from_raw(1 << 8),
+        stderr.as_bytes(),
+        b"",
+    );
+    let result = failed_tool_result(&format!("{error:#}"));
+    assert_eq!(result.is_error, Some(true));
+    let text = &result.content[0].as_text().expect("text content").text;
+    assert!(
+        text.starts_with("Instafy's browser couldn't reach that site"),
+        "{text}"
+    );
+    assert!(!text.contains("net::"), "{text}");
+    assert!(!text.contains("ERR_"), "{text}");
+    assert!(!text.contains("page.goto"), "{text}");
+    assert_eq!(
+        result.structured_content,
+        Some(json!({
+            "error": {
+                "reason": SITE_UNREACHABLE_REASON,
+                "details": "net::ERR_TUNNEL_CONNECTION_FAILED",
+            }
+        }))
+    );
+}
+
+#[test]
+fn network_codes_map_to_a_few_plain_reasons() {
+    let reason =
+        |message: &str| network_failure(message).map(|failure| (failure.reason, failure.code));
+    assert_eq!(
+        reason("page.goto: net::ERR_NAME_NOT_RESOLVED at https://nowhere.example/"),
+        Some((
+            SITE_NOT_FOUND_REASON,
+            "net::ERR_NAME_NOT_RESOLVED".to_string()
+        ))
+    );
+    assert_eq!(
+        reason("page.goto: net::ERR_CERT_DATE_INVALID at https://old.example/"),
+        Some((
+            SITE_INSECURE_REASON,
+            "net::ERR_CERT_DATE_INVALID".to_string()
+        ))
+    );
+    assert_eq!(
+        reason("net::ERR_SSL_PROTOCOL_ERROR"),
+        Some((
+            SITE_INSECURE_REASON,
+            "net::ERR_SSL_PROTOCOL_ERROR".to_string()
+        ))
+    );
+    assert_eq!(
+        reason("page.goto: net::ERR_TOO_MANY_REDIRECTS at https://loop.example/"),
+        Some((
+            SITE_REDIRECT_LOOP_REASON,
+            "net::ERR_TOO_MANY_REDIRECTS".to_string()
+        ))
+    );
+    for code in [
+        "ERR_CONNECTION_TIMED_OUT",
+        "ERR_CONNECTION_REFUSED",
+        "ERR_PROXY_CONNECTION_FAILED",
+        "ERR_ADDRESS_UNREACHABLE",
+    ] {
+        assert_eq!(
+            reason(&format!("page.goto: net::{code} at https://down.example/")),
+            Some((SITE_UNREACHABLE_REASON, format!("net::{code}"))),
+        );
+    }
+    // Not a network code: the controller's own error text stays.
+    assert_eq!(reason("page.goto: Timeout 30000ms exceeded"), None);
+    assert_eq!(reason("net::ERR_"), None);
+    assert_eq!(reason(&format!("net::ERR_{}", "X".repeat(80))), None);
+    let other = failed_tool_result("Shared Browser snapshot is stale");
+    assert_eq!(
+        other.content[0].as_text().expect("text content").text,
+        "Shared Browser snapshot is stale"
+    );
+    assert_eq!(
+        other.structured_content,
+        Some(json!({"error": {"reason": "Shared Browser snapshot is stale"}}))
+    );
+}
+
+#[test]
+fn remembers_which_chat_last_held_each_page_within_a_bound() {
+    let first = format!("PAGE_{}", Uuid::new_v4().simple());
+    let chat_a = Uuid::new_v4();
+    let chat_b = Uuid::new_v4();
+    assert!(!page_left_by_another_conversation(&first, Some(chat_a)));
+    assert!(!page_left_by_another_conversation(&first, Some(chat_a)));
+    assert!(page_left_by_another_conversation(&first, Some(chat_b)));
+    // A run with no chat neither asks nor records.
+    assert!(!page_left_by_another_conversation(&first, None));
+    assert!(page_left_by_another_conversation(&first, Some(chat_a)));
+    // Only the newest pages are kept: an old page is forgotten, not misread.
+    // (On a value of its own: the machine's memory is shared with other tests.)
+    let mut pages = PageConversations::default();
+    assert!(!pages.record(&first, chat_a));
+    for _ in 0..MAX_PAGE_CONVERSATIONS {
+        let other = format!("PAGE_{}", Uuid::new_v4().simple());
+        assert!(!pages.record(&other, Uuid::new_v4()));
+    }
+    assert!(!pages.record(&first, chat_b));
+}
+
+/// Downloads are denied in this browser, so `goto` on a file to download fails
+/// with `net::ERR_ABORTED`, as does a navigation another one replaced. The
+/// site answered both times: the reason must not say it could not be reached,
+/// nor may a code that is not about the connection.
+#[test]
+fn a_stopped_or_refused_page_load_does_not_say_the_site_was_unreachable() {
+    let aborted = network_failure("page.goto: net::ERR_ABORTED at https://example.test/report.pdf")
+        .expect("a network code");
+    assert!(
+        !aborted.reason.contains("couldn't reach"),
+        "{}",
+        aborted.reason
+    );
+    assert!(aborted.reason.contains("download"), "{}", aborted.reason);
+    assert_eq!(aborted.code, "net::ERR_ABORTED");
+    for code in [
+        "ERR_BLOCKED_BY_RESPONSE",
+        "ERR_BLOCKED_BY_CLIENT",
+        "ERR_INVALID_URL",
+        "ERR_HTTP_RESPONSE_CODE_FAILURE",
+    ] {
+        let failure = network_failure(&format!("page.goto: net::{code} at https://example.test/"))
+            .expect("a network code");
+        assert!(
+            !failure.reason.contains("couldn't reach"),
+            "{code}: {}",
+            failure.reason
+        );
+        assert!(
+            !failure.reason.contains("ERR_"),
+            "{code}: {}",
+            failure.reason
+        );
+        assert_eq!(failure.code, format!("net::{code}"));
+    }
+    // Failures of the connection itself still say so.
+    for code in [
+        "ERR_TUNNEL_CONNECTION_FAILED",
+        "ERR_CONNECTION_RESET",
+        "ERR_CONNECTION_CLOSED",
+        "ERR_EMPTY_RESPONSE",
+        "ERR_TIMED_OUT",
+        "ERR_UNSAFE_PORT",
+        "ERR_INTERNET_DISCONNECTED",
+    ] {
+        let failure = network_failure(&format!("page.goto: net::{code} at https://example.test/"))
+            .expect("a network code");
+        assert_eq!(failure.reason, SITE_UNREACHABLE_REASON, "{code}");
+    }
+}
+
+#[test]
+fn card_sites_count_only_as_plain_public_host_names() {
+    let payload = |sites: JsonValue| json!({ "metadata": { "browserCardSites": sites } });
+    assert_eq!(
+        card_site_origins_from_payload(&payload(json!([
+            "www.visitlisboa.com",
+            "carris.pt",
+            "www.visitlisboa.com"
+        ]))),
+        vec![
+            "https://www.visitlisboa.com".to_string(),
+            "https://carris.pt".to_string()
+        ]
+    );
+    // Addresses, IP literals, local names, ports, capitals and odd shapes
+    // are left out, one by one.
+    for refused in [
+        "https://example.com",
+        "example.com/path",
+        "example.com:8443",
+        "127.0.0.1",
+        "10.0.0.7",
+        "localhost",
+        "printer.local",
+        "router.home.arpa",
+        "intranet",
+        "Example.com",
+        "-bad.example.com",
+        "exa_mple.com",
+        "",
+    ] {
+        assert!(
+            card_site_origins_from_payload(&payload(json!([refused]))).is_empty(),
+            "{refused}"
+        );
+    }
+    assert!(card_site_origins_from_payload(&payload(json!([1, null, {}]))).is_empty());
+    // A list longer than a chat's cards could name counts for nothing.
+    let many: Vec<String> = (0..9).map(|n| format!("site{n}.example.com")).collect();
+    assert!(card_site_origins_from_payload(&payload(json!(many))).is_empty());
+    assert!(card_site_origins_from_payload(&json!({ "metadata": {} })).is_empty());
+}
+
+#[tokio::test]
+async fn a_run_starts_with_the_sites_of_the_cards_the_person_pressed_on_their_page() {
+    let directory = tempfile::tempdir().expect("marker tempdir");
+    let path = directory.path().join("agent-control.json");
+    let approval_dir = directory.path().join("approvals");
+    let cancel_signal = JobCancelSignal::new();
+    let card_sites = vec!["https://www.visitlisboa.com".to_string()];
+    let guard = SharedBrowserAgentControlGuard::acquire_continuing(
+        path.clone(),
+        approval_dir.clone(),
+        ApprovalStart::Ask,
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        "page-target",
+        "Octo",
+        None,
+        &card_sites,
+        cancel_signal.clone(),
+        Duration::from_secs(60),
+    )
+    .expect("acquire run");
+    let marker: JsonValue =
+        serde_json::from_slice(&std::fs::read(&path).expect("marker")).expect("marker JSON");
+    let state: JsonValue = serde_json::from_slice(
+        &std::fs::read(approval_dir.join("state.json")).expect("starting state"),
+    )
+    .expect("state JSON");
+    // The card's site is approved on the person's page, as an answered site
+    // prompt leaves it; nothing else changes: routine browsing stays off, so
+    // every step still asks as before.
+    assert_eq!(
+        state["approvedOrigins"],
+        json!(["https://www.visitlisboa.com"])
+    );
+    assert_eq!(state["routineBrowsingAllowed"], false);
+    for key in ["ownerId", "runId", "initiatorUserId", "browserPageId"] {
+        assert_eq!(state[key], marker[key], "{key}");
+    }
+    cancel_signal.confirm_shared_browser_shutdown();
+    drop(guard);
+}
+
+/// Drive, Oct 28: "Allow this browser action? The AI agent is waiting to
+/// click 'Reject all'." A cookie banner's refusal shares nothing, so it
+/// never asks, in Ask too; the same words outside a banner still do.
+#[test]
+fn a_cookie_banners_refusal_never_asks_while_the_same_words_elsewhere_still_do() {
+    for mode in ["cookie-reject", "cookie-reject-pt"] {
+        let fixture = EmbeddedControllerFixture::new();
+        let snapshot_id = fixture.snapshot_id(mode);
+        let body = json!({ "index": 0, "snapshotId": snapshot_id }).to_string();
+        let (output, requests) = fixture.run_with_decisions(
+            mode,
+            "page-target",
+            "POST",
+            "/v1/click",
+            Some(&body),
+            &["https://example.test"],
+            &[],
+        );
+        assert!(
+            output.status.success(),
+            "{mode}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(requests.is_empty(), "{mode} asked: {requests:?}");
+        assert!(
+            fixture.action_log().contains("\"type\":\"click\""),
+            "{mode}"
+        );
+    }
+    for mode in ["reject-outside-banner"] {
+        let fixture = EmbeddedControllerFixture::new();
+        let snapshot_id = fixture.snapshot_id(mode);
+        let body = json!({ "index": 0, "snapshotId": snapshot_id }).to_string();
+        let (output, requests) = fixture.run_with_decisions(
+            mode,
+            "page-target",
+            "POST",
+            "/v1/click",
+            Some(&body),
+            &["https://example.test"],
+            &[],
+        );
+        assert_eq!(requests.len(), 1, "{mode} did not ask");
+        assert_eq!(requests[0]["operation"], "click", "{mode}");
+        assert!(!output.status.success(), "{mode} ran although denied");
+    }
+}
+
+/// A cookie notice's accept is never offered: its "Accept all" button, its "aceitar e continuar"
+/// link and a "Consent" button are left out of a reading's list and counted among the controls it
+/// leaves out, so no step can target one. A turn that saw a bar's accept listed pressed it, was
+/// refused, and stopped there, saying the notice blocked its result (a local test, Nov 9). A click
+/// at the place the accept had before clicks nothing and asks nobody, in Ask, under routine
+/// browsing and on a run that starts in it. The action policy still refuses an accept a step
+/// reaches, before any prompt.
+#[test]
+fn a_cookie_notices_accept_is_never_listed_so_no_step_can_press_it() {
+    let stale = json!({ "index": 0, "snapshotId": SNAPSHOT_ID }).to_string();
+    for mode in ["cookie-accept", "cookie-accept-link", "cookie-consent"] {
+        // Ask mode, with the site approved.
+        let fixture = EmbeddedControllerFixture::new();
+        let reading = payload_of(&fixture.run(mode, "GET", "/v1/snapshot", None));
+        assert_eq!(reading["interactiveElements"], json!([]), "{mode}");
+        assert_eq!(reading["omittedControls"], 1, "{mode}");
+        let snapshot_id = reading["snapshotId"].as_str().expect("snapshot id");
+        for body in [
+            json!({ "index": 0, "snapshotId": snapshot_id }).to_string(),
+            stale.clone(),
+        ] {
+            let (output, requests) = fixture.run_with_decisions(
+                mode,
+                "page-target",
+                "POST",
+                "/v1/click",
+                Some(&body),
+                &["https://example.test"],
+                &["allow_once"],
+            );
+            assert!(!output.status.success(), "{mode} ask mode");
+            assert!(
+                requests.is_empty(),
+                "{mode} prompted in ask mode: {requests:?}"
+            );
+        }
+        assert!(
+            !fixture.action_log().contains("\"type\":\"click\""),
+            "{mode}"
+        );
+
+        // Routine browsing.
+        let fixture = EmbeddedControllerFixture::new();
+        let snapshot = fixture.routine_snapshot(mode);
+        assert_eq!(snapshot["interactiveElements"], json!([]), "{mode} routine");
+        assert_eq!(snapshot["omittedControls"], 1, "{mode} routine");
+        let body = json!({ "index": 0, "snapshotId": snapshot["snapshotId"] }).to_string();
+        let output = fixture
+            .command_for(mode, "page-target", "POST", "/v1/click", Some(&body))
+            .output()
+            .expect("refused routine step");
+        assert!(!output.status.success(), "{mode} routine");
+        assert!(
+            !fixture.approval_dir.join("request.json").exists(),
+            "{mode} routine"
+        );
+        assert!(
+            !fixture.action_log().contains("\"type\":\"click\""),
+            "{mode} routine"
+        );
+
+        // A run that starts in routine browsing.
+        let fixture = EmbeddedControllerFixture::new();
+        let snapshot_id = fixture.snapshot_id(mode);
+        fixture.prepare_routine_start("page-target");
+        let body = json!({ "index": 0, "snapshotId": snapshot_id }).to_string();
+        let (output, requests) = fixture.decide_prepared(
+            fixture.command_for(mode, "page-target", "POST", "/v1/click", Some(&body)),
+            &["allow_once"],
+        );
+        assert!(!output.status.success(), "{mode} routine start");
+        assert!(requests.is_empty(), "{mode} prompted on a routine start");
+        assert!(
+            !fixture.action_log().contains("\"type\":\"click\""),
+            "{mode} routine start"
+        );
+    }
+}
+
+/// A local test (Nov 5): a banner's "Reject" or "Reject all" was in five turns' readings and no turn pressed
+/// it; the line that told a turn to rested on the model following text. Instafy's browser now
+/// presses a banner's own refusal itself once the page settles, before Octo reads it: only beside
+/// an accept of the same banner, never the accept, its settings only to show a refusal they hold
+/// when the banner has none and the page holds them hidden with one (local tests, Nov 22), and
+/// never on a page with a sign-in field or one that may show a secret. It asks nobody, the step's
+/// activity says so (`declined: "cookies"`, which Details lists), and the reading Octo gets is the
+/// page after it.
+#[test]
+fn the_browser_declines_a_cookie_banner_itself() {
+    let fixture = EmbeddedControllerFixture::new();
+    let (output, requests) = fixture.run_with_decisions(
+        "cookie-banner",
+        "page-target",
+        "GET",
+        "/v1/snapshot",
+        None,
+        &["https://example.test"],
+        &[],
+    );
+    let reading = payload_of(&output);
+    assert!(requests.is_empty(), "declining asked: {requests:?}");
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        "0\n",
+        "only the banner's refusal was pressed"
+    );
+    assert_eq!(reading["activity"]["declined"], "cookies");
+    assert!(
+        fixture
+            .action_log()
+            .contains("\"type\":\"click\",\"label\":\"Decline cookies\""),
+        "{}",
+        fixture.action_log()
+    );
+    // A step that leaves the tab on such a page declines it too.
+    let fixture = EmbeddedControllerFixture::new();
+    fixture.prepare_authority("page-target", &["https://example.test"]);
+    let opened = payload_of(&fixture.call(
+        "cookie-banner",
+        "POST",
+        "/v1/navigate",
+        Some(r#"{"url":"https://example.test/hours"}"#),
+    ));
+    assert_eq!(opened["activity"]["declined"], "cookies");
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        "0\n"
+    );
+
+    // A banner whose own buttons hold no refusal is refused in its own settings when the page
+    // holds them hidden with one: its settings button beside its accept is pressed to show
+    // them, as opening the cookie settings, and nothing else when they show no refusal (here
+    // they show the same banner); the activity says nothing.
+    let fixture = EmbeddedControllerFixture::new();
+    let reading = payload_of(&fixture.run("cookie-banner-settings", "GET", "/v1/snapshot", None));
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        "1\n",
+        "only the banner's settings were pressed"
+    );
+    assert!(
+        fixture
+            .action_log()
+            .contains("\"type\":\"click\",\"label\":\"Open cookie settings\""),
+        "{}",
+        fixture.action_log()
+    );
+    assert!(reading["activity"].get("declined").is_none(), "{reading}");
+
+    // A banner with no refusal whose settings the page doesn't hold with one, a refusal apart
+    // from the accept, a page with a sign-in field, a page that may show a secret, a dialog
+    // about a privacy policy that never speaks of cookies (its "Decline" may close an
+    // account), and a checkout whose card fields sit in a payment provider's frame: nothing is
+    // pressed, so no settings are left open over the page, and the activity says nothing.
+    for mode in [
+        "cookie-banner-no-reject",
+        "cookie-banner-apart",
+        "cookie-banner-sign-in",
+        "cookie-banner-secret",
+        "cookie-banner-privacy",
+        "cookie-banner-payment-frame",
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        let output = fixture.run(mode, "GET", "/v1/snapshot", None);
+        let reading = payload_of(&output);
+        assert_eq!(
+            std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+            "",
+            "{mode} pressed something"
+        );
+        assert!(reading["activity"].get("declined").is_none(), "{mode}");
+    }
+
+    // A banner whose refusal took no press (its script not ready yet) is still up: the press
+    // happened, and the step does not say the banner was declined.
+    let fixture = EmbeddedControllerFixture::new();
+    let reading = payload_of(&fixture.run("cookie-banner-stays", "GET", "/v1/snapshot", None));
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        "0\n"
+    );
+    assert!(reading["activity"].get("declined").is_none(), "{reading}");
+}
+
+/// A local test (Nov 5): a click under a tourism site's consent notice waited 16.4 s and came back with
+/// Playwright's own "Timeout 15000ms exceeded … intercepts pointer events", and the turn gave up.
+/// A click whose control something outside it covers is refused at once, in words: a cookie
+/// notice the browser could not decline says so and where to go next (never that it has no
+/// reject button, which one on a sign-in page or with a reject link has), any other cover says
+/// what to do, naming what covers the control, and Playwright's call log never reaches Octo. A
+/// cover that goes within the click's short settle, such as a toast that fades, is no refusal.
+#[test]
+fn a_covered_click_is_refused_at_once_in_words() {
+    use std::time::{Duration, Instant};
+    for (mode, words) in [
+        (
+            "click-covered-by-notice",
+            "A cookie notice covers this page, and the browser could not decline it, so nothing was clicked. A site's home page, its address with no path, always opens. Go on in this turn as \"Finding a page\" says.",
+        ),
+        (
+            "click-covered",
+            "Something else on the page covers \"Show details\", so nothing was clicked. Take a fresh snapshot and try once more.",
+        ),
+        // The cover is named by its tag, role and name, so the next try can
+        // close it or wait for it to go: a planner's button the person allowed
+        // was refused as covered by "something else", and the turn gave up.
+        (
+            "click-covered-by-picker",
+            "Something else on the page covers \"Show details\" (<div role=\"dialog\"> named \"Choose a time\"), so nothing was clicked. Take a fresh snapshot and try once more.",
+        ),
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        let snapshot = fixture.routine_snapshot(mode);
+        let body = json!({ "index": 0, "snapshotId": snapshot["snapshotId"] }).to_string();
+        let started = Instant::now();
+        let output = routine_click(&fixture, mode, &body);
+        assert!(started.elapsed() < Duration::from_secs(5), "{mode} waited");
+        let stderr = failure_of(&output);
+        assert!(stderr.contains(words), "{mode}: {stderr}");
+        // The turn's findings read a cover only the browser can say from these words.
+        assert_eq!(
+            crate::shared_browser_activity::step_stop(
+                false,
+                Some(&json!({ "error": { "reason": stderr } })),
+                None
+            ),
+            Some("covered"),
+            "{mode}"
+        );
+        // A cookie notice is never the person's step: no cover's words send
+        // the turn to pause on it.
+        assert!(!stderr.contains("request_human_input"), "{stderr}");
+        assert!(!stderr.contains("Call log"), "{stderr}");
+        assert!(!stderr.contains("Timeout"), "{stderr}");
+        assert_eq!(
+            std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+            "",
+            "{mode} was clicked"
+        );
+        // Nothing was clicked, so the action feed lists no click: it would draw
+        // a pointer and a ripple on the control for a click that never came
+        // (a dogfood run, Nov 22: three refused clicks each looked made).
+        assert!(
+            !fixture.action_log().contains("\"type\":\"click\""),
+            "{mode} listed a click: {}",
+            fixture.action_log()
+        );
+    }
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot = fixture.routine_snapshot("click-cover-goes");
+    let body = json!({ "index": 0, "snapshotId": snapshot["snapshotId"] }).to_string();
+    payload_of(&routine_click(&fixture, "click-cover-goes", &body));
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        "0\n"
+    );
+    // The click that landed once the cover went is listed, once.
+    assert_eq!(
+        fixture
+            .action_log()
+            .matches(r#""type":"click","label":"Click \"Show details\"""#)
+            .count(),
+        1,
+        "{}",
+        fixture.action_log()
+    );
+}
+
+/// A scroll is a wheel at the pointer, and each command's pointer starts at the view's top-left
+/// corner. On a page that scrolls in a pane of its own, with a pinned side bar or header in that
+/// corner, the wheel went to the bar and scrolled nothing, while the reading still said to scroll
+/// down to read on (seen in a real browser, Nov 27: a 720 px wheel left such a pane at 0). The
+/// pointer is put in the middle of the view first.
+#[test]
+fn a_scroll_wheels_in_the_middle_of_the_view() {
+    let fixture = EmbeddedControllerFixture::new();
+    fixture.routine_snapshot("scroll-in-pane");
+    let output = fixture
+        .command_for_with_timeout(
+            "scroll-in-pane",
+            "page-target",
+            "POST",
+            "/v1/scroll",
+            Some(r#"{"x":0,"y":720}"#),
+            "100",
+        )
+        .output()
+        .expect("scroll");
+    payload_of(&output);
+    // The fake's view is 800 by 600.
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        "move 400 300\nwheel 0 720\n"
+    );
+}
+
+/// In the middle of the view a map that zooms, or a list at its end that keeps scrolls to itself,
+/// takes the wheel and scrolls nothing, though the page's document has room to scroll: every
+/// scroll left such a page where it was (seen in a real browser, Dec 4: a 720 px wheel over a map
+/// left the page at 0). When nothing the page tells of moved, the wheel is made once more where
+/// the page says it reaches the document: the browser's own wheel event there, with the pointer
+/// left in the middle, so that a menu in that corner does not open under it. A page whose
+/// document scrolled gets no second wheel. Neither does one whose middle shows something else
+/// though nothing scrolled (an editor or a carousel that shifts its content), nor one that drew
+/// no frame to tell by.
+#[test]
+fn a_scroll_that_moved_nothing_is_made_again_where_it_reaches_the_document() {
+    for (mode, wheels) in [
+        (
+            "scroll-taken",
+            "move 400 300\nwheel 0 720\nmouseWheel 0 720 at 799 0\n",
+        ),
+        ("scroll-document", "move 400 300\nwheel 0 720\n"),
+        ("scroll-shifted", "move 400 300\nwheel 0 720\n"),
+        ("scroll-unsettled", "move 400 300\nwheel 0 720\n"),
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        fixture.routine_snapshot(mode);
+        let output = fixture
+            .command_for_with_timeout(
+                mode,
+                "page-target",
+                "POST",
+                "/v1/scroll",
+                Some(r#"{"x":0,"y":720}"#),
+                "100",
+            )
+            .output()
+            .expect("scroll");
+        payload_of(&output);
+        assert_eq!(
+            std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+            wheels,
+            "{mode}"
+        );
+    }
+}
+
+/// The second wheel goes only to the document the first one was made in, on the site the step was
+/// approved for. A page that moves on at the wheel to another site that looks the same got it (found
+/// in a review, Dec 7: in a run that asks for each site, a site never approved scrolled 720 px), and
+/// so did a page that moved on to another document of its own. Both look as if nothing moved, as
+/// "scroll-taken" does, and neither gets a second wheel. Nor does a page whose move to another site
+/// commits while the step reads its document before that wheel: the read names the document the
+/// page left, so the step reads the page's address after it (found in a review, Dec 8: a page that
+/// set off such a move got the second wheel on a site never approved).
+#[test]
+fn a_page_that_moved_on_at_the_wheel_gets_no_second_wheel() {
+    for mode in [
+        "scroll-moved-on",
+        "scroll-reloaded",
+        "scroll-moves-on-in-check",
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        fixture.routine_snapshot(mode);
+        let output = fixture
+            .command_for_with_timeout(
+                mode,
+                "page-target",
+                "POST",
+                "/v1/scroll",
+                Some(r#"{"x":0,"y":720}"#),
+                "100",
+            )
+            .output()
+            .expect("scroll");
+        payload_of(&output);
+        assert_eq!(
+            std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+            "move 400 300\nwheel 0 720\n",
+            "{mode}"
+        );
+    }
+}
+
+/// A page that sets off a move to another site as the scroll step's pointer comes gets no wheel.
+/// The move commits while the step reads the page's document before the first wheel, and that
+/// wheel then went to the other site (found in a review, Dec 8: in a real browser, such a page's
+/// first wheel scrolled a site never approved). The step reads the page's address after that read
+/// and fails as a step does on a page that moved to another site; the run goes on.
+#[test]
+fn a_page_that_moved_on_at_the_pointer_gets_no_wheel() {
+    let fixture = EmbeddedControllerFixture::new();
+    fixture.routine_snapshot("scroll-moves-on-at-pointer");
+    let output = fixture
+        .command_for_with_timeout(
+            "scroll-moves-on-at-pointer",
+            "page-target",
+            "POST",
+            "/v1/scroll",
+            Some(r#"{"x":0,"y":720}"#),
+            "100",
+        )
+        .output()
+        .expect("scroll");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "The page moved to another site, so nothing was done. Take a fresh snapshot."
+        ),
+        "unexpected error: {stderr}"
+    );
+    let error = controller_failure(output.status, &output.stderr, &output.stdout);
+    assert_eq!(terminal_consent_failure_code_from_error(&error), None);
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        "move 400 300\n"
+    );
+}
+
+/// A click under routine browsing, against the run `routine_snapshot` prepared: "100" fails any
+/// prompt it would publish as unanswered.
+fn routine_click(fixture: &EmbeddedControllerFixture, mode: &str, body: &str) -> Output {
+    fixture
+        .command_for_with_timeout(mode, "page-target", "POST", "/v1/click", Some(body), "100")
+        .output()
+        .expect("routine click")
+}
+
+/// A page that draws a control anew before a click reaches it leaves that click nothing to land
+/// on, and the step makes it again on the control found again. That is one click: the action
+/// feed listed it twice, and drew its pointer and ripple twice (found in a review, Dec 4).
+#[test]
+fn a_click_made_again_on_a_redrawn_control_is_listed_once() {
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot = fixture.routine_snapshot("click-redrawn");
+    let body = json!({ "index": 0, "snapshotId": snapshot["snapshotId"] }).to_string();
+    payload_of(&routine_click(&fixture, "click-redrawn", &body));
+    // The click that had nothing to land on, then the one that landed.
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        "0\n0\n"
+    );
+    assert_eq!(
+        fixture
+            .action_log()
+            .matches(r#""type":"click","label":"Click \"Show details\"""#)
+            .count(),
+        1,
+        "{}",
+        fixture.action_log()
+    );
+}
+
+/// Playwright's own errors carry a call log of every retry, in terminal colours and naming the
+/// page's markup. A failed step keeps only its first line, and an action Playwright gave up
+/// waiting on says so in words, which the turn's findings read as a step that timed out.
+#[test]
+fn a_failed_step_never_carries_playwrights_call_log() {
+    for (mode, words, stop) in [
+        (
+            "click-playwright-log",
+            "Shared Browser command failed: elementHandle.click: Element is not attached to the DOM\n",
+            None,
+        ),
+        (
+            "click-times-out",
+            "Shared Browser command failed: The page did not take this step in time, so it may not have happened. Take a fresh snapshot to see the page as it is now.\n",
+            Some("timed-out"),
+        ),
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        let snapshot = fixture.routine_snapshot(mode);
+        let body = json!({ "index": 0, "snapshotId": snapshot["snapshotId"] }).to_string();
+        let stderr = failure_of(&routine_click(&fixture, mode, &body));
+        assert!(stderr.contains(words), "{mode}: {stderr}");
+        assert_eq!(
+            crate::shared_browser_activity::step_stop(
+                false,
+                Some(&json!({ "error": { "reason": stderr } })),
+                None
+            ),
+            stop,
+            "{mode}"
+        );
+        for raw in [
+            "Call log",
+            "intercepts pointer events",
+            "retrying",
+            "\u{1b}",
+        ] {
+            assert!(!stderr.contains(raw), "{mode}: {stderr}");
+        }
+    }
+}
+
+/// An accept limited to the necessary cookies ("Accept only necessary",
+/// "Aceitar apenas necessários") refuses the rest, so it is never refused as an
+/// accept: it asks once, under routine browsing too, and runs when allowed.
+/// Before, both were refused, so a person's "refuse them" could not be done.
+#[test]
+fn a_cookie_banners_accept_of_only_the_necessary_cookies_asks_once() {
+    for mode in ["cookie-accept-necessary", "cookie-accept-necessary-pt"] {
+        let fixture = EmbeddedControllerFixture::new();
+        let snapshot = fixture.routine_snapshot(mode);
+        let body = json!({ "index": 0, "snapshotId": snapshot["snapshotId"] }).to_string();
+        let (output, requests) = fixture.decide_prepared(
+            fixture.command_for(mode, "page-target", "POST", "/v1/click", Some(&body)),
+            &["allow_once"],
+        );
+        assert!(
+            output.status.success(),
+            "{mode}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(requests.len(), 1, "{mode} did not ask once: {requests:?}");
+        assert_eq!(requests[0]["operation"], "click", "{mode}");
+        assert!(
+            fixture.action_log().contains("\"type\":\"click\""),
+            "{mode}"
+        );
+    }
+}
+
+/// A prompt says what the step does in the words on the page: the text a
+/// control shows comes first and each of its names is cut on its own (before,
+/// the hidden name led and the pair was cut as one, so the shown text was
+/// lost), and a form step lists the fields it sends, never their values:
+/// every one of them while the label holds them (a seven-field form read
+/// "Pizza Toppings and 2 more", a local test, Nov 2), then "and 3 more".
+#[test]
+fn a_prompt_leads_with_the_shown_text_and_lists_the_fields_a_form_sends() {
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot_id = fixture.snapshot_id("learn-more");
+    let body = json!({ "index": 0, "snapshotId": snapshot_id }).to_string();
+    let (output, requests) = fixture.run_with_decisions(
+        "learn-more",
+        "page-target",
+        "POST",
+        "/v1/click",
+        Some(&body),
+        &["https://example.test"],
+        &["allow_once"],
+    );
+    payload_of(&output);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0]["display"]["label"],
+        "Change something: Learn More \u{2192} (also called \"Learn More: Configure your consents\")"
+    );
+    assert!(
+        fixture.action_log().contains(
+            r#"Click \"Learn More →\" (also called \"Learn More: Configure your consents\")"#
+        ),
+        "{}",
+        fixture.action_log()
+    );
+
+    for (mode, sends) in [
+        (
+            "submit-order",
+            "Customer name, Telephone, E-mail address, Pizza Size, Delivery instructions",
+        ),
+        (
+            "submit-order-many",
+            "Customer name, Telephone, E-mail address, Pizza Size, Pizza Toppings, Preferred delivery time, Delivery instructions",
+        ),
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        let snapshot_id = fixture.snapshot_id(mode);
+        let body = json!({ "index": 0, "snapshotId": snapshot_id }).to_string();
+        let (output, requests) = fixture.run_with_decisions(
+            mode,
+            "page-target",
+            "POST",
+            "/v1/click",
+            Some(&body),
+            &["https://example.test"],
+            &["deny"],
+        );
+        assert!(!output.status.success(), "{mode} ran although denied");
+        assert_eq!(requests.len(), 1, "{mode}");
+        assert_eq!(
+            requests[0]["display"]["label"],
+            format!("Change something: Submit order \u{b7} Sends: {sends}"),
+            "{mode}"
+        );
+    }
+
+    // More fields than the label holds: as many whole names as fit, then how
+    // many more, within the approval's label bound.
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot_id = fixture.snapshot_id("submit-order-huge");
+    let body = json!({ "index": 0, "snapshotId": snapshot_id }).to_string();
+    let (output, requests) = fixture.run_with_decisions(
+        "submit-order-huge",
+        "page-target",
+        "POST",
+        "/v1/click",
+        Some(&body),
+        &["https://example.test"],
+        &["deny"],
+    );
+    assert!(!output.status.success(), "ran although denied");
+    assert_eq!(requests.len(), 1);
+    let label = requests[0]["display"]["label"]
+        .as_str()
+        .expect("the prompt's label");
+    assert!(label.len() <= 240, "{label}");
+    assert!(
+        label.starts_with(
+            "Change something: Submit order \u{b7} Sends: Field 01 of a long job application form, Field 02 of a long job application form, "
+        ),
+        "{label}"
+    );
+    let (listed, more) = label.rsplit_once(" and ").expect("ends with how many more");
+    let named = listed
+        .rsplit_once("Sends: ")
+        .expect("the fields it sends")
+        .1
+        .split(", ")
+        .count();
+    let counted = more
+        .strip_suffix(" more")
+        .and_then(|count| count.parse::<usize>().ok())
+        .expect("how many more");
+    // The ones named and the ones counted are the form's 24.
+    assert_eq!(named + counted, 24, "{label}");
+
+    // A form that sends more fields than the page names (it names the first
+    // 24): every name it gave fits, and the prompt still says how many more
+    // the form sends, so it never reads as the whole form.
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot_id = fixture.snapshot_id("submit-order-long-form");
+    let body = json!({ "index": 0, "snapshotId": snapshot_id }).to_string();
+    let (output, requests) = fixture.run_with_decisions(
+        "submit-order-long-form",
+        "page-target",
+        "POST",
+        "/v1/click",
+        Some(&body),
+        &["https://example.test"],
+        &["deny"],
+    );
+    assert!(!output.status.success(), "ran although denied");
+    assert_eq!(requests.len(), 1);
+    let named = (1..=24)
+        .map(|field| format!("Q{field}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert_eq!(
+        requests[0]["display"]["label"],
+        format!("Change something: Submit order \u{b7} Sends: {named} and 6 more")
+    );
+}
+
+/// The refusal that never asks may not send a form anywhere, not even to
+/// the page's own site.
+#[test]
+fn a_cookie_banners_refusal_lets_no_form_post_leave_the_tab() {
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot_id = fixture.snapshot_id("cookie-reject-posts");
+    let body = json!({ "index": 0, "snapshotId": snapshot_id }).to_string();
+    let (output, requests) = fixture.run_with_decisions(
+        "cookie-reject-posts",
+        "page-target",
+        "POST",
+        "/v1/click",
+        Some(&body),
+        &["https://example.test"],
+        &[],
+    );
+    assert!(requests.is_empty(), "{requests:?}");
+    let refused = failure_of(&output);
+    assert!(
+        refused.contains("the page sent a form to https://example.test/, which the step was not approved to send to"),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
+async fn mcp_wire_offers_the_bounded_operations_and_refuses_any_other_call() {
+    let mut wire = McpWire::connect(SharedBrowserMcpServer::new()).await;
+    assert_eq!(
+        wire.initialized["result"],
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": "rmcp", "version": "3.5.1" },
+            "instructions": "Control the visible Instafy Shared Browser through bounded, instrumented actions. Take a fresh snapshot before using element indices.",
+        }),
+        "{}",
+        wire.initialized
+    );
+    let listed = wire.request("tools/list", json!({})).await;
+    let tools: JsonValue = serde_json::from_str(include_str!(
+        "../tests/fixtures/mcp/shared_browser_tools.json"
+    ))
+    .unwrap();
+    assert_eq!(listed["result"], tools, "{listed:#}");
+    // A tool the browser doesn't offer is no step of it.
+    let answer = wire.call("upload", json!({})).await;
+    assert_eq!(
+        answer["error"],
+        json!({ "code": -32602, "message": "unknown Shared Browser tool upload" }),
+        "{answer}"
+    );
+    assert!(answer.get("result").is_none(), "{answer}");
+    // A step whose arguments the browser refused ran nowhere, and says why as every failed
+    // step does, in its text and its structured content: answered with a protocol error, it
+    // reached a code cell with no structured content, and a turn that printed
+    // `r.structuredContent` read "undefined" four times for clicks with no fresh snapshot (a
+    // local test, Nov 4).
+    for (name, arguments, message) in [
+        (
+            "status",
+            json!({ "verbose": true }),
+            "Shared Browser status does not accept arguments",
+        ),
+        (
+            "click",
+            json!({ "index": 3 }),
+            "This snapshotId isn't one this browser gave in this run, and it has given none yet: take a snapshot first. Nothing was done on the page.",
+        ),
+        (
+            "click",
+            json!({ "index": 900, "snapshotId": SNAPSHOT_ID }),
+            "Shared Browser action requires one valid index and its fresh snapshotId",
+        ),
+    ] {
+        let answer = wire.call(name, arguments).await;
+        assert!(answer.get("error").is_none(), "{answer}");
+        assert_eq!(
+            answer["result"],
+            json!({
+                "content": [{ "type": "text", "text": message }],
+                "structuredContent": { "error": { "reason": message } },
+                "isError": true,
+            }),
+            "{answer}"
+        );
+    }
+}
+
+/// A turn mis-copied its reading's 64-character snapshotId as 61 characters, twice: told only that the step
+/// "requires one valid index and its fresh snapshotId", it wrote that the planner did not accept its step (a local
+/// test, Nov 23). A snapshotId this browser didn't give in the run, malformed or unknown, now says so, names the
+/// latest reading's id and that nothing was done on the page; the step ran nowhere, so it never counts as the page
+/// changing under it, while an earlier reading's id still does, and with no reading given yet the controller's own
+/// "take a fresh snapshot" stands, counting as no page change either.
+#[tokio::test]
+async fn a_snapshot_id_this_browser_never_gave_names_the_latest_and_counts_as_no_page_change() {
+    let server = SharedBrowserMcpServer::new();
+    let given = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    let later = "9a3c2e7d4b1f60a85c9e2d7b3f1a4c6e8d0b2f4a6c8e0d2b4f6a8c0e2d4b6f8a";
+    let request = |path: &str, body: JsonValue| SharedBrowserRequest {
+        method: "POST".to_string(),
+        path: path.to_string(),
+        body: Some(body),
+    };
+    let look = SharedBrowserRequest {
+        method: "GET".to_string(),
+        path: "/v1/snapshot".to_string(),
+        body: None,
+    };
+    let words =
+        |result: &std::result::Result<JsonValue, SharedBrowserMcpExecutionFailure>| match result {
+            Err(SharedBrowserMcpExecutionFailure::Other(error)) => format!("{error:#}"),
+            other => panic!("not a step's own failure: {other:?}"),
+        };
+    let refused = |message: &'static str| {
+        move || async move {
+            Err(ControllerFailure {
+                message: message.to_string(),
+                step: None,
+                approval: None,
+                refused: None,
+                changed_after_yes: false,
+                page_changed: true,
+            }
+            .into())
+        }
+    };
+    // The controller's two refusals of an id that is neither the page's as it reads now nor the latest
+    // reading's (targetLocator and request-human-input in assets/shared-browser-cli.js).
+    let stale_words = [
+        "Shared Browser snapshot is stale; take a fresh snapshot before acting",
+        "The page changed; take a fresh snapshot before requesting human input",
+    ];
+    let script = embedded_shared_browser_script();
+    for words in stale_words {
+        assert!(script.contains(&format!("\"{words}\"")), "{words}");
+    }
+    let stale = stale_words[0];
+    let made_up = "f".repeat(64);
+    let unknown = request(
+        "/v1/type",
+        json!({ "index": 9, "snapshotId": made_up, "text": "Central" }),
+    );
+    let earlier = request("/v1/click", json!({ "index": 2, "snapshotId": given }));
+    let answered = |id: &'static str| {
+        move || async move {
+            Ok::<_, anyhow::Error>(
+                json!({ "ok": true, "snapshotId": id, "interactiveElements": [] }),
+            )
+        }
+    };
+
+    // With no reading given yet (a run's first steps on an earlier run's reading), the controller's own words
+    // stand, and none of them counts as the page changing: two in a row never end a page as one that "keeps
+    // changing".
+    for _ in 0..3 {
+        let first = server
+            .execute_with_failure_latch(&unknown, refused(stale))
+            .await;
+        assert_eq!(words(&first), stale);
+    }
+    assert_eq!(server.page_changed_streak.load(AtomicOrdering::SeqCst), 0);
+
+    // Once readings were given (a step on one starts the page-changed count again), an id that is none of them
+    // names the latest.
+    assert!(
+        server
+            .execute_with_failure_latch(&earlier, answered(given))
+            .await
+            .is_ok()
+    );
+    assert!(
+        server
+            .execute_with_failure_latch(&look, answered(later))
+            .await
+            .is_ok()
+    );
+    assert_eq!(server.page_changed_streak.load(AtomicOrdering::SeqCst), 0);
+    let named = format!(
+        "This snapshotId isn't one this browser gave in this run; the latest reading's is {later}. Nothing was done on the page."
+    );
+    for message in stale_words {
+        for _ in 0..3 {
+            let answer = server
+                .execute_with_failure_latch(&unknown, refused(message))
+                .await;
+            assert_eq!(words(&answer), named, "{message}");
+            let Err(SharedBrowserMcpExecutionFailure::Other(error)) = &answer else {
+                unreachable!()
+            };
+            let failure = error
+                .downcast_ref::<ControllerFailure>()
+                .expect("the step's failure");
+            assert!(!failure.page_changed, "{message}");
+        }
+    }
+    // Never a page change: six of them in a row never reached "keeps changing".
+    assert_eq!(server.page_changed_streak.load(AtomicOrdering::SeqCst), 0);
+
+    // An earlier reading's id still counts as the page changing under the step, and the second in a row ends
+    // that page.
+    let once = server
+        .execute_with_failure_latch(&earlier, refused(stale))
+        .await;
+    assert_eq!(words(&once), stale);
+    let twice = server
+        .execute_with_failure_latch(&earlier, refused(stale))
+        .await;
+    assert!(
+        words(&twice).contains("This page keeps changing"),
+        "{}",
+        words(&twice)
+    );
+
+    // Any other refusal of a step whose id this browser never gave keeps its own words.
+    assert!(
+        server
+            .execute_with_failure_latch(
+                &request("/v1/click", json!({ "index": 2, "snapshotId": later })),
+                answered(later)
+            )
+            .await
+            .is_ok()
+    );
+    let other = server
+        .execute_with_failure_latch(
+            &unknown,
+            refused("\"Email\" changed after the snapshot this step names, so nothing was done."),
+        )
+        .await;
+    assert!(
+        words(&other).starts_with("\"Email\" changed"),
+        "{}",
+        words(&other)
+    );
+
+    // A malformed id (the 64 characters mis-copied as 61) is refused before the browser is asked, with the same
+    // words, in a failed step's shape.
+    let mut wire = McpWire::connect(server.clone()).await;
+    let mis_copied = format!("{}{}", &given[..42], &given[45..]);
+    assert_eq!(mis_copied.len(), 61);
+    for (name, arguments) in [
+        (
+            "type",
+            json!({ "index": 9, "snapshotId": mis_copied, "text": "Central" }),
+        ),
+        ("click", json!({ "index": 9, "snapshotId": "not-an-id" })),
+        ("click", json!({ "index": 9 })),
+        (
+            "request_human_input",
+            json!({ "indices": [9, 11], "snapshotId": mis_copied }),
+        ),
+    ] {
+        let answer = wire.call(name, arguments).await;
+        assert_eq!(
+            answer["result"],
+            json!({
+                "content": [{ "type": "text", "text": named }],
+                "structuredContent": { "error": { "reason": named } },
+                "isError": true,
+            }),
+            "{name}: {answer}"
+        );
+    }
+    // The runtime reads no stop of the page in them.
+    let failed = failed_tool_result(&named);
+    assert_eq!(
+        crate::shared_browser_activity::step_stop(false, failed.structured_content.as_ref(), None),
+        None
+    );
+}
+
+#[tokio::test]
+async fn mcp_wire_answers_every_call_of_a_blocked_run_with_its_terminal_result() {
+    let server = SharedBrowserMcpServer::new();
+    let latch = server.clone();
+    let mut wire = McpWire::connect(server).await;
+    let signal = |code: &str| json!({ "state": "blocked", "terminal": true, "retryable": false, "code": code });
+    for (code, text, is_error) in [
+        (
+            "human_input_required",
+            "Human input is needed. End this turn now. The user will fill the highlighted fields directly after confirmed shutdown, then explicitly continue in a fresh browser turn. Never request or repeat their values.",
+            false,
+        ),
+        (
+            BROWSER_UNAVAILABLE_CODE,
+            "Instafy's browser closed or stopped responding on this space's machine. End this turn now: do not retry or call another browser tool. Say in one short sentence that the browser closed and that they can open it again and send a message to continue.",
+            true,
+        ),
+        (
+            "approval_timeout",
+            "The person has not answered the browser's approval prompt yet, so the step was not performed. End this turn now: do not retry or call another browser tool. Instafy tells them the step wasn't done and that a new message asks again: your reply says neither.",
+            false,
+        ),
+        (
+            "approval_stale_or_replayed",
+            "Shared Browser consent is blocked for this run (approval_stale_or_replayed). Start a fresh browser run before requesting another browser action.",
+            true,
+        ),
+    ] {
+        *latch.terminal_consent_failure.lock().await = Some(code);
+        // Only the first call is the one that ended the run; every later one is marked as
+        // ended at an earlier call and fails, as its step did not happen and asked nothing.
+        let first = !latch.terminal_answered.load(Ordering::SeqCst);
+        let mut answered = signal(code);
+        if !first {
+            answered[ENDED_EARLIER_KEY] = json!(true);
+        }
+        let blocked = wire.call("snapshot", json!({})).await;
+        // The words are in the structured content too: a call made outside a
+        // code cell reads only that.
+        assert_eq!(
+            blocked["result"],
+            json!({
+                "content": [{ "type": "text", "text": text }],
+                "structuredContent": { "terminalConsent": answered, "message": text },
+                "isError": is_error || !first,
+            }),
+            "{blocked}"
+        );
+        // Status still answers, with the run's blocked state and nothing of the page: a look,
+        // never the person's answer.
+        let mut looked = signal(code);
+        looked[ENDED_EARLIER_KEY] = json!(true);
+        let ready = code != BROWSER_UNAVAILABLE_CODE;
+        let status = wire.call("status", json!({})).await;
+        assert_eq!(
+            status["result"],
+            json!({
+                "content": [{
+                    "type": "text",
+                    "text": "Read the browser's status. Its result is in structuredContent.",
+                }],
+                "structuredContent": {
+                    "terminalConsent": looked,
+                    "ready": ready,
+                    "originApproved": false,
+                    "redacted": true,
+                    "url": null,
+                    "title": null,
+                },
+                "isError": false,
+            }),
+            "{status}"
+        );
+    }
+
+    // The person said no. The call that ended the run names its step's kind,
+    // and says so and that the turn tries nothing else, never that the run's
+    // consent is blocked or to start a fresh run. Every later call says the
+    // browser is done for the turn: the person never saw those steps, and a
+    // turn told only "Don't try it another way" carried on calling the browser.
+    // A turn whose reply is the person's answer says once that nothing was
+    // sent and asks what to try instead, as Instafy adds no line of its own
+    // under it; one whose findings go back to the building turn says neither,
+    // as that build's reply ends in Instafy's line. Every later call of the
+    // run asks the same: a step run from code may print only a later call's
+    // answer, so the call the person said no to may be the one it never read.
+    for (hands_back, first, later) in [
+        (
+            false,
+            "The person said no, so this step didn't happen. Don't try it another way. Say once in your reply that nothing from it was sent, and ask what they'd like to try instead.",
+            "The person said no to an earlier step, so the browser is done for this turn. End this turn now. Say once in your reply that nothing from it was sent, and ask what they'd like to try instead.",
+        ),
+        (
+            true,
+            "The person said no, so this step didn't happen. Don't try it another way. Instafy tells them so and asks what to try instead: your reply says neither.",
+            "The person said no to an earlier step, so the browser is done for this turn. End this turn now.",
+        ),
+    ] {
+        let server = SharedBrowserMcpServer::new().handing_back(hands_back);
+        let latch = server.clone();
+        let mut wire = McpWire::connect(server).await;
+        *latch.terminal_consent_failure.lock().await = Some("approval_denied");
+        *latch.terminal_step.lock().await = Some("search");
+        for (text, activity) in [
+            (first, Some(json!({ "step": "search" }))),
+            (later, None),
+            (later, None),
+        ] {
+            let blocked = wire.call("snapshot", json!({})).await;
+            let mut answered = signal("approval_denied");
+            if activity.is_none() {
+                answered[ENDED_EARLIER_KEY] = json!(true);
+            }
+            let mut structured = json!({
+                "terminalConsent": answered,
+                "message": text,
+            });
+            if let Some(activity) = activity {
+                structured["activity"] = activity;
+            }
+            assert_eq!(
+                blocked["result"],
+                json!({
+                    "content": [{ "type": "text", "text": text }],
+                    "structuredContent": structured,
+                    "isError": true,
+                }),
+                "hands back: {hands_back}: {blocked}"
+            );
+        }
+    }
+    // Only a no's words depend on it.
+    for code in [
+        "approval_timeout",
+        "approval_stale",
+        "human_input_required",
+        BROWSER_UNAVAILABLE_CODE,
+    ] {
+        assert_eq!(
+            format!("{:?}", terminal_consent_call_result(code, true)),
+            format!("{:?}", terminal_consent_call_result(code, false)),
+            "{code}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn mcp_wire_carries_each_kind_of_browser_result_whole() {
+    // A step's payload, with one line that says what the step did.
+    let payload = json!({ "ok": true, "url": "https://example.test/", "title": "Example" });
+    assert_eq!(
+        wire_result(successful_tool_result("navigate", payload.clone())).await,
+        json!({
+            "content": [{
+                "type": "text",
+                "text": "Opened the page. Its result is in structuredContent.",
+            }],
+            "structuredContent": payload,
+            "isError": false,
+        })
+    );
+    // A failure says what the browser said of its step, with nothing before it, and a page the
+    // network did not deliver says so in plain words: as its text and as its structured content.
+    assert_eq!(
+        wire_result(failed_tool_result("the run's tab closed")).await,
+        json!({
+            "content": [{ "type": "text", "text": "the run's tab closed" }],
+            "structuredContent": { "error": { "reason": "the run's tab closed" } },
+            "isError": true,
+        })
+    );
+    assert_eq!(
+        wire_result(failed_tool_result(
+            "page.goto: net::ERR_NAME_NOT_RESOLVED at https://example.invalid/"
+        ))
+        .await,
+        json!({
+            "content": [{ "type": "text", "text": SITE_NOT_FOUND_REASON }],
+            "structuredContent": {
+                "error": { "reason": SITE_NOT_FOUND_REASON, "details": "net::ERR_NAME_NOT_RESOLVED" },
+            },
+            "isError": true,
+        })
+    );
+    // A step the person allowed lists their yes; a browser that never answered says so.
+    let allowed: anyhow::Error = ControllerFailure {
+        message: "The page changed after the person said yes".to_string(),
+        step: Some("submit"),
+        approval: Some("once"),
+        refused: None,
+        changed_after_yes: false,
+        page_changed: false,
+    }
+    .into();
+    // Both keep the failure's own words beside them: a model that calls the
+    // tools one at a time reads only the structured content.
+    assert_eq!(
+        wire_result(failed_call_result(&allowed)).await,
+        json!({
+            "content": [{
+                "type": "text",
+                "text": "The page changed after the person said yes",
+            }],
+            "structuredContent": {
+                "activity": { "step": "submit", "approval": "once" },
+                "error": {
+                    "reason": "The page changed after the person said yes",
+                },
+            },
+            "isError": true,
+        })
+    );
+    use std::os::unix::process::ExitStatusExt;
+    let unreachable = controller_failure(
+        std::process::ExitStatus::from_raw(BROWSER_UNAVAILABLE_EXIT_CODE << 8),
+        b"Shared Browser command failed: Instafy's browser could not be reached",
+        b"",
+    );
+    assert_eq!(
+        wire_result(failed_call_result(&unreachable)).await,
+        json!({
+            "content": [{
+                "type": "text",
+                "text": "Instafy's browser could not be reached",
+            }],
+            "structuredContent": {
+                "browserUnavailable": true,
+                "error": {
+                    "reason": "Instafy's browser could not be reached",
+                },
+            },
+            "isError": true,
+        })
+    );
+}
+
+/// A Stop reaches a browser turn as its job's cancel, at its next heartbeat,
+/// and Codex then shuts down, which takes a moment: a step it sends meanwhile
+/// is refused before it acts. The run's marker goes past its deadline at once,
+/// which the browser tools refuse, and stays, so nobody else can use the
+/// browser until the run's tools are gone.
+#[tokio::test]
+async fn a_stopped_turns_next_browser_step_is_refused_before_it_acts() {
+    let fixture = EmbeddedControllerFixture::new();
+    let cancel_signal = JobCancelSignal::new();
+    let guard = SharedBrowserAgentControlGuard::acquire_with_path(
+        fixture.authority_path.clone(),
+        fixture.approval_dir.clone(),
+        ApprovalStart::Routine,
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        "page-target",
+        "Octo",
+        cancel_signal.clone(),
+        Duration::from_secs(60),
+    )
+    .expect("acquire run");
+    let navigate = |url: &str| {
+        fixture
+            .command_for(
+                "safe",
+                "page-target",
+                "POST",
+                "/v1/navigate",
+                Some(&json!({ "url": url }).to_string()),
+            )
+            .output()
+            .expect("run embedded Shared Browser controller")
+    };
+    let marker_deadline = || {
+        let marker: JsonValue = serde_json::from_slice(
+            &std::fs::read(&fixture.authority_path).expect("the run's marker"),
+        )
+        .expect("marker JSON");
+        marker["expiresAtMs"].as_u64().expect("marker deadline")
+    };
+
+    let before = navigate("https://example.test/before-stop");
+    assert!(
+        before.status.success(),
+        "a step before the Stop runs: {}",
+        String::from_utf8_lossy(&before.stderr)
+    );
+
+    cancel_signal.cancel();
+    // The guard's own task ends the run's authority; give it a moment.
+    let stopped_at = std::time::Instant::now();
+    while marker_deadline() > unix_time_millis() && stopped_at.elapsed() < Duration::from_secs(1) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let after = navigate("https://example.test/after-stop");
+    assert!(!after.status.success(), "a step after the Stop is refused");
+    let stderr = String::from_utf8_lossy(&after.stderr);
+    assert!(stderr.contains("approval_authority_revoked"), "{stderr}");
+    let actions = fixture.action_log();
+    assert!(
+        actions.contains("https://example.test/before-stop"),
+        "{actions}"
+    );
+    assert!(
+        !actions.contains("https://example.test/after-stop"),
+        "nothing of the refused step reached the page: {actions}"
+    );
+    assert!(
+        fixture.authority_path.is_file(),
+        "the marker stays until the run's tools are gone"
+    );
+
+    cancel_signal.confirm_shared_browser_shutdown();
+    drop(guard);
+    assert!(!fixture.authority_path.exists());
+}
+
+/// The browser marks an action that sends the site's own search (`"step": "search"`) as it
+/// types into the field or presses Enter there, after the person's yes when it asked. A read
+/// gives the pages it searched from beside the addresses it went to, and any other action names
+/// neither.
+#[test]
+fn the_action_log_names_the_searches_the_browser_sent_since_a_read() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("actions.jsonl");
+    let log: String = [
+        json!({"seq": 1, "type": "type", "label": "Type into \"Betrag\"", "url": "https://bank.example/booking"}),
+        json!({"seq": 2, "type": "type", "label": "Type into \"Search places\"", "url": "https://www.visitlisboa.com/en/places", "step": "search"}),
+        json!({"seq": 3, "type": "navigate", "url": "https://maker.example/"}),
+        json!({"seq": 4, "type": "type", "label": "Press Enter", "url": "https://maker.example/", "step": "search"}),
+        json!({"seq": 5, "type": "click", "label": "Click \"Search\"", "url": "https://maker.example/", "step": "submit"}),
+        json!({"seq": 6, "type": "type", "label": "Press Enter", "step": "search"}),
+    ]
+    .iter()
+    .map(|action| format!("{action}\n"))
+    .collect();
+    std::fs::write(&path, &log).expect("the log");
+    assert_eq!(
+        steps_logged(&path, 0),
+        (
+            LoggedSteps {
+                went_to: strings(&["https://maker.example/"]),
+                searched_on: strings(&[
+                    "https://www.visitlisboa.com/en/places",
+                    "https://maker.example/"
+                ]),
+            },
+            log.len() as u64
+        )
+    );
+    assert_eq!(
+        steps_logged(&path, log.len() as u64),
+        (LoggedSteps::default(), log.len() as u64),
+        "nothing new"
+    );
+}
+
+/// The browser writes a `navigate` action when it goes to an address, after every check on it
+/// and before the page loads. A read from where the log stood gives the addresses of the whole
+/// lines added since, and where the next read starts.
+#[test]
+fn the_action_log_names_the_addresses_the_browser_went_to_since_a_read() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("actions.jsonl");
+    assert_eq!(navigations_logged(&path, 7), (Vec::new(), 0), "no log yet");
+
+    let line =
+        |kind: &str, url: &str| format!("{}\n", json!({ "seq": 1, "type": kind, "url": url }));
+    let earlier = line("navigate", "https://earlier.example/");
+    std::fs::write(&path, &earlier).expect("the log");
+    let read = earlier.len() as u64;
+    assert_eq!(
+        navigations_logged(&path, read),
+        (Vec::new(), read),
+        "nothing new"
+    );
+
+    // A click, an address the browser went to, and a line it is still writing.
+    let added = format!(
+        "{}{}{}",
+        line("click", "https://earlier.example/"),
+        line("navigate", "https://maker.example/laptop-13?q=***"),
+        r#"{"seq":4,"type":"navigate","url":"https://half.exa"#,
+    );
+    let mut log = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .expect("the log");
+    log.write_all(added.as_bytes()).expect("its lines");
+    let whole =
+        read + (added.len() - r#"{"seq":4,"type":"navigate","url":"https://half.exa"#.len()) as u64;
+    assert_eq!(
+        navigations_logged(&path, read),
+        (strings(&["https://maker.example/laptop-13?q=***"]), whole)
+    );
+    // The line once it is whole is read next.
+    log.write_all(b"mple/\"}\n").expect("its end");
+    assert_eq!(
+        navigations_logged(&path, whole),
+        (
+            strings(&["https://half.example/"]),
+            std::fs::metadata(&path).unwrap().len()
+        )
+    );
+
+    // A log that was started over is read from its start.
+    std::fs::write(&path, line("navigate", "https://new.example/")).expect("a new log");
+    assert_eq!(
+        navigations_logged(&path, whole).0,
+        strings(&["https://new.example/"])
+    );
 }

@@ -1,16 +1,45 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PROJECT_AI_MODEL } from "../../../../ai/modelDefaults";
 import { ParticipantsDrawer } from "../ParticipantsDrawer";
-import { expectCanonicalOctoCoin } from "../../../../components/__tests__/octoCoinExpectations";
+import {
+  classTokens,
+  expectAiTile,
+  expectCanonicalOctoCoin,
+  expectHatchling,
+  expectPersonCircle,
+} from "../../../../components/__tests__/octoCoinExpectations";
+import { AI_TILE_SHAPE_CLASS } from "../../../../components/OctoCoin";
+import { toastArea, useToastAreaRef } from "../../../../status/toastClearance";
 import {
   clearChatParticipants,
   publishChatParticipants,
   type ChatParticipantsSnapshot,
 } from "../chatParticipantsStore";
+
+// An agent's profile card, which a face in the drawer opens, reads these.
+vi.mock("../../../../providers/AuthProvider", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../providers/AuthProvider")>()),
+  useAuth: () => ({ user: null, session: null }),
+}));
+vi.mock("../../../../conversations/ConversationsProvider", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../conversations/ConversationsProvider")>()),
+  useConversations: () => ({ conversations: [] }),
+}));
+vi.mock("../../../../runtime/useRuntime", () => ({ useRuntime: () => ({ runs: {} }) }));
+vi.mock("../../../../workspace/WorkspaceTabsProvider", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../workspace/WorkspaceTabsProvider")>()),
+  useWorkspaceTabs: () => ({ openConversationTab: vi.fn(), openPanelTab: vi.fn(), requestUrlPush: vi.fn() }),
+}));
+
+/** Studio's workspace, which the drawer lies over, as StudioLayout registers it for toasts. */
+function Workspace({ children }: { children?: ReactNode }) {
+  const ref = useToastAreaRef<HTMLDivElement>(true);
+  return <div ref={ref} data-testid="workspace">{children}</div>;
+}
 
 function snapshot(overrides: Partial<ChatParticipantsSnapshot> = {}): ChatParticipantsSnapshot {
   return {
@@ -160,7 +189,7 @@ describe("ParticipantsDrawer", () => {
     expect(drawer?.textContent).not.toContain(DEFAULT_PROJECT_AI_MODEL);
   });
 
-  it("shows built-in Octo as its coin, not a gradient initial", async () => {
+  it("shows built-in Octo as its coin and every other agent as its hatchling", async () => {
     // The drawer used to draw every agent as a gradient initial, so Octo was an
     // "O" here while every other surface showed its coin (docs/Brand.md).
     await act(async () => {
@@ -178,7 +207,59 @@ describe("ParticipantsDrawer", () => {
       '[data-testid="participants-agent-profile-pixel"] > [aria-hidden="true"]',
     );
     expect(pixelFace?.querySelector(".octo-mark")).toBeNull();
-    expect(pixelFace?.textContent).toBe("P");
+    // docs/Brand.md, "Octo's hatchlings": pixel's seed hashes to 8, and no
+    // initial.
+    expect(expectHatchling(pixelFace)).toBe("8");
+  });
+
+  it("draws an agent the viewer knows only by its handle with the hollow face, as the roster and the picker do", async () => {
+    const base = snapshot();
+    await act(async () => {
+      publishChatParticipants({ ...base, agents: [{ ...base.agents[1]!, handle: "kimbot", avatarSeed: "kimbot", textOnly: true }] });
+    });
+    await render();
+    const trigger = container.querySelector<HTMLElement>('[data-testid="participants-agent-profile-kimbot"]');
+    expect(expectHatchling(trigger?.querySelector(':scope > [aria-hidden="true"]'))).toBe("unknown");
+    // So does the profile card it opens, not with the handle's numbered face.
+    await act(async () => {
+      trigger?.click();
+    });
+    const card = document.body.querySelector('[role="dialog"]');
+    expect(card?.textContent).toContain("@kimbot");
+    expect(expectHatchling(card?.querySelector('svg[data-ai-face="hatchling"]')?.parentElement)).toBe("unknown");
+  });
+
+  it("keeps people round, draws every AI as a tile and names the AI as AI", async () => {
+    await act(async () => {
+      publishChatParticipants(snapshot());
+    });
+    await render();
+
+    // One rule for faces: people are circles, every AI a rounded square.
+    const people = container.querySelector('section[aria-label="People"]');
+    const personFaces = Array.from(people?.querySelectorAll("[data-human-avatar]") ?? []);
+    expect(personFaces).toHaveLength(2);
+    for (const face of personFaces) expectPersonCircle(face);
+    expect(people?.querySelector('[data-testid="ai-tag"]')).toBeNull();
+
+    // The list mixes people and AI, so the AI section is headed AI and each
+    // AI's name carries the quiet AI tag, read as "@pixel, AI".
+    const section = container.querySelector('section[aria-label="AI"]');
+    expect(section?.firstElementChild?.textContent).toBe("AI");
+    for (const handle of ["octo", "pixel"]) {
+      const button = container.querySelector(`[data-testid="participants-agent-profile-${handle}"]`);
+      expect(button?.getAttribute("aria-label")).toBe(`View profile for @${handle}, AI`);
+      // The profile button's focus ring follows the tile, not a circle.
+      expect(button?.getAttribute("class")?.split(/\s+/)).toContain(AI_TILE_SHAPE_CLASS);
+      expect(button?.getAttribute("class")?.split(/\s+/)).not.toContain("rounded-full");
+      expectAiTile(button?.querySelector(':scope > [aria-hidden="true"]'));
+    }
+    const tags = Array.from(section?.querySelectorAll('[data-testid="ai-tag"]') ?? []);
+    expect(tags).toHaveLength(2);
+    for (const tag of tags) {
+      expect(tag.textContent).toBe(", AI");
+      expect(tag.previousElementSibling?.textContent).toMatch(/^@(octo|pixel)$/);
+    }
   });
 
   it("surfaces only the windows that are running low, with reset times", async () => {
@@ -304,6 +385,32 @@ describe("ParticipantsDrawer", () => {
     const drawer = container.querySelector('[data-testid="participants-drawer"]');
     expect(drawer?.textContent).not.toContain("Running");
     expect(container.querySelector('[data-testid="participants-drawer-summary"]')).toBeNull();
+  });
+
+  // Centred over the whole workspace, a toast in a 999 px window covered 176
+  // px of the open drawer.
+  it("keeps toasts left of it while it is open", async () => {
+    const box = (left: number, right: number) =>
+      ({ top: 0, bottom: 1041, left, right, width: right - left, height: 1041, x: left, y: 0, toJSON: () => ({}) }) as DOMRect;
+    // A 999 px window: the workspace starts right of a 304 px sidebar, and the
+    // drawer is its last 300 px.
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid === "workspace") return box(304, 999);
+      if (this.dataset.testid === "participants-drawer") return box(699, 999);
+      return box(0, 0);
+    });
+    await act(async () => {
+      publishChatParticipants(snapshot());
+    });
+    await act(async () => {
+      root.render(<Workspace><ParticipantsDrawer onClose={vi.fn()} /></Workspace>);
+    });
+    expect(toastArea()).toEqual({ left: 304, width: 395 });
+    await act(async () => {
+      root.render(<Workspace />);
+    });
+    expect(toastArea()).toEqual({ left: 304, width: 695 });
+    rect.mockRestore();
   });
 
   it("closes via the header button and Escape", async () => {
@@ -464,9 +571,9 @@ describe("ParticipantsDrawer", () => {
     expect(footer?.textContent).toContain("All on Instafy Cloud · shared");
     // Healthy machine → no status word.
     expect(footer?.textContent).not.toContain("online");
-    const section = container.querySelector('section[aria-label="Agents"]');
-    expect(section?.textContent).toContain("Agents");
-    expect(section?.textContent).not.toContain("Runtimes & agents");
+    const section = container.querySelector('section[aria-label="AI"]');
+    expect(section?.firstElementChild?.textContent).toBe("AI");
+    expect(section?.textContent).not.toContain("Machines & AI");
   });
 
   it("hosts the conversation's assistant switch and the manage-agents door", async () => {
@@ -602,8 +709,11 @@ describe("ParticipantsDrawer", () => {
     const groups = container.querySelectorAll('[data-testid="participants-runtime-group"]');
     expect(groups.length).toBe(2);
     expect(container.querySelector('[data-testid="participants-machine-footer"]')).toBeNull();
-    const text = container.querySelector('section[aria-label="Agents"]')?.textContent ?? "";
-    expect(text).toContain("Runtimes & agents");
+    // Grouped by runtime, the heading keeps the AI word (docs/Brand.md, "One
+    // rule for faces").
+    const section = container.querySelector('section[aria-label="AI"]');
+    expect(section?.firstElementChild?.textContent).toBe("Machines & AI");
+    const text = section?.textContent ?? "";
     expect(text).toContain("Instafy Cloud");
     expect(text).toContain("Shared · 2");
     expect(text).toContain("Your Mac");
@@ -613,5 +723,11 @@ describe("ParticipantsDrawer", () => {
     expect(text).toContain("@octo");
     expect(text).toContain("@scout");
     expect(text).toContain("@pixel");
+    // The AI word wears the drawer's own quiet tag, the one that marks a
+    // runtime's kind.
+    const kindTag = Array.from(section?.querySelectorAll("span") ?? []).find((span) => span.textContent === "Native");
+    const aiTag = section?.querySelector('[data-testid="ai-tag"]');
+    expect(kindTag).toBeDefined();
+    expect(classTokens(aiTag)).toEqual(classTokens(kindTag));
   });
 });

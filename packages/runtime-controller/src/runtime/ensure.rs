@@ -622,6 +622,12 @@ async fn lock_hosted_runtime_admission(
     Ok(())
 }
 
+/// What a launch refused on platform capacity says. The Studio shows it as it
+/// is when a person's own start is refused (`useHostedRuntimeEnsure`), and a
+/// scheduled run that could not start quotes it after "This scheduled run
+/// couldn't start:" (`automations.rs`).
+const PLATFORM_AT_CAPACITY_MESSAGE: &str = "Instafy is at capacity right now because too many hosted machines are running. Try again in a few minutes.";
+
 /// Whether a new hosted runtime should be refused on platform capacity.
 /// `cap <= 0` disables the gate. `active < 0` signals a failed count and fails
 /// OPEN (never blocks), so a transient DB error can't lock everyone out.
@@ -2203,7 +2209,7 @@ async fn cleanup_stale_runtime_generation_before_ensure(
                  left join runtime_leases lease on lease.id = r.active_lease_id
                  where r.project_id = $1
                    and r.provider = $2
-                   and ($3::text is null or r.display_name = $3)
+                   and ($3::text is null or coalesce(r.display_name, $4) = $3)
                  order by
                    case
                      when r.status in ('ready', 'running') then 0
@@ -2212,7 +2218,12 @@ async fn cleanup_stale_runtime_generation_before_ensure(
                    end,
                    r.updated_at desc
                  limit 1",
-                &[project_id, &provider, &display_name],
+                &[
+                    project_id,
+                    &provider,
+                    &display_name,
+                    &super::db::SPACE_MACHINE_DISPLAY_NAME,
+                ],
             )
             .await
     }
@@ -2808,7 +2819,7 @@ async fn ensure_runtime_launch_inner(
                     return Err((
                         StatusCode::SERVICE_UNAVAILABLE,
                         Json(ApiError::with_details(
-                            "Instafy is at capacity right now — too many cloud runtimes are running. Please try again in a few minutes.",
+                            PLATFORM_AT_CAPACITY_MESSAGE,
                             "platform_at_capacity",
                             json!({
                                 "activeCount": global_active_count,
@@ -3804,6 +3815,21 @@ mod tests {
     fn platform_cap_fails_open_on_failed_count() {
         // A failed count is signaled as -1 and must never block, even under a cap.
         assert!(!platform_at_capacity(-1, 12));
+    }
+
+    /// The Studio shows this refusal as it is, so it says machine, as the
+    /// Studio does (docs/Runtime-Machines.md, "The model"). It follows "This
+    /// scheduled run couldn't start:" in a scheduled run's notice, so it has
+    /// no colon of its own.
+    #[test]
+    fn platform_at_capacity_message_says_hosted_machines() {
+        let message = PLATFORM_AT_CAPACITY_MESSAGE;
+        let lower = message.to_lowercase();
+        assert!(lower.contains("too many hosted machines"), "{message}");
+        assert!(!lower.contains("runtime"), "{message}");
+        assert!(!lower.contains("cloud"), "{message}");
+        assert!(!message.contains(':'), "{message}");
+        assert!(message.contains("Try again in a few minutes."), "{message}");
     }
 
     #[test]

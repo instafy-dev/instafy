@@ -20,6 +20,8 @@ use crate::dispatch::{
     process_dispatch_prompt, process_dispatch_prompt_timed, DispatchPhaseTimings,
     DispatchPromptNormalized, DispatchPromptRequest, DispatchPromptResponse,
 };
+use crate::provider_requests::ProviderRequestRecord;
+use crate::typed_sql::typed;
 use crate::workspace::{endpoint_matches_local, runtime_is_recent, status_is_viable};
 use crate::{
     bad_request, ensure_project_access, ensure_project_write_access, internal_error, not_found,
@@ -187,7 +189,6 @@ pub(crate) struct ConversationMessagePayload {
     pub(crate) created_at: String,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) struct ConversationRecord {
     pub(crate) id: Uuid,
@@ -206,7 +207,6 @@ pub(crate) struct ConversationRecord {
     pub(crate) updated_at: DateTime<Utc>,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) struct ConversationMessageRow {
     pub(crate) id: Uuid,
@@ -343,7 +343,18 @@ fn strip_client_internal_metadata(metadata: &mut JsonValue) {
     if let Some(map) = metadata.as_object_mut() {
         map.remove("internalPurpose");
         map.remove("spaceReview");
+        map.remove("_goalController");
+        map.remove(crate::conversation_goals::state::GOAL_WORDS_KEY);
     }
+}
+
+pub(crate) fn public_conversation_metadata(metadata: Option<JsonValue>) -> JsonValue {
+    let mut metadata = metadata.unwrap_or_else(|| json!({}));
+    if let Some(map) = metadata.as_object_mut() {
+        map.remove("_goalController");
+        map.remove(crate::conversation_goals::state::GOAL_WORDS_KEY);
+    }
+    metadata
 }
 
 pub(crate) async fn is_internal_conversation(
@@ -351,9 +362,9 @@ pub(crate) async fn is_internal_conversation(
     conversation_id: &Uuid,
 ) -> Result<bool, (StatusCode, Json<ApiError>)> {
     transaction
-        .query_one(
+        .query_typed_one(
             "select public.is_internal_conversation($1)",
-            &[conversation_id],
+            typed![conversation_id],
         )
         .await
         .map(|row| row.get(0))
@@ -446,6 +457,42 @@ pub(crate) async fn ensure_conversation_access(
     Err(crate::forbidden(
         "This conversation is private. Ask a participant to invite you.",
     ))
+}
+
+/// Who can read a conversation: `"private"` when it or any conversation it
+/// is a thread of is private, since a thread takes no visibility from its
+/// parent, or when it is not found; else `"public"` (everyone in the space).
+pub(crate) async fn effective_visibility(
+    transaction: &tokio_postgres::Transaction<'_>,
+    conversation_id: &Uuid,
+) -> Result<&'static str, (StatusCode, Json<ApiError>)> {
+    let private = transaction
+        .query_typed_one(
+            "with recursive chain (id, parent_conversation_id, visibility, depth) as (
+                 select id, parent_conversation_id, visibility, 0
+                   from conversations
+                  where id = $1
+                 union all
+                 select parent.id, parent.parent_conversation_id, parent.visibility, chain.depth + 1
+                   from conversations parent
+                   join chain on parent.id = chain.parent_conversation_id
+                  where chain.depth < 64
+             )
+             select coalesce(bool_or(lower(visibility) = 'private'), true) from chain",
+            typed![conversation_id],
+        )
+        .await
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to read who can read the conversation: {error}"
+            ))
+        })?
+        .get::<_, bool>(0);
+    Ok(if private {
+        CONVERSATION_VISIBILITY_PRIVATE
+    } else {
+        CONVERSATION_VISIBILITY_PUBLIC
+    })
 }
 
 pub(crate) fn router() -> Router<AppState> {
@@ -714,7 +761,7 @@ pub(crate) async fn list_project_conversations(
             project_id: conversation.project_id,
             session_id: conversation.session_id,
             created_by: conversation.created_by,
-            metadata: conversation.metadata.unwrap_or_else(|| json!({})),
+            metadata: public_conversation_metadata(conversation.metadata),
             visibility: conversation.visibility,
             parent_conversation_id: conversation.parent_conversation_id,
             root_conversation_id: conversation.root_conversation_id,
@@ -761,6 +808,8 @@ pub(crate) async fn create_project_conversation(
     }
 
     request.conversation_is_new = true;
+    request.trigger =
+        crate::job_trigger::JobTrigger::of_send(&state.config, &context, &request.metadata);
 
     if let Some(conversation_id) = request.conversation_id {
         inject_conversation_metadata(&mut request.metadata, &conversation_id);
@@ -799,6 +848,13 @@ pub(crate) async fn create_blank_project_conversation(
         _ => json!({}),
     };
     strip_client_internal_metadata(&mut metadata_value);
+    crate::conversation_goals::state::prepare_client_metadata(&mut metadata_value);
+    // From the caller's own credential, never `access_context`: a job token
+    // acts as its subject there, but its words are no one's own.
+    crate::conversation_goals::state::record_goal_words(
+        &mut metadata_value,
+        crate::conversation_goals::state::own_words_of(&context),
+    );
     let thread_parent_id = match body.parent_conversation_id.as_ref() {
         Some(raw) if !raw.trim().is_empty() => Some(
             Uuid::from_str(raw.trim())
@@ -977,7 +1033,7 @@ pub(crate) async fn create_blank_project_conversation(
         "projectId": conversation.project_id,
         "sessionId": conversation.session_id,
         "createdBy": conversation.created_by,
-        "metadata": conversation.metadata.clone().unwrap_or_else(|| json!({})),
+        "metadata": public_conversation_metadata(conversation.metadata.clone()),
         "visibility": conversation.visibility,
         "parentConversationId": conversation.parent_conversation_id,
         "rootConversationId": conversation.root_conversation_id,
@@ -1023,7 +1079,7 @@ pub(crate) async fn update_conversation_metadata(
     };
 
     strip_client_internal_metadata(&mut metadata_value);
-    let metadata_param = PgJson(&metadata_value);
+    crate::conversation_goals::state::prepare_client_metadata(&mut metadata_value);
 
     let mut connection = state
         .pool
@@ -1068,6 +1124,14 @@ pub(crate) async fn update_conversation_metadata(
     ensure_project_write_access(&transaction, &project, &context, existing.session_id).await?;
     ensure_conversation_access(&transaction, &existing, &context).await?;
     ensure_not_internal_conversation(&transaction, &conversation_id).await?;
+    crate::conversation_goals::state::preserve_unchanged_goal_revision(
+        &mut metadata_value,
+        existing.metadata.as_ref(),
+    );
+    crate::conversation_goals::state::record_goal_words(
+        &mut metadata_value,
+        crate::conversation_goals::state::own_words_of(&context),
+    );
 
     if let Some(map) = metadata_value.as_object() {
         if let Some(raw) = map.get("visibility").and_then(|value| value.as_str()) {
@@ -1079,10 +1143,13 @@ pub(crate) async fn update_conversation_metadata(
         }
     }
 
+    let metadata_param = PgJson(&metadata_value);
     let updated = transaction
         .query_one(
             "update conversations
-             set metadata = coalesce(metadata, '{}'::jsonb) || $2::jsonb,
+             set metadata = (case when $2::jsonb ? 'instafyGoal'
+                                 then coalesce(metadata, '{}'::jsonb) - 'instafy_goal'
+                                 else coalesce(metadata, '{}'::jsonb) end) || $2::jsonb,
                  updated_at = now()
              where id = $1
              returning id,
@@ -1114,7 +1181,7 @@ pub(crate) async fn update_conversation_metadata(
         "projectId": updated.project_id,
         "sessionId": updated.session_id,
         "createdBy": updated.created_by,
-        "metadata": updated.metadata.clone().unwrap_or_else(|| json!({})),
+        "metadata": public_conversation_metadata(updated.metadata.clone()),
         "visibility": updated.visibility,
         "parentConversationId": updated.parent_conversation_id,
         "rootConversationId": updated.root_conversation_id,
@@ -1142,7 +1209,7 @@ pub(crate) async fn update_conversation_metadata(
         project_id: updated.project_id,
         session_id: updated.session_id,
         created_by: updated.created_by,
-        metadata: updated.metadata.unwrap_or_else(|| json!({})),
+        metadata: public_conversation_metadata(updated.metadata),
         visibility: updated.visibility,
         parent_conversation_id: updated.parent_conversation_id,
         root_conversation_id: updated.root_conversation_id,
@@ -1165,8 +1232,20 @@ fn strip_reserved_controller_notice_claims(value: &mut JsonValue) -> bool {
             .map(|value| value.trim().to_ascii_lowercase())
     };
     let source_is_controller = normalized(map.get("source")).as_deref() == Some("controller");
-    let reserved_kind = normalized(map.get("kind"))
-        .is_some_and(|value| matches!(value.as_str(), "runtime_alert" | "run_cancellation"));
+    // Only the controller writes these, so a recorded message never claims
+    // one: a runtime alert, a run's cancellation, the line an Undo leaves
+    // (`change_undone.rs`), which marks a change undone in every Studio and
+    // reaches later turns, or the failure message of a local-engine turn a
+    // runtime stop failed (`runtime::record_failed_claude_code_turn`).
+    let reserved_kind = normalized(map.get("kind")).is_some_and(|value| {
+        matches!(
+            value.as_str(),
+            "runtime_alert"
+                | "run_cancellation"
+                | crate::change_undone::CHANGE_UNDONE_KIND
+                | crate::claude_code_lane::MACHINE_STOPPED
+        )
+    });
     let reserved_message_type =
         normalized(map.get("messageType").or_else(|| map.get("message_type")))
             .is_some_and(|value| matches!(value.as_str(), "runtime_alert" | "run_cancellation"));
@@ -1217,6 +1296,26 @@ pub(crate) fn strip_client_group_participation_claims(value: &mut JsonValue) {
     }
 }
 
+/// Only the controller says a job or a message belongs to a team's plan. A
+/// job's `multiAgentPlan` becomes its `parent_job_id`, `plan_group_id` and
+/// `agent_role` (`agent::enqueue_agent_job_record`), which the team's
+/// checkpoints, its lost lead's recovery and its time budget trust, and Studio
+/// reads a message's for the team card. So what a member sends or records
+/// keeps no copy of one, nested copies included. The controller's own plan
+/// dispatches (its workers, leads and reruns) are service-role and keep theirs.
+pub(crate) fn strip_client_plan_claims(value: &mut JsonValue) {
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    map.remove("multiAgentPlan");
+    map.remove("multi_agent_plan");
+    for key in ["details", "prompt_metadata", "promptMetadata"] {
+        if let Some(nested) = map.get_mut(key) {
+            strip_client_plan_claims(nested);
+        }
+    }
+}
+
 pub(crate) fn sanitize_client_recorded_message_metadata(
     mut metadata: JsonValue,
     trusted_service_role: bool,
@@ -1225,6 +1324,10 @@ pub(crate) fn sanitize_client_recorded_message_metadata(
     crate::user_input_requests::routing::strip_claims(&mut metadata);
     // Only a runtime's step carries an activity label (crate::chat_activity).
     crate::chat_activity::strip_activity_claims(&mut metadata);
+    // Only dispatch stamps a turn as run on its person's own Claude Code, and
+    // only the controller writes its failure code and skip marker
+    // (crate::claude_code_lane). Not even the service role records them.
+    crate::claude_code_lane::strip_client_marks(&mut metadata);
     if trusted_service_role {
         return metadata;
     }
@@ -1233,13 +1336,12 @@ pub(crate) fn sanitize_client_recorded_message_metadata(
     // Nor can a recorded message continue a browser turn: a hand-back always
     // dispatches (crate::browser_hand_back).
     crate::browser_hand_back::take_hand_back_claim(&mut metadata);
+    // Only a dispatch stamps a turn as Instafy's own (crate::system_turns).
+    crate::system_turns::strip_system_turn_stamps(&mut metadata);
     // Only the controller says a message belongs to a team's plan: Studio reads a message's
     // `multiAgentPlan` for the team card's lanes and for which lane a later run replaced, so a
     // member's own record must not claim one.
-    if let Some(map) = metadata.as_object_mut() {
-        map.remove("multiAgentPlan");
-        map.remove("multi_agent_plan");
-    }
+    strip_client_plan_claims(&mut metadata);
     let reserved = strip_reserved_controller_notice_claims(&mut metadata);
     if reserved {
         let Some(map) = metadata.as_object_mut() else {
@@ -1365,8 +1467,12 @@ pub(crate) async fn record_conversation_message_only(
         Some(JsonValue::Object(map)) => JsonValue::Object(map),
         _ => json!({}),
     };
+    let trigger = crate::job_trigger::JobTrigger::of_send(&state.config, &context, &metadata_value);
     let mut metadata_value =
         sanitize_client_recorded_message_metadata(metadata_value, context.is_service_role);
+    if let Some(map) = metadata_value.as_object_mut().filter(|_| role == "user") {
+        crate::job_trigger::stamp_message(map, trigger.as_ref());
+    }
     normalize_human_mention_metadata(&mut metadata_value)?;
     strip_client_internal_metadata(&mut metadata_value);
     let client_message_id = body
@@ -1535,7 +1641,6 @@ pub(crate) async fn record_conversation_message_only(
 
     let message = map_conversation_message_row(&row);
     publish_conversation_message_event(&state.events, &message);
-    crate::notifications::enqueue_message_push_notifications(state.clone(), message.clone());
     Ok(Json(message_row_to_payload(&message)))
 }
 
@@ -1686,7 +1791,7 @@ pub(crate) async fn find_conversation_message_by_client_message_id(
     client_message_id: &str,
 ) -> Result<Option<ConversationMessageRow>, (StatusCode, Json<ApiError>)> {
     let row = transaction
-        .query_opt(
+        .query_typed_opt(
             "select id,
                     conversation_id,
                     project_id,
@@ -1710,7 +1815,7 @@ pub(crate) async fn find_conversation_message_by_client_message_id(
                    ) = $2
              order by created_at desc
              limit 1",
-            &[conversation_id, &client_message_id],
+            typed![conversation_id, &client_message_id],
         )
         .await
         .map_err(|error| {
@@ -1828,11 +1933,18 @@ pub(crate) async fn interrupt_conversation_runs(
     .await?;
 
     if rows.is_empty() && expired_questions.is_empty() {
+        let canceled = crate::device_grants::pause_conversation_grants(
+            &state.config,
+            &transaction,
+            &conversation.id,
+        )
+        .await?;
         transaction.commit().await.map_err(|error| {
             internal_error(format!(
                 "failed to finalize interruption transaction: {error}"
             ))
         })?;
+        crate::provider_requests::publish_canceled_provider_requests(&state, &canceled);
         return Ok(Json(ConversationInterruptResponse {
             ok: true,
             canceled_run_ids: Vec::new(),
@@ -1853,6 +1965,7 @@ pub(crate) async fn interrupt_conversation_runs(
     notice.metadata["details"]["stopRequested"] = json!(true);
     notice.metadata["details"]["suppressedPlanGroupIds"] = json!(group_ids);
     let cancellation = cancel_jobs_with_notice(
+        &state.config,
         &transaction,
         &conversation.project_id,
         &conversation.id,
@@ -1875,7 +1988,6 @@ pub(crate) async fn interrupt_conversation_runs(
         conversation.project_id,
         conversation.id,
         &cancellation,
-        reason,
     )
     .await;
 
@@ -1897,13 +2009,22 @@ pub(crate) async fn interrupt_conversation_runs(
 }
 
 pub(crate) struct JobCancellationSet {
+    /// The reason the stop recorded: the stopper's own words, except where a
+    /// device grant is involved ([`cancel_jobs_with_notice`]).
+    pub(crate) reason: String,
     pub(crate) job_ids: Vec<Uuid>,
     pub(crate) pairs: Vec<(Uuid, Uuid)>,
     pub(crate) notice: ConversationMessageRow,
     pub(crate) job_input_state_updates: Vec<crate::send_intents::JobInputStateUpdate>,
+    pub(crate) provider_requests: Vec<ProviderRequestRecord>,
+    /// Orgs whose credits a canceled turn Instafy started by itself gave back
+    /// ([`CanceledJobs::refunded_org_ids`]).
+    pub(crate) refunded_org_ids: Vec<Uuid>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn cancel_jobs_within_transaction(
+    config: &crate::config::AppConfig,
     transaction: &tokio_postgres::Transaction<'_>,
     project_id: &Uuid,
     conversation_id: &Uuid,
@@ -1912,6 +2033,7 @@ pub(crate) async fn cancel_jobs_within_transaction(
     reason: &str,
 ) -> Result<JobCancellationSet, (StatusCode, Json<ApiError>)> {
     cancel_jobs_with_notice(
+        config,
         transaction,
         project_id,
         conversation_id,
@@ -1923,8 +2045,18 @@ pub(crate) async fn cancel_jobs_within_transaction(
     .await
 }
 
+/// Cancels `jobs` of `conversation_id` ([`cancel_jobs_and_runs`]) and records
+/// the stop in the conversation, with `notice` or one built from `reason`.
+///
+/// Where a device grant is involved (a job holds one, or a grant names the
+/// conversation), any member may still stop the jobs, but the stop records
+/// only what its cancel reason says, never the stopper's own words, which a
+/// granted turn would otherwise read; and the grants are paused
+/// (`device_grants.rs`), so nothing asked before the stop, such as a queued
+/// message, runs with the device after it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn cancel_jobs_with_notice(
+    config: &crate::config::AppConfig,
     transaction: &tokio_postgres::Transaction<'_>,
     project_id: &Uuid,
     conversation_id: &Uuid,
@@ -1933,15 +2065,36 @@ pub(crate) async fn cancel_jobs_with_notice(
     reason: &str,
     notice: Option<InterruptionNotice>,
 ) -> Result<JobCancellationSet, (StatusCode, Json<ApiError>)> {
+    let stopped: Vec<Uuid> = jobs.iter().map(|(job_id, _)| *job_id).collect();
+    let paused_grants =
+        crate::device_grants::grants_a_stop_pauses(config, transaction, conversation_id, &stopped)
+            .await?;
+    let grants_involved = !paused_grants.is_empty();
+    let reason = if grants_involved { "Canceled" } else { reason };
+    // First, after the jobs the callers locked and before any request: a
+    // granted call locks its job, then its grant, then queues its request.
+    let mut provider_requests =
+        crate::device_grants::pause_grants(transaction, &paused_grants).await?;
     let CanceledJobs {
         job_ids,
         run_ids,
         pairs,
         job_input_state_updates,
+        provider_requests: job_requests,
+        refunded_org_ids,
     } = cancel_jobs_and_runs(transaction, jobs, reason).await?;
+    provider_requests.extend(job_requests);
 
-    let interruption_notice =
-        notice.unwrap_or_else(|| build_interruption_notice(reason, &job_ids, &run_ids));
+    let plain_notice = build_interruption_notice(reason, &job_ids, &run_ids);
+    let interruption_notice = match notice {
+        Some(mut notice) if grants_involved => {
+            notice.content = plain_notice.content;
+            notice.metadata["details"]["reason"] = json!(reason);
+            notice
+        }
+        Some(notice) => notice,
+        None => plain_notice,
+    };
     let notice = record_controller_assistant_message(
         transaction,
         project_id,
@@ -1955,10 +2108,13 @@ pub(crate) async fn cancel_jobs_with_notice(
     .await?;
 
     Ok(JobCancellationSet {
+        reason: reason.to_string(),
         job_ids,
         pairs,
         notice,
         job_input_state_updates,
+        provider_requests,
+        refunded_org_ids,
     })
 }
 
@@ -1968,12 +2124,19 @@ pub(crate) struct CanceledJobs {
     pub(crate) run_ids: Vec<Uuid>,
     pub(crate) pairs: Vec<(Uuid, Uuid)>,
     pub(crate) job_input_state_updates: Vec<crate::send_intents::JobInputStateUpdate>,
+    /// The jobs' pending and claimed provider requests, canceled; publish
+    /// them once the transaction commits.
+    pub(crate) provider_requests: Vec<ProviderRequestRecord>,
+    /// Orgs whose credits changed: a canceled turn Instafy started by itself
+    /// ends without a reply, so its reserve goes back (crate::system_turns).
+    /// Announce `credits.updated` for them once the transaction commits.
+    pub(crate) refunded_org_ids: Vec<Uuid>,
 }
 
-/// Cancel `jobs` and their runs with `reason` as the summary, and reject the
-/// inputs the jobs never acknowledged, without writing a notice. The update
-/// has no status guard: pass only jobs the caller locked while they were
-/// still queued or leased.
+/// Cancel `jobs` and their runs with `reason` as the summary, reject the
+/// inputs the jobs never acknowledged, and cancel their open provider
+/// requests, without writing a notice. The update has no status guard: pass
+/// only jobs the caller locked while they were still queued or leased.
 pub(crate) async fn cancel_jobs_and_runs(
     transaction: &tokio_postgres::Transaction<'_>,
     jobs: &[(Uuid, Option<Uuid>)],
@@ -1992,8 +2155,8 @@ pub(crate) async fn cancel_jobs_and_runs(
 
     let summary_ref: Option<&str> = Some(reason);
 
-    transaction
-        .execute(
+    let canceled_rows = transaction
+        .query(
             "update agent_jobs
              set status = 'canceled',
                  outcome = 'canceled',
@@ -2004,11 +2167,18 @@ pub(crate) async fn cancel_jobs_and_runs(
                  active_input_ready_expires_at = null,
                  active_input_ready_turn_id = null,
                  heartbeat_at = now()
-             where id = any($1)",
+             where id = any($1)
+             returning id, project_id, run_id, conversation_id, payload,
+                       grant_ids is not null as holds_grants",
             &[&job_ids, &summary_ref],
         )
         .await
         .map_err(|error| internal_error(format!("failed to cancel agent jobs: {error}")))?;
+    let granted_job_ids: Vec<Uuid> = canceled_rows
+        .iter()
+        .filter(|row| row.get("holds_grants"))
+        .map(|row| row.get("id"))
+        .collect();
 
     let mut job_input_state_updates = Vec::new();
     for job_id in &job_ids {
@@ -2021,6 +2191,12 @@ pub(crate) async fn cancel_jobs_and_runs(
             .await?,
         );
     }
+    let provider_requests = crate::provider_requests::cancel_open_provider_requests_for_jobs(
+        transaction,
+        &granted_job_ids,
+        false,
+    )
+    .await?;
 
     if !run_ids.is_empty() {
         transaction
@@ -2035,6 +2211,56 @@ pub(crate) async fn cancel_jobs_and_runs(
             .await
             .map_err(|error| internal_error(format!("failed to cancel runs: {error}")))?;
         persist_canceled_run_metadata(transaction, &run_ids, reason).await?;
+        // A stopped run's started row leaves Home once the run is over, and
+        // nothing else ends it there: this row does, so Home says Stopped,
+        // never what an earlier run of the chat said.
+        let mut recorded = std::collections::HashSet::new();
+        for row in &canceled_rows {
+            let Some(run_id) = row.get::<_, Option<Uuid>>("run_id") else {
+                continue;
+            };
+            if !recorded.insert(run_id) {
+                continue;
+            }
+            let payload = row.get::<_, PgJson<JsonValue>>("payload").0;
+            let conversation_id = row.get::<_, Option<Uuid>>("conversation_id").or_else(|| {
+                payload
+                    .get("conversation_id")
+                    .and_then(JsonValue::as_str)
+                    .and_then(|value| Uuid::parse_str(value.trim()).ok())
+            });
+            crate::activity::record_run_stopped(
+                transaction,
+                &row.get::<_, Uuid>("project_id"),
+                &run_id,
+                conversation_id,
+                &payload,
+            )
+            .await;
+        }
+    }
+
+    // A turn Instafy started by itself that is stopped never ends with a
+    // reply, so it costs nothing unless it left the person something else or
+    // did something in the browser (crate::system_turns).
+    let mut refunded_org_ids = Vec::new();
+    for row in &canceled_rows {
+        let payload = row.get::<_, PgJson<JsonValue>>("payload").0;
+        if let Some(org_id) = crate::system_turns::give_back_reserve_without_reply(
+            transaction,
+            &row.get::<_, Uuid>("project_id"),
+            &row.get::<_, Uuid>("id"),
+            row.get("run_id"),
+            None,
+            None,
+            &payload,
+        )
+        .await?
+        {
+            if !refunded_org_ids.contains(&org_id) {
+                refunded_org_ids.push(org_id);
+            }
+        }
     }
 
     Ok(CanceledJobs {
@@ -2042,6 +2268,8 @@ pub(crate) async fn cancel_jobs_and_runs(
         run_ids,
         pairs,
         job_input_state_updates,
+        provider_requests,
+        refunded_org_ids,
     })
 }
 
@@ -2051,7 +2279,6 @@ pub(crate) async fn publish_job_cancellation_events<C>(
     project_id: Uuid,
     conversation_id: Uuid,
     cancellation: &JobCancellationSet,
-    reason: &str,
 ) -> Vec<String>
 where
     C: tokio_postgres::GenericClient + Send,
@@ -2062,19 +2289,26 @@ where
         project_id,
         conversation_id,
         &cancellation.pairs,
-        reason,
+        &cancellation.reason,
     )
     .await;
 
     publish_conversation_message_event(&state.events, &cancellation.notice);
-    crate::notifications::enqueue_message_push_notifications(
-        state.clone(),
-        cancellation.notice.clone(),
-    );
     crate::send_intents::publish_job_input_state_updates(
         state,
         &cancellation.job_input_state_updates,
     );
+    crate::provider_requests::publish_canceled_provider_requests(
+        state,
+        &cancellation.provider_requests,
+    );
+    for org_id in &cancellation.refunded_org_ids {
+        crate::credits::spawn_credits_updated(
+            state,
+            *org_id,
+            crate::credits::CREDITS_UPDATED_LEDGER,
+        );
+    }
 
     canceled_run_ids
 }
@@ -2127,7 +2361,6 @@ where
                 "errorMessage": null,
                 "artifactsCount": null,
                 "provider": null,
-                "creditSnapshot": null,
                 "run": run_payload,
             }),
         );
@@ -2180,7 +2413,8 @@ pub(crate) async fn cancel_agent_job(
         .query_opt(
             "select id, project_id, run_id, status, conversation_id, payload, plan_group_id
              from agent_jobs
-             where id = $1",
+             where id = $1
+             for update",
             &[&job_id],
         )
         .await
@@ -2232,10 +2466,17 @@ pub(crate) async fn cancel_agent_job(
 
     let status: String = row.get("status");
     if !matches!(status.as_str(), "queued" | "leased") {
+        let canceled = crate::device_grants::pause_conversation_grants(
+            &state.config,
+            &transaction,
+            &conversation.id,
+        )
+        .await?;
         transaction
             .commit()
             .await
             .map_err(|error| internal_error(format!("failed to finalize cancel: {error}")))?;
+        crate::provider_requests::publish_canceled_provider_requests(&state, &canceled);
         return Ok(Json(ConversationInterruptResponse {
             ok: true,
             canceled_run_ids: Vec::new(),
@@ -2245,6 +2486,7 @@ pub(crate) async fn cancel_agent_job(
 
     let run_id: Option<Uuid> = row.get("run_id");
     let cancellation = cancel_jobs_within_transaction(
+        &state.config,
         &transaction,
         &conversation.project_id,
         &conversation.id,
@@ -2265,7 +2507,6 @@ pub(crate) async fn cancel_agent_job(
         conversation.project_id,
         conversation.id,
         &cancellation,
-        reason.as_str(),
     )
     .await;
 
@@ -2407,12 +2648,19 @@ pub(crate) async fn cancel_plan_group_jobs(
             &reason,
         )
         .await?;
+        let canceled = crate::device_grants::pause_conversation_grants(
+            &state.config,
+            &transaction,
+            &conversation.id,
+        )
+        .await?;
 
         transaction
             .commit()
             .await
             .map_err(|error| internal_error(format!("commit stopped questions: {error}")))?;
         drop(connection);
+        crate::provider_requests::publish_canceled_provider_requests(&state, &canceled);
         for request_id in expired_questions {
             crate::user_input_requests::publish_request_run_event(&state, request_id).await;
         }
@@ -2461,6 +2709,7 @@ pub(crate) async fn cancel_plan_group_jobs(
     // Record intent even if the last worker just finished: its pending callback
     // must not start new compute after the user canceled the whole group.
     let cancellation = cancel_jobs_with_notice(
+        &state.config,
         &transaction,
         &conversation.project_id,
         &conversation.id,
@@ -2482,7 +2731,6 @@ pub(crate) async fn cancel_plan_group_jobs(
         conversation.project_id,
         conversation.id,
         &cancellation,
-        reason.as_str(),
     )
     .await;
 
@@ -2607,7 +2855,6 @@ fn merge_canceled_run_metadata(existing: Option<&JsonValue>, reason: &str) -> Js
             "errorMessage": JsonValue::Null,
             "artifactsCount": JsonValue::Null,
             "provider": JsonValue::Null,
-            "creditSnapshot": JsonValue::Null,
         }),
     );
 
@@ -2720,6 +2967,11 @@ pub(crate) async fn post_conversation_message(
 
     request.conversation_is_new = false;
     request.expected_lane_idle = expected_lane_idle;
+    request.delegating_job_id = active_job.as_ref().map(|job| job.job_id);
+    // From the caller's own credential, never `access_context`: a job token
+    // acts as its subject there, but is no person typing.
+    request.trigger =
+        crate::job_trigger::JobTrigger::of_send(&state.config, &context, &request.metadata);
 
     if let Some(conversation_id) = request.conversation_id {
         inject_conversation_metadata(&mut request.metadata, &conversation_id);
@@ -3015,7 +3267,7 @@ pub(crate) async fn ensure_conversation_record(
     };
 
     let existing = transaction
-        .query_opt(
+        .query_typed_opt(
             "select id,
                     project_id,
                     session_id,
@@ -3033,13 +3285,40 @@ pub(crate) async fn ensure_conversation_record(
              from conversations
              where id = $1
              for update",
-            &[&conversation_id],
+            typed![&conversation_id],
         )
         .await
         .map_err(|error| internal_error(format!("failed to load conversation: {error}")))?;
 
+    // A send an agent's job makes with its token comes here as the job's
+    // person (`subject_context`), with the job it is from: what it writes of
+    // the goal is no one's own words (crate::conversation_goals::state).
+    let saver = crate::conversation_goals::state::own_words_of(context)
+        .filter(|_| request.delegating_job_id.is_none());
     if let Some(metadata) = request.conversation_metadata.as_mut() {
+        // Explicit goal commands save their goal before dispatch. Their inline
+        // snapshot cannot overwrite a newer edit while loading the conversation.
+        // Admission compares the expected goal after idempotent retries resolve.
+        if request
+            .metadata
+            .pointer("/command/type")
+            .and_then(JsonValue::as_str)
+            == Some("goal")
+        {
+            if let Some(map) = metadata.as_object_mut() {
+                map.remove("instafyGoal");
+                map.remove("instafy_goal");
+            }
+        }
         strip_client_internal_metadata(metadata);
+        crate::conversation_goals::state::prepare_client_metadata(metadata);
+        if let Some(row) = existing.as_ref() {
+            crate::conversation_goals::state::preserve_unchanged_goal_revision(
+                metadata,
+                row.get::<_, Option<JsonValue>>("metadata").as_ref(),
+            );
+        }
+        crate::conversation_goals::state::record_goal_words(metadata, saver);
     }
     let metadata_param = request.conversation_metadata.as_ref().map(PgJson);
 
@@ -3093,7 +3372,9 @@ pub(crate) async fn ensure_conversation_record(
             transaction
                 .execute(
                     "update conversations
-                     set metadata = coalesce(metadata, '{}'::jsonb) || $2::jsonb,
+                     set metadata = (case when $2::jsonb ? 'instafyGoal'
+                                         then coalesce(metadata, '{}'::jsonb) - 'instafy_goal'
+                                         else coalesce(metadata, '{}'::jsonb) end) || $2::jsonb,
                          updated_at = now()
                      where id = $1",
                     &[&conversation_id, metadata],
@@ -3246,7 +3527,7 @@ pub(crate) async fn load_conversation_record(
     conversation_id: &Uuid,
 ) -> Result<ConversationRecord, (StatusCode, Json<ApiError>)> {
     let row = transaction
-        .query_opt(
+        .query_typed_opt(
             "select id,
                     project_id,
                     session_id,
@@ -3263,7 +3544,7 @@ pub(crate) async fn load_conversation_record(
                     updated_at
              from conversations
              where id = $1",
-            &[conversation_id],
+            typed![conversation_id],
         )
         .await
         .map_err(|error| internal_error(format!("failed to load conversation: {error}")))?;
@@ -3414,7 +3695,7 @@ async fn record_conversation_user_message(
     let message_id = Uuid::new_v4();
 
     let row = transaction
-        .query_one(
+        .query_typed_one(
             "insert into conversation_messages (
                  id,
                  conversation_id,
@@ -3438,7 +3719,7 @@ async fn record_conversation_user_message(
                        content,
                        metadata,
                        created_at",
-            &[
+            typed![
                 &message_id,
                 &conversation.id,
                 &project.id,
@@ -3458,14 +3739,14 @@ async fn record_conversation_user_message(
 
     let last_message_preview = build_conversation_last_message_preview(&request.prompt_text);
     transaction
-        .execute(
+        .execute_typed(
             "update conversations
              set updated_at = now(),
                  last_message_id = $2,
                  last_message_at = now(),
                  last_message_preview = $3
              where id = $1",
-            &[&conversation.id, &message_id, &last_message_preview],
+            typed![&conversation.id, &message_id, &last_message_preview],
         )
         .await
         .map_err(|error| {
@@ -3491,11 +3772,11 @@ async fn record_conversation_user_message(
 
     if let Some(user_id) = context.user_id {
         transaction
-            .execute(
+            .execute_typed(
                 "insert into conversation_participants (conversation_id, user_id, role, added_by)
                  values ($1, $2, 'member', $3)
                  on conflict (conversation_id, user_id) do nothing",
-                &[&conversation.id, &user_id, &context.user_id],
+                typed![&conversation.id, &user_id, &context.user_id],
             )
             .await
             .map_err(|error| {
@@ -4059,12 +4340,12 @@ pub(crate) async fn upsert_conversation_runtime_preference(
     let wrapper_param = PgJson(&wrapper);
 
     transaction
-        .execute(
+        .execute_typed(
             "update conversations
              set metadata = coalesce(metadata, '{}'::jsonb) || $2::jsonb,
                  updated_at = now()
              where id = $1",
-            &[conversation_id, &wrapper_param],
+            typed![conversation_id, &wrapper_param],
         )
         .await
         .map_err(|error| {
@@ -4139,6 +4420,13 @@ fn build_conversation_message_metadata(request: &DispatchPromptNormalized) -> Js
         map.insert(crate::browser_hand_back::HAND_BACK_KEY.to_string(), copy);
     }
     map.insert("prompt_metadata".to_string(), prompt_metadata);
+    crate::job_trigger::stamp_message(&mut map, request.trigger.as_ref());
+    // A send whose every target is a Claude Code agent: the controller's
+    // stamps, where clients read a message's AI access, with the first
+    // Claude Code login its targets share (crate::claude_code_lane).
+    if let Some(lane) = request.claude_code_lane {
+        crate::claude_code_lane::stamp(&mut map, lane.login_id);
+    }
     // Prompt metadata is otherwise nested for the runtime. Persist the validated
     // human identities at the same canonical message key as record-only sends.
     if let Some(mentions) = request.metadata.get("mentionedUserIds") {

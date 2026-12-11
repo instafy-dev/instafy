@@ -5,7 +5,7 @@
 // Detection relies on the preload bridge, which only the desktop shell
 // injects (packages/desktop-app/src/preload.ts exposes `instafyDesktop`).
 
-type ShellWindow = { instafyDesktop?: { windowChrome?: unknown } | unknown };
+type ShellWindow = { instafyDesktop?: unknown };
 
 function defaultWindow(): (ShellWindow & { open?: Window["open"] }) | undefined {
   return typeof window === "undefined" ? undefined : (window as ShellWindow);
@@ -13,6 +13,27 @@ function defaultWindow(): (ShellWindow & { open?: Window["open"] }) | undefined 
 
 export function isDesktopShell(shellWindow: ShellWindow | undefined = defaultWindow()): boolean {
   return Boolean(shellWindow?.instafyDesktop);
+}
+
+type FrameWindow = ShellWindow & { top?: unknown };
+
+/**
+ * True in the shell's main frame and in any same-origin frame inside it. The
+ * preload bridge exists only in the main frame, but a same-origin frame (an
+ * Instafy page that a site preview navigated to, for instance) shares that
+ * frame's storage and session, so what protects the session must hold there
+ * too. A parent on another origin cannot be read and does not count.
+ */
+export function isInsideDesktopShell(frame: FrameWindow | undefined = defaultWindow()): boolean {
+  if (isDesktopShell(frame)) {
+    return true;
+  }
+  try {
+    const top = frame?.top as ShellWindow | null | undefined;
+    return Boolean(top && top !== frame && isDesktopShell(top));
+  } catch {
+    return false;
+  }
 }
 
 // The login page's "Back to landing" link exists for web visitors who arrived
@@ -29,19 +50,6 @@ export function showBackToLanding({
   shellWindow?: ShellWindow;
 }): boolean {
   return !isNativeApp && !isExtensionEmbed && !isDesktopShell(shellWindow ?? defaultWindow());
-}
-
-// The shell's window chrome style, versioned through the bridge on purpose:
-// a frontend older than the property keeps stock-title-bar spacing, and an
-// app older than the integrated layout never exposes it, so mismatched
-// halves always degrade to the safe stock layout instead of an undraggable
-// window or overlapped traffic lights.
-export function desktopWindowChrome(
-  shellWindow: ShellWindow | undefined = defaultWindow(),
-): "hiddenInset" | "system" | null {
-  if (!isDesktopShell(shellWindow)) return null;
-  const bridge = shellWindow?.instafyDesktop as { windowChrome?: unknown } | undefined;
-  return bridge?.windowChrome === "hiddenInset" ? "hiddenInset" : "system";
 }
 
 /**

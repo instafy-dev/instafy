@@ -77,6 +77,10 @@ pub(crate) const INTERNAL_CREDENTIAL_ENV_KEYS: &[&str] = &[
     "OPENAI_FEDERATION_RULE_ID",
     "OPENAI_IDENTITY_TOKEN_FILE",
     "OPENAI_WORKLOAD_IDENTITY_CONTEXT",
+    // A granted turn's grant token. Only its `provider-mcp` broker's own
+    // environment carries it; this keeps it out of every model child even if
+    // it ever reaches this process's.
+    crate::provider_mcp::TOKEN_ENV,
 ];
 
 const LAUNCH_CREDENTIAL_KEY_COUNT: usize = 4;
@@ -182,6 +186,64 @@ pub(crate) const BROWSER_HELPER_ENV_KEYS: &[&str] = &[
     "INSTAFY_VNC_GEOMETRY",
 ];
 
+/// What the check that takes an open preview's card picture again after a
+/// turn (`instafy preview check`, see `jobs::preview_pictures`) may inherit
+/// on top of the persistent helper baseline: it goes on after the turn has
+/// ended, while the next turn runs with its own granted secrets. Only the
+/// settings the check reads: where Node finds Playwright and Playwright its
+/// browsers, the skill packs whose link-only lists the capture enforces, and
+/// the ports a preview may not be (the CLI's reserved ports). It needs no
+/// credential: the runtime sends the picture it keeps.
+pub(crate) const PREVIEW_CHECK_ENV_KEYS: &[&str] = &[
+    "NODE_PATH",
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "INSTAFY_SHARED_BROWSER_PLAYWRIGHT_PATH",
+    "INSTAFY_SHARED_BROWSER_TRUSTED_NODE_MODULES_ROOT",
+    "INSTAFY_SKILL_PACKS_DIR",
+    "INSTAFY_PREVIEW_DENY_PORTS",
+    "INSTAFY_VNC_PORT",
+    "INSTAFY_PROVIDER_HOST_URL",
+    "PROXY_BASE_URL",
+    "INSTAFY_PLAYWRIGHT_CDP_PORT",
+    "INSTAFY_PLAYWRIGHT_CDP_URL",
+    "INSTAFY_BROWSER_EGRESS_PROXY_BIND",
+    "INSTAFY_PERSONAL_BROWSER_CONTROL_URL",
+    "ORIGIN_BIND_PORT",
+];
+
+/// What the card a building turn left a page without (`jobs::page_cards`) may inherit on top of the
+/// persistent helper baseline and [`PREVIEW_CHECK_ENV_KEYS`] (the settings its picture reads): what
+/// `instafy bind card` and the `instafy preview open --start` it runs read to post the card to the
+/// turn's chat, before the turn ends. That is the turn's own controller token and where it goes,
+/// the runtime, space, chat and workspace, and the preview tunnel's settings. Never another
+/// credential: not the turn's granted secrets, nor Instafy's, a model's or this runtime's own. The
+/// site it starts keeps none of these credentials (the binder's `credentialFreeEnv`).
+pub(crate) const PAGE_CARD_ENV_KEYS: &[&str] = &[
+    "CONTROLLER_ACCESS_TOKEN",
+    "CONTROLLER_ACCESS_SCOPES",
+    "CONTROLLER_ACCESS_EXPIRES_AT",
+    "CONTROLLER_BASE_URL",
+    "RUNTIME_ID",
+    "RUNTIME_LEASE_ID",
+    "SPACE_ID",
+    "INSTAFY_SPACE_ID",
+    "PROJECT_ID",
+    "INSTAFY_PROJECT_ID",
+    "CONTROLLER_SPACE_ID",
+    "CONVERSATION_ID",
+    "INSTAFY_CONVERSATION_ID",
+    "WORKSPACE_DIR",
+    "WORKSPACE_PROJECT_DIR",
+    "INSTAFY_SERVER_URL",
+    "INSTAFY_URL",
+    "INSTAFY_TUNNEL_SERVER_HOST",
+    "INSTAFY_HTTP_TIMEOUT_MS",
+    "INSTAFY_BIND_BIN",
+    "RATHOLE_BIN",
+    "RATHOLE_VERSION",
+    "RATHOLE_CACHE_DIR",
+];
+
 pub(crate) const TERMINAL_HELPER_ENV_KEYS: &[&str] = &[
     "CARGO_HOME",
     "RUSTUP_HOME",
@@ -211,7 +273,7 @@ pub(crate) fn is_model_child_excluded_env_key(candidate: &str) -> bool {
             .any(|key| candidate.eq_ignore_ascii_case(key))
 }
 
-fn allowlisted_environment(extra_keys: &[&str]) -> Vec<(OsString, OsString)> {
+pub(crate) fn allowlisted_environment(extra_keys: &[&str]) -> Vec<(OsString, OsString)> {
     PERSISTENT_HELPER_BASE_ENV_KEYS
         .iter()
         .copied()
@@ -284,6 +346,10 @@ mod tests {
         for key in FORBIDDEN_KEYS {
             assert!(!PERSISTENT_HELPER_BASE_ENV_KEYS.contains(key));
             assert!(!TERMINAL_HELPER_ENV_KEYS.contains(key));
+            assert!(!PREVIEW_CHECK_ENV_KEYS.contains(key));
+        }
+        for key in PREVIEW_CHECK_ENV_KEYS {
+            assert!(!is_model_child_excluded_env_key(key), "{key}");
         }
         for key in INTERNAL_CREDENTIAL_ENV_KEYS {
             assert!(

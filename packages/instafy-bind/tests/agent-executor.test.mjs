@@ -447,7 +447,11 @@ test("--dry-run prints the prompt and emits error dry_run without calling the co
 
 test("with --agent-executor but without a login, agent intents are not run, and the owner hears why", async () => {
   const dir = site();
-  const binder = await startBinder(dir, { agentExecutor: true, lookup: publicLookup });
+  // An empty env still permits the developer's saved CLI login. Select an absent
+  // test profile without moving or modifying that login.
+  const profile = path.basename(dir);
+  assert.equal(fs.existsSync(path.join(os.homedir(), ".instafy", "profiles", `${profile}.json`)), false);
+  const binder = await startBinder(dir, { agentExecutor: true, lookup: publicLookup, env: { INSTAFY_PROFILE: profile } });
   try {
     assert.equal(binder.agentState, "unavailable");
     const health = await (await fetch(`${binder.url}/__bind/health`)).json();
@@ -545,6 +549,27 @@ test("a 401 re-reads the saved login once (the CLI may have refreshed it)", asyn
     assert.equal(asked, 1);
     const stuck = new ControllerClient({ controllerUrl: controller.url, token: "stale-token", refreshToken: () => "stale-token" });
     await assert.rejects(stuck.messages("conv_x"), (error) => error.code === "policy" && /instafy login/.test(error.message) && !/conv_x/.test(error.viewerMessage));
+  } finally {
+    await controller.close();
+  }
+});
+
+test("an id of '.' or '..' is refused before any request, since encoding leaves it as it is", async () => {
+  const controller = await startMockController();
+  try {
+    const client = new ControllerClient({ controllerUrl: controller.url, token: TOKEN });
+    const refused = (error) => error.code === "policy" && /"\." or "\.\." segment/.test(error.message);
+    await assert.rejects(client.createThreadRecord({ spaceId: ".." }), refused);
+    await assert.rejects(client.messages("."), refused);
+    await assert.rejects(client.cancelJob(".."), refused);
+    // Spellings the URL parser resolves after dropping controls, spaces, tabs and line breaks.
+    for (const path of ["/conversations/x/..\u0000", "/ ../conversations", "/conversations/.\t./x", "http:../x"]) {
+      await assert.rejects(client.request("GET", path), refused, JSON.stringify(path));
+    }
+    assert.deepEqual(controller.requests, []);
+    // Anything else stays inside its one encoded segment.
+    await assert.rejects(client.messages("../projects/space_1/conversations/blank"));
+    assert.deepEqual(controller.requests.map((request) => request.path), ["/conversations/..%2Fprojects%2Fspace_1%2Fconversations%2Fblank/messages"]);
   } finally {
     await controller.close();
   }

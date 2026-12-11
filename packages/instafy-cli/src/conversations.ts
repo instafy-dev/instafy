@@ -1,11 +1,10 @@
 import kleur from "kleur";
-import { findProjectManifest } from "./project-manifest.js";
 import { requestControllerApiJson } from "./api.js";
+import { resolveSpaceId } from "./space-id.js";
 
 type ConversationCommonOptions = {
   controllerUrl?: string;
   accessToken?: string;
-  serviceToken?: string;
   pretty?: boolean;
 };
 
@@ -183,29 +182,9 @@ function isUuid(value: string): boolean {
 }
 
 function resolveProjectId(rawProject: string | undefined): string {
-  const explicit = trimOrNull(rawProject);
-  if (explicit) {
-    return explicit;
-  }
-
-  const fromEnv =
-    trimOrNull(process.env["SPACE_ID"]) ??
-    trimOrNull(process.env["INSTAFY_SPACE_ID"]) ??
-    trimOrNull(process.env["PROJECT_ID"]) ??
-    trimOrNull(process.env["INSTAFY_PROJECT_ID"]);
-  if (fromEnv) {
-    return fromEnv;
-  }
-
-  const manifest = findProjectManifest(process.cwd()).manifest;
-  const fromManifest = trimOrNull(manifest?.spaceId);
-  if (fromManifest) {
-    return fromManifest;
-  }
-
-  throw new Error(
-    "No space configured. Pass --space, set SPACE_ID, or run `instafy space init`.",
-  );
+  return resolveSpaceId(rawProject, {
+    missing: "No space configured. Pass --space, set SPACE_ID, or run `instafy space init`.",
+  });
 }
 
 function extractConversationTitle(metadata: Record<string, unknown> | null | undefined, id: string): string {
@@ -272,10 +251,9 @@ async function fetchProjectConversations(
   }
   const response = await requestControllerApiJson<ControllerProjectConversation[]>({
     method: "GET",
-    path: `/projects/${options.project}/conversations`,
+    path: `/projects/${encodeURIComponent(options.project)}/conversations`,
     controllerUrl: options.controllerUrl,
     accessToken: options.accessToken,
-    serviceToken: options.serviceToken,
     query,
   });
   return Array.isArray(response) ? response : [];
@@ -289,10 +267,9 @@ async function fetchConversationMessages(
 ): Promise<ControllerConversationMessage[]> {
   const response = await requestControllerApiJson<ControllerConversationMessagesPage>({
     method: "GET",
-    path: `/conversations/${options.conversationId}/messages`,
+    path: `/conversations/${encodeURIComponent(options.conversationId)}/messages`,
     controllerUrl: options.controllerUrl,
     accessToken: options.accessToken,
-    serviceToken: options.serviceToken,
     query: [`limit=${options.limit}`],
   });
   return Array.isArray(response.messages) ? response.messages : [];
@@ -307,10 +284,9 @@ async function fetchConversationTranscript(
   for (let pageNumber = 0; pageNumber < MAX_TRANSCRIPT_PAGES; pageNumber += 1) {
     const page = await requestControllerApiJson<ControllerConversationMessagesPage>({
       method: "GET",
-      path: `/conversations/${options.conversationId}/messages`,
+      path: `/conversations/${encodeURIComponent(options.conversationId)}/messages`,
       controllerUrl: options.controllerUrl,
       accessToken: options.accessToken,
-      serviceToken: options.serviceToken,
       query: [`limit=${MAX_LIMIT}`, ...(cursor ? [`cursor=${encodeURIComponent(cursor)}`] : [])],
     });
     // Missing pagination is not evidence that older messages do not exist.
@@ -441,7 +417,6 @@ async function buildSearchMatches(
           conversationId: match.conversation.id,
           controllerUrl: options.controllerUrl,
           accessToken: options.accessToken,
-          serviceToken: options.serviceToken,
           limit: DEFAULT_MESSAGE_LIMIT,
         }).catch(() => []),
       ),
@@ -473,7 +448,8 @@ async function buildSearchMatches(
   }
 
   return baseMatches
-    .filter((match) => match.score > 0)
+    // Recency affects ranking, but cannot make an unrelated conversation a match.
+    .filter((match) => match.matchedIn.length > 0)
     .sort((left, right) => {
       if (right.score !== left.score) {
         return right.score - left.score;
@@ -546,10 +522,9 @@ export async function createConversation(options: ConversationCreateOptions): Pr
 
   const response = await requestControllerApiJson<ControllerConversationCreateResponse>({
     method: "POST",
-    path: `/projects/${projectId}/conversations/blank`,
+    path: `/projects/${encodeURIComponent(projectId)}/conversations/blank`,
     controllerUrl: options.controllerUrl,
     accessToken: options.accessToken,
-    serviceToken: options.serviceToken,
     jsonBody: {
       metadata: title ? { title } : {},
       parentConversationId,
@@ -596,7 +571,6 @@ export async function listConversations(options: ConversationListOptions): Promi
     rootsOnly: !options.includeThreads,
     controllerUrl: options.controllerUrl,
     accessToken: options.accessToken,
-    serviceToken: options.serviceToken,
   });
 
   const items = conversations.map((conversation) => ({
@@ -633,7 +607,6 @@ export async function searchConversations(options: ConversationSearchOptions): P
     rootsOnly: !options.includeThreads,
     controllerUrl: options.controllerUrl,
     accessToken: options.accessToken,
-    serviceToken: options.serviceToken,
   });
   const matches = await buildSearchMatches(conversations, options);
 
@@ -716,7 +689,6 @@ export async function showConversation(options: ConversationShowOptions): Promis
     rootsOnly: !options.includeThreads,
     controllerUrl: options.controllerUrl,
     accessToken: options.accessToken,
-    serviceToken: options.serviceToken,
   });
 
   let selected: SearchMatch | null = null;
@@ -755,7 +727,6 @@ export async function showConversation(options: ConversationShowOptions): Promis
       includeThreads: options.includeThreads,
       controllerUrl: options.controllerUrl,
       accessToken: options.accessToken,
-      serviceToken: options.serviceToken,
       pretty: options.pretty,
       json: false,
     });
@@ -769,7 +740,6 @@ export async function showConversation(options: ConversationShowOptions): Promis
     conversationId: selected.id,
     controllerUrl: options.controllerUrl,
     accessToken: options.accessToken,
-    serviceToken: options.serviceToken,
     limit,
   };
   const transcript = options.transcript

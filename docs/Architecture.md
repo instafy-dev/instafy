@@ -6,14 +6,19 @@ Instafy Studio is a chat-first filesystem UI backed by the runtime controller. T
 - **Frontend**: React + Vite + Zustand + Monaco.
 - **Runtime controller**: orchestrates runs, credits, and workspace filesystem access.
 - **Runtime agent**: applies prompts and file edits inside a workspace.
-- **AI proxy**: all model traffic must flow through the proxy (`PROXY_BASE_URL`).
+- **AI proxy**: all model traffic must flow through the proxy (`PROXY_BASE_URL`), except a local-engine turn's own traffic, which goes from its agent owner's own signed-in `claude` on their own computer to Anthropic, or to the cloud provider or gateway that sign-in uses ([Local-engine turns](Local-Engine-Turns.md)).
 
 ## Build-Time Feature Composition
 
 The public frontend is the complete default application. Optional product
 integrations are selected at build time through
-`INSTAFY_FRONTEND_FEATURE_MANIFEST`; the default manifest contains only the
-public-core feature module.
+`INSTAFY_FRONTEND_FEATURE_MANIFEST`; the default manifest contains the
+public-core feature module and the module for
+[local-engine turns](Local-Engine-Turns.md), turns that run the person's own
+Claude Code. That module offers such a turn only inside Instafy Desktop on
+macOS, to a person `CLAUDE_CODE_LANE_USER_IDS` covers, and words such turns
+wherever they show. The hosted web app's manifest does not list it yet
+([Hosted web release](Web-Release.md)).
 
 Feature modules contribute typed assistants, capabilities, routes, native
 extensions, runtime families, and background Studio runtime bridges. The
@@ -78,6 +83,323 @@ deploying the controller that reads these columns.
   Studio modal before writing provider state into the project.
 - The remaining host gap is generic provider-context injection into provider `initialize`; the binding record, approval flow, and one real caller exist now.
 
+## Provider Request Queue
+
+`POST /projects/:id/provider-tools/call` and `/provider-resources/read` queue a request for the
+device a provider is attached on and hold the call open (`timeoutMs`, 5-120 s) until the device
+answers through `/projects/:id/provider-requests` (list, claim, complete).
+
+- A held-open dispatch holds no database connection while it waits. It wakes on the request's
+  `provider.request.updated` event and rereads the row at least once a second.
+- Each request has `expiresAt`, set on the database clock when it is queued. A device may claim a
+  request, or claim one it holds again, only before then, and listings stop offering pending and
+  claimed requests after it. Every copy of a request carries `ageMs`, its age on the database
+  clock, which a device trusts over its own clock. A job's request also carries `triggerAgeMs`:
+  the age, on the database clock, of what started its job (`agent_jobs.trigger_received_at`).
+- When the wait ends, only an unclaimed request expires. A claimed one stays claimed, and its
+  device's later answer is still recorded. A reply that is not the device's own says in its
+  `error` what became of the request, then whether a device may act on it: one that ended before
+  any device claimed it did not run and never will; one a device claimed may have run, or may
+  still.
+- A person's own session or the service role dispatches, with project write access. The only
+  scoped token that dispatches is a device grant's (below), and only a tool call.
+- A request may name one device (`targetDeviceId`) and belong to an agent job (`jobId`). Only a
+  device grant's call sets them (below), never a request body. Only the device a request names
+  may claim it (403 for any other). `?deviceId=` lists only what that device may act on: requests
+  targeted at it or at no device, and not claimed by another.
+- A job's request is its requester's alone: other callers do not see it in listings or events,
+  and claim or complete it as not found. When the job ends (its runtime's report, a cancel, a
+  stop, an expiry sweep, a deleted space) or is steered, its open requests are canceled in the
+  same transaction. Those a steer canceled carry `cancelReason` `steered`: a person's words went
+  into the job, which goes on. A steered call answers once the runtime took the new words, at
+  most 3 s later. A claim of a request whose job has ended cancels the job's open requests
+  instead.
+- A device may have an owner. The controller applies a device's heartbeats
+  (`POST /projects/:id/provider-devices/heartbeat`) in the order they arrive, so a device sends them
+  one at a time. A heartbeat may carry the device's tool `catalog` in MCP `tools/list` shape with
+  its `initialize` instructions (at most 64 tools, named with letters, digits, `_`, `-`, `.` and
+  `/` and distinct with `-`, `.` and `/` read as `_`, as a model reads them; each input schema a
+  JSON Schema object; 64 KiB in all); one without keeps the stored catalog. A heartbeat with a
+  catalog from a person's own session makes the device theirs, if it is nobody else's. Only a
+  person device grants are on for (`DEVICE_GRANTS_USER_IDS`, below) takes a device or publishes a
+  catalog; anyone else's are ignored. An owned device answers only to its owner, whoever device
+  grants are on for: only their session heartbeats it, lists its requests (`deviceId`) or claims
+  and completes requests as it, it takes only their requests, and only they write its catalog and
+  `context` (below). Ownership ends only when the owner may no longer write to the space (they
+  left it, lost write access or deleted their account): then anyone in the space may use the
+  device under the space's rules, and it keeps its owner's catalog and context until someone takes
+  it, with a catalog of their own. Taking it revokes the previous owner's grants of it (below).
+- In the app, `controllerClient.events.subscribe({projectId, kinds, onEvent})` opens one `/events`
+  stream for the kinds it names, with the stream's usual reconnect and refusal backoff. A device
+  asks for `provider.request.created`, `provider.request.updated` and `events.resync`. A request
+  event's `data` carries `requestId`, `providerId`, `requestKind`, `toolName`, `resourceUri`,
+  `status`, `cancelReason` and `targetDeviceId`, never its arguments or result; `events.resync`
+  says the stream dropped events, so the device lists its requests again.
+
+## Progressive conversation replies
+
+The runtime sends provisional reply snapshots to `POST /agent/reply-draft`, which publishes
+`run.reply_draft` through the existing conversation-authorized `/events` stream. Drafts live only
+in memory; the normal durable reply or error remains authoritative. Reloading does not replay
+old drafts. Each snapshot carries its job lease attempt, retry segment and sequence so clients
+reject stale deliveries. Cancellation and terminal run events clear provisional text immediately.
+
+Only the top-level `summary` of a structured reply is exposed. Plain-text report/write turns
+and eligible lead replies can stream natural prose when the provider marks it `final_answer`.
+Providers that omit the phase still deliver their durable plain-text reply normally. Planning
+turns, worker/internal conversations, commentary, raw JSON fields and runtime sentinels are not
+shown, nor is a browser turn whose findings go back to the building turn, which posts no words
+of its own. Ambient evaluation/declined turns withhold drafts until that run has durable visible
+assistant speech, preserving the participation and billing decision. The first run of a turn that
+must run a command or a lookup drafts nothing until it has run one the runtime accepts: without
+it, the runtime asks for the answer again, and the next one may say something else.
+
+Studio shows a draft inside its turn's row, in the place the turn's reply takes, under the turn's
+activity line and above its cards, so a turn stays one row while its reply is written and the
+reply lands where its draft grew. A turn sent again that shows nothing yet is the row of the turn
+it tries again ("Trying again…"), so its draft grows there, under that line; a hand-back's grows
+in the row of the browser turn it went on from, which is its row too. A turn whose browser step
+ended its run on the approval lane shows no draft, since the runtime replaces its reply. A draft
+whose turn shows no row yet is a row of its own.
+
+The runtime coalesces snapshots at 200 ms and caps their display text at 128 KiB. These are
+presentation limits: they do not limit model execution or truncate the durable final reply.
+The controller rechecks the runtime scope/generation and exact active job lease attempt on every
+request, then checks lease expiry against the database clock after locking the job. It publishes
+while holding that lock to order drafts before completion or cancellation. Old controllers that
+do not have the route cause draft delivery to stop without interrupting the job. Draft traffic
+does not wake idle lease polls.
+
+The durable steps and reply (`POST /agent/message`) and the job's end (`POST /agent/complete`)
+come only from the runtime that leased the job, for every job and whatever `STRICT_MODE` says: a
+token that names no runtime is refused with 401, and the job must be `leased` by the token's own
+runtime, so another runtime, or any runtime once the job is back in the queue, gets 404 (403 in
+strict mode) and writes nothing. Neither checks the lease's expiry, so a runtime whose lease
+lapsed while nothing requeued the job still ends it
+([Self-hosted runtime security](Self-Hosted-Runtime-Security.md)).
+
+## Conversation goals
+
+A conversation goal is persisted in `conversations.metadata.instafyGoal`. Studio
+shows that state and sends explicit `/goal` edits; it does not schedule follow-up
+turns or apply the runtime's goal updates locally. An explicit start or resume
+persists the goal before dispatching its first turn.
+Failed saves restore the previous goal only if no newer goal has arrived. An
+explicit start or resume is admitted only against the saved goal snapshot; a
+delayed dispatch cannot overwrite a newer edit or pause. A failed initial dispatch shows an error without changing
+the saved goal or creating a continuation; retry or resume remains explicit.
+
+The controller binds a user turn to a private goal revision. User edits, new user
+turns and Stop invalidate older continuations; Stop pauses the goal even between
+jobs. Runtime goal updates require the source job's authenticated owner and exact
+revision. Only a fresh user turn may reactivate an inactive goal through a goal
+update; automatic continuations cannot resume themselves. Workers cannot change
+the parent goal. Verified automatic retries and browser hand-backs do not count
+as new user input. A final team checkpoint can
+inherit its planning job's binding; a planning receipt cannot continue the goal
+before that checkpoint. A team without an early checkpoint also holds the goal's
+next turn from the moment its workers end until its final checkpoint is queued,
+the team is stopped, managed AI refuses its lead, or the recovery of a lost
+checkpoint gives the lead up (once the conversation moved on, after 10 minutes
+for a refusal, or after an hour for other failures), and never once its workers
+ended more than two hours ago. Teams that recovery skips, listed in
+`docs/Multi-Agent-Evaluation.md`, never hold it for their lead; a worker's
+question holds it until it is handed back to its worker or expires. If the final
+lead is refused, or a lost checkpoint is given up, while the planning job still
+holds the goal, the goal is blocked with the reason.
+
+A successful goal turn records one durable wakeup in
+`conversation_goal_continuations`, in the completion transaction. Completion
+normally wakes it immediately; a staggered 30-second sweep recovers interrupted
+work. Claims expire after five minutes. Ordinary dispatch rechecks conversation
+and project access, credits, current goal revision, pending user questions and
+queued work. It commits the successor and wakeup result together. Stable message
+IDs and claim tokens prevent replayed callbacks or controller restarts from
+creating duplicate turns. No controller pool connection is held across dispatch.
+
+A continuation retains the source's write scope, tool limits and runtime
+configuration, and selects its agent profile through normal dispatch. Current
+profile model, reasoning and credential settings still apply. It does not replay
+one-turn approvals or the previous turn's mandatory edit/tool observations.
+Routing determines what evidence the next step needs. Browser-control goals require an explicit resume from the
+browser so the current page and permissions can be selected. Device grants retain
+their existing rule that only the person's own input starts a turn.
+
+Stopping policy remains deliberately simple: an explicit terminal goal update,
+a failed or canceled run, the existing 100-continuation limit, or repeated final
+output. Tool activity is evidence of activity, not proof of quality. Skills and
+the agent decide what work remains; there is no learned quality judge or
+unconditional extra review round. Transient dispatch failures get at most three
+attempts; permission or configuration refusals leave the goal visibly blocked.
+
+Deploy the migration and controller before the updated frontend. Older clients'
+automatic continuation requests are rejected with a refresh message. Jobs that
+predate controller goal bindings are not retroactively enrolled: resume an
+existing goal explicitly after upgrading. Goal state survives closing Studio;
+permissions, cancellation and bounded stopping still govern subsequent turns.
+
+## Agent Job Trigger
+
+Each agent job records when the controller received what started it, on the database clock, and
+never from a request body (`agent_jobs.trigger_received_at`).
+
+- The message routes count a send as its person's (`person`) only when their own signed-in
+  session says `metadata.input: {"kind": "person"}`, and as input one of their devices relayed
+  (`device`) for `{"kind": "device", "deviceId": ...}`, all from the caller's own credential. A
+  resend (`retryOfMessageId`), a goal's next turn (`goalContinuation`), a send that says neither,
+  and a job token's, the service role's, an automation's and an agent plan's sends have no kind.
+- Web chat's composer sends `{"kind": "person"}`. What the app sends on the person's behalf, an
+  automatic retry or its local fallback queue's drain, says nothing.
+- A queued message is received when it was queued; Send now, when it is pressed. Any other job
+  is received when it is queued.
+- Where device grants are on for its sender, a user message also keeps its kind as
+  `metadata.trigger`, over any value a client wrote; anywhere else, and for a send with no kind,
+  it keeps no such key. Device grants are on for the users `DEVICE_GRANTS_USER_IDS` lists
+  (comma-separated ids), for everyone with `*`, and for nobody when it is unset or empty. Any
+  other value logs an error and means nobody, so the switch never keeps the controller from
+  starting. Local-engine turns are on for the users `CLAUDE_CODE_LANE_USER_IDS` lists, which is
+  parsed exactly like `DEVICE_GRANTS_USER_IDS`: unset or empty means nobody, `*` means everyone,
+  and any other value that is not a list of user ids logs an error and means nobody.
+
+## Device Grants
+
+A device grant is a person's revocable consent that one of their agents may call named tools of
+one of their own devices in turns that person starts in one conversation (`agent_device_grants`).
+It exists only where device grants are on for that person (`DEVICE_GRANTS_USER_IDS`, above); for
+anyone else nothing below happens, and its routes answer them 404.
+
+- `GET`/`POST /projects/:id/device-grants` and `DELETE .../:grantId` list, make and revoke the
+  caller's grants. A grant names their own agent, their own owned device and tools its catalog
+  publishes, none named like the broker's own `instafy.messages.search` as a model reads it, and a
+  conversation they started. Its turns get the granted tools the catalog publishes when they are
+  leased; a device that is no longer its person's gives them nothing until it is theirs again, and
+  one someone else took revokes the grant. A new grant replaces their grants to the same agent
+  that it could not work beside: those of the same device, and those in the same conversation
+  that name one of its tools, of which a turn holding both would serve neither. Their grants to
+  one agent are made one at a time, so two made at once cannot both stand.
+- Dispatch gives a grant only to a plain one-agent turn in its conversation that its person's own
+  message started (`person`, or `device` relayed by the granted device itself), received after
+  the grant's `not_before` and less than a minute ago. Such a job holds it in `grant_ids` and runs
+  where its person's other turns may: never on another member's own machine. A granted turn
+  resumes no provider thread, and its history holds only what its person typed or their devices
+  relayed and the replies of their granted turns.
+- A job holding grants is leased once, and only within a minute of `trigger_received_at`: never
+  again after its lease ends (a runtime stop or a lapsed lease), and the runtime neither replays
+  nor retries its turn, since it holds grants: one that ends without its answer fails, saying it
+  was not run again. A short rate limit does not requeue it. Only a runtime whose capabilities say
+  `grantedTurns: true` leases it: on any other, such as an older build that would run it as an
+  ordinary turn, it stays queued. The idle poll's one-read check counts no such job that can no
+  longer start, and the idle sweep fails it (`run_once_interrupted`, `start_by_passed`), tells its
+  conversation why and cancels its open provider requests.
+- The lease gives each grant's tools and one grant token for the job (`device_grant.call`), which
+  only `provider-tools/call` and message search take. It lives 600 s, so a granted turn calls and
+  searches at most ten minutes after its lease, however long it runs. Each call is checked in
+  order: the job is still leased by the token's runtime at its generation, exactly one of its
+  grants is of the call's provider and names the tool, that grant still holds, and the turn has
+  calls left (120 to the device in all). The request is stamped with the grant's person, device
+  and job. A refused call or search answers 403 `grant_not_held`, its message saying why, and a
+  call past the cap 429 `grant_budget_exhausted`. A grant the turn may no longer use comes on the
+  lease with no tools, only `refused`: why, in words.
+- A heartbeat from a person grants are on for may also carry `context`: what the device says of
+  its own state now, plain text (no control character but line breaks and tabs) of at most 1,200
+  characters. Each heartbeat replaces it, so one without clears it. A grant's instructions are
+  the catalog's, then this report, labelled as the device's own with its age and quoted line by
+  line. It adds no tool.
+- With the grant token and `projectId`, message search checks the token's job as a call's first
+  step does, and that one of its grants still holds, in a transaction of its own. It then searches
+  as the turn's person, in the turn's space, and only their own words (`metadata.trigger`
+  `person` or `device`): no private conversation outside the turn's thread tree. The broker serves
+  it as `instafy.messages.search`.
+- In a grant's conversation only its person's own messages start turns (anyone else's is
+  recorded), and the team plans those turns started go on without the grant. Only they steer a
+  granted turn, under the steer rule of browser turns below. Any member may stop one. A stop there
+  by any route (a chat Stop, `/stop` or `/interrupt`, or a cancel of a turn or plan group), whether
+  or not the turns it names still run, moves the `not_before` of the conversation's live grants to
+  the stop and cancels every turn's calls asked before it: a turn asked before then is refused,
+  "the device was stopped or resumed after this turn was asked for". Its notices and canceled turns
+  say only its cancel reason; the stopper's own words stay only on the plan worker questions it
+  ends (`expired_reason`), which no granted turn reads.
+- A device's heartbeat status `stopped` is its own stop, the one device status the controller acts
+  on. While its last heartbeat says `stopped`, the device serves no grant: the lease, a granted call
+  and a grant token's search refuse its grants with `grant_not_held`, "the device is stopped".
+  Dispatch still gives a turn the grant, so the turn is the bounded granted turn, which fails
+  saying why it has no device: "this turn may use none of its device grants: the device is
+  stopped". The heartbeat that changes a device into `stopped` also does two things. It
+  cancels the queued and leased turns that hold the person's grants of the device. It also pauses
+  every live grant naming a conversation those grants name, exactly as a stop in that conversation
+  does, whether or not a turn was running. The heartbeat that changes it out of `stopped` pauses the
+  device's own grants, so nothing asked while it was stopped runs with it afterwards. A device that
+  stays stopped needs nothing more, since nothing can use its grants meanwhile.
+- A grant binds anyone but its person only while it is in force: its person may still write to the
+  space and owns the device, and its agent exists. Once they leave the space, lose write access or
+  delete their account, its conversation starts anyone's turns again. Only its person revokes it,
+  apart from the revocation when someone takes its device; nobody else needs to.
+- runtime-agent runs a job holding grants as a bounded turn whose only tool server is
+  `runtime-agent provider-mcp`: the granted tools, called with the job's grant token, which only
+  the broker's environment holds. It has no workspace, shell, web search or project defaults,
+  loads none of the workspace's user or project Codex config (a turn whose config fails to load
+  fails), answers in strict JSON, heartbeats every second, and ends only once the broker's process
+  group is gone. It registers with the capability `grantedTurns: true`.
+- Apply the migrations `20261028140000` to `20261028140008` before deploying the controller that
+  reads them. Keep `DEVICE_GRANTS_USER_IDS` empty until the previous controller pool is retired and
+  no load balancer still sends it requests: an older controller follows none of these rules and
+  acts on no device's stop. To roll back past this release, empty it first and wait more than
+  120 s, so that the sweep fails the queued granted jobs and the targeted requests' windows close,
+  then roll back.
+
+## Local-Engine Turns
+
+A local-engine turn is a turn of an agent whose owner chose Claude Code as its AI
+(`user_agents.provider = 'claude-code'`, with no credential): their own signed-in, unmodified
+`claude` on their own computer carries it out, under the sign-in they made in it
+([Local-engine turns](Local-Engine-Turns.md), section 11). Every turn of such an agent is one:
+its owner's messages to it, its automations, goal wake-ups, resends and evaluations. It exists
+only for the users `CLAUDE_CODE_LANE_USER_IDS` lists (above), which is empty by default; the
+[README](../README.md#ai-providers) states the condition from Anthropic's terms that comes before
+any user id goes into it.
+
+- Dispatch resolves every handle against its own person's agents, so a teammate's message never
+  reaches another person's agent. Each target that is a Claude Code agent must be the dispatch's
+  person's own, the switch must cover them, and the turn must be one Claude Code can take (no
+  browser, team plan, attachments, `/` command or Instafy-only feature); otherwise the send is
+  refused before anything is written, never moved to another engine. Its job is stamped
+  `engine = 'claude-code'`.
+- The job holds no credential, device grant, plan role or runtime pin. It waits, queued, with no
+  start window, until a private runtime its person owns in the space, with the attested
+  `claudeCode` capability ready, leases it. A computer runs as many such turns at once as its
+  capability attests, and no other work beside them. A computer that runs several gives each a
+  copy-on-write clone of the space's folder whose save merges into the folder
+  ([Local-Engine-Turns.md](Local-Engine-Turns.md) 11.23). It is leased once, and gets no proxy token, model-facing controller token, project secret or history.
+  Only the runtime that leased it can complete it or post its steps, as only the runtime that
+  leased any job can, while the job is leased
+  ([Self-hosted runtime security](Self-Hosted-Runtime-Security.md)). It costs no credits. Nobody
+  can steer it; any member with write access may stop it.
+- A runtime stop fails the job that runtime leased in its own transaction; waiting jobs have no
+  pin and keep waiting. The turn's run, its Home row and its
+  failure message are written just after the stop commits, in a short transaction that locks the
+  turn's chat and no runtime, and a step of the 10 s idle sweep writes them for a turn whose own
+  write never committed. That step runs only while `CLAUDE_CODE_LANE_USER_IDS` names someone.
+- A stop treats a Personal or Shared Browser turn, which cannot move to another runtime either,
+  the same way: its transaction fails only the job, and the turn's run, with the give-back of a
+  managed-AI reserve the turn left nothing for, ends just after the commit, under the chat's lock
+  and no runtime's, so the stop's own transaction never locks a chat while it holds its runtime.
+  It writes no Home row and no failure message. Its sweep step always runs, from 60 s to 24 h
+  after the stop, 32 a tick, and reads `agent_jobs_stopped_browser_turn_recovery_idx`
+  (`20261114112320_agent_jobs_stopped_browser_turn_recovery_idx.sql`): apply that migration
+  before deploying the controller that reads it, or the step scans every failed job each tick.
+- Apply the migrations that add `agent_jobs.engine` and its indexes before deploying the
+  controller that reads them. Keep `CLAUDE_CODE_LANE_USER_IDS` empty until the previous controller
+  pool is retired and no load balancer still sends it requests: an older controller would unpin
+  and requeue such a job. To roll back, empty it first, then cancel the jobs with
+  `engine = 'claude-code'` that are still queued, which would otherwise wait, and wait until no
+  such job is leased: a running turn keeps its lease until it ends, at most 3000 s after it
+  started. Stopping the runtime that runs one fails it at once. Then roll back. With the switch empty, the sweep step above no longer
+  runs, so the run of a stopped turn whose own write was lost stays unfinished. The older
+  controller stores the `claudeCode` capability a runtime reports about itself as it is,
+  unattested, and it stays until that runtime registers again with a current controller: when this
+  release is deployed again, keep `CLAUDE_CODE_LANE_USER_IDS` empty until every runtime has
+  registered again with the current controller.
+
 ## Canonical Workspace Modes
 There are two supported canonical filesystem modes:
 
@@ -141,7 +463,8 @@ The controller is authoritative for explicit composer delivery intent:
 - A **steer** intent is bound to one expected active job. The controller persists an ordered job
   input and the owning runtime acknowledges it only after submitting the input to that same active
   model turn. Steering never aliases to conversation-wide cancellation. Only the person whose
-  prompt started a Shared or Personal Browser turn may steer it; see
+  prompt started a Shared or Personal Browser turn, or a granted turn (Device Grants), may steer it
+  (`browser_turn_steer_forbidden` for anyone else); see
   [Shared-Browser-Authorization.md](Shared-Browser-Authorization.md#steering-an-active-browser-turn).
 - A **stash** is owner-private draft state. It is not conversation history and cannot enter the
   job or send-queue state machines. Per-owner/conversation row and serialized-byte quotas bound
@@ -218,12 +541,62 @@ Runtimes can be provisioned with different runtime-agent container images (for e
   image. Its size, and so its Boost billing, is not carried. A requeue
   relaunch copies the metadata of the runtime's live lease or, without one,
   of its newest own launch; a tenant lease is never read.
-- Custom and self-hosted providers retain their explicit metadata/image behavior.
+- Custom and self-hosted providers retain their explicit metadata. A
+  self-hosted runtime is started outside Instafy, so no allocator reads its
+  image. For a custom provider, the request's top-level
+  `metadata.runtimeAgentImage`, which is checked only for form, picks the
+  runtime image in place of the provider's own `RUNTIME_AGENT_IMAGE`, digest
+  pin included; the provider's image applies when the request names none. The
+  node pulls an image whose reference names a registry host on every launch,
+  and Compose pulls any other image that is missing from the node from Docker
+  Hub. The Docker allocator runs `docker compose` with a request's
+  `metadata.env` in its environment, so for every provider other than exact
+  `instafy_cloud` it takes from a request only the managed launch keys and
+  the variables either runtime Compose file passes into the runtime container
+  and neither uses anywhere else (`RUNTIME_CONTAINER_ENV_KEYS` in
+  `allocator/docker.rs`, kept in step by
+  `scripts/check-self-host-compose.test.mjs`). A provider row's `metadata.env`
+  travels inside each request and follows the same rule, so `metadata.env`
+  never picks the image. Of those keys only the CPU and memory limits, which the
+  controller sets from the runtime's size, reach Compose outside the runtime
+  container. Docker, Compose, BuildKit, loader and shell variables, the HTTP
+  proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`), the
+  host directories a runtime mounts, `env_file` paths and the proxy sidecar's
+  settings come only from the provider service's own environment and
+  configuration. A request for a provider other than exact `instafy_cloud`
+  still sets the runtime container's own settings, including its model-proxy
+  addresses (`PROXY_BASE_URL`, `OPENAI_BASE_URL` and the `CODEX_*_ENDPOINT`
+  URLs), which otherwise point at the proxy sidecar. The Docker allocator never
+  builds a runtime image, for any provider: the image must already be on the
+  node or be pullable.
 - Hetzner user-data templates may include `{{RUNTIME_AGENT_IMAGE}}`; when present, the allocator will substitute `metadata.runtimeAgentImage` (or `runtime_agent_image`) into the cloud-init payload.
 - Hetzner templates can also consume dynamic runtime env data via `{{RUNTIME_ENV_FLAGS}}` (shell `-e KEY='value'` segment) or `{{RUNTIME_ENV_EXPORTS}}` (`export KEY='value'` lines). This includes controller lease/origin env plus `metadata.env` overrides such as `INSTAFY_ENABLE_BROWSER_SESSION=1`.
 
 ## AI Proxy
-All automation must route through the proxy. Do not call OpenAI/Anthropic directly.
+All automation must route through the proxy. Do not call OpenAI/Anthropic directly. A
+local-engine turn is the one exception: for a turn of an agent whose owner chose Claude Code as
+its AI, runtime-agent on that owner's own computer starts their own signed-in `claude`, which
+talks, under their own sign-in, to Anthropic or to the cloud provider or gateway that sign-in
+uses. Nothing else Instafy runs for that turn calls a model, and the turn holds no proxy token
+([Local-engine turns](Local-Engine-Turns.md)).
+
+A job's proxy token is short-lived (30 minutes by default), but its lifetime does not end
+the job. Before its next model request approaches expiry, runtime-agent renews it through
+`POST /agent/jobs/:job_id/proxy-token`, authenticated with its current machine bearer and
+fenced to the original lease attempt. The controller rechecks the exact job, runtime
+generation and unexpired lease, derives the project/run/credential identity from storage,
+and does not extend the execution lease. Only a scoped proxy token reaches the model
+client; provider credentials and machine renewal authority stay outside its environment.
+Native Codex helpers share the job's in-memory auth source. Direct HTTP workers resolve
+that source for each request, and bounded isolated workers receive a fresh token before
+their existing ten-minute execution window. Cancellation, parent shutdown or a rejected
+renewal disables the source; an older controller without this endpoint fails renewal
+closed rather than falling back to static credentials.
+
+Apply `20261102110000_renewed_job_proxy_tokens.sql` and update controllers before runtimes.
+The additive table retains only hashes of renewed managed-job tokens, alongside the
+original lease token binding, so requests already in flight can still settle usage under
+their original token. Renewal never moves a token into a different job or lease attempt.
 
 Required envs:
 - `PROXY_BASE_URL`

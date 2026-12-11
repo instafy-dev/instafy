@@ -1111,6 +1111,22 @@ describe("ChatFileChangeList", () => {
       return document.querySelector<HTMLElement>('[data-testid="chat-file-change-revert-dialog"]');
     }
 
+    // The row's line: "Undone" once every file is undone, its files folded behind it.
+    function rowLine() {
+      return container.querySelector<HTMLButtonElement>('[data-testid="chat-file-change-toggle-files"]');
+    }
+
+    async function shownFileTitles() {
+      if (rowLine()?.getAttribute("aria-expanded") === "false") {
+        await act(async () => {
+          rowLine()?.click();
+        });
+      }
+      return Array.from(container.querySelectorAll<HTMLElement>('[data-testid="chat-file-change-file-chip"]')).map(
+        (chip) => chip.title,
+      );
+    }
+
     async function openRevertDialog() {
       await act(async () => {
         revertChip()?.click();
@@ -1134,18 +1150,17 @@ describe("ChatFileChangeList", () => {
       });
     }
 
-    it("offers Undo first and Revert this change second, and no path discard", async () => {
+    // A local test: Undo and "Revert this change" sat side by side under a reply.
+    it("offers one Undo, the one that saves a new version, and no path discard", async () => {
       await renderCard({ files: [fileChange("src/app.ts")], commitRange: gitRange, messageId: "msg-7" });
 
       const actions = Array.from(container.querySelectorAll("[data-testid]"))
         .map((node) => node.getAttribute("data-testid"))
         .filter((id) => id === "chat-file-change-undo" || id === "chat-file-change-revert");
-      expect(actions).toEqual(["chat-file-change-undo", "chat-file-change-revert"]);
-      expect(container.querySelector('[data-testid="chat-file-change-undo"]')?.getAttribute("title")).toBe(
-        "Ask the agent to undo this change",
-      );
-      expect(revertChip()?.textContent).toBe("Revert this change");
+      expect(actions).toEqual(["chat-file-change-revert"]);
+      expect(revertChip()?.textContent).toBe("Undo");
       expect(revertChip()?.title).toBe("Save a new version that undoes this change");
+      expect(container.textContent).not.toContain("Revert");
 
       // The detail card has no per-file discard in this mode.
       await act(async () => {
@@ -1155,7 +1170,7 @@ describe("ChatFileChangeList", () => {
       expect(revertWorkspaceGitPaths).not.toHaveBeenCalled();
     });
 
-    it("makes Revert this change the only action without a message identity", async () => {
+    it("offers the same one Undo without a message identity", async () => {
       await renderCard({ files: [fileChange("src/app.ts")], commitRange: gitRange });
 
       expect(container.querySelector('[data-testid="chat-file-change-undo"]')).toBeNull();
@@ -1215,7 +1230,7 @@ describe("ChatFileChangeList", () => {
         await act(async () => {
           revertChip()?.click();
         });
-        expect(dialog()?.textContent).toContain("Revert this change?");
+        expect(dialog()?.textContent).toContain("Undo this change?");
         // Revert waits until the version's files are known.
         expect(dialog()?.getAttribute("data-state")).toBe("checking");
         expect(dialog()?.querySelector('[role="status"]')?.textContent).toBe("Checking what this change includes\u2026");
@@ -1272,7 +1287,7 @@ describe("ChatFileChangeList", () => {
         });
         expect(showStatus).toHaveBeenCalledWith("Reverted. Saved as a new version.", "success", 4000, undefined);
         expect(commits).toHaveLength(1);
-        expect(container.textContent).toContain("Reverted 2 files");
+        expect(rowLine()?.textContent).toBe("Undone");
         expect(revertChip()).toBeNull();
         expect(revertWorkspaceGitPaths).not.toHaveBeenCalled();
       } finally {
@@ -1572,7 +1587,7 @@ describe("ChatFileChangeList", () => {
       await confirmRevert();
 
       expect(container.querySelector('[data-testid="chat-file-change-toggle-files"]')?.textContent).toContain(
-        "Edited 2 files · 1 reverted",
+        "Edited 2 files · 1 undone",
       );
       const chipTitles = Array.from(
         container.querySelectorAll<HTMLElement>('[data-testid="chat-file-change-file-chip"]'),
@@ -1607,9 +1622,7 @@ describe("ChatFileChangeList", () => {
         Array.from(container.querySelectorAll<HTMLElement>('[data-testid="chat-file-change-file-chip"]')).map(
           (chip) => chip.title,
         );
-      expect(container.querySelector('[data-testid="chat-file-change-toggle-files"]')?.textContent).toContain(
-        "Reverted 2 files",
-      );
+      expect(rowLine()?.textContent).toBe("Undone");
       await act(async () => {
         container.querySelector<HTMLButtonElement>('[data-testid="chat-file-change-toggle-files"]')?.click();
       });
@@ -1826,10 +1839,8 @@ describe("ChatFileChangeList", () => {
           expect(showStatus).toHaveBeenCalledWith("Those changes are undone.", "success", 4000, undefined);
           expect(commits).toHaveLength(1);
           expect(revertChip()).toBeNull();
-          const chipTitles = Array.from(
-            container.querySelectorAll<HTMLElement>('[data-testid="chat-file-change-file-chip"]'),
-          ).map((chip) => chip.title);
-          expect(chipTitles).toEqual(["src/app.ts (reverted)"]);
+          expect(rowLine()?.textContent).toBe("Undone");
+          expect(await shownFileTitles()).toEqual(["src/app.ts (reverted)"]);
         } finally {
           window.removeEventListener("instafy:workspace-commit", onCommit);
         }
@@ -1899,7 +1910,7 @@ describe("ChatFileChangeList", () => {
       // The saved file is undone; the secret the save left out and the
       // never-saved tmp/ file are untouched, and .env still says Not saved.
       expect(container.querySelector('[data-testid="chat-file-change-toggle-files"]')?.textContent).toContain(
-        "Edited 3 files · 1 reverted · 1 not saved",
+        "Edited 3 files · 1 undone · 1 not saved",
       );
       const chipTitles = Array.from(
         container.querySelectorAll<HTMLElement>('[data-testid="chat-file-change-file-chip"]'),
@@ -1951,13 +1962,14 @@ describe("ChatFileChangeList", () => {
         await waitFor(0);
 
         // The only file is reverted, so the action row is gone: focus lands
-        // on the file chip, never on the body.
+        // on the row's "Undone", never on the body.
         expect(document.querySelector('[data-testid="chat-file-change-revert-dialog"]')).toBeNull();
         expect(revertChip()).toBeNull();
-        expect(document.activeElement?.getAttribute("data-testid")).toBe("chat-file-change-file-chip");
+        expect(document.activeElement).toBe(rowLine());
+        expect(rowLine()?.textContent).toBe("Undone");
       });
 
-      it("returns focus to Revert this change when the revert fails", async () => {
+      it("returns focus to Undo when the revert fails", async () => {
         revertWorkspaceGitCommit.mockResolvedValue({
           ok: false,
           conflict: true,
@@ -1991,7 +2003,7 @@ describe("ChatFileChangeList", () => {
 
         // The dialog says what closing it does, and Cancel becomes Close.
         expect(document.querySelector('[data-testid="chat-file-change-revert-scope"]')?.textContent).toBe(
-          "Reverting… Closing this doesn't stop it. You'll see the result when it's done.",
+          "Undoing… Closing this doesn't stop it. You'll see the result when it's done.",
         );
         expect(dialogButton("Cancel")).toBeUndefined();
         const close = dialogButton("Close");
@@ -2003,7 +2015,7 @@ describe("ChatFileChangeList", () => {
         expect(document.querySelector('[data-testid="chat-file-change-revert-dialog"]')).toBeNull();
         // The chip carries the running revert and keeps focus; pressing it
         // opens nothing and sends nothing.
-        expect(revertChip()?.textContent).toBe("Reverting…");
+        expect(revertChip()?.textContent).toBe("Undoing…");
         expect(revertChip()?.getAttribute("aria-disabled")).toBe("true");
         expect(document.activeElement).toBe(revertChip());
         await act(async () => {
@@ -2020,10 +2032,8 @@ describe("ChatFileChangeList", () => {
         });
         await waitFor(0);
         expect(showStatus).toHaveBeenCalledWith("Reverted. Saved as a new version.", "success", 4000, undefined);
-        expect(container.querySelector('[data-testid="chat-file-change-file-chip"]')?.getAttribute("title")).toBe(
-          "src/app.ts (reverted)",
-        );
-        expect(document.activeElement?.getAttribute("data-testid")).toBe("chat-file-change-file-chip");
+        expect(rowLine()?.textContent).toBe("Undone");
+        expect(document.activeElement).toBe(rowLine());
       });
 
       it("closes on Escape while the revert runs", async () => {
@@ -2040,7 +2050,7 @@ describe("ChatFileChangeList", () => {
           document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
         });
         expect(document.querySelector('[data-testid="chat-file-change-revert-dialog"]')).toBeNull();
-        expect(revertChip()?.textContent).toBe("Reverting…");
+        expect(revertChip()?.textContent).toBe("Undoing…");
         expect(revertWorkspaceGitCommit).toHaveBeenCalledTimes(1);
 
         await act(async () => {
@@ -2058,7 +2068,7 @@ describe("ChatFileChangeList", () => {
           6500,
           undefined,
         );
-        expect(revertChip()?.textContent).toBe("Revert this change");
+        expect(revertChip()?.textContent).toBe("Undo");
         expect(revertChip()?.hasAttribute("aria-disabled")).toBe(false);
       });
 
@@ -2098,11 +2108,11 @@ describe("ChatFileChangeList", () => {
           expect(dialog()).toBeNull();
           expect(showStatus).toHaveBeenCalledTimes(1);
           expect(showStatus).toHaveBeenCalledWith(
-            "The revert is taking longer than expected. It may still finish, and you'll see the result when it does.",
+            "Undoing it is taking longer than expected. It may still finish, and you'll see the result when it does.",
             "warning",
             9000,
           );
-          expect(revertChip()?.textContent).toBe("Revert this change");
+          expect(revertChip()?.textContent).toBe("Undo");
           expect(document.activeElement).toBe(revertChip());
 
           // The answer arrives later and is still shown.
@@ -2114,9 +2124,7 @@ describe("ChatFileChangeList", () => {
           });
           expect(showStatus).toHaveBeenCalledTimes(2);
           expect(showStatus).toHaveBeenLastCalledWith("Reverted. Saved as a new version.", "success", 4000, undefined);
-          expect(container.querySelector('[data-testid="chat-file-change-file-chip"]')?.getAttribute("title")).toBe(
-            "src/app.ts (reverted)",
-          );
+          expect(rowLine()?.textContent).toBe("Undone");
           expect(revertWorkspaceGitCommit).toHaveBeenCalledTimes(1);
         } finally {
           vi.useRealTimers();
@@ -2158,7 +2166,7 @@ describe("ChatFileChangeList", () => {
         });
         expect(dialog()).toBeNull();
         expect(showStatus).toHaveBeenCalledTimes(1);
-        expect(revertChip()?.textContent).toBe("Revert this change");
+        expect(revertChip()?.textContent).toBe("Undo");
       }
 
       function scopeText() {
@@ -2185,11 +2193,11 @@ describe("ChatFileChangeList", () => {
           });
           expect(dialog()).not.toBeNull();
           expect(scopeText()).toBe(
-            "Your earlier revert of this change is still running. Closing this doesn't stop it. You'll see the result when it's done.",
+            "Your earlier undo of this change is still running. Closing this doesn't stop it. You'll see the result when it's done.",
           );
           expect(dialogButton("Close")?.disabled).toBe(false);
           expect(confirmButton()?.getAttribute("aria-disabled")).toBe("true");
-          expect(revertChip()?.textContent).toBe("Reverting…");
+          expect(revertChip()?.textContent).toBe("Undoing…");
           await act(async () => {
             confirmButton()?.click();
           });
@@ -2209,13 +2217,11 @@ describe("ChatFileChangeList", () => {
           });
           expect(showStatus).toHaveBeenCalledTimes(2);
           expect(showStatus).toHaveBeenLastCalledWith("Reverted. Saved as a new version.", "success", 4000, undefined);
-          expect(container.querySelector('[data-testid="chat-file-change-file-chip"]')?.getAttribute("title")).toBe(
-            "src/app.ts (reverted)",
-          );
+          expect(rowLine()?.textContent).toBe("Undone");
           expect(commits).toHaveLength(1);
           expect(dialog()).toBeNull();
           expect(revertChip()).toBeNull();
-          expect(document.activeElement?.getAttribute("data-testid")).toBe("chat-file-change-file-chip");
+          expect(document.activeElement).toBe(rowLine());
           expect(revertWorkspaceGitCommit).toHaveBeenCalledTimes(1);
         } finally {
           vi.useRealTimers();
@@ -2240,7 +2246,7 @@ describe("ChatFileChangeList", () => {
             dialogButton("Close")?.click();
           });
           expect(dialog()).toBeNull();
-          expect(revertChip()?.textContent).toBe("Reverting…");
+          expect(revertChip()?.textContent).toBe("Undoing…");
           expect(revertChip()?.getAttribute("aria-disabled")).toBe("true");
 
           // The card stops waiting a second time and frees the chip again.
@@ -2249,11 +2255,11 @@ describe("ChatFileChangeList", () => {
           });
           expect(showStatus).toHaveBeenCalledTimes(2);
           expect(showStatus).toHaveBeenLastCalledWith(
-            "The revert is taking longer than expected. It may still finish, and you'll see the result when it does.",
+            "Undoing it is taking longer than expected. It may still finish, and you'll see the result when it does.",
             "warning",
             9000,
           );
-          expect(revertChip()?.textContent).toBe("Revert this change");
+          expect(revertChip()?.textContent).toBe("Undo");
           expect(revertChip()?.hasAttribute("aria-disabled")).toBe(false);
           expect(document.activeElement).toBe(revertChip());
 
@@ -2265,9 +2271,7 @@ describe("ChatFileChangeList", () => {
           });
           expect(showStatus).toHaveBeenCalledTimes(3);
           expect(showStatus).toHaveBeenLastCalledWith("Reverted. Saved as a new version.", "success", 4000, undefined);
-          expect(container.querySelector('[data-testid="chat-file-change-file-chip"]')?.getAttribute("title")).toBe(
-            "src/app.ts (reverted)",
-          );
+          expect(rowLine()?.textContent).toBe("Undone");
           expect(fetchWorkspaceGitHistoryReview).toHaveBeenCalledTimes(1);
           expect(revertWorkspaceGitCommit).toHaveBeenCalledTimes(1);
         } finally {
@@ -2356,9 +2360,7 @@ describe("ChatFileChangeList", () => {
       expect(fetchWorkspaceGitHistoryReview).toHaveBeenCalledWith(
         expect.objectContaining({ originId: "desktop-origin", routing: "default", commit: head }),
       );
-      expect(container.querySelector('[data-testid="chat-file-change-file-chip"]')?.textContent).toContain(
-        "(reverted)",
-      );
+      expect(rowLine()?.textContent).toBe("Undone");
     });
   });
 });

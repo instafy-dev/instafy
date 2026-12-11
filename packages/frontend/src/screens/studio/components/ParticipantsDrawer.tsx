@@ -9,6 +9,8 @@ import {
 } from "react-aria-components";
 import { AgentProfilePopoverCard } from "./AssistantAvatarPopover";
 import { AgentAvatar } from "../../../components/AgentAvatar";
+import { AiTag, QUIET_TAG_CLASS, formatAiAccessibleName } from "../../../components/AiTag";
+import { AI_TILE_SHAPE_CLASS } from "../../../components/OctoCoin";
 import { Button, IconButton } from "../../../components/Button";
 import { DrawerHeader } from "../../../components/DrawerHeader";
 import { Text } from "../../../components/Text";
@@ -36,6 +38,7 @@ import {
   type ParticipantSubscriptionUsage,
 } from "./chatParticipantsStore";
 import { formatReset, windowLabel } from "./subscriptionUsageFormat";
+import { useToastEdgePanelRef } from "../../../status/toastClearance";
 
 /**
  * Right-edge overlay listing the active conversation's people and agents.
@@ -427,7 +430,7 @@ function RuntimeGroupHeader({
           >
             {runtime.label}
           </Text>
-          <span className="shrink-0 rounded bg-slate-200/70 px-1.5 py-px text-3xs font-medium text-slate-600 dark:bg-white/10 dark:text-slate-300">
+          <span className={QUIET_TAG_CLASS}>
             {runtimeKindLabel(runtime.kind)}
             {runtime.kind === "shared" && agentCount > 1
               ? ` · ${agentCount}`
@@ -548,6 +551,8 @@ export function ParticipantsDrawer({
   onOpenMachine?: (runtimeId: string) => void;
 }) {
   const snapshot = useChatParticipantsSnapshot();
+  // It lies over the workspace's right edge: toasts sit left of it.
+  const toastEdgePanel = useToastEdgePanelRef<HTMLElement>(true);
   // Relative reset times ("resets in 2h 10m") go stale between snapshots, so
   // re-tick every 30s while the drawer is open. Cheap: a single interval, no
   // network. Seeded lazily so tests can render deterministically at mount.
@@ -647,6 +652,7 @@ export function ParticipantsDrawer({
 
   return (
     <aside
+      ref={toastEdgePanel}
       aria-label="Conversation participants"
       data-testid="participants-drawer"
       className="absolute right-0 top-0 bottom-0 z-30 flex w-[300px] max-w-[85vw] flex-col border-l border-slate-200/70 bg-white shadow-[0_0_40px_-12px_rgba(0,0,0,0.25)] dark:border-[color:var(--color-studio-dark-divider)] dark:bg-[var(--color-studio-dark-panel)] dark:shadow-[0_0_40px_-12px_rgba(0,0,0,0.6)]"
@@ -670,7 +676,7 @@ export function ParticipantsDrawer({
         <Text
           as="div"
           variant="caption"
-          tone="subtle"
+          tone="muted"
           className="px-4 pb-1 text-xxs max-[899px]:text-xs pointer-coarse:text-xs"
           data-testid="participants-drawer-summary"
         >
@@ -695,7 +701,7 @@ export function ParticipantsDrawer({
             <Text
               as="div"
               variant="caption"
-              tone="subtle"
+              tone="muted"
               className="pb-1 pt-2.5 text-xxs max-[899px]:text-xs pointer-coarse:text-xs font-medium"
             >
               People
@@ -706,7 +712,7 @@ export function ParticipantsDrawer({
                 projectId={projectId}
                 userId={human.userId}
                 displayName={human.label}
-                className="flex min-h-11 w-full items-center gap-2.5 rounded-lg py-1.5 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                className="group/participant flex min-h-11 w-full items-center gap-2.5 rounded-lg py-1.5 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06]"
               >
                 <HumanAvatar userId={human.userId} displayName={human.label} className="h-7 w-7 text-xxs max-[899px]:text-xs pointer-coarse:text-xs" />
                 <Text
@@ -717,7 +723,9 @@ export function ParticipantsDrawer({
                 >
                   {human.label}
                   {human.isSelf ? (
-                    <span className="ml-1.5 font-normal text-slate-400 dark:text-slate-500">
+                    // Muted grey, a step darker on the row's slate-100 hover,
+                    // where slate-600 reads 4.4:1.
+                    <span className="ml-1.5 font-normal text-slate-600 group-hover/participant:text-slate-700 dark:text-slate-400">
                       you
                     </span>
                   ) : null}
@@ -728,14 +736,17 @@ export function ParticipantsDrawer({
         ) : null}
 
         {agents.length > 0 ? (
-          <section aria-label="Agents">
+          // People and AI share this list, so the AI section is headed AI and
+          // each AI's name carries the word (docs/Brand.md, "One rule for
+          // faces").
+          <section aria-label="AI">
             <Text
               as="div"
               variant="caption"
-              tone="subtle"
+              tone="muted"
               className="border-t border-slate-200/70 pb-1 pt-2.5 text-xxs max-[899px]:text-xs pointer-coarse:text-xs font-medium dark:border-[color:var(--color-studio-dark-divider)]"
             >
-              {showGroupHeaders ? "Runtimes & agents" : "Agents"}
+              {showGroupHeaders ? "Machines & AI" : "AI"}
             </Text>
             {runtimeGroups.map((group) => (
               <div key={group.key}>
@@ -804,18 +815,19 @@ export function ParticipantsDrawer({
                         {/* The avatar is the agent's profile: activity + machine. */}
                         <DialogTrigger>
                           <AriaButton
-                            aria-label={`View profile for @${agent.handle}`}
+                            aria-label={formatAiAccessibleName(`View profile for @${agent.handle}`)}
                             data-testid={`participants-agent-profile-${agent.handle}`}
-                            className="flex shrink-0 items-center justify-center rounded-full max-[899px]:h-11 max-[899px]:w-11 pointer-coarse:h-11 pointer-coarse:w-11 outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40"
+                            className={`flex shrink-0 items-center justify-center ${AI_TILE_SHAPE_CLASS} max-[899px]:h-11 max-[899px]:w-11 pointer-coarse:h-11 pointer-coarse:w-11 outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40`}
                           >
                             {/* The shared agent face, so built-in Octo keeps its
-                                coin and a custom avatar image shows here too. */}
+                                tile and a custom avatar image shows here too. */}
                             <AgentAvatar
                               agent={{
                                 id: agent.agentId ?? undefined,
                                 handle: agent.handle,
                                 displayName: agent.displayName,
                                 avatarSeed: agent.avatarSeed,
+                                textOnly: agent.textOnly,
                               }}
                               size="sm"
                             />
@@ -825,6 +837,7 @@ export function ParticipantsDrawer({
                             projectId={projectId}
                             agentHandle={agent.handle}
                             agentId={agent.agentId}
+                            agentTextOnly={agent.textOnly}
                             canEditProfile={agent.canEditProfile === true}
                             agentAvatarSeed={agent.avatarSeed}
                             displayName={agent.displayName}
@@ -852,7 +865,19 @@ export function ParticipantsDrawer({
                             >
                               @{agent.handle}
                             </Text>
-                            {isEditable && editing ? (
+                            <AiTag />
+                            {agent.aiLabel ? (
+                              // Its model and reasoning are its engine's own.
+                              <Text
+                                as="span"
+                                variant="caption"
+                                tone="muted"
+                                className="min-w-0 truncate text-xxs max-[899px]:text-xs pointer-coarse:text-xs"
+                                data-testid={`participants-agent-ai-${agent.handle}`}
+                              >
+                                {agent.aiLabel}
+                              </Text>
+                            ) : isEditable && editing ? (
                               <AgentInlineControls
                                 agent={agent}
                                 editing={editing}

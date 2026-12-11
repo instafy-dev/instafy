@@ -11,8 +11,9 @@ use tracing::warn;
 use crate::active_turn_input::ActiveTurnInputReceiver;
 use crate::config::Config;
 use crate::controller::{ControllerClient, LeaseJob, Registration};
-use crate::job_cancel::JobCancelSignal;
+use crate::job_cancel::{JobCancelSignal, LeaseCheck};
 use crate::jobs::rolling_saves;
+use crate::jobs::stopped_turn::StoppedTurnChanges;
 use crate::jobs::{JobExecution, JobMessage, JobProcessor, JobProgress};
 use crate::origin::LocalOriginSync;
 
@@ -21,6 +22,9 @@ use crate::origin::LocalOriginSync;
 /// since. The controller's pre-stop flush uses the same window for a job
 /// cancelled before a stop.
 const INTERRUPTED_TURN_WINDOW: Duration = Duration::from_secs(60);
+
+#[path = "reply_draft_dispatch.rs"]
+mod reply_draft_dispatch;
 
 /// The turns this process runs, as a stop sees them: a turn still running is
 /// unfinished, and so is one that lost its lease, within
@@ -197,6 +201,30 @@ impl AgentExecutor {
         self.processor.set_local_origin_sync(value);
     }
 
+    /// Publish (or clear, with None) the locally hosted origin's put-back of
+    /// a stopped turn's unsaved change, which the chat's next turn runs
+    /// before it changes anything (`jobs::stopped_change`).
+    pub fn set_unsaved_put_back(&self, value: Option<crate::origin::UnsavedPutBack>) {
+        self.processor.set_unsaved_put_back(value);
+    }
+
+    /// Publish (or clear, with None) the locally hosted origin's hold on a Claude Code turn's
+    /// folder of its own (`jobs::turn_folder`): with it, this runtime runs Claude Code turns at
+    /// once, each in a folder of its own (docs/Local-Engine-Turns.md 11.23), and says so in its
+    /// capability.
+    pub fn set_turn_folders(&self, value: Option<origin_http_server::server::TurnFolders>) {
+        self.processor.set_turn_folders(value);
+        if let Some(lane) = crate::claude_code::lane() {
+            lane.set_turns_at_once(self.processor.turns_at_once());
+        }
+    }
+
+    /// A turn that changed an open preview's site sends the preview's new
+    /// picture with `client`, this runtime's own, after its reply.
+    pub fn send_card_pictures_with(&self, client: Arc<ControllerClient>) {
+        self.processor.set_picture_sender(client);
+    }
+
     pub async fn run_apply_with_progress(
         &self,
         client: Arc<ControllerClient>,
@@ -205,11 +233,40 @@ impl AgentExecutor {
         lease_lost_signal: Option<JobCancelSignal>,
         active_turn_input: Option<ActiveTurnInputReceiver>,
     ) -> Result<JobExecution> {
-        let (progress_tx, progress_status, progress_task) =
-            spawn_progress_dispatch(client, registration, job.id, lease_lost_signal.clone());
+        let lease_lost_signal = Some(lease_lost_signal.unwrap_or_default());
+        if let Some(signal) = lease_lost_signal.as_ref() {
+            signal.check_lease_with(lease_check(client.clone(), registration.clone(), job.id));
+        }
+        // A local-engine turn's traffic never goes through the Instafy proxy, and its job holds no
+        // envelope (docs/Local-Engine-Turns.md 3.1, step 3): building the grant from the
+        // registration's envelope would fail it before it starts.
+        let (proxy_auth, _proxy_auth_guard) = if crate::claude_code::job::has_engine(job) {
+            (None, None)
+        } else {
+            crate::job_proxy_auth::for_job(
+                client.clone(),
+                registration,
+                job,
+                lease_lost_signal.clone(),
+            )?
+        };
+        let (progress_tx, progress_status, progress_task) = spawn_progress_dispatch(
+            client.clone(),
+            registration,
+            job.id,
+            lease_lost_signal.clone(),
+        );
+        let (reply_draft, reply_draft_task) = reply_draft_dispatch::spawn(
+            client.clone(),
+            registration,
+            job.id,
+            job.lease_attempts,
+            lease_lost_signal.clone(),
+        );
         let progress_handle = JobProgress {
             sender: progress_tx.clone(),
             status: progress_status,
+            reply_draft: Some(reply_draft),
         };
 
         // The folder's unfinished work reaches canonical every two minutes
@@ -218,22 +275,40 @@ impl AgentExecutor {
         let ticker = saves
             .as_ref()
             .map(rolling_saves::RollingSaves::start_ticker);
-        let mut result = self
-            .processor
-            .run_apply_job(
+        let mut result = crate::job_proxy_auth::scope(
+            proxy_auth,
+            self.processor.run_apply_job(
                 registration,
                 job,
                 true,
                 Some(progress_handle),
                 lease_lost_signal.clone(),
                 active_turn_input,
-            )
-            .await;
+            ),
+        )
+        .await;
+        // No in-flight draft may overtake the durable completion.
+        drop(reply_draft_task);
         if let Some(saves) = saves.as_ref() {
+            let _step = crate::turn_phases::span(job.id, crate::turn_phases::Phase::TurnEndSave);
             rolling_saves::finish_job(saves, ticker, &mut result).await;
         }
 
-        finish_progress_dispatch(progress_tx, progress_task, job.id).await;
+        {
+            let _step = crate::turn_phases::span(job.id, crate::turn_phases::Phase::MessageDrain);
+            finish_progress_dispatch(progress_tx, progress_task, job.id).await;
+        }
+        // A turn that lost its lease sends no completion. What it already
+        // changed goes in its one end report, once every step it streamed
+        // has reached the controller, which leaves out of the report what
+        // those steps already show.
+        if let Err(error) = &result
+            && let Some(changes) = StoppedTurnChanges::of_lost_lease(error)
+        {
+            self.processor
+                .report_stopped_turn(&client, registration, job, changes)
+                .await;
+        }
         result
     }
 
@@ -244,6 +319,13 @@ impl AgentExecutor {
         job: &LeaseJob,
         lease_lost_signal: Option<JobCancelSignal>,
     ) -> Result<JobExecution> {
+        let lease_lost_signal = Some(lease_lost_signal.unwrap_or_default());
+        let (proxy_auth, _proxy_auth_guard) = crate::job_proxy_auth::for_job(
+            client.clone(),
+            registration,
+            job,
+            lease_lost_signal.clone(),
+        )?;
         // The subprocess receives only this job's scoped secrets. Never install
         // them into the parent environment shared by sibling workers.
         let secrets = client.fetch_job_secrets(registration, job.id, true).await?;
@@ -253,22 +335,48 @@ impl AgentExecutor {
         let progress_handle = JobProgress {
             sender: progress_tx.clone(),
             status: progress_status,
+            reply_draft: None,
         };
         // Private copies are published only after scope/conflict validation.
         // A rolling whole-checkout save must not collect a sibling's edits.
-        let result = self
-            .processor
-            .run_parallel_scoped_worker_job(
+        let result = crate::job_proxy_auth::scope(
+            proxy_auth,
+            self.processor.run_parallel_scoped_worker_job(
                 registration,
                 job,
                 Some(progress_handle),
                 lease_lost_signal,
                 worker_config,
-            )
-            .await;
+            ),
+        )
+        .await;
         finish_progress_dispatch(progress_tx, progress_task, job.id).await;
         result
     }
+}
+
+/// How long a job waits for the controller's answer to whether it still holds its lease before
+/// it goes on as its last heartbeat said.
+const LEASE_CHECK_WAIT: Duration = Duration::from_secs(2);
+
+/// Asks the controller, with a heartbeat, whether a job still holds its lease: a lost lease (a
+/// Stop cancelled the job) says no. Any other failure, or no answer within [`LEASE_CHECK_WAIT`],
+/// is a passing one, which the job's next heartbeat meets again.
+fn lease_check(
+    client: Arc<ControllerClient>,
+    registration: Registration,
+    job_id: uuid::Uuid,
+) -> LeaseCheck {
+    Arc::new(move || {
+        let client = client.clone();
+        let registration = registration.clone();
+        Box::pin(async move {
+            !matches!(
+                tokio::time::timeout(LEASE_CHECK_WAIT, client.heartbeat(&registration, job_id)).await,
+                Ok(Err(error)) if is_lease_lost(&error)
+            )
+        })
+    })
 }
 
 fn spawn_progress_dispatch(

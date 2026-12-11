@@ -3,15 +3,35 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { Check } from "iconoir-react";
+import { Check, NavArrowDown, NavArrowRight } from "iconoir-react";
 import { Button } from "../../../components/Button";
-import type { RunFailurePresentation } from "../../../conversations/runFailurePresentation";
+import {
+  hasFailedRunMetadata,
+  nextSignInForViewer,
+  readControllerStampedTurnEngine,
+  runFailureSentenceForViewer,
+  runtimeEntryOfTurn,
+  type RunFailurePresentation,
+  type TurnEngineTurnOwner,
+} from "../../../conversations/runFailurePresentation";
+import {
+  readAiSignInStamp,
+  replySignInLine,
+  turnEngineReplySignIn,
+  useViewerSignIns,
+  viewerSignInsScopeFor,
+} from "../../../conversations/aiSignIns";
+import { useOptionalRuntimeState } from "../../../runtime/RuntimeStateProvider";
 import type { ChatMessage } from "../types";
+import { TurnActivityLine } from "./TurnActivityLine";
 import type { ScheduledRunFailureAutoRetry } from "./useRunFailureAutoRetry";
 
 export type RunFailureRetryContextValue = {
@@ -39,10 +59,24 @@ export type RunFailureRetryContextValue = {
    */
   isRetrySuperseded?: (failureMessage: ChatMessage) => boolean;
   /**
+   * True once a press of Try again found that the failure's prompt cannot be
+   * sent again from its card (a hand-back the controller refused). Such a
+   * card offers neither "Try again" nor "Retried": nothing was sent.
+   */
+  isRetryWithdrawn?: (failureMessage: ChatMessage) => boolean;
+  /**
    * Opens the AI connect/settings surface. Rendered as a "Connect AI" action on
    * failures whose cause is a missing credential (kind === "needs_ai").
    */
   onConnectAi?: () => void;
+  /**
+   * Whose turn a message belongs to (its failure, or its reply), as far as the
+   * chat can tell; null when it cannot. A failed turn-engine turn's card words
+   * it for that person or for everyone else, its reply's line says whose own
+   * engine ran it (docs/Local-Engine-Turns.md 5.5-5.7), and only that person
+   * reads which of their sign-ins ran a turn (11.20).
+   */
+  turnEngineOwnerOf?: (message: Pick<ChatMessage, "id" | "timestamp" | "metadata">) => TurnEngineTurnOwner | null;
 };
 
 const RunFailureRetryContext = createContext<RunFailureRetryContextValue | null>(null);
@@ -69,6 +103,82 @@ function readAiAccessMode(message: ChatMessage): string {
   }
   const mode = (metadata as Record<string, unknown>)["aiAccessMode"];
   return typeof mode === "string" ? mode.trim().toLowerCase() : "";
+}
+
+/** The sign-in a reply's stamp names, for a reply that is no failure; null for none. */
+function replySignInStamp(metadata: unknown) {
+  return hasFailedRunMetadata(metadata) ? null : readAiSignInStamp(metadata)?.signIn ?? null;
+}
+
+/**
+ * The plain-text line under a reply's header, or null. A turn-engine turn's
+ * says whose own engine ran it ("Ran on Sam's own Claude Code, on their
+ * computer"), and only the controller's own stamp on the message shows it: an
+ * `aiAccessMode` a member records never does (docs/Local-Engine-Turns.md
+ * 5.7). Any other reply shows a line only to the turn's own person, once they
+ * have more than one sign-in: which of their connections ran it ("Ran on
+ * Work", "Ran on Personal, a backup"), from the controller's `aiSignIn` stamp
+ * (11.20); a turn engine's line says so of a backup too. A failed turn has no
+ * reply: its failure sentence names the engine itself.
+ */
+export function useTurnEngineSpeakerLine(
+  message: Pick<ChatMessage, "id" | "timestamp" | "metadata"> | null,
+): string | null {
+  const retryContext = useRunFailureRetry();
+  const metadata = message && !hasFailedRunMetadata(message.metadata) ? message.metadata : null;
+  const stamped = metadata ? readControllerStampedTurnEngine(metadata) : null;
+  const presentation = stamped?.presentation ?? null;
+  const stampedSignIn = replySignInStamp(metadata);
+  // Whose turn it was, asked only of a reply with a line to word: finding it
+  // reads the whole chat.
+  const owner =
+    message && (presentation || stampedSignIn) ? retryContext?.turnEngineOwnerOf?.(message) ?? null : null;
+  // Which of the viewer's own sign-ins ran it: read only for a reply whose
+  // stamp names one, and never for a turn the chat knows to be someone else's.
+  const signInStamp = owner?.isViewer === false ? null : stampedSignIn;
+  const signIns = useViewerSignIns(viewerSignInsScopeFor([signInStamp], { count: true }));
+  // The engine's line may name what it loads for the viewer, such as their
+  // own sign-ins: it reads again when the engine says that changed.
+  const subscribe = useCallback(
+    (onChange: () => void) => presentation?.subscribe?.(onChange) ?? (() => {}),
+    [presentation],
+  );
+  const readLine = () => {
+    if (!metadata) {
+      return null;
+    }
+    if (presentation) {
+      return presentation.describeSpeaker(
+        owner,
+        metadata as Record<string, unknown>,
+        signIns ? turnEngineReplySignIn(metadata, owner, signIns) : null,
+      );
+    }
+    return signIns ? replySignInLine(metadata, owner, signIns) : null;
+  };
+  return useSyncExternalStore(subscribe, readLine, readLine);
+}
+
+/**
+ * Whether a reply shows the line under its header that names the sign-in it
+ * ran on (11.20), for rows that lay out by it: a reply that is no turn
+ * engine's, whose stamp names one of the viewer's own sign-ins while they
+ * have more than one. It reads the viewer's sign-ins only while one of
+ * `messages` names a sign-in.
+ */
+export function useReplySignInLineGate(
+  messages: readonly Pick<ChatMessage, "metadata">[],
+): (metadata: unknown) => boolean {
+  const stamps = useMemo(() => messages.map((message) => replySignInStamp(message.metadata)), [messages]);
+  const signIns = useViewerSignIns(viewerSignInsScopeFor(stamps, { count: true }));
+  return useCallback(
+    (metadata: unknown) =>
+      signIns !== null &&
+      !hasFailedRunMetadata(metadata) &&
+      readControllerStampedTurnEngine(metadata) === null &&
+      replySignInLine(metadata, null, signIns) !== null,
+    [signIns],
+  );
 }
 
 /** Where focus goes once a pressed control leaves the card's actions row. */
@@ -138,53 +248,163 @@ function AutoRetryCountdown({ dueAt }: { dueAt: number }) {
   );
 }
 
+const NO_DETAILS = () => {};
+
+// The failed turn whose block held focus when the chat folded it into the
+// turn that replaced it (automaticRetryFold). That turn mounts in the same
+// commit and takes focus (takeFoldedRetryFocus), so a keyboard or screen
+// reader user resting on the block never lands on the page. The note lasts
+// only for that commit.
+let foldedRetryFocusFrom: string | null = null;
+
+/**
+ * True, once, when the block of one of these failures held focus as the chat
+ * folded it away: the turn that replaced it takes focus.
+ */
+export function takeFoldedRetryFocus(failureIds: readonly (string | null)[]): boolean {
+  const from = foldedRetryFocusFrom;
+  if (from === null || !failureIds.includes(from)) {
+    return false;
+  }
+  foldedRetryFocusFrom = null;
+  return true;
+}
+
+/** The words of the one line a turn shows while Instafy tries it again by itself. */
+export const AUTO_RETRY_LINE_TEXT = "Trying again…";
+
+/**
+ * True while Instafy tries this failed turn again by itself: a countdown runs
+ * for it, its resend is going out, or its resend went out and the retry has
+ * not shown anything yet (`autoRetryPending`, from the transcript). The turn
+ * then shows one quiet line instead of its failure.
+ */
+export function useRunFailureAutoRetryActive(
+  message: Pick<ChatMessage, "id"> | null,
+  autoRetryPending = false,
+): boolean {
+  const retryContext = useRunFailureRetry();
+  if (!message) {
+    return false;
+  }
+  return (
+    autoRetryPending ||
+    retryContext?.autoRetryingKey === message.id ||
+    retryContext?.scheduledAutoRetry?.key === message.id
+  );
+}
+
 /**
  * Friendly body for a failed-run assistant message: one plain sentence, a
  * quiet actions row ("Try again" + "Details"), and the raw technical text
  * collapsed behind the Details toggle. The stored message keeps the raw text.
  * A failed turn has this one Details: it also lists the turn's steps.
  */
+/** The same sentence, whatever its spacing: Details never repeats the block's own words. */
+function sameSentence(a: string, b: string): boolean {
+  const words = (text: string) => text.replace(/\s+/gu, " ").trim();
+  return words(a) === words(b);
+}
+
 export function RunFailureMessageBody({
   message,
   presentation,
   steps = null,
+  autoRetryPending = false,
 }: {
   message: ChatMessage;
   presentation: RunFailurePresentation;
   /** The turn's steps (TurnActivityDetails), listed under the error text. */
   steps?: ReactNode;
+  /** Its automatic resend went out, and the retry has shown nothing yet. */
+  autoRetryPending?: boolean;
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const detailsId = useId();
   const retryContext = useRunFailureRetry();
+  const runtimeStatuses = useOptionalRuntimeState()?.runtimeStatuses ?? null;
+  // A failed turn of a turn engine (docs/Local-Engine-Turns.md 5.5): the
+  // person whose turn it was reads its engine's sentence for the code, with
+  // what the runtime that ran it says; everyone else reads only that it
+  // couldn't finish on that person's computer, also when the chat cannot tell
+  // whose turn it was. Try again sends it again as for any failure: to the
+  // same agent, so to that engine again (11.14).
+  const turnEngine = presentation.turnEngine ?? null;
+  const nextSignInStamp = presentation.nextSignIn ?? null;
+  const turnOwner = turnEngine || nextSignInStamp ? retryContext?.turnEngineOwnerOf?.(message) ?? null : null;
+  const turnEngineOwner = turnEngine ? turnOwner : null;
+  const turnEngineSender = turnEngineOwner?.isViewer === true;
+  // A turn that stopped at its sign-in's plan's limit, while the agent's next
+  // turns use another of its owner's sign-ins (docs/Local-Engine-Turns.md
+  // 11.20): its owner reads which, by their own names for them, and may send
+  // it again, since a resend goes there. Nobody else reads either name.
+  const signIns = useViewerSignIns(
+    nextSignInStamp && turnOwner?.isViewer !== false
+      ? viewerSignInsScopeFor([nextSignInStamp.stopped, nextSignInStamp.next], { count: false })
+      : "off",
+  );
+  const nextSignIn = nextSignInForViewer(presentation, { owner: turnOwner, signIns });
+  const friendlyText =
+    nextSignIn?.sentence ??
+    runFailureSentenceForViewer(presentation, {
+      owner: turnEngineOwner,
+      runtime: runtimeEntryOfTurn(message, runtimeStatuses),
+    });
   const retryPending = retryContext !== null && retryContext.pendingRetryKey === message.id;
   const otherRetryInFlight =
     retryContext !== null && retryContext.pendingRetryKey !== null && !retryPending;
-  const autoRetrying = retryContext?.autoRetryingKey === message.id;
+  const autoRetrying = retryContext?.autoRetryingKey === message.id || autoRetryPending;
   const scheduledAutoRetry =
-    retryContext?.scheduledAutoRetry?.key === message.id ? retryContext.scheduledAutoRetry : null;
+    retryContext?.scheduledAutoRetry?.key === message.id && !autoRetrying
+      ? retryContext.scheduledAutoRetry
+      : null;
   const isRetrySuperseded = retryContext?.isRetrySuperseded;
   const superseded = useMemo(
     () => isRetrySuperseded?.(message) ?? false,
     [isRetrySuperseded, message],
   );
+  const isRetryWithdrawn = retryContext?.isRetryWithdrawn;
+  const withdrawn = useMemo(
+    () => isRetryWithdrawn?.(message) ?? false,
+    [isRetryWithdrawn, message],
+  );
   const needsAi = presentation.kind === "needs_ai";
   // A spent usage window reopens in hours or days, so a resend now would fail
-  // the same way. Instafy AI's own limit leaves the person nothing to do; on
-  // their own account they can switch to another AI connection.
+  // the same way, unless the agent's next turns use another sign-in with
+  // room, where a resend goes. Instafy AI's own limit leaves the person
+  // nothing to do; on their own account they can switch to another AI
+  // connection.
   const usageLimit = presentation.kind === "provider_usage_limit";
-  const usageLimitOnOwnAi = usageLimit && readAiAccessMode(message) === "byoc";
+  const resendWaitsForReset = usageLimit && nextSignIn === null;
+  // The person's own AI connection can fix it in AI settings: a spent usage
+  // window, or a sign-in or account the AI refused (presentation.manageAi).
+  const offersManageAi =
+    (usageLimit && readAiAccessMode(message) === "byoc") || presentation.manageAi === true;
   const onConnectAi = retryContext?.onConnectAi;
   const cancelAutoRetry = retryContext?.cancelAutoRetry;
-  // Manual controls give way to the automatic states; a pressed "Try again"
-  // keeps its pending spinner until the request settles, then reads "Retried".
-  const showManualControls =
-    retryContext !== null && !autoRetrying && !scheduledAutoRetry && !needsAi && !usageLimit;
-  const showRetry = showManualControls && (retryPending || !superseded);
+  // While Instafy tries the turn again by itself it is one quiet line, with no
+  // failure sentence and no actions; a countdown keeps its Cancel. A pressed
+  // "Try again" keeps its pending spinner until the request settles, then
+  // reads "Retried".
+  const quiet = autoRetrying || scheduledAutoRetry !== null;
+  // Details opens what the sentence above it leaves out: the raw text, unless
+  // it is that same sentence, and the turn's steps. A turn engine's failure
+  // keeps its raw text for its person: it is about their own sign-in, plan or
+  // computer, and everyone else reads only that it couldn't finish (5.5).
+  const detailsText =
+    (turnEngine && !turnEngineSender) || sameSentence(presentation.rawText, friendlyText)
+      ? null
+      : presentation.rawText;
+  const hasDetails = Boolean(detailsText?.trim()) || Boolean(steps);
+  const showManualControls = retryContext !== null && !quiet && !needsAi && !resendWaitsForReset;
+  const showRetry = showManualControls && (retryPending || (!superseded && !withdrawn));
   const showRetried = showManualControls && superseded && !retryPending;
 
   const retryButtonRef = useRef<HTMLButtonElement | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
   const detailsButtonRef = useRef<HTMLButtonElement | null>(null);
+  const retriedRef = useRef<HTMLSpanElement | null>(null);
+  const autoRetryLineRef = useRef<HTMLDivElement | null>(null);
   // When the press here retires its control (Try again turns into "Retried",
   // Cancel turns into Try again), focus follows to the replacement instead of
   // dropping to the page. The hand-off only settles that press: a press that
@@ -192,10 +412,10 @@ export function RunFailureMessageBody({
   // it, so a later change, such as a resend landing minutes after, never moves
   // focus.
   const focusHandOffRef = useRef<FocusHandOff | null>(null);
-  // Whether Cancel holds focus. When the countdown ends on its own (the resend
-  // goes out, or the countdown is dropped), Cancel goes away under a keyboard
-  // or screen reader user; focus then moves to Details, which every card
-  // keeps, instead of dropping to the page.
+  // Whether Cancel holds focus. When the countdown ends on its own, Cancel goes
+  // away under a keyboard or screen reader user; focus then moves to the
+  // "Trying again…" line that replaces it (or to Details, when the countdown
+  // was dropped, else to Try again), instead of dropping to the page.
   const cancelFocusedRef = useRef(false);
   useEffect(() => {
     const handOff = focusHandOffRef.current;
@@ -204,13 +424,15 @@ export function RunFailureMessageBody({
         cancelFocusedRef.current = false;
         const active = typeof document === "undefined" ? null : document.activeElement;
         if (!active || active === document.body) {
-          detailsButtonRef.current?.focus({ preventScroll: true });
+          (detailsButtonRef.current ?? autoRetryLineRef.current ?? retryButtonRef.current)?.focus({
+            preventScroll: true,
+          });
         }
       }
       return;
     }
     cancelFocusedRef.current = false;
-    let target: HTMLButtonElement | null = null;
+    let target: HTMLElement | null = null;
     if (handOff.to === "details") {
       if (retryPending) {
         // The resend is in flight and its spinner keeps Try again in place.
@@ -218,7 +440,9 @@ export function RunFailureMessageBody({
         return;
       }
       if (!retryButtonRef.current && handOff.sawPending) {
-        target = detailsButtonRef.current;
+        // With no Details, "Retried" itself takes it; once the resend went
+        // out and the turn is one quiet line, that line does.
+        target = detailsButtonRef.current ?? retriedRef.current ?? autoRetryLineRef.current;
       }
     } else if (!cancelButtonRef.current) {
       target = retryButtonRef.current;
@@ -232,6 +456,24 @@ export function RunFailureMessageBody({
     target.focus({ preventScroll: true });
   });
 
+  // Runs before React takes the block off the page, so focus is still in it.
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const messageId = message.id;
+  useLayoutEffect(() => {
+    const blockRoot = rootRef.current;
+    return () => {
+      if (!blockRoot || typeof document === "undefined" || !blockRoot.contains(document.activeElement)) {
+        return;
+      }
+      foldedRetryFocusFrom = messageId;
+      queueMicrotask(() => {
+        if (foldedRetryFocusFrom === messageId) {
+          foldedRetryFocusFrom = null;
+        }
+      });
+    };
+  }, [messageId]);
+
   const handleRetry = useCallback(() => {
     if (!retryContext || retryContext.pendingRetryKey !== null) {
       return;
@@ -244,116 +486,145 @@ export function RunFailureMessageBody({
     cancelAutoRetry?.(message.id);
   }, [cancelAutoRetry, message.id]);
 
+  // The polite region stays mounted, first, in both states: a region that
+  // appears already filled is not announced by many screen readers.
   return (
-    <div className="min-w-0 space-y-1.5" data-testid="run-failure-body">
-      <p className="whitespace-pre-wrap break-words text-sm">{presentation.friendlyText}</p>
-      {autoRetrying ? (
-        <p
+    <div ref={rootRef} className="min-w-0" data-testid={quiet ? "run-failure-auto-retry" : "run-failure-body"}>
+      {retryContext !== null ? <AutoRetryAnnouncement dueAt={scheduledAutoRetry?.dueAt ?? null} /> : null}
+      {scheduledAutoRetry ? (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <AutoRetryCountdown dueAt={scheduledAutoRetry.dueAt} />
+          {cancelAutoRetry ? (
+            <Button
+              ref={cancelButtonRef}
+              variant="text"
+              tone="muted"
+              size="xs"
+              radius="xl"
+              data-testid="run-failure-auto-retry-cancel"
+              aria-label="Cancel automatic retry"
+              onPress={handleCancelAutoRetry}
+              onFocusChange={(focused) => {
+                // A blur caused by the button leaving the page keeps the
+                // flag, so the effect above can tell it held focus.
+                if (focused || cancelButtonRef.current?.isConnected) {
+                  cancelFocusedRef.current = focused;
+                }
+              }}
+            >
+              Cancel
+            </Button>
+          ) : null}
+        </div>
+      ) : autoRetrying ? (
+        <div
+          ref={autoRetryLineRef}
+          // Takes focus only from the Cancel or Try again it replaces; never a tab stop.
+          tabIndex={-1}
+          className="min-w-0 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-400 dark:focus-visible:ring-primary-300/80"
           data-testid="run-failure-auto-retrying"
-          className="text-xs text-slate-500 dark:text-slate-400"
         >
-          Trying again automatically…
-        </p>
-      ) : null}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        {needsAi && onConnectAi && !autoRetrying ? (
-          <Button
-            variant="primary"
-            size="sm"
-            radius="xl"
-            data-testid="run-failure-connect-ai"
-            onPress={onConnectAi}
-          >
-            Connect AI
-          </Button>
-        ) : null}
-        {usageLimitOnOwnAi && onConnectAi ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            radius="xl"
-            data-testid="run-failure-manage-ai"
-            onPress={onConnectAi}
-          >
-            Manage AI
-          </Button>
-        ) : null}
-        {scheduledAutoRetry && !autoRetrying ? (
-          <>
-            <AutoRetryCountdown dueAt={scheduledAutoRetry.dueAt} />
-            {cancelAutoRetry ? (
+          <TurnActivityLine
+            text={AUTO_RETRY_LINE_TEXT}
+            live
+            animate
+            interactive={false}
+            detailsOpen={false}
+            detailsId={detailsId}
+            onToggleDetails={NO_DETAILS}
+          />
+        </div>
+      ) : (
+        <div className="min-w-0 space-y-1.5">
+          <p className="whitespace-pre-wrap break-words text-sm">{friendlyText}</p>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {needsAi && onConnectAi ? (
               <Button
-                ref={cancelButtonRef}
+                variant="primary"
+                size="sm"
+                radius="xl"
+                data-testid="run-failure-connect-ai"
+                onPress={onConnectAi}
+              >
+                Connect AI
+              </Button>
+            ) : null}
+            {offersManageAi && onConnectAi ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                radius="xl"
+                data-testid="run-failure-manage-ai"
+                onPress={onConnectAi}
+              >
+                Manage AI
+              </Button>
+            ) : null}
+            {showRetry ? (
+              <Button
+                ref={retryButtonRef}
+                variant="secondary"
+                size="sm"
+                radius="xl"
+                data-testid="run-failure-retry"
+                onPress={handleRetry}
+                isPending={retryPending}
+                isDisabled={otherRetryInFlight}
+              >
+                Try again
+              </Button>
+            ) : null}
+            {showRetried ? (
+              <span
+                ref={retriedRef}
+                // Takes focus only from the Try again it replaces, when there
+                // is no Details to take it; never a tab stop.
+                tabIndex={-1}
+                data-testid="run-failure-retried"
+                className="inline-flex items-center gap-1 rounded-md text-xs text-slate-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-400 dark:text-slate-400 dark:focus-visible:ring-primary-300/80"
+              >
+                <Check aria-hidden="true" className="h-3.5 w-3.5 flex-none" />
+                Retried
+              </span>
+            ) : null}
+            {hasDetails ? (
+              <Button
+                ref={detailsButtonRef}
                 variant="text"
                 tone="muted"
                 size="xs"
                 radius="xl"
-                data-testid="run-failure-auto-retry-cancel"
-                aria-label="Cancel automatic retry"
-                onPress={handleCancelAutoRetry}
-                onFocusChange={(focused) => {
-                  // A blur caused by the button leaving the page keeps the
-                  // flag, so the effect above can tell it held focus.
-                  if (focused || cancelButtonRef.current?.isConnected) {
-                    cancelFocusedRef.current = focused;
-                  }
-                }}
+                data-testid="run-failure-details-toggle"
+                onPress={() => setDetailsOpen((current) => !current)}
+                aria-expanded={detailsOpen}
+                aria-controls={detailsOpen ? detailsId : undefined}
               >
-                Cancel
+                <span className="inline-flex items-center gap-0.5">
+                  {detailsOpen ? "Hide details" : "Details"}
+                  {detailsOpen ? (
+                    <NavArrowDown aria-hidden="true" className="h-3 w-3" />
+                  ) : (
+                    <NavArrowRight aria-hidden="true" className="h-3 w-3" />
+                  )}
+                </span>
               </Button>
             ) : null}
-          </>
-        ) : null}
-        {showRetry ? (
-          <Button
-            ref={retryButtonRef}
-            variant="secondary"
-            size="sm"
-            radius="xl"
-            data-testid="run-failure-retry"
-            onPress={handleRetry}
-            isPending={retryPending}
-            isDisabled={otherRetryInFlight}
-          >
-            Try again
-          </Button>
-        ) : null}
-        {showRetried ? (
-          <span
-            data-testid="run-failure-retried"
-            className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400"
-          >
-            <Check aria-hidden="true" className="h-3.5 w-3.5 flex-none" />
-            Retried
-          </span>
-        ) : null}
-        <Button
-          ref={detailsButtonRef}
-          variant="text"
-          tone="muted"
-          size="xs"
-          radius="xl"
-          data-testid="run-failure-details-toggle"
-          onPress={() => setDetailsOpen((current) => !current)}
-          aria-expanded={detailsOpen}
-        >
-          Details
-        </Button>
-      </div>
-      {retryContext !== null ? (
-        <AutoRetryAnnouncement
-          dueAt={scheduledAutoRetry && !autoRetrying ? scheduledAutoRetry.dueAt : null}
-        />
-      ) : null}
-      {detailsOpen ? (
-        <div
-          data-testid="run-failure-details"
-          className="whitespace-pre-wrap break-words text-xs text-slate-500 dark:text-slate-400"
-        >
-          {presentation.rawText}
+          </div>
+          {detailsOpen && hasDetails ? (
+            <div id={detailsId} className="min-w-0 space-y-1.5">
+              {detailsText ? (
+                <div
+                  data-testid="run-failure-details"
+                  className="whitespace-pre-wrap break-words text-xs text-slate-500 dark:text-slate-400"
+                >
+                  {detailsText}
+                </div>
+              ) : null}
+              {steps ? <div className="min-w-0">{steps}</div> : null}
+            </div>
+          ) : null}
         </div>
-      ) : null}
-      {detailsOpen && steps ? <div className="min-w-0">{steps}</div> : null}
+      )}
     </div>
   );
 }

@@ -40,8 +40,38 @@ async function fitsViewport(page: Page, surface: Locator) {
   expect(bounds.x + bounds.width).toBeLessThanOrEqual(viewport.width + 1);
   expect(bounds.y).toBeGreaterThanOrEqual(0);
   expect(bounds.y + bounds.height).toBeLessThanOrEqual(viewport.height + 1);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  // Mobile browsers may zoom the visual viewport out to fit an overflowing
+  // popover, making innerWidth grow and hide the very overflow under test.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 }
+
+test.describe("open browser options during mobile rotation", () => {
+  test.use({ isMobile: true, hasTouch: true });
+  for (const theme of ["light", "dark"]) test(`keeps position and keyboard focus at 320px in ${theme}`, async ({ page }) => {
+    const errors = await configure(page, 320);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await open(page, "sessions", theme);
+    const toggle = page.getByTestId("shared-browser-sessions-toggle");
+    await toggle.click();
+    const sessions = page.getByTestId("shared-browser-session-control");
+    const close = sessions.getByRole("button", { name: "Close browser options" });
+    await close.focus();
+    await page.setViewportSize({ width: 320, height: 740 });
+    await expect.poll(() => page.evaluate(() => innerWidth)).toBe(320);
+    await expect.poll(() => page.evaluate(() => visualViewport?.scale)).toBe(1);
+    await fitsViewport(page, sessions);
+    await touchTargets(sessions.getByRole("dialog").getByRole("button"), 320);
+    await expect(close).toBeFocused();
+    // Rotate back with the same open overlay; it remains usable at either width.
+    await page.setViewportSize({ width: 844, height: 390 });
+    await fitsViewport(page, sessions);
+    await expect(close).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(sessions).toHaveCount(0);
+    await expect(toggle).toBeFocused();
+    expect(errors).toEqual([]);
+  });
+});
 
 async function touchTargets(options: Locator, width: number) {
   if (width >= 640) return;
@@ -128,24 +158,34 @@ for (const width of [320, 390, 768, 1280]) for (const theme of ["light", "dark"]
     await toggle.click();
     const sessions = page.getByTestId("shared-browser-session-control");
     await fitsViewport(page, sessions);
-    await expect(sessions.getByRole("button", { name: "Resume Shared session review-workspace-machine", exact: true })).toContainText("Current");
     // React Aria adds screen-reader-only dismiss sentinels outside the dialog.
     await touchTargets(sessions.getByRole("dialog").getByRole("button"), width);
-    const details = sessions.locator("summary");
-    await touchTargets(details, width);
-    await details.click();
-    await expect(sessions.getByRole("textbox", { name: "Shared Browser resume link" })).toBeVisible();
+    // The resume link, the sessions and their details sit behind one Advanced row.
+    const advanced = sessions.locator("summary");
+    await expect(advanced).toHaveText("Advanced");
+    await expect(sessions.getByRole("button", { name: "Copy resume link", exact: true })).toHaveCount(0);
+    await touchTargets(advanced, width);
+    await advanced.click();
+    // Each session reads by name, never by its machine's id.
+    await expect(sessions.getByRole("button", { name: /^This space's machine/ })).toContainText("Current");
+    await expect(sessions).not.toContainText("review-workspace-machine");
+    await touchTargets(sessions.getByRole("dialog").getByRole("button"), width);
+    // The link is there to copy; its address shows only when copying it fails.
+    await expect(sessions.getByRole("button", { name: "Copy resume link", exact: true })).toBeVisible();
+    await expect(sessions.getByRole("textbox", { name: "Shared Browser resume link" })).toHaveCount(0);
     await fitsViewport(page, sessions);
     await page.keyboard.press("Escape");
     await expect(sessions).toHaveCount(0);
     await expect(toggle).toBeFocused();
     await toggle.click();
-    const next = sessions.getByRole("button", { name: "Resume Shared session a1b2c3d4-review-session", exact: true });
+    await advanced.click();
+    const next = sessions.getByRole("button", { name: /^Session 1(?!\d)/ });
     await next.focus();
     await next.press("Enter");
     await expect(sessions).toHaveCount(0);
     await expect(page.getByTestId("review-browser-session")).toHaveText("a1b2c3d4-review-session");
     await toggle.click();
+    await advanced.click();
     await expect(next).toContainText("Current");
     const clear = sessions.getByTestId("shared-browser-clear-data");
     page.once("dialog", dialog => dialog.dismiss());
@@ -156,7 +196,9 @@ for (const width of [320, 390, 768, 1280]) for (const theme of ["light", "dark"]
     await toggle.click();
     await expect(sessions.getByRole("button", { name: "Start new session", exact: true })).toBeDisabled();
     await expect(sessions.getByRole("button", { name: "Refresh sessions", exact: true })).toBeDisabled();
-    for (const row of await sessions.getByRole("button", { name: /^Resume Shared session / }).all()) await expect(row).toBeDisabled();
+    const rows = await sessions.getByRole("button", { name: /^(This space's machine|Session \d+)/ }).all();
+    expect(rows).toHaveLength(3);
+    for (const row of rows) await expect(row).toBeDisabled();
     await expect(sessions.getByRole("alert")).toHaveText("Could not refresh sessions. Your current browser is still available.");
     await fitsViewport(page, sessions);
     expect(errors).toEqual([]);

@@ -42,8 +42,8 @@ function Harness({ conversation, onReady }: { conversation: ConversationState; o
     currentUserId: "user-1", preferredRuntimeId: null, runtimeStatuses: [], effectiveRuntimeId: null,
     effectiveRuntimeSource: "auto", showStatus: vi.fn(), createConversation: vi.fn(), selectConversation: vi.fn(),
     markConversationRead: vi.fn(), setConversationDraft: vi.fn(), setConversationControllerId: vi.fn(),
-    setConversationTitle: vi.fn(), setConversationGoal: vi.fn(), appendMessages, updateMessage: vi.fn(),
-    linkRunToConversation: vi.fn(),
+    setConversationTitle: vi.fn(), setConversationGoal: vi.fn(), appendMessages, removeUnsentMessage: vi.fn(),
+    updateMessage: vi.fn(), linkRunToConversation: vi.fn(),
   });
   onReady(flow);
   return null;
@@ -108,6 +108,30 @@ describe("browser continuation through real submit flow and controller dispatch"
     expect(sendMessage.mock.calls[0][0]).not.toHaveProperty("assertDispatchCurrent");
     expect(sendMessage.mock.calls[0][0]).not.toHaveProperty("requireDispatch");
     expect(resolveParticipation).not.toHaveBeenCalled();
+  });
+
+  // A hand-back the controller refuses (its browser turn is too old, or
+  // someone wrote after it) is reported by the hand-back's own caller, in
+  // plain words: the controller's refusal never lands in the chat as a row
+  // of its own, while any other send's refusal still does.
+  it("leaves a refusal to a caller that reports its own, adding no error row", async () => {
+    const refusal = "That browser turn finished too long ago to hand back. Ask Octo to continue instead.";
+    sendMessage.mockRejectedValue(new Error(refusal));
+    const handBack: SubmitConversationOptions = {
+      requireDispatch: true, expectedLaneIdle: true, agentHandles: ["octo"], imageFiles: [], editorState: null,
+      dispatchInput: "Continue building with what the browser turn found.",
+      metadata: { continuesFromBrowserJob: "job-browser" },
+    };
+    const errorRows = () => appendMessages.mock.calls
+      .flatMap(([, rows]) => rows as ChatMessage[])
+      .filter((row) => row.messageType === "error");
+    await expect(flow.handleSubmit("conversation-local", "Octo continued in the chat", {
+      ...handBack, callerReportsDispatchErrors: true,
+    })).rejects.toThrow(refusal);
+    expect(errorRows()).toEqual([]);
+    await expect(flow.handleSubmit("conversation-local", "Octo continued in the chat", handBack))
+      .rejects.toThrow(refusal);
+    expect(errorRows().map((row) => row.content)).toEqual([refusal]);
   });
 
   it("preserves ordinary caller error reporting without changing its void return", async () => {

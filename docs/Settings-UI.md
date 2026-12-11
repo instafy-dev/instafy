@@ -47,7 +47,8 @@ determines the winner. Arbitrary layout classes remain supported.
   Send/Stop/Voice, standalone image-overlay dismissal, avatar badges, identity
   chips and compound tab controls retain their purpose-specific shapes.
   Browser address fields use the shared input's 12px radius, including the mobile
-  address trigger. Their embedded Go/Clear utilities use the shared 8px corners.
+  address trigger. Enter in the field goes, with no Go button beside it; only the
+  phone address editor keeps its Go/Clear utilities, with the shared 8px corners.
 - Image attachment previews use `AttachmentThumbnail`: 48px in the composer and
   96px in messages, with shared quiet-button interaction, 8px corners and no
   decorative border or shadow. The image supplies the thumbnail's content; it is
@@ -59,9 +60,15 @@ determines the winner. Arbitrary layout classes remain supported.
   corners, 4px padding and a 32px minimum mouse target;
   the shared 44px minimum still applies to coarse pointers. Width grows with the
   contents instead of forcing a stack into a square. Use the quiet variant for
-  these triggers. Avatars and ownership rings inside remain circular, and status
-  badges remain informational. Take/Request/Give/Release control use the inline
-  action preset; browser approval Allow/Deny use the form preset.
+  these triggers. People's avatars and ownership rings inside remain circular, AI
+  faces keep their rounded square tiles, and status badges remain informational.
+  Toolbar actions with visible words, such as image Fit and Width, use
+  `Button preset="toolbarLabel"`: the same flat 8px corners and 32px mouse / 44px
+  touch minimum, with 10px horizontal and 4px vertical padding. Use `variant="ghost"`
+  for quiet, repeatable actions; callers do not override their padding or radius.
+  The compact `toolbar` preset stays appropriate for icon/chevron and count utilities.
+  Take/Request/Give/Release control use the inline action preset; browser approval
+  Allow/Deny use the form preset.
   Browser participant popovers use `Text bodyCompact` with primary contrast for
   names and `caption` with muted contrast for supporting status. Show Controls
   and Requested beside the corresponding person. The compact Give control action
@@ -88,6 +95,25 @@ determines the winner. Arbitrary layout classes remain supported.
   description slot; utility icons are plain 16px icons, not nested bordered tiles.
   Shared separators reset the native rule border so only the themed 1px divider
   is visible. Popover scroll areas follow the selected theme's native color scheme.
+  Message and conversation actions use the same rows and keyboard navigation.
+  Message stats are a readable definition list rather than a group of status badges;
+  Back and Copy remain outside its scroll area. Escape or native Back returns from
+  stats to the actions before dismissing, restoring focus to the stats action.
+  The context-menu owner measures its width and full content height before clamping
+  position, so enlarged text stays inside the viewport with room to scroll.
+  Its modal content participates
+  in the shared native-browser occlusion contract.
+  Private-chat invitation confirmations use the small shared editor dialog,
+  responsive gutters and wrapping form actions. The title scrolls with the body
+  so enlarged text on short screens leaves room to read; actions remain fixed.
+  Closing cancels without sending;
+  pending invitations keep focus and block dismissal and duplicate submission.
+- The opt-in `studio-scrollbar` preset gives pointer-driven transcript and message
+  action surfaces a consistent themed scrollbar. Chromium/Electron reserve a
+  12px lane around a 6px painted thumb; other engines use native thin scrollbars.
+  Touch and forced-color modes keep native styling. Reading insets are separate
+  from the scrollbar gutter; adjacent surfaces align using its measured occupied
+  width, including when the platform uses overlay scrollbars.
 - Slash-command and mention suggestions use `ComposerSuggestions` for the floating
   surface and native menu-row presentation. Labels and descriptions share the
   menu typography; mention avatars remain round. Lexical owns anchoring,
@@ -116,6 +142,13 @@ determines the winner. Arbitrary layout classes remain supported.
 - Provider, credential and model pickers use `FormPickerTrigger` and `FormPickerPopover`.
   Their feature-specific choices and actions remain in each picker. Connect visible field
   labels using a trigger `id`/`htmlFor` or a label ID/`aria-labelledby`.
+  `ControlTrigger` supplies the shared input surface, 12px corners and focus states
+  to both form pickers and the phone browser address field, without an action-button
+  shadow or press nudge. The owning feature supplies menu or dialog semantics.
+  Recent-site labels/descriptions use shared body/caption typography and retain
+  their combobox slots; clearing history is a quiet inline action. On desktop,
+  Tab reaches that action without navigating; clearing or Escape returns focus
+  to the address field, and Tab again continues through the toolbar.
 - Scrolling editors use `StudioDialogModal layout="editor"`, a `StudioDialogHeader`,
   `StudioDialogBody scrollable` and `StudioDialogFooter`. The shared shell owns viewport
   bounds and scrolling; callers may choose width and supply their form contents. Mobile
@@ -124,6 +157,23 @@ determines the winner. Arbitrary layout classes remain supported.
   competing font-size/line-height classes. `InlineNotice` owns severity styling and accepts
   an `actions` slot. Its `density` selects compact or comfortable copy. Shared success,
   information, warning and danger colors come from the same semantic definitions.
+  Warning notices keep the semantic icon and surface with neutral prose. Each tone's text
+  meets WCAG AA (4.5:1) and its icon 3:1, on its surface and bare, at rest and on a hovered
+  row, in both themes; `src/theme/__tests__/semanticTones.test.ts` measures them from the
+  theme tokens. Muted buttons use the same grey as muted `Text`, so muted is not an
+  "unavailable" look: an unavailable control that keeps focus (`aria-disabled`, not
+  `isDisabled`) keeps its tone and fades with `aria-disabled:opacity-60`, as a disabled
+  button does.
+- Words a person needs to read use `Text tone="muted"` or stronger; `tone="subtle"` (2.1:1 in
+  light) is for decoration, `aria-hidden` separators and text on a dark panel only. Status
+  words use the semantic tones, and a chip takes its colour from `Badge`'s `tone`, never from
+  colour classes in `className`: Tailwind orders utilities that set the same property by name,
+  so a Badge's neutral classes, a menu row's grey and Button's own text colour paint over a
+  plain colour class. A colour that must win there is marked important, as the danger rows in
+  Settings navigation and the workspace tab menu are, and the token test guards them. Muted
+  text reads 4.39:1 on the slate-100 fill, so a row that turns slate-100 darkens its text too:
+  hovered, focused and pressed menu rows go to slate-800, a selected row's subtitle to
+  `secondary`, and Home's rows hover with slate-50.
 - Use `SegmentedControl` for a mutually exclusive value. Reusing its CSS on separate buttons
   omits its radio-group and arrow-key behavior. Navigation tabs keep their navigation semantics.
   Like action buttons, segment sizing follows the primary pointer rather than the viewport:
@@ -169,9 +219,32 @@ Do not increase font sizes merely because a screen is wider.
 
 For overlays, let the shared shell own the viewport clearance and use these presets:
 
+- Mounted `StudioDialogModal` content occludes native surfaces such as Electron's
+  Personal Browser, including dialogs opened beside the browser in a split view.
+  Nested dialogs keep the native page covered until every covering modal unmounts.
+  A modal containing the native surface itself uses `occludesNativeSurface={false}`;
+  covering dialogs still occlude that fullscreen surface. Notifications keep their
+  reserved browser row and do not suspend the interactive page.
 - `StudioDialogModal size="sm" | "md" | "lg"` caps width at 384 / 512 / 672px.
   The default remains `md`. Pick the smallest size that fits the form; keep the
   shared safe-area-aware 16px minimum viewport clearance.
+- `size="media"` gives image previews up to 90vw / 1280px while retaining the same
+  safe-area clearance and bounded header/body layout. Use this for visual material
+  that needs desktop reading room, rather than widening ordinary forms.
+- `layout="media"` defaults to that media width and the bounded editor frame on
+  desktop, filling its bounded height so the image canvas has a stable viewport. At
+  widths up to 767px, or with a coarse pointer and a viewport up to 500px tall, it
+  becomes a fullscreen transparent surface over an opaque dark backdrop.
+  The shared preset selects one set of frame classes; callers do not undo card
+  borders, shadows or gutters with overrides. `useStudioMediaImmersive()` reads
+  the same query for gesture behavior. The dialog's `data-media-immersive`
+  attribute selects its inner presentation without duplicating breakpoints.
+  Use its `--studio-media-safe-top/right/bottom/left` properties for content and
+  Close clearance; each keeps at least 16px and respects the native safe area.
+  Pair it with `StudioDialogHeader layout="media"`: the title remains available
+  to assistive technology while its controls float at the mobile top-right safe
+  area. The header and its controls stay mounted across rotation, preserving focus.
+  Focus containment, Escape/native Back and native-surface occlusion stay shared.
 - `gutter="responsive"` opts an entire dialog into 16px horizontal padding below
   640px and 20px above it. Header, body and `StudioDialogFooter padding="default"`
   share that inset and use 16px vertical padding. The legacy default stays 20px
@@ -179,6 +252,8 @@ For overlays, let the shared shell own the viewport clearance and use these pres
   header, body and footer together, removing their local padding classes. The
   footer remains unpadded by default for callers whose actions already own padding;
   `divider` adds a separator when fixed actions need that boundary.
+  `StudioDialogHeader wrapTitle` lets a confirmation question wrap beside Close;
+  resource titles retain their existing single-line truncation by default.
 - `StudioPopover layout="menu"` supplies 8px padding, a 6px trigger gap and 8px
   viewport clearance. Its 192px minimum width is clamped to the available viewport.
   `layout="form"` uses the same spacing and follows the trigger's width, also clamped.
@@ -190,6 +265,21 @@ The shared Select uses the form-popover preset; action menus in Chats, Automatio
 AI connections and run controls use the menu preset. Listbox options, like menu items,
 keep compact mouse rows and at least 44px touch targets. Keep feature-specific choice
 contents in the caller rather than rebuilding menu geometry there.
+
+Message quote-source actions use the quiet shared `IconButton` within the quote,
+with a 32px mouse target and a 44px touch target. A quote without source metadata
+keeps a decorative glyph rather than an inactive-looking control.
+Quoted sources and inline message references use the shared exact-message route;
+stale references from another space show unavailable feedback without opening its latest chat.
+Workspace file references retain click-to-open and a passive hover preview. Holding a
+reference on touch, or choosing Preview from its right-click / Shift+F10 menu, opens
+a persistent `StudioPopover` dialog with Close and Open file actions. Transient errors
+offer Try again without navigating away. Escape and Close return focus to the reference.
+Preview surfaces use `Surface`, `ContentHeader`, `Text`, `LoadingStatus`, and `InlineNotice`;
+syntax highlighting remains specific to the code excerpt. The folder gives way to the
+filename, content scrolls within the available height, and hover previews stay clear of
+the composer and visual viewport. The [chat reference fixture](../packages/frontend/tests/fixtures/chat-references/README.md)
+checks these controls with inert file reads on phone and desktop layouts in both themes.
 Select options use a checkmark for the current value and a separate keyboard-visible
 focus ring. Disabled options belong to the owning Select's selection state, so neither
 pointer nor keyboard interaction can select them. Avoid repeating the selected value
@@ -215,6 +305,35 @@ Cancel remains the initial focus. Team settings errors and invitation conflicts 
 states use `LoadingStatus`; permissions and the scope of each recovery action stay with
 the owning screen.
 
+Browser permission prompts retain their in-pane overlay and focus behavior, while using
+`Surface`, `Checkbox`, and responsive `StudioDialogBody`/`StudioDialogFooter` spacing.
+Long destinations scroll with the body; Allow and Deny remain reachable in the footer.
+Participant control decisions use the inline action preset and shared body/caption
+typography. Keep identities and permission scope visible when those rows wrap.
+
+Use `InlineNotice appearance="inline"` for errors inside an existing toolbar, sharing
+popover or composer. It supplies the semantic icon and readable, wrapping text without
+adding another bordered panel. Standalone recovery guidance uses the default panel and
+its actions slot. Do not truncate actionable errors or make their explanation available
+only in a hover tooltip. Recovery actions retain their existing permission checks,
+destinations and pending behavior; shared presentation does not own that logic.
+
+Floating feedback uses `FeedbackNotice`: a neutral floating `Surface`, 12px radius,
+subtle shadow, shared text and action slots, with semantic color on the status icon.
+Actions sit in a wrapping footer aligned with the message column. Dismiss icons
+align with the first text line while retaining the shared full pointer/touch target.
+Use its compact treatment for passive acknowledgements. Its owner supplies placement,
+announcements and lifetime; the component does not turn an inline error into a popup.
+Preview confirmations and location notices share a bounded lane so they cannot cover
+one another. Keep approval text complete and controls reachable when the lane scrolls.
+Global notices are constrained to the visual viewport, including keyboard-open states.
+
+The `/tests/fixtures/browser-approval-feedback/index.html` review mounts the actual
+approval, participant-control, handoff and recovery components with inert data. Its
+required browser checks cover 320px, 390px and desktop widths in both themes, including
+keyboard focus, pending decisions, long errors, touch targets and retry actions. These
+are component checks, not proof of a live browser transport or provider connection.
+
 Project invitations follow the same notice and action presets as team invitations,
 including pending-role conflicts and prepared email invitations. Notification settings
 use shared text and recovery notices while retaining their saving live region and
@@ -227,9 +346,11 @@ The phone editor retains `MobileFocusDialog`, so its keyboard-aware scroll area 
 short-viewport footer behavior remain consistent with other focused forms.
 
 Space-switcher utilities and shared local-tab controls use the same quiet utility-button
-shape and 8px spacing as other toolbars. The remote keyboard's inline trigger is a
-toolbar utility; its standalone floating trigger retains its separate shape. Navigation
-rows retain their intentional 48px targets, and identity avatars retain their own shapes.
+shape and 8px spacing as other toolbars. The remote keyboard's trigger is a toolbar
+utility in both browsers, in place in a shared tab's toolbar and in a slot of the Shared
+Browser toolbar, whose input bar opens over the page; no trigger floats over the page.
+Navigation rows retain their intentional 48px targets, and identity avatars retain their
+own shapes.
 In a shared browser pane narrower than 360px, Release moves into More so the current
 view mode stays readable. This uses the pane width, including panes inside wide screens.
 
@@ -245,6 +366,31 @@ gutters. API-key forms keep Connect in a footer outside the normal scrolling bod
 On phones these forms retain `MobileFocusDialog`, including its visual-viewport
 handling, Back behavior and very-short-viewport fallback. The footer scrolls with the
 form when there is too little room to fix both header and actions on screen.
+
+Secrets says what a secret is for: keys and tokens that agents' commands need, which the agents a
+person allows get as environment variables when they run commands. Its empty state and editor
+link to Your AI for the AI that answers in chat, and Your AI's Connections tab points back to
+Secrets in one line. When a secret's name is the API key of a provider Your AI connects
+(`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `ZAI_API_KEY` or `GEMINI_API_KEY`, from the same provider
+catalog), a note that never blocks saving says the key doesn't change the AI that answers in chat
+and links to Your AI. A key Your AI does not connect, such as `ANTHROPIC_API_KEY`, gets no note.
+
+A secret the controller refuses as a Claude sign-in (the name `CLAUDE_CODE_OAUTH_TOKEN`, or a
+value that holds Claude sign-in material) stays in the Secrets list, marked "Instafy no longer
+stores Claude sign-ins; remove it", instead of being hidden: the controller never delivers it to
+a job, and a GitHub import never sends one stored as `GITHUB_TOKEN` or `GH_TOKEN`. A Claude API
+key, such as one stored as `ANTHROPIC_API_KEY`, is not refused and keeps working.
+
+Seven names are reserved for the proxy route, the variables that send a turn's AI requests and
+its proxy grant through Instafy's proxy (`runtime_contracts::proxy_route`): `OPENAI_API_KEY`,
+`CODEX_API_KEY`, `OPENAI_BASE_URL`, `CODEX_API_ENDPOINT`, `CODEX_CHATGPT_ENDPOINT`,
+`CODEX_PROXY_CHATGPT_ENDPOINT` and `PROXY_BASE_URL`, in any letter case. Saving a secret under one
+of them, or a new value for one stored earlier, gets a 400 (`proxy_route_name_reserved`) whose
+message suggests the same name after `APP_`, such as `APP_OPENAI_API_KEY`. A secret stored under
+one before stays in the list, where its description can change and it can be removed, but the
+controller never delivers it and the runtime agent never sets one from a job's secrets. In a turn
+these names always hold the proxy's values, so a project member cannot send the turn's AI requests
+or its grant anywhere else.
 
 `/tests/fixtures/menus-forms/index.html` mounts the production Secrets and Your AI
 pages with local sample data, plus the shared Select. Its isolated browser suite covers
@@ -301,6 +447,17 @@ in its details. Start/Stop stay visible in the header, while More actions opens 
 Remove confirmation. Inspecting a machine never changes the space's preferred machine.
 Expanded machine details use alignment and spacing, without a divider or enclosing card.
 Routine actions use the shared ghost button treatment; empty states remain plain content.
+The Machines page's empty state lines up with the heading and says what a machine is for. Only to
+someone who can start a machine, and only while no failure shows, it adds that Instafy starts a
+hosted machine when they message an agent, with a content-width neutral **Start one now** rather
+than a full-width primary bar. On the page, Start on an offline machine uses the same neutral,
+label-width button. A start keeps focus while it runs (`isPending`). After a failed start the
+warning's retry reads **Reconnect the hosted machine** only when the space lists a hosted
+machine, and **Try again** otherwise. On a server with no hosted machine provider the warning
+says the server isn't set up to start hosted machines and who can set it up, offers no retry,
+and offers **Connect your own machine** where the page can open that dialog. Chat notices about
+a missing, failed or busy machine tell only someone who can change the space to start,
+reconnect or stop one in Machines; a viewer reads what happened, with the same Open Machines.
 Machine icon actions use `size="sm"` and the shared 8px corner default: 32px on fine pointers and
 44px on coarse pointers, including Close, Copy, Start/Stop, More and picker disclosure.
 **Use this machine** uses the flat secondary treatment (`elevation="none"`) to stay
@@ -390,12 +547,20 @@ state, while chat-tab restoration continues to use its existing persistence.
 On desktop, `StudioDesktopHeader` keeps the team avatar, space picker, Search icon and
 workspace tabs on one 52px row (64px for coarse pointers). Search sits immediately after the
 space picker within the context column. Tabs overflow horizontally rather
-than wrapping or compressing their titles. New chat stays in the sidebar, and the profile
-menu stays in the organization rail. The header's left column shares the expanded navigation
+than wrapping or compressing their titles. New chat is a separate plus button at the right
+of the Chats row in expanded navigation, or directly below Chats in the collapsed rail.
+Collapse/Expand stays in the inner sidebar footer, outside the scrolling navigation, and
+retains keyboard focus when toggled. The profile menu stays in the organization rail.
+The header's left column shares the expanded navigation
 width, including at narrow desktop sizes, so tabs never extend over that sidebar. Keep the
 column when navigation collapses to preserve usable pickers; subtract native window-control
 insets within it rather than shifting the tabs. In conversation workspaces, mobile tools and
 Settings use one compact title/context header.
+The desktop context column uses 15rem below 1280px and 17rem at wider widths. An inset
+divider separates space/Search controls from pane headings or tabs; Home and Search omit
+that divider. Docked pane headings use secondary text tone. Narrow History panes prioritize
+the saved-version title on up to two lines with author/time metadata below; at 36rem of
+available content width, the row can place metadata alongside a single-line title.
 Navigation stays on the left; More actions retains Back, Forward, Home and Search. Settings
 keeps its category picker below that header.
 On wide browser and Desktop layouts, drag an organization icon up or down in the left
@@ -414,7 +579,11 @@ opening navigation keeps Home, team and space identities at the same leading pos
 
 The space picker uses the same compact list on desktop, mobile and inline navigation. Each row
 has a small identity icon, a name, an optional unread count and a trailing current-space checkmark.
-Recent spaces stay alphabetically ordered; **Browse all spaces** remains below the list.
+Recent spaces stay alphabetically ordered; **Browse all spaces** remains below the list, and
+**New space** is the last item. New team and Create a new space end in the shared
+`StudioDialogFooter` with the actions the Stop and Take over confirmations use: a quiet `ghost`
+`form`-preset Cancel beside the `primary` `form`-preset action, so Cancel looks the same in every
+dialog. Create a new space suggests the team on screen only where this person can add spaces.
 On mobile, browsing all spaces replaces the navigation sheet’s root toolbar with one Spaces
 header: Back, Search spaces, current-space settings and New space. Back restores the root
 toolbar and its chat actions; the two scopes do not show competing search/plus controls.
@@ -427,6 +596,30 @@ Cmd/Ctrl+K opens or refocuses it; Escape returns
 focus to Search. The shortcut yields to modal dialogs and already-handled editor shortcuts.
 The header clears Electron's window controls once; interactive descendants are excluded from
 the window drag region.
+
+Search uses shared buttons, input typography, scope-chip surfaces and the native scope select.
+Its CSS owns wrapping and result layout; shared controls own pointer sizing, focus, colors and
+corners. Result metadata uses the same secondary text hierarchy as the rest of Studio.
+On short phone viewports, the results title and count share a wrapping row and the heading
+uses tighter vertical spacing. Scope controls retain their touch targets; the results area
+scrolls to reveal recovery actions and keyboard-focused results when space is constrained.
+When reading an older search result, keep **Return to latest** above the composer, reachable
+without scrolling through the loaded history. It replaces the footer action and becomes
+**New messages** only when messages have actually arrived. Returning moves keyboard focus to
+the transcript, preserves the draft and retains the route back to the original search results.
+Image attachments use the shared media dialog shell: a desktop card and an immersive
+mobile surface with Close at the screen's top-right safe area. Its shared footer controls
+stay outside the image transform. Mobile tools start visually hidden, overlay the bottom
+edge on a single image tap, and reveal for keyboard focus or assistive activation. Keep
+those controls in the accessibility order; do not use `aria-hidden` or `inert`. Image-region
+Space/Enter toggles them, while a focused tool stays visible. No timer hides them, and their
+visibility never resizes the image canvas. Desktop tools stay visible. Local pinch/double-tap
+zoom and pan, Fit, Width, and
+actual-size inspection do not move Close or the toolbar. Rotation preserves the inspected
+source position within the image bounds. Text attachments keep the
+editor shell with a fixed header/Close and scrollable content. Both preserve Escape/native
+Back handling and restore focus to the attachment trigger.
+Text files remain plain text; long files page without decoding the whole file into the DOM.
 
 The desktop working-context header owns one continuous divider across the navigation,
 open drawers and workspace. Keep it in both themes and across panel and search changes.
@@ -497,18 +690,25 @@ between label, control and helper text. Explicit extra-small fields keep a compa
 The label should identify the field without relying on placeholder text; omit placeholders
 that only repeat the label, such as “Add your name” under “Display name”.
 
-`Input` and `Select` default to the medium form size: 16px text on narrow screens and 14px on wider
-screens. Controls have a 44px minimum height on narrow screens or coarse pointers, and
+`Input` and `Select` default to the medium form size: 16px text on narrow screens or coarse
+pointers, and 14px on wider fine-pointer screens. Touch text stays 16px in landscape and on
+tablets to avoid focus zoom. Controls have a 44px minimum height on narrow screens or coarse pointers, and
 a 38px minimum height on wider fine-pointer screens. Explicit small/extra-small controls
 retain their compact sizing, and unstyled inputs retain their host layout. Preserve the
 existing thin outline, 12px default radius
 and visible keyboard focus treatment. Profile's Save action follows the same 44px mobile
 target and uses a compact 36px height on wider fine-pointer screens.
 
+Browser tab selection also uses `Select`. Keep its native behavior when one-tap OS
+selection is appropriate; `nativeTrigger` draws a compact count or icon within the
+shared quiet 8px toolbar target (32px mouse, 44px touch), with a visible keyboard
+focus ring. Give the select an accessible name and keep the full active page title
+in its description. Wider browser panes show the small native text selector.
+
 Use a small, consistent radius scale: 6px for compact search scope chips, 8px for utility icon controls, menu rows
 and segmented options, 12px for navigation rows, form controls and profile actions, and 16px for cards, dialogs and
-popovers. Human avatars remain circular; team identities use rounded squares. Do not turn
-every action into a pill.
+popovers. Human avatars remain circular; every AI's face and team identities use rounded
+squares ([One rule for faces](Brand.md#one-rule-for-faces)). Do not turn every action into a pill.
 
 Compact category navigation and single-choice settings share the same segmented selector
 styles: a quiet group with 12px corners, 8px options and one filled selected option. Hover
@@ -517,7 +717,7 @@ React Aria’s focus-visible state; pointer clicks must not draw a second frame 
 whole option. Share these styles through `segmentedControlStyles` while preserving each
 control’s meaning: category navigation uses `aria-current`, while mutually exclusive values
 use a labelled radio group with one tab stop and arrow-key selection. `SegmentedControl` owns
-that radio behavior; Appearance, Credits display options, Automation schedule/runtime and
+that radio behavior; Appearance, Credits display options, Automation schedule/machine and
 Invite access share it. Multi-select weekday chips keep `aria-pressed` instead.
 Use checkboxes for Automation choices that remain drafts until Save, and say when they apply.
 Keep category routes, immediate preference updates and explicit form saves independent.
@@ -573,6 +773,105 @@ quota or switch action. An unresolved or failed capability check must not be pre
 confirmed unavailability. Reserve the separate status summary for loading, errors or a saved
 account that needs to be selected as default.
 
+Each saved, live connection has **Rename** (Rename… in its menu on a narrow screen), which turns
+its name into a text field with Save and Cancel: Enter saves and Escape cancels, except while an
+input method is composing, and a name the rules below refuse is not sent but says why under the
+field. Instafy AI's row has none. The person's agents on that connection whose display name still
+reads exactly as the old name take the new one; an agent named by hand keeps its name, and no handle
+changes, since people mention agents by them (`PATCH /me/credentials/:id`).
+
+A new ChatGPT sign-in is named "ChatGPT", or the lowest free number ("ChatGPT 2", then "ChatGPT 3")
+while a live connection or an agent of the person's that is not deleted is named that, so two plans
+read apart. A device sign-in takes no typed name: its name is that, or the one it replaces below.
+The row of a ChatGPT sign-in made with a device code also has **Sign in again** (Sign in again… in
+its menu), which opens the ChatGPT step to replace it with the device sign-in alone, with no
+Desktop import, auth.json or name there; **Reconnect**, which uploads an auth.json in its place,
+stays as it was. The sign-in says which one it replaces (`replacesCredentialId`), and the controller
+settles it when the sign-in finishes, in the transaction that saves it. When both name a ChatGPT
+account and it is the same (the new one's from its tokens, the old one's from its metadata or, for
+one saved before sign-ins stored it, from its own saved auth.json), the new sign-in replaces it in
+place: it keeps the name, whether it is the default and its agents, and the old one is retired as
+a revoke retires one; Studio says "Signed in again.". Of another account, or when either account
+cannot be read, it is added as a new connection with the numbered name and an agent of its own,
+and the old one stays, which Studio says. One whose old sign-in was removed meanwhile, such as by a
+second Sign in again of the same row, is a new sign-in like any other. Studio retires nothing on
+this path, takes the default for none of these, and only reports the new sign-in's test: closing the
+dialog before the sign-in finishes cancels it, and one that finishes after Studio has gone is
+settled all the same. Every device sign-in stores its ChatGPT account in its metadata, which the
+row's account hint shows.
+
+An API key that replaces a connection, and Reconnect, keep its name unless the person types another
+or that name breaks the rules, and then take the name the path gives a new connection ("OpenAI",
+"Browser upload"). Studio checks every name by the controller's rules before it sends one
+(`utils/credentialLabelRules.ts`, which `credential_label_fixtures.json` pins to the controller's
+copy), and the controller's credential routes save a name only when it is 1 to 60 characters, counted
+as code points, on one line, with no control, text-direction or other invisible characters (joiners,
+non-joiners, variation selectors and the tags of an emoji flag such as Scotland's excepted) and no
+email address, whoever types it: the agent made for a connection goes by its name, and teammates see
+that agent.
+
+In Instafy Desktop on macOS, and only for a person `CLAUDE_CODE_LANE_USER_IDS` covers (the space's
+runtime status carries `claudeCodeLane`), Connections also shows **Claude Code on this computer**
+after saved connections and before **Connect an account**: whether this computer can run the turns
+of the person's agents whose AI is Claude Code ([Local-engine turns](Local-Engine-Turns.md)). Like
+the Instafy AI row it is not a connection; unlike it, it is never the default, has no Make default
+action and never appears in the connection chooser. It shows where Desktop found `claude` ("Found
+at …", a path shown only on this computer) or "Not found", with the actions **Find** (Desktop looks
+for `claude` from the person's login shell and the usual install folders), **Locate…** (a file
+picker), and **Use Claude Code on this computer**, which opens Desktop's own consent dialog, or
+**Turn off** once it is on. While it is on it says "On. Your agents that use Claude Code take their
+turns here while this computer runs their space.", the path is always the one in use, and Locate…
+switches to the file picked at once, since the person chose it in a native picker. What the last
+Find or Locate… turned up shows as a second line: "Also found at …" with "Choose Use Claude Code on
+this computer to use it instead." or why Desktop won't use that copy; "Find didn't turn up any other
+copy, so this one stays in use."; or, when the settings in use no longer pass and Find read ones
+that do, "Find read new settings from your login shell that Instafy Desktop can use with this copy.
+Choose Use Claude Code on this computer to use them." That last line also shows for a copy the
+person located because their login shell's `claude` is an alias or a function, as long as Find turns
+up no other copy (a copy in the usual install folders shows as "Also found at …" instead, or with
+why Desktop won't use it). It never shows after a Find whose login shell gave no answer, such as one
+that timed out, and once the new settings are confirmed the second line again reads "Find didn't
+turn up any other copy, so this one stays in use." **Use Claude Code on this computer** shows beside
+**Turn off** for a new copy or new settings Desktop can use, and confirms them through the consent
+dialog. A login-shell setting Desktop can't use is named, and Use Claude Code on this computer
+refuses it without asking: "Your login shell sets CLAUDE_CONFIG_DIR to something Instafy Desktop
+can't use. It must be the full path of a folder that only you can change. Fix it, then choose
+Find." (for `NODE_EXTRA_CA_CERTS`, "of a file"). Turning it off leaves the agents' choice of Claude
+Code as it is: their turns wait for a computer where it is on. After an action Desktop refused, such
+as a change the person kept from being made with **Keep working** while a turn ran, the row reads
+the status again, so it never shows that change as made. Its sign-in line says "Runs on your own Claude plan, under
+Anthropic's current terms." only when this computer's Claude Code reports a Claude plan sign-in, and
+otherwise "Uses your own Claude Code sign-in, under Anthropic's current terms."; nothing on the row
+says included, free or unlimited, or mentions credits. Once it is on, the row says whether this
+computer can take such a turn now ("Ready on this computer.") and, when it cannot, what fixes it:
+start the space on this computer, update Claude Code, find or locate it again, locate a copy only
+the person can change, or fix a login-shell setting that points somewhere Desktop can't use. A
+one-time note asks the person to sign in to Claude Code first ("run claude in a terminal once"). The
+web, phones and Desktop on other systems show no such row, and neither does a Studio whose feature
+manifest leaves the module out: the hosted web app, which a packaged Desktop shows, does not list it
+yet (phase 8 of the design adds it).
+
+Once it is on, the row lists the person's **Claude Code logins**
+([Local-engine turns](Local-Engine-Turns.md) 11.19): each a Claude Code folder they signed in to
+themselves with Claude Code's own `/login`, one subscription each. The first login is made by
+**Use Claude Code on this computer**, named "Claude Code" unless the person names it, with the folder
+the login shell's `CLAUDE_CONFIG_DIR` names or Claude Code's usual folder. Each login shows its name,
+its folder on this computer ("Claude Code's usual folder" for the usual one) and what this
+computer's runtime says of it: "Ready.", "Not signed in yet. In a terminal, run claude with
+CLAUDE_CONFIG_DIR set to this folder and sign in with /login." ("run claude and sign in with /login"
+for the usual folder), "Reached its Claude plan's limit. Ready again at {time}.", or the row's own
+sentence for the program. A login the person added on another computer shows "Not set up on this
+computer" with **Set up on this computer**. **Add a login** opens a small form, a name (1-60
+characters, unique among the person's logins) and the folder (Claude Code's usual folder, or **Choose
+a folder…**, Desktop's native picker), and then Desktop's consent dialog for that login, which names
+it, its folder, the program and the login-shell values. Desktop refuses a folder another login on
+this computer already uses. Each login has **Rename**, **Remove from this computer**, which removes
+its consent here and leaves it on other computers, and **Delete**, which removes it everywhere after
+"Agents that use it switch to your first login." A person has at most 10 logins; the row says so
+in place of Add a login once they have them. Removing the last login on this computer turns Claude
+Code off here, as **Turn off** does. The row never shows a login's folder anywhere but on its own
+computer, and never shows another person's logins.
+
 Show supported connection methods directly under **Connect an account**, after saved connections,
 even when the account has no connections yet. The page and existing connection chooser share
 `CredentialsConnectionChoices`, including Desktop's local Codex option. Selecting a row opens
@@ -588,8 +887,10 @@ and falls back to the chosen emoji, then initials, when a picture is removed or 
 saved; a missing current space shows the Choose space prompt without a stale identity.
 
 People, bots, teams and spaces share `IdentityPhotoButton`: a labeled photo button with a pencil
-badge opens the native file picker. People and bots stay circular and team/space pictures use rounded
-squares. Removing a space picture preserves its fallback icon and color. Space uploads are
+badge opens the native file picker. Its `shape` follows the picture it wraps: people stay circular
+(`circle`), bots, like every AI, wear the AI tile (`aiTile`), and team/space pictures use rounded
+squares (`square`), so the hover fill and focus ring never show past the picture's corners.
+Removing a space picture preserves its fallback icon and color. Space uploads are
 previewed locally until Save appearance; Cancel discards the draft. Team uploads follow the
 same draft behavior: name, picture and color save together through Save profile. Cancel
 restores the latest saved identity, including updates received while editing. Uploads are
@@ -636,7 +937,8 @@ surface beneath them. The selection marker and keyboard focus remain separate cu
 Home, account and search omit the selected-team bridge and use one neutral navigation
 surface. They retain the same desktop content frame: a 1px divider and 14px top-left
 corner, with the vertical divider beginning below the curve. Its horizontal location
-follows the visible navigation width (224px expanded, 64px collapsed, 0px hidden) after
+follows the visible navigation width (15rem expanded, 17rem at viewports of at least 1280px;
+64px collapsed, 0px hidden) after
 the 64px organization rail. Mobile does not use this desktop frame.
 
 Content and toolbar boundaries have one owner:
@@ -661,6 +963,33 @@ Content and toolbar boundaries have one owner:
 Use the neutral divider and panel helpers in `theme/darkSurfaces.ts`; do not
 substitute slate-ramp borders or unrelated dark fills on one page. These rules
 describe container boundaries, not input outlines or semantic warning borders.
+
+Browser connection feedback follows the same rules. `BrowserSessionRecovery` owns
+the shared surface, typography and inline actions for expanded and compact recovery;
+the browser modal still owns connection state, permissions and retry/takeover callbacks.
+Compact recovery sizes to its content so long workspace names and touch-sized actions
+remain visible. Expanded recovery scrolls within the available browser pane on short
+screens. Keep normal Off states neutral and show technical failure details only when
+runtime debugging is enabled. The reconnect indicator uses the shared surface and
+loading status above the retained page. It must not clear the page or add another
+connection sentence.
+
+`/tests/fixtures/browser-recovery/index.html` mounts the real browser modal with inert
+controller and viewer boundaries. It covers reconnecting, disconnected and runtime-limit
+states, compact/expanded layouts, long blocker names and busy actions in both themes.
+The fixture verifies presentation and callback wiring, not a live remote browser.
+
+The touch-only remote keyboard uses `Input` with 12px corners, an 8px quiet
+`IconButton` to close, and an 8px gap inside a 16px floating `Surface`. Keep its
+native input ref and synchronous opening-tap focus: styling must not defer focus
+or replace the input during composition. Mouse users keep the hardware-keyboard
+path. Compact opening cards and Personal Browser status use `Surface`,
+`LoadingStatus` and `InlineNotice`; the central card owns detailed feedback while
+the toolbar keeps a terse state. Retry uses the shared pending button state.
+`/tests/fixtures/browser-keyboard-status/index.html` covers these production
+controls with inert service boundaries, including narrow layouts, long errors,
+retrying, input composition and touch-tablet text size in both themes. Viewport
+resize checks simulate available space; they do not prove a physical OS keyboard.
 
 On macOS Desktop, the outer organization rail reaches the top of the window and
 widens from 64px to a 92px cap around the native window controls. The cap's shoulder
@@ -690,24 +1019,80 @@ the database and controller both reject values outside the palette.
 ## Bot profiles
 
 Bot creation and editing use the same `SettingsIdentityRow`, persistent fields and
-`SettingsFormActions` as personal profiles: picture beside Display name, then Handle and
-About. Keep provider, credential, model and Style guidance in a separate Bot behavior
-section. Changing a public profile must not pin or change inherited runtime defaults.
+`SettingsFormActions` as personal profiles: picture beside Display name, the **Face** row
+for a bot without a picture, then Handle and About. Keep provider, credential, model and
+Style guidance in a separate Bot behavior section. Changing a public profile must not pin or
+change inherited runtime defaults.
+
+For a person `CLAUDE_CODE_LANE_USER_IDS` covers (the open space's runtime status carries
+`claudeCodeLane`), the Provider choice of every agent, @octo included, also offers **Claude Code**
+after the providers of their connections ([Local-engine turns](Local-Engine-Turns.md)), and
+Instafy AI too when they have no connection. An agent that already uses Claude Code shows it
+whatever the status says. With Claude Code chosen the editor hides the credential and model, says
+"Runs on your own Claude Code, on your computer. Its turns wait while your computer is off.", and,
+in Instafy Desktop on a computer where Claude Code isn't set up, "Claude Code isn't set up on this
+computer yet. Set it up in Connections, under Claude Code on this computer." Saving sends
+`provider: "claude-code"` and nothing about a credential or model; going back sends the chosen
+connection, or no credential for Instafy AI. The agents list names the AI after the agent's name
+("Reviewer · Claude Code"), and so does the chat's participants drawer, in place of the model and
+reasoning.
+
+With Claude Code chosen and more than one Claude Code login, the editor also shows a **Login**
+choice: the person's logins by name, the oldest marked "(first login)", which an agent that names
+none uses. Saving sends `claudeCodeLoginId`. The agents list then reads "Reviewer · Claude Code
+(Work)".
+
+**Backups** ([Local-engine turns](Local-Engine-Turns.md) 11.20). Under the AI choice, an agent whose
+AI is one of the person's connections or Claude Code shows a Backups list: more of the person's own
+connections and Claude Code logins, in order, up to 8. Once the AI an agent uses reaches its plan's
+limit, its next turns use the first backup with room, and they go back to the first AI once its
+limit resets. **Add a backup** offers the person's connections and logins that are not the agent's
+AI or already listed, each by its label (a connection's as Connections shows it, a login's by its
+name), and each row has Move up, Move down and Remove. The list hides for Instafy AI and for an
+agent left on the person's default, since those have no AI of their own to back up, and switching
+to either clears it. Saving sends `backupAis` with the whole list in order. The agents list adds the
+count after the AI ("Reviewer · ChatGPT · 2 backups"). A turn's reply shows its owner which sign-in
+ran it once they have more than one ("Ran on Work ChatGPT", "Ran on Personal, a backup"), and a
+turn that stopped at a plan's limit says which one the agent's next turns use and offers Try again.
+Nobody else sees which sign-in ran a turn.
 
 Bot pictures use the shared PNG/JPEG/WebP validation and 2 MB limit. Native file selection
 creates a local preview; Save profile uploads and then saves the URL. Cancel discards the
-draft, removal restores the bot's fallback identity, and failed metadata saves reuse the
-uploaded picture on retry. Disable editing and dismissal during a save. Reset drafts on
-account changes and do not save a completed upload into a different account's bot.
-`AgentAvatar` renders the same saved or draft identity in the editor and bot list, including
-the themed Octo mark and a fallback for unavailable images.
+draft, removing a picture gives the bot a hatchling again (the face in the **Face** row,
+which comes back once the picture is gone), and failed metadata saves reuse the uploaded
+picture on retry. Removing Octo's picture resets its seed to its id, so Octo keeps its own
+tile. Disable editing and dismissal during a save. Reset drafts on account changes and do not
+save a completed upload into a different account's bot. `AgentAvatar` renders the same saved
+or draft identity in the editor and bot list as the AI tile
+([One rule for faces](Brand.md#one-rule-for-faces)): Octo's own tile, the bot's picture, or
+its hatchling, which also stands in for a picture that fails to load.
+
+A bot without a picture wears one of Octo's eight hatchlings
+([Octo's hatchlings](Brand.md#octos-hatchlings)), chosen in the **Face** row: eight native
+radios named for their poses (Hooray to Swim), each a 44px target around a 32px face, with a
+selected border on the tile's corners and arrow keys between them; eight in a row from `sm`,
+two rows of four on phones. The row is hidden while the bot has a picture and never shown for
+Octo. A new bot starts on the face its owner's picture-less bots wear least, counting down
+from 8, and Create agent (Save profile when editing) sends the face as the `avatarSeed`
+`hatchling:<n>`. An edit sends it only when it changed, so an existing bot keeps its seed, and
+the face that seed hashes to, until its owner picks a different one. Removing a picture moves
+focus to the face the bot now wears in the **Face** row, or for Octo to its picture button.
+The controller ignores `avatarSeed` when it creates a bot from a connection without a handle,
+so the editor then saves the picture or face in a follow-up update; if that update fails, the
+bot still exists and the status says its picture or face did not save.
 
 Apply `20260915110000_agent_identity_images.sql` after the identity-image migration. Bot
 uploads use `agents/<owner-user-id>/<random-uuid>.<extension>` in the public `identity-images`
 bucket, which also permits uploading before a new bot has an ID. Only that user can upload
 or delete objects in their directory; overwrite is not allowed. The existing controller
-checks bot ownership when saving `avatarSeed`. Existing saved image URLs remain readable,
-but the editor uses the native file picker rather than an image-URL field.
+checks bot ownership when saving `avatarSeed`. On a create with a handle, or an update, it
+accepts only a picture (an `http(s)` URL,
+a `/` path or a `data:image/` URI) or exactly `hatchling:1` to `hatchling:8`, which Octo
+never takes; an update may also send the bot's own id or its unchanged saved seed, and any
+other value is rejected with a 400. A missing or blank seed keeps the saved one (on create,
+the bot's id).
+Existing saved image URLs remain readable, but the editor uses the native file picker rather
+than an image-URL field.
 
 
 Docked side panels use `DrawerHeader frame="rail"`: a 48px row with 16px horizontal

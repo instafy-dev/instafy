@@ -18,8 +18,8 @@ checks again on startup, at once when a push arrives or the notification center 
 feed changed, and otherwise every 5 minutes while active (15 once idle, never while hidden).
 Customer-visible support replies and real resolution transitions also create durable entries in
 the [notification center](Notifications.md), with account preferences controlling Web Push, iOS
-APNs, and local presentation. Updated Studio uses this platform for transient alerts and disables
-its legacy resolution-claim toast. The migration reserves the legacy alert claim atomically with
+APNs, and local presentation. Studio uses this platform for transient alerts and has no
+resolution toast of its own. The migration reserves the legacy alert claim atomically with
 each new durable resolution event, preventing older clients from also showing that resolution
 toast. The compatibility endpoint still handles eligible earlier resolutions. A notification's
 read state is separate from the support unread badge, which remains until
@@ -52,11 +52,12 @@ New and existing managed workspaces receive:
 
 - `.agents/skills/instafy-diagnostics/SKILL.md`, the canonical diagnosis and consent workflow;
 - `.agents/skills/instafy-diagnostics/agents/openai.yaml`, Codex-facing skill metadata;
-- `CLAUDE.md`, a small Claude Code bridge that imports `AGENTS.md` and its instructions for
-  loading the canonical `.agents` skills.
+- `CLAUDE.md`, which imports `AGENTS.md` and `INSTAFY.md` and adds Claude-specific corrections
+  where Claude Code's tools differ from the runtime agent's, among them reading `.agents` skills
+  such as this one directly, since Claude Code does not load them.
 
-Both agents therefore follow one source of truth. The workflow reads the run result first, uses a
-small runtime-event window only when needed, distinguishes observations from inference, and
+Both agents therefore follow the same diagnostics skill. The workflow reads the run result first,
+uses a small runtime-event window only when needed, distinguishes observations from inference, and
 summarizes relevant evidence instead of reproducing entire payloads.
 
 ## Consent and data minimization
@@ -74,13 +75,13 @@ Logs, metadata, screenshots, token files, environment files, and full diagnostic
 attached automatically. Optional attachment files must be explicitly selected by the user and
 remain within the active workspace.
 
-Studio follows the same boundary. The issue dialog always previews the space/conversation/runtime
-context and screenshots that will be sent. App/runtime logs and browser, build, release, and page
+Studio follows the same boundary. The issue dialog always previews the space, conversation and machine
+context and screenshots that will be sent. App logs and browser, build, release, and page
 metadata are behind an **Include diagnostics** checkbox that is off by default. The signed-in
 account identity and email snapshot are attached to the support case for ownership/contact and are
 disclosed separately from diagnostics. Page metadata removes URL query parameters and fragments,
 and the browser does not duplicate the account email inside the diagnostic payload. Report
-creation, inbox listing, and resolution-alert claims carry the account identity observed by Studio;
+creation and inbox listing carry the account identity observed by Studio;
 the controller rejects the request if the authenticated account changed while an asynchronous
 request was being prepared.
 

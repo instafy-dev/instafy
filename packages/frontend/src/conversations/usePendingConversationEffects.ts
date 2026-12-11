@@ -8,11 +8,7 @@ import type {
 } from "../services/runtimeController/conversations";
 import { isTimelineMessage, isUuid, mapControllerMessageToChat } from "./conversationMessageUtils";
 import {
-  applyGoalActionMessage,
-  createConversationGoalMetadataPatch,
   extractConversationGoalFromMetadata,
-  resolveNonRecoverableGoalErrorRunId,
-  settleGoalAfterNonRecoverableRunError,
   shouldApplyConversationGoalSnapshot,
 } from "./conversationGoals";
 import {
@@ -29,7 +25,6 @@ import {
   extractConversationOwnerAgentFromMetadata,
   extractConversationTitleFromMetadata,
   hasRecommendationOrigin,
-  isPlainObject,
   parseTimestamp,
   resolveConversationVisibility,
   resolveConversationVisibilityCandidate,
@@ -39,10 +34,12 @@ import {
   extractLastUserMessageContent,
   isEmptyConversationPlaceholder,
   makeConversationId,
+  NEW_CHAT_TITLE,
   type ConversationState,
   type ConversationsAction,
   type ConversationsState,
 } from "./conversationState";
+import { isRecord } from "../utils/isRecord";
 
 interface PendingConversationEffectsArgs {
   state: ConversationsState;
@@ -58,10 +55,6 @@ interface PendingConversationEffectsArgs {
   lastBackgroundAtRef: MutableRefObject<number>;
   notifiedMessageIdsRef: MutableRefObject<Set<string>>;
   dispatch: Dispatch<ConversationsAction>;
-  updateControllerConversationMetadata?: (params: {
-    conversationId: string;
-    metadata: Record<string, unknown>;
-  }) => Promise<unknown>;
 }
 
 const NO_INTERNAL_CONVERSATIONS: Readonly<Record<string, true>> = {};
@@ -93,7 +86,6 @@ export function usePendingConversationEffects({
   lastBackgroundAtRef,
   notifiedMessageIdsRef,
   dispatch,
-  updateControllerConversationMetadata,
 }: PendingConversationEffectsArgs) {
   // Creation and its first message may be flushed together before React has
   // applied CREATE. Share that identity between the ordered effects below.
@@ -329,7 +321,7 @@ export function usePendingConversationEffects({
       }
       const conversation: ConversationState = {
         localId,
-        title: titleFromMetadata ?? `Conversation ${state.sequence}`,
+        title: titleFromMetadata ?? NEW_CHAT_TITLE,
         visibility,
         lifecycleStatus,
         controllerId,
@@ -342,6 +334,7 @@ export function usePendingConversationEffects({
         // A tool's own work thread is kept out of the tab strip and the
         // person's chat list; see WorkspaceTabsProvider.
         toolSource: toolSourceOf(creation.metadata),
+        ...(createdByIsSelf ? {} : { startedByOther: true }),
         messages: [],
         draft: "",
         draftEditorState: null,
@@ -454,7 +447,7 @@ export function usePendingConversationEffects({
         });
       }
       // Only an update that carries metadata can say who wrote the row; one without it keeps the current value.
-      if (isPlainObject(update.metadata)) {
+      if (isRecord(update.metadata)) {
         const nextToolSource = toolSourceOf(update.metadata);
         if ((conversation.toolSource ?? null) !== nextToolSource) {
           dispatch({ type: "SET_TOOL_SOURCE", id: localId, toolSource: nextToolSource });
@@ -616,7 +609,7 @@ export function usePendingConversationEffects({
       if (!conversationId) {
         const conversation: ConversationState = {
           localId: makeConversationId(),
-          title: `Conversation ${state.sequence}`,
+          title: NEW_CHAT_TITLE,
           visibility: recommendationDelivery ? "private" : "public",
           lifecycleStatus: "active",
           controllerId,
@@ -647,44 +640,6 @@ export function usePendingConversationEffects({
       const localConversation =
         state.conversations.find((conversation) => conversation.localId === conversationId) ??
         null;
-      let goalFromAction = applyGoalActionMessage(
-        localConversation?.activeGoal ?? null,
-        chatMessage,
-        currentUserId,
-      );
-      if (!goalFromAction.changed && localConversation) {
-        goalFromAction = settleGoalAfterNonRecoverableRunError(
-          localConversation.activeGoal,
-          localConversation.messages,
-          chatMessage,
-          currentUserId,
-        );
-      }
-      if (goalFromAction.changed) {
-        const failedRunId = localConversation
-          ? resolveNonRecoverableGoalErrorRunId(
-              localConversation.activeGoal,
-              localConversation.messages,
-              chatMessage,
-            )
-          : null;
-        dispatch({
-          type: "SET_GOAL",
-          id: conversationId,
-          goal: goalFromAction.goal,
-        });
-        if (failedRunId) {
-          dispatch({ type: "UNLINK_RUN", runId: failedRunId });
-        }
-        if (controllerId) {
-          void updateControllerConversationMetadata?.({
-            conversationId: controllerId,
-            metadata: createConversationGoalMetadataPatch(goalFromAction.goal),
-          }).catch((error) => {
-            console.warn("Failed to persist conversation goal update", error);
-          });
-        }
-      }
       dispatch({
         type: "APPLY_REMOTE_MESSAGE",
         conversationId,
@@ -736,6 +691,5 @@ export function usePendingConversationEffects({
     state.conversations,
     state.projectKey,
     state.sequence,
-    updateControllerConversationMetadata,
   ]);
 }

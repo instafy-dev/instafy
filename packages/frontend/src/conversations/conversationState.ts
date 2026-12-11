@@ -18,9 +18,11 @@ import {
   type ConversationVisibility,
 } from "./conversationMetadata";
 import {
+  conversationGoalsEqual,
   shouldApplyConversationGoalSnapshot,
   type ConversationGoal,
 } from "./conversationGoals";
+import { isRecord } from "../utils/isRecord";
 
 export interface ConversationState {
   localId: string;
@@ -49,6 +51,12 @@ export interface ConversationState {
    * threads" filter instead of among the person's chats.
    */
   toolSource?: string | null;
+  /**
+   * True for a chat someone else started (or Instafy did, for a suggestion),
+   * as the controller says; absent for one this person started. New chat never
+   * takes it over, however empty it is.
+   */
+  startedByOther?: boolean;
   messages: ChatMessage[];
   draft: string;
   draftEditorState: string | null;
@@ -59,6 +67,14 @@ export interface ConversationState {
   pendingRunIds: string[];
   awaitingLeaseRunIds: string[];
   pendingRunSubmittedAt: Record<string, number>;
+  /**
+   * This page's sends of the chat still on their way to the controller, by a
+   * token of each send, with when it left. The typing row shows from the press
+   * of Send instead of from the controller's answer, which can take seconds
+   * (a stopped machine's start, then the send). Its run carries the row from
+   * that answer on; a send that started none simply ends its mark.
+   */
+  dispatchingSince?: Record<string, number>;
   runtimePreference: ConversationRuntimePreference | null;
 }
 
@@ -112,6 +128,7 @@ export type ConversationsAction =
   | { type: "REMOVE_AGENT_HANDLE"; id: string; handle: string }
   | { type: "APPEND"; id: string; messages: ChatMessage[] }
   | { type: "REPLACE"; id: string; messages: ChatMessage[] }
+  | { type: "REMOVE_UNSENT_MESSAGE"; id: string; clientMessageId: string }
   | {
       type: "UPDATE_MESSAGE";
       conversationId: string;
@@ -122,9 +139,10 @@ export type ConversationsAction =
   | { type: "SET_REMOTE_HISTORY"; id: string; hasMessages: boolean }
   | { type: "SET_REMOTE_SUMMARY_PENDING"; id: string; pending: boolean }
   | { type: "SET_TITLE"; id: string; title: string }
-  | { type: "SET_GOAL"; id: string; goal: ConversationGoal | null }
+  | { type: "SET_GOAL"; id: string; goal: ConversationGoal | null; expectedGoal?: ConversationGoal | null }
   | { type: "SET_VISIBILITY"; id: string; visibility: ConversationVisibility }
   | { type: "SET_TOOL_SOURCE"; id: string; toolSource: string | null }
+  | { type: "SET_STARTED_BY_OTHER"; id: string; startedByOther: boolean }
   | {
       type: "SET_THREAD_META";
       id: string;
@@ -138,6 +156,8 @@ export type ConversationsAction =
   | { type: "LINK_RUN"; runId: string; conversationId: string }
   | { type: "UNLINK_RUN"; runId: string }
   | { type: "LEASE_CONFIRMED"; conversationId: string; runId: string }
+  | { type: "BEGIN_DISPATCH"; conversationId: string; token: string; at: number }
+  | { type: "END_DISPATCH"; conversationId: string; token: string }
   | {
       type: "APPLY_REMOTE_MESSAGE";
       conversationId: string;
@@ -182,6 +202,13 @@ function resolveInitialConversationParamsFromQuery(requireProjectId?: string | n
   }
 }
 
+/**
+ * What a chat is called until its first prompt names it. Every untitled chat
+ * has this one name, never a number: a number taken from a chat's place in the
+ * list changed whenever the list did, so a chat could not be found again by it.
+ */
+export const NEW_CHAT_TITLE = "New chat";
+
 export function createInitialConversation(prefilled?: {
   localId?: string | null;
   controllerId?: string | null;
@@ -191,7 +218,7 @@ export function createInitialConversation(prefilled?: {
       prefilled?.localId && prefilled.localId.length > 0
         ? prefilled.localId
         : makeConversationId(),
-    title: "Conversation 1",
+    title: NEW_CHAT_TITLE,
     visibility: "public",
     lifecycleStatus: "active",
     controllerId: prefilled?.controllerId ?? null,
@@ -303,10 +330,6 @@ function normalizePendingRunSubmittedAt(
   return normalized;
 }
 
-function isMetadataRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function firstText(values: unknown[]): string | null {
   for (const value of values) {
     if (typeof value !== "string") {
@@ -321,11 +344,11 @@ function firstText(values: unknown[]): string | null {
 }
 
 function resolveAppendClientMessageId(message: ChatMessage): string | null {
-  const metadata = isMetadataRecord(message.metadata) ? message.metadata : null;
+  const metadata = isRecord(message.metadata) ? message.metadata : null;
   const promptMetadata =
-    metadata && isMetadataRecord(metadata.promptMetadata)
+    metadata && isRecord(metadata.promptMetadata)
       ? metadata.promptMetadata
-      : metadata && isMetadataRecord(metadata.prompt_metadata)
+      : metadata && isRecord(metadata.prompt_metadata)
         ? metadata.prompt_metadata
         : metadata;
   return firstText([
@@ -644,6 +667,30 @@ export function conversationsReducer(
         ),
       };
     }
+    case "REMOVE_UNSENT_MESSAGE": {
+      // The person's own message the controller refused to take: it was
+      // never recorded, so only this page's copy of it goes.
+      let removed = false;
+      const conversations = state.conversations.map((conversation) => {
+        if (conversation.localId !== action.id) {
+          return conversation;
+        }
+        const nextMessages = conversation.messages.filter(
+          (message) =>
+            message.role !== "user" || resolveAppendClientMessageId(message) !== action.clientMessageId,
+        );
+        if (nextMessages.length === conversation.messages.length) {
+          return conversation;
+        }
+        removed = true;
+        return {
+          ...conversation,
+          messages: nextMessages,
+          runtimePreference: deriveRuntimePreferenceFromMessages(nextMessages),
+        };
+      });
+      return removed ? { ...state, conversations } : state;
+    }
     case "UPDATE_MESSAGE": {
       return {
         ...state,
@@ -682,6 +729,16 @@ export function conversationsReducer(
         ),
       };
     }
+    case "SET_STARTED_BY_OTHER": {
+      return {
+        ...state,
+        conversations: state.conversations.map((conversation) =>
+          conversation.localId === action.id
+            ? { ...conversation, startedByOther: action.startedByOther }
+            : conversation,
+        ),
+      };
+    }
     case "SET_REMOTE_SUMMARY_PENDING": {
       return {
         ...state,
@@ -707,7 +764,9 @@ export function conversationsReducer(
         ...state,
         conversations: state.conversations.map((conversation) =>
           conversation.localId === action.id
-            ? shouldApplyConversationGoalSnapshot(conversation.activeGoal, action.goal)
+            ? (action.expectedGoal !== undefined
+                ? conversationGoalsEqual(conversation.activeGoal, action.expectedGoal)
+                : shouldApplyConversationGoalSnapshot(conversation.activeGoal, action.goal))
               ? { ...conversation, activeGoal: action.goal ? { ...action.goal } : null }
               : conversation
             : conversation,
@@ -882,6 +941,39 @@ export function conversationsReducer(
           };
         }),
       };
+    }
+    case "BEGIN_DISPATCH": {
+      if (!state.conversations.some((conversation) => conversation.localId === action.conversationId)) {
+        return state;
+      }
+      return {
+        ...state,
+        conversations: state.conversations.map((conversation) =>
+          conversation.localId === action.conversationId
+            ? {
+                ...conversation,
+                dispatchingSince: { ...(conversation.dispatchingSince ?? {}), [action.token]: action.at },
+              }
+            : conversation,
+        ),
+      };
+    }
+    case "END_DISPATCH": {
+      let changed = false;
+      const conversations = state.conversations.map((conversation) => {
+        if (
+          conversation.localId !== action.conversationId ||
+          !conversation.dispatchingSince ||
+          !(action.token in conversation.dispatchingSince)
+        ) {
+          return conversation;
+        }
+        changed = true;
+        const dispatchingSince = { ...conversation.dispatchingSince };
+        delete dispatchingSince[action.token];
+        return { ...conversation, dispatchingSince };
+      });
+      return changed ? { ...state, conversations } : state;
     }
     case "APPLY_REMOTE_MESSAGE": {
       return {

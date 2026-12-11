@@ -1,10 +1,11 @@
 import { ChatRunStopNotice } from "./ChatRunStopNotice";
+import { ChatRuntimeActivityContext } from "./chatRuntimeActivityContext";
 import {
   type ClipboardEvent as ReactClipboardEvent,
+  type ComponentProps,
   type MouseEvent,
   type PointerEvent,
   type ReactNode,
-  createContext,
   useCallback,
   useContext,
   useEffect,
@@ -15,6 +16,7 @@ import {
 import { Globe, MoreHoriz, WarningTriangle } from "iconoir-react";
 import { AttachmentThumbnail } from "../../../components/AttachmentThumbnail";
 import { Button } from "../../../components/Button";
+import { OWN_MESSAGE_BUBBLE_CLASS } from "../../../components/messageStyles";
 import { Surface } from "../../../components/Surface";
 import { Text } from "../../../components/Text";
 import { getSkillImportMessageLabel } from "../../../conversations/conversationAutoTitle";
@@ -35,14 +37,14 @@ import { AgentJobThreadPreviewLayout } from "./AgentJobThreadPreviewLayout";
 import { ChatFileChangeList } from "./ChatFileChangeList";
 import { IntegrationRequestEntry, SecretRequestEntry } from "./ChatCredentialRequestEntries";
 import { MessageContent } from "./ChatMessageContent";
+import { ChatTextAttachment } from "./ChatTextAttachment";
 import { ConversationThreadPreviewEntry } from "./ConversationThreadPreviewEntry";
 import { MultiAgentPlanEntry } from "./MultiAgentPlanEntry";
 import { TimelineEntry } from "./ChatTimelineEntry";
 import { resolveRunFailurePresentation } from "../../../conversations/runFailurePresentation";
 import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
 import { shouldRenderLocalCapabilityStatusAsTimeline } from "./chatMessagePresentation";
-import { resolveProxyUpstreamErrorGuidance } from "./proxyError";
-import { RunFailureMessageBody } from "./RunFailureNotice";
+import { RunFailureMessageBody, useRunFailureAutoRetryActive } from "./RunFailureNotice";
 import { isRuntimeAlertSupersededByStart } from "./runtimeAlertPresentation";
 import {
   resolveControllerNoticeActionHandler,
@@ -56,17 +58,16 @@ import {
 } from "./controllerConversationNotice";
 import { resolveSpineToneFromStatus, ThreadSpine, type ThreadSpineTone } from "./ThreadSpine";
 import { buildAgentThreadBranchRows } from "./agentThreadBranchRows";
+import { ViewerAgentsContext } from "./viewerAgents";
 import { extractThreadRunStatus } from "./threadPreviewHelpers";
 import { useAgentJobThreadPreviewState } from "./useAgentJobThreadPreviewState";
 import { useAuthorizedImage, useNearViewport } from "./useAuthorizedImage";
 import { sanitizeChatMessageCopyEvent } from "./chatSelectionCopy";
+import "./ChatIdentityLayout.css";
+import { isRecord } from "../../../utils/isRecord";
 
 const { getRawUrl: getWorkspaceFileRawUrl } = controllerClient.workspace.files;
-const CHAT_LEFT_SPINE_OFFSET_CLASS = "left-[-26px]";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const CHAT_LEFT_SPINE_OFFSET_CLASS = "chat-message-gutter-spine left-[-26px]";
 
 function handleChatMessageCopy(event: ReactClipboardEvent<HTMLDivElement>) {
   sanitizeChatMessageCopyEvent(event.nativeEvent);
@@ -82,6 +83,7 @@ export type NotchedMessageShellProps = {
   width?: "fit" | "full";
   padding?: "normal" | "none";
   className?: string;
+  onPointerDownCapture?: (event: PointerEvent<HTMLDivElement>) => void;
   onPointerDown?: (event: PointerEvent<HTMLDivElement>) => void;
   onPointerMove?: (event: PointerEvent<HTMLDivElement>) => void;
   onPointerUp?: (event: PointerEvent<HTMLDivElement>) => void;
@@ -98,6 +100,7 @@ export function NotchedMessageShell({
   width = "fit",
   padding = "normal",
   className,
+  onPointerDownCapture,
   onPointerDown,
   onPointerMove,
   onPointerUp,
@@ -120,8 +123,9 @@ export function NotchedMessageShell({
       data-chat-message-id={messageId}
       data-message-type={messageType}
       data-chat-message-copy-root="true"
-      className={`group relative inline-flex ${widthClassName} min-w-0 flex-col items-start ${paddingClassName} text-sm text-slate-700 dark:text-slate-200 ${className ?? ""}`.trim()}
+      className={`chat-message-shell group relative inline-flex ${widthClassName} min-w-0 flex-col items-start ${paddingClassName} text-sm text-slate-700 dark:text-slate-200 ${className ?? ""}`.trim()}
       onCopy={handleChatMessageCopy}
+      onPointerDownCapture={onPointerDownCapture}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -249,21 +253,40 @@ export function extractChatAttachments(message: ChatMessage): ChatAttachmentDesc
     .filter((entry): entry is ChatAttachmentDescriptor => entry !== null);
 }
 
-export function extractImageAttachments(message: ChatMessage): ChatImageAttachmentDescriptor[] {
-  return extractChatAttachments(message).filter(
-    (entry): entry is ChatImageAttachmentDescriptor => entry.kind === "image",
-  );
-}
-
 function ChatAttachmentImageTile({
   imageUrl,
   alt,
+  status,
+  onRetry,
+  onImageError,
   onOpenImage,
 }: {
   imageUrl: string | null;
   alt: string;
+  status?: "loading" | "ready" | "unavailable" | "failed";
+  onRetry?: () => void;
+  onImageError?: () => void;
   onOpenImage?: (src: string, alt: string) => void;
 }) {
+  if (status === "unavailable") {
+    return (
+      <Surface tone="muted" radius="lg" shadow="none" role="img" aria-label={`${alt} is unavailable`} title={alt}
+        className="flex h-24 w-24 items-center justify-center p-2 text-center" data-testid="chat-image-attachment-unavailable">
+        <Text as="span" variant="caption" tone="muted">Image unavailable</Text>
+      </Surface>
+    );
+  }
+  if (status === "failed") {
+    return (
+      <Button type="button" variant="secondary" size="icon" radius="lg" elevation="none" onPress={onRetry}
+        aria-label={`Couldn't load ${alt}. Try again`} title={alt} className="h-24 w-24" data-testid="chat-image-attachment-retry">
+        <span className="flex flex-col items-center gap-1 p-2 text-center">
+          <Text as="span" variant="caption" tone="muted">Couldn't load image</Text>
+          <Text as="span" variant="captionStrong">Try again</Text>
+        </span>
+      </Button>
+    );
+  }
   if (!imageUrl) {
     return (
       <Surface
@@ -285,6 +308,7 @@ function ChatAttachmentImageTile({
       alt={alt}
       size="message"
       onPress={() => onOpenImage?.(imageUrl, alt)}
+      onImageError={onImageError}
       aria-label={`Open ${alt}`}
       data-testid="chat-image-attachment-thumbnail"
     />
@@ -302,54 +326,17 @@ function ChatMessageStorageImage({
 }) {
   const [nearRef, near] = useNearViewport();
   const { state, retry } = useAuthorizedImage(storagePath, () => downloadChatAttachment(storagePath), near);
-  let tile: ReactNode;
-  if (state.status === "unavailable") {
-    tile = (
-      <Surface
-        tone="muted"
-        radius="lg"
-        shadow="none"
-        role="img"
-        aria-label={`${alt} is unavailable`}
-        title={alt}
-        className="flex h-24 w-24 items-center justify-center p-2 text-center"
-        data-testid="chat-image-attachment-unavailable"
-      >
-        <Text as="span" variant="caption" tone="muted">Image unavailable</Text>
-      </Surface>
-    );
-  } else if (state.status === "failed") {
-    tile = (
-      <Button
-        type="button"
-        variant="secondary"
-        size="icon"
-        radius="lg"
-        elevation="none"
-        onPress={retry}
-        aria-label={`Couldn't load ${alt}. Try again`}
-        title={alt}
-        className="h-24 w-24"
-        data-testid="chat-image-attachment-retry"
-      >
-        <span className="flex flex-col items-center gap-1 p-2 text-center">
-          <Text as="span" variant="caption" tone="muted">Couldn't load image</Text>
-          <Text as="span" variant="captionStrong">Try again</Text>
-        </span>
-      </Button>
-    );
-  } else {
-    tile = (
+  const [unreadableUrl, setUnreadableUrl] = useState<string | null>(null);
+  return (
+    <div ref={nearRef} className="h-24 w-24">
       <ChatAttachmentImageTile
         imageUrl={state.status === "ready" ? state.url : null}
+        status={state.status === "ready" && state.url === unreadableUrl ? "unavailable" : state.status}
+        onRetry={retry}
+        onImageError={() => { if (state.status === "ready") setUnreadableUrl(state.url); }}
         alt={alt}
         onOpenImage={onOpenImage}
       />
-    );
-  }
-  return (
-    <div ref={nearRef} className="h-24 w-24">
-      {tile}
     </div>
   );
 }
@@ -367,35 +354,43 @@ function ChatMessageWorkspaceImage({
   runtimeId: string | null | undefined;
   onOpenImage?: (src: string, alt: string) => void;
 }) {
-  const [imageUrl, setImageUrl] = useState<string | null>(() => attachment.previewUrl ?? null);
+  const imageKey = `${projectId ?? ""}:${runtimeId ?? ""}:${attachment.workspacePath ?? ""}:${attachment.previewUrl ?? ""}`;
+  const [state, setState] = useState<{ key: string; status: "loading" | "ready" | "failed" | "unavailable"; url: string | null }>({
+    key: imageKey,
+    status: attachment.previewUrl ? "ready" : "loading",
+    url: attachment.previewUrl,
+  });
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (attachment.previewUrl) {
-      setImageUrl(attachment.previewUrl);
+      setState({ key: imageKey, status: "ready", url: attachment.previewUrl });
       return;
     }
     const path = attachment.workspacePath;
     if (!projectId || !path) {
-      setImageUrl(null);
+      setState({ key: imageKey, status: "unavailable", url: null });
       return;
     }
     let cancelled = false;
+    setState({ key: imageKey, status: "loading", url: null });
     void (async () => {
-      const rawUrl = await getWorkspaceFileRawUrl({
-        projectId,
-        path,
-        runtimeId: runtimeId ?? null,
-      });
-      if (!cancelled) {
-        setImageUrl(rawUrl);
+      try {
+        const rawUrl = await getWorkspaceFileRawUrl({ projectId, path, runtimeId: runtimeId ?? null });
+        if (!cancelled) setState({ key: imageKey, status: rawUrl ? "ready" : "failed", url: rawUrl });
+      } catch {
+        if (!cancelled) setState({ key: imageKey, status: "failed", url: null });
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [attachment.previewUrl, attachment.workspacePath, projectId, runtimeId]);
+  }, [attachment.previewUrl, attachment.workspacePath, projectId, runtimeId, imageKey, attempt]);
 
-  return <ChatAttachmentImageTile imageUrl={imageUrl} alt={alt} onOpenImage={onOpenImage} />;
+  const current = state.key === imageKey ? state : { status: "loading" as const, url: null };
+  return <ChatAttachmentImageTile imageUrl={current.url} status={current.status} alt={alt} onOpenImage={onOpenImage}
+    onRetry={() => setAttempt((value) => value + 1)}
+    onImageError={() => setState({ key: imageKey, status: attachment.previewUrl ? "unavailable" : "failed", url: null })} />;
 }
 
 function ChatMessageImageAttachment({
@@ -432,15 +427,7 @@ function ChatMessageImageAttachment({
 
 function ChatMessageFileAttachment({ attachment }: { attachment: ChatFileAttachmentDescriptor }) {
   const label = attachment.fileName ?? "Attached file";
-  return (
-    <span
-      className="inline-flex max-w-full items-center rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-600 dark:border-[color:var(--color-studio-dark-panel-border)] dark:bg-[var(--color-studio-dark-panel-soft)] dark:text-slate-300"
-      title={label}
-      data-testid="chat-file-attachment"
-    >
-      <span className="truncate">{label}</span>
-    </span>
-  );
+  return <ChatTextAttachment storagePath={attachment.storagePath} fileName={label} />;
 }
 
 /**
@@ -555,7 +542,7 @@ function PersonMessageBubble({
       padding={isOwnMessage ? "none" : "normal"}
       className={
         isOwnMessage
-          ? "rounded-2xl rounded-br-none bg-slate-50/90 px-3.5 py-2.5 text-slate-800 ring-1 ring-inset ring-slate-200/70 dark:bg-[var(--color-studio-dark-raised-control)] dark:text-slate-200 dark:ring-[color:var(--color-studio-dark-raised-control-border)]"
+          ? OWN_MESSAGE_BUBBLE_CLASS
           : "text-slate-800 dark:text-slate-200"
       }
     >
@@ -604,6 +591,27 @@ function PersonMessageBubble({
   );
 }
 
+/**
+ * An error bubble: red while it shows a failure, plain while Instafy tries the
+ * failed turn again by itself, when it is one quiet line.
+ */
+function ErrorBubbleSurface({
+  failureMessage,
+  className,
+  ...props
+}: ComponentProps<typeof Surface> & { failureMessage: ChatMessage | null }) {
+  const quiet = useRunFailureAutoRetryActive(failureMessage);
+  return (
+    <Surface
+      {...props}
+      tone={quiet ? "subtle" : "danger"}
+      radius="2xl"
+      shadow={quiet ? "none" : "sm"}
+      className={`${className ?? ""} ${quiet ? "" : "text-rose-700"}`}
+    />
+  );
+}
+
 function AgentJobThreadPreviewEntry({
   message,
   projectId,
@@ -631,10 +639,11 @@ function AgentJobThreadPreviewEntry({
     hideThreadSpine,
   });
   const { conversations } = useConversations();
+  const savedAgents = useContext(ViewerAgentsContext);
   const { openConversationTab, requestUrlPush } = useWorkspaceTabs();
   const branchThreads = useMemo(
-    () => buildAgentThreadBranchRows({ message, conversations }),
-    [conversations, message],
+    () => buildAgentThreadBranchRows({ message, conversations, savedAgents }),
+    [conversations, message, savedAgents],
   );
   const handleOpenBranchThread = useCallback(
     (threadLocalId: string) => {
@@ -665,18 +674,7 @@ function AgentJobThreadPreviewEntry({
   );
 }
 
-// Live runtime activity, provided by ChatPanel, so persisted runtime alerts
-// can tell when a newer workspace start supersedes them: a 45-minute-old
-// "startup failed" card above a live "starting its workspace…" row reads as a
-// contradiction, not as history. `workspaceStartingSince` is when the live
-// start began; an alert persisted for that same start is not history yet.
-export const ChatRuntimeActivityContext = createContext<{
-  workspaceStarting: boolean;
-  workspaceStartingSince: number | null;
-}>({
-  workspaceStarting: false,
-  workspaceStartingSince: null,
-});
+export { ChatRuntimeActivityContext };
 
 function ControllerConversationNoticeEntry({
   message,
@@ -721,10 +719,16 @@ function ControllerConversationNoticeEntry({
   const noticeClassName = isRuntimeAlert
     ? "border-secondary-200/80 bg-secondary-50/80 text-secondary-900 shadow-sm dark:border-secondary-400/25 dark:bg-secondary-500/10 dark:text-secondary-100"
     : "border-rose-200/80 bg-rose-50/80 text-rose-900 shadow-sm dark:border-rose-400/25 dark:bg-rose-500/10 dark:text-rose-100";
-  const displayContent = resolveControllerConversationNoticeContent(message);
   // Without the provider (thread previews, tests) the card keeps its old
-  // button-free shape rather than throwing.
+  // button-free shape rather than throwing, and the wording for someone who
+  // can change the space.
   const noticeActions = useControllerNoticeActions();
+  // Only someone who can change the space is told to start, reconnect or stop
+  // a machine in Machines; a viewer reads what happened.
+  const displayContent = resolveControllerConversationNoticeContent(message, {
+    viewerUserId: noticeActions?.viewerUserId ?? null,
+    canChangeSpace: noticeActions?.canChangeSpace,
+  });
   const noticeAction = resolveControllerConversationNoticeAction(message, {
     viewerUserId: noticeActions?.viewerUserId ?? null,
   });
@@ -956,6 +960,16 @@ export function AssistantMessageEntry({
     event.stopPropagation();
   }, []);
 
+  // A plan's helper chips stop their own touch presses (a long-press there
+  // opens the lane's menu instead), so handleBubblePointerDown never sees
+  // them. Every press in a plan bubble resets the latch here, in the capture
+  // phase, before any inner handler: after a long-press on the message, whose
+  // closing click lands on the message menu's backdrop (or never comes, on
+  // Android), the next tap or click on a chip must still go through.
+  const handleBubblePointerDownCapture = useCallback(() => {
+    longPressTriggeredRef.current = false;
+  }, []);
+
   const controllerNoticeKind = getControllerConversationNoticeKind(message);
   if (controllerNoticeKind) {
     return (
@@ -1065,6 +1079,7 @@ export function AssistantMessageEntry({
         messageType={messageType}
         showNotch={showNotch}
         className="pr-2"
+        onPointerDownCapture={handleBubblePointerDownCapture}
         onPointerDown={handleBubblePointerDown}
         onPointerMove={handleBubblePointerMove}
         onPointerUp={handleBubblePointerUp}
@@ -1125,17 +1140,16 @@ export function AssistantMessageEntry({
   const isError = messageType === "error";
   const singleMessageSpineTone: ThreadSpineTone =
     resolveSpineToneFromStatus(extractThreadRunStatus(message)) ?? (isError ? "danger" : "primary");
-  // Failed-run error bubbles show a short friendly sentence with the raw
-  // technical text behind a Details toggle; curated proxy/credential guidance
-  // keeps its existing rendering inside MessageContent.
-  const runFailurePresentation =
-    isError && !resolveProxyUpstreamErrorGuidance(message.content)
-      ? resolveRunFailurePresentation({
-          metadata: metadataRecord,
-          content: message.content,
-          assumeFailed: true,
-        })
-      : null;
+  // Failed-run error bubbles show the same failure block as a failed turn: a
+  // short friendly sentence, its actions, and the raw technical text behind
+  // Details.
+  const runFailurePresentation = isError
+    ? resolveRunFailurePresentation({
+        metadata: metadataRecord,
+        content: message.content,
+        assumeFailed: true,
+      })
+    : null;
 
   if (!isError) {
     return (
@@ -1173,7 +1187,7 @@ export function AssistantMessageEntry({
             size="icon"
             radius="full"
             onPress={handleOpenActions}
-            className="absolute left-full top-1 ml-1 hidden h-6 w-6 p-0 text-slate-500 opacity-0 pointer-events-none transition-opacity sm:inline-flex hover:text-slate-700 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 [@media(hover:none)]:hidden hover:!bg-transparent data-[hovered]:!bg-transparent data-[pressed]:!bg-transparent dark:text-slate-400 dark:hover:text-slate-200 dark:hover:!bg-transparent dark:data-[hovered]:!bg-transparent dark:data-[pressed]:!bg-transparent"
+            className="chat-message-actions-trigger absolute left-full top-1 ml-1 h-6 w-6 p-0 text-slate-500 transition-opacity hover:text-slate-700 hover:!bg-transparent data-[hovered]:!bg-transparent data-[pressed]:!bg-transparent dark:text-slate-400 dark:hover:text-slate-200 dark:hover:!bg-transparent dark:data-[hovered]:!bg-transparent dark:data-[pressed]:!bg-transparent"
             aria-label="Message actions"
             data-testid="chat-message-actions"
           >
@@ -1187,7 +1201,7 @@ export function AssistantMessageEntry({
   return (
     <div
       data-chat-message-id={message.id}
-      className="group relative inline-flex max-w-full"
+      className="chat-message-shell group relative inline-flex max-w-full"
       onPointerDown={handleBubblePointerDown}
       onPointerMove={handleBubblePointerMove}
       onPointerUp={handleBubblePointerUp}
@@ -1200,13 +1214,11 @@ export function AssistantMessageEntry({
         className={`pointer-events-none absolute top-0 h-full ${CHAT_LEFT_SPINE_OFFSET_CLASS}`}
         notches={[{ maskLine: true }]}
       />
-      <Surface
-        tone="danger"
-        radius="2xl"
-        shadow="sm"
+      <ErrorBubbleSurface
+        failureMessage={runFailurePresentation ? message : null}
         data-testid="chat-bubble-assistant"
         data-message-type={messageType ?? undefined}
-        className={`${CHAT_BUBBLE_MAX_WIDTH.alert} px-4 py-3 text-sm text-rose-700`}
+        className={`relative ${CHAT_BUBBLE_MAX_WIDTH.alert} px-4 py-3 text-sm`}
       >
         {runFailurePresentation ? (
           <RunFailureMessageBody message={message} presentation={runFailurePresentation} />
@@ -1223,21 +1235,21 @@ export function AssistantMessageEntry({
             <ChatFileChangeList files={message.files} projectId={projectId} commitRange={message.commitRange ?? null} unsavedReason={message.unsavedReason ?? null} messageId={message.id} messageTimestamp={message.timestamp} />
           </div>
         ) : null}
-      </Surface>
-      {onRequestActions ? (
-        <Button
-          ref={actionAnchorRef}
-          variant="ghost"
-          size="icon"
-          radius="full"
-          onPress={handleOpenActions}
-          className="absolute left-full top-1 ml-1 hidden h-6 w-6 p-0 text-slate-500 opacity-0 pointer-events-none transition-opacity sm:inline-flex hover:text-slate-700 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 [@media(hover:none)]:hidden hover:!bg-transparent data-[hovered]:!bg-transparent data-[pressed]:!bg-transparent dark:text-slate-400 dark:hover:text-slate-200 dark:hover:!bg-transparent dark:data-[hovered]:!bg-transparent dark:data-[pressed]:!bg-transparent"
-          aria-label="Message actions"
-          data-testid="chat-message-actions"
-        >
-          <MoreHoriz className="h-4 w-4" aria-hidden="true" />
-        </Button>
-      ) : null}
+        {onRequestActions ? (
+          <Button
+            ref={actionAnchorRef}
+            variant="ghost"
+            size="icon"
+            radius="full"
+            onPress={handleOpenActions}
+            className="chat-message-actions-trigger absolute left-full top-1 ml-1 h-6 w-6 p-0 text-slate-500 transition-opacity hover:text-slate-700 hover:!bg-transparent data-[hovered]:!bg-transparent data-[pressed]:!bg-transparent dark:text-slate-400 dark:hover:text-slate-200 dark:hover:!bg-transparent dark:data-[hovered]:!bg-transparent dark:data-[pressed]:!bg-transparent"
+            aria-label="Message actions"
+            data-testid="chat-message-actions"
+          >
+            <MoreHoriz className="h-4 w-4" aria-hidden="true" />
+          </Button>
+        ) : null}
+      </ErrorBubbleSurface>
     </div>
   );
 }

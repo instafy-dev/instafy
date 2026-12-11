@@ -4,6 +4,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { fileURLToPath } from "node:url";
+import { shownLine } from "../src/check.mjs";
 
 const SKILLS = new URL("../../runtime-agent/assets/instafy/.agents/skills/", import.meta.url);
 const read = (rel) => fs.readFileSync(new URL(rel, SKILLS), "utf8");
@@ -38,7 +40,9 @@ test("the cheat sheet: one check per row, one primary button, starters own the f
   assert.match(example, /"Check all prices" as the page's one primary button and no button per row/);
   // the content rules the starters cannot enforce by themselves
   const content = sheet.slice(sheet.indexOf("## Writing the content"), sheet.indexOf("## Worked example"));
-  assert.match(content, /Lede: the verdict, plus the biggest unknown/);
+  // a comparison's line under its title is its own, from its sorts and cells: no lede, and no "biggest unknown" in one
+  assert.match(content, /Lede: the verdict\. A comparison has none of its own: under its title the compare starter names the row each `sort` entry puts first/);
+  assert.doesNotMatch(sheet, /biggest unknown/);
   assert.match(content, /add `asof` when the source dates the fact itself \(shown instead: "seen 5 Aug"; a price over 30 days old also says "may have changed"\)/);
   assert.match(content, /A store known to block checks gets `"readable": false` from the start/);
   assert.match(content, /otherwise rows keep the order in `items`/);
@@ -77,4 +81,16 @@ test("the bound-sites skill teaches Ask Octo as the clicker's own message, never
 test("the bound-sites skill checks the page against every item the request named before replying", () => {
   const bound = flat(BOUND);
   assert.match(bound, /Then `instafy bind check <dir> --expect "<each item asked for>"`: add each item it lists as missing, or name it in the reply\./);
+});
+
+// A comparison's check ends with one line for the reply ("The page shows 1 of 9 values: …"), which its first line
+// follows. Only a comparison's check prints it: told to every page, a ranked list's, a timeline's or a checklist's
+// turn was pointed at a count its check never gives.
+test("the page skill's reply follows the check's count only on a comparison, the one page whose check prints it", () => {
+  const reply = flat(read("instafy-interactive-artifacts/SKILL.md").split("## 4. Reply")[1]);
+  assert.match(reply, /The first line says what the page has, on a comparison as `instafy bind check`'s last line counts it \("The page shows 1 of 9 values: …"\), never something it lacks/);
+  for (const starter of ["compare", "ranked", "timeline", "checklist", "blank"]) {
+    const line = shownLine(fileURLToPath(new URL(`../src/starters/${starter}/`, import.meta.url)));
+    assert.equal(line !== null, starter === "compare", `${starter}: ${line}`);
+  }
 });

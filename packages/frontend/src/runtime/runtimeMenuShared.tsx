@@ -3,12 +3,6 @@ import type { ControllerTunnelGrant } from "../sdk/instafy";
 import type { RuntimeStatusState } from "./runtimeLabels";
 import { Spinner } from "../components/Spinner";
 
-export const RUNTIME_BADGE_CLASSES: Record<"neutral" | "warning" | "danger", string> = {
-  neutral: "bg-slate-100 text-slate-600",
-  warning: "bg-secondary-100 text-secondary-700",
-  danger: "bg-rose-100 text-rose-700",
-};
-
 export function tunnelGrantIsActive(
   grant: ControllerTunnelGrant | null | undefined,
 ): boolean {
@@ -172,6 +166,17 @@ export function formatCpuPct(value: number | null | undefined): string | null {
     return null;
   }
   return `${Math.round(value)}%`;
+}
+
+export function formatCpuLimitCores(value: number | null | undefined): string | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return null;
+  }
+  const rounded = Math.round(value * 10) / 10;
+  if (Number.isInteger(rounded)) {
+    return `${rounded} cores`;
+  }
+  return `${rounded.toFixed(1)} cores`;
 }
 
 export function formatBytesCompact(bytes: number): string {

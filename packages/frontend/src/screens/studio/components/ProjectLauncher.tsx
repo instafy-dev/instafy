@@ -8,18 +8,24 @@ import { Select } from "../../../components/Select";
 import { Spinner } from "../../../components/Spinner";
 import { Text } from "../../../components/Text";
 import { Surface } from "../../../components/Surface";
+import { StudioDialogFooter } from "../../../components/aria/StudioDialogLayout";
 import { PROJECT_ACCESS_REFRESH_EVENT, readDeletedOrgId } from "../../../projects/projectAccessEvents";
 import { controllerClient } from "../../../sdk/instafy";
 import { useStatus } from "../../../status/useStatus";
 import { openExternalUrl } from "../../../utils/openExternalUrl";
-import { getOrgDisambiguator, getOrgDisplayName } from "../../../org/orgNaming";
+import { getOrgDisambiguator, getOrgDisplayName, PERSONAL_ORG_DISPLAY_NAME } from "../../../org/orgNaming";
 import { type ControllerOrgSummary } from "../../../sdk/instafy";
+import { pickDefaultSpaceOrg } from "../../../services/runtimeController/projects";
 import { useDeviceAuthFlow } from "./device-auth/useDeviceAuthFlow";
 import { NewTeamDialog } from "./NewTeamDialog";
 
 export interface ProjectLauncherProps {
   open: boolean;
   preferredOrgId?: string | null;
+  /** The name Studio already shows for that team: the dialog reads it from the moment it opens. */
+  preferredOrgName?: string | null;
+  /** Who creates the space: their own team is the dialog's "Personal". */
+  currentUserId?: string | null;
   onClose: () => void;
   onCreateBlank: (
     projectName: string,
@@ -32,9 +38,16 @@ export interface ProjectLauncherProps {
   ) => Promise<{ success: boolean; error?: string | null }> | { success: boolean; error?: string | null };
 }
 
+/** Team roles that can add spaces. An unknown role is left to the server to judge. */
+function canAddSpaces(role: string | null | undefined): boolean {
+  return !role || ["owner", "admin", "builder"].includes(role);
+}
+
 export function ProjectLauncher({
   open,
   preferredOrgId = null,
+  preferredOrgName = null,
+  currentUserId = null,
   onClose,
   onCreateBlank,
   onCreateFromGithub
@@ -52,7 +65,6 @@ export function ProjectLauncher({
   // why was to open the network panel.
   const [createError, setCreateError] = useState<string | null>(null);
   const [orgs, setOrgs] = useState<ControllerOrgSummary[]>([]);
-  const [orgLoading, setOrgLoading] = useState(false);
   const [orgError, setOrgError] = useState<string | null>(null);
   const [selectedOrgId, setSelectedOrgId] = useState<string | null>(null);
   const [newTeamOpen, setNewTeamOpen] = useState(false);
@@ -74,8 +86,14 @@ export function ProjectLauncher({
   const clearGithubDeviceAuthError = githubDeviceAuth.clearError;
   const resetGithubDeviceAuth = githubDeviceAuth.reset;
 
+  // A space with no team chosen goes to the person's own team (the
+  // controller pins it to them): that is "Personal", from the moment the
+  // dialog opens, so their own team is not listed a second time. Once the
+  // teams load, it reads by the name they gave it, as Home does.
+  const personalTeam = pickDefaultSpaceOrg(orgs, currentUserId);
+  const personalTeamId = personalTeam?.id ?? null;
   const orgSelectOptions = useMemo(() => {
-    const base = orgs.map((org) => {
+    const base = orgs.filter((org) => org.id !== personalTeamId).map((org) => {
       const roleSuffix = org.role ? ` (${org.role})` : "";
       const baseLabel = `${getOrgDisplayName(org.name)}${roleSuffix}`;
       return { ...org, baseLabel };
@@ -91,7 +109,7 @@ export function ProjectLauncher({
       const suffix = getOrgDisambiguator(org.slug, org.id);
       return { ...org, label: `${org.baseLabel} • ${suffix}` };
     });
-  }, [orgs]);
+  }, [orgs, personalTeamId]);
 
   useEffect(() => {
     if (open) {
@@ -106,26 +124,43 @@ export function ProjectLauncher({
       setProcessingElapsedSeconds(0);
       setOrgError(null);
       setNewTeamOpen(false);
-      setSelectedOrgId(null);
-      setOrgLoading(true);
+      // Until the teams load, the dialog offers only what it knows holds:
+      // "Personal", and the team on screen by the name Studio shows for it
+      // (their own team is "Personal" already). Nothing from the last time
+      // it opened, which the list may no longer have.
+      const onScreen: ControllerOrgSummary | null =
+        preferredOrgId && preferredOrgName && getOrgDisplayName(preferredOrgName) !== PERSONAL_ORG_DISPLAY_NAME
+          ? { id: preferredOrgId, name: preferredOrgName, slug: "" }
+          : null;
+      setOrgs(onScreen ? [onScreen] : []);
+      setSelectedOrgId(onScreen?.id ?? null);
       controllerClient.organizations.list()
         .then((list) => {
-          setOrgs(list);
-          if (preferredOrgId && list.some((org) => org.id === preferredOrgId)) {
-            setSelectedOrgId(preferredOrgId);
-          } else if (list.length === 1) {
-            setSelectedOrgId(list[0].id);
-          }
+          // This open's teams, and a team the person made while they loaded.
+          setOrgs((current) => [
+            ...list,
+            ...current.filter((org) => org.id !== onScreen?.id && !list.some((listed) => listed.id === org.id)),
+          ]);
+          // Suggest the team on screen only where this person can add
+          // spaces; a viewer picks a team of their own instead. Else their
+          // own team, "Personal", unless another team is all they have. A
+          // team the person chose while the teams loaded stays chosen.
+          const personal = pickDefaultSpaceOrg(list, currentUserId)?.id ?? null;
+          const suggested = preferredOrgId && list.some((org) => org.id === preferredOrgId && canAddSpaces(org.role))
+            ? preferredOrgId
+            : !personal && list.length === 1 ? list[0].id : null;
+          const suggestion = suggested === personal ? null : suggested;
+          setSelectedOrgId((current) =>
+            onScreen && current === onScreen.id ? suggestion : current ?? (onScreen ? null : suggestion));
         })
         .catch((error) => {
           const message =
             error instanceof Error ? error.message : "Unable to load teams.";
           setOrgError(message);
           console.warn("[ProjectLauncher] org list error", message);
-        })
-        .finally(() => setOrgLoading(false));
+        });
     }
-  }, [open, preferredOrgId, resetGithubDeviceAuth]);
+  }, [currentUserId, open, preferredOrgId, preferredOrgName, resetGithubDeviceAuth]);
 
   useEffect(() => {
     if (!open) {
@@ -212,7 +247,8 @@ export function ProjectLauncher({
       setCreateError("Give the space a name first.");
       return;
     }
-    const orgPayload = selectedOrgId ? { orgId: selectedOrgId } : {};
+    const orgId = selectedOrgId ?? personalTeamId;
+    const orgPayload = orgId ? { orgId } : {};
     setIsProcessing(true);
     try {
       if (mode === "github") {
@@ -334,7 +370,7 @@ export function ProjectLauncher({
             <div className="space-y-1.5">
               <Select
                 id="project-launcher-org-select"
-                disabled={orgLoading || isProcessing}
+                disabled={isProcessing}
                 value={selectedOrgId ?? ""}
                 onChange={(event) => {
                   const value = event.target.value;
@@ -343,7 +379,7 @@ export function ProjectLauncher({
                 }}
                 data-testid="project-launcher-org-select"
               >
-                <option value="">Choose team</option>
+                <option value="">{personalTeam ? getOrgDisplayName(personalTeam.name) : PERSONAL_ORG_DISPLAY_NAME}</option>
                 {orgSelectOptions.map((org) => (
                   <option key={org.id} value={org.id}>
                     {org.label}
@@ -384,7 +420,7 @@ export function ProjectLauncher({
                 Public repos import without login. For private repos, connect GitHub (device code) and keep this page open.
               </Text>
               {githubDeviceAuthError ? (
-                <Text as="p" variant="caption" tone="inherit" className="text-rose-600 dark:text-rose-300">
+                <Text as="p" variant="caption" tone="danger">
                   {githubDeviceAuthError}
                 </Text>
               ) : null}
@@ -446,9 +482,9 @@ export function ProjectLauncher({
                             <span>Waiting for you to finish login…</span>
                           </>
                         ) : githubDeviceAuthSession.status === "failed" ? (
-                          <span className="text-rose-600 dark:text-rose-400">
+                          <Text as="span" variant="caption" tone="danger">
                             {githubDeviceAuthSession.error ?? "GitHub device login failed."}
-                          </span>
+                          </Text>
                         ) : null}
                       </div>
                       {githubDeviceAuthSession.status === "failed" ? (
@@ -503,7 +539,7 @@ export function ProjectLauncher({
                 </div>
               )}
               {githubImportError ? (
-                <Text as="p" variant="caption" tone="inherit" className="break-words text-rose-600 dark:text-rose-300">
+                <Text as="p" variant="caption" tone="danger" className="break-words">
                   {githubImportError}
                 </Text>
               ) : null}
@@ -514,21 +550,22 @@ export function ProjectLauncher({
             <Text
               as="p"
               variant="caption"
-              tone="inherit"
+              tone="danger"
               role="alert"
               data-testid="project-launcher-error"
-              className="break-words text-rose-600 dark:text-rose-300"
+              className="break-words"
             >
               {createError}
             </Text>
           ) : null}
 
-          <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:items-center sm:justify-end">
+          {/* The footer every Studio dialog uses: a quiet Cancel beside the main action. */}
+          <StudioDialogFooter className="flex flex-wrap items-center justify-end gap-2 pt-1">
             <Button
               onPress={onClose}
-              variant="outline"
-              size="sm"
-              radius="lg"
+              variant="ghost"
+              preset="form"
+              data-testid="project-launcher-cancel"
             >
               Cancel
             </Button>
@@ -540,8 +577,7 @@ export function ProjectLauncher({
                 (mode === "github" && githubRepo.trim().length === 0)
               }
               variant="primary"
-              size="sm"
-              radius="lg"
+              preset="form"
               data-testid={
                 mode === "github"
                   ? "project-launcher-create-github"
@@ -559,7 +595,7 @@ export function ProjectLauncher({
                 "Create"
               )}
             </Button>
-          </div>
+          </StudioDialogFooter>
           {isProcessing && mode === "github" ? (
             <Text as="p" variant="caption" tone="muted" className="text-right text-xs">
               Import in progress{processingStartedAt ? ` (${processingElapsedSeconds}s)` : ""}. Large repositories can take a few minutes.

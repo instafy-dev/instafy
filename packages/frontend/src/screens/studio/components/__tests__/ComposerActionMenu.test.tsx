@@ -72,6 +72,8 @@ describe("ComposerActionMenu", () => {
     sendActions: {
       onQueueMessage?: () => void;
       onStashDraft?: () => void;
+      queueDisabled?: boolean;
+      stashDisabled?: boolean;
       onExpandDraft?: () => void;
       onUploadImage?: () => void;
       uploadImageDisabled?: boolean;
@@ -86,6 +88,7 @@ describe("ComposerActionMenu", () => {
       onOpenNewBrowser?: () => void;
       onSelectConnector?: (connector: ProductConnector) => void;
       onBrowseConnectors?: () => void;
+      onConnectAi?: () => void;
       installedSkillNames?: ReadonlySet<string>;
     } = {},
   ) {
@@ -530,6 +533,37 @@ describe("ComposerActionMenu", () => {
     expect(container.querySelector('[data-testid="composer-action-menu-connect-github"]')).toBeNull();
   });
 
+  it("lists Connect an AI after Connect a tool, and closes the menu before opening the dialog", async () => {
+    const onConnectAi = vi.fn();
+    await renderMenu(true, true, { onSelectConnector: vi.fn(), onConnectAi });
+
+    const rows = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[data-testid^="composer-action-menu-"]'),
+    ).map((row) => row.dataset.testid);
+    const connectIndex = rows.indexOf("composer-action-menu-connect");
+    expect(connectIndex).toBeGreaterThanOrEqual(0);
+    expect(rows[connectIndex + 1]).toBe("composer-action-menu-add-ai");
+
+    const menuState = container.querySelector<HTMLDivElement>('[data-testid="mock-dialog-trigger"]')!;
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="mock-dialog-trigger-open"]')?.click(),
+    );
+    expect(menuState.dataset.open).toBe("true");
+    const connectAi = container.querySelector<HTMLButtonElement>('[data-testid="composer-action-menu-add-ai"]')!;
+    expect(connectAi.textContent).toContain("Connect an AI");
+    await act(async () => connectAi.click());
+    expect(onConnectAi).toHaveBeenCalledTimes(1);
+    expect(menuState.dataset.open).toBe("false");
+  });
+
+  it("hides Connect an AI without a handler or while mutations are disabled", async () => {
+    await renderMenu(true);
+    expect(container.querySelector('[data-testid="composer-action-menu-add-ai"]')).toBeNull();
+
+    await renderMenu(true, true, { onConnectAi: vi.fn(), mutationDisabled: true });
+    expect(container.querySelector('[data-testid="composer-action-menu-add-ai"]')).toBeNull();
+  });
+
   it("hides Connect a tool without a handler or while mutations are disabled", async () => {
     await renderMenu(true);
     expect(container.querySelector('[data-testid="composer-action-menu-connect"]')).toBeNull();
@@ -550,14 +584,35 @@ describe("ComposerActionMenu", () => {
     expect(stash.textContent).toContain("Stash draft");
     expect(queue.querySelector("kbd")?.getAttribute("aria-label")).toMatch(/plus Enter/);
     expect(stash.querySelector("kbd")?.getAttribute("aria-label")).toMatch(/Shift plus Enter/);
-    expect(container.querySelector('[data-testid="composer-action-menu-enter-hint"]')?.textContent).toBe(
-      "Enter sends or steers · ⇧Enter adds a line",
-    );
     expect(container.querySelector('[role="separator"]')).not.toBeNull();
 
     await act(async () => queue.click());
     await act(async () => stash.click());
     expect(onQueueMessage).toHaveBeenCalledTimes(1);
     expect(onStashDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists only what can be done now: no disabled Queue or Stash, and no keyboard tip", async () => {
+    await renderMenu(true, true, {
+      onQueueMessage: vi.fn(), onStashDraft: vi.fn(), queueDisabled: true, stashDisabled: true,
+    });
+    expect(container.querySelector('[data-testid="composer-action-menu-queue"]')).toBeNull();
+    expect(container.querySelector('[data-testid="composer-action-menu-stash"]')).toBeNull();
+    expect(container.textContent).not.toContain("Queue message");
+    expect(container.textContent).not.toContain("Stash draft");
+    // The send button's own label says what Enter does; the menu does not repeat it.
+    expect(container.textContent).not.toContain("Enter sends or steers");
+    expect(container.querySelector('[data-testid="composer-action-menu-enter-hint"]')).toBeNull();
+    // No separator is left behind for the missing pair.
+    const separators = container.querySelectorAll('[role="separator"]');
+    for (const separator of separators) {
+      expect(separator.nextElementSibling?.getAttribute("role")).not.toBe("separator");
+    }
+
+    await renderMenu(true, true, {
+      onQueueMessage: vi.fn(), onStashDraft: vi.fn(), queueDisabled: false, stashDisabled: true,
+    });
+    expect(container.querySelector('[data-testid="composer-action-menu-queue"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="composer-action-menu-stash"]')).toBeNull();
   });
 });

@@ -6,7 +6,9 @@ organizations, and a selected team starts within that team, without a space
 restriction. The retained chat breadcrumb does not limit Home search. Removing the space
 chip broadens the query to its organization; removing the organization chip
 searches all accessible organizations and Personal spaces. Backspace removes
-the last scope chip when the query is empty.
+the last scope chip when the query is empty. While composing text with an input
+method, Backspace, arrow keys and Escape stay with the input method; they do not
+change scope, move into results or close search.
 
 Results include chats, matching messages, known file names, settings and actions.
 Message search uses a case-insensitive literal substring of 2–200 characters. It
@@ -21,6 +23,15 @@ results. **Chats · Recent activity** orders chat-title matches across spaces by
 their latest message time, falling back to the chat's update or creation time.
 Files, settings and actions keep their navigation order; there is no relevance
 ranking yet.
+
+Search keeps the query and scope controls above one scrolling results area. Index
+coverage and keyboard help follow the results inside that area, so explanatory
+copy does not reserve space above the mobile keyboard. Loading, errors and retry
+actions remain in the same scroll area. Search actions use the shared button
+controls and scope keeps the operating system's native picker, with the shared
+form-control appearance. Removing a scope chip retains the query and returns
+focus to the input. Pagination actions retain focus while a request is pending
+and ignore additional presses until that request settles.
 
 Selecting a chat in the **Chats** explorer opens or focuses its conversation
 workspace, including after the last tab was closed. Closing a tab keeps the chat
@@ -121,7 +132,11 @@ so a checkpoint does not bypass authorization.
 
 When another participant adds a message while you are reading above the live
 bottom, **New messages ↓** appears above the composer without moving the
-transcript. It returns to live messages and clears once you catch up. Historical
+transcript. It returns to live messages and clears once you catch up, including
+when the chat comes back from its Browser view already at the bottom, or the
+newest message arrives in a chat that fits on screen and never scrolls; it waits
+until the chat has found its place before it shows, and it never shows for a
+message you already see there. Historical
 search views use the same action and retain **Results**; the duplicate **Latest**
 action is hidden while it is shown. Loading existing history or sending your own
 message does not count as a new incoming message for this indicator.
@@ -152,6 +167,8 @@ deleted chat state are checked on the server. Access is checked again for every
 page and message-context request. Search does not start a workspace or model run.
 Responses are marked `Cache-Control: no-store`; excerpts are plain text with
 UTF-16 match offsets, rendered without HTML injection.
+Message search also takes a device grant's token, which searches as its turn's
+person and only their own words (Architecture.md, Device Grants).
 
 Older controllers report message search as unavailable while the other result
 types remain usable. Deploying only the frontend does not enable message search.

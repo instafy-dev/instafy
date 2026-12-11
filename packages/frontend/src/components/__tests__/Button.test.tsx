@@ -3,6 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { Button, IconButton, type ButtonProps } from "../Button";
+import { textTones } from "../../styles/typography";
 
 const Glyph = () => <svg data-testid="glyph" aria-hidden="true" />;
 
@@ -32,14 +33,18 @@ describe("Button", () => {
     expectTypeOf<{ preset: "inline"; variant: "primary" }>().toExtend<ButtonProps>();
     expectTypeOf<{ preset: "form"; variant: "ghost" }>().toExtend<ButtonProps>();
     expectTypeOf<{ preset: "toolbar"; variant: "ghost" }>().toExtend<ButtonProps>();
+    expectTypeOf<{ preset: "toolbarLabel"; variant: "ghost" }>().toExtend<ButtonProps>();
     expectTypeOf<{ preset: "inline"; size: "xs" }>().not.toExtend<ButtonProps>();
     expectTypeOf<{ preset: "inline"; radius: "full" }>().not.toExtend<ButtonProps>();
     expectTypeOf<{ preset: "form"; elevation: "raised" }>().not.toExtend<ButtonProps>();
     expectTypeOf<{ preset: "toolbar"; radius: "full" }>().not.toExtend<ButtonProps>();
+    expectTypeOf<{ preset: "toolbarLabel"; size: "xs" }>().not.toExtend<ButtonProps>();
+    expectTypeOf<{ preset: "toolbarLabel"; radius: "full" }>().not.toExtend<ButtonProps>();
+    expectTypeOf<{ preset: "toolbarLabel"; elevation: "raised" }>().not.toExtend<ButtonProps>();
     expectTypeOf<{ size: "xs"; radius: "full"; elevation: "raised" }>().toExtend<ButtonProps>();
   });
 
-  it.each(["inline", "form", "toolbar"] as const)("preserves the %s action's ref, name and pending behavior", async (preset) => {
+  it.each(["inline", "form", "toolbar", "toolbarLabel"] as const)("preserves the %s action's ref, name and pending behavior", async (preset) => {
     const ref = { current: null as HTMLButtonElement | null };
     const onPress = vi.fn();
     const button = await render(<Button ref={ref} preset={preset} variant="primary" onPress={onPress}>Apply</Button>);
@@ -83,6 +88,14 @@ describe("Button", () => {
 
     const flat = await render(<Button variant={variant} elevation="none">Cancel</Button>);
     expect([...flat.classList]).toEqual(classes);
+  });
+
+  it.each(["ghost", "outline", "text"] as const)("never draws a muted %s action fainter than muted text", async (variant) => {
+    const button = await render(<Button variant={variant} tone="muted">Retry</Button>);
+    const classes = [...button.classList];
+    expect(classes).toEqual(expect.arrayContaining(textTones.muted.split(" ")));
+    // slate-400 and slate-500 stay for icons and decoration.
+    expect(classes.filter((name) => /^text-slate-(?:50|[1-5]00)$/.test(name))).toEqual([]);
   });
 
   it("renders the icon before the label while idle", async () => {
@@ -136,6 +149,32 @@ describe("Button", () => {
     const progress = button.querySelector('[role="progressbar"]');
     expect(progress?.className).toContain("absolute");
     expect(progress?.className).toContain("-translate-x-1/2");
+  });
+
+  it("keeps an icon-less label in view beside the spinner when asked, in the same room", async () => {
+    const idle = await render(<Button pendingLabel="beside">Deny</Button>);
+    // Idle, the spinner's room (a 1rem spinner and its 0.5rem gap) sits
+    // around the label, so the button is as wide once the spinner shows.
+    expect(idle.querySelector(".animate-spin")).toBeNull();
+    const room = [...idle.querySelectorAll("span")].find((node) => node.textContent === "Deny");
+    expect(room?.className).toContain("px-3");
+    expect(idle.textContent).toBe("Deny");
+
+    const button = await render(<Button pendingLabel="beside" isPending>Deny</Button>);
+    expect(button.querySelectorAll(".animate-spin")).toHaveLength(1);
+    expect(button.textContent).toBe("Deny");
+    expect(button.querySelector(".opacity-0")).toBeNull();
+    const progress = button.querySelector('[role="progressbar"]');
+    expect(progress?.getAttribute("aria-label")).toBe("Loading");
+    expect(progress?.className).not.toContain("absolute");
+    // The spinner comes first, then the word, in one row.
+    expect(progress?.parentElement?.firstElementChild).toBe(progress);
+    expect(progress?.parentElement?.textContent).toBe("Deny");
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+
+    // An xs button's spinner is smaller, and so is its room.
+    const small = await render(<Button size="xs" pendingLabel="beside">Deny</Button>);
+    expect([...small.querySelectorAll("span")].find((node) => node.textContent === "Deny")?.className).toContain("px-2.5");
   });
 
   it("replaces an icon button's glyph and keeps its accessible name", async () => {

@@ -23,7 +23,6 @@ import {
   runDesktopRuntimeExitFinalizer,
   shouldEnableProjectOrigin,
   stopDesktopRuntimeChildWithEscalation,
-  waitForProjectWorkspaceContent,
 } from "./index.js";
 
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
@@ -82,31 +81,6 @@ describe("hasProjectWorkspaceContent", () => {
         gitRemoteUrl: null,
       }),
     ).toBe(false);
-  });
-
-  it("waits until hydration creates real project content", async () => {
-    fs.mkdirSync(path.join(tempDir, ".instafy"), { recursive: true });
-    const waitPromise = waitForProjectWorkspaceContent(tempDir, {
-      timeoutMs: 1_000,
-      intervalMs: 5,
-    });
-
-    setTimeout(() => {
-      fs.writeFileSync(path.join(tempDir, "README.md"), "# Hydrated\n");
-    }, 10);
-
-    await expect(waitPromise).resolves.toBe(true);
-  });
-
-  it("times out when only workspace markers exist", async () => {
-    fs.mkdirSync(path.join(tempDir, ".instafy"), { recursive: true });
-
-    await expect(
-      waitForProjectWorkspaceContent(tempDir, {
-        timeoutMs: 10,
-        intervalMs: 5,
-      }),
-    ).resolves.toBe(false);
   });
 });
 
@@ -276,6 +250,97 @@ describe("desktop runtime identity and Personal Browser capabilities", () => {
     expect(child.kill).not.toHaveBeenCalled();
   });
 
+  it("keeps signalling a runtime group whose root has already exited", async () => {
+    // The runtime-agent crash case: the root is gone, but anything it started
+    // in its group, a local engine included, must still be stopped and proven
+    // gone before the controller is told.
+    vi.useFakeTimers();
+    const groupSignals: NodeJS.Signals[] = [];
+    let groupAlive = true;
+    const child: DesktopRuntimeChildStopTarget = {
+      pid: 4747,
+      exitCode: 1,
+      signalCode: null,
+      kill: vi.fn(() => true),
+    };
+    const stopping = stopDesktopRuntimeChildWithEscalation(child, Promise.resolve(), {
+      killProcessTree: true,
+      platform: "darwin",
+      sigintGraceMs: 10,
+      sigtermGraceMs: 10,
+      sigkillGraceMs: 10,
+      isProcessGroupAlive: () => groupAlive,
+      signalProcessGroup(_pid, signal) {
+        groupSignals.push(signal);
+        if (signal === "SIGKILL") {
+          groupAlive = false;
+        }
+      },
+    });
+
+    expect(groupSignals).toEqual(["SIGINT"]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(groupSignals).toEqual(["SIGINT", "SIGTERM"]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(groupSignals).toEqual(["SIGINT", "SIGTERM", "SIGKILL"]);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(stopping).resolves.toBeUndefined();
+    expect(child.kill).not.toHaveBeenCalled();
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "stops a real runtime group whose root already exited until its stubborn descendant is gone",
+    async () => {
+      const descendantScript =
+        "process.on('SIGINT', () => {}); process.on('SIGTERM', () => {}); process.stdout.write('ready'); setInterval(() => {}, 1000);";
+      const rootScript = [
+        'const { spawn } = require("node:child_process");',
+        `const child = spawn(process.execPath, ["-e", ${JSON.stringify(descendantScript)}], { stdio: ["ignore", "pipe", "ignore"] });`,
+        'child.stdout.once("data", () => process.stdout.write(String(child.pid) + "\\n", () => process.exit(0)));',
+      ].join("\n");
+      const root = spawn(process.execPath, ["-e", rootScript], {
+        detached: true,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      const exited = once(root, "exit");
+      const chunks: Buffer[] = [];
+      root.stdout?.on("data", (chunk: Buffer) => chunks.push(chunk));
+      await exited;
+      const descendantPid = Number(Buffer.concat(chunks).toString("utf8").trim());
+      expect(Number.isSafeInteger(descendantPid) && descendantPid > 0).toBe(true);
+      expect(root.exitCode).toBe(0);
+      // The root is gone; its group is not.
+      expect(() => process.kill(-root.pid!, 0)).not.toThrow();
+
+      try {
+        await stopDesktopRuntimeChildWithEscalation(root, exited, {
+          killProcessTree: true,
+          sigintGraceMs: 100,
+          sigtermGraceMs: 100,
+          sigkillGraceMs: 2_000,
+        });
+        const deadline = Date.now() + 2_000;
+        let descendantAlive = true;
+        while (descendantAlive && Date.now() < deadline) {
+          try {
+            process.kill(descendantPid, 0);
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          } catch {
+            descendantAlive = false;
+          }
+        }
+        expect(descendantAlive).toBe(false);
+      } finally {
+        try {
+          process.kill(-root.pid!, "SIGKILL");
+        } catch {
+          // The process group should already be gone.
+        }
+      }
+    },
+    10_000,
+  );
+
   it("uses taskkill tree termination on Windows", async () => {
     const terminatedPids: number[] = [];
     const child: DesktopRuntimeChildStopTarget = {
@@ -436,6 +501,45 @@ describe("desktop runtime identity and Personal Browser capabilities", () => {
 
     expect(applyProtectedDesktopRuntimeEnv(env, { projectId: PROJECT_ID })).toEqual({
       SAFE_VALUE: "kept",
+      NO_PROXY: "localhost,127.0.0.1,::1",
+      no_proxy: "localhost,127.0.0.1,::1",
+    });
+  });
+
+  it("drops the repository, index and object store an inherited git variable names", () => {
+    // What a commit hook in a linked worktree hands the commands it starts, the other variables
+    // that name another repository, and the `-c` settings git itself keeps for one.
+    const linked = "/elsewhere/.git/worktrees/linked";
+    const env: NodeJS.ProcessEnv = {
+      GIT_DIR: linked,
+      GIT_WORK_TREE: "/elsewhere/linked",
+      GIT_IMPLICIT_WORK_TREE: "0",
+      GIT_COMMON_DIR: "/elsewhere/.git",
+      GIT_INDEX_FILE: `${linked}/index.lock`,
+      GIT_OBJECT_DIRECTORY: "/elsewhere/.git/objects",
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: "/elsewhere/.git/objects",
+      GIT_CONFIG: "/elsewhere/.git/config",
+      GIT_GRAFT_FILE: "/elsewhere/.git/info/grafts",
+      GIT_NO_REPLACE_OBJECTS: "1",
+      GIT_REPLACE_REF_BASE: "refs/replace/",
+      GIT_SHALLOW_FILE: "/elsewhere/.git/shallow",
+      GIT_PREFIX: "sub/",
+      GIT_NAMESPACE: "other",
+      GIT_QUARANTINE_PATH: "/elsewhere/.git/objects/tmp_objdir-incoming-1",
+      GIT_INTERNAL_SUPER_PREFIX: "sub/",
+      GIT_CONFIG_PARAMETERS: "'core.quotepath'='false'",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.quotepath",
+      GIT_CONFIG_VALUE_0: "false",
+      GIT_TERMINAL_PROMPT: "0",
+    };
+
+    expect(applyProtectedDesktopRuntimeEnv(env, { projectId: PROJECT_ID })).toEqual({
+      GIT_CONFIG_PARAMETERS: "'core.quotepath'='false'",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.quotepath",
+      GIT_CONFIG_VALUE_0: "false",
+      GIT_TERMINAL_PROMPT: "0",
       NO_PROXY: "localhost,127.0.0.1,::1",
       no_proxy: "localhost,127.0.0.1,::1",
     });

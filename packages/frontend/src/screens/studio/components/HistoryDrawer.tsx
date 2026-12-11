@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { GitBranch, NavArrowRight, Refresh, Xmark } from "iconoir-react";
 import { Badge } from "../../../components/Badge";
 import { Button, IconButton } from "../../../components/Button";
@@ -32,7 +32,7 @@ import {
   type HistoryNotice,
   type HistoryOriginKind,
 } from "./versioningCopy";
-import { formatRelativeCommitTime, parseSavedVersionSubject } from "./workspaceGitReviewShared";
+import { formatRelativeCommitTime, parseSavedVersionSubject, withOneSpaceCreated } from "./workspaceGitReviewShared";
 
 export const HISTORY_PAGE_SIZE = 20;
 export const HISTORY_COMMIT_DEBOUNCE_MS = 750;
@@ -51,6 +51,8 @@ const HISTORY_PROBE_ANSWERED_COPY = "Loading saved versions…";
 const HISTORY_BUSY_ERROR_COPY = "The space is busy saving changes. Try Refresh in a moment.";
 const HISTORY_MORE_BUSY_COPY = "The space is busy saving changes. Try Show more again in a moment.";
 const HISTORY_NO_MORE_COPY = "No more saved versions.";
+/** The mode check answered: History can't list this space's versions. */
+export const HISTORY_UNAVAILABLE_COPY = "This space's saved versions can't be shown here. Save a version from Files.";
 
 function loadedMoreVersionsCopy(count: number): string {
   return `Loaded ${count} more saved ${count === 1 ? "version" : "versions"}.`;
@@ -96,8 +98,6 @@ export function HistoryDrawer({
   versioning,
   onRequestClose,
   probeFailed = false,
-  arrived = false,
-  arrivalNotice = null,
 }: {
   headerPortalTarget?: HTMLElement | null;
   actionsPortalTarget?: HTMLElement | null;
@@ -105,13 +105,6 @@ export function HistoryDrawer({
   onRequestClose?: () => void;
   /** The mode probe made when the drawer opened got no answer. */
   probeFailed?: boolean;
-  /**
-   * Set when this drawer replaced Changes while Changes had keyboard focus:
-   * the title takes the focus that fell to the page.
-   */
-  arrived?: boolean;
-  /** Why it replaced Changes, for the status (a notice also takes the focus). */
-  arrivalNotice?: string | null;
 }) {
   const { projectCapabilitiesResolved, canWriteProject } = useProject();
   const { user } = useAuth();
@@ -151,6 +144,12 @@ export function HistoryDrawer({
   // asked (`failed: null`), the probe made on opening decides.
   const [probe, setProbe] = useState<ProbeState>(IDLE_PROBE);
   const probeUnanswered = !ready && (probe.failed ?? probeFailed);
+  // The mode check answered and History has nothing it can list: the space
+  // keeps versions the old way (Files saves a draft, then a version; an older
+  // gateway, or a cloud machine's own origin on a controller without the
+  // Workspace Gateway), or the controller says it has no origin.
+  const historyUnavailable = !ready && !probeUnanswered && projectId !== null && versioning.mode === "legacy" &&
+    (originId !== null ? versioning.resolved : !versioning.originPending);
   // A Refresh while the mode is known: the button stays focusable and pending.
   const [refreshing, setRefreshing] = useState(false);
   const focusCommitRef = useRef<string | null>(null);
@@ -320,7 +319,8 @@ export function HistoryDrawer({
   // Retry goes away once a probe answers. With the list showing, focus goes
   // to Saved versions. While the list is not ready yet, focus waits on the
   // drawer's title (always there), the status says what happens next, and
-  // Saved versions takes focus over from the title once it shows.
+  // Saved versions takes focus over from the title once it shows. When the
+  // answer is a mode History can't list, the status says that instead.
   const probeRowRef = useRef<"none" | "shown" | "parked">("none");
   useEffect(() => {
     if (probeUnanswered) {
@@ -342,21 +342,16 @@ export function HistoryDrawer({
       return;
     }
     if (probeRowRef.current === "shown") {
-      probeRowRef.current = "parked";
       restoreLostFocus(title);
+    }
+    if (historyUnavailable) {
+      probeRowRef.current = "none";
+      setNotice({ tone: "info", text: HISTORY_UNAVAILABLE_COPY });
+    } else if (probeRowRef.current === "shown") {
+      probeRowRef.current = "parked";
       setNotice({ tone: "info", text: HISTORY_PROBE_ANSWERED_COPY });
     }
-  }, [drawerTitleId, focusSavedVersionsHeading, probeUnanswered, ready, savedVersionsLabelId, setNotice]);
-
-  useEffect(() => {
-    if (!arrived && !arrivalNotice) {
-      return;
-    }
-    restoreLostFocus(document.getElementById(drawerTitleId));
-    if (arrivalNotice) {
-      setNotice({ tone: "info", text: arrivalNotice });
-    }
-  }, [arrivalNotice, arrived, drawerTitleId, setNotice]);
+  }, [drawerTitleId, focusSavedVersionsHeading, historyUnavailable, probeUnanswered, ready, savedVersionsLabelId, setNotice]);
 
   // Show more keeps focus on the first new row.
   useEffect(() => {
@@ -379,8 +374,10 @@ export function HistoryDrawer({
           if (!mountedRef.current) {
             return;
           }
-          setProbe({ running: null, failed: result === null });
-          if (result === null) {
+          // Without an origin there is nothing to ask, so no answer is no failure.
+          const failed = result === null && versioning.originId !== null;
+          setProbe({ running: null, failed });
+          if (failed) {
             reportFailure();
             // A new node each time, so a second failure is announced too.
             setNotice({ tone: "error", text: HISTORY_PROBE_ERROR_COPY });
@@ -442,20 +439,25 @@ export function HistoryDrawer({
     }
     const seen = new Set(known.map((entry) => entry.commit));
     const fresh = page.entries.filter((entry) => !seen.has(entry.commit));
-    if (fresh.length === 0) {
-      // A server that ignores `skip` answers the first page again: stop here.
-      setHistory((previous) => ({ ...previous, hasMore: false }));
+    // The rows History shows for them: an older setup version is listed with
+    // the newest one, so it adds no row of its own.
+    const shown = withOneSpaceCreated([...known, ...fresh]).slice(withOneSpaceCreated(known).length);
+    if (shown.length === 0) {
+      // A server that ignores `skip` answers the first page again, or only
+      // older setup versions came: stop here. Those are kept, so they are
+      // never asked for again.
+      setHistory((previous) => ({ ...previous, entries: [...previous.entries, ...fresh], hasMore: false }));
       setNotice({ tone: "info", text: HISTORY_NO_MORE_COPY });
       setHeadingFocusRequests((value) => value + 1);
       return;
     }
-    focusCommitRef.current = fresh[0]?.commit ?? null;
+    focusCommitRef.current = shown[0]?.commit ?? null;
     setHistory((previous) => ({
       ...previous,
       entries: [...previous.entries, ...fresh],
       hasMore: page.hasMore === true,
     }));
-    setNotice({ tone: "info", text: loadedMoreVersionsCopy(fresh.length) });
+    setNotice({ tone: "info", text: loadedMoreVersionsCopy(shown.length) });
   }, [history.entries, loadingMore, originId, projectId, ready, reportFailure, setNotice]);
 
   const handleCommitted = useCallback(
@@ -569,7 +571,7 @@ export function HistoryDrawer({
     });
   }, []);
 
-  const entries = history.entries;
+  const entries = useMemo(() => withOneSpaceCreated(history.entries), [history.entries]);
 
   return (
     <div className="@container relative flex h-full min-h-0 flex-col" data-testid="source-control-drawer" data-mode="history">
@@ -668,6 +670,10 @@ export function HistoryDrawer({
               Retry
             </Button>
           </div>
+        ) : historyUnavailable ? workspaceIssue ? null : (
+          <div className="flex items-center justify-center px-2 py-10" data-testid="history-unavailable">
+            <Text tone="muted">{HISTORY_UNAVAILABLE_COPY}</Text>
+          </div>
         ) : !ready ? workspaceIssue ? null : (
           <div className="flex items-center justify-center px-2 py-10">
             <Text tone="muted">Loading history…</Text>
@@ -728,7 +734,7 @@ export function HistoryDrawer({
                 Saved versions
               </Text>
               {workspaceIssue && entries.length > 0 ? (
-                <Text variant="caption" tone="subtle" className="px-1" data-testid="history-stale-notice">
+                <Text variant="caption" tone="muted" className="px-1" data-testid="history-stale-notice">
                   Showing previously loaded versions.
                 </Text>
               ) : null}
@@ -774,25 +780,28 @@ export function HistoryDrawer({
                             }}
                             type="button"
                             className={[
-                              "flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1 text-left",
+                              "flex min-w-0 flex-1 flex-col items-start gap-1 rounded-lg px-1 text-left @min-[36rem]:flex-row @min-[36rem]:items-center @min-[36rem]:gap-3",
                               LIST_ROW_FOCUS_RING,
                             ].join(" ")}
                             onClick={() => openSavedVersion(entry)}
                             data-testid="source-control-history-review"
                           >
-                            <span className="min-w-0 flex-1 truncate text-sm font-medium text-slate-800 dark:text-slate-100">
+                            <Text
+                              as="span"
+                              variant="bodyStrong"
+                              tone="primary"
+                              className="line-clamp-2 min-w-0 w-full break-words @min-[36rem]:line-clamp-1 @min-[36rem]:w-auto @min-[36rem]:flex-1"
+                              data-testid="source-control-history-summary"
+                            >
                               {parsed.summary}
-                            </span>
-                            {entry.resolvedBy ? (
-                              <Badge
-                                tone="warning"
-                                title="The Assistant resolved a merge conflict in this version. Review it to confirm the result."
-                                data-testid="source-control-history-resolved-badge"
-                              >
-                                Assistant-resolved
-                              </Badge>
-                            ) : null}
-                            <span className="ml-auto flex shrink-0 items-center gap-2 pl-1 text-xxs text-slate-500 dark:text-slate-400">
+                            </Text>
+                            <Text
+                              as="span"
+                              variant="caption"
+                              tone="muted"
+                              className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 @min-[36rem]:max-w-[45%] @min-[36rem]:justify-end"
+                              data-testid="source-control-history-metadata"
+                            >
                               {author.kind === "service" ? (
                                 <Badge tone="neutral" data-testid="history-author-instafy">
                                   Instafy
@@ -805,7 +814,16 @@ export function HistoryDrawer({
                               <span className="shrink-0 whitespace-nowrap">
                                 {formatRelativeCommitTime(entry.committedAt)}
                               </span>
-                            </span>
+                              {entry.resolvedBy ? (
+                                <Badge
+                                  tone="warning"
+                                  title="The Assistant resolved a merge conflict in this version. Review it to confirm the result."
+                                  data-testid="source-control-history-resolved-badge"
+                                >
+                                  Assistant-resolved
+                                </Badge>
+                              ) : null}
+                            </Text>
                           </button>
                           <IconButton
                             variant="ghost"
@@ -819,7 +837,7 @@ export function HistoryDrawer({
                             tone="muted"
                           >
                             <NavArrowRight
-                              className={`h-4 w-4 shrink-0 text-slate-400 transition-transform dark:text-slate-500 ${
+                              className={`h-4 w-4 shrink-0 text-slate-500 transition-transform dark:text-slate-500 ${
                                 isExpanded ? "rotate-90" : ""
                               }`}
                               aria-hidden="true"

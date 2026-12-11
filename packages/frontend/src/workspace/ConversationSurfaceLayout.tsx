@@ -4,6 +4,7 @@ import { IconButton } from "../components/Button";
 import { ResizablePanels } from "../components/ResizablePanels";
 import { HorizontalTabStrip } from "../components/tabs/HorizontalTabStrip";
 import { TabLabel, TabCloseButton, tabItemStyles, tabTriggerStyles } from "../components/tabs/TabPresentation";
+import { useToastClearanceRef } from "../status/toastClearance";
 import { DARK_DIVIDER_BORDER_CLASS, DARK_PANEL_BG_CLASS } from "../theme/darkSurfaces";
 
 export type ConversationSurface = {
@@ -26,6 +27,14 @@ export type ConversationSurface = {
   onClose?: () => void;
 };
 
+/**
+ * With a mouse, a view's close shows on the selected tab, and on another tab
+ * while it is hovered or holds keyboard focus. A touch screen has no hover, so
+ * there it always shows. Hidden by opacity, so a tab keeps its width, and with
+ * no transition of its own, which would replace the button's colour fades.
+ */
+const CLOSE_ON_HOVER_CLASS = "pointer-fine:opacity-0 pointer-fine:group-hover/view-tab:opacity-100 pointer-fine:group-focus-within/view-tab:opacity-100";
+
 type ConversationSurfaceTabsProps = {
   presentation?: "header" | "composer";
   chatPanelId: string;
@@ -45,6 +54,8 @@ export function ConversationSurfaceTabs({
 }: ConversationSurfaceTabsProps) {
   const besideComposer = presentation === "composer";
   const tabPreset = besideComposer ? "contained" : "underline";
+  // At the top of the screen, toasts start below this bar, not over it.
+  const toastClearance = useToastClearanceRef<HTMLDivElement>(!besideComposer);
   const tabs = useRef(new Map<string, HTMLButtonElement>());
   const restoreFocus = useRef(false);
   const views: ConversationSurface[] = split ? resources : [
@@ -54,7 +65,8 @@ export function ConversationSurfaceTabs({
   useLayoutEffect(() => {
     if (!restoreFocus.current) return;
     restoreFocus.current = false;
-    const target = tabs.current.get(selected) ?? document.getElementById(chatPanelId);
+    // With its last view closed the tab list is hidden: Chat itself takes focus.
+    const target = (resources.length ? tabs.current.get(selected) : null) ?? document.getElementById(chatPanelId);
     target?.focus();
   }, [selected, resources.length, chatPanelId]);
   const close = (view: ConversationSurface) => {
@@ -63,7 +75,7 @@ export function ConversationSurfaceTabs({
     view.onClose();
   };
   return resources.length || chatActions ? (
-    <div className={`flex min-w-0 shrink-0 items-center ${besideComposer ? "w-fit max-w-full self-start py-1" : `border-b border-slate-200/70 bg-white ${DARK_DIVIDER_BORDER_CLASS} ${DARK_PANEL_BG_CLASS}`}`} data-testid="conversation-subtabs" data-presentation={presentation} data-browser-session-safe-zone="true">
+    <div ref={toastClearance} className={`flex min-w-0 shrink-0 items-center ${besideComposer ? "w-fit max-w-full self-start py-1" : `border-b border-slate-200/70 bg-white ${DARK_DIVIDER_BORDER_CLASS} ${DARK_PANEL_BG_CLASS}`}`} data-testid="conversation-subtabs" data-presentation={presentation} data-browser-session-safe-zone="true">
       {split || !resources.length ? <div data-testid="conversation-chat-toolbar" className="flex min-w-0 shrink-0 items-center gap-1.5 px-4 text-xs text-slate-500 dark:text-slate-400" style={{ width: split ? `calc((1 - var(--conversation-resource-ratio, ${ratio})) * 100%)` : "100%" }}>
         <ChatBubble className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>Chat</span><div className="ml-auto">{chatActions}</div>
       </div> : null}
@@ -77,7 +89,7 @@ export function ConversationSurfaceTabs({
           )}
         >
           {views.map((view, index) => (
-            <div key={view.id} data-tab-id={view.id} className={tabItemStyles(tabPreset, selected === view.id)}>
+            <div key={view.id} data-tab-id={view.id} className={`group/view-tab ${tabItemStyles(tabPreset, selected === view.id)}`}>
               <button
                 ref={node => { if (node) tabs.current.set(view.id, node); else tabs.current.delete(view.id); }}
                 type="button" role="tab" aria-controls={view.panelId}
@@ -100,7 +112,8 @@ export function ConversationSurfaceTabs({
                 {view.busyLabel ? <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-violet-500 dark:bg-violet-400" data-testid={`conversation-subtab-${view.id}-busy`} /> : null}
                 {view.attention}
               </TabLabel></span>{view.description ? <span hidden id={`${view.panelId}-${view.id}-description`}>{view.description}</span> : null}</button>
-              {view.onClose ? <TabCloseButton label={`Close ${view.label} view`} onClose={() => close(view)} className="mr-1 text-inherit" /> : null}
+              {view.onClose ? <TabCloseButton label={`Close ${view.label} view`} onClose={() => close(view)}
+                className={`mr-1 text-inherit ${selected === view.id ? "" : CLOSE_ON_HOVER_CLASS}`} /> : null}
             </div>
           ))}
         </HorizontalTabStrip>

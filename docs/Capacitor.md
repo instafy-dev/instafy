@@ -151,6 +151,11 @@ to the app instead of leaving you in Safari/Chrome. The callback URL is defined 
 (SFSafariViewController on iOS, Custom Tabs on Android), never in an embedded web view, which
 Google refuses.
 
+Any app or page can open `instafy://auth`, so the apps act on it only as what their own PKCE
+sign-ins return: a `code`, or the provider's refusal. A callback that carries session tokens
+instead is ignored, and so is anything in the web view's own address: in the apps the Supabase
+client never reads it.
+
 To make this work end-to-end:
 - Ensure `instafy://auth` is allowlisted in Supabase Auth “Redirect URLs” (local dev is in `supabase/supabase/config.toml`).
 - Ensure the native projects register the `instafy` URL scheme (iOS `Info.plist`, Android `AndroidManifest.xml`).
@@ -241,6 +246,20 @@ each field's Return/Enter behavior are unchanged. This uses the Capacitor Keyboa
 plugin with native viewport resizing and requires an updated native binary. Older
 shells and Safari keep their system behavior; Android's keyboard policy is unchanged.
 
+Login keeps the document as its only scroll owner and respects the shared native safe-area insets.
+On Android, a shared fixed backdrop paints the top status area using the page canvas, so scrolling
+content cannot show through the transparent system bar. It uses the existing top inset without
+adding layout padding or another scroller, sits below modal scrims, and disappears when the native
+top inset is zero. Browser and iOS status-area behavior is unchanged.
+Its spacing follows the visible viewport,
+so a software keyboard or short landscape window leaves less room for the logo and gaps without
+hiding sign-in choices. Focused email, password and verification-code fields retain their DOM nodes
+and drafts; the page reveals the field and its submit action together when they fit. Very short
+viewports prioritize the field and leave the remaining form reachable by normal page scrolling.
+Visual-only keyboard resizing adds temporary bottom scroll range, removed when the keyboard closes.
+Touch fields retain 16px text in portrait and landscape. Verify errors, password confirmation and
+keyboard dismissal on the native candidate as well as the simulated viewport fixture.
+
 The compact navigation drawer opens from the fixed sidebar button at the far left of the header;
 the current tab's icon and title are separate from that control. An overview's bar
 yields to a resized software keyboard.
@@ -280,7 +299,8 @@ Invite and AI connection forms use this surface below the small breakpoint while
 their desktop dialogs. Invite Back dismisses an open QR first; connection Back returns to
 the provider picker before closing, and pending verification blocks dismissal.
 
-The composer's **Expand draft** action fills the chat pane with the existing editor;
+The composer's **Expand draft** action, offered once the draft has words or pictures,
+fills the chat pane with the existing editor;
 **Collapse draft**, Escape, or Android Back returns to the compact composer. The
 same Lexical editor, undo history and attachments remain mounted. Open composer
 menus and dialogs handle Back before draft expansion. This changes the pane layout,
@@ -422,6 +442,16 @@ an exact match for guarded offers. An older client that omits this field needs a
 containing build reporting before it can receive guarded OTA; do not weaken the guard to enroll it.
 The guard does not replace native bridge/config/dependency compatibility evidence or embedded
 public-key verification. Channel configuration and stable-promotion policy are unchanged.
+
+The updater inside a web bundle has to be the one the installed shell was built with. Treat
+`packages/frontend/src/mobile/ota/` (its tests included) and `packages/ota-contracts/` as part of the
+native release, together with every line in `packages/frontend/src/main.tsx` and
+`packages/frontend/src/router.tsx` that references the updater. A pipeline that sends a web-only
+bundle to existing native builds should compare them with the native build's commit and refuse the
+bundle when any of them differs. Under such a pipeline any edit there, even a refactor that only
+moves a helper, holds back web-only OTA until the next native build ships. That is why
+`src/mobile/ota/state.ts` keeps its own small storage helpers instead of importing
+`src/utils/trimmedLocalStorage.ts`.
 
 Vite compiles the normalized channel into `instafy-native-ota-channel:<channel>`; the runtime
 resolver derives its channel from that literal. Archive inspection can therefore check the

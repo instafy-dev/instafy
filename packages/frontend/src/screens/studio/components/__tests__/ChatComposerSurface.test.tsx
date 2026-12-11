@@ -61,8 +61,7 @@ vi.mock("../VoiceConversationActionStrip", () => ({
       data-voice-input-testid={String(props.voiceInputTestId ?? "chat-voice-input-button")}
       data-voice-replies-toggle={String(props.showVoiceRepliesToggle === true)}
       data-voice-interaction-mode={String(props.voiceInteractionMode ?? "hold")}
-      data-ghost-class={String(props.ghostActionClassName ?? "")}
-      data-primary-class={String(props.primaryActionClassName ?? "")}
+      data-action-class={String(props.actionClassName ?? "")}
       data-icon-class={String(props.actionIconClassName ?? "")}
     >
       <button type="button" data-testid="mock-voice-tap" onClick={props.onVoiceTap as () => void} />
@@ -84,6 +83,9 @@ vi.mock("../chat-input/ChatInput", () => ({
         data-expanded={String(_props.expanded === true)}
         data-read-only={String(_props.readOnly === true)}
         data-testid="chat-input"
+        onKeyDown={() => {
+          if (_props.readOnly) (_props.onReadOnlyKeyDown as (() => void) | undefined)?.();
+        }}
       >
         Ask for something…
       </div>
@@ -227,7 +229,6 @@ function createProps(
     showComposerNavigationButton: false,
     onOpenNavigation: () => undefined,
     homeAttentionCount: 0,
-    homeAttentionBadge: "",
     composerActionMenuProps: {} as never,
     onOpenImagePicker: () => undefined,
     sendingAttachment: false,
@@ -239,8 +240,6 @@ function createProps(
     sendButtonDisabled: false,
     sendButtonVariant: "primary",
     onSendButtonPress: () => undefined,
-    composerGhostActionClass: "ghost",
-    composerPrimaryActionClass: "primary",
     composerActionIconClass: "icon",
     inviteModalProps: {} as never,
     ...overrides,
@@ -281,7 +280,7 @@ function createBlockedGoalProps(): Partial<ComponentProps<typeof ChatComposerSur
 function createRunStopController(overrides: Partial<ChatRunStopController> = {}): ChatRunStopController {
   const target = { jobId: "job-1", runId: "run-1", agentHandle: "octo", agentDisplayName: "Octo", initiatingUserId: "viewer" };
   return {
-    visible: true, phase: "idle", feedbackId: "stop-feedback", targets: [target],
+    visible: true, phase: "idle", feedbackId: "stop-feedback", escapeStops: true, targets: [target],
     groups: [{ handle: "octo", label: "Octo", targets: [target] }],
     error: null, confirmationTargets: null,
     requestStop: vi.fn(), confirmStop: vi.fn(), dismissConfirmation: vi.fn(), retry: vi.fn(),
@@ -386,6 +385,18 @@ describe("ChatComposerSurface", () => {
     expect(container.querySelector('[data-testid="chat-input"]')).toBe(input);
     expect(container.querySelector('[data-testid="chat-send-button"]')).not.toBeNull();
     expect(container.querySelectorAll('[data-testid="chat-run-stop-button"]')).toHaveLength(1);
+  });
+
+  // The chat's Browser view keeps Escape for the browser (useChatRunStop's `escapeStops`).
+  it("leaves Escape out of Stop's words where Escape stops nothing", async () => {
+    const status = () => container.querySelector('[data-testid="chat-primary-action-status"]')?.textContent;
+    const stop = () => container.querySelector<HTMLButtonElement>('[data-testid="chat-run-stop-button"]')!;
+    await act(async () => root.render(<ChatComposerSurface {...createProps({ composerRunStopController: createRunStopController({ escapeStops: false }) })} />));
+    expect(status()).toBe("A reply is in progress. Stop is available.");
+    expect(stop().title).toBe("Stop");
+    await act(async () => root.render(<ChatComposerSurface {...createProps({ composerRunStopController: createRunStopController() })} />));
+    expect(status()).toBe("A reply is in progress. Stop is available, or press Escape.");
+    expect(stop().title).toBe("Stop (Esc)");
   });
 
   it("keeps Send beside Stop for an attachment-only draft even while Send is disabled", async () => {
@@ -509,7 +520,7 @@ describe("ChatComposerSurface", () => {
     expect(container.textContent).not.toContain("Results for Belém Tower");
   });
 
-  it("names a pending new tab as one removable token in the context row", async () => {
+  it("names a pending new tab as one removable token in the composer's own row", async () => {
     const onCancel = vi.fn();
     const onSubmit = vi.fn((event) => event.preventDefault());
     const props = createProps({ onSubmit, replyContext: <div data-testid="reply-context" /> });
@@ -517,7 +528,8 @@ describe("ChatComposerSurface", () => {
     const token = container.querySelector<HTMLElement>('[data-testid="composer-new-tab-token"]')!;
     expect(token).not.toBeNull();
     expect(token.textContent).toBe("New tab for the next message");
-    // It sits with the reply recipient, above the input, inside the form.
+    // It sits in the composer's own row, after the reply recipient and above the input.
+    expect(container.querySelector('[data-testid="chat-composer-joined-toolbar"]')!.contains(token)).toBe(true);
     const form = container.querySelector("form")!;
     expect(form.contains(token)).toBe(true);
     expect(container.querySelector('[data-testid="reply-context"]')!.compareDocumentPosition(token))
@@ -542,8 +554,23 @@ describe("ChatComposerSurface", () => {
     expect(overlay.style.transform).toBe("");
   });
 
+  it("offers Expand draft only once there is a draft to expand", async () => {
+    const props = createProps();
+    await act(async () => root.render(<ChatComposerSurface {...props} />));
+    expect(container.querySelector('[aria-label="Expand draft"]')).toBeNull();
+    await act(async () => root.render(<ChatComposerSurface {...props} chatInputProps={{ ...props.chatInputProps, value: "  \n " }} />));
+    expect(container.querySelector('[aria-label="Expand draft"]')).toBeNull();
+    await act(async () => root.render(<ChatComposerSurface {...props} chatInputProps={{ ...props.chatInputProps, value: "A longer plan" }} />));
+    expect(container.querySelector('[aria-label="Expand draft"]')).not.toBeNull();
+    // Pictures alone are a draft too.
+    await act(async () => root.render(<ChatComposerSurface {...props}
+      imageAttachments={[{ id: "image-1", previewUrl: "data:image/png;base64,AA==", file: new File(["image"], "photo.png") }] as never} />));
+    expect(container.querySelector('[aria-label="Expand draft"]')).not.toBeNull();
+  });
+
   it("expands in place and collapses with Escape without remounting the editor or attachments", async () => {
-    const props = createProps({ imageAttachments: [{ id: "image-1", previewUrl: "data:image/png;base64,AA==", file: new File(["image"], "photo.png") }] as never });
+    const base = createProps({ imageAttachments: [{ id: "image-1", previewUrl: "data:image/png;base64,AA==", file: new File(["image"], "photo.png") }] as never });
+    const props = { ...base, chatInputProps: { ...base.chatInputProps, value: "A longer plan" } };
     await act(async () => root.render(<ChatComposerSurface {...props} />));
     const input = container.querySelector('[data-testid="chat-input"]');
     const preview = container.querySelector('[data-testid="chat-image-upload-preview"]');
@@ -558,7 +585,8 @@ describe("ChatComposerSurface", () => {
   });
 
   it("keeps expansion scoped to the current draft", async () => {
-    const props = createProps();
+    const base = createProps();
+    const props = { ...base, chatInputProps: { ...base.chatInputProps, value: "A longer plan" } };
     await act(async () => root.render(<ChatComposerSurface {...props} />));
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Expand draft"]')!.click());
     expect(container.querySelector('[aria-label="Collapse draft"]')).not.toBeNull();
@@ -713,7 +741,7 @@ describe("ChatComposerSurface", () => {
     expect(tray.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const row = tray.querySelector('[data-testid="chat-sent-page-attachment"]')!;
     expect(row.textContent).toContain(viewer === "shared" ? "docs.example" : "Release notes");
-    expect(row.textContent).toContain(`Page from docs.example · ${viewer === "personal" ? "This device" : "Workspace"} browser · 1 KB`);
+    expect(row.textContent).toContain(`Page from docs.example · ${viewer === "personal" ? "This device" : "This space"}'s browser · 1 KB`);
     expect(row.querySelector('[title="https://docs.example/releases"]')).not.toBeNull();
     expect(tray.querySelector("img")).toBeNull();
     expect(tray.querySelector('[data-testid^="chat-image-upload-preview-item-"]')).toBeNull();
@@ -1030,7 +1058,6 @@ describe("ChatComposerSurface", () => {
       renderLayout({
         showComposerNavigationButton: true,
         homeAttentionCount: 2,
-        homeAttentionBadge: "2",
         chatInputProps: { value } as never,
         sendButtonVariant: value ? "primary" : "ghost",
       });
@@ -1040,7 +1067,7 @@ describe("ChatComposerSurface", () => {
     expect(layoutNodes().leading?.contains(navigation)).toBe(true);
     expect(layoutNodes().leading?.firstElementChild).toBe(navigation);
     expect(navigation?.getAttribute("aria-label")).toBe("Open navigation");
-    expect(navigation?.className.split(" ")).toContain("ghost");
+    expect(navigation?.className.split(" ")).toContain("bg-transparent");
     expect(navigation?.querySelector('[data-testid="chat-composer-navigation-badge"]')?.textContent).toBe("2");
     const navigationClass = navigation?.className;
 
@@ -1102,7 +1129,6 @@ describe("ChatComposerSurface", () => {
       onOpenNavigation,
       onSubmit,
       homeAttentionCount: 2,
-      homeAttentionBadge: "2",
       chatInputProps: { value } as never,
     });
     await act(async () => renderMobile("", false));
@@ -1234,6 +1260,43 @@ describe("ChatComposerSurface", () => {
     );
   });
 
+  it("keeps a slow access check announced without changing the blocked draft", async () => {
+    vi.useFakeTimers();
+    await act(async () => root.render(<ChatComposerSurface {...createProps({ accessChecking: true })} />));
+    const notice = container.querySelector('[data-testid="project-access-checking-notice"]');
+    const input = container.querySelector('[data-testid="chat-input"]');
+    expect(notice?.getAttribute("role")).toBe("status");
+    expect(notice?.getAttribute("aria-live")).toBe("polite");
+    expect(notice?.querySelector(".instafy-status-sweep")?.textContent).toBe("Checking your access…");
+
+    await act(async () => { vi.advanceTimersByTime(10_000); });
+    expect(notice?.textContent).toBe("Still checking your access. The workspace may be slow to respond.");
+    expect(container.querySelector('[data-testid="chat-input"]')).toBe(input);
+    expect(input?.getAttribute("data-read-only")).toBe("true");
+
+    await act(async () => root.render(<ChatComposerSurface {...createProps({ accessChecking: false })} />));
+    expect(container.querySelector('[data-testid="project-access-checking-notice"]')).toBeNull();
+    expect(container.querySelector('[data-testid="chat-input"]')).toBe(input);
+    expect(input?.getAttribute("data-read-only")).toBe("false");
+  });
+
+  it.each(["checking", "read-only"] as const)("briefly highlights the %s notice when input is blocked", async (state) => {
+    vi.useFakeTimers();
+    await act(async () => root.render(<ChatComposerSurface {...createProps({
+      accessChecking: state === "checking",
+      mutationDisabled: state === "read-only",
+      accessNotice: state === "read-only" ? "Read-only access — ask an admin for edit access." : null,
+    })} />));
+    const notice = container.querySelector(`[data-testid="project-${state === "checking" ? "access-checking" : "read-only"}-notice"]`);
+    const input = container.querySelector('[data-testid="chat-input"]');
+    expect(notice?.classList.contains("ring-2")).toBe(false);
+    await act(async () => { input?.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true })); });
+    expect(notice?.classList.contains("ring-2")).toBe(true);
+    await act(async () => { vi.advanceTimersByTime(650); });
+    expect(notice?.classList.contains("ring-2")).toBe(false);
+    expect(input?.getAttribute("data-read-only")).toBe("true");
+  });
+
   it.each(["tap", "continuous"] as const)("keeps the integrated active %s voice strip", async (voiceInteractionMode) => {
     await act(async () => {
       root.render(
@@ -1280,6 +1343,19 @@ describe("ChatComposerSurface", () => {
 
     const form = container.querySelector("form");
     expect(form?.className).toContain(CHAT_COMPOSER_COLUMN_CLASS_NAME);
+  });
+
+  it("reserves the transcript scrollbar space without remounting the editor", async () => {
+    const props = createProps({ scrollbarInset: 15 });
+    await act(async () => root.render(<ChatComposerSurface {...props} />));
+    const form = container.querySelector("form")!;
+    const editor = container.querySelector('[data-testid="chat-input"]');
+    expect(editor).not.toBeNull();
+    expect(form.parentElement?.style.paddingInlineEnd).toBe("15px");
+    await act(async () => root.render(<ChatComposerSurface {...props} scrollbarInset={0} />));
+    expect(Number.parseFloat(form.parentElement!.style.paddingInlineEnd)).toBe(0);
+    expect(container.querySelector("form")).toBe(form);
+    expect(container.querySelector('[data-testid="chat-input"]')).toBe(editor);
   });
 
   it("insets the active goal card from scroll edges", async () => {

@@ -78,11 +78,16 @@
   const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const longHexPattern = /^(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})$/i;
   const opaqueCandidatePattern = /[A-Za-z0-9][A-Za-z0-9_\-+/=~]{18,}[A-Za-z0-9=]/g;
-  const digitCodePattern = /(?<![\d.,][ \u00a0]?)(?:\d{6,8}|\d{3}[ \u00a0]\d{3}|\d{4}[ \u00a0]\d{4})(?![\d]|[.,]\d)/g;
+  // A code's groups may sit apart by a space, or by one line break or tab
+  // when a page draws each group in a box or cell of its own.
+  const digitCodePattern = /(?<![\d.,](?:[ \u00a0\t]|\r?\n)?)(?:\d{6,8}|\d{3}(?:[ \u00a0\t]|\r?\n)\d{3}|\d{4}(?:[ \u00a0\t]|\r?\n)\d{4})(?![\d]|[.,]\d)/g;
   // Whole words only, plus the usual compounds, so Postcode, Steuercode or
   // Barcode do not make an ordinary number a code.
   const codeWordPattern =
     /(?<![\p{L}])(?:codes?|kode|otp|passcode|pin|tan|2fa|mfa|(?:best(?:ä|ae)tigungs|sicherheits|verifizierungs|verifikations|zugangs|anmelde|freigabe|authentifizierungs|wiederherstellungs|einmal)code)(?![\p{L}])/iu;
+  // Kept as sources too, so the page's own checks count a code as this file does.
+  const DIGIT_CODE_SOURCE = digitCodePattern.source;
+  const CODE_WORD_SOURCE = codeWordPattern.source;
   const NEARBY_CHARACTERS = 120;
   const CODE_NEARBY_CHARACTERS = 32;
   // A credential word this close makes a UUID or long hex value a secret,
@@ -346,6 +351,9 @@
     CREDENTIAL_CONTEXT_SOURCE,
     PLACEHOLDER_SOURCE,
     MASKED_TEXT_SOURCE,
+    DIGIT_CODE_SOURCE,
+    CODE_WORD_SOURCE,
+    CODE_NEARBY_CHARACTERS,
     SECRET_SCREEN_MESSAGE,
     hasCredentialWord,
     looksRandom,

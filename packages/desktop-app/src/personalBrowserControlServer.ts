@@ -104,7 +104,7 @@ const PERSONAL_BROWSER_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "snapshot",
     description:
-      "Read the approved page URL, title, visible text, and fresh indexed interactive elements.",
+      "Read the approved page URL, title, visible text, and fresh indexed interactive elements. Controls outside the view are left out until it is scrolled to them; `omittedControls` counts them, and `leftOut` says how many are outside the view (`outsideView`) and how many are past the full list (`listFull`). `expanded` tells whether a toggle is open, and `checked` and `selected` mark what the page shows chosen (only when true).",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -207,6 +207,59 @@ const PERSONAL_BROWSER_MCP_TOOLS: McpToolDefinition[] = [
     },
   },
 ];
+
+const PERSONAL_BROWSER_STEP_LINES: Record<PersonalBrowserControlOperation, string> = {
+  status: "Read the browser's status.",
+  snapshot: "Read the page.",
+  navigate: "Opened the page.",
+  click: "Clicked the control.",
+  type: "Typed into the field.",
+  press: "Pressed the key.",
+  scroll: "Scrolled the page.",
+  request_human_input: "Handed the fields to the person.",
+  list_tabs: "Listed the tabs.",
+  open_tab: "Opened the page in a new tab.",
+  select_tab: "Switched tabs.",
+  close_tab: "Closed the tab.",
+};
+
+/**
+ * A step's text: one line that says what it did, in the browser's own words when it has them
+ * (a withheld page, the hand-off to the person). The step's result, a page's reading included,
+ * is its structured content alone: Codex hands a call made outside a code cell only that, and
+ * a cell's `text(r)` prints the whole result, so either way the model reads the page once. With
+ * the result as JSON text too, a cell printed every page twice.
+ */
+function personalBrowserStepLine(
+  tool: PersonalBrowserControlOperation,
+  result: Record<string, unknown>,
+): string {
+  const snapshot = result.snapshot;
+  const said = [
+    result.message,
+    snapshot && typeof snapshot === "object" ? (snapshot as Record<string, unknown>).message : undefined,
+  ].find((value): value is string => typeof value === "string" && value.trim() !== "");
+  return `${said ?? PERSONAL_BROWSER_STEP_LINES[tool]} Its result is in structuredContent.`;
+}
+
+/**
+ * A step that failed, or whose arguments the browser refused: why, as its text and as its
+ * structured content's `error.reason`, beside the browser's code for it when it has one. A code
+ * cell that prints a step's `r.structuredContent`, as a successful step's text tells it to, then
+ * reads why: a protocol error reaches the agent with no structured content, which read
+ * "undefined".
+ */
+function failedStep(id: unknown, message: string, code?: string) {
+  return {
+    jsonrpc: "2.0",
+    id: id ?? null,
+    result: {
+      content: [{ type: "text", text: message }],
+      structuredContent: { error: code === undefined ? { reason: message } : { reason: message, code } },
+      isError: true,
+    },
+  };
+}
 
 function mcpError(id: unknown, code: number, message: string, data?: unknown) {
   return {
@@ -506,7 +559,8 @@ export class PersonalBrowserControlServer {
             "Every tool acts on the tab on screen. open_tab opens a public page in a new visible tab (at most three of yours); " +
             "select_tab shows another tab and close_tab closes one you opened. Pause or Escape ends control of every tab. " +
             "In every tab, open, navigate to and follow only public web pages, never a link-only site: link_only_site, link_only_list_unavailable and " +
-            "private_address_blocked are final for that step: do not retry it. Give the person the plain link, or ask them to open a private address in their own tab. " +
+            "private_address_blocked are final for that step: do not retry it. A link-only site ends that address, not the task: go on with the maker's, venue's or " +
+            "reviewer's own site, and give the person the plain link only if they asked for that site. Ask them to open a private address in their own tab. " +
             "When such a refusal says this step was not run because Desktop stopped a page load after your previous step, it is the previous step's: take a fresh snapshot and go on. " +
             "new_window_blocked is final for that step: you use no other windows, so open the address with open_tab or leave the form to the person. " +
             "form_submission_unclear is final for that control: leave that form to the person.",
@@ -546,7 +600,7 @@ export class PersonalBrowserControlServer {
       rejectUnknownMcpToolArguments(tool.name, args);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Invalid tool arguments.";
-      return mcpError(id, -32602, message);
+      return failedStep(id, message);
     }
 
     try {
@@ -559,7 +613,7 @@ export class PersonalBrowserControlServer {
         jsonrpc: "2.0",
         id: id ?? null,
         result: {
-          content: [{ type: "text", text: JSON.stringify(structured) }],
+          content: [{ type: "text", text: personalBrowserStepLine(tool.name, structured) }],
           structuredContent: structured,
           isError: false,
         },
@@ -574,7 +628,7 @@ export class PersonalBrowserControlServer {
           message: error instanceof Error ? error.message : String(error),
         });
       }
-      return mcpError(id, -32000, message, { code });
+      return failedStep(id, message, code);
     }
   }
 

@@ -1,3 +1,5 @@
+import { isRecord } from "../utils/isRecord";
+
 export interface RuntimePreferenceDetails {
   runtimeId: string;
   source: string | null;
@@ -34,36 +36,4 @@ export function extractRuntimePreferenceDetails(
     }
   }
   return null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function formatFallbackRuntimeLabel(runtimeId: string): string {
-  if (!runtimeId) {
-    return "Runtime";
-  }
-  const trimmed = runtimeId.trim();
-  if (trimmed.length <= 8) {
-    return `Runtime ${trimmed}`;
-  }
-  return `Runtime ${trimmed.slice(0, 8)}`;
-}
-
-export function formatRuntimeSourceLabel(source: string | null): string | null {
-  if (!source) {
-    return null;
-  }
-  const normalized = source.trim().toLowerCase();
-  switch (normalized) {
-    case "project":
-      return "Project preference";
-    case "conversation":
-      return null;
-    case "user":
-      return "Manual selection";
-    default:
-      return normalized.charAt(0).toUpperCase() + normalized.slice(1);
-  }
 }

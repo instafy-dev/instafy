@@ -36,6 +36,19 @@
  *   keyActivatedButton(element)
  *     The button that Enter or Space on `element` clicks: the element or a
  *     <button> around it. Null for any other element.
+ *   sentFields(element, typed, typedFields)
+ *     The names a person knows the fields by that the submission through
+ *     `element` sends something from (typed text, a chosen item, a ticked
+ *     box), for a prompt to say what a step sends: a label, a group's legend
+ *     or the name attribute, never a value, and no hidden field. Radios and
+ *     a list of boxes go by their group, never by the ones chosen. `typed`
+ *     counts `element` as filled. The fields a step typed into on the page
+ *     (`typedFields`, and `element` when `typed`) come first, by their
+ *     labels, whether the browser's own post sends them or a script of the
+ *     page does: a planner's stops often have no name attribute. Only the
+ *     form's own: never one of another form, or of none. { names, count }:
+ *     the first 24 names, and how many it sends in all, so a prompt never
+ *     reads a longer form as complete.
  *
  * The rules, from the HTML form submission and implicit submission
  * algorithms, as Chromium runs them:
@@ -113,6 +126,11 @@
     const formElementsOf = accessor(HTMLFormElement.prototype, "elements");
     const labelControlOf = accessor(HTMLLabelElement.prototype, "control");
     const shadowHostOf = typeof ShadowRoot === "function" ? accessor(ShadowRoot.prototype, "host") : null;
+    const isConnectedOf = accessor(Node.prototype, "isConnected");
+    const textContentOf = accessor(Node.prototype, "textContent");
+    const inputValueOf = accessor(HTMLInputElement.prototype, "value");
+    const textAreaValueOf = accessor(HTMLTextAreaElement.prototype, "value");
+    const contentEditableOf = accessor(HTMLElement.prototype, "isContentEditable");
 
     const attribute = (element, name) => getAttribute.call(element, name);
     const has = (element, name) => hasAttribute.call(element, name);
@@ -379,7 +397,174 @@
       return form ? describe(form, null, "", false) : null;
     }
 
-    return { submissionOf, implicitSubmission, keyActivatedButton };
+    const MAX_FIELD_NAMES = 24;
+    const MAX_FIELD_NAME_CHARS = 40;
+    // Inside a label these hold a value or a list of choices, never its words.
+    const NOT_LABEL_WORDS = new Set([
+      "input", "select", "textarea", "button", "option", "datalist", "output", "script", "style", "template", "noscript",
+    ]);
+    const tidy = (value) =>
+      String(value || "").replace(/\s+/g, " ").replace(/[\s:*]+$/, "").trim().slice(0, MAX_FIELD_NAME_CHARS).trim();
+    const ownWords = (node) => {
+      let text = "";
+      const visit = (current, depth) => {
+        if (depth > 32 || text.length > 400) return;
+        for (let child = current.firstChild; child; child = child.nextSibling) {
+          if (child.nodeType === 3) text += ` ${child.nodeValue || ""}`;
+          else if (child.nodeType === 1 && !NOT_LABEL_WORDS.has(tag(child))) visit(child, depth + 1);
+        }
+      };
+      try {
+        visit(node, 0);
+      } catch (_) {
+        return "";
+      }
+      return tidy(text);
+    };
+    const wordsOfIds = (element, name) => {
+      const doc = ownerDocumentOf.call(element);
+      return tidy(String(attribute(element, name) || "").split(/\s+/).filter(Boolean).slice(0, 8)
+        .map((id) => {
+          const node = doc.getElementById(id);
+          return node ? ownWords(node) : "";
+        })
+        .join(" "));
+    };
+    const ownName = (element) => tidy(attribute(element, "aria-label")) || wordsOfIds(element, "aria-labelledby");
+    const labelWords = (element) => {
+      try {
+        return tidy(Array.from(element.labels || [], ownWords).join(" "));
+      } catch (_) {
+        return "";
+      }
+    };
+    // The group a radio or a box belongs to: its fieldset, or a group the
+    // page marks as one.
+    const groupOf = (element) => {
+      try {
+        return element.closest("fieldset, [role=radiogroup], [role=group]");
+      } catch (_) {
+        return null;
+      }
+    };
+    // The name of that group: its fieldset's legend, or the group's own name.
+    const groupName = (element) => {
+      const group = groupOf(element);
+      if (!group) return "";
+      if (tag(group) === "fieldset") {
+        for (let child = firstElementChildOf.call(group); child; child = nextElementSiblingOf.call(child)) {
+          if (tag(child) === "legend") return ownWords(child) || ownName(group);
+        }
+      }
+      return ownName(group);
+    };
+    // A radio's own label, and that of a box that shares its name with
+    // others or its group with other boxes, name a choice, which is a value:
+    // the ticked boxes are the person's answers. Those are named by their
+    // group, or by a name attribute they share, else as ticked boxes. A box
+    // of its own is named by its label.
+    const fieldName = (element, boxes) => {
+      const type = typeOf(element);
+      if (tag(element) === "input" && type === "radio") return groupName(element) || tidy(attribute(element, "name"));
+      const name = attribute(element, "name");
+      if (tag(element) === "input" && type === "checkbox" &&
+        (boxes.sharedNames.has(name) || (boxes.perGroup.get(groupOf(element)) || 0) > 1)) {
+        return groupName(element) || (boxes.sharedNames.has(name) ? tidy(name) : "Ticked boxes");
+      }
+      return ownName(element) || labelWords(element) || tidy(attribute(element, "placeholder")) ||
+        tidy(attribute(element, "title")) || tidy(name);
+    };
+    // Whether the submission sends something of the person's from a control:
+    // typed text, a chosen item, a ticked box or a chosen file. A hidden
+    // field's value is the page's own, and a button is no field.
+    const sendsField = (control, filled) => {
+      const name = tag(control);
+      if (!["input", "select", "textarea"].includes(name) || !attribute(control, "name") || disabled(control)) return false;
+      const type = typeOf(control);
+      if (name === "input" && ["hidden", "submit", "image", "reset", "button"].includes(type)) return false;
+      if (name === "input" && (type === "checkbox" || type === "radio")) return control.checked === true;
+      if (name === "input" && type === "file") return Boolean(control.files && control.files.length > 0);
+      if (name === "select") return Boolean(control.selectedOptions && control.selectedOptions.length > 0);
+      return filled || String(control.value || "") !== "";
+    };
+
+    // Whether a field a step typed into still holds text, as what goes out
+    // from it: one still in the page, and `filled` when the step fills it
+    // first. Never what it holds.
+    const holdsText = (field, filled) => {
+      try {
+        if (!field || isConnectedOf.call(field) !== true) return false;
+        if (filled) return true;
+        if (field instanceof HTMLInputElement) return String(inputValueOf.call(field) || "") !== "";
+        if (field instanceof HTMLTextAreaElement) return String(textAreaValueOf.call(field) || "") !== "";
+        return field instanceof HTMLElement && contentEditableOf.call(field) === true &&
+          String(textContentOf.call(field) || "").trim() !== "";
+      } catch (_) {
+        return false;
+      }
+    };
+
+    // What a person knows the fields by that the submission through
+    // `element` sends something from, never a value: the first 24
+    // (`names`), and how many it sends in all (`count`, which may be more).
+    // `typed` counts `element` as filled: a step that types into it and
+    // submits fills it first. The fields a step typed into on the page come
+    // first, by their labels, whether or not the browser's own post sends
+    // them (`typedFields`, and `element` when `typed`), when they are this
+    // form's: a page's script reads its fields itself, and a planner's stops,
+    // with no name attribute, were left out of a prompt that named only its
+    // day and time fields. A field of another form, or of none, is never
+    // named for it: a newsletter's prompt said it sent the stops typed beside
+    // it. Then the rest, in tree order. None for a dialog submission, which
+    // sends nothing, and for an element with no form.
+    function sentFields(element, typed, typedFields) {
+      const none = { names: [], count: 0 };
+      let submission = null;
+      try {
+        submission = submissionOf(element, null);
+      } catch (_) {
+        return none;
+      }
+      if (!submission || !submission.form || submission.method === "dialog") return none;
+      const controls = listedControlsOf(submission.form);
+      const boxNames = new Set();
+      const boxes = { sharedNames: new Set(), perGroup: new Map() };
+      for (const control of controls) {
+        if (tag(control) !== "input" || typeOf(control) !== "checkbox") continue;
+        const name = attribute(control, "name");
+        if (boxNames.has(name)) boxes.sharedNames.add(name);
+        boxNames.add(name);
+        const group = groupOf(control);
+        if (group) boxes.perGroup.set(group, (boxes.perGroup.get(group) || 0) + 1);
+      }
+      const names = [];
+      const seen = new Set();
+      const add = (name) => {
+        if (!name || seen.has(lower(name))) return;
+        seen.add(lower(name));
+        if (names.length < MAX_FIELD_NAMES) names.push(name);
+      };
+      // A typed field with no name a person could know it by still counts.
+      let unnamed = 0;
+      const typedHere = [
+        ...(typed === true ? [element] : []),
+        ...(Array.isArray(typedFields) ? typedFields.slice(0, MAX_FIELD_NAMES) : []),
+      ];
+      for (const field of typedHere.filter((field, index) => typedHere.indexOf(field) === index)) {
+        if (formOwnerOf(field) !== submission.form) continue;
+        if (!holdsText(field, typed === true && field === element)) continue;
+        const name = fieldName(field, boxes);
+        if (name) add(name);
+        else unnamed += 1;
+      }
+      for (const control of controls) {
+        if (!sendsField(control, typed === true && control === element)) continue;
+        add(fieldName(control, boxes));
+      }
+      return { names, count: seen.size + unnamed };
+    }
+
+    return { submissionOf, implicitSubmission, keyActivatedButton, sentFields };
   }
 
   const lower = (value) => String(value || "").toLowerCase();

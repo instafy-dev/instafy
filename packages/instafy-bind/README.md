@@ -46,6 +46,7 @@ endpoints, token, jobs and event stream.
 | `serve <dir\|gallery>` | Static server + binder. Flags: `--port 4180`, `--host 127.0.0.1`, `--preview` (no token, for Studio's preview card: answers localhost and the private preview `instafy preview open --port <port>` opened for this port; see Security), `--no-token` (localhost only), `--agent-executor` (the owner's opt-in: run agent intents as Octo turns on their own login, for clicks on this machine only; with `--space <id>` where the site's Octo thread is created, `--conversation <id>` that thread's parent, `--agent-conversation <id>` an existing conversation instead, `--agent-budget 20` Octo turns per site per hour, repairs included, `--server-url <url>`), `--dry-run` (print those prompts instead), `--confirm`, `--allow-local`, `--allow-env NAME` (pass a credential-like env name to handlers), `--public-url <url>` (extra accepted Origin and Host behind a tunnel; it needs the viewer token, also with `--preview`, and `serve` prints its `#k=` link), `--trust-proxy` (believe `x-forwarded-host`/`-proto`), `--json` (NDJSON log), `--verbose` |
 | `init <dir>` | Writes a starter `bound.json`, `index.html` and `handlers/hello.mjs`. Keeps existing files unless `--force` |
 | `init <dir> --starter <name>` | A themed page instead: `compare`, `ranked`, `timeline`, `checklist` or `blank`, with the shared `theme.css` and `site.js` (sources in `src/starters`; `npm run test:starters` checks them in Chrome) |
+| `card <dir> [--json]` | In a space, the card step a check that passes takes, without the check: for a page whose card was never opened (the space's record of its pages doesn't hold it), while no preview shows it, serves the page and posts its card, titled from the page. As for a check, none for a page that loads files from outside its folder, or that says "checked &lt;date&gt;" or "seen &lt;date&gt;" in typed words (it answers with the check's lines for them, `typed` in `--json`). Exit 0 posted, 1 the card's command failed, 2 no card to post. Instafy's runtime runs it for a page a turn made and left without a card |
 | `command <dir> <name> [json-args]` | Pushes `select`, `highlight`, `toast` or `reload` to every open viewer |
 | `confirm <dir> <job\|all> [--no]` | Approves or declines jobs waiting in `needs_confirm` (also: type `y <job>` in the `serve` terminal; the job id is required there) |
 | `doctor [dir]` | Checks Node, `bound.json`, handlers, the controller settings (with `--agent-executor`), and lints the site: client not loaded, quoted `{{placeholders}}`, free-text params in agent prompts, URL params without `allowed_origins`, agent intents without a `ref` param, `www.` sources, records files missing from `results.files`, credential-like `env` names. Never prints tokens |
@@ -196,11 +197,75 @@ kit.done("Read 1 price");
 handler can answer with `kit.uncertain`. `instafy bind try <dir> <intent> '<params>' --save` runs a script intent as
 a click would and keeps its accepted records in the site (same checks, provenance and version bump), so a new page
 opens with its values. `instafy bind check <dir> --expect "<item>,<item>"` then says whether the page shows every
-item the request named (from its HTML text and data files; an `"expect"` array in `data.json` is checked too) and
-exits 1 when one is missing. On a page of options (the compare and ranked starters' `data.json`) it also exits 1 for a
+item the request named (from its HTML text, its data files, and in its own scripts the text they pass to `site.h` and
+`site.head`, as a blank page's `app.js` does, and the strings of their lists and objects; an `"expect"` array in
+`data.json` is checked too) and exits 1 when one is missing: when no file of the site names it. An item whose words a
+script holds where the check cannot place them (a variable, the HTML given to `innerHTML`), or on a page whose script
+fetches text from another site, is never reported missing from the files: the check looks for it on the page as drawn,
+in the same step. Where the page is served for its card (a new page's card is posted first, as a passing check posts
+it, or a preview already shows it), `instafy preview check` loads it in a headless browser on both of its sizes, and
+the check answers with what the page drew, read as its files are (a line that only says an item isn't there never
+shows it): it fails for an item the page doesn't draw, on a size that loaded, or an error on it (a size that did not
+load is one), and exits 2 only when nothing could look at it. It names each line of the page's own scripts that sets
+HTML from a string (`innerHTML`, `outerHTML`, `insertAdjacentHTML`; never one that only empties an element, nor words
+in a string or a comment), to draw with `site.h` (text as text) and `site.trust(fact)` instead; that never fails the
+page. A comparison the compare starter draws writes the line under its title itself, so a `lede` in its `data.json`
+is not read as the page's words, and the check notes that it isn't drawn. That starter also names what each row is
+still missing once, from its cells, first under "Still to confirm", so the check notes an `unchecked` entry that names
+a column no row has a value for: the entry stays only for what the reader can do that the page doesn't say. A
+comparison's check ends with one line for the reply, which the reply's first line follows (with `--json`,
+`for_the_reply`, its last key): how many of its values the page shows, in all and per column by label ("The page shows
+1 of 9 values: Location 1 of 3, What reviewers say 0 of 3, Price 0 of 3."), counted as the compare starter draws them:
+a value with its page, an estimate, or a price a check read, and on a page from what Octo knows every value, with "none
+checked". On a page of options (the compare and ranked starters' `data.json`) it also exits 1 for a
 value that only says nothing (`"—"`, `"n/a"`: leave out `v` and say why in `note`), a value without the page and day
-it was read (`src`, `url`, `date`), and a filter applied without `site.byFilter`; and it notes the rows the filter
-lists apart because their value is unknown (`site.within` never counts an unknown value as within a limit).
+it was read (`src`, `url`, `date`), a filter applied without `site.byFilter`, and a comparison of two or more options
+with no `sort` entry by a column that reads as a number, while one reads as a number in every row (the line under its
+title names the option each `sort` entry puts first: the check names the columns that read as a number, for an entry
+with its `dir` for each amount the person compares by among them, never for a number in a name such as a chip's); and
+it notes the rows the filter
+lists apart because their value is unknown (`site.within` never counts an unknown value as within a limit). A row of a
+comparison must say where it comes from, by its data, never its words: a value or a `sources` entry cites an https
+page that was read, or, when only a search result names it, `found` names that result's site (`"reviews.example.net"`;
+the compare starter then marks the row "Not checked"). A row with neither, a guess or a placeholder such as "Model 1",
+fails the check, also when `--expect` or `"expect"` names it: that list only says what the page must show. A page the
+person asked for from what Octo knows, with nothing looked up (`"from": "memory"`), cites no page: its rows and values
+pass without one, the compare starter shows each value as "<value>, not checked" and says so under its title, and any
+`src`, `url`, `date`, `asof`, store or filter on it fails the check, as does the mark on a page of another starter.
+On any page, a source line drawn by hand (an element with the class `trust`) fails the check, which names it, unless
+it links a page or says "not checked" or "From what Octo knows" (or only that a value is unknown: "Unknown", "To
+confirm"): `site.trust(fact)` draws one that links the page its fact was read on, and a fact with its `src` and no
+https `url` (not an estimate) fails the same way, since that line links nothing. A line with something in it the check
+cannot read (a name, a function of the page's own) may link its page, so the check never names it. A line that says
+"checked <date>" or "seen <date>" in typed words fails the check too, linked or not, in a page's HTML, its own scripts
+or `data.json`: `site.trust` and `site.cite` write those words themselves, from how a fact's page was read (its
+`viewer`), so a page nobody read, or a form that was never sent, is linked by its name alone. For each such line the
+check says the words to delete, read from the whole line however long it is, which is always the fix, and for a line
+a fact of `data.json` holds that says how its page was read, that the helper writes its caption already; it quotes
+nothing the helpers draw, and says each time that rewording a line around those words never passes. A fact's
+`viewer` names its reader and is never drawn, so it is never such a line; a page's `<meta name="description">`, which
+its card shows under its title, is read as one. The date is a day and a
+month by name, or a whole date in numbers, with or without a colon or a weekday before it ("Last checked: Thu 20 Nov").
+A fact `site.trust` or `site.cite` draws is never named, whatever its value says, nor a line that says the opposite
+("never checked 20 Nov") or tells a visitor when ("can be seen 3 Oct to 15 Jan", "bags must be checked"). In a space's
+workspace, `init`'s next step for a starter is the check; for a folder with no starter
+content, until the CLI has recorded a preview of that space opened from the folder, it is the command that serves the
+page and posts its card in Studio (`instafy preview open … --serve-cmd 'instafy bind serve . --port {port} --preview'
+--start`, run in the site's folder). A check that passes on a new page, one the space's record of its pages
+(`.instafy/pages/pages.json`, which that command writes) does not hold yet, runs that command itself, titled from the
+page (`data.json`'s title, else the page's own), and says what it answered; any other check names it as its next
+step: a failing check never holds the card back, except for two findings. A page with typed "checked <date>" or "seen <date>" words
+says on a page to share that something was read, so its card waits until they are deleted: its check names that
+step and no card command, `instafy bind card` posts none, and the card's own command (`instafy preview open` for a
+page `instafy bind serve` serves, also one already running, which it reads from the process on the port or, where
+that can't be read, from the server's own `.bind/server.json`) answers with the same lines, exit 1, and starts
+nothing; it reads its `--summary` the same way. The other is files from
+outside the page's folder (below). A page the record holds had its card, in this chat or another, and may have been
+stopped on purpose, so its check only names the command. A page is served from its own folder, so a page that loads a
+file from outside it fails the check: `../another-page/site.js` in an element, a style or a script (also through a
+`<base href>`), a path from the root that names no file of its folder but another folder's
+(`/sites/another-page/site.js`), or a link in its folder to another folder's file. The check names the `instafy bind
+init <dir> --starter <name>` that gives it its own files; its card waits for the check that passes.
 
 On timeout the binder sends SIGTERM, then SIGKILL after 3 s, and reports `error timeout`.
 
@@ -353,8 +418,9 @@ All relative to the site root, under `__bind/`:
 ## How Octo uses it
 
 Octo generates a bound site like any other site: it writes the page (loading `__bind/client.js`), a `bound.json` and
-any small handlers, then runs `instafy bind serve <dir> --preview --detach` and `instafy preview open` so the site
-shows in the chat's preview card. It never writes backend code. Ask Octo clicks reach Octo as the clicker's own chat
+any small handlers, then runs `instafy preview open --title '<title>' --serve-cmd "instafy bind serve . --port {port}
+--preview" --start` from the site's folder: it picks the port, keeps the binder serving after the turn and shows the
+site in the chat's preview card. It never writes backend code. Ask Octo clicks reach Octo as the clicker's own chat
 messages through Studio, and Octo can drive open pages with `instafy bind command <dir> select '{"ref":"..."}'`.
 
 ## Tests

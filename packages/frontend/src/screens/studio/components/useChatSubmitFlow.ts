@@ -27,6 +27,7 @@ import {
 import { resolvePrivateConversationInvitePrompt } from "./chatPrivateConversationInvitePrompt";
 import { buildChatSubmitPlan, type ChatSubmitOverride } from "./chatSubmitPlanning";
 import { runChatSubmitPreflight } from "./chatSubmitPreflight";
+import { pressedBrowserCardSites } from "./browserRequest";
 import {
   buildSharedBrowserSubmitMetadata,
   resolveSharedBrowserSubmitRouting,
@@ -56,6 +57,12 @@ export type SubmitMessageFn = (
      */
     automatic?: boolean;
     /**
+     * The override is the composer's own draft, not a message from elsewhere:
+     * a restored stash, sent as an override to keep the recipients it was
+     * stashed with. The images in the tray go with it.
+     */
+    fromComposer?: boolean;
+    /**
      * Called when the message was put in a send queue behind a busy agent
      * instead of being sent. It goes out later, though the submit resolves
      * `false`.
@@ -69,6 +76,22 @@ export type SubmitMessageFn = (
     requireAgentTurn?: boolean;
   },
 ) => Promise<boolean>;
+
+/**
+ * A message the person sends from the composer says they made it
+ * (`metadata.input`), so the controller can tell it from a send the app makes
+ * on their behalf, which says nothing. A message that already says how it was
+ * made keeps that.
+ */
+export function withPersonInput(
+  metadata: Record<string, unknown>,
+  automatic: boolean,
+): Record<string, unknown> {
+  if (automatic || metadata.input !== undefined) {
+    return metadata;
+  }
+  return { ...metadata, input: { kind: "person" } };
+}
 
 export function resolvePersonalBrowserSubmitRouting(input: {
   active: boolean;
@@ -199,12 +222,12 @@ export function useChatSubmitFlow({
   sendingAttachment,
   sharedBrowserActive: sharedBrowserShown,
   sharedBrowserBindingPage,
+  resolveSharedBrowserTab,
   sharedBrowserRuntimeId,
   showCredentialsGate,
   showStatus,
   shouldAutoScrollRef,
   skillSetupConversation = false,
-  softPrefillSuggestion,
   submitSendIntent,
   targetsOverlapActiveRuns,
 }: {
@@ -319,6 +342,13 @@ export function useChatSubmitFlow({
    * task on a blank tab again.
    */
   sharedBrowserBindingPage: BrowserSessionPage | null;
+  /**
+   * The tab a browser turn from the browser's own composer is sent for: the
+   * chat's own tab, or a blank one opened for it (chatBrowserTab.ts), so the
+   * turn never starts on a page another chat left. Null when there is none
+   * and the browser cannot open one; the page on screen is used then.
+   */
+  resolveSharedBrowserTab?: () => Promise<BrowserSessionPageTarget | null>;
   sharedBrowserRuntimeId: string | null;
   showCredentialsGate: () => void;
   showStatus: ShowStatus;
@@ -327,10 +357,9 @@ export function useChatSubmitFlow({
    * The chat is a skill setup (`isSkillSetupConversation`). Its composer
    * answers the setup: a reply is a chat turn even while a browser is shown,
    * and none is aimed at the browser page by its words. The browser's own
-   * controls (the card's button, Let AI continue) carry a walk on there.
+   * controls (the card's button, Let Octo continue) carry a walk on there.
    */
   skillSetupConversation?: boolean;
-  softPrefillSuggestion: string | null | undefined;
   submitSendIntent: (input: {
     mode: "queue" | "steer";
     request: Record<string, unknown>;
@@ -351,6 +380,10 @@ export function useChatSubmitFlow({
     const allowWhileBusy = options?.allowWhileBusy ?? false;
     const requestedIntent = options?.intent ?? "send";
     const automatic = options?.automatic === true;
+    // A programmatic send (an Undo chip, a retry, a site's Ask Octo) carries
+    // its own text and no image: the images in the tray are for the person's
+    // next message, and go with a send from the composer alone.
+    const carriedImages = !override || options?.fromComposer === true ? imageFiles : [];
     const {
       agentSelection,
       browserLaunchMode,
@@ -370,13 +403,12 @@ export function useChatSubmitFlow({
       browserTargetingEnabled: !personalBrowserActive && !automatic,
       browserSessionOpen,
       hasHiddenBrowserSession,
-      imageAttachmentCount: imageFiles.length,
+      imageAttachmentCount: carriedImages.length,
       inputValue,
       override,
       pendingBrowserLaunchMode,
       preferredBrowserPage,
       resolvePromptAgentTargets,
-      softPrefillSuggestion,
     });
     if (!messageToSend) {
       if (imageFiles.length > 0) {
@@ -389,9 +421,9 @@ export function useChatSubmitFlow({
     const submittedEditorState = override ? override.editorState : trimmed ? inputEditorState : null;
     let baseSubmitMetadata: Record<string, unknown>;
     try {
-      baseSubmitMetadata = withUserMentionMetadata(
-        override?.metadata ?? options?.metadata,
-        submittedEditorState,
+      baseSubmitMetadata = withPersonInput(
+        withUserMentionMetadata(override?.metadata ?? options?.metadata, submittedEditorState),
+        automatic,
       );
     } catch (error) {
       showStatus(error instanceof Error ? error.message : String(error), "error", 4500);
@@ -500,7 +532,20 @@ export function useChatSubmitFlow({
       queuedRuntimeOverride ??
       personalBrowserRouting.runtimeOverride ??
       sharedBrowserRouting.runtimeOverride;
+    // A browser turn runs in this chat's own tab, never on a page another chat
+    // left on screen; only a browser that cannot open one keeps the page on
+    // screen.
+    let chatBrowserTab: BrowserSessionPageTarget | null = null;
+    if (useSharedBrowserRuntime && browserLaunchMode !== "new_page") {
+      try {
+        chatBrowserTab = await resolveSharedBrowserTab?.() ?? null;
+      } catch (error) {
+        showStatus(error instanceof Error ? error.message : String(error), "error", 5000);
+        return false;
+      }
+    }
     const sharedBrowserPageTarget =
+      chatBrowserTab ??
       browserPageTarget ??
       (sharedBrowserBindingPage ? toBrowserSessionPageTarget(sharedBrowserBindingPage) : null);
     if (useSharedBrowserRuntime && !sharedBrowserPageTarget) {
@@ -522,6 +567,9 @@ export function useChatSubmitFlow({
             browserPageTarget:
               browserLaunchMode === "new_page" ? null : sharedBrowserPageTarget,
             runtimeId: submitRuntimeOverride.runtimeId,
+            // A browser turn in this chat keeps the person's OK for the
+            // sites of the cards they pressed earlier in it.
+            cardSites: pressedBrowserCardSites(activeConversationMessages, currentUserId),
           })
       : resolvedBaseSubmitMetadata;
     const queuedSubmitMetadata = {
@@ -546,7 +594,7 @@ export function useChatSubmitFlow({
         : requestedIntent;
 
     if (effectiveIntent === "queue" || effectiveIntent === "steer") {
-      if (imageFiles.length > 0) {
+      if (carriedImages.length > 0) {
         showStatus(
           effectiveIntent === "steer"
             ? "Steer currently supports text only. Remove image attachments first."
@@ -638,7 +686,7 @@ export function useChatSubmitFlow({
         showStatus(
           usePersonalBrowserRuntime
             ? "Personal Browser is still available for manual browsing, but its agent is unavailable. Retry agent control before sending this task."
-            : "Shared Browser is visible, but its agent runtime isn't ready yet. Wait for it to come up before sending this task.",
+            : "Shared Browser is visible, but the machine it runs on isn't ready yet. Send this task once it is.",
           "warning",
           5500,
           usePersonalBrowserRuntime && personalBrowserAgentSurfaceReady
@@ -724,7 +772,7 @@ export function useChatSubmitFlow({
       activeProjectId,
       allowWhileBusy: allowWhileBusy || participationBypassesBusySerialization,
       appendMessages,
-      attachedImageCount: imageFiles.length,
+      attachedImageCount: carriedImages.length,
       // Clearing is conditional on the composer still holding the text that was
       // queued — the same match performSubmit and the steer path make. Passing
       // the live composer value instead would always match itself and so wipe
@@ -798,14 +846,13 @@ export function useChatSubmitFlow({
       }
     }
 
-    const submitImageFiles = override ? [] : imageFiles;
     const invitePromptRequest = await resolvePrivateConversationInvitePrompt({
       activeConversationId,
       browserLaunchMode: shouldApplyNewBrowserLaunch ? browserLaunchMode : null,
       browserPageTarget: shouldApplyBrowserPageTarget ? browserPageTarget : null,
       controllerId,
       editorState,
-      imageFiles: submitImageFiles,
+      imageFiles: carriedImages,
       isPrivateConversation: activeConversationEntry?.visibility === "private",
       listConversationParticipants: listConversationParticipants,
       message: messageToSend,
@@ -829,14 +876,15 @@ export function useChatSubmitFlow({
       message: dispatchedMessage,
       composerMessage: messageToSend,
       editorState,
-      imageFiles: submitImageFiles,
+      imageFiles: carriedImages,
       metadata: submitMetadata,
       runtimeOverride: submitRuntimeOverride,
       expectedLaneIdle: !allowWhileBusy && !participationBypassesBusySerialization,
       automatic,
     });
     if (!sent) {
-      // An attachment upload failed and the draft is back in the composer: it
+      // An attachment upload failed, or the controller refused it because a
+      // turn engine can't take it, and the draft is back in the composer: it
       // keeps the browser page or new-page launch it was aimed at.
       return false;
     }
@@ -896,6 +944,7 @@ export function useChatSubmitFlow({
     requestRuntimeRecovery,
     resolveGroupParticipationBeforeSubmit,
     resolvePromptAgentTargets,
+    resolveSharedBrowserTab,
     runtimeControllerEnabled,
     runtimeReady,
     scrollToBottom,
@@ -907,7 +956,6 @@ export function useChatSubmitFlow({
     showStatus,
     shouldAutoScrollRef,
     skillSetupConversation,
-    softPrefillSuggestion,
     submitSendIntent,
     targetsOverlapActiveRuns,
   ]);

@@ -13,20 +13,23 @@ use serde_json::{json, Map as JsonMap, Value as JsonValue};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::time::timeout;
-use tokio_postgres::{types::Json as PgJson, GenericClient, Transaction};
+use tokio_postgres::{types::Json as PgJson, GenericClient, Row, Transaction};
 use uuid::Uuid;
 
 use crate::ai_agents;
 use crate::auth::{
     authenticate_request, bearer_token, issue_proxy_envelope, require_user_session, RequestContext,
 };
+use crate::claude_material::{claude_credential_refused, json_contains_claude_material};
 use crate::credential_keys::CredentialKeyRing;
+use crate::credential_labels::CredentialLabel;
 use crate::model_defaults::{
     default_chatgpt_model_id, default_model_for_provider, floor_own_ai_model_for_provider,
 };
+use crate::typed_sql::typed;
 use crate::{bad_request, internal_error, not_found, unauthorized, ApiError, AppState};
 
-const CREDENTIAL_KIND_CODEX_AUTH_JSON: &str = "codex_auth_json";
+pub(crate) const CREDENTIAL_KIND_CODEX_AUTH_JSON: &str = "codex_auth_json";
 const CREDENTIAL_KIND_OPENAI_API_KEY: &str = "openai_api_key";
 const PROVIDER_OPENAI: &str = "openai";
 const PROVIDER_DEEPSEEK: &str = "deepseek";
@@ -64,6 +67,12 @@ struct CreateCodexCredentialBody {
     provider: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct RenameCredentialBody {
+    #[serde(default)]
+    label: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CreateCredentialResponse {
@@ -82,13 +91,27 @@ struct MySessionResponse {
     user_id: String,
 }
 
+/// The name a new connection is saved with.
+pub(crate) enum NewCredentialLabel {
+    /// The name the person gave it, if any.
+    Given(Option<CredentialLabel>),
+    /// A ChatGPT device sign-in's, decided in the transaction that saves it
+    /// (`device_auth::chatgpt_sign_in`): the name of the sign-in it replaces
+    /// when it takes that one's place, else the numbered "ChatGPT" default.
+    ChatGptSignIn { replaces: Option<Uuid> },
+}
+
 #[derive(Debug)]
 pub(crate) struct CreatedCredential {
     pub(crate) credential_id: Uuid,
     pub(crate) kind: String,
     pub(crate) is_default: bool,
-    pub(crate) agent_id: Uuid,
-    pub(crate) agent_handle: String,
+    /// The agent made for it, by id and handle. None when it took a sign-in's
+    /// place, whose agents it took instead.
+    pub(crate) agent: Option<(Uuid, String)>,
+    /// For a ChatGPT sign-in started to replace another, what became of that
+    /// one.
+    pub(crate) replacement: Option<crate::device_auth::SignInReplacement>,
 }
 
 #[derive(Debug, Serialize)]
@@ -186,7 +209,7 @@ pub(crate) fn router() -> Router<AppState> {
         )
         .route(
             "/me/credentials/:credential_id",
-            delete(revoke_my_credential),
+            delete(revoke_my_credential).patch(rename_my_credential),
         )
         .route(
             "/internal/credentials/:credential_id",
@@ -212,12 +235,15 @@ async fn get_my_session(
     Ok((response_headers, Json(session)))
 }
 
+/// Name the person behind an interactive sign-in. Desktop's Personal Browser
+/// picks its persistent profile by this answer, so only a Supabase sign-in or
+/// a controller session gets one. A scoped token's subject is often a user id
+/// too, but the token was issued for a runtime, origin, Git remote or job,
+/// not to the person, and a service credential speaks for no one.
 fn my_session_response(
     context: RequestContext,
 ) -> Result<MySessionResponse, (StatusCode, Json<ApiError>)> {
-    let user_id = context
-        .user_id
-        .ok_or_else(|| unauthorized("user session required"))?;
+    let user_id = require_user_session(&context)?;
     Ok(MySessionResponse {
         user_id: user_id.to_string(),
     })
@@ -229,9 +255,15 @@ pub(crate) async fn insert_user_credential(
     kind: String,
     metadata: JsonValue,
     auth_json: JsonValue,
-    label: Option<String>,
+    label: NewCredentialLabel,
     make_default: Option<bool>,
 ) -> Result<CreatedCredential, (StatusCode, Json<ApiError>)> {
+    // The one sink for stored model credentials, the Codex upload and device
+    // login alike: a Claude sign-in is refused before anything is sealed.
+    if json_contains_claude_material(&auth_json) {
+        return Err(claude_credential_refused());
+    }
+
     let keys = state
         .config
         .credential_keys
@@ -248,10 +280,6 @@ pub(crate) async fn insert_user_credential(
     let (nonce_b64, ciphertext_b64) = keys.seal(&plaintext).map_err(|error| {
         internal_error(format!("failed to encrypt credential payload: {error}"))
     })?;
-
-    let label = label
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
 
     // Whether Instafy AI can run this person's turns decides an unasked
     // default. Probe the proxy before the transaction so no database
@@ -278,30 +306,73 @@ pub(crate) async fn insert_user_credential(
         .await
         .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
 
-    let default_row = transaction
-        .query_opt(
-            "select id from user_credentials where user_id = $1 and is_default = true and revoked_at is null limit 1",
-            &[&user_id],
-        )
-        .await
-        .map_err(|error| internal_error(format!("failed to check default credential: {error}")))?;
-
-    let included_ai_available = match included_ai_proxy.as_ref() {
-        Some(proxy_requirements) if default_row.is_none() => {
-            let daily_prompts_used = count_recent_managed_ai_prompts(
+    let (label, replacement) = match label {
+        NewCredentialLabel::Given(label) => (label, None),
+        NewCredentialLabel::ChatGptSignIn { replaces } => {
+            let account_id = metadata.get("account_id").and_then(JsonValue::as_str);
+            let sign_in = crate::device_auth::chatgpt_sign_in(
                 &transaction,
-                Some(user_id),
-                Utc::now() - managed_ai_prompt_window(),
+                keys,
+                user_id,
+                replaces,
+                account_id,
             )
             .await?;
-            build_managed_ai_access_response(&state.config, proxy_requirements, daily_prompts_used)
-                .available
+            (Some(sign_in.label), sign_in.replacement)
         }
-        _ => false,
     };
-    let should_default =
-        new_credential_becomes_default(make_default, default_row.is_some(), included_ai_available);
+    let label = label.as_ref().map(CredentialLabel::as_str);
+    // The live sign-in this one takes the place of, and whether it was the
+    // default; its row is locked until the commit.
+    let replaced = match replacement {
+        Some(crate::device_auth::SignInReplacement::Replaced { id, was_default }) => {
+            Some((id, was_default))
+        }
+        _ => None,
+    };
 
+    let should_default = match replaced {
+        // The default stays where it was: on the replacement exactly when the
+        // sign-in it replaces had it.
+        Some((_, was_default)) => was_default,
+        None => {
+            let default_row = transaction
+                .query_opt(
+                    "select id from user_credentials where user_id = $1 and is_default = true and revoked_at is null limit 1",
+                    &[&user_id],
+                )
+                .await
+                .map_err(|error| {
+                    internal_error(format!("failed to check default credential: {error}"))
+                })?;
+
+            let included_ai_available = match included_ai_proxy.as_ref() {
+                Some(proxy_requirements) if default_row.is_none() => {
+                    let daily_prompts_used = count_recent_managed_ai_prompts(
+                        &transaction,
+                        Some(user_id),
+                        Utc::now() - managed_ai_prompt_window(),
+                    )
+                    .await?;
+                    build_managed_ai_access_response(
+                        &state.config,
+                        proxy_requirements,
+                        daily_prompts_used,
+                    )
+                    .available
+                }
+                _ => false,
+            };
+            new_credential_becomes_default(
+                make_default,
+                default_row.is_some(),
+                included_ai_available,
+            )
+        }
+    };
+
+    // Cleared before the new one is saved as the default, so the one-default
+    // index never holds two; a replaced default is cleared here too.
     if should_default {
         transaction
             .execute(
@@ -348,18 +419,79 @@ pub(crate) async fn insert_user_credential(
         .await
         .map_err(|error| internal_error(format!("failed to insert credential: {error}")))?;
 
-    let (agent_id, agent_handle) = ai_agents::create_default_agent_for_credential(
-        &transaction,
-        user_id,
-        credential_id,
-        label.as_deref(),
-        None,
-        agent_model,
-        // New credential-seeded agents inherit reasoning effort (null) until set.
-        None,
-        &agent_provider,
-    )
-    .await?;
+    let agent = match replaced {
+        // The person's agents on the replaced sign-in go on with this one, so
+        // it gets no agent of its own, and retiring the old one, as a revoke
+        // does, finds none left to unpin.
+        Some((replaced_id, _)) => {
+            transaction
+                .execute(
+                    "update user_agents set credential_id = $3, updated_at = now()
+                     where user_id = $1 and credential_id = $2 and deleted_at is null",
+                    &[&user_id, &replaced_id, &credential_id],
+                )
+                .await
+                .map_err(|error| {
+                    internal_error(format!(
+                        "failed to move agents to the replacement credential: {error}"
+                    ))
+                })?;
+            // And their backups on it: every entry that names the replaced
+            // sign-in names this one, where it stood (crate::sign_in_room).
+            transaction
+                .execute(
+                    "update user_agents
+                        set backup_ais = (
+                                select coalesce(
+                                    jsonb_agg(
+                                        case when backup.entry = jsonb_build_object('credentialId', $2::text)
+                                             then jsonb_build_object('credentialId', $3::text)
+                                             else backup.entry
+                                        end
+                                        order by backup.position
+                                    ),
+                                    '[]'::jsonb
+                                )
+                                  from jsonb_array_elements(user_agents.backup_ais)
+                                       with ordinality as backup(entry, position)
+                            ),
+                            updated_at = now()
+                      where user_id = $1
+                        and deleted_at is null
+                        and jsonb_typeof(backup_ais) = 'array'
+                        and backup_ais @> jsonb_build_array(jsonb_build_object('credentialId', $2::text))",
+                    &[
+                        &user_id,
+                        &replaced_id.to_string(),
+                        &credential_id.to_string(),
+                    ],
+                )
+                .await
+                .map_err(|error| {
+                    internal_error(format!(
+                        "failed to move backups to the replacement credential: {error}"
+                    ))
+                })?;
+            if !retire_user_credential(&transaction, &user_id, &replaced_id).await? {
+                return Err(internal_error("the replaced credential is no longer live"));
+            }
+            None
+        }
+        None => Some(
+            ai_agents::create_default_agent_for_credential(
+                &transaction,
+                user_id,
+                credential_id,
+                label,
+                None,
+                agent_model,
+                // New credential-seeded agents inherit reasoning effort (null) until set.
+                None,
+                &agent_provider,
+            )
+            .await?,
+        ),
+    };
 
     transaction
         .commit()
@@ -370,9 +502,51 @@ pub(crate) async fn insert_user_credential(
         credential_id,
         kind,
         is_default: should_default,
-        agent_id,
-        agent_handle,
+        agent,
+        replacement,
     })
+}
+
+/// Retires one of the person's live connections: it is revoked and stops
+/// being the default, and their agents pinned to it fall back to the
+/// default, which has no backups, so their backup lists are cleared as
+/// choosing the default clears them (crate::sign_in_room). An entry naming
+/// it in another agent's backups drops out of that list as it is read. A
+/// revoke (`revoke_my_credential`) and a ChatGPT sign-in that takes a
+/// sign-in's place (`insert_user_credential`) retire one alike, the
+/// connection's row before its agents' rows. Gives whether there was one to
+/// retire.
+pub(crate) async fn retire_user_credential(
+    client: &impl GenericClient,
+    user_id: &Uuid,
+    credential_id: &Uuid,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    let updated = client
+        .execute(
+            "update user_credentials
+             set revoked_at = now(), is_default = false, updated_at = now()
+             where id = $1 and user_id = $2 and revoked_at is null",
+            &[credential_id, user_id],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to revoke credential: {error}")))?;
+    if updated == 0 {
+        return Ok(false);
+    }
+    client
+        .execute(
+            "update user_agents
+             set credential_id = null, backup_ais = '[]'::jsonb, updated_at = now()
+             where user_id = $1 and credential_id = $2 and deleted_at is null",
+            &[user_id, credential_id],
+        )
+        .await
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to disconnect agents from credential: {error}"
+            ))
+        })?;
+    Ok(true)
 }
 
 /// Why Instafy AI cannot run a turn for this person right now. Studio shows it
@@ -696,7 +870,7 @@ pub(crate) async fn ensure_managed_ai_proxy_ready(
 
     if !proxy_serves_managed(&requirements) {
         anyhow::bail!(
-            "managed AI startup check failed for {}: proxy reports requiresCredential=true; provide static proxy credentials (OPENAI_API_KEY or auth.json, with PROXY_PINNED_MODEL set to MANAGED_AI_MODEL_ID), set MANAGED_AI_OPENAI_API_KEY on the controller so proxies lease it, or disable MANAGED_AI_ENABLED",
+            "managed AI startup check failed for {}: proxy reports requiresCredential=true; set MANAGED_AI_OPENAI_API_KEY on the controller so proxies lease it, provide static proxy credentials (OPENAI_API_KEY or auth.json, with PROXY_STATIC_PLATFORM_CREDENTIALS=1 and PROXY_PINNED_MODEL set to MANAGED_AI_MODEL_ID), or disable MANAGED_AI_ENABLED",
             proxy_base_url
         );
     }
@@ -1950,13 +2124,13 @@ pub(crate) async fn load_default_credential_id(
     };
 
     let row = transaction
-        .query_opt(
+        .query_typed_opt(
             "select id
              from user_credentials
              where user_id = $1 and is_default = true and revoked_at is null
              order by updated_at desc, created_at desc
              limit 1",
-            &[&user_id],
+            typed![&user_id],
         )
         .await
         .map_err(|error| internal_error(format!("failed to load default credential: {error}")))?;
@@ -1982,6 +2156,9 @@ async fn list_my_credentials(
     Ok(Json(load_credential_list(&*connection, &user_id).await?))
 }
 
+/// The columns [`credential_list_item`] reads.
+const CREDENTIAL_LIST_COLUMNS: &str = "id, kind, label, metadata, is_default, subscription_usage, last_used_at, revoked_at, created_at, updated_at";
+
 /// The user's credentials as `GET /me/credentials` lists them. A row under
 /// the reserved managed id is not a user credential and is never listed, so
 /// no client can select it.
@@ -1992,50 +2169,140 @@ async fn load_credential_list(
     let reserved_credential_id = crate::config::managed_ai_credential_id();
     let rows = client
         .query(
-            "select id, kind, label, metadata, is_default, subscription_usage, last_used_at, revoked_at, created_at, updated_at
-             from user_credentials
-             where user_id = $1 and id <> $2
-             order by created_at desc, id desc
-             limit 200",
+            format!(
+                "select {CREDENTIAL_LIST_COLUMNS}
+                 from user_credentials
+                 where user_id = $1 and id <> $2
+                 order by created_at desc, id desc
+                 limit 200"
+            )
+            .as_str(),
             &[user_id, &reserved_credential_id],
         )
         .await
         .map_err(|error| internal_error(format!("failed to list credentials: {error}")))?;
 
-    let items = rows
-        .into_iter()
-        .map(|row| {
-            let id: Uuid = row.get("id");
-            let kind: String = row.get("kind");
-            let label: Option<String> = row.get("label");
-            let metadata: JsonValue = row.get::<_, PgJson<JsonValue>>("metadata").0;
-            let is_default: bool = row.get("is_default");
-            let subscription_usage: Option<JsonValue> = row
-                .get::<_, Option<PgJson<JsonValue>>>("subscription_usage")
-                .map(|value| value.0);
-            let last_used_at: Option<DateTime<Utc>> = row.get("last_used_at");
-            let revoked_at: Option<DateTime<Utc>> = row.get("revoked_at");
-            let created_at: DateTime<Utc> = row.get("created_at");
-            let updated_at: DateTime<Utc> = row.get("updated_at");
+    Ok(rows.iter().map(credential_list_item).collect())
+}
 
-            let default_model = credential_default_model(&kind, &metadata);
-            CredentialListItem {
-                id: id.to_string(),
-                kind,
-                label,
-                is_default,
-                metadata,
-                default_model,
-                subscription_usage,
-                last_used_at: last_used_at.map(|dt| dt.to_rfc3339()),
-                revoked_at: revoked_at.map(|dt| dt.to_rfc3339()),
-                created_at: created_at.to_rfc3339(),
-                updated_at: updated_at.to_rfc3339(),
-            }
-        })
-        .collect();
+/// One credential as `GET /me/credentials` lists it, from a row with
+/// [`CREDENTIAL_LIST_COLUMNS`].
+fn credential_list_item(row: &Row) -> CredentialListItem {
+    let id: Uuid = row.get("id");
+    let kind: String = row.get("kind");
+    let label: Option<String> = row.get("label");
+    let metadata: JsonValue = row.get::<_, PgJson<JsonValue>>("metadata").0;
+    let is_default: bool = row.get("is_default");
+    let subscription_usage: Option<JsonValue> = row
+        .get::<_, Option<PgJson<JsonValue>>>("subscription_usage")
+        .map(|value| value.0);
+    let last_used_at: Option<DateTime<Utc>> = row.get("last_used_at");
+    let revoked_at: Option<DateTime<Utc>> = row.get("revoked_at");
+    let created_at: DateTime<Utc> = row.get("created_at");
+    let updated_at: DateTime<Utc> = row.get("updated_at");
 
-    Ok(items)
+    let default_model = credential_default_model(&kind, &metadata);
+    CredentialListItem {
+        id: id.to_string(),
+        kind,
+        label,
+        is_default,
+        metadata,
+        default_model,
+        subscription_usage,
+        last_used_at: last_used_at.map(|dt| dt.to_rfc3339()),
+        revoked_at: revoked_at.map(|dt| dt.to_rfc3339()),
+        created_at: created_at.to_rfc3339(),
+        updated_at: updated_at.to_rfc3339(),
+    }
+}
+
+/// Renames one of the person's own live connections, which only they may do
+/// and only through their own session. A connection that is not theirs, is
+/// revoked, or is the reserved managed id answers like an unknown one.
+///
+/// The agent made for a connection goes by its name (its display name and
+/// its handle are made from it), so their agents pinned to it whose display
+/// name is still exactly the old name take the new one in the same
+/// transaction. An agent they named themselves keeps its name, and no handle
+/// changes, since people mention agents by them.
+async fn rename_my_credential(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(credential_id_raw): AxumPath<String>,
+    Json(body): Json<RenameCredentialBody>,
+) -> Result<Json<CredentialListItem>, (StatusCode, Json<ApiError>)> {
+    let context = authenticate_request(&state.config, &headers).await?;
+    let user_id = require_user_session(&context)?;
+    let credential_id = Uuid::from_str(credential_id_raw.trim())
+        .map_err(|_| bad_request("credentialId must be a valid UUID"))?;
+    if is_managed_ai_credential_id(&credential_id) {
+        return Err(not_found("credential not found"));
+    }
+    let label = CredentialLabel::parse(body.label.as_deref().unwrap_or_default())?;
+
+    let mut connection = state
+        .pool
+        .get()
+        .await
+        .map_err(|error| internal_error(format!("failed to get connection: {error}")))?;
+    let transaction = connection
+        .transaction()
+        .await
+        .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
+
+    // Held against another rename or a revoke until the commit, but not
+    // against the key-share lock an agent write takes for its foreign key to
+    // this row, which `for update` would block.
+    let Some(previous) = transaction
+        .query_opt(
+            "select label from user_credentials
+             where id = $1 and user_id = $2 and revoked_at is null
+             for no key update",
+            &[&credential_id, &user_id],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to load credential: {error}")))?
+    else {
+        return Err(not_found("credential not found"));
+    };
+    let previous_label: Option<String> = previous.get("label");
+
+    let renamed = transaction
+        .query_one(
+            format!(
+                "update user_credentials set label = $3, updated_at = now()
+                 where id = $1 and user_id = $2
+                 returning {CREDENTIAL_LIST_COLUMNS}"
+            )
+            .as_str(),
+            &[&credential_id, &user_id, &label.as_str()],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to rename credential: {error}")))?;
+
+    if let Some(previous_label) = previous_label.as_deref() {
+        transaction
+            .execute(
+                "update user_agents set display_name = $4, updated_at = now()
+                 where user_id = $1 and credential_id = $2 and deleted_at is null
+                   and display_name = $3",
+                &[&user_id, &credential_id, &previous_label, &label.as_str()],
+            )
+            .await
+            .map_err(|error| {
+                internal_error(format!(
+                    "failed to rename agents named after the credential: {error}"
+                ))
+            })?;
+    }
+
+    transaction
+        .commit()
+        .await
+        .map_err(|error| internal_error(format!("failed to commit credential rename: {error}")))?;
+
+    Ok(Json(credential_list_item(&renamed)))
 }
 
 async fn create_my_codex_credential(
@@ -2045,6 +2312,20 @@ async fn create_my_codex_credential(
 ) -> Result<Json<CreateCredentialResponse>, (StatusCode, Json<ApiError>)> {
     let context = authenticate_request(&state.config, &headers).await?;
     let user_id = require_user_session(&context)?;
+
+    // Refused before classification, which would otherwise answer a Claude
+    // sign-in with its own 400, or store a Claude token found where a Codex
+    // one belongs and later send it to OpenAI's refresh endpoint.
+    if json_contains_claude_material(&body.auth_json) {
+        return Err(claude_credential_refused());
+    }
+
+    // A typed name follows the rules a rename does. None, or only spaces,
+    // leaves the connection unnamed, as before.
+    let label = match body.label.as_deref().map(str::trim) {
+        Some(label) if !label.is_empty() => Some(CredentialLabel::parse(label)?),
+        _ => None,
+    };
 
     let auth_object = body
         .auth_json
@@ -2060,7 +2341,7 @@ async fn create_my_codex_credential(
         kind,
         metadata,
         body.auth_json,
-        body.label,
+        NewCredentialLabel::Given(label),
         body.make_default,
     )
     .await?;
@@ -2069,8 +2350,11 @@ async fn create_my_codex_credential(
         credential_id: created.credential_id.to_string(),
         kind: created.kind,
         is_default: created.is_default,
-        agent_id: Some(created.agent_id.to_string()),
-        agent_handle: Some(created.agent_handle),
+        agent_id: created
+            .agent
+            .as_ref()
+            .map(|(agent_id, _)| agent_id.to_string()),
+        agent_handle: created.agent.map(|(_, handle)| handle),
     }))
 }
 
@@ -2130,14 +2414,20 @@ async fn set_my_default_credential(
         .await
         .map_err(|error| internal_error(format!("failed to clear default credential: {error}")))?;
 
-    transaction
+    // Still live here too: a replacement or revoke may have retired the row
+    // since it was read above. Setting a retired row would leave no live
+    // default; refusing rolls the cleared default back as well.
+    let promoted = transaction
         .execute(
             "update user_credentials set is_default = true, updated_at = now()
-             where id = $1 and user_id = $2",
+             where id = $1 and user_id = $2 and revoked_at is null",
             &[&credential_id, &user_id],
         )
         .await
         .map_err(|error| internal_error(format!("failed to set default credential: {error}")))?;
+    if promoted == 0 {
+        return Err(not_found("credential not found"));
+    }
 
     if previous_default_provider
         .as_deref()
@@ -2251,39 +2541,24 @@ async fn revoke_my_credential(
         return Err(not_found("credential not found"));
     }
 
-    let connection = state
+    let mut connection = state
         .pool
         .get()
         .await
         .map_err(|error| internal_error(format!("failed to get connection: {error}")))?;
-
-    let updated = connection
-        .execute(
-            "update user_credentials
-             set revoked_at = now(), is_default = false, updated_at = now()
-             where id = $1 and user_id = $2 and revoked_at is null",
-            &[&credential_id, &user_id],
-        )
+    let transaction = connection
+        .transaction()
         .await
-        .map_err(|error| internal_error(format!("failed to revoke credential: {error}")))?;
+        .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
 
-    if updated == 0 {
+    if !retire_user_credential(&transaction, &user_id, &credential_id).await? {
         return Err(not_found("credential not found"));
     }
 
-    connection
-        .execute(
-            "update user_agents
-             set credential_id = null, updated_at = now()
-             where user_id = $1 and credential_id = $2 and deleted_at is null",
-            &[&user_id, &credential_id],
-        )
+    transaction
+        .commit()
         .await
-        .map_err(|error| {
-            internal_error(format!(
-                "failed to disconnect agents from credential: {error}"
-            ))
-        })?;
+        .map_err(|error| internal_error(format!("failed to commit credential revoke: {error}")))?;
 
     Ok(Json(json!({ "ok": true })))
 }
@@ -2781,7 +3056,7 @@ async fn maybe_refresh_gemini_oauth_access_token(
     ))
 }
 
-fn require_proxy_credential_lease_token(
+pub(crate) fn require_proxy_credential_lease_token(
     config: &crate::AppConfig,
     headers: &HeaderMap,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
@@ -2843,6 +3118,67 @@ fn classify_auth_json(
     Err(bad_request(
         "authJson must include tokens.access_token or OPENAI_API_KEY",
     ))
+}
+
+/// What a job's proxy grant is decided from: its row's credential, run and
+/// intent, never its payload or client metadata.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NativeSearchJob<'a> {
+    pub(crate) credential_id: Option<&'a Uuid>,
+    pub(crate) run_id: Option<&'a Uuid>,
+    pub(crate) intent: Option<&'a str>,
+}
+
+/// Whether a job's signed proxy grant lets it use the AI's own web search
+/// (`native_web_search`), at its lease and at every renewal. A person's own
+/// credential: only a live ChatGPT login, as before. A managed (Instafy AI)
+/// job: only with `MANAGED_AI_NATIVE_WEB_SEARCH` on
+/// ([`managed_job_allows_native_web_search`]).
+pub(crate) async fn job_allows_native_web_search(
+    client: &Transaction<'_>,
+    config: &crate::config::AppConfig,
+    job: NativeSearchJob<'_>,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    match job.credential_id {
+        Some(_) => credential_allows_native_web_search(client, job.credential_id).await,
+        None => Ok(managed_job_allows_native_web_search(config, job)),
+    }
+}
+
+/// A managed (Instafy AI) job: one with no credential of its own, on a run,
+/// whose intent needs the AI (the predicate its platform job record is
+/// written by), and only with `MANAGED_AI_NATIVE_WEB_SEARCH` on. The proxy
+/// serves its searches only with `PROXY_MANAGED_NATIVE_WEB_SEARCH` on too,
+/// and the runtime never turns search on in a routing step or a browser or
+/// granted turn, whatever the grant says. The switch is read again before
+/// every search (`managed_web_search`), so a job that started with search
+/// has its next search refused once the switch is off, and goes on. A job
+/// renewed after that loses the grant's search, and the runtime keeps it
+/// running.
+pub(crate) fn managed_job_allows_native_web_search(
+    config: &crate::config::AppConfig,
+    job: NativeSearchJob<'_>,
+) -> bool {
+    config.managed_ai_native_web_search
+        && job.credential_id.is_none()
+        && job.run_id.is_some()
+        && crate::dispatch::dispatch_requires_ai_access(job.intent.unwrap_or_default())
+}
+
+/// The stored kind is classified from the onboarded secret, never client metadata.
+/// The proxy additionally checks the resolved material before forwarding hosted search.
+pub(crate) async fn credential_allows_native_web_search(
+    client: &Transaction<'_>,
+    credential_id: Option<&Uuid>,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    let Some(id) = credential_id.filter(|id| !is_managed_ai_credential_id(id)) else {
+        return Ok(false);
+    };
+    let row = client.query_one(
+        "select exists(select 1 from user_credentials where id = $1 and kind = $2 and revoked_at is null)",
+        &[id, &CREDENTIAL_KIND_CODEX_AUTH_JSON],
+    ).await.map_err(|error| internal_error(format!("failed to resolve credential capabilities: {error}")))?;
+    Ok(row.get(0))
 }
 
 fn materialize_internal_credential(
@@ -3046,7 +3382,12 @@ fn augment_metadata_with_provider(
     JsonValue::Object(map)
 }
 
-fn decode_authoritative_credential_payload(
+/// Every lease, refresh and probe of a stored credential opens it here, and so
+/// does Sign in again to read an older ChatGPT sign-in's account
+/// (`device_auth::chatgpt_sign_in`). A row stored before the credential guard
+/// can hold a Claude sign-in; it is refused here, before any refresh, so it is
+/// never leased to the proxy, refreshed or probed.
+pub(crate) fn decode_authoritative_credential_payload(
     keys: &CredentialKeyRing,
     nonce_b64: &str,
     ciphertext_b64: &str,
@@ -3054,8 +3395,13 @@ fn decode_authoritative_credential_payload(
     let plaintext = keys.open(nonce_b64, ciphertext_b64).map_err(|error| {
         internal_error(format!("failed to decrypt credential payload: {error}"))
     })?;
-    serde_json::from_slice(&plaintext)
-        .map_err(|error| internal_error(format!("credential payload is not valid JSON: {error}")))
+    let payload: JsonValue = serde_json::from_slice(&plaintext).map_err(|error| {
+        internal_error(format!("credential payload is not valid JSON: {error}"))
+    })?;
+    if json_contains_claude_material(&payload) {
+        return Err(claude_credential_refused());
+    }
+    Ok(payload)
 }
 
 #[cfg(test)]
@@ -3260,6 +3606,56 @@ mod provider_metadata_tests {
             default_model_for_credential(CREDENTIAL_KIND_CODEX_AUTH_JSON, PROVIDER_OPENAI),
             default_chatgpt_model_id()
         );
+    }
+}
+
+#[cfg(test)]
+mod managed_native_search_tests {
+    use super::{managed_job_allows_native_web_search, NativeSearchJob};
+    use uuid::Uuid;
+
+    use crate::tests::build_app_config;
+
+    /// A managed (Instafy AI) job gets the AI's own web search only with the
+    /// switch on, on a run, and only for an intent that runs the AI. A job on
+    /// a person's own credential is never decided here: its live ChatGPT
+    /// login decides it, as before (`job_allows_native_web_search`).
+    #[test]
+    fn a_managed_job_gets_search_only_with_the_switch_on() {
+        let mut config = build_app_config("", "", "");
+        let run = Uuid::new_v4();
+        let credential = Uuid::new_v4();
+        let job = |credential_id, run_id, intent| NativeSearchJob {
+            credential_id,
+            run_id,
+            intent,
+        };
+        let chat = job(None, Some(&run), Some("feature"));
+        assert!(!config.managed_ai_native_web_search, "off by default");
+        assert!(!managed_job_allows_native_web_search(&config, chat));
+
+        config.managed_ai_native_web_search = true;
+        for (case, job, expected) in [
+            ("a chat turn", chat, true),
+            ("a job with no intent", job(None, Some(&run), None), true),
+            ("a job with no run", job(None, None, Some("feature")), false),
+            (
+                "a terminal command, which runs no AI",
+                job(None, Some(&run), Some("terminal_command")),
+                false,
+            ),
+            (
+                "a person's own credential",
+                job(Some(&credential), Some(&run), Some("feature")),
+                false,
+            ),
+        ] {
+            assert_eq!(
+                managed_job_allows_native_web_search(&config, job),
+                expected,
+                "{case}"
+            );
+        }
     }
 }
 
@@ -4302,9 +4698,139 @@ mod requirement_tests {
 
 #[cfg(test)]
 mod session_identity_tests {
-    use super::my_session_response;
-    use crate::auth::RequestContext;
+    use super::{my_session_response, router};
+    use crate::auth::{issue_controller_token, RequestContext};
+    use crate::tests::{
+        build_app_config, build_test_state, call_router, test_origin_private_key,
+        test_origin_public_key,
+    };
+    use crate::tokens::{mint_scoped_token, ScopedTokenRequest};
+    use axum::http::StatusCode;
+    use chrono::{Duration as ChronoDuration, Utc};
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+    use serde::Serialize;
+    use serde_json::json;
     use uuid::Uuid;
+
+    /// `build_app_config` verifies Supabase access tokens with this HS256
+    /// secret.
+    const SUPABASE_SECRET: &str = "secret";
+
+    /// An access token shaped like one Supabase Auth issues, for `role`.
+    pub(super) fn supabase_access_token(user_id: Uuid, role: &'static str) -> String {
+        #[derive(Serialize)]
+        struct Claims {
+            aud: &'static str,
+            role: &'static str,
+            sub: String,
+            session_id: String,
+            iat: i64,
+            exp: i64,
+        }
+        let now = Utc::now();
+        encode(
+            &Header::new(Algorithm::HS256),
+            &Claims {
+                aud: "authenticated",
+                role,
+                sub: user_id.to_string(),
+                session_id: Uuid::new_v4().to_string(),
+                iat: now.timestamp(),
+                exp: (now + ChronoDuration::hours(1)).timestamp(),
+            },
+            &EncodingKey::from_secret(SUPABASE_SECRET.as_bytes()),
+        )
+        .expect("sign Supabase test token")
+    }
+
+    /// A runtime token for `user_id`, like the ones runtimes, origins, Git
+    /// remotes and jobs carry: its subject is the user it acts for.
+    pub(super) fn scoped_token_for(config: &crate::config::AppConfig, user_id: Uuid) -> String {
+        let runtime_id = Uuid::new_v4();
+        mint_scoped_token(
+            config,
+            ScopedTokenRequest {
+                audience: runtime_id.to_string(),
+                subject: user_id.to_string(),
+                project_id: Uuid::new_v4().to_string(),
+                origin_id: None,
+                runtime_id: Some(runtime_id.to_string()),
+                protocol: None,
+                scopes: vec!["git.read".to_string()],
+                lease_id: None,
+                run_id: None,
+                prefer_runtime: None,
+                ttl_seconds: Some(600),
+            },
+        )
+        .expect("mint scoped token")
+        .token
+    }
+
+    /// Nothing listens on port 1: a request that reached the database would
+    /// fail with a 5xx instead of the answer each case expects.
+    fn unconnectable_pool() -> crate::config::PgPool {
+        let manager = bb8_postgres::PostgresConnectionManager::new_from_stringlike(
+            "postgresql://ignored:ignored@127.0.0.1:1/postgres",
+            crate::config::database_tls(),
+        )
+        .expect("connection manager");
+        bb8::Pool::builder().max_size(1).build_unchecked(manager)
+    }
+
+    /// Desktop's Personal Browser opens the profile named by this answer, so
+    /// it names only a signed-in person. Every credential below carries
+    /// `user_id`.
+    #[tokio::test]
+    async fn me_session_answers_only_for_an_interactive_sign_in() {
+        let config = build_app_config(
+            test_origin_private_key(),
+            test_origin_public_key(),
+            "test-origin-key",
+        );
+        let user_id = Uuid::new_v4();
+        let controller_session = issue_controller_token(&config, &user_id)
+            .expect("controller session token")
+            .token;
+        let scoped = scoped_token_for(&config, user_id);
+        let app = router().with_state(build_test_state(unconnectable_pool(), config));
+
+        let cases = [
+            (
+                "Supabase sign-in",
+                supabase_access_token(user_id, "authenticated"),
+                StatusCode::OK,
+            ),
+            ("controller session", controller_session, StatusCode::OK),
+            ("runtime token", scoped, StatusCode::UNAUTHORIZED),
+            (
+                "Supabase service token",
+                supabase_access_token(user_id, "service_role"),
+                StatusCode::UNAUTHORIZED,
+            ),
+        ];
+        for (label, token, expected) in cases {
+            let (status, body) = call_router(
+                &app,
+                Some(&format!("Bearer {token}")),
+                "GET",
+                "/me/session".to_string(),
+                None,
+            )
+            .await
+            .expect("GET /me/session");
+            assert_eq!(status, expected, "{label}: {body}");
+            if expected == StatusCode::OK {
+                assert_eq!(body, json!({ "userId": user_id.to_string() }), "{label}");
+            } else {
+                assert_eq!(
+                    body["message"],
+                    json!("interactive user session required"),
+                    "{label}: {body}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn session_response_contains_only_authenticated_user_id() {
@@ -4320,13 +4846,15 @@ mod session_identity_tests {
 
     #[test]
     fn session_response_rejects_non_user_credentials() {
+        // A service credential can carry a user id; it still speaks for no one.
         let error = my_session_response(RequestContext {
-            user_id: None,
+            user_id: Some(Uuid::new_v4()),
             is_service_role: true,
             scoped_claims: None,
         })
         .expect_err("service credentials must not select a Personal Browser profile");
         assert_eq!(error.0, axum::http::StatusCode::UNAUTHORIZED);
+        assert_eq!(error.1 .0.message, "interactive user session required");
     }
 }
 
@@ -4335,9 +4863,17 @@ mod session_identity_tests {
 pub(crate) mod reserved_id_tests;
 
 #[cfg(test)]
+#[path = "credentials_claude_material_tests.rs"]
+pub(crate) mod claude_material_tests;
+
+#[cfg(test)]
 #[path = "credentials_managed_ai_allowance_tests.rs"]
 mod managed_ai_allowance_tests;
 
 #[cfg(test)]
 #[path = "credentials_default_choice_tests.rs"]
 mod default_choice_tests;
+
+#[cfg(test)]
+#[path = "credentials_rename_tests.rs"]
+mod rename_tests;

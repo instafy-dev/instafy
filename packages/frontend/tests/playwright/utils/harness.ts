@@ -12,6 +12,7 @@ import { zipSync, strToU8 } from "fflate";
 import { sanitizeCodexSubscriptionAuthJson } from "./codexSubscriptionAuthJson.js";
 import { DEFAULT_CONTROLLER_URL, resolvePlaywrightControllerUrl } from "./controllerUrl.js";
 import { E2E_MODEL } from "./e2eModel.js";
+import { testGitEnv } from "./gitEnv.js";
 
 const DEFAULT_SUPABASE_URL = "http://127.0.0.1:54321";
 const __filename = fileURLToPath(import.meta.url);
@@ -92,14 +93,6 @@ const PLAYWRIGHT_LOGIN_MODE = (
 
 const UUID_REGEX =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
-
-type RuntimeStatusEntrySnapshot = {
-  runtimeId?: string | null;
-  displayName?: string | null;
-  status?: string | null;
-  health?: string | null;
-  isLocal?: boolean;
-};
 
 export type HostedRuntimeReadyResult = {
   runtimeId: string;
@@ -1063,11 +1056,6 @@ async function waitForSupabaseReady(page: Page, timeoutMs = 45_000) {
 
 export const resetHarness = resetSupabase;
 
-export async function readNumber(locator: import("@playwright/test").Locator) {
-  await expect.poll(async () => Number((await locator.textContent())?.trim() ?? NaN)).toBeGreaterThanOrEqual(0);
-  return Number((await locator.textContent())?.trim() ?? 0);
-}
-
 export function getSupabaseAuthHeaders(): Record<string, string> {
   const serviceRole =
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
@@ -1648,10 +1636,7 @@ function runGit(
 ): { exitCode: number; stdout: string; stderr: string } {
   const result = spawnSync("git", args, {
     cwd: options.cwd,
-    env: {
-      ...process.env,
-      GIT_TERMINAL_PROMPT: "0"
-    },
+    env: testGitEnv(),
     encoding: "utf8",
     maxBuffer: 10 * 1024 * 1024
   });
@@ -2489,7 +2474,7 @@ async function ensureWorkspaceConversationTab(page: Page): Promise<void> {
             : null;
       if (!conversationId && typeof conversationDebug.createConversation === "function") {
         conversationId = conversationDebug.createConversation({
-          title: "Conversation 1",
+          title: "New chat",
           select: true,
         });
       }
@@ -2523,27 +2508,20 @@ async function ensureWorkspaceConversationTab(page: Page): Promise<void> {
     }
   }
 
-  const openConversationMenu = async (): Promise<boolean> => {
+  const startNewChat = async (): Promise<boolean> => {
     const newConversationButton = page.getByTestId("topbar-new-conversation").or(page.getByTestId("sidebar-new-chat")).filter({ visible: true }).first();
     const visible = await newConversationButton.isVisible().catch(() => false);
     if (!visible) {
       return false;
     }
-    await newConversationButton.click().catch(() => {});
-    const popover = page.getByTestId("chat-new-chat-menu-popover");
-    const popoverVisible = await popover.isVisible().catch(() => false);
-    if (popoverVisible) {
-      await page.getByRole("button", { name: "Public chat" }).click().catch(() => {});
-      return true;
-    }
-    return false;
+    return newConversationButton.click().then(() => true, () => false);
   };
 
-  if (!(await openConversationMenu())) {
+  if (!(await startNewChat())) {
     await returnToConversation(page).catch(() => {});
     await expect(page.getByTestId("chat-input")).toBeVisible({ timeout: 30_000 });
     if (!(await hasConversationWorkspace())) {
-      await openConversationMenu();
+      await startNewChat();
     }
   }
 
@@ -3133,16 +3111,12 @@ export async function prepareStudio(
           setState?: (input: Partial<{
             activeProjectId: string;
             projects: Record<string, unknown>;
-            history: unknown[];
-            future: unknown[];
           }>) => void;
         };
       };
       runtimeWindow.__INSTAFY_STORE__?.setState?.({
         activeProjectId: "",
         projects: {},
-        history: [],
-        future: [],
       });
       runtimeWindow.__INSTAFY_ACTIVE_PROJECT_ID__ = null;
       runtimeWindow.__INSTAFY_PROJECT_INITIALIZED__ = false;
@@ -3739,47 +3713,6 @@ export async function ensureVisionModelForImagePrompts(page: Page): Promise<stri
     E2E_MODEL;
   await selectPrimaryAgentModel(page, preferred);
   return preferred;
-}
-
-export async function waitForRuntimeEntryByDisplayName(
-  page: Page,
-  matcher: RegExp | string,
-  options?: { timeoutMs?: number }
-): Promise<RuntimeStatusEntrySnapshot> {
-  const timeout = options?.timeoutMs ?? 120_000;
-  const deadline = Date.now() + timeout;
-  const isMatch =
-    typeof matcher === "string"
-      ? (name: string | null | undefined) => (name ?? "") === matcher
-      : (name: string | null | undefined) => matcher.test((name ?? "").toLowerCase());
-
-  while (Date.now() < deadline) {
-    const entry = await page.evaluate<RuntimeStatusEntrySnapshot[]>(() => {
-      const runtimeApi = window?.["__INSTAFY_RUNTIME__"];
-      if (!runtimeApi?.getSnapshot) {
-        return [];
-      }
-      const snapshot = runtimeApi.getSnapshot();
-      if (!snapshot || !Array.isArray(snapshot.runtimeStatuses)) {
-        return [];
-      }
-      return snapshot.runtimeStatuses.map((item: any) => ({
-        runtimeId: item?.runtimeId ?? item?.runtime_id ?? null,
-        displayName: item?.displayName ?? null,
-        status: item?.status ?? null,
-        health: item?.health ?? null,
-        isLocal: Boolean(item?.isLocal)
-      }));
-    });
-
-    const match = entry.find((candidate) => isMatch(candidate.displayName ?? null));
-    if (match) {
-      return match;
-    }
-    await page.waitForTimeout(500);
-  }
-
-  throw new Error("Runtime entry matching display name did not appear in time");
 }
 
 export async function markRuntimeOffline(page: Page, runtimeId: string) {
@@ -4456,31 +4389,6 @@ export async function updateTunnelStatus(
   }
 }
 
-export async function sendLocalWorkspaceHeartbeat(page: Page, deviceId?: string) {
-  const controllerUrl = resolveControllerUrl();
-  const accessToken = await resolveAuthenticatedAccessToken(page);
-  if (!controllerUrl || !accessToken) {
-    return;
-  }
-  const projectId = await resolveWorkspaceProjectId(page);
-  if (!projectId) {
-    return;
-  }
-
-  await page.context().request.post(
-    `${controllerUrl}/projects/${encodeURIComponent(projectId)}/workspaces/local/heartbeat`,
-    {
-      headers: {
-        authorization: `Bearer ${accessToken}`,
-        "content-type": "application/json"
-      },
-      data: {
-        deviceId: deviceId ?? "playwright-companion"
-      }
-    }
-  );
-}
-
 export async function unregisterLocalWorkspace(page: Page, deviceId?: string) {
   const controllerUrl = resolveControllerUrl();
   const accessToken = await resolveAuthenticatedAccessToken(page);
@@ -4608,29 +4516,6 @@ export async function writeWorkspaceFile(
         encoding: "utf-8"
       }
     ],
-    deletes: [],
-    projectId: options?.projectId ?? undefined,
-    preferRuntimeId: options?.preferRuntimeId ?? null,
-  });
-}
-
-export async function writeWorkspaceFiles(
-  page: Page,
-  files: Array<{ path: string; content: string }>,
-  options?: { projectId?: string | null; preferRuntimeId?: string | null }
-): Promise<void> {
-  const normalizedFiles = files
-    .map((file) => ({
-      path: normalizeWorkspaceRelativePath(file.path),
-      content: file.content ?? "",
-      encoding: "utf-8",
-    }))
-    .filter((file) => file.path.length > 0);
-  if (normalizedFiles.length === 0) {
-    return;
-  }
-  await applyWorkspaceChanges(page, {
-    files: normalizedFiles,
     deletes: [],
     projectId: options?.projectId ?? undefined,
     preferRuntimeId: options?.preferRuntimeId ?? null,

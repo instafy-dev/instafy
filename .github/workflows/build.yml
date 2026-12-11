@@ -348,7 +348,9 @@ jobs:
             scripts/lib/localSecret.test.mjs \
             scripts/lib/localUserTokenSecret.test.mjs \
             scripts/lib/localTunnelBroker.test.mjs \
+            scripts/lib/devStackProcesses.test.mjs \
             scripts/octo-turn-grade.test.mjs \
+            scripts/generate-octo-hatchlings.test.mjs \
             scripts/fake-rate-limit-upstream.test.mjs \
             scripts/octo-turn-release.test.mjs \
             scripts/install-skill-packs.test.mjs \
@@ -361,6 +363,58 @@ jobs:
             scripts/lib/supabaseStartMode.test.mjs \
             scripts/lib/supabaseSerialPull.test.mjs \
             scripts/check-origin-git-compat-ci.test.mjs \
+            scripts/lib/app-icon-checker.test.mjs \
+            scripts/lib/controllerTestMigrations.test.mjs \
+            scripts/lib/gitServicesImageFingerprint.test.mjs \
+            scripts/lib/localSupabaseEnv.test.mjs \
+            scripts/lib/og-image.test.mjs \
+            scripts/lib/otaReleaseHelpers.test.mjs \
+            scripts/lib/prebuiltRustBinary.test.mjs \
+            scripts/lib/privateEnvPaths.test.mjs \
+            scripts/lib/proxyCredentialMode.test.mjs \
+            scripts/lib/runtimeEnvHelpers.test.mjs \
+            scripts/lib/stackBrowserHost.test.mjs \
+            scripts/lib/supabaseEmailTemplateMounts.test.mjs \
+            scripts/mint-test-user.test.mjs \
+            scripts/release/android/browser-safe-supabase-key.test.mjs \
+            scripts/release/android/gitleaks-release-artifact.test.mjs \
+            scripts/release/android/google-play-internal.test.mjs \
+            scripts/release/android/inspect-aab.test.mjs \
+            scripts/release/android/mobile-versions.test.mjs \
+            scripts/release/android/release-refs.test.mjs \
+            scripts/release/android/trust-key.test.mjs \
+            scripts/release/android/verify-release-tag.test.mjs \
+            scripts/release/android/workflow-guard.test.mjs \
+            scripts/release/android/write-receipt.test.mjs \
+            scripts/release/downloads-worker/verify-live-feed.test.mjs \
+            scripts/release/downloads-worker/verify-wrangler-contract.test.mjs \
+            scripts/release/ios/asc.test.mjs \
+            scripts/release/ios/bind-signing.test.mjs \
+            scripts/release/ios/browser-safe-supabase-key.test.mjs \
+            scripts/release/ios/gitleaks-release-artifact.test.mjs \
+            scripts/release/ios/identity-certificate.test.mjs \
+            scripts/release/ios/inspect-native-ota.test.mjs \
+            scripts/release/ios/install-profile.test.mjs \
+            scripts/release/ios/mobile-versions.test.mjs \
+            scripts/release/ios/select-xcode.test.mjs \
+            scripts/release/ios/verify-release-tag.test.mjs \
+            scripts/release/ios/verify-trust-anchor.test.mjs \
+            scripts/release/ios/workflow-guard.test.mjs \
+            scripts/release/ios/write-receipt.test.mjs \
+            scripts/release/ota/browser-safe-config.test.mjs \
+            scripts/release/ota/gitleaks-release-artifact.test.mjs \
+            scripts/release/ota/read-committed-mobile-versions.test.mjs \
+            scripts/release/ota/shell-helpers.test.mjs \
+            scripts/release/ota/tag-state.test.mjs \
+            scripts/release/ota/validate-ota-web-archive.test.mjs \
+            scripts/release/ota/verify-public-bytes.test.mjs \
+            scripts/release/ota/verify-release-tag.test.mjs \
+            scripts/release/ota/workflow-guard.test.mjs \
+            scripts/release/ota/write-receipt.test.mjs \
+            scripts/render-ota-release-payload.test.mjs \
+            scripts/run-e2e-dev-model.test.mjs \
+            scripts/turn-relay-smoke.test.mjs \
+            scripts/check-script-tests-ci.test.mjs \
             scripts/check-supabase-migrations.test.mjs \
             scripts/test-supabase-migrations-empty-db.test.mjs \
             scripts/ensure-supabase-postgres-image.test.mjs \
@@ -577,6 +631,39 @@ jobs:
       - name: Test CLI web search and link
         run: pnpm --filter @instafy/cli exec vitest run test/web-search.spec.ts test/web-search-eval.spec.ts test/web-compare-eval.spec.ts test/web-reference-search.spec.ts test/web-link.spec.ts
 
+      - name: Test CLI MCP server
+        run: pnpm --filter @instafy/cli exec vitest run test/mcp.spec.ts
+
+      - name: Test CLI login profiles
+        run: pnpm --filter @instafy/cli exec vitest run test/login-profile.e2e.spec.ts test/runtime-env.spec.ts
+
+      - name: Test CLI space ids in request paths
+        run: pnpm --filter @instafy/cli exec vitest run test/space-id-paths.e2e.spec.ts test/agent-settings.test.ts
+
+      - name: Test CLI account and team commands
+        run: pnpm --filter @instafy/cli exec vitest run test/credentials.e2e.spec.ts test/secrets-cli.e2e.spec.ts test/team.e2e.spec.ts test/space-invite.e2e.spec.ts test/runtime-token.e2e.spec.ts test/git-credential-helper.e2e.spec.ts test/login-callback.e2e.spec.ts
+
+      - name: Test CLI chat, conversation and support commands
+        run: pnpm --filter @instafy/cli exec vitest run test/chat.e2e.spec.ts test/conversation.e2e.spec.ts test/conversation-grep.e2e.spec.ts test/history.e2e.spec.ts test/support.e2e.spec.ts
+
+      - name: Test CLI agent commands and diagnostics
+        run: pnpm --filter @instafy/cli exec vitest run test/agents.e2e.spec.ts test/agent-grade.spec.ts test/diagnostics.e2e.spec.ts test/cli-ux.e2e.spec.ts
+
+      - name: Test CLI preview server and space pages
+        run: pnpm --filter @instafy/cli exec vitest run test/preview.e2e.spec.ts test/preview-serve.spec.ts test/space-pages.spec.ts
+
+      - name: Test CLI bound site check in a browser
+        run: pnpm --filter @instafy/cli exec vitest run test/bind-check-drawn.spec.ts
+
+      - name: Test CLI space setup, providers and hardware
+        run: pnpm --filter @instafy/cli exec vitest run test/project-init.e2e.spec.ts test/project-defaults-refresh.e2e.spec.ts test/providers.e2e.spec.ts test/provider-bindings.e2e.spec.ts test/hardware.e2e.spec.ts test/recommendations.e2e.spec.ts
+
+      - name: Test CLI research settings and allowance
+        run: pnpm --filter @instafy/cli exec vitest run test/research-settings.test.ts test/web-budget.spec.ts
+
+      - name: Test CLI tunnels against local servers
+        run: pnpm --filter @instafy/cli exec vitest run test/tunnel-cli.e2e.spec.ts test/tunnel-managed.e2e.spec.ts test/tunnel-server-address.spec.ts
+
   javascript-desktop:
     name: JavaScript Desktop and runtime
     runs-on: >-
@@ -727,6 +814,23 @@ jobs:
         working-directory: packages/browser-webrtc-sender
         run: go test ./...
 
+  # Every Rust child's cargo cache key ends with a fingerprint of the compiler
+  # its "Set up stable Rust" step installed. rustup installs the newest stable,
+  # and Cargo rebuilds in full a target directory another rustc built. Keyed by
+  # the lockfiles alone, the stale entry still matched exactly, so main never
+  # saved a fresh one.
+  #
+  # Dead code and unused imports fail every Rust crate's CI. rustc counts every
+  # item a library exports as used, so the gate catches dead private and
+  # pub(crate) items but not an unused pub item a pub path exports, such as a
+  # pub fn in one of the pub modules runtime-agent's lib.rs declares; finding
+  # those still takes an audit. The check lanes check all targets: `--tests`
+  # alone builds binaries only as tests, where code that only tests call looks
+  # used. Every lane but runtime-agent's denies them through RUSTFLAGS.
+  # runtime-agent's check lane runs clippy with only those two lints denied
+  # instead: Cargo passes RUSTFLAGS to path dependencies uncapped, which would
+  # lint its Codex crates, while clippy lints only runtime-agent itself; and
+  # its test lane links with lld only while RUSTFLAGS is unset.
   rust:
     name: Rust packages
     needs:
@@ -829,6 +933,7 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
+      RUSTFLAGS: "-D dead_code -D unused_imports"
 
     steps:
       - name: Qualify isolated Rust CI runner
@@ -882,9 +987,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: Restore cargo cache without saving
         if: runner.environment == 'self-hosted' || github.ref != 'refs/heads/main'
@@ -895,7 +1005,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-controller-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-controller-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -906,11 +1016,11 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-controller-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-controller-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Check public Rust package
         run: |
-          cargo check --locked --tests --manifest-path packages/runtime-controller/Cargo.toml
+          cargo check --locked --all-targets --manifest-path packages/runtime-controller/Cargo.toml
 
   rust-check-agent:
     name: Rust check runtime agent
@@ -995,9 +1105,15 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+          rustup component add clippy
 
       - name: Restore cargo cache without saving
         if: runner.environment == 'self-hosted' || github.ref != 'refs/heads/main'
@@ -1008,7 +1124,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-agent-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-agent-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -1019,11 +1135,11 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-agent-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-agent-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Check public Rust package
         run: |
-          cargo check --locked --tests --manifest-path packages/runtime-agent/Cargo.toml
+          cargo clippy --locked --all-targets --manifest-path packages/runtime-agent/Cargo.toml -- -A clippy::all -D dead_code -D unused_imports
 
   rust-check-git:
     name: Rust check git service
@@ -1055,6 +1171,7 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
+      RUSTFLAGS: "-D dead_code -D unused_imports"
 
     steps:
       - name: Qualify isolated Rust CI runner
@@ -1108,9 +1225,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: Restore cargo cache without saving
         if: runner.environment == 'self-hosted' || github.ref != 'refs/heads/main'
@@ -1121,7 +1243,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-git-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-git-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -1132,11 +1254,11 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-git-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-git-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Check public Rust package
         run: |
-          cargo check --locked --tests --manifest-path packages/git-service/Cargo.toml
+          cargo check --locked --all-targets --manifest-path packages/git-service/Cargo.toml
 
   rust-check-provider:
     name: Rust check runtime provider
@@ -1168,6 +1290,7 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
+      RUSTFLAGS: "-D dead_code -D unused_imports"
 
     steps:
       - name: Qualify isolated Rust CI runner
@@ -1221,9 +1344,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: Restore cargo cache without saving
         if: runner.environment == 'self-hosted' || github.ref != 'refs/heads/main'
@@ -1234,7 +1362,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-provider-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-provider-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -1245,11 +1373,11 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-provider-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-provider-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Check public Rust package
         run: |
-          cargo check --locked --tests --manifest-path packages/runtime-provider-service/Cargo.toml
+          cargo check --locked --all-targets --manifest-path packages/runtime-provider-service/Cargo.toml
           cargo test --locked --manifest-path packages/runtime-provider-core/Cargo.toml
           cargo test --locked --manifest-path packages/runtime-provider-service/Cargo.toml
 
@@ -1283,6 +1411,7 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
+      RUSTFLAGS: "-D dead_code -D unused_imports"
 
     steps:
       - name: Qualify isolated Rust CI runner
@@ -1336,9 +1465,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: Restore cargo cache without saving
         if: runner.environment == 'self-hosted' || github.ref != 'refs/heads/main'
@@ -1349,7 +1483,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-tunnel-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-tunnel-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -1360,11 +1494,11 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-tunnel-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-tunnel-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Check public Rust package
         run: |
-          cargo check --locked --tests --manifest-path packages/tunnel-broker/Cargo.toml
+          cargo check --locked --all-targets --manifest-path packages/tunnel-broker/Cargo.toml
 
   # Formatting ran nowhere in CI, so main drifted out of `cargo fmt` shape and
   # every branch cut from it inherited the failure — reviewers then charged the
@@ -1551,6 +1685,7 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
+      RUSTFLAGS: "-D dead_code -D unused_imports"
 
     steps:
       - name: Qualify isolated Rust CI runner
@@ -1620,9 +1755,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       # Preserve the hosted runner's existing disk preparation. A fresh
       # self-hosted guest has its own image and must not use hosted-image paths.
@@ -1641,7 +1781,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-contracts-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-contracts-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -1652,7 +1792,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-contracts-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-contracts-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Run database-free Rust test suite
         run: |
@@ -1684,7 +1824,9 @@ jobs:
               && github.workflow_sha == github.sha
               && fromJSON(format('{{"group":"org/instafy-ci-main","labels":["self-hosted","Linux","ARM64","instafy-ci-bootstrap-{0}-{1}-{2}-public-rust-test-agent","instafy-ci-trust-main"]}}', github.repository_id, github.run_id, github.run_attempt)))
           || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    # Setup, the code-mode host build and a 17 to 21 minute suite take 24 to 30
+    # minutes; a 30-minute limit cancelled runs whose tests were still passing.
+    timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
@@ -1757,9 +1899,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       # Preserve the hosted runner's existing disk preparation. A fresh
       # self-hosted guest has its own image and must not use hosted-image paths.
@@ -1778,7 +1925,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-agent-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-agent-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -1789,7 +1936,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-agent-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-agent-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Build the Codex code-mode host
         # Code-mode-only models (gpt-6-luna, gpt-6-sol) run every tool in
@@ -1810,12 +1957,28 @@ jobs:
             export RUSTFLAGS='-C link-arg=-fuse-ld=lld'
           fi
           cargo test --manifest-path packages/runtime-agent/Cargo.toml --no-run
-          cargo test --manifest-path packages/runtime-agent/Cargo.toml --lib --test controller_client --test proxy_retry_budget -- --test-threads=1
+          cargo test --manifest-path packages/runtime-agent/Cargo.toml --lib --test controller_client --test provider_mcp --test proxy_retry_budget -- --test-threads=1
           INSTAFY_TEST_CODEX_MODEL=own-ai-default cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_retry_budget -- --test-threads=1
           INSTAFY_TEST_CODEX_MODEL=gpt-5.5 cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_retry_budget -- --test-threads=1
           cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration codex_read_reference_ -- --test-threads=1
           cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration native_compaction:: -- --test-threads=1
           cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration native_images:: -- --test-threads=1
+          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration granted_turns:: -- --test-threads=1
+          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration native_subagents:: -- --test-threads=1
+          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration browser_hand_back:: -- --test-threads=1
+          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration stopped_turn:: -- --test-threads=1
+          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration thread_mode:: -- --test-threads=1
+          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration evidence_retry:: -- --test-threads=1
+          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration reply_draft_stream:: -- --test-threads=1
+          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration page_cards:: -- --test-threads=1
+          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration codex_never_starts_claude:: -- --test-threads=1
+          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration pages_of_their_own_chats:: -- --test-threads=1
+          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration saved_change_reload:: -- --test-threads=1
+          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration turn_wrap_up:: -- --test-threads=1
+          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration client_timezone:: -- --test-threads=1
+          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test proxy_integration proxy_stream:: -- --test-threads=1
+          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test claude_code_lane --test claude_code_supervision --test claude_code_live -- --test-threads=1
+          cargo test --manifest-path packages/runtime-agent/Cargo.toml --test run_instructions
 
   rust-test-proxy:
     name: Rust test OpenAI proxy
@@ -1847,6 +2010,7 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
+      RUSTFLAGS: "-D dead_code -D unused_imports"
 
     steps:
       - name: Qualify isolated Rust CI runner
@@ -1916,9 +2080,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       # Preserve the hosted runner's existing disk preparation. A fresh
       # self-hosted guest has its own image and must not use hosted-image paths.
@@ -1937,7 +2106,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-proxy-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-proxy-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -1948,7 +2117,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-proxy-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-proxy-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Run database-free Rust test suite
         run: |
@@ -1984,6 +2153,7 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
+      RUSTFLAGS: "-D dead_code -D unused_imports"
 
     steps:
       - name: Qualify isolated Rust CI runner
@@ -2053,9 +2223,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       # Preserve the hosted runner's existing disk preparation. A fresh
       # self-hosted guest has its own image and must not use hosted-image paths.
@@ -2074,7 +2249,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-origin-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-origin-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -2085,7 +2260,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-origin-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-origin-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Run database-free Rust test suite
         run: |
@@ -2121,6 +2296,7 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
+      RUSTFLAGS: "-D dead_code -D unused_imports"
 
     steps:
       - name: Qualify isolated Rust CI runner
@@ -2190,9 +2366,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       # Preserve the hosted runner's existing disk preparation. A fresh
       # self-hosted guest has its own image and must not use hosted-image paths.
@@ -2211,7 +2392,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-git-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-git-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -2222,7 +2403,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-git-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-git-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Run database-free Rust test suite
         run: |
@@ -2258,6 +2439,7 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
+      RUSTFLAGS: "-D dead_code -D unused_imports"
 
     steps:
       - name: Qualify isolated Rust CI runner
@@ -2311,9 +2493,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: Restore cargo cache without saving
         if: runner.environment == 'self-hosted' || github.ref != 'refs/heads/main'
@@ -2324,7 +2511,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-broker-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-broker-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -2335,7 +2522,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-broker-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-broker-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Run database-free Rust test suite
         run: |

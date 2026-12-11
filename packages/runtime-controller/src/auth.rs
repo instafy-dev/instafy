@@ -74,11 +74,33 @@ pub(crate) struct RequestContext {
     pub(crate) scoped_claims: Option<runtime_contracts::AccessTokenClaims>,
 }
 
+/// Which credential `authenticate_request` accepted. A controller session
+/// token and a Supabase access token give identical contexts, so a handler
+/// that must tell them apart asks for this instead of parsing the header
+/// again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RequestCredential {
+    /// No usable `Authorization` header: absent, blank or not visible ASCII.
+    Anonymous,
+    /// `CONTROLLER_INTERNAL_TOKEN` or the Supabase service-role key.
+    ServiceSecret,
+    /// A session token this controller issued from `POST /auth/session`.
+    ControllerSession,
+    /// An access token verified against the Supabase keys.
+    Supabase,
+    /// A scoped Ed25519 token: runtime, origin, git or job.
+    Scoped,
+}
+
 /// Return the signed-in human user for account-level actions.
 ///
 /// Scoped runtime/origin tokens intentionally retain their subject so exact
 /// capability handlers can attribute work. That subject must never be treated
 /// as a reusable interactive login for `/me/*` or session-minting endpoints.
+///
+/// A controller session token passes this check exactly as a Supabase access
+/// token does, so an endpoint that starts a session must also require a
+/// Supabase credential, as `create_controller_session` does.
 pub(crate) fn require_user_session(
     context: &RequestContext,
 ) -> Result<Uuid, (StatusCode, Json<ApiError>)> {
@@ -131,17 +153,32 @@ pub(crate) async fn authenticate_request(
     config: &AppConfig,
     headers: &HeaderMap,
 ) -> Result<RequestContext, (StatusCode, Json<ApiError>)> {
+    authenticate_request_with_credential(config, headers)
+        .await
+        .map(|(context, _)| context)
+}
+
+/// Authenticate a request and say which credential did it. Each return tags
+/// the credential beside the context it builds, from the same parse of the
+/// header, so the two cannot disagree.
+async fn authenticate_request_with_credential(
+    config: &AppConfig,
+    headers: &HeaderMap,
+) -> Result<(RequestContext, RequestCredential), (StatusCode, Json<ApiError>)> {
     let Some(raw_value) = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
     else {
-        return Ok(RequestContext {
-            user_id: None,
-            is_service_role: false,
-            scoped_claims: None,
-        });
+        return Ok((
+            RequestContext {
+                user_id: None,
+                is_service_role: false,
+                scoped_claims: None,
+            },
+            RequestCredential::Anonymous,
+        ));
     };
 
     if !raw_value.starts_with("Bearer ") {
@@ -161,32 +198,41 @@ pub(crate) async fn authenticate_request(
     if let Some(internal_token) = config.controller_internal_token.as_ref() {
         if ConstantTimeEq::ct_eq(token.as_bytes(), internal_token.as_bytes()).unwrap_u8() == 1 {
             info!("controller internal token accepted via direct match");
-            return Ok(RequestContext {
-                user_id: None,
-                is_service_role: true,
-                scoped_claims: None,
-            });
+            return Ok((
+                RequestContext {
+                    user_id: None,
+                    is_service_role: true,
+                    scoped_claims: None,
+                },
+                RequestCredential::ServiceSecret,
+            ));
         }
     }
 
     if let Some(service_role_key) = config.supabase_service_role_key.as_ref() {
         if ConstantTimeEq::ct_eq(token.as_bytes(), service_role_key.as_bytes()).unwrap_u8() == 1 {
             info!("service role token accepted via direct match");
-            return Ok(RequestContext {
-                user_id: None,
-                is_service_role: true,
-                scoped_claims: None,
-            });
+            return Ok((
+                RequestContext {
+                    user_id: None,
+                    is_service_role: true,
+                    scoped_claims: None,
+                },
+                RequestCredential::ServiceSecret,
+            ));
         }
     }
 
     match decode_controller_user_token(config, &token) {
         Ok(Some(user_id)) => {
-            return Ok(RequestContext {
-                user_id: Some(user_id),
-                is_service_role: false,
-                scoped_claims: None,
-            });
+            return Ok((
+                RequestContext {
+                    user_id: Some(user_id),
+                    is_service_role: false,
+                    scoped_claims: None,
+                },
+                RequestCredential::ControllerSession,
+            ));
         }
         Ok(None) => {}
         Err(error) => return Err(error),
@@ -245,11 +291,14 @@ pub(crate) async fn authenticate_request(
                                 | "agent"
                         ) || audience == "service_role";
 
-                        return Ok(RequestContext {
-                            user_id,
-                            is_service_role,
-                            scoped_claims: None,
-                        });
+                        return Ok((
+                            RequestContext {
+                                user_id,
+                                is_service_role,
+                                scoped_claims: None,
+                            },
+                            RequestCredential::Supabase,
+                        ));
                     }
                     Err(error) => match error.kind() {
                         JwtErrorKind::ExpiredSignature => {
@@ -294,11 +343,14 @@ pub(crate) async fn authenticate_request(
     };
 
     let user_id = Uuid::from_str(claims.sub.trim()).ok();
-    Ok(RequestContext {
-        user_id,
-        is_service_role: false,
-        scoped_claims: Some(claims),
-    })
+    Ok((
+        RequestContext {
+            user_id,
+            is_service_role: false,
+            scoped_claims: Some(claims),
+        },
+        RequestCredential::Scoped,
+    ))
 }
 
 pub(crate) struct AgentToken {
@@ -508,12 +560,28 @@ pub(crate) struct ControllerSessionResponse {
     expires_at: i64,
 }
 
+/// Start a controller session from a Supabase sign-in.
+///
+/// Only a Supabase access token for a signed-in user starts one. A session
+/// token this controller issued is refused: otherwise every token could buy
+/// its own successor, and a session would never end. A session token is
+/// accepted until `USER_TOKEN_TTL_SECONDS` plus 30 seconds of leeway after it
+/// was issued, so a session ends that long after this route last accepted a
+/// Supabase access token for the user. That access token is itself accepted
+/// until 60 seconds past its expiry; the controller does not check Supabase
+/// sign-out.
 pub(crate) async fn create_controller_session(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<ControllerSessionResponse>, (StatusCode, Json<ApiError>)> {
-    let context = authenticate_request(&state.config, &headers).await?;
+    let (context, credential) =
+        authenticate_request_with_credential(&state.config, &headers).await?;
     let user_id = require_user_session(&context)?;
+    if credential != RequestCredential::Supabase {
+        return Err(unauthorized(
+            "a controller session can only be started from a Supabase access token",
+        ));
+    }
 
     let token = issue_controller_token(&state.config, &user_id)?;
 
@@ -536,10 +604,12 @@ pub(crate) fn router() -> Router<AppState> {
 pub(crate) struct ProxyJobBinding {
     pub(crate) job_id: Uuid,
     pub(crate) lease_attempt: i32,
+    pub(crate) native_web_search: bool,
 }
 
 #[derive(Serialize)]
 struct ProxyTokenClaims {
+    native_web_search: bool,
     aud: &'static str,
     iss: &'static str,
     sub: String,
@@ -590,6 +660,20 @@ fn proxy_signing_secret(config: &AppConfig) -> Option<Cow<'_, str>> {
         })
 }
 
+/// Refuses to start a controller that cannot sign proxy grants. Every model call of a runtime's
+/// job goes through the Instafy proxy on the grant this controller signs for that job and lease,
+/// and runtimes refuse a model job that came without one, so a controller without a signing
+/// secret would lease model jobs no runtime runs (docs/Self-Hosted-Runtime-Security.md).
+pub(crate) fn check_proxy_signing_secret(config: &AppConfig) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        proxy_signing_secret(config).is_some(),
+        "PROXY_SIGNING_SECRET or CONTROLLER_INTERNAL_TOKEN must be set: the controller signs the \
+         grant each model job presents to the Instafy proxy, and runtimes refuse model jobs \
+         without one"
+    );
+    Ok(())
+}
+
 /// The lowercase hex sha256 of a proxy token, as the job lease records it in
 /// `ai_usage_jobs.token_sha256_by_attempt`.
 pub(crate) fn proxy_token_sha256(token: &str) -> String {
@@ -629,6 +713,13 @@ pub(crate) fn issue_proxy_envelope(
     let exp = issued_at + ChronoDuration::seconds(config.proxy_token_ttl_seconds);
 
     let claims = ProxyTokenClaims {
+        // Only a job-bound token may carry search, and only on a lane the
+        // proxy can tell apart: a person's own credential, or the managed
+        // lane, which the proxy knows by its run id and no credential. The
+        // binding's own value comes from
+        // `credentials::job_allows_native_web_search`.
+        native_web_search: (credential_id.is_some() || run_id.is_some())
+            && job_binding.is_some_and(|binding| binding.native_web_search),
         aud: "proxy",
         iss: "runtime-controller",
         sub: format!("proxy:{}:{}", project_id, runtime_id),
@@ -660,33 +751,33 @@ pub(crate) fn issue_proxy_envelope(
 }
 
 // Nothing verifies a job token outside the tests until the managed-key
-// lease check and the settle endpoint land, hence the dead-code allowances
-// on the items below.
+// lease check and the settle endpoint land, so the items below are built only
+// for the tests.
 
 /// Leeway on a live job token's `exp`, the same as the proxy's (the
 /// `jsonwebtoken` default it validates with).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 const PROXY_JOB_TOKEN_LEEWAY_SECONDS: i64 = 60;
 
 /// How long after issue a settle may still present a job token
 /// (`MANAGED_AI_SETTLE_MAX_AGE_SECONDS`).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) const MANAGED_AI_SETTLE_MAX_AGE_SECONDS: i64 = 86_400;
 
 /// Which checks [`verify_proxy_job_token`] runs on a job token's age and
 /// binding.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProxyJobTokenMode {
     /// A managed-key lease: `exp` holds, with the proxy's leeway, the job is
     /// still leased (`agent_jobs.status = 'leased'`) to the runtime the token
-    /// names, and the token is the one the lease minted for the job's current
+    /// names, and the token was minted or renewed for the job's current
     /// attempt. Cancel, finish and requeue leave `lease_attempts` alone, so
     /// the attempt check alone would keep a finished job's token live until
     /// it expires.
     Live,
     /// A usage settle: the token was issued within
-    /// [`MANAGED_AI_SETTLE_MAX_AGE_SECONDS`] and is the one the lease minted
+    /// [`MANAGED_AI_SETTLE_MAX_AGE_SECONDS`] and was minted or renewed
     /// for the attempt it names, whatever the job's status now. `exp` is not
     /// enforced, because a queued settle may land after it, and a finished
     /// job or a requeued job's old attempt must still bill.
@@ -694,7 +785,7 @@ pub(crate) enum ProxyJobTokenMode {
 }
 
 /// Why [`verify_proxy_job_token`] refused a token.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProxyJobTokenRejection {
     /// Not a job token this controller signed, or too old for the mode: a
@@ -710,7 +801,7 @@ pub(crate) enum ProxyJobTokenRejection {
 }
 
 /// A job token that passed [`verify_proxy_job_token`].
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct VerifiedProxyJobToken {
     pub(crate) project_id: Uuid,
@@ -723,7 +814,7 @@ pub(crate) struct VerifiedProxyJobToken {
     pub(crate) token_sha256: String,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 #[derive(Deserialize)]
 struct ProxyJobTokenWireClaims {
     project_id: String,
@@ -743,7 +834,7 @@ struct ProxyJobTokenWireClaims {
 /// The signature, audience, issuer, age and job-binding claims of a job
 /// token, without the database. `now` is Unix seconds; `Live` checks `exp`
 /// against the clock `jsonwebtoken` reads.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn decode_proxy_job_token(
     config: &AppConfig,
     token: &str,
@@ -794,7 +885,7 @@ fn decode_proxy_job_token(
 
 /// Verifies a job token the proxy presents for the platform lane. Beyond the
 /// signature, audience, issuer and age that [`ProxyJobTokenMode`] sets, the
-/// token must hash to what the job lease recorded in `ai_usage_jobs`: in
+/// token must hash to a recorded initial or renewed grant: in
 /// `Live` for the current attempt of a job still leased to the token's
 /// runtime, in `Settle` for the attempt the token names. So even a holder of
 /// the signing secret can use only tokens the controller minted for that job
@@ -808,7 +899,7 @@ fn decode_proxy_job_token(
 ///   [`VerifiedProxyJobToken`], never from the report body.
 ///
 /// The outer error is a database failure; the inner result is the verdict.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) async fn verify_proxy_job_token(
     client: &impl tokio_postgres::GenericClient,
     config: &AppConfig,
@@ -825,7 +916,13 @@ pub(crate) async fn verify_proxy_job_token(
     let row = client
         .query_opt(
             "select t.token_sha256_by_attempt ->> $2 as own_sha256,
-                    t.token_sha256_by_attempt ->> j.lease_attempts::text as current_sha256,
+                    j.lease_attempts as current_attempt,
+                    exists (
+                        select 1 from ai_usage_job_proxy_tokens renewed
+                        where renewed.job_id = t.job_id
+                          and renewed.lease_attempt::text = $2
+                          and renewed.token_sha256 = $4
+                    ) as renewed_token,
                     coalesce(
                         j.status = 'leased' and j.leased_by_runtime_id = $3,
                         false
@@ -837,19 +934,26 @@ pub(crate) async fn verify_proxy_job_token(
                 &verified.job_id,
                 &verified.lease_attempt.to_string(),
                 &verified.runtime_id,
+                &verified.token_sha256,
             ],
         )
         .await
         .map_err(|error| internal_error(format!("failed to load job token binding: {error}")))?;
-    let bound_sha256: Option<String> = row.and_then(|row| match mode {
-        ProxyJobTokenMode::Live if row.get::<_, bool>("leased_to_token_runtime") => {
-            row.get("current_sha256")
+    let bound = row.is_some_and(|row| {
+        if mode == ProxyJobTokenMode::Live
+            && (!row.get::<_, bool>("leased_to_token_runtime")
+                || row.get::<_, i32>("current_attempt") != verified.lease_attempt)
+        {
+            return false;
         }
-        ProxyJobTokenMode::Live => None,
-        ProxyJobTokenMode::Settle => row.get("own_sha256"),
+        // Live already required this attempt to be current; settlement can
+        // still use the recorded grant of an older attempt.
+        let bound_sha256: Option<String> = row.get("own_sha256");
+        row.get::<_, bool>("renewed_token")
+            || bound_sha256.is_some_and(|bound| {
+                bool::from(bound.as_bytes().ct_eq(verified.token_sha256.as_bytes()))
+            })
     });
-    let bound = bound_sha256
-        .is_some_and(|bound| bool::from(bound.as_bytes().ct_eq(verified.token_sha256.as_bytes())));
     if !bound {
         return Ok(Err(ProxyJobTokenRejection::Unbound));
     }
@@ -966,7 +1070,6 @@ mod tests {
             browser_profile_persist_project_ids: vec![],
             browser_profile_snapshot_secs: 30,
             hosted_browser_host: Default::default(),
-            progress_callback_secret: None,
             git_remote_base_url: None,
             git_remote_public_base_url: None,
             git_shards: vec![],
@@ -998,6 +1101,9 @@ mod tests {
                 DEFAULT_MANAGED_AI_CACHED_INPUT_USD_MICROS_PER_1K,
             managed_ai_output_usd_micros_per_1k: DEFAULT_MANAGED_AI_OUTPUT_USD_MICROS_PER_1K,
             managed_ai_startup_check: true,
+            managed_ai_web_search_usd_micros_per_search:
+                crate::model_defaults::DEFAULT_MANAGED_AI_WEB_SEARCH_USD_MICROS_PER_SEARCH,
+            managed_ai_native_web_search: false,
             managed_ai_openai_api_key: None,
             tunnel_broker_hook_secret: None,
             git_event_hook_secret: None,
@@ -1008,6 +1114,8 @@ mod tests {
             strict_mode: false,
             dev_isolation_mode: false,
             dev_mode: false,
+            device_grants: Default::default(),
+            claude_code_lane: Default::default(),
             runtime_idle_release_seconds: 150,
             runtime_idle_stop_seconds: 1800,
             runtime_limit_reclaim_idle_seconds: 120,
@@ -1083,6 +1191,44 @@ mod tests {
         );
     }
 
+    /// A controller that could sign no proxy grant would lease model jobs that no runtime runs:
+    /// it refuses to start, in development too. Either secret signs, and blank is unset.
+    #[test]
+    fn a_controller_that_cannot_sign_proxy_grants_refuses_to_start() {
+        for dev_mode in [false, true] {
+            let mut config = base_app_config();
+            config.dev_mode = dev_mode;
+            let error = check_proxy_signing_secret(&config)
+                .expect_err("no secret to sign grants with")
+                .to_string();
+            assert!(
+                error.starts_with("PROXY_SIGNING_SECRET or CONTROLLER_INTERNAL_TOKEN must be set"),
+                "{error}"
+            );
+            config.proxy_signing_secret = Some(" \t".to_string());
+            config.controller_internal_token = Some(String::new());
+            assert!(check_proxy_signing_secret(&config).is_err());
+            assert!(issue_proxy_envelope(
+                &config,
+                &Uuid::new_v4(),
+                &Uuid::new_v4(),
+                Some(&Uuid::new_v4()),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .is_none());
+
+            config.controller_internal_token = Some("internal-token".to_string());
+            check_proxy_signing_secret(&config).expect("the internal token signs grants");
+            config.controller_internal_token = None;
+            config.proxy_signing_secret = Some("proxy-secret".to_string());
+            check_proxy_signing_secret(&config).expect("the signing secret signs grants");
+        }
+    }
+
     fn proxy_token_claims(config: &AppConfig, token: &str) -> serde_json::Value {
         let secret = proxy_signing_secret(config).expect("proxy signing secret");
         let mut validation = Validation::new(Algorithm::HS256);
@@ -1126,6 +1272,7 @@ mod tests {
             &issue(Some(ProxyJobBinding {
                 job_id,
                 lease_attempt: 3,
+                native_web_search: false,
             })),
         );
         assert_eq!(bound["job_id"], json!(job_id.to_string()));
@@ -1142,6 +1289,57 @@ mod tests {
     }
 
     #[test]
+    fn native_search_claim_needs_a_job_grant_on_an_own_credential_or_the_managed_lane() {
+        let mut config = base_app_config();
+        config.proxy_signing_secret = Some("proxy-secret".to_string());
+        let project = Uuid::new_v4();
+        let runtime = Uuid::new_v4();
+        let credential = Uuid::new_v4();
+        let run = Uuid::new_v4();
+        let binding = ProxyJobBinding {
+            job_id: Uuid::new_v4(),
+            lease_attempt: 1,
+            native_web_search: true,
+        };
+        let refused = ProxyJobBinding {
+            native_web_search: false,
+            ..binding
+        };
+        for (run_id, credential_id, job, expected) in [
+            // A person's own credential, as before.
+            (None, Some(&credential), Some(binding), true),
+            (Some(&run), Some(&credential), Some(binding), true),
+            (None, None, Some(binding), false),
+            (Some(&run), Some(&credential), Some(refused), false),
+            (Some(&run), Some(&credential), None, false),
+            (None, None, None, false),
+            // The managed lane: a job on a run with no credential of its own
+            // carries the grant it was given, and only that.
+            (Some(&run), None, Some(binding), true),
+            (Some(&run), None, Some(refused), false),
+            (Some(&run), None, None, false),
+        ] {
+            let envelope = issue_proxy_envelope(
+                &config,
+                &project,
+                &runtime,
+                run_id,
+                credential_id,
+                job,
+                None,
+                None,
+                None,
+            )
+            .expect("proxy envelope");
+            assert_eq!(
+                proxy_token_claims(&config, &envelope.token)["native_web_search"],
+                json!(expected),
+                "run {run_id:?}, credential {credential_id:?}, binding {job:?}"
+            );
+        }
+    }
+
+    #[test]
     fn proxy_token_sha256_is_lowercase_hex_of_the_token_bytes() {
         assert_eq!(
             proxy_token_sha256("abc"),
@@ -1152,6 +1350,7 @@ mod tests {
     /// A job token with the given issue time, signed with `config`'s secret.
     fn job_token_issued_at(config: &AppConfig, issued_at: i64, exp: i64) -> String {
         let claims = ProxyTokenClaims {
+            native_web_search: false,
             aud: "proxy",
             iss: "runtime-controller",
             sub: "proxy:project:runtime".to_string(),
@@ -2136,6 +2335,237 @@ mod tests {
         assert_eq!(context.user_id, Some(user_id));
         assert!(context.scoped_claims.is_some());
         assert!(require_user_session(&context).is_err());
+    }
+
+    const SESSION_NEEDS_SUPABASE: &str =
+        "a controller session can only be started from a Supabase access token";
+
+    fn scoped_test_token(config: &AppConfig, user_id: Uuid) -> String {
+        let runtime_id = Uuid::new_v4();
+        crate::tokens::mint_scoped_token(
+            config,
+            ScopedTokenRequest {
+                audience: runtime_id.to_string(),
+                subject: user_id.to_string(),
+                project_id: Uuid::new_v4().to_string(),
+                origin_id: None,
+                runtime_id: Some(runtime_id.to_string()),
+                protocol: None,
+                scopes: vec!["prompt.execute".to_string()],
+                lease_id: None,
+                run_id: None,
+                prefer_runtime: None,
+                ttl_seconds: Some(600),
+            },
+        )
+        .expect("mint scoped token")
+        .token
+    }
+
+    /// Nothing listens on port 1: a route that reached the database would
+    /// fail with a 5xx instead of the answer each case expects.
+    fn unconnectable_pool() -> crate::config::PgPool {
+        let manager = bb8_postgres::PostgresConnectionManager::new_from_stringlike(
+            "postgresql://ignored:ignored@127.0.0.1:1/postgres",
+            crate::config::database_tls(),
+        )
+        .expect("connection manager");
+        bb8::Pool::builder().max_size(1).build_unchecked(manager)
+    }
+
+    /// An access token shaped like one Supabase Auth issues to a signed-in
+    /// user. It carries every claim a controller session token has, `iat` and
+    /// `session_id` included, so only its audience tells the two apart.
+    fn supabase_sign_in_token(user_id: Uuid) -> String {
+        #[derive(Serialize)]
+        struct SignInClaims {
+            aud: &'static str,
+            role: &'static str,
+            sub: String,
+            session_id: String,
+            iat: i64,
+            exp: i64,
+        }
+        let now = Utc::now();
+        encode(
+            &Header::new(Algorithm::HS256),
+            &SignInClaims {
+                aud: "authenticated",
+                role: "authenticated",
+                sub: user_id.to_string(),
+                session_id: Uuid::new_v4().to_string(),
+                iat: now.timestamp(),
+                exp: (now + ChronoDuration::hours(1)).timestamp(),
+            },
+            &EncodingKey::from_secret(TEST_SUPABASE_SECRET.as_bytes()),
+        )
+        .expect("sign Supabase sign-in test token")
+    }
+
+    async fn post_auth_session(
+        app: &Router,
+        bearer: Option<&str>,
+    ) -> (StatusCode, serde_json::Value) {
+        let authorization = bearer.map(|bearer| format!("Bearer {bearer}"));
+        crate::tests::call_router(
+            app,
+            authorization.as_deref(),
+            "POST",
+            "/auth/session".to_string(),
+            None,
+        )
+        .await
+        .expect("POST /auth/session")
+    }
+
+    #[tokio::test]
+    async fn authenticate_request_records_which_credential_it_accepted() {
+        let mut config = base_app_config();
+        config.controller_internal_token = Some("internal-token".to_string());
+        config.supabase_service_role_key = Some("service-role-key".to_string());
+        let user_id = Uuid::new_v4();
+        let controller_token = issue_controller_token(&config, &user_id)
+            .expect("controller token")
+            .token;
+        // This config signs controller tokens with the Supabase HS256 secret,
+        // so only the audience tells these two tokens apart.
+        let supabase_token = supabase_sign_in_token(user_id);
+        let mut controller_rules_but_supabase_audience = Validation::new(Algorithm::HS256);
+        controller_rules_but_supabase_audience.set_audience(&["authenticated"]);
+        decode::<UserTokenClaims>(
+            &supabase_token,
+            &DecodingKey::from_secret(config.user_token_secret.as_bytes()),
+            &controller_rules_but_supabase_audience,
+        )
+        .expect("the sign-in token differs from a session token only in its audience");
+
+        let cases = [
+            (None, RequestCredential::Anonymous),
+            (
+                Some("internal-token".to_string()),
+                RequestCredential::ServiceSecret,
+            ),
+            (
+                Some("service-role-key".to_string()),
+                RequestCredential::ServiceSecret,
+            ),
+            (
+                Some(controller_token.clone()),
+                RequestCredential::ControllerSession,
+            ),
+            // The header parser strips every leading "Bearer ", and the tag
+            // comes from that same parse.
+            (
+                Some(format!("Bearer {controller_token}")),
+                RequestCredential::ControllerSession,
+            ),
+            (Some(supabase_token), RequestCredential::Supabase),
+            (
+                Some(scoped_test_token(&config, user_id)),
+                RequestCredential::Scoped,
+            ),
+        ];
+        for (bearer, expected) in cases {
+            let headers = bearer.as_deref().map(header_with_token).unwrap_or_default();
+            let (_, credential) = authenticate_request_with_credential(&config, &headers)
+                .await
+                .expect("credential accepted");
+            assert_eq!(credential, expected, "bearer {bearer:?}");
+        }
+    }
+
+    /// A controller session token must not buy its own successor, or a
+    /// session would never end. Supabase sign-ins (here through the HS256
+    /// secret) keep starting sessions, and every caller refused before is
+    /// refused as before.
+    #[tokio::test]
+    async fn auth_session_starts_only_from_a_supabase_sign_in() {
+        let mut config = base_app_config();
+        config.controller_internal_token = Some("internal-token".to_string());
+        config.supabase_service_role_key = Some("service-role-key".to_string());
+        let state = crate::tests::build_test_state(unconnectable_pool(), config);
+        let app = router().with_state(state.clone());
+        let user_id = Uuid::new_v4();
+
+        let supabase_token = supabase_sign_in_token(user_id);
+        let (status, body) = post_auth_session(&app, Some(&supabase_token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["tokenType"], json!("bearer"));
+        assert_eq!(body["expiresIn"], json!(900));
+        assert!(body["expiresAt"].is_i64(), "{body}");
+        let session_token = body["token"].as_str().expect("session token").to_string();
+
+        // The session still signs its user in on every other route.
+        let context = authenticate_request(&state.config, &header_with_token(&session_token))
+            .await
+            .expect("session token accepted");
+        assert_eq!(require_user_session(&context).ok(), Some(user_id));
+
+        // But no controller session token renews, however the header spells
+        // it and whoever it belongs to.
+        let another_users_session = issue_controller_token(&state.config, &Uuid::new_v4())
+            .expect("controller token")
+            .token;
+        for bearer in [
+            session_token.clone(),
+            format!("Bearer {session_token}"),
+            another_users_session,
+        ] {
+            let (status, body) = post_auth_session(&app, Some(&bearer)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+            assert_eq!(body, json!({ "message": SESSION_NEEDS_SUPABASE }));
+        }
+
+        let supabase_service_token = mint_access_token(
+            TEST_SUPABASE_SECRET,
+            "service_role",
+            "service_role",
+            None,
+            None,
+        );
+        for bearer in [
+            "internal-token".to_string(),
+            "service-role-key".to_string(),
+            supabase_service_token,
+            scoped_test_token(&state.config, user_id),
+        ] {
+            let (status, body) = post_auth_session(&app, Some(&bearer)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+            assert_eq!(
+                body,
+                json!({ "message": "interactive user session required" })
+            );
+        }
+        let (status, body) = post_auth_session(&app, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(body, json!({ "message": "user session required" }));
+
+        assert_eq!(crate::tests::pool_gets(&state.pool), 0);
+    }
+
+    /// Hosted Supabase signs with ES256 keys, not the HS256 fallback.
+    #[tokio::test]
+    async fn auth_session_starts_from_an_es256_sign_in_but_not_from_its_own_token() {
+        let key = TestEcKey::generate("hosted-signing-key");
+        let mut config = base_app_config();
+        config.supabase_jwks = jwks::SupabaseJwksCache::new(key_set(&[&key]));
+        let state = crate::tests::build_test_state(unconnectable_pool(), config);
+        let app = router().with_state(state.clone());
+        let user_id = Uuid::new_v4();
+
+        let (status, body) = post_auth_session(&app, Some(&key.mint(user_id))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let session_token = body["token"].as_str().expect("session token").to_string();
+        let context = authenticate_request(&state.config, &header_with_token(&session_token))
+            .await
+            .expect("session token accepted");
+        assert_eq!(require_user_session(&context).ok(), Some(user_id));
+
+        let (status, body) = post_auth_session(&app, Some(&session_token)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(body, json!({ "message": SESSION_NEEDS_SUPABASE }));
+
+        assert_eq!(crate::tests::pool_gets(&state.pool), 0);
     }
 
     #[test]

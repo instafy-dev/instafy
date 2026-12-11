@@ -1,10 +1,10 @@
 # Instafy Studio Docs
 
-These docs reflect the current product scope: a chat-first filesystem workspace with credits and billing. Preview/publish/custom domains are intentionally out of scope right now.
+These docs reflect the current product scope: a chat-first filesystem workspace with credits and billing, plus private site previews where an operator turns them on. Publishing and custom domains are intentionally out of scope right now.
 
 ## Maps
 - Product overview: `docs/Product.md`
-- Brand colors, logo variants, and asset rules: `docs/Brand.md`
+- Brand colors, logo variants, faces (every AI a rounded square, every person a circle), and asset rules: `docs/Brand.md`
 - Scheduled automations and quiet runs: `docs/Automations.md`
 - On-demand space review and remembered recommendations: `docs/Space-Review.md`
 - Scoped search, message excerpts and exact-message navigation: [Studio search](Studio-Search.md)
@@ -12,7 +12,7 @@ These docs reflect the current product scope: a chat-first filesystem workspace 
 - Responsive settings navigation and form surfaces: [Settings UI](Settings-UI.md)
 - Runtime architecture: `docs/Architecture.md`
 - Runtime pooling plan (shared vs dedicated): `docs/runtime-plan-shared-vs-dedicated.md`
-- Git-canonical storage, the stateless hosted workspace gateway, and retiring the working copies older gateways kept: `docs/Git-Service.md`
+- Git-canonical storage and the stateless hosted workspace gateway: `docs/Git-Service.md`
 - Chat attachments in private Storage and their delivery to runtimes: [Chat attachments](Chat-Attachments.md)
 - Sharing, invitations, roles, and device handoff: `docs/Sharing-Permissions.md`
 - Multi-human + Octo participation: `docs/Group-Conversation-Participation.md`
@@ -44,6 +44,7 @@ These docs reflect the current product scope: a chat-first filesystem workspace 
 - Personal Browser desktop architecture and security boundary: `docs/Personal-Browser.md`
 - Local tab sharing, human control and independent Explore: `docs/Local-Browser-Sharing.md`
 - Private self-hosted ownership and future Team runtime boundary: `docs/Self-Hosted-Runtime-Security.md`
+- Local-engine turns, one @octo turn that a person's own Claude Code carries out on their own computer (the design and what was built; off until its last phase turns it on): [Local-engine turns](Local-Engine-Turns.md)
 - Space bootstrap template (seeded into new workspaces): `packages/runtime-agent/assets/instafy/INSTAFY.md`
 
 ## Debugging Entry Points

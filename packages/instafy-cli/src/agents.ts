@@ -1,13 +1,12 @@
 import kleur from "kleur";
 import { requestControllerApiJson } from "./api.js";
 import { conversationIdFromEnvironment } from "./conversations.js";
-import { findProjectManifest } from "./project-manifest.js";
+import { resolveSpaceId } from "./space-id.js";
 
 type AgentCommonOptions = {
   project?: string;
   controllerUrl?: string;
   accessToken?: string;
-  serviceToken?: string;
   json?: boolean;
 };
 
@@ -126,29 +125,9 @@ function trimOrNull(value: string | undefined | null): string | null {
 }
 
 function resolveProjectId(rawProject: string | undefined): string {
-  const explicit = trimOrNull(rawProject);
-  if (explicit) {
-    return explicit;
-  }
-
-  const fromEnv =
-    trimOrNull(process.env["SPACE_ID"]) ??
-    trimOrNull(process.env["INSTAFY_SPACE_ID"]) ??
-    trimOrNull(process.env["PROJECT_ID"]) ??
-    trimOrNull(process.env["INSTAFY_PROJECT_ID"]);
-  if (fromEnv) {
-    return fromEnv;
-  }
-
-  const manifest = findProjectManifest(process.cwd()).manifest;
-  const fromManifest = trimOrNull(manifest?.spaceId);
-  if (fromManifest) {
-    return fromManifest;
-  }
-
-  throw new Error(
-    "No space configured. Pass --space, set SPACE_ID, or run `instafy space init`.",
-  );
+  return resolveSpaceId(rawProject, {
+    missing: "No space configured. Pass --space, set SPACE_ID, or run `instafy space init`.",
+  });
 }
 
 function normalizeLimit(value: number | undefined): number {
@@ -241,7 +220,6 @@ export async function agentsList(options: AgentListOptions): Promise<void> {
     query: [`projectId=${projectId}`],
     controllerUrl: options.controllerUrl,
     accessToken: options.accessToken,
-    serviceToken: options.serviceToken,
   });
 
   if (options.json) {
@@ -300,7 +278,6 @@ export async function agentSettings(options: AgentSettingsOptions): Promise<void
     path: `/projects/${encodeURIComponent(projectId)}/multi-agent-settings`,
     controllerUrl: options.controllerUrl,
     accessToken: options.accessToken,
-    serviceToken: options.serviceToken,
   };
   let settings = await requestControllerApiJson<ControllerAgentSettings>({ ...request, method: "GET" });
   if ((options.interactive || Object.keys(patch).length) && !settings.canManage) {
@@ -375,7 +352,6 @@ export async function agentContextsList(options: AgentContextListOptions): Promi
     query: buildContextQuery(options),
     controllerUrl: options.controllerUrl,
     accessToken: options.accessToken,
-    serviceToken: options.serviceToken,
   });
 
   if (options.json) {
@@ -417,7 +393,6 @@ export async function agentContextPut(options: AgentContextPutOptions): Promise<
     path: `/projects/${encodeURIComponent(projectId)}/agent-contexts`,
     controllerUrl: options.controllerUrl,
     accessToken: options.accessToken,
-    serviceToken: options.serviceToken,
     jsonBody: {
       agent,
       agentId,
@@ -459,7 +434,6 @@ export async function agentPlanGroupStatus(
     path: `/agent/plan-groups/${encodeURIComponent(groupId)}/status`,
     controllerUrl: options.controllerUrl,
     accessToken: options.accessToken,
-    serviceToken: options.serviceToken,
   });
 
   if (options.json) {
@@ -518,7 +492,6 @@ export async function agentJobsCancel(options: AgentJobsCancelOptions): Promise<
       : `/jobs/${encodeURIComponent(jobId as string)}/cancel`,
     controllerUrl: options.controllerUrl,
     accessToken: options.accessToken,
-    serviceToken: options.serviceToken,
     jsonBody: reason ? { reason } : {},
   });
 

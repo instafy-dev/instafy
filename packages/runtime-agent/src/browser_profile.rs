@@ -558,6 +558,17 @@ fn stat_reports_zombie(stat: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether a failed `/proc/<pid>/...` read means the process is gone: its entry
+/// no longer exists (ENOENT), or it was reaped between opening the file and
+/// reading it, which Linux reports as ESRCH ("No such process").
+pub fn proc_read_reports_exit(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ESRCH) {
+        return true;
+    }
+    error.kind() == std::io::ErrorKind::NotFound
+}
+
 /// Ask Chromium to shut down *gracefully* over CDP so it flushes its stores to
 /// disk before we snapshot. This matters: a bare SIGTERM does NOT flush
 /// Chromium's cookie store (cookies are batched and committed on a ~30s timer or
@@ -680,7 +691,8 @@ async fn chromium_process_identity(pid: i32) -> Result<Option<ChromiumProcessIde
     #[cfg(target_os = "linux")]
     match tokio::fs::read_to_string(format!("/proc/{pid}/stat")).await {
         Ok(stat) => return parse_chromium_process_identity(&stat).map(Some),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        // Gone, or reaped mid-read: the signal-0 probe below confirms it.
+        Err(error) if proc_read_reports_exit(&error) => {}
         Err(error) => return Err(error).context("cannot inspect Chromium process"),
     }
     #[cfg(target_os = "linux")]
@@ -841,7 +853,11 @@ fn pack_profile_with_limits(profile_dir: &Path, limits: ProfileArchiveLimits) ->
     let mut wrote_any = false;
     {
         let mut zip = ZipWriter::new(&mut output);
-        let options = FileOptions::<()>::default().compression_method(CompressionMethod::Deflated);
+        // Snapshot equality compares archive bytes, so the time of packing must not
+        // change them. ZIP's `time` feature can be enabled by another dependency.
+        let options = FileOptions::<()>::default()
+            .compression_method(CompressionMethod::Deflated)
+            .last_modified_time(zip::DateTime::default());
 
         for relative in PROFILE_FILE_ALLOWLIST {
             let absolute = profile_dir.join(relative);
@@ -1061,6 +1077,11 @@ fn validate_profile_archive(
             limits.entries
         );
     }
+    // zip keeps only the last entry for a repeated name, so `seen` below cannot catch exact
+    // duplicates, and it reads local headers without comparing them to the central directory.
+    archive
+        .validate_header_consistency()
+        .context("invalid browser profile archive")?;
 
     let mut validated = Vec::with_capacity(archive.len());
     let mut seen = HashSet::with_capacity(archive.len());
@@ -1069,7 +1090,10 @@ fn validate_profile_archive(
         let entry = archive
             .by_index(archive_index)
             .with_context(|| format!("failed to read archive entry {archive_index}"))?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .with_context(|| format!("failed to read archive entry {archive_index}"))?
+            .into_owned();
         let relative = safe_relative_path(&name)
             .with_context(|| format!("unsafe browser profile archive path {name:?}"))?;
         if !seen.insert(relative.clone()) {
@@ -1388,6 +1412,37 @@ mod tests {
         let parsed = parse_chromium_process_identity(&stat).unwrap();
         assert_eq!(parsed.start_ticks, 42);
         assert!(parsed.zombie);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_proc_read_racing_the_exit_counts_as_exited() {
+        // ENOENT: the entry is gone. ESRCH: reaped between open and read, which
+        // failed the Shared Browser profile lifecycle test on main (65538c8f).
+        assert!(proc_read_reports_exit(&std::io::Error::from(
+            std::io::ErrorKind::NotFound
+        )));
+        assert!(proc_read_reports_exit(&std::io::Error::from_raw_os_error(
+            libc::ENOENT
+        )));
+        assert!(proc_read_reports_exit(&std::io::Error::from_raw_os_error(
+            libc::ESRCH
+        )));
+        for other in [libc::EACCES, libc::EPERM, libc::EIO, libc::EINVAL] {
+            assert!(
+                !proc_read_reports_exit(&std::io::Error::from_raw_os_error(other)),
+                "errno {other} must not read as an exit"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_reaped_chromium_process_reads_as_stopped() {
+        let mut child = tokio::process::Command::new("true").spawn().unwrap();
+        let pid = i32::try_from(child.id().unwrap()).unwrap();
+        child.wait().await.unwrap();
+        assert!(chromium_process_identity(pid).await.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -1816,6 +1871,34 @@ mod tests {
         zip.finish().expect("finish test ZIP").into_inner()
     }
 
+    /// zip will not write a repeated name or a local header that disagrees with the central
+    /// directory, so tests write a same-length stand-in and patch it: in both of its places,
+    /// or only in the local header, which comes first.
+    fn patch_member_name(
+        archive: &[u8],
+        from: &[u8],
+        to: &[u8],
+        local_header_only: bool,
+    ) -> Vec<u8> {
+        assert_eq!(from.len(), to.len(), "a patched name must keep its length");
+        let offsets: Vec<usize> = archive
+            .windows(from.len())
+            .enumerate()
+            .filter_map(|(offset, window)| (window == from).then_some(offset))
+            .collect();
+        assert_eq!(
+            offsets.len(),
+            2,
+            "{} must appear in one local header and the central directory",
+            String::from_utf8_lossy(from)
+        );
+        let mut patched = archive.to_vec();
+        for offset in &offsets[..if local_header_only { 1 } else { 2 }] {
+            patched[*offset..*offset + to.len()].copy_from_slice(to);
+        }
+        patched
+    }
+
     #[test]
     fn safe_relative_path_rejects_traversal_and_absolute() {
         assert!(safe_relative_path("Default/Cookies").is_some());
@@ -1906,6 +1989,54 @@ mod tests {
     }
 
     #[test]
+    fn restore_rejects_symlink_entries() {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        zip.add_symlink(
+            "Default/Cookies",
+            "/etc/passwd",
+            FileOptions::<()>::default(),
+        )
+        .expect("add test symlink");
+        let packed = zip.finish().expect("finish test ZIP").into_inner();
+
+        let restore = tempfile::tempdir().expect("restore tempdir");
+        let error = unpack_profile(&packed, restore.path())
+            .expect_err("an allowlisted path stored as a symlink must be rejected");
+        assert!(error.to_string().contains("symlink entry"), "{error:#}");
+        assert!(!restore.path().join("Default").exists());
+    }
+
+    #[test]
+    fn restore_rejects_repeated_and_mismatched_entry_names() {
+        let two = profile_zip(&[("Default/Cookies", 8, b'a'), ("Default/Cookiez", 8, b'b')]);
+        let one = profile_zip(&[("Default/Cookies", 8, b'a')]);
+        let cases = [
+            // The central directory names one path twice.
+            (
+                patch_member_name(&two, b"Default/Cookiez", b"Default/Cookies", false),
+                "duplicate file names",
+            ),
+            // Two names that differ only in spelling restore to one path.
+            (
+                profile_zip(&[("Default/Cookies", 8, b'a'), ("Default//Cookies", 8, b'b')]),
+                "duplicate browser profile archive path",
+            ),
+            // The local header names a different file than the central directory.
+            (
+                patch_member_name(&one, b"Default/Cookies", b"Default/Cookiez", true),
+                "filename mismatch",
+            ),
+        ];
+        for (packed, expected) in cases {
+            let restore = tempfile::tempdir().expect("restore tempdir");
+            let error = unpack_profile(&packed, restore.path())
+                .expect_err("an ambiguous archive must be rejected");
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
+            assert!(!restore.path().join("Default").exists());
+        }
+    }
+
+    #[test]
     fn pack_stream_enforces_the_compressed_archive_budget() {
         let source = tempfile::tempdir().expect("source tempdir");
         let bytes = (0..4_096)
@@ -1961,6 +2092,27 @@ mod tests {
         let empty = tempfile::tempdir().expect("tempdir");
         let packed = pack_profile(empty.path()).expect("pack");
         assert!(packed.is_empty());
+    }
+
+    #[test]
+    fn unchanged_profile_archives_match_across_a_zip_timestamp_boundary() {
+        let profile = tempfile::tempdir().expect("profile tempdir");
+        std::fs::write(profile.path().join("Local State"), b"os-crypt-key").unwrap();
+        let storage = profile.path().join("Default/Local Storage");
+        std::fs::create_dir_all(&storage).unwrap();
+        std::fs::write(storage.join("session"), b"signed in").unwrap();
+
+        let first = pack_profile(profile.path()).expect("first archive");
+        assert!(!first.is_empty());
+        // DOS timestamps have two-second resolution. Repack unchanged files after
+        // crossing a boundary, even when zip's unified `time` feature is enabled.
+        std::thread::sleep(Duration::from_millis(2100));
+        let second = pack_profile(profile.path()).expect("later archive");
+        assert_eq!(first, second, "packing time must not create a new snapshot");
+
+        std::fs::write(storage.join("session"), b"signed in again").unwrap();
+        let changed = pack_profile(profile.path()).expect("changed archive");
+        assert_ne!(second, changed, "changed profile bytes still need a save");
     }
 
     #[cfg(unix)]

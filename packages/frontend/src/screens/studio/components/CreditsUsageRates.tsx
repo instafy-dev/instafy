@@ -2,6 +2,7 @@ import { Badge } from "../../../components/Badge";
 import { Heading } from "../../../components/Heading";
 import { Text } from "../../../components/Text";
 import type { CreditUsageRate, ManagedAiUsageRate } from "../../../credits/creditService";
+import { OWN_AI_CONNECTION_CREDITS_LINE } from "../../../credits/usageLabels";
 
 export interface CreditsUsageRateRow {
   key: string;
@@ -13,7 +14,6 @@ interface CreditsUsageRatesProps {
   usageRateRows: CreditsUsageRateRow[];
   managedAiUsage: ManagedAiUsageRate | null;
   unitLabel: string;
-  displayCurrency: string;
 }
 
 export function formatIntervalSeconds(seconds: number): string {
@@ -35,21 +35,18 @@ export function formatCreditsPerMinute(value: number): string {
   return new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(value);
 }
 
+/** `unitLabel` for an amount of `value`: "1 credit", "2 credits". */
+export function unitFor(value: number, unitLabel: string): string {
+  return Math.abs(value) === 1 ? unitLabel.replace(/s$/, "") : unitLabel;
+}
+
 export function formatUnits(value: number, unitLabel: string): string {
-  return `${new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(value)} ${unitLabel}`;
+  return `${new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(value)} ${unitFor(value, unitLabel)}`;
 }
 
-function formatUsdAmount(value: number, currency: string): string {
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: currency || "USD",
-    minimumFractionDigits: value >= 10 ? 0 : 2,
-    maximumFractionDigits: 2,
-  }).format(value);
-}
-
-function formatUsdMicros(value: number, currency: string): string {
-  return formatUsdAmount(value / 1_000_000, currency);
+/** Whether a service costs something a minute: one that costs nothing is no rate. */
+export function isMeteredRate(rate: Pick<CreditUsageRate, "enabled" | "creditsPerMinute">): boolean {
+  return rate.enabled && rate.creditsPerMinute > 0;
 }
 
 export function formatProviderLabel(provider: string | null | undefined): string | null {
@@ -70,17 +67,22 @@ function UsageStatus({ enabled, disabledLabel }: { enabled: boolean; disabledLab
   );
 }
 
+/**
+ * What a message and a running service cost, in the person's units. Prices
+ * per million tokens are the operator's, and a service that costs nothing a
+ * minute is no rate: neither shows.
+ */
 export function CreditsUsageRates({
   usageRateRows,
   managedAiUsage,
   unitLabel,
-  displayCurrency,
 }: CreditsUsageRatesProps) {
   const managedAiProviderLabel = formatProviderLabel(managedAiUsage?.provider);
+  const meteredRows = usageRateRows.filter(({ rate }) => isMeteredRate(rate));
 
   return (
     <div className="@container space-y-2" data-testid="credits-usage-rates">
-      <div className="space-y-2">
+      {meteredRows.length > 0 ? <div className="space-y-2">
         <Heading level={4} variant="caption">
           Active services
         </Heading>
@@ -89,7 +91,7 @@ export function CreditsUsageRates({
           className="divide-y divide-slate-200 overflow-hidden rounded-2xl border border-slate-200 @sm:hidden dark:divide-slate-800 dark:border-slate-800"
           data-testid="credits-active-services-mobile"
         >
-          {usageRateRows.map(({ key, label, rate }) => (
+          {meteredRows.map(({ key, label, rate }) => (
             <div className="min-w-0 space-y-3 px-3 py-3" key={key}>
               <div className="flex min-w-0 items-start justify-between gap-3">
                 <span className="min-w-0 break-words text-sm font-medium text-slate-700 dark:text-slate-200">
@@ -127,7 +129,7 @@ export function CreditsUsageRates({
             <span>Billing interval</span>
             <span>Status</span>
           </div>
-          {usageRateRows.map(({ key, label, rate }) => (
+          {meteredRows.map(({ key, label, rate }) => (
             <div
               key={key}
               className="grid grid-cols-4 items-center gap-2 border-t border-slate-200 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:text-slate-200"
@@ -141,7 +143,7 @@ export function CreditsUsageRates({
             </div>
           ))}
         </div>
-      </div>
+      </div> : null}
 
       {managedAiUsage ? (
         <div className="space-y-2">
@@ -172,7 +174,7 @@ export function CreditsUsageRates({
               <div className="min-w-0">
                 <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Reserve</dt>
                 <dd className="mt-0.5 break-words text-slate-700 dark:text-slate-200">
-                  {formatUnits(managedAiUsage.creditsPerPrompt, unitLabel)}/prompt
+                  From {formatUnits(managedAiUsage.creditsPerPrompt, unitLabel)} a message
                 </dd>
               </div>
               <div className="min-w-0">
@@ -183,25 +185,6 @@ export function CreditsUsageRates({
                     : "No daily cap"}
                 </dd>
               </div>
-              <div className="col-span-2 min-w-0">
-                <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Token pricing</dt>
-                <dd className="mt-1 grid min-w-0 grid-cols-1 gap-1 text-xs leading-5 text-slate-600 dark:text-slate-300">
-                  <span className="min-w-0 break-words">
-                    Input {formatUsdMicros(managedAiUsage.inputUsdMicrosPer1k * 1000, displayCurrency)}/1M
-                  </span>
-                  <span className="min-w-0 break-words">
-                    Cached{" "}
-                    {formatUsdMicros(
-                      managedAiUsage.cachedInputUsdMicrosPer1k * 1000,
-                      displayCurrency,
-                    )}
-                    /1M
-                  </span>
-                  <span className="min-w-0 break-words">
-                    Output {formatUsdMicros(managedAiUsage.outputUsdMicrosPer1k * 1000, displayCurrency)}/1M
-                  </span>
-                </dd>
-              </div>
             </dl>
           </div>
 
@@ -209,14 +192,13 @@ export function CreditsUsageRates({
             className="hidden overflow-hidden rounded-2xl border border-slate-200 @sm:block dark:border-slate-800"
             data-testid="credits-prompt-usage-table"
           >
-            <div className="grid grid-cols-5 gap-2 bg-slate-50/70 px-3 py-2 text-xs font-semibold text-slate-600 dark:bg-slate-900/40 dark:text-slate-300">
+            <div className="grid grid-cols-4 gap-2 bg-slate-50/70 px-3 py-2 text-xs font-semibold text-slate-600 dark:bg-slate-900/40 dark:text-slate-300">
               <span>Service</span>
               <span>Reserve</span>
-              <span>Token pricing</span>
               <span>Daily cap</span>
               <span>Status</span>
             </div>
-            <div className="grid grid-cols-5 items-center gap-2 border-t border-slate-200 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:text-slate-200">
+            <div className="grid grid-cols-4 items-center gap-2 border-t border-slate-200 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:text-slate-200">
               <span className="font-medium">
                 {managedAiUsage.label}
                 <span className="mt-0.5 block text-xs font-normal text-slate-500 dark:text-slate-400">
@@ -224,19 +206,7 @@ export function CreditsUsageRates({
                   {managedAiUsage.modelLabel}
                 </span>
               </span>
-              <span>{formatUnits(managedAiUsage.creditsPerPrompt, unitLabel)}/prompt</span>
-              <span className="text-xs leading-5 text-slate-500 dark:text-slate-400">
-                In {formatUsdMicros(managedAiUsage.inputUsdMicrosPer1k * 1000, displayCurrency)}/1M
-                <br />
-                Cached{" "}
-                {formatUsdMicros(
-                  managedAiUsage.cachedInputUsdMicrosPer1k * 1000,
-                  displayCurrency,
-                )}
-                /1M
-                <br />
-                Out {formatUsdMicros(managedAiUsage.outputUsdMicrosPer1k * 1000, displayCurrency)}/1M
-              </span>
+              <span>From {formatUnits(managedAiUsage.creditsPerPrompt, unitLabel)} a message</span>
               <span>
                 {managedAiUsage.dailyPromptLimit > 0
                   ? `${managedAiUsage.dailyPromptLimit} prompts/day`
@@ -248,10 +218,10 @@ export function CreditsUsageRates({
             </div>
           </div>
 
+          {/* Prompt usage is Instafy AI's alone, so it says what the person's own connection costs. */}
           <Text variant="caption" tone="muted">
-            Managed AI prompt usage is charged from actual input/cached/output tokens after the run
-            completes. The reserve prompt debit is reconciled against the final token-based cost on the
-            shared ledger.
+            Each message holds {formatUnits(managedAiUsage.creditsPerPrompt, unitLabel)}, then costs what it used.{" "}
+            {OWN_AI_CONNECTION_CREDITS_LINE}
           </Text>
         </div>
       ) : null}

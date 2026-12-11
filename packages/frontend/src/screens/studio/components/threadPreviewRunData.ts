@@ -3,12 +3,9 @@ import { isAwaitingLeaseRunStale, isRunActivelyProgressing } from "../../../conv
 import type { RunRecord } from "../../../types";
 import { extractControllerConversationNoticeStatus } from "./controllerConversationNotice";
 import type { ChatMessage } from "../types";
+import { isRecord } from "../../../utils/isRecord";
 
 const THREAD_TERMINAL_RUN_STATUSES = new Set(["success", "failed", "canceled", "merged"]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function parseTimestamp(value: string | null | undefined): number {
   if (typeof value !== "string" || value.trim().length === 0) {
@@ -212,7 +209,7 @@ export function isThreadPreviewRunInFlight(params: {
         !isAwaitingLeaseRunStale(params.pendingRunSubmittedAt[normalizedJobId], nowMs)
       );
     }
-    if (isRunActivelyProgressing(directRun, nowMs)) {
+    if (isRunActivelyProgressing(directRun, nowMs, params.runs)) {
       return true;
     }
   }
@@ -222,7 +219,7 @@ export function isThreadPreviewRunInFlight(params: {
       continue;
     }
     const pendingRun = params.runs?.[pendingRunId];
-    if (pendingRun && isRunActivelyProgressing(pendingRun, nowMs) && activeRunMatchesJob(pendingRun)) {
+    if (pendingRun && isRunActivelyProgressing(pendingRun, nowMs, params.runs) && activeRunMatchesJob(pendingRun)) {
       return true;
     }
     if (
@@ -243,7 +240,7 @@ export function isThreadPreviewRunInFlight(params: {
   return Object.values(params.runs ?? {}).some(
     (run) =>
       run.conversationId === normalizedConversationId &&
-      isRunActivelyProgressing(run, nowMs) &&
+      isRunActivelyProgressing(run, nowMs, params.runs) &&
       activeRunMatchesJob(run),
   );
 }

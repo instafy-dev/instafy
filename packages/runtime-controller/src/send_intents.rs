@@ -207,6 +207,8 @@ struct ActiveJobTarget {
     /// `prompts.user_id` of the prompt that started the job: the signed-in
     /// caller recorded by dispatch, never client-supplied metadata.
     prompt_author_id: Option<Uuid>,
+    /// The job holds device grants (`device_grants.rs`).
+    holds_grants: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -421,9 +423,9 @@ fn active_job_uses_browser(payload: &JsonValue) -> bool {
         .any(|value| matches!(value.as_str(), "desktop-personal" | "shared"))
 }
 
-/// Steering a browser turn requires a signed-in caller who is the recorded
-/// author of the prompt that started it. A turn with no recorded author
-/// cannot be steered by anyone.
+/// Steering a browser or granted turn requires a signed-in caller who is the
+/// recorded author of the prompt that started it. A turn with no recorded
+/// author cannot be steered by anyone.
 fn browser_turn_steer_allowed(prompt_author_id: Option<Uuid>, caller_id: Option<Uuid>) -> bool {
     matches!((prompt_author_id, caller_id), (Some(author), Some(caller)) if author == caller)
 }
@@ -625,6 +627,10 @@ pub(crate) async fn apply_steer_send_intent(
     ensure_project_write_access(&transaction, &project, &context, conversation.session_id).await?;
     ensure_project_prompt_access(&transaction, &project, &context, conversation.session_id).await?;
     ensure_conversation_access(&transaction, &conversation, &context).await?;
+    // A steer stores a message, adds its sender as a participant and hands
+    // the words to the running turn: a write a review's own conversation
+    // refuses, as it refuses every other.
+    crate::conversations::ensure_not_internal_conversation(&transaction, &conversation_id).await?;
 
     let advisory_lock_key =
         conversation_message_idempotency_lock_key(&conversation_id, &client_send_id);
@@ -667,6 +673,31 @@ pub(crate) async fn apply_steer_send_intent(
         return Ok(SendIntentResponse::steer(&existing, client_send_id, true));
     }
 
+    // Nothing can deliver words into a running local-engine turn
+    // (crate::claude_code_lane), so a steer into one is refused for everyone,
+    // its author included. This comes before the active-job query, which
+    // takes only a job whose runtime polls for input, as a local-engine turn's
+    // never does: the steer would otherwise get `active_job_conflict`.
+    let steers_a_local_engine_turn = transaction
+        .query_one(
+            "select exists (
+                 select 1 from agent_jobs
+                  where id = $1 and project_id = $2 and conversation_id = $3
+                    and engine is not null
+             )",
+            &[
+                &expected_active_job_id,
+                &conversation.project_id,
+                &conversation_id,
+            ],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to read the turn to steer: {error}")))?
+        .get::<_, bool>(0);
+    if steers_a_local_engine_turn {
+        return Err(crate::claude_code_lane::takes_no_input());
+    }
+
     let rows = transaction
         .query(
             "select jobs.id,
@@ -677,7 +708,8 @@ pub(crate) async fn apply_steer_send_intent(
                     jobs.active_input_ready_turn_id,
                     jobs.payload,
                     runtimes.capabilities,
-                    prompts.user_id as prompt_author_id
+                    prompts.user_id as prompt_author_id,
+                    coalesce(cardinality(jobs.grant_ids), 0) > 0 as holds_grants
              from agent_jobs jobs
              join runtimes on runtimes.id = jobs.leased_by_runtime_id
              left join prompts on prompts.id = jobs.prompt_id
@@ -708,6 +740,7 @@ pub(crate) async fn apply_steer_send_intent(
             payload: row.get::<_, PgJson<JsonValue>>("payload").0,
             capabilities: row.get::<_, PgJson<JsonValue>>("capabilities").0,
             prompt_author_id: row.get("prompt_author_id"),
+            holds_grants: row.get("holds_grants"),
         })
         .collect::<Vec<_>>();
 
@@ -750,15 +783,16 @@ pub(crate) async fn apply_steer_send_intent(
     };
     let target = &active_jobs[target_index];
 
-    // A browser turn acts inside one person's signed-in browser session, and
-    // steer text reaches the model without an author. Only the person whose
-    // prompt started the turn may add to it; everyone else can still queue.
-    if active_job_uses_browser(&target.payload)
+    // A browser turn acts inside one person's signed-in browser session, a
+    // granted turn with one person's device, and steer text reaches the model
+    // without an author. Only the person whose prompt started the turn may
+    // add to it; everyone else can still queue.
+    if (target.holds_grants || active_job_uses_browser(&target.payload))
         && !browser_turn_steer_allowed(target.prompt_author_id, context.user_id)
     {
         return Err(send_intent_error(
             StatusCode::FORBIDDEN,
-            "only the person who started this browser task can steer it",
+            "only the person who started this turn can steer it",
             BROWSER_TURN_STEER_FORBIDDEN_CODE,
             Some(json!({ "jobId": target.id })),
         ));
@@ -772,6 +806,21 @@ pub(crate) async fn apply_steer_send_intent(
             Some(json!({ "jobId": target.id, "runtimeId": target.runtime_id })),
         ));
     }
+
+    // The turn goes on with the steered words in place of what it was doing,
+    // so a device call it is waiting on is no longer wanted. Canceled before
+    // the message and the conversation are written, as a stop and a
+    // completion take a job's requests before its conversation.
+    let steered_requests = if target.holds_grants {
+        crate::provider_requests::cancel_open_provider_requests_for_jobs(
+            &transaction,
+            &[target.id],
+            true,
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
 
     let command_id = Uuid::new_v4();
     let message_id = Uuid::new_v4();
@@ -790,8 +839,10 @@ pub(crate) async fn apply_steer_send_intent(
         Some(JsonValue::Object(map)) => JsonValue::Object(map),
         _ => json!({}),
     };
+    let trigger = crate::job_trigger::JobTrigger::of_send(&state.config, &context, &metadata);
     metadata = sanitize_client_recorded_message_metadata(metadata, context.is_service_role);
     let metadata_map = metadata.as_object_mut().unwrap_or_else(|| unreachable!());
+    crate::job_trigger::stamp_message(metadata_map, trigger.as_ref());
     metadata_map.insert(
         "clientMessageId".to_string(),
         JsonValue::String(client_send_id.clone()),
@@ -904,6 +955,12 @@ pub(crate) async fn apply_steer_send_intent(
         )
         .await
         .map_err(|error| internal_error(format!("failed to enqueue active-turn input: {error}")))?;
+    // A turn Instafy started by itself has its own rule for what it costs
+    // (crate::system_turns); once someone writes into it, it is a turn they
+    // sent.
+    if crate::system_turns::system_turn_of(&target.payload).is_some() {
+        crate::system_turns::mark_steered(&transaction, &target.id).await?;
+    }
     let command = stored_job_input(&command_row);
     let persisted_message = map_conversation_message_row(&message_row);
 
@@ -911,12 +968,9 @@ pub(crate) async fn apply_steer_send_intent(
         .commit()
         .await
         .map_err(|error| internal_error(format!("failed to commit steer send intent: {error}")))?;
+    crate::provider_requests::publish_canceled_provider_requests(state, &steered_requests);
 
     publish_conversation_message_event(&state.events, &persisted_message);
-    crate::notifications::enqueue_message_push_notifications(
-        state.clone(),
-        persisted_message.clone(),
-    );
     publish_job_input_event(
         state,
         conversation.project_id,
@@ -1619,6 +1673,7 @@ mod tests {
             payload: json!({ "metadata": { "agent": { "handle": handle } } }),
             capabilities: json!({ "activeTurnInput": true }),
             prompt_author_id: None,
+            holds_grants: false,
         }
     }
 

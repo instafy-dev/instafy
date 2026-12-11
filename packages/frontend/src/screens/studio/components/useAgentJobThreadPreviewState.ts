@@ -1,4 +1,4 @@
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useConversations } from "../../../conversations/ConversationsProvider";
 import { useRuntime } from "../../../runtime/useRuntime";
 import type { RunRecord } from "../../../types";
@@ -6,12 +6,16 @@ import type { ChatMessage } from "../types";
 import type { AgentJobThreadPreviewLayoutProps } from "./AgentJobThreadPreviewLayout";
 import {
   isAgentStatusMessage,
+  newestTurnMessages,
+  readHandBackRunId,
+  readPendingHandBack,
+  readRowStopNotice,
+  readTurnJobIds,
   runMatchesThreadJobId,
   shouldDisplayChatMessage,
 } from "./chatMessagePresentation";
-import { getMessageType } from "./chatMessageMetadata";
-import { readChatRunStopNotice } from "./ChatRunStopNotice";
-import { getControllerConversationNoticeKind } from "./controllerConversationNotice";
+import { extractMessageDetails, getMessageType, isTurnReplyNote } from "./chatMessageMetadata";
+import { getControllerConversationNoticeKind, readChatRunStopNotice } from "./controllerConversationNotice";
 import { normalizeAssistantStatusText } from "./assistantStatusHeuristics";
 import { isThreadPreviewUnresolved } from "./threadPreviewState";
 import {
@@ -29,8 +33,22 @@ import {
 } from "./threadPreviewHelpers";
 import { resolveThreadPreviewSafeInsetPx } from "./threadPreviewGeometry";
 import { resolveSpineToneFromStatus } from "./ThreadSpine";
-import { summarizeTurnActivity, type TurnActivityPhase } from "./turnActivity";
+import { readTurnStepsRecord, summarizeTurnActivity, type TurnActivityPhase } from "./turnActivity";
+import { ChatRuntimeActivityContext } from "./chatRuntimeActivityContext";
 import { useTurnBrowserApproval } from "./turnBrowserApproval";
+import { isAutomaticRetryPending, readEarlierAttempts, readPendingRetry } from "./automaticRetryFold";
+import type { EarlierAttemptDetails } from "./AgentJobThreadPreviewLayout";
+import {
+  hasFailedRunMetadata,
+  resolveRunFailurePresentation,
+  resolveRunFailureRetrySource,
+  turnEngineStartingLine,
+} from "../../../conversations/runFailurePresentation";
+import { isInProgressRunStale, isQueuedRunStale } from "../../../conversations/runLiveness";
+import { earlierTurnWaitingLine } from "../../../conversations/messageTurns";
+import { readTurnReplyDraft } from "../../../conversations/replyDrafts";
+import { useRunFailureRetry } from "./RunFailureNotice";
+import { isRecord } from "../../../utils/isRecord";
 
 const CHAT_SPINE_GUTTER_PX = 26;
 // Steps are the activity line's and Details'; they are never update rows.
@@ -40,12 +58,159 @@ const STEP_MESSAGE_TYPES = new Set(["command_execution", "mcp_tool_call", "web_s
 const CARD_MESSAGE_TYPES = new Set([...THREAD_ACTION_CARD_TYPES, "multi_agent_plan"]);
 const CANCELLED_STATUSES = new Set(["canceled", "cancelled"]);
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+type ConversationMessagesLike = { messages?: readonly ChatMessage[] } | null | undefined;
+
+/** The chats a row reads its Stops from: the open chat, and the thread's own when it is another. */
+function conversationsToRead(active: ConversationMessagesLike, thread: ConversationMessagesLike): ConversationMessagesLike[] {
+  return thread && thread !== active ? [active, thread] : [active];
+}
+
+/**
+ * Whether someone stopped a run (Take over, Stop): its record says canceled,
+ * or a stop notice of the chat names it, by its run or by its job.
+ */
+function stoppedByAnyone(
+  target: { runId: string | null; jobId: string | null },
+  runs: Readonly<Record<string, RunRecord>> | null | undefined,
+  conversations: readonly ConversationMessagesLike[],
+): boolean {
+  const { runId, jobId } = target;
+  if (!runId && !jobId) {
+    return false;
+  }
+  if (Object.values(runs ?? {}).some((run) => run.status === "canceled" &&
+    ((runId !== null && run.id === runId) || (jobId !== null && runMatchesThreadJobId(run, jobId))))) {
+    return true;
+  }
+  return conversations.some((conversation) => (conversation?.messages ?? []).some((candidate) => {
+    if (getControllerConversationNoticeKind(candidate) !== "run_cancellation") {
+      return false;
+    }
+    const notice = readChatRunStopNotice(candidate);
+    return (runId !== null && notice.runIds.includes(runId)) || (jobId !== null && notice.jobIds.includes(jobId));
+  }));
 }
 
 function messageType(message: ChatMessage): string {
   return (getMessageType(message) ?? "").trim().toLowerCase();
+}
+
+/**
+ * Everything between the person's message and the reply that is not a step:
+ * cards (shown in the turn) and Octo's notes, reasoning titles, statuses and
+ * plan updates (listed in Details).
+ */
+function listIntermediateUpdates(threadMessages: readonly ChatMessage[], excludedIds: ReadonlySet<string>): ChatMessage[] {
+  return threadMessages.filter((candidate) => {
+    if (!candidate.content?.trim()) {
+      return false;
+    }
+    if (excludedIds.has(candidate.id)) {
+      return false;
+    }
+    const type = messageType(candidate);
+    // Octo's reasoning titles and notes are listed in Details (never on the
+    // line), as long as they say something.
+    if (type === "status" || type === "reasoning") {
+      const normalized = normalizeAssistantStatusText(candidate.content);
+      if (!normalized) {
+        return false;
+      }
+      if (normalized.toLowerCase() === "completed") {
+        return false;
+      }
+      if (isGenericProgressLabel(normalized) || looksLikeTerminalProgressLabel(normalized)) {
+        return false;
+      }
+    }
+    return !["token_usage", "runtime_switch", ...STEP_MESSAGE_TYPES].includes(type);
+  });
+}
+
+/**
+ * The model's answer as it streamed during the turn: a status note of kind
+ * `agent_message` whose item is the final answer, not a progress note.
+ */
+function isAnswerDraft(message: ChatMessage): boolean {
+  if (messageType(message) !== "status") {
+    return false;
+  }
+  const details = isRecord(message.metadata) && isRecord(message.metadata.details) ? message.metadata.details : null;
+  const event = details && isRecord(details.event) ? details.event : null;
+  const item = event && isRecord(event.item) ? event.item : null;
+  return details?.kind === "agent_message" && item?.phase === "final_answer";
+}
+
+/**
+ * The status the runtime writes when it sends the turn's request to the model
+ * again (`codex_retry`, kept under `details` by the controller): the answer
+ * before it is replaced. A stream picked up again (`codex_stream_retry`)
+ * replaces nothing.
+ */
+function isRequestRetry(message: ChatMessage): boolean {
+  if (messageType(message) !== "status" || !isRecord(message.metadata)) {
+    return false;
+  }
+  const details = isRecord(message.metadata.details) ? message.metadata.details : null;
+  return details?.kind === "codex_retry" || message.metadata.kind === "codex_retry";
+}
+
+/** The answer drafts a retry of the turn's request replaced: each one before its last retry. */
+function answersReplacedByRetry(threadMessages: readonly ChatMessage[]): ChatMessage[] {
+  const lastRetry = threadMessages.findLastIndex(isRequestRetry);
+  return threadMessages.slice(0, Math.max(lastRetry, 0)).filter(isAnswerDraft);
+}
+
+/** A reply the turn ended with: not a failure, a stop or a status. */
+function isSucceededReply(message: ChatMessage): boolean {
+  const outcome = isRecord(message.metadata) ? message.metadata.outcome : null;
+  return typeof outcome === "string" && ["succeeded", "success"].includes(outcome.trim().toLowerCase());
+}
+
+function jobIdOf(message: ChatMessage): string | null {
+  const jobId = isRecord(message.metadata) ? message.metadata.jobId : null;
+  return typeof jobId === "string" && jobId.trim() ? jobId.trim() : null;
+}
+
+/**
+ * A browser step whose result ended its run on the approval lane
+ * (`terminalConsent` blocked: a step the person said no to or left, or a
+ * page that waits for their input). The runtime then settles the turn's
+ * reply, with its own sentence or the turn's words that say it.
+ */
+function endsTheRunOnItsApprovalLane(message: ChatMessage): boolean {
+  if (message.role !== "assistant" || messageType(message) !== "mcp_tool_call") {
+    return false;
+  }
+  const consent = extractMessageDetails(isRecord(message.metadata) ? message.metadata : null)?.terminalConsent;
+  return isRecord(consent) && consent.state === "blocked";
+}
+
+/** A failed attempt this turn replaced, as its Details list it: its steps and notes, then why it failed. */
+function earlierAttemptDetails(attemptMessages: readonly ChatMessage[], index: number): EarlierAttemptDetails {
+  const attemptJobId = attemptMessages.map(jobIdOf).find((id): id is string => id !== null) ?? null;
+  const failure =
+    [...attemptMessages]
+      .reverse()
+      .find(
+        (candidate) =>
+          candidate.role === "assistant" &&
+          (messageType(candidate) === "error" || hasFailedRunMetadata(candidate.metadata)),
+      ) ?? null;
+  const updates = listIntermediateUpdates(attemptMessages, new Set(failure ? [failure.id] : [])).filter(
+    (update) => !CARD_MESSAGE_TYPES.has(messageType(update)),
+  );
+  const { details } = summarizeTurnActivity(attemptMessages, { jobId: attemptJobId, phase: "failed", updates });
+  const failureText = failure
+    ? (resolveRunFailurePresentation({ metadata: failure.metadata, content: failure.content, assumeFailed: true })
+        ?.rawText ?? failure.content.trim())
+    : "";
+  return {
+    id: `attempt:${attemptJobId ?? failure?.id ?? index}`,
+    failureId: failure?.id ?? null,
+    details,
+    failureText: failureText || null,
+  };
 }
 
 export type AgentJobThreadPreviewState = Omit<
@@ -67,9 +232,21 @@ export function useAgentJobThreadPreviewState({
   hideThreadSpine?: boolean;
 }): AgentJobThreadPreviewState | null {
   const { activeConversation, conversations } = useConversations();
-  const { runs } = useRuntime();
+  const { runs, runtimeStatuses } = useRuntime();
   const metadata = message.metadata && isRecord(message.metadata) ? message.metadata : null;
   const jobId = typeof metadata?.jobId === "string" ? metadata.jobId.trim() : "";
+  // A browser turn and the hand-back that went on from it are one row: its
+  // line names each one's part, and its Details lists both turns' steps.
+  const turnJobIdsKey = readTurnJobIds(message).join(",");
+  const turnJobIds = useMemo(() => (turnJobIdsKey ? turnJobIdsKey.split(",") : []), [turnJobIdsKey]);
+  // That hand-back was sent and its turn has shown nothing yet: the row is
+  // that turn's, starting.
+  const pendingHandBack = readPendingHandBack(message);
+  const handBackPending = pendingHandBack !== null;
+  const pendingHandBackRunId = pendingHandBack?.runId ?? "";
+  // Or that hand-back's run ended before its job showed anything (a Stop in the gap after the
+  // browser turn): the row stands for that run, whose end is the row's.
+  const endedHandBackRunId = handBackPending ? null : readHandBackRunId(message);
   const threadLocalId = typeof metadata?.threadLocalId === "string" ? metadata.threadLocalId.trim() : "";
   const rawThreadMessages = metadata?.threadMessages;
   const fallbackThreadMessages = useMemo(() => coerceThreadMessages(rawThreadMessages), [rawThreadMessages]);
@@ -96,8 +273,29 @@ export function useAgentJobThreadPreviewState({
   const [threadPreviewRootLeftPx, setThreadPreviewRootLeftPx] = useState(Number.POSITIVE_INFINITY);
   const [threadPreviewContainerLeftPx, setThreadPreviewContainerLeftPx] = useState(0);
 
+  // A failed turn whose resend has shown nothing yet reads "Trying again…"
+  // for that resend (automaticRetryFold.ts). Once someone stopped it, the row
+  // is the resend's, which did nothing: it reads "Stopped", with the Stop's
+  // Continue. Read as the failed turn's, it went on saying "Trying again…",
+  // and the Stop showed in a row of its own.
+  const pendingRetry = readPendingRetry(message);
+  const pendingRetryRunId = pendingRetry?.runId ?? null;
+  const pendingRetryJobId = pendingRetry?.jobId ?? null;
+  const retryStopped = useMemo(
+    () => stoppedByAnyone({ runId: pendingRetryRunId, jobId: pendingRetryJobId }, runs,
+      conversationsToRead(activeConversation, threadConversation)),
+    [activeConversation, pendingRetryJobId, pendingRetryRunId, runs, threadConversation],
+  );
+  // The row's run is its newest turn's: the reply a browser turn ended on
+  // never ends the building turn that went on from it, nor stands for its
+  // reply. Read as the row's, it showed in place of a reply that had not come
+  // in yet (a local test, Nov 6).
+  const runMessages = useMemo(
+    () => (retryStopped ? [] : newestTurnMessages(threadMessages, turnJobIds)),
+    [retryStopped, threadMessages, turnJobIds],
+  );
   const preview = useMemo(() => {
-    if (threadMessages.length === 0) {
+    if (runMessages.length === 0) {
       return "";
     }
     const isPreviewCandidate = (candidate: ChatMessage) => {
@@ -135,20 +333,20 @@ export function useAgentJobThreadPreviewState({
       return !["todo_list", "token_usage", "runtime_switch", "reasoning", "status"].includes(type);
     };
 
-    for (let index = threadMessages.length - 1; index >= 0; index -= 1) {
-      const candidate = threadMessages[index];
+    for (let index = runMessages.length - 1; index >= 0; index -= 1) {
+      const candidate = runMessages[index];
       if (candidate.role === "assistant" && isPreviewCandidate(candidate)) {
         return candidate.content.trim();
       }
     }
-    for (let index = threadMessages.length - 1; index >= 0; index -= 1) {
-      const candidate = threadMessages[index];
+    for (let index = runMessages.length - 1; index >= 0; index -= 1) {
+      const candidate = runMessages[index];
       if (isPreviewCandidate(candidate)) {
         return candidate.content.trim();
       }
     }
     return "";
-  }, [threadMessages]);
+  }, [runMessages]);
 
   const latestFileMessage = useMemo(() => {
     for (let index = threadMessages.length - 1; index >= 0; index -= 1) {
@@ -201,10 +399,24 @@ export function useAgentJobThreadPreviewState({
     });
   }, [activeConversation?.messages, message.id, message.timestamp]);
 
-  const runStatus = useMemo(() => resolveThreadRunStatusFromMessages(threadMessages), [threadMessages]);
+  const runStatus = useMemo(
+    () =>
+      handBackPending
+        ? { phase: "running" as const, status: "in_progress" }
+        : resolveThreadRunStatusFromMessages(runMessages),
+    [handBackPending, runMessages],
+  );
   const isThreadRunInFlight = useMemo(() => {
     const pendingRunIds = owningConversation?.pendingRunIds ?? [];
     const pendingRunSubmittedAt = owningConversation?.pendingRunSubmittedAt ?? {};
+    // A hand-back on its way is the row's turn at work until it shows
+    // something or ends (its run's failure or Stop ends it), also before this
+    // page knows its run: read by that run alone, it read "Status unavailable"
+    // for a build Continue sent again. It goes quiet only as its run does.
+    if (handBackPending) {
+      const run = pendingHandBackRunId ? runs?.[pendingHandBackRunId] : undefined;
+      return !run || !(isQueuedRunStale(run, Date.now(), runs) || isInProgressRunStale(run));
+    }
     if (!jobId) {
       return false;
     }
@@ -218,11 +430,13 @@ export function useAgentJobThreadPreviewState({
       matchesRunToJobId: runMatchesThreadJobId,
     });
   }, [
+    handBackPending,
     jobId,
     owningConversation?.awaitingLeaseRunIds,
     owningConversation?.controllerId,
     owningConversation?.pendingRunIds,
     owningConversation?.pendingRunSubmittedAt,
+    pendingHandBackRunId,
     runs,
   ]);
 
@@ -263,8 +477,9 @@ export function useAgentJobThreadPreviewState({
     [threadMessages],
   );
   // The model has started on the turn: a step, a reasoning title or a plan.
-  // Until then the line says "Starting…", and from then on "Thinking…"
-  // between steps, also before the first one.
+  // Until then the line says "Thinking…", or "Starting…" while the space's
+  // machine starts, and from then on "Thinking…" between steps, also before
+  // the first one.
   const hasModelWork = useMemo(
     () =>
       threadMessages.some((threadMessage) => {
@@ -278,27 +493,46 @@ export function useAgentJobThreadPreviewState({
   // quotes one ("Retrying: unexpected status 502 …") is progress, and a later
   // success supersedes any earlier error.
   const terminalProxyErrorMessage = useMemo(
-    () => resolveTerminalProxyErrorMessage(threadMessages, runStatus),
-    [runStatus, threadMessages],
+    // A stopped resend ended the row: the failed turn's error is no longer its end.
+    () => (retryStopped ? null : resolveTerminalProxyErrorMessage(threadMessages, runStatus)),
+    [retryStopped, runStatus, threadMessages],
   );
   // Someone stopped this run (Take over, Stop): its record says canceled, or
   // the conversation's stop notice names its job. Its updates just end, so
-  // without this it read "Status unavailable" once they went quiet.
+  // without this it read "Status unavailable" once they went quiet. A
+  // hand-back stopped before its job showed anything stopped the row, though
+  // the browser turn before it finished: its run's record or the notice says
+  // so. Read as the browser turn's, the row said only what that turn did (a
+  // local test, Nov 5). So did a failed turn's resend stopped before it
+  // showed anything. A hand-back on its way stands for its own run: a Stop of
+  // a turn before it is one Continue carried on, by sending that hand-back.
   const isStoppedRun = useMemo(() => {
+    if (retryStopped) {
+      return true;
+    }
+    const conversations = conversationsToRead(activeConversation, threadConversation);
+    if (endedHandBackRunId && stoppedByAnyone({ runId: endedHandBackRunId, jobId: null }, runs, conversations)) {
+      return true;
+    }
+    if (handBackPending) {
+      return Boolean(pendingHandBackRunId) &&
+        stoppedByAnyone({ runId: pendingHandBackRunId, jobId: null }, runs, conversations);
+    }
     if (!jobId || runStatus.phase === "completed") {
       return false;
     }
-    if (Object.values(runs ?? {}).some((run) => run.status === "canceled" && runMatchesThreadJobId(run, jobId))) {
-      return true;
-    }
-    const conversationsToRead = threadConversation && threadConversation !== activeConversation
-      ? [activeConversation, threadConversation]
-      : [activeConversation];
-    return conversationsToRead.some((conversation) =>
-      (conversation?.messages ?? []).some((candidate) =>
-        getControllerConversationNoticeKind(candidate) === "run_cancellation" &&
-        readChatRunStopNotice(candidate).jobIds.includes(jobId)));
-  }, [activeConversation, jobId, runStatus.phase, runs, threadConversation]);
+    return stoppedByAnyone({ runId: null, jobId }, runs, conversations);
+  }, [
+    activeConversation,
+    endedHandBackRunId,
+    handBackPending,
+    jobId,
+    pendingHandBackRunId,
+    retryStopped,
+    runStatus.phase,
+    runs,
+    threadConversation,
+  ]);
   const isStaleRunningStatus = runStatus.phase === "running" && !isThreadRunInFlight && !hasRecentThreadActivity;
   const isCompleted =
     runStatus.phase === "completed" || isPlanOnlyThread || terminalProxyErrorMessage !== null || isStoppedRun;
@@ -333,7 +567,7 @@ export function useAgentJobThreadPreviewState({
     if (terminalProxyErrorMessage) {
       return terminalProxyErrorMessage;
     }
-    if (threadMessages.length === 0) {
+    if (runMessages.length === 0) {
       return null;
     }
     const excluded = new Set([
@@ -346,8 +580,8 @@ export function useAgentJobThreadPreviewState({
       "runtime_switch",
       "reasoning",
     ]);
-    for (let index = threadMessages.length - 1; index >= 0; index -= 1) {
-      const candidate = threadMessages[index];
+    for (let index = runMessages.length - 1; index >= 0; index -= 1) {
+      const candidate = runMessages[index];
       if (candidate.role !== "assistant") {
         continue;
       }
@@ -383,7 +617,7 @@ export function useAgentJobThreadPreviewState({
       return candidate;
     }
     return null;
-  }, [terminalProxyErrorMessage, threadMessages]);
+  }, [runMessages, terminalProxyErrorMessage]);
 
   const [expandedUpdateIds, setExpandedUpdateIds] = useState<Record<string, boolean>>({});
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -395,13 +629,12 @@ export function useAgentJobThreadPreviewState({
     }));
   }, []);
 
+  // Another row in this place closes Details; the hand-back joining the
+  // browser turn's row keeps it as it is.
   useEffect(() => {
     setDetailsOpen(false);
-  }, [jobId]);
+  }, [message.id]);
 
-  // Everything between the person's message and the reply that is not a step:
-  // cards (shown in the turn) and Octo's notes, reasoning titles, statuses and
-  // plan updates (listed in Details).
   const intermediateUpdates = useMemo(() => {
     const excludedIds = new Set<string>();
     if (finalSummaryMessage?.id) {
@@ -410,44 +643,52 @@ export function useAgentJobThreadPreviewState({
     if (latestFileMessage?.id) {
       excludedIds.add(latestFileMessage.id);
     }
-    return threadMessages.filter((candidate) => {
-      if (!candidate.content?.trim()) {
-        return false;
-      }
-      if (excludedIds.has(candidate.id)) {
-        return false;
-      }
-      const type = messageType(candidate);
-      // Octo's reasoning titles and notes are listed in Details (never on the
-      // line), as long as they say something.
-      if (type === "status" || type === "reasoning") {
-        const normalized = normalizeAssistantStatusText(candidate.content);
-        if (!normalized) {
-          return false;
-        }
-        if (normalized.toLowerCase() === "completed") {
-          return false;
-        }
-        if (isGenericProgressLabel(normalized) || looksLikeTerminalProgressLabel(normalized)) {
-          return false;
+    // The reply stands for the model's answer: the draft of it that streamed
+    // while the turn ran is no note of its own, also when the runtime changed
+    // the reply after it (a retry phrase, what wasn't saved).
+    if (finalSummaryMessage && finalSummaryMessage !== terminalProxyErrorMessage && isSucceededReply(finalSummaryMessage)) {
+      for (const candidate of threadMessages) {
+        if (isAnswerDraft(candidate)) {
+          excludedIds.add(candidate.id);
         }
       }
-      return !["token_usage", "runtime_switch", ...STEP_MESSAGE_TYPES].includes(type);
-    });
-  }, [finalSummaryMessage?.id, latestFileMessage?.id, threadMessages]);
+    }
+    // An answer the runtime asked the model for again is replaced by the
+    // retry's, where it is, or taken away as the retry begins when the runtime
+    // found it untrue. So it is no note either, also in a turn stopped before
+    // the retry answered.
+    for (const replaced of answersReplacedByRetry(threadMessages)) {
+      excludedIds.add(replaced.id);
+    }
+    return listIntermediateUpdates(threadMessages, excludedIds);
+  }, [finalSummaryMessage, latestFileMessage?.id, terminalProxyErrorMessage, threadMessages]);
+  // The failed attempt Instafy tried again by itself, listed in this turn's Details.
+  const earlierAttempts = useMemo(
+    () => readEarlierAttempts(message).map((attempt, index) => earlierAttemptDetails(attempt, index)),
+    [message],
+  );
   const cards = useMemo(
     () => intermediateUpdates.filter((update) => CARD_MESSAGE_TYPES.has(messageType(update))),
     [intermediateUpdates],
   );
+  // The turn's notes its runtime placed under the reply, in the order they came.
+  const replyNotes = useMemo(() => threadMessages.filter(isTurnReplyNote), [threadMessages]);
   const detailUpdates = useMemo(
-    () => intermediateUpdates.filter((update) => !CARD_MESSAGE_TYPES.has(messageType(update))),
+    () =>
+      intermediateUpdates.filter(
+        (update) => !CARD_MESSAGE_TYPES.has(messageType(update)) && !isTurnReplyNote(update),
+      ),
     [intermediateUpdates],
   );
 
+  // The row holds a Stop and its hand-back is on its way: Continue sent the
+  // stopped build again. Until that build shows something, the row is its
+  // turn starting, as a message just sent is, whatever the turns before it did.
+  const startsAgain = handBackPending && readRowStopNotice(message) !== null;
   const activityPhase: TurnActivityPhase = shouldShowStaleThreadStatus
     ? "stale"
     : isThreadUnresolved
-      ? hasModelWork
+      ? hasModelWork && !startsAgain
         ? "running"
         : "starting"
       : isCompleted &&
@@ -457,17 +698,113 @@ export function useAgentJobThreadPreviewState({
         : isCompleted && finalSpineTone === "danger"
           ? "failed"
           : "completed";
-  const activity = useMemo(
-    () =>
-      summarizeTurnActivity(threadMessages, {
-        jobId: jobId || null,
-        phase: activityPhase,
-        updates: detailUpdates,
-        viewerCanAnswer: browserApproval.viewerCanAnswer,
-        approvals: browserApproval.settled,
-      }),
-    [activityPhase, browserApproval.settled, browserApproval.viewerCanAnswer, detailUpdates, jobId, threadMessages],
-  );
+  // The steps the controller stored with the turn's reply: all of them, also
+  // when this page of history starts in the middle of the turn, and also when
+  // that reply has no words (a browser turn whose findings went back to a
+  // build), which the summary above passes over. A row of two turns needs
+  // both turns' stored steps, else it reads the loaded ones.
+  const recordedSteps = useMemo(() => {
+    const recorded: ChatMessage[] = [];
+    for (const turnJobId of turnJobIds.length > 0 ? turnJobIds : [jobId]) {
+      let steps: ChatMessage[] | null = null;
+      for (let index = threadMessages.length - 1; index >= 0 && steps === null; index -= 1) {
+        steps = readTurnStepsRecord(threadMessages[index]!, turnJobId || null);
+      }
+      if (!steps) return null;
+      recorded.push(...steps);
+    }
+    return recorded.length > 0 ? recorded : null;
+  }, [jobId, threadMessages, turnJobIds]);
+  // A turn a turn engine runs words its own wait for a computer and its start
+  // until its first step (docs/Local-Engine-Turns.md 5.7, 11.14): its run says
+  // so, or, on a page that has no metadata for that run, its prompt does. It
+  // is worded for whoever views it, by whose turn it is, as its reply's line
+  // is: it waits for, and starts on, its person's computer, not a teammate's.
+  const turnStarting = activityPhase === "starting" || activityPhase === "running";
+  // Whether the space's machine is still starting, as the typing row reads it
+  // (ChatPanel), so the turn's line and that row say the same word.
+  const { workspaceStarting } = useContext(ChatRuntimeActivityContext);
+  const owningConversationMessages = owningConversation?.messages;
+  const turnEngineOwnerOf = useRunFailureRetry()?.turnEngineOwnerOf;
+  const startingLine = useMemo(() => {
+    if (!turnStarting) {
+      return null;
+    }
+    const run = jobId
+      ? Object.values(runs ?? {}).find((candidate) => runMatchesThreadJobId(candidate, jobId)) ?? null
+      : null;
+    // One of the agents a message names waits for the one named before it
+    // (docs/Local-Engine-Turns.md 11.22), whatever AI it uses.
+    const waitsForEarlierTurn = earlierTurnWaitingLine(run, runs);
+    if (waitsForEarlierTurn) {
+      return waitsForEarlierTurn;
+    }
+    const firstMessage = runMessages[0] ?? threadMessages[0] ?? null;
+    const prompt = firstMessage
+      ? resolveRunFailureRetrySource({
+          conversationMessages: owningConversationMessages ?? [],
+          failureMessage: firstMessage,
+        })
+      : null;
+    return turnEngineStartingLine({
+      runMetadata: run?.metadata ?? null,
+      runStatus: run?.status ?? null,
+      promptMetadata: prompt?.metadata ?? null,
+      owner: firstMessage ? turnEngineOwnerOf?.(firstMessage) ?? null : null,
+      runtimes: runtimeStatuses,
+    });
+  }, [
+    jobId,
+    owningConversationMessages,
+    runMessages,
+    runs,
+    runtimeStatuses,
+    threadMessages,
+    turnEngineOwnerOf,
+    turnStarting,
+  ]);
+  const activity = useMemo(() => {
+    const options = {
+      jobId: jobId || null,
+      ...(turnJobIds.length > 1 ? { turnJobIds } : {}),
+      phase: activityPhase,
+      updates: detailUpdates,
+      viewerCanAnswer: browserApproval.viewerCanAnswer,
+      approvals: browserApproval.settled,
+      startingLine,
+      machineStarting: workspaceStarting,
+      // The browser turn's part is over and the building turn's is on its
+      // way: the hand-over reads as work going on, never as a long "Thinking…".
+      handingOver: handBackPending && !startsAgain,
+    };
+    const loaded = summarizeTurnActivity(threadMessages, options);
+    if (!recordedSteps || (activityPhase !== "completed" && activityPhase !== "cancelled")) {
+      return loaded;
+    }
+    // A finished turn's line is worked out from its stored steps, so a reload
+    // reads the same words as the moment it ended. Details lists what loaded.
+    const recorded = summarizeTurnActivity(recordedSteps, { ...options, updates: [] });
+    return { ...loaded, summary: recorded.summary ?? loaded.summary };
+  }, [
+    activityPhase,
+    browserApproval.settled,
+    browserApproval.viewerCanAnswer,
+    detailUpdates,
+    handBackPending,
+    jobId,
+    recordedSteps,
+    startingLine,
+    startsAgain,
+    threadMessages,
+    turnJobIds,
+    workspaceStarting,
+  ]);
+  // A browser step that ended the run on its approval lane (the person said
+  // no, or left it, or the page asked for their input): the runtime settles
+  // the reply, with its own sentence ("Your OK didn't come in time…") or the
+  // turn's own words where they say it (after a no), so what the model drafts
+  // until then is never shown.
+  const replyIsTheRuntimes = useMemo(() => threadMessages.some(endsTheRunOnItsApprovalLane), [threadMessages]);
 
   useEffect(() => {
     const allowed = new Set(detailUpdates.map((entry) => entry.id));
@@ -603,14 +940,21 @@ export function useAgentJobThreadPreviewState({
     showHeaderAvatar,
     assistantAvatarMotion,
     activity,
+    earlierAttempts,
+    autoRetryPending: isAutomaticRetryPending(message) && !retryStopped,
     browserApproval: browserApproval.row,
     detailsOpen,
     cards,
+    replyNotes,
     isThreadUnresolved,
     canCancelTerminalRun,
     cancelPending,
     expandedUpdateIds,
     finalSummaryMessage,
+    // The reply the model is writing, shown where the reply lands until it does.
+    replyDraft: replyIsTheRuntimes ? null : readTurnReplyDraft(metadata),
+    // The Stop of this turn, for who made it and Continue beside the line.
+    stopNotice: readRowStopNotice(message),
     hasPreview: Boolean(preview),
     previewText: preview || (isCompleted ? (isStoppedRun && terminalProxyErrorMessage === null ? "Stopped." : "Completed.") : ""),
     isCompleted,

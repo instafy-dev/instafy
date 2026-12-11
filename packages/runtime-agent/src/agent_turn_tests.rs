@@ -4,6 +4,7 @@
 
 use super::*;
 use axum::{Json, Router, extract::State, http::StatusCode as AxumStatusCode, routing::post};
+use runtime_contracts::ProxyEnvelopePayload;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(Clone, Default)]
@@ -12,14 +13,35 @@ struct StandIn {
     heartbeats: Arc<AtomicUsize>,
     completions: Arc<AtomicUsize>,
     handoff_rejected: Arc<AtomicBool>,
+    /// The job was stopped: its completion is refused, as the controller
+    /// refuses a cancelled job's.
+    stopped: Arc<AtomicBool>,
     requests: Arc<Mutex<Vec<serde_json::Value>>>,
     runtime_settings: Arc<Mutex<AgentRuntimeSettings>>,
     secrets_fetches: Arc<AtomicUsize>,
+    /// The job is not leased any more: its secrets request is refused, as the controller
+    /// refuses a cancelled job's.
+    not_leased: Arc<AtomicBool>,
+    /// A completion takes this long to answer once it is taken; the job's lease ends as it is
+    /// taken, as the controller ends it.
+    completion_delay: Arc<Mutex<Option<Duration>>>,
+    /// Heartbeats that came after a completion was taken.
+    heartbeats_after_completion: Arc<AtomicUsize>,
 }
 
 async fn heartbeat(State(stand_in): State<StandIn>) -> axum::response::Response {
     use axum::response::IntoResponse as _;
     stand_in.heartbeats.fetch_add(1, Ordering::SeqCst);
+    if stand_in.completions.load(Ordering::SeqCst) > 0 {
+        stand_in
+            .heartbeats_after_completion
+            .fetch_add(1, Ordering::SeqCst);
+        return (
+            AxumStatusCode::CONFLICT,
+            Json(json!({"message": "agent job lease is no longer active"})),
+        )
+            .into_response();
+    }
     if stand_in.lease_lost.load(Ordering::SeqCst) {
         (AxumStatusCode::CONFLICT, "job lease no longer held").into_response()
     } else {
@@ -27,22 +49,52 @@ async fn heartbeat(State(stand_in): State<StandIn>) -> axum::response::Response 
     }
 }
 
-async fn secrets(State(stand_in): State<StandIn>) -> Json<serde_json::Value> {
+async fn secrets(State(stand_in): State<StandIn>) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
     stand_in.secrets_fetches.fetch_add(1, Ordering::SeqCst);
+    if stand_in.not_leased.load(Ordering::SeqCst) {
+        return (
+            AxumStatusCode::BAD_REQUEST,
+            Json(json!({"message": "job is not leased"})),
+        )
+            .into_response();
+    }
     Json(
         json!({ "env": {}, "inventory": [], "runtimeSettings": *stand_in.runtime_settings.lock() }),
     )
+    .into_response()
 }
 
 async fn complete(
+    State(stand_in): State<StandIn>,
+    Json(body): Json<serde_json::Value>,
+) -> (AxumStatusCode, Json<serde_json::Value>) {
+    stand_in
+        .requests
+        .lock()
+        .push(json!({"endpoint":"complete", "body":body}));
+    if stand_in.stopped.load(Ordering::SeqCst) {
+        return (
+            AxumStatusCode::NOT_FOUND,
+            Json(json!({"message":"agent job not found or already completed"})),
+        );
+    }
+    stand_in.completions.fetch_add(1, Ordering::SeqCst);
+    let delay = *stand_in.completion_delay.lock();
+    if let Some(delay) = delay {
+        tokio::time::sleep(delay).await;
+    }
+    (AxumStatusCode::OK, Json(json!({ "ok": true })))
+}
+
+async fn stopped_report(
     State(stand_in): State<StandIn>,
     Json(body): Json<serde_json::Value>,
 ) -> Json<serde_json::Value> {
     stand_in
         .requests
         .lock()
-        .push(json!({"endpoint":"complete", "body":body}));
-    stand_in.completions.fetch_add(1, Ordering::SeqCst);
+        .push(json!({"endpoint":"stopped", "body":body}));
     Json(json!({ "ok": true }))
 }
 
@@ -88,6 +140,7 @@ impl Harness {
             .route("/agent/heartbeat", post(heartbeat))
             .route("/agent/secrets", post(secrets))
             .route("/agent/complete", post(complete))
+            .route("/agent/stopped", post(stopped_report))
             .route(
                 "/agent/jobs/:job_id/user-input-requests",
                 post(user_input_request),
@@ -158,8 +211,20 @@ impl Harness {
     }
 
     /// A job the runtime refuses at once (its execution mode is not
-    /// implemented): it ends on its own, without running a turn.
+    /// implemented): it ends on its own, without running a turn. It carries
+    /// its grant for the Instafy proxy, as the controller leases every job
+    /// that can reach a model.
     fn job(&self) -> LeaseJob {
+        let mut job = self.job_without_a_grant();
+        job.proxy = Some(crate::job_proxy_auth::inert_grant_for_test(
+            &job,
+            self.registration.runtime_id,
+            false,
+        ));
+        job
+    }
+
+    fn job_without_a_grant(&self) -> LeaseJob {
         LeaseJob {
             id: Uuid::new_v4(),
             intent: None,
@@ -177,6 +242,10 @@ impl Harness {
             workspace_token_scopes: None,
             workspace_token_expires_at: None,
             lease_attempts: 1,
+            grants: Vec::new(),
+            grant_token: None,
+            engine: None,
+            claude_code_login_id: None,
         }
     }
 }
@@ -239,6 +308,23 @@ fn controller_settings_scope_runs_a_full_job_on_the_production_worker_stack() {
                             .as_str()
                             .is_some_and(|text| !text.is_empty())
                     );
+                    // The job's own steps, timed from when its handling began.
+                    let timings = completions[0]["body"]["artifacts"]
+                        .as_array()
+                        .and_then(|artifacts| {
+                            artifacts
+                                .iter()
+                                .find(|artifact| artifact["kind"] == "agent/phase-timings")
+                        })
+                        .expect("the completion says where the job's time went");
+                    let phases: Vec<&str> = timings["phases"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|phase| phase["phase"].as_str().unwrap())
+                        .collect();
+                    assert!(phases.contains(&"secrets"), "{timings}");
+                    assert!(phases.contains(&"message_drain"), "{timings}");
                     assert_eq!(crate::job_runtime_settings::current(), None);
                 });
         })
@@ -289,8 +375,8 @@ async fn the_job_loop_records_whether_a_turn_was_interrupted() {
             .await
         }
     });
-    // The first heartbeat runs at once; the periodic one (every 5 s) cancels
-    // the job.
+    // The first heartbeat runs at once; the periodic one (every second)
+    // cancels the job.
     let deadline = Instant::now() + Duration::from_secs(20);
     while harness.stand_in.heartbeats.load(Ordering::SeqCst) < 2 {
         assert!(Instant::now() < deadline, "no periodic heartbeat");
@@ -309,6 +395,238 @@ async fn the_job_loop_records_whether_a_turn_was_interrupted() {
     );
 }
 
+/// A job that can reach a model and came without its grant for the Instafy proxy fails before
+/// heartbeats, secrets or its folder, with a reason the chat can show: the runtime has no key of
+/// its own to fall back to. A runtime's session envelope is not a job's grant, and neither is a
+/// grant without a token.
+#[tokio::test]
+async fn a_model_job_without_its_proxy_grant_fails_before_it_starts() {
+    let harness = Harness::start().await;
+    let mut with_a_session_envelope = harness.registration.clone();
+    with_a_session_envelope.proxy = Some(ProxyEnvelopePayload {
+        url: "https://proxy.example.invalid".into(),
+        token: "inert-session-envelope".into(),
+        expires_at: None,
+    });
+    let mut without_a_token = harness.job_without_a_grant();
+    without_a_token.proxy = Some(ProxyEnvelopePayload {
+        url: "https://proxy.example.invalid".into(),
+        token: " ".into(),
+        expires_at: None,
+    });
+    for (registration, mut job) in [
+        (&harness.registration, harness.job_without_a_grant()),
+        (&with_a_session_envelope, harness.job_without_a_grant()),
+        (&harness.registration, without_a_token),
+    ] {
+        job.payload = json!({
+            "prompt_text": "Write a short poem about the sea.",
+            "metadata": {"execution_mode": "apply"}
+        });
+        let executor = Arc::new(AgentExecutor::new(harness.config.clone()));
+        RuntimeAgent::handle_job(
+            harness.client.clone(),
+            executor.clone(),
+            registration,
+            job.clone(),
+            60,
+            Arc::new(Mutex::new(HashSet::new())),
+        )
+        .await
+        .unwrap();
+        assert!(!executor.turn_interrupted());
+    }
+    assert_eq!(harness.stand_in.heartbeats.load(Ordering::SeqCst), 0);
+    assert_eq!(harness.stand_in.secrets_fetches.load(Ordering::SeqCst), 0);
+    let requests = harness.stand_in.requests.lock();
+    assert_eq!(requests.len(), 3, "{requests:#?}");
+    for request in requests.iter() {
+        assert_eq!(request["endpoint"], "complete");
+        assert_eq!(request["body"]["outcome"], "failed");
+        assert_eq!(
+            request["body"]["error_message"],
+            crate::job_proxy_auth::MISSING_GRANT
+        );
+    }
+}
+
+/// A job that finished sends no heartbeat while it reports its end. In a recorded local test
+/// (Nov 6) a heartbeat went out while a completion was being taken, found the lease the
+/// completion had just ended, and the runtime logged that the job lost its lease.
+#[test]
+fn a_finished_job_sends_no_heartbeat_while_it_reports() {
+    on_a_worker_stack(async {
+        let harness = Harness::start().await;
+        *harness.stand_in.completion_delay.lock() = Some(Duration::from_millis(2500));
+        let executor = Arc::new(AgentExecutor::new(harness.config.clone()));
+        let mut job = harness.job();
+        job.payload = json!({
+            "prompt_text": "/mcp list",
+            "metadata": {"execution_mode": "apply"}
+        });
+        let client = harness.client.clone();
+        let registration = harness.registration.clone();
+        let task_executor = executor.clone();
+        tokio::spawn(async move {
+            RuntimeAgent::handle_job(
+                client,
+                task_executor,
+                &registration,
+                job,
+                60,
+                Arc::new(Mutex::new(HashSet::new())),
+            )
+            .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(harness.stand_in.completions.load(Ordering::SeqCst), 1);
+        // Its heartbeats ran while it worked: the first at once.
+        assert!(harness.stand_in.heartbeats.load(Ordering::SeqCst) >= 1);
+        assert_eq!(
+            harness
+                .stand_in
+                .heartbeats_after_completion
+                .load(Ordering::SeqCst),
+            0
+        );
+        assert!(!executor.turn_interrupted(), "a finished turn");
+    });
+}
+
+/// Runs `work` on a thread with the production worker's stack, as a leased job runs.
+fn on_a_worker_stack<F: std::future::Future<Output = ()> + Send + 'static>(work: F) {
+    const WORKER_STACK: usize = 16 * 1024 * 1024;
+    std::thread::Builder::new()
+        .stack_size(WORKER_STACK)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .worker_threads(2)
+                .thread_stack_size(WORKER_STACK)
+                .build()
+                .unwrap()
+                .block_on(work)
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// A job whose lease is gone when this runtime picks it up (the person pressed Stop as it was
+/// leased) does nothing at all: no folder brought up to date, no thread restored, no prompt
+/// written into one, no report. In a recorded local test (Nov 5), a hand-back stopped in the
+/// gap after its browser turn heard so twice, from its first heartbeat ("agent job lease is no
+/// longer active") and from its secrets request ("job is not leased"), went on past both, and
+/// wrote the cancelled request into the chat's building thread before its next heartbeat
+/// stopped it. Either answer alone ends it now. The job here is one that otherwise completes at
+/// once.
+#[test]
+fn a_job_whose_lease_is_gone_when_it_starts_does_nothing() {
+    on_a_worker_stack(async {
+        for (heartbeat_refused, secrets_refused) in [(true, false), (false, true), (true, true)] {
+            let harness = Harness::start().await;
+            harness
+                .stand_in
+                .lease_lost
+                .store(heartbeat_refused, Ordering::SeqCst);
+            harness
+                .stand_in
+                .not_leased
+                .store(secrets_refused, Ordering::SeqCst);
+            let executor = Arc::new(AgentExecutor::new(harness.config.clone()));
+            let mut job = harness.job();
+            job.payload = json!({
+                "prompt_text": "/mcp list",
+                "metadata": {"execution_mode": "apply"}
+            });
+            let client = harness.client.clone();
+            let registration = harness.registration.clone();
+            let task_executor = executor.clone();
+            tokio::spawn(async move {
+                RuntimeAgent::handle_job(
+                    client,
+                    task_executor,
+                    &registration,
+                    job,
+                    60,
+                    Arc::new(Mutex::new(HashSet::new())),
+                )
+                .await
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            let case = format!(
+                "heartbeat refused: {heartbeat_refused}, secrets refused: {secrets_refused}"
+            );
+            assert!(
+                harness.stand_in.requests.lock().is_empty(),
+                "{case}: {:?}",
+                harness.stand_in.requests.lock()
+            );
+            assert_eq!(
+                harness.stand_in.completions.load(Ordering::SeqCst),
+                0,
+                "{case}"
+            );
+            assert!(executor.turn_interrupted(), "{case}");
+            // A heartbeat that says so ends it before its secrets are asked for.
+            assert_eq!(
+                harness.stand_in.secrets_fetches.load(Ordering::SeqCst),
+                usize::from(!heartbeat_refused),
+                "{case}"
+            );
+            assert_eq!(crate::job_runtime_settings::current(), None, "{case}");
+        }
+    });
+}
+
+/// Nor does a job its heartbeat finds gone while it gets ready: its turn ends before the folder
+/// is brought up to date, and so before its thread or its prompt.
+#[test]
+fn a_job_whose_lease_is_lost_before_its_turn_ends_with_a_lost_lease() {
+    on_a_worker_stack(async {
+        let harness = Harness::start().await;
+        let processor = JobProcessor::new(harness.config.clone());
+        let mut job = harness.job();
+        job.payload = json!({
+            "prompt_text": "/mcp list",
+            "metadata": {"execution_mode": "apply"}
+        });
+        let lost = JobCancelSignal::new();
+        lost.cancel();
+        let result = processor
+            .run_apply_job(&harness.registration, &job, true, None, Some(lost), None)
+            .await;
+        let error = match result {
+            Ok(execution) => panic!("the turn ran: {}", execution.summary),
+            Err(error) => error,
+        };
+        assert!(crate::agent_executor::is_lease_lost(&error), "{error:#}");
+        assert!(
+            error
+                .to_string()
+                .contains("before the folder was brought up to date"),
+            "{error:#}"
+        );
+        // A job whose lease holds runs as before.
+        let execution = processor
+            .run_apply_job(
+                &harness.registration,
+                &job,
+                true,
+                None,
+                Some(JobCancelSignal::new()),
+                None,
+            )
+            .await
+            .expect("the turn runs");
+        assert!(!execution.summary.is_empty());
+    });
+}
+
 fn question_execution() -> JobExecution {
     JobExecution {
         summary: "Your choice is needed.".into(),
@@ -317,7 +635,6 @@ fn question_execution() -> JobExecution {
         artifacts: vec![json!({"kind":"agent/user-input-request",
             "questions":[{"id":"tone", "header":"Tone", "question":"Which tone?"}],
             "continuationNote":"Write the owned poem after the decision."})],
-        credit_snapshot: None,
         provider_conversation_state: None,
         messages: Vec::new(),
         messages_streamed: false,
@@ -335,6 +652,7 @@ async fn worker_question_registers_before_completion_and_keeps_controller_identi
         &harness.registration,
         &job,
         question_execution(),
+        &JobProcessor::new(harness.config.clone()),
     )
     .await;
     let requests = harness.stand_in.requests.lock();
@@ -366,6 +684,7 @@ async fn rejected_worker_question_fails_once_without_reporting_completion() {
         &harness.registration,
         &job,
         question_execution(),
+        &JobProcessor::new(harness.config.clone()),
     )
     .await;
     let requests = harness.stand_in.requests.lock();
@@ -391,10 +710,201 @@ async fn untracked_job_cannot_publish_a_worker_question() {
         &harness.registration,
         &harness.job(),
         question_execution(),
+        &JobProcessor::new(harness.config.clone()),
     )
     .await;
     let requests = harness.stand_in.requests.lock();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["endpoint"], "complete");
     assert_eq!(requests[0]["body"]["outcome"], "failed");
+}
+
+/// A completion says where the job's own time went, up to its report, while the job's clock
+/// runs (crate::turn_phases), and adds nothing when no clock runs.
+#[tokio::test]
+async fn a_completion_reports_the_jobs_own_steps_while_its_clock_runs() {
+    let harness = Harness::start().await;
+    let processor = JobProcessor::new(harness.config.clone());
+    let reply = || JobExecution {
+        summary: "Hi! What can I help you with?".into(),
+        suggested_replies: Vec::new(),
+        provider: "test".into(),
+        artifacts: vec![json!({"kind": "apply/files", "files": []})],
+        provider_conversation_state: None,
+        messages: Vec::new(),
+        messages_streamed: false,
+        final_messages: Vec::new(),
+    };
+
+    let timed = harness.job();
+    let clock = crate::turn_phases::start(timed.id);
+    drop(crate::turn_phases::span(
+        timed.id,
+        crate::turn_phases::Phase::Secrets,
+    ));
+    RuntimeAgent::complete_job(
+        &harness.client,
+        &harness.registration,
+        &timed,
+        reply(),
+        &processor,
+    )
+    .await;
+    drop(clock);
+    let untimed = harness.job();
+    RuntimeAgent::complete_job(
+        &harness.client,
+        &harness.registration,
+        &untimed,
+        reply(),
+        &processor,
+    )
+    .await;
+
+    let requests = harness.stand_in.requests.lock();
+    let artifacts_of = |job: &LeaseJob| -> Vec<serde_json::Value> {
+        requests
+            .iter()
+            .find(|request| {
+                request["endpoint"] == "complete"
+                    && request["body"]["job_id"] == json!(job.id.to_string())
+            })
+            .expect("the job's completion")["body"]["artifacts"]
+            .as_array()
+            .expect("artifacts")
+            .clone()
+    };
+    let timed_artifacts = artifacts_of(&timed);
+    let kinds: Vec<&str> = timed_artifacts
+        .iter()
+        .map(|artifact| artifact["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["apply/files", "agent/phase-timings"]);
+    let timings = &timed_artifacts[1];
+    assert_eq!(timings["phases"][0]["phase"], "secrets");
+    assert!(timings["phases"][0]["ms"].is_u64(), "{timings}");
+    assert!(timings["reportedMs"].is_u64(), "{timings}");
+    assert_eq!(
+        artifacts_of(&untimed),
+        [json!({"kind": "apply/files", "files": []})]
+    );
+}
+
+/// A finished building turn's execution: it changed a page, read another,
+/// saved, and used the model.
+fn saved_edit_execution() -> JobExecution {
+    JobExecution {
+        summary: "I put the hours on the page.".into(),
+        suggested_replies: Vec::new(),
+        provider: "codex-embedded".into(),
+        artifacts: vec![
+            json!({"kind":"apply/files", "files":[
+                {"path":"sites/porto/app.js", "workspacePath":"sites/porto/app.js",
+                 "change":{"type":"changed"}, "changeType":"changed", "source":"workspace"},
+                {"path":"sites/porto/README.md", "workspacePath":"sites/porto/README.md",
+                 "change":{"type":"read"}, "changeType":"read", "source":"workspace"},
+            ], "metadata":{"provider":"codex-embedded"}}),
+            json!({"kind":"origin/apply", "metadata":{
+                "gitSyncStatus":"synced", "gitRev":"abc1234", "gitBaseRev":"def5678",
+                "paths":["sites/porto/app.js"],
+            }}),
+            json!({"kind":"ai/task-usage", "usage":{"inputTokens":42, "outputTokens":12}}),
+        ],
+        provider_conversation_state: None,
+        messages: Vec::new(),
+        messages_streamed: true,
+        final_messages: Vec::new(),
+    }
+}
+
+/// A Stop that reached the job after its model was done, while it saved its
+/// changes: the controller refuses the completion, and what the turn changed
+/// goes in the stopped turn's one end report instead, with its save and
+/// without its usage. Not when the completion is taken.
+#[tokio::test]
+async fn a_stop_while_the_turn_saves_reports_what_it_changed_once() {
+    let harness = Harness::start().await;
+    harness.stand_in.stopped.store(true, Ordering::SeqCst);
+    let job = harness.job();
+    let processor = JobProcessor::new(harness.config.clone());
+    RuntimeAgent::complete_job(
+        &harness.client,
+        &harness.registration,
+        &job,
+        saved_edit_execution(),
+        &processor,
+    )
+    .await;
+    let requests = harness.stand_in.requests.lock().clone();
+    let reports: Vec<_> = requests
+        .iter()
+        .filter(|request| request["endpoint"] == "stopped")
+        .collect();
+    assert_eq!(reports.len(), 1, "{requests:?}");
+    let report = &reports[0]["body"];
+    assert_eq!(report["job_id"], json!(job.id.to_string()));
+    assert_eq!(report["message_type"], "file_change");
+    let page = harness
+        .config
+        .project_workspace_dir(&harness.config.project_id)
+        .join("sites/porto/app.js")
+        .display()
+        .to_string();
+    assert_eq!(report["metadata"]["paths"], json!([page]));
+    let artifacts = report["artifacts"].as_array().unwrap();
+    let kinds: Vec<&str> = artifacts
+        .iter()
+        .map(|artifact| artifact["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["apply/files", "origin/apply"]);
+    assert_eq!(
+        artifacts[0]["files"],
+        json!([{"path":"sites/porto/app.js", "workspacePath":"sites/porto/app.js",
+                "change":{"type":"changed"}, "changeType":"changed", "source":"workspace"}])
+    );
+    assert!(artifacts[0]["metadata"].get("stoppedBeforeSave").is_none());
+    assert_eq!(artifacts[1]["metadata"]["gitRev"], "abc1234");
+    drop(requests);
+
+    // A completion the controller takes sends no report.
+    let harness = Harness::start().await;
+    RuntimeAgent::complete_job(
+        &harness.client,
+        &harness.registration,
+        &harness.job(),
+        saved_edit_execution(),
+        &JobProcessor::new(harness.config.clone()),
+    )
+    .await;
+    assert_eq!(harness.stand_in.completions.load(Ordering::SeqCst), 1);
+    assert!(
+        !harness
+            .stand_in
+            .requests
+            .lock()
+            .iter()
+            .any(|request| request["endpoint"] == "stopped")
+    );
+
+    // Nor does a stopped turn that changed no file.
+    let harness = Harness::start().await;
+    harness.stand_in.stopped.store(true, Ordering::SeqCst);
+    let mut execution = saved_edit_execution();
+    execution.artifacts.truncate(0);
+    RuntimeAgent::complete_job(
+        &harness.client,
+        &harness.registration,
+        &harness.job(),
+        execution,
+        &JobProcessor::new(harness.config.clone()),
+    )
+    .await;
+    assert!(
+        !harness
+            .stand_in
+            .requests
+            .lock()
+            .iter()
+            .any(|request| request["endpoint"] == "stopped")
+    );
 }

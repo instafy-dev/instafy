@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { controllerClient } from "../sdk/instafy";
 import { useStatus } from "../status/useStatus";
+import { statusBehavior } from "../status/statusBehavior";
 import type { NotificationPage, NotificationPreferences, ProductNotification } from "./notificationContract";
 import { claimNotificationPresentation, NOTIFICATION_RECEIVED_EVENT } from "./notificationPresentation";
 import { NOTIFICATION_PREFERENCES_CHANGED_EVENT } from "./notificationPreferencesEvents";
@@ -22,14 +23,41 @@ function unreadSignature(page: NotificationPage): string {
   return `${page.unreadCount}|${page.items.map(item => `${item.id}:${item.seenAt ?? ""}:${item.readAt ?? ""}:${item.archivedAt ?? ""}`).join(",")}`;
 }
 
-/** The conversation a `conversation.reply` notification points at, from its canonical Studio URL. */
-export function replyConversationId(item: ProductNotification): string | null {
-  if (item.eventName !== "conversation.reply") return null;
+/** The conversation a notification is about (a reply, a failed run), from its canonical Studio URL. */
+export function notificationConversationId(item: ProductNotification): string | null {
   try {
     const id = new URL(item.url, "https://instafy.invalid").searchParams.get("conversationControllerId");
     if (id) return id.toLowerCase();
   } catch { /* canonical URLs always parse */ }
   return item.resourceType === "conversation" && item.resourceId ? item.resourceId.toLowerCase() : null;
+}
+
+/** The conversation a `conversation.reply` notification points at. */
+export function replyConversationId(item: ProductNotification): string | null {
+  return item.eventName === "conversation.reply" ? notificationConversationId(item) : null;
+}
+
+/** The longest chat name a toast quotes; a longer one is cut with "…". */
+const TOAST_CHAT_NAME_MAX_CHARS = 60;
+
+/** A chat's name as a toast quotes it, on one line and cut with "…"; null when it has none. */
+export function toastChatName(chatName: string | null | undefined): string | null {
+  const name = chatName?.replace(/\s+/g, " ").trim() ?? "";
+  if (!name) return null;
+  return [...name].length > TOAST_CHAT_NAME_MAX_CHARS
+    ? `${[...name].slice(0, TOAST_CHAT_NAME_MAX_CHARS - 1).join("").trimEnd()}…`
+    : name;
+}
+
+/**
+ * What a toast in Studio says: a reply names its chat when Studio knows the
+ * chat's name, so the person knows which chat it is before they open it. A
+ * notification shown outside Studio keeps the registry text alone.
+ */
+export function notificationToastText(item: ProductNotification, chatName: string | null): string {
+  const shown = toastChatName(chatName);
+  if (!replyConversationId(item) || !shown) return item.body;
+  return `There is a new reply in “${shown}”.`;
 }
 
 export interface HomeNotifications {
@@ -41,8 +69,18 @@ export interface HomeNotifications {
   markRead: (items: ProductNotification[]) => Promise<boolean>;
 }
 
-/** Account-owned data and delivery. Home owns the inbox UI; Settings owns preferences. */
-export function useNotificationCenter({ userId, accessToken, navigate }: { userId: string | null; accessToken: string | null; navigate: (url: string) => void }): HomeNotifications {
+/**
+ * Account-owned data and delivery. Home owns the inbox UI; Settings owns preferences. `chatName`: a chat's name by
+ * its controller id, when this tab knows it.
+ */
+export function useNotificationCenter({ userId, accessToken, navigate, chatName }: {
+  userId: string | null;
+  accessToken: string | null;
+  navigate: (url: string) => void;
+  chatName?: (conversationId: string) => string | null;
+}): HomeNotifications {
+  const chatNameRef = useRef(chatName);
+  chatNameRef.current = chatName;
   const identity = useRef({ userId, accessToken });
   if (identity.current.userId !== userId || identity.current.accessToken !== accessToken) identity.current = { userId, accessToken };
   const session = identity.current;
@@ -211,10 +249,11 @@ export function useNotificationCenter({ userId, accessToken, navigate }: { userI
         const prefs = preferencesRef.current?.session === session ? preferencesRef.current.value : null;
         if (!prefs || prefs.preferences.some((pref) => pref.category === item.category && pref.channel === "local" && !pref.enabled)) continue;
         const foreground = isAppInForeground();
-        if (foreground && isConversationOpen(replyConversationId(item))) {
-          // The open chat is the presentation for its own replies; a banner
-          // here reads as "the chat missed it". Mark it seen so it does not
-          // toast later from another view; the chat's read hook marks it read.
+        if (foreground && isConversationOpen(notificationConversationId(item))) {
+          // The open chat is the presentation for its own replies and failed
+          // runs; a banner here repeats what is on screen and its View only
+          // reopens the same chat. Mark it seen so it does not toast later
+          // from another view; the chat's read hook marks a reply read.
           void controllerClient.notifications.updateState({ id: item.id, action: "seen", accessToken, expectedUserId: userId, isCurrent: current }).catch(() => {});
           continue;
         }
@@ -235,7 +274,9 @@ export function useNotificationCenter({ userId, accessToken, navigate }: { userI
         if (foreground) {
           const id = `notification:${userId}:${item.id}`;
           toastIds.current.add(id);
-          showStatus(item.body, "info", 10_000, { id, nonPreemptive: true, actionLabel: "View", onShow: () => {
+          const conversationId = replyConversationId(item);
+          const text = notificationToastText(item, conversationId ? chatNameRef.current?.(conversationId) ?? null : null);
+          showStatus(text, "info", 10_000, { id, behavior: statusBehavior.informational, nonPreemptive: true, actionLabel: "View", onShow: () => {
             if (current() && isAppInForeground()) {
               void controllerClient.notifications.updateState({ id: item.id, action: "seen", accessToken, expectedUserId: userId, isCurrent: current }).catch(() => {});
             }

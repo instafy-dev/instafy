@@ -3,14 +3,13 @@ import type { ConversationState } from "../../../conversations/ConversationsProv
 import type { HomeAttentionEntry } from "../homeAttention";
 import type { NotificationInboxItem } from "../../../sdk/instafy";
 import type { ActivityItem } from "../../../services/runtimeController/activity";
+import { resolveAiFace } from "../../../utils/aiFace";
 import {
   buildHomeFeed,
   dayLabelFor,
   formatRelativeTimestamp,
   getSpaceLabel,
-  readHomeLastSeen,
   resolveConversationActor,
-  writeHomeLastSeen,
   type HomeFeedRecentConversation,
 } from "../homeFeed";
 
@@ -478,6 +477,62 @@ describe("buildHomeFeed with ledger rows", () => {
     };
   }
 
+  // Local drive, Oct 28: Home called untitled chats "Conversation", four rows
+  // in a row reading the same.
+  it("names each row by its chat's real name, never a bare \"Conversation\"", () => {
+    const untitled = (id: string, conversationId: string, kind = "conversation.reply") => activityItem({
+      id, kind, title: null, at: new Date(NOW - Number(id) * 60 * 1000).toISOString(),
+      conversation: { id: conversationId, title: null, visibility: "public", threadKind: null },
+    });
+    const model = buildHomeFeed({
+      attentionEntries: [],
+      recentConversations: [],
+      activity: [
+        untitled("1", "c-named-here"),
+        untitled("2", "c-unnamed"),
+        untitled("3", "c-new", "conversation.created"),
+        activityItem({ id: "4", conversation: { id: "c-elsewhere", title: "Ledger name", visibility: "public", threadKind: null }, title: "Ledger name" }),
+      ],
+      projects: [personalProject],
+      activeProject: personalProject,
+      conversations: [
+        // Named on this device a moment ago: newer than the ledger's read.
+        localConversation({ localId: "l-1", controllerId: "c-named-here", title: "Plan 3 days in Lisbon…" }),
+        // Still untitled here, while the ledger already has its name.
+        localConversation({ localId: "l-2", controllerId: "c-elsewhere", title: "New chat" }),
+      ],
+      teamFilter: "all",
+      lastSeenAt: null,
+      now: NOW,
+    });
+    const titles = Object.fromEntries(model.activity.flatMap((day) => day.events)
+      .map((event) => [event.source.type === "activity" ? event.source.item.conversation?.id : event.key, event.title]));
+    expect(titles).toEqual({
+      "c-named-here": "Plan 3 days in Lisbon…",
+      "c-unnamed": "New chat",
+      "c-new": "New chat",
+      "c-elsewhere": "Ledger name",
+    });
+  });
+
+  // A run with no chat (one started outside any conversation) is not a "New chat".
+  it("names a run that belongs to no chat by its space, never \"New chat\"", () => {
+    const model = buildHomeFeed({
+      attentionEntries: [],
+      recentConversations: [],
+      activity: [activityItem({ id: "5", kind: "run.finished", title: null, conversation: null, preview: null,
+        run: { id: "run-5", status: "succeeded", promptId: null } })],
+      projects: [acmeProject],
+      activeProject: acmeProject,
+      conversations: [],
+      teamFilter: "all",
+      lastSeenAt: null,
+      now: NOW,
+    });
+    const rows = model.activity.flatMap((day) => day.events);
+    expect(rows.map((row) => [row.kind, row.title])).toEqual([["run_finished", "checkout-flow"]]);
+  });
+
   it("folds ledger rows to one row per conversation, newest state first, with real actors", () => {
     const model = buildHomeFeed({
       attentionEntries: [],
@@ -521,7 +576,7 @@ describe("buildHomeFeed with ledger rows", () => {
     expect(model.teams.map((team) => team.key)).toEqual(["personal", "org-acme"]);
   });
 
-  it("counts the updates behind a folded thread against the server cut", () => {
+  it("counts the updates behind a folded thread, new when any is past the server cut", () => {
     const model = buildHomeFeed({
       attentionEntries: [],
       recentConversations: [],
@@ -540,9 +595,9 @@ describe("buildHomeFeed with ledger rows", () => {
       now: NOW,
     });
     const flat = model.activity.flatMap((day) => day.events);
-    expect(flat.map((event) => [event.title, event.group?.count, event.group?.newCount, event.isNew])).toEqual([
-      ["Split checkout", 3, 2, true],
-      ["Old", 1, 0, false],
+    expect(flat.map((event) => [event.title, event.group?.count, event.isNew])).toEqual([
+      ["Split checkout", 3, true],
+      ["Old", 1, false],
     ]);
     expect(model.sinceCutIndex).toBe(1);
   });
@@ -629,6 +684,18 @@ describe("buildHomeFeed with ledger rows", () => {
     expect(model.activity.some((day) => day.key === "live")).toBe(false);
   });
 
+  // A person stopped a run: its started row is gone from the ledger, and the
+  // stop row ends it, newer than the earlier run that finished.
+  it("ends a stopped run with Stopped, never an earlier run's Run finished", () => {
+    const model = ledgerFeed([
+      activityItem({ id: "20", kind: "run.finished", at: new Date(NOW - 60000).toISOString(), run: { id: "run-routing", status: "success", promptId: null } }),
+      activityItem({ id: "21", kind: "run.started", live: true, at: new Date(NOW - 50000).toISOString(), run: { id: "run-1", status: "in_progress", promptId: null } }),
+      activityItem({ id: "22", kind: "run.stopped", at: new Date(NOW).toISOString(), run: { id: "run-1", status: "canceled", promptId: null } }),
+    ]);
+    expect(model.activity.flatMap((day) => day.events).map((event) => event.kind)).toEqual(["run_stopped"]);
+    expect(model.activity.some((day) => day.key === "live")).toBe(false);
+  });
+
   it("keeps another genuinely live run in the same conversation", () => {
     const model = ledgerFeed([
       activityItem({ id: "20", kind: "run.started", live: true, run: { id: "run-old", status: "in_progress", promptId: null } }),
@@ -660,7 +727,7 @@ describe("buildHomeFeed with ledger rows", () => {
     const model = ledgerFeed([
       activityItem({ kind: "run.failed", data: { failureCode: "self_hosted_runtime_offline" } }),
     ], [entry]);
-    expect(model.needs[0]).toMatchObject({ kind: "run_failed", statusLabel: "Runtime unavailable", dismissible: true, source: { type: "inbox", entry } });
+    expect(model.needs[0]).toMatchObject({ kind: "run_failed", statusLabel: "Machine unavailable", dismissible: true, source: { type: "inbox", entry } });
     expect(model.activity).toEqual([]);
   });
 
@@ -755,55 +822,21 @@ describe("helpers", () => {
       handle: "octo",
       avatarSeed: "seed-octo",
     });
-    expect(
-      resolveConversationActor(
-        localConversation({
-          messages: [{ id: "m", role: "assistant", content: "x", timestamp: NOW }],
-          ownerAgent: { id: null, handle: "@Ada" },
-        }),
-      ),
-    ).toEqual({ kind: "agent", handle: "ada", avatarSeed: null });
+    // The owner is named by its handle alone, so it is known only by name:
+    // the hollow face, as the thread's branch row draws it, not ada's hash.
+    const owner = resolveConversationActor(
+      localConversation({
+        messages: [{ id: "m", role: "assistant", content: "x", timestamp: NOW }],
+        ownerAgent: { id: null, handle: "@Ada" },
+      }),
+    );
+    expect(owner).toEqual({ kind: "agent", handle: "ada", avatarSeed: null, textOnly: true });
+    expect(resolveAiFace({ handle: owner?.handle, avatarSeed: owner?.avatarSeed, textOnly: owner?.textOnly }))
+      .toEqual({ kind: "unknown" });
     expect(
       resolveConversationActor(
         localConversation({ messages: [{ id: "m", role: "user", content: "x", timestamp: NOW }], ownerAgent: null }),
       ),
     ).toBeNull();
-  });
-
-  it("persists the last-seen cut per user and survives a broken storage", () => {
-    const storage = new Map<string, string>();
-    (globalThis as { window?: unknown }).window = {
-      localStorage: {
-        getItem: (key: string) => storage.get(key) ?? null,
-        setItem: (key: string, value: string) => {
-          storage.set(key, value);
-        },
-      },
-    };
-    try {
-      expect(readHomeLastSeen("Me@Example.com")).toBeNull();
-      writeHomeLastSeen("Me@Example.com", NOW);
-      expect(readHomeLastSeen("me@example.com")).toBe(NOW);
-      expect(readHomeLastSeen("other@example.com")).toBeNull();
-    } finally {
-      delete (globalThis as { window?: unknown }).window;
-    }
-
-    (globalThis as { window?: unknown }).window = {
-      localStorage: {
-        getItem: () => {
-          throw new Error("blocked");
-        },
-        setItem: () => {
-          throw new Error("blocked");
-        },
-      },
-    };
-    try {
-      expect(() => writeHomeLastSeen("x", NOW)).not.toThrow();
-      expect(readHomeLastSeen("x")).toBeNull();
-    } finally {
-      delete (globalThis as { window?: unknown }).window;
-    }
   });
 });

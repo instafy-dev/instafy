@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "../../screens/studio/types";
 import {
   RATE_LIMIT_AUTO_RETRY_DEFAULT_DELAY_MS,
@@ -46,7 +46,7 @@ const MISSING_MCP_TOOL =
 // Codex's wording when the model provider answers 429. No retry actually ran.
 const PROVIDER_RATE_LIMITED = "exceeded retry limit, last status: 429 Too Many Requests";
 const PROVIDER_RATE_LIMITED_TEXT =
-  "The AI provider is limiting requests right now, so this turn stopped. Wait a little, then try again. If it keeps happening, the provider account may have reached its usage limit.";
+  "The AI is busy right now, so this turn stopped. Wait a little, then try again. If it keeps happening, its usage limit may have been reached.";
 // 429s that name an exhausted quota or plan window. Retrying soon will not help.
 const PROVIDER_INSUFFICIENT_QUOTA =
   'backend responded with 429 Too Many Requests: {"error":{"type":"insufficient_quota","code":"insufficient_quota"}}';
@@ -255,7 +255,65 @@ describe("provider usage limit", () => {
     expect(presentation?.friendlyText).toContain("Instafy AI is unavailable right now");
     expect(presentation?.friendlyText).toContain("not your credits");
     expect(presentation?.friendlyText).not.toContain("Oct 23rd");
+    expect(presentation?.friendlyText).toMatch(/Try again later\.$/u);
     expect(presentation?.rawText).toBe(CODEX_PLAN_LIMIT);
+  });
+
+  describe("once the runtime names the moment in UTC", () => {
+    // What the runtime makes of Codex's "Try again at Nov 14th, 2026 11:03 PM." on a machine on UTC.
+    const IN_UTC = "You\u2019ve hit your usage limit. Try again at 2026-11-14 23:03 UTC.";
+    const zone = process.env.TZ;
+    beforeEach(() => {
+      vi.useFakeTimers();
+      // A reader an hour east of UTC, on a Tuesday morning that week.
+      process.env.TZ = "Europe/Warsaw";
+      vi.setSystemTime(new Date("2026-11-10T09:05:00Z"));
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      process.env.TZ = zone;
+    });
+
+    // 23:03 UTC, as a reader in a given zone reads it, in whatever language their browser is in.
+    const reset = new Date(Date.UTC(2026, 10, 14, 23, 3));
+    const inZone = (timeZone: string, withDay: boolean) =>
+      new Intl.DateTimeFormat(undefined, {
+        ...(withDay ? { weekday: "short" as const, month: "short" as const, day: "numeric" as const } : {}),
+        hour: "numeric",
+        minute: "2-digit",
+        timeZone,
+      }).format(reset);
+
+    it("says when to come back in the reader's own clock, on every copy", () => {
+      const sentence = (aiAccessMode?: string) =>
+        resolveRunFailurePresentation({ metadata: { ...FAILED, ...(aiAccessMode ? { aiAccessMode } : {}) }, content: IN_UTC })
+          ?.friendlyText;
+      // Already Sunday there.
+      const when = inZone("Europe/Warsaw", true);
+      expect(when).toContain("15");
+      expect(sentence("managed")).toBe(
+        `Instafy AI is unavailable right now: it has reached its usage limit, so this turn stopped. This is on Instafy's side, not your credits or your plan. Try again after ${when}.`,
+      );
+      expect(sentence("byoc")).toBe(
+        `Your AI account has reached its usage limit, so this turn stopped. Try again after ${when}, or connect another AI.`,
+      );
+      expect(sentence()).toBe(
+        `The AI account for this turn has reached its usage limit, so it stopped. Try again after ${when}, or connect another AI.`,
+      );
+      // Details keep the service's words as the runtime passed them on.
+      expect(resolveRunFailurePresentation({ metadata: { ...FAILED, aiAccessMode: "managed" }, content: IN_UTC })?.rawText).toBe(IN_UTC);
+    });
+
+    it("gives the time alone on the reader's own day", () => {
+      vi.setSystemTime(new Date("2026-11-14T22:30:00Z"));
+      const managed = () =>
+        resolveRunFailurePresentation({ metadata: { ...FAILED, aiAccessMode: "managed" }, content: IN_UTC })?.friendlyText;
+      // Half past eleven at night there: the limit opens just after midnight, another day.
+      expect(managed()).toMatch(new RegExp(`Try again after ${inZone("Europe/Warsaw", true)}\\.$`, "u"));
+      // Half past five in the afternoon in New York: the same moment, later that day.
+      process.env.TZ = "America/New_York";
+      expect(managed()).toMatch(new RegExp(`Try again after ${inZone("America/New_York", false)}\\.$`, "u"));
+    });
   });
 
   it("tells a run on the person's own AI when the provider says it resets", () => {
@@ -264,7 +322,7 @@ describe("provider usage limit", () => {
       content: CODEX_PLAN_LIMIT,
     });
     expect(presentation?.friendlyText).toBe(
-      "Your AI provider account has reached its usage limit, so this turn stopped. The provider says to try again at Oct 23rd, 2026 8:40 AM, or switch to another AI connection.",
+      "Your AI account has reached its usage limit, so this turn stopped. Try again at Oct 23rd, 2026 8:40 AM, or connect another AI.",
     );
   });
 
@@ -275,6 +333,137 @@ describe("provider usage limit", () => {
         fixture.name,
       ).toBe(fixture.providerUsageLimit === true);
     }
+  });
+});
+
+describe("the AI not answering", () => {
+  const FAILED = { source: "agent", outcome: "failed", messageType: "error", jobId: "job-1" };
+  // What Codex stores when the proxy refuses: its status and message, no code.
+  const REFRESH_424 =
+    "unexpected status 424 Failed Dependency: Upstream credentials could not be refreshed., url: http://proxy:8789/v1/responses";
+  const REFUSED_403 =
+    "unexpected status 403 Forbidden: The upstream provider denied access., url: http://proxy:8789/v1/responses";
+  const DROPPED_502 =
+    "unexpected status 502 Bad Gateway: The upstream request failed., url: http://proxy:8789/v1/responses";
+
+  it("tells an Instafy AI run only that Instafy AI isn't answering", () => {
+    for (const content of [REFRESH_424, REFUSED_403, DROPPED_502]) {
+      const presentation = resolveRunFailurePresentation({
+        metadata: { ...FAILED, aiAccessMode: "managed" },
+        content,
+      });
+      expect(presentation, content).toEqual({
+        kind: "ai_unavailable",
+        friendlyText: "Instafy AI isn't answering right now.",
+        rawText: content.replace(", url: http://proxy:8789/v1/responses", ""),
+      });
+    }
+  });
+
+  // A local test: Details read "…, url: http://proxy:8789/v1/responses",
+  // the proxy's address inside the machine.
+  it("keeps the status in Details, never the proxy's address", () => {
+    for (const aiAccessMode of ["managed", "byoc"]) {
+      const presentation = resolveRunFailurePresentation({
+        metadata: { ...FAILED, aiAccessMode },
+        content: `${DROPPED_502}, cf-ray: 8f00aa11`,
+      });
+      expect(presentation?.rawText).toBe(
+        "unexpected status 502 Bad Gateway: The upstream request failed., cf-ray: 8f00aa11",
+      );
+      expect(presentation?.rawText).not.toMatch(/proxy:8789|url:/);
+    }
+  });
+
+  it("tells a run on the person's own AI what to do, with Manage AI when settings can fix it", () => {
+    for (const aiAccessMode of ["byoc", undefined]) {
+      const metadata = { ...FAILED, aiAccessMode };
+      expect(resolveRunFailurePresentation({ metadata, content: REFRESH_424 })).toEqual({
+        kind: "ai_unavailable",
+        friendlyText: "Your AI connection needs you to sign in again.",
+        rawText: "unexpected status 424 Failed Dependency: Upstream credentials could not be refreshed.",
+        manageAi: true,
+      });
+      expect(resolveRunFailurePresentation({ metadata, content: REFUSED_403 })).toMatchObject({
+        friendlyText: "Your AI connection couldn't answer this message.",
+        manageAi: true,
+      });
+      expect(resolveRunFailurePresentation({ metadata, content: DROPPED_502 })).toMatchObject({
+        friendlyText: "The connection to the AI dropped. This is usually temporary.",
+        manageAi: false,
+      });
+    }
+  });
+
+  it("reads the raw diagnostic, never resends on its own, and leaves a spent usage window its own copy", () => {
+    const presentation = resolveRunFailurePresentation({
+      metadata: { ...FAILED, errorMessage: REFRESH_424 },
+      content: "Agent job finished with status failed",
+    });
+    expect(presentation?.kind).toBe("ai_unavailable");
+    expect(presentation?.rawText).toBe(
+      "unexpected status 424 Failed Dependency: Upstream credentials could not be refreshed.",
+    );
+    expect(resolveRunFailureAutoRetryDelayMs({ presentation: presentation! })).toBeNull();
+    const usageLimit = `unexpected status 429 Too Many Requests: ${JSON.stringify({
+      error: { type: "usage_limit_reached", code: "upstream_usage_limit_reached", message: "Limit." },
+    })}`;
+    expect(resolveRunFailurePresentation({ metadata: FAILED, content: usageLimit })?.kind).toBe(
+      "provider_usage_limit",
+    );
+  });
+});
+
+describe("plain words in every failure sentence", () => {
+  const FAILED = { source: "agent", outcome: "failed", messageType: "error", jobId: "job-1" };
+  const PROXY = (status: string, body: string) =>
+    `unexpected status ${status}: ${body}, url: http://proxy:8789/v1/responses`;
+  // One raw failure for each kind a person can be shown, as the runtime and
+  // Codex store them. `generic` repeats the raw line itself, so it is left out.
+  const RAW_FAILURES = [
+    MISSING_FINAL_MESSAGE,
+    STOPPED_AFTER_PROGRESS,
+    NO_WORKSPACE_CHANGES,
+    "Codex reported file changes but no workspace files were written (reported_files=2)",
+    MISSING_COMMAND_OBSERVATION,
+    MISSING_MCP_TOOL,
+    "No AI provider is connected for this project.",
+    "credential not found",
+    PROVIDER_RATE_LIMITED,
+    PROXY_STREAMED_RATE_LIMIT,
+    "You’ve hit your usage limit. Try again at Oct 23rd, 2026 8:40 AM.",
+    "You've hit your usage limit. Upgrade to Pro or try again later.",
+    "Incomplete response returned, reason: max_output_tokens",
+    "Incomplete response returned, reason: content_filter",
+    "Incomplete response returned, reason: something_else",
+    "Browser task is missing its UI-selected browserPageId",
+    PROXY("424 Failed Dependency", "Upstream credentials could not be refreshed."),
+    PROXY("424 Failed Dependency", "The upstream request configuration is invalid."),
+    PROXY("401 Unauthorized", "The upstream provider rejected authentication."),
+    PROXY("402 Payment Required", "The upstream provider has no available quota."),
+    PROXY("403 Forbidden", "The upstream provider denied access."),
+    PROXY("400 Bad Request", "The upstream provider rejected the request."),
+    PROXY("429 Too Many Requests", "The upstream provider rate limit was reached."),
+    PROXY("502 Bad Gateway", "The upstream request failed."),
+    PROXY("504 Gateway Timeout", "The upstream request timed out."),
+  ];
+  const JARGON = /upstream|provider|credential|switch|runtime|codex|workspace|request/i;
+
+  it.each(["managed", "byoc", undefined])("never names the plumbing (aiAccessMode %s)", (aiAccessMode) => {
+    for (const content of RAW_FAILURES) {
+      const presentation = resolveRunFailurePresentation({
+        metadata: { ...FAILED, aiAccessMode },
+        content,
+      });
+      expect(presentation?.kind, content).not.toBe("generic");
+      expect(presentation?.friendlyText, content).not.toMatch(JARGON);
+    }
+    const expired = resolveRunFailurePresentation({
+      metadata: { ...FAILED, aiAccessMode, kind: "interrupted_run_expired" },
+      content: "The interrupted run expired before a runtime resumed it.",
+    });
+    expect(expired?.kind).toBe("interrupted_run_expired");
+    expect(expired?.friendlyText).not.toMatch(JARGON);
   });
 });
 
@@ -313,7 +502,6 @@ describe("hasFailedRunMetadata", () => {
 describe("isAutoRetryEligibleFailureKind", () => {
   it("is true for the transient kinds", () => {
     expect(isAutoRetryEligibleFailureKind("missing_final_message")).toBe(true);
-    expect(isAutoRetryEligibleFailureKind("no_workspace_changes")).toBe(true);
     // Codex already retried the 429 inside the turn; one more resend after a
     // visible countdown usually gets through (see resolveRunFailureAutoRetryDelayMs).
     expect(isAutoRetryEligibleFailureKind("provider_rate_limited")).toBe(true);
@@ -321,6 +509,9 @@ describe("isAutoRetryEligibleFailureKind", () => {
 
   it("is false for deterministic/unhelpful kinds and nullish input", () => {
     expect(isAutoRetryEligibleFailureKind("missing_verification")).toBe(false);
+    // The runtime already tried the missing changes a second time inside the
+    // turn; a resend would charge the person for a third.
+    expect(isAutoRetryEligibleFailureKind("no_workspace_changes")).toBe(false);
     expect(isAutoRetryEligibleFailureKind("needs_ai")).toBe(false);
     // The provider billed the cut-short answer; the same request would stop the same way.
     expect(isAutoRetryEligibleFailureKind("response_incomplete")).toBe(false);
@@ -360,9 +551,9 @@ describe("resolveRunFailureAutoRetryDelayMs", () => {
     return presentation;
   };
 
-  it("resends the hiccup kinds at once", () => {
+  it("resends a dropped reply at once, and never a turn that did not make its changes", () => {
     expect(resolveRunFailureAutoRetryDelayMs({ presentation: presentationFor(MISSING_FINAL_MESSAGE) })).toBe(0);
-    expect(resolveRunFailureAutoRetryDelayMs({ presentation: presentationFor(NO_WORKSPACE_CHANGES) })).toBe(0);
+    expect(resolveRunFailureAutoRetryDelayMs({ presentation: presentationFor(NO_WORKSPACE_CHANGES) })).toBeNull();
   });
 
   it("keeps Codex's bare 429 manual, because a spent plan window reads the same", () => {
@@ -605,6 +796,21 @@ describe("isRunFailurePromptAutoResendable", () => {
       isRunFailurePromptAutoResendable({
         content: "Make this shorter",
         metadata: { prompt_metadata: { reply_context: { message_id: "m-1" } } },
+      }),
+    ).toBe(false);
+  });
+
+  // A failed hand-back's words alone would go out as a turn of their own,
+  // without what the browser found, and be charged as one.
+  it("is false for a hand-back, which a text-only resend would send without the browser's findings", () => {
+    const words = "Continue building with what the browser turn found.";
+    expect(
+      isRunFailurePromptAutoResendable({ content: words, metadata: { continuesFromBrowserJob: "job-1" } }),
+    ).toBe(false);
+    expect(
+      isRunFailurePromptAutoResendable({
+        content: words,
+        metadata: { browserHandBack: { version: 1, browserJobId: "job-1" }, dispatchContent: words },
       }),
     ).toBe(false);
   });
@@ -873,27 +1079,82 @@ describe("resolveRunFailurePresentation", () => {
     });
     expect(presentation).toEqual({
       kind: "missing_final_message",
-      friendlyText: "The reply didn't come through — this is usually a temporary provider hiccup.",
+      friendlyText: "The reply didn't come through. This is usually temporary.",
       rawText: MISSING_FINAL_MESSAGE,
     });
   });
 
-  it("maps missing workspace changes to the file-changes sentence", () => {
+  it("says in plain words, naming the agent, that the changes were not finished", () => {
     expect(
       resolveRunFailurePresentation({ content: NO_WORKSPACE_CHANGES, assumeFailed: true })
         ?.friendlyText,
-    ).toBe("The file changes didn't come through.");
+    ).toBe("Octo didn't finish the changes.");
+    const failed = { source: "agent", outcome: "failed", messageType: "error", jobId: "job-1" };
+    expect(
+      resolveRunFailurePresentation({
+        metadata: { ...failed, agent: { handle: "mapper", displayName: "Mapper" } },
+        content: NO_WORKSPACE_CHANGES,
+      })?.friendlyText,
+    ).toBe("Mapper didn't finish the changes.");
+    // A name that is not a short plain one is left out.
+    expect(
+      resolveRunFailurePresentation({
+        metadata: { ...failed, agent: { displayName: "<b>Mapper</b>" } },
+        content: NO_WORKSPACE_CHANGES,
+      })?.friendlyText,
+    ).toBe("Octo didn't finish the changes.");
+    // A reply that listed files it never wrote reads the same, with the
+    // runtime's own sentence behind Details.
+    const claimed = "Codex reported file changes but no workspace files were written (reported_files=1)";
+    expect(resolveRunFailurePresentation({ metadata: failed, content: claimed })).toEqual({
+      kind: "no_workspace_changes",
+      friendlyText: "Octo didn't finish the changes.",
+      rawText: claimed,
+    });
+  });
+
+  // A turn made a page and its save was refused, and the person read
+  // "Something went wrong, so this turn stopped." beside the files it made.
+  // It says what failed: the changes are there, not saved.
+  it("says the changes were made but not saved when their save failed", () => {
+    const refused =
+      'Workspace sync failed: workspace lease acquire failed (403 Forbidden): {"message":"legacy job token is not allowed to mutate this workspace scope"}';
+    const failed = { source: "agent", outcome: "failed", messageType: "error", jobId: "job-1" };
+    expect(classifyRunFailureText(refused)).toBe("changes_not_saved");
+    expect(resolveRunFailurePresentation({ metadata: failed, content: refused })).toEqual({
+      kind: "changes_not_saved",
+      friendlyText: "Octo made the changes but couldn't save them.",
+      rawText: refused,
+    });
+    expect(
+      resolveRunFailurePresentation({
+        metadata: { ...failed, agent: { handle: "mapper", displayName: "Mapper" } },
+        content: refused,
+      })?.friendlyText,
+    ).toBe("Mapper made the changes but couldn't save them.");
+    // The error the runtime records under the message's own words too.
+    expect(
+      resolveRunFailurePresentation({
+        metadata: { ...failed, errorMessage: "Workspace sync failed: origin unreachable" },
+        content: "",
+      })?.friendlyText,
+    ).toBe("Octo made the changes but couldn't save them.");
+    expect(
+      resolveRunFailurePresentation({ metadata: failed, content: refused })?.friendlyText,
+    ).not.toMatch(/this turn stopped/i);
+    // A resend would make the changes again: Try again is the person's to press.
+    expect(isAutoRetryEligibleFailureKind("changes_not_saved")).toBe(false);
   });
 
   it("maps missing command/MCP observations to the verification sentence", () => {
     expect(
       resolveRunFailurePresentation({ content: MISSING_COMMAND_OBSERVATION, assumeFailed: true })
         ?.friendlyText,
-    ).toBe("The run ended before it could verify its work.");
+    ).toBe("The turn ended before it could check its work.");
     expect(
       resolveRunFailurePresentation({ content: MISSING_MCP_TOOL, assumeFailed: true })
         ?.friendlyText,
-    ).toBe("The run ended before it could verify its work.");
+    ).toBe("The turn ended before it could check its work.");
   });
 
   it("prefers the errorMessage metadata field over the message content", () => {
@@ -913,24 +1174,59 @@ describe("resolveRunFailurePresentation", () => {
   it("surfaces the real reason inline for an unclassified failure, only with failed-run metadata", () => {
     const presentation = resolveRunFailurePresentation({
       metadata: { source: "agent", outcome: "failed", jobId: "job-1" },
-      content: "Codex run timed out",
+      content: "The site took too long to answer.",
     });
     // #145: the actual reason belongs inline, not the uninformative canned sentence.
     expect(presentation?.kind).toBe("generic");
-    expect(presentation?.friendlyText).toBe("Codex run timed out");
-    expect(presentation?.rawText).toBe("Codex run timed out");
+    expect(presentation?.friendlyText).toBe("The site took too long to answer.");
+    expect(presentation?.rawText).toBe("The site took too long to answer.");
     // A generic failure still requires failed-run metadata; assumeFailed alone
     // must never rewrite ordinary assistant text.
     expect(
-      resolveRunFailurePresentation({ content: "Codex run timed out", assumeFailed: true }),
+      resolveRunFailurePresentation({ content: "The site took too long to answer.", assumeFailed: true }),
     ).toBeNull();
+  });
+
+  it("keeps a reason that names the plumbing behind Details, with a plain sentence up front", () => {
+    for (const reason of [
+      "Codex run timed out",
+      // What a failed routing preflight said before it passed on its cause.
+      "agent routing preflight failed",
+      "The request to the provider failed.",
+      "Codex did not execute the dedicated Shared Browser tools after retry.",
+      'backend responded with 500: {"error":"boom"}',
+      "exit code 2 from `uw validate`",
+    ]) {
+      const presentation = resolveRunFailurePresentation({
+        metadata: { source: "agent", outcome: "failed", jobId: "job-1" },
+        content: reason,
+      });
+      expect(presentation, reason).toEqual({
+        kind: "generic",
+        friendlyText: "Something went wrong, so this turn stopped.",
+        rawText: reason,
+      });
+    }
+  });
+
+  it("shows a browser turn that opened no page in Octo's own plain words", () => {
+    // The runtime's reason for a browser turn that ended, after its retry,
+    // without opening a page. Older runtimes named the AI vendor and the
+    // tools ("Codex did not execute the dedicated Shared Browser tools after
+    // retry."), which stays behind Details above.
+    const reason = "Octo didn't open a page in the browser, so this turn stopped.";
+    const presentation = resolveRunFailurePresentation({
+      metadata: { source: "agent", outcome: "failed", jobId: "job-1" },
+      content: reason,
+    });
+    expect(presentation).toEqual({ kind: "generic", friendlyText: reason, rawText: reason });
   });
 
   it("shows the controller's runtime-limit give-up reason in full, with a manual retry only", () => {
     // Recorded by runtime/limit_waits.rs when a message waited out the
     // 30-minute window behind the team's hosted runtime limit.
     const reason =
-      "This message didn't start: every cloud runtime in this team stayed busy for 30 minutes. Stop a runtime you aren't using, then send it again.";
+      "This message didn't start: all hosted machines for this team stayed in use for 30 minutes. In Machines, stop one you no longer need, then send it again.";
     const presentation = resolveRunFailurePresentation({
       metadata: {
         source: "controller",
@@ -969,6 +1265,67 @@ describe("resolveRunFailurePresentation", () => {
     expect(presentation?.kind).toBe("generic");
     expect(presentation?.friendlyText).toBe(reason);
     expect(isAutoRetryEligibleFailureKind(presentation?.kind)).toBe(false);
+  });
+
+  it("shows the controller's other limit-wait reasons in full too", () => {
+    // runtime/limit_waits.rs: the give-up after other refusals, and the plain
+    // reason for a refusal whose own text is not written for the person.
+    for (const [kind, reason] of [
+      [
+        "runtime_limit_wait_expired",
+        "This message didn't start: Instafy couldn't start a hosted machine for this space within 30 minutes. Send it again to retry.",
+      ],
+      [
+        "runtime_limit_wait_refused",
+        "This message didn't start: Instafy couldn't start a hosted machine for this space. Send it again to retry.",
+      ],
+    ]) {
+      const presentation = resolveRunFailurePresentation({
+        metadata: {
+          source: "controller",
+          kind,
+          outcome: "failed",
+          messageType: "error",
+          jobId: "job-1",
+          runId: "run-1",
+          errorMessage: reason,
+        },
+        content: reason,
+      });
+      expect(presentation?.kind, reason).toBe("generic");
+      expect(presentation?.friendlyText, reason).toBe(reason);
+    }
+  });
+
+  it("shows the controller's run-once reasons in full for a turn that holds device grants", () => {
+    // runtime/sweeps.rs: a turn that runs only once that no machine started
+    // within its minute, and one a lease of which ended. A local-engine turn's
+    // failure carries the controller's stamp and reads by its code instead.
+    for (const [kind, reason] of [
+      [
+        "start_by_passed",
+        "This turn didn't run: it had to start by a set time, and no machine started it in time. Send it again if you still want it.",
+      ],
+      [
+        "run_once_interrupted",
+        "This turn stopped and won't run again: it may run only once, and its machine stopped while it ran. Send it again if you still want it.",
+      ],
+    ]) {
+      const presentation = resolveRunFailurePresentation({
+        metadata: {
+          source: "controller",
+          kind,
+          outcome: "failed",
+          messageType: "error",
+          jobId: "job-1",
+          runId: "run-1",
+          errorMessage: reason,
+        },
+        content: reason,
+      });
+      expect(presentation?.kind, reason).toBe("generic");
+      expect(presentation?.friendlyText, reason).toBe(reason);
+    }
   });
 
   describe("a turn a stop put back in the queue that no machine picked up in time", () => {
@@ -1080,16 +1437,16 @@ describe("resolveRunFailurePresentation", () => {
     expect(failed(RESPONSE_INCOMPLETE("max_output_tokens"))).toEqual({
       kind: "response_incomplete",
       friendlyText:
-        "The answer hit the model's length limit before it was finished, so this turn stopped. Try asking for less at once, or split the request into smaller steps.",
+        "The answer hit the model's length limit before it was finished, so this turn stopped. Try asking for less at once, or in smaller steps.",
       rawText: RESPONSE_INCOMPLETE("max_output_tokens"),
     });
     expect(failed(RESPONSE_INCOMPLETE("content_filter"))?.friendlyText).toBe(
-      "The AI provider's content filter stopped this answer before it was finished, so this turn stopped. Try rephrasing the request.",
+      "The AI's content filter stopped this answer before it was finished, so this turn stopped. Try asking in different words.",
     );
     // A reason the copy does not name, or none, still reads as a stopped answer.
     for (const reason of ["unknown", "interrupted", ""]) {
       expect(failed(RESPONSE_INCOMPLETE(reason))?.friendlyText).toBe(
-        "The AI provider stopped the answer before it was finished, so this turn stopped. Try again, or ask for less at once.",
+        "The AI stopped the answer before it was finished, so this turn stopped. Try again, or ask for less at once.",
       );
     }
     // The error bubble opts in with assumeFailed when the metadata lacks an outcome.
@@ -1131,9 +1488,10 @@ describe("resolveRunFailurePresentation", () => {
       content: PROVIDER_INSUFFICIENT_QUOTA,
       assumeFailed: true,
     });
+    // The raw reason is technical, so it stays behind Details.
     expect(quota).toEqual({
       kind: "generic",
-      friendlyText: PROVIDER_INSUFFICIENT_QUOTA,
+      friendlyText: "Something went wrong, so this turn stopped.",
       rawText: PROVIDER_INSUFFICIENT_QUOTA,
     });
     // A spent usage window says so, and keeps the raw reason behind Details.

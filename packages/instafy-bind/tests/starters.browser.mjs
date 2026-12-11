@@ -3,8 +3,9 @@
 //   PLAYWRIGHT_MODULE=/path/to/node_modules/playwright [SHOTS=/dir] node tests/starters.browser.mjs
 // For each starter, phone (390x844) and laptop (1280x800), light and dark: no sideways scroll, no console errors, at
 // most one primary button, ids and data-ref on every row, plain words only. Then: query state round trips, the
-// "select" command, 44 px touch targets, the five trust-line states, the missing-data notice, a page with no binder,
-// and checklist ticks shared between two pages.
+// "select" command, a comparison on phones of 320, 375 and 414 px (and a reader keeping their place as it redraws), 44 px
+// touch targets, the five trust-line states, the missing-data notice, a page with no binder, and checklist ticks shared
+// between two pages.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
@@ -104,6 +105,40 @@ const dotLines = (page) => page.evaluate(() => {
   return out;
 });
 
+/** Empty lines inside a row's captions (a phone's row or a table's cell): more than 4 px between a value or caption
+ * part and the next one below it. */
+const emptyLines = (page) => page.evaluate(() => {
+  const out = [];
+  for (const t of document.querySelectorAll(".list.cards .trust, .table .trust")) {
+    const boxes = [...t.querySelectorAll(".v, .meta > .part, .meta > .sp")].filter((el) => el.getClientRects().length).map((el) => ({ el, r: el.getBoundingClientRect() }));
+    for (let i = 1; i < boxes.length; i++) if (boxes[i].r.top - boxes[i - 1].r.bottom > 4) out.push(`${t.closest("li, tr").id}: an empty line before "${boxes[i].el.innerText}"`);
+  }
+  return out;
+});
+
+/** A phone row's values and caption parts as drawn, read from their words (a link drawn as an inline-block, a 44 px
+ * target on touch, is one box however many lines it takes): `cut`, a fact's value or caption part over two lines;
+ * `past`, one whose words end past its cell (a fact's dd, the sorted value on the right). */
+const drawnParts = (page) => page.evaluate(() => {
+  const out = { cut: [], past: [] };
+  for (const el of document.querySelectorAll(".list.cards .facts .v, .list.cards .facts .part, .list.cards .sortv .v, .list.cards .sortv .part")) {
+    const tops = [];
+    let right = -Infinity;
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      for (const r of range.getClientRects()) if (r.width) { tops.push(r.top); right = Math.max(right, r.right); }
+    }
+    if (!tops.length) continue;
+    const where = `${el.closest("li").id}: "${el.innerText.replace(/\s+/g, " ")}"`;
+    const edge = el.closest("dd, .sortv").getBoundingClientRect().right;
+    if (right > edge + 0.5) out.past.push(`${where} ends ${Math.round(right - edge)} px past its cell`);
+    if (el.closest(".facts") && Math.max(...tops) > Math.min(...tops) + 4) out.cut.push(where);
+  }
+  return out;
+});
+
 // local store pages for the live price checks (the binder runs with allowLocal for this test only)
 const store = http.createServer(async (req, res) => {
   if (req.url === "/robots.txt") { res.writeHead(404); return res.end(); }
@@ -160,6 +195,58 @@ try {
     await page.context().close();
   }
 
+  // ---------- 1b. blank: each block a page puts straight in its list keeps the theme's gap (two cards never touch),
+  // and a button, a segmented control, a picture or a sentence with a link keeps its own size and line ----------
+  {
+    const dir = makeSite("blank-two-cards", "blank");
+    fs.writeFileSync(path.join(dir, "app.js"), `(function () {
+  site.start({ data: null, render: function () {
+    site.head({ title: "Livraria visit" });
+    var h = site.h;
+    var picture = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Crect width='48' height='48' fill='%23888'/%3E%3C/svg%3E";
+    document.getElementById("list").replaceChildren(
+      h("section", { className: "card", id: "card-hours" }, h("h2", { text: "Opening hours" }), h("p", { text: "Daily, 09:00-19:30." })),
+      h("section", { className: "card", id: "card-route" }, h("h2", { text: "Getting there" }), h("p", { text: "A short walk from the station." })),
+      h("p", { className: "cap", id: "list-note", text: "Checked today." }),
+      h("ul", { className: "list", id: "list-rows" }, h("li", { text: "Ground floor" }), h("li", { text: "Upper floor" })),
+      h("div", { className: "seg", id: "list-seg", attrs: { role: "radiogroup", "aria-label": "Day" } },
+        h("label", null, h("input", { attrs: { type: "radio", name: "day", checked: true } }), h("span", { text: "Today" })),
+        h("label", null, h("input", { attrs: { type: "radio", name: "day" } }), h("span", { text: "Tomorrow" }))),
+      h("p", { className: "cap", id: "list-after", text: "Pick a day." }),
+      h("button", { className: "btn primary", id: "list-go", text: "Plan the visit", attrs: { type: "button" } }),
+      " Opens at ", h("a", { id: "list-link", attrs: { href: "#card-hours" }, text: "nine" }), ".",
+      h("img", { id: "list-pic", attrs: { alt: "", src: picture } }));
+  } });
+})();
+`);
+    const binder = await serve(dir);
+    for (const [width, height, size] of [[390, 844, "phone"], [1280, 800, "laptop"]]) {
+      const page = await open(`${binder.url}/`, { width, height });
+      await page.waitForFunction(() => document.getElementById("list-pic").complete);
+      const drawn = await page.evaluate(() => {
+        const box = (id) => document.getElementById(id).getBoundingClientRect();
+        const gap = (above, below) => Math.round(box(below).top - box(above).bottom);
+        const link = document.getElementById("list-link");
+        const words = document.createRange();
+        words.selectNodeContents(link.previousSibling);
+        return {
+          gaps: [gap("card-hours", "card-route"), gap("card-route", "list-note"), gap("list-note", "list-rows"),
+            gap("list-rows", "list-seg"), gap("list-seg", "list-after")],
+          narrower: ["list-go", "list-seg"].map((id) => box(id).width < box("list").width),
+          picture: [Math.round(box("list-pic").width), Math.round(box("list-pic").height)],
+          linkOnItsLine: Math.abs(Math.round(link.getBoundingClientRect().top - words.getBoundingClientRect().top)) <= 2,
+        };
+      });
+      eq(drawn.gaps, [12, 12, 12, 12, 12], `blank ${size}: each block in the list (cards, a line, a list, a segmented control) is 12 px under the one before`);
+      eq(drawn.narrower, [true, true], `blank ${size}: a button and a segmented control in the list keep their own width`);
+      eq(drawn.picture, [48, 48], `blank ${size}: a picture in the list keeps its own size`);
+      eq(drawn.linkOnItsLine, true, `blank ${size}: a link in a sentence in the list stays on the sentence's line`);
+      eq(page.errors, [], `blank ${size}: no console errors`);
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `blank-two-cards-${size}.png`), fullPage: true });
+      await page.context().close();
+    }
+  }
+
   // ---------- 2. compare: query state, select, trust states, the row's one action ----------
   const compareDir = makeSite("compare-live", "compare", (data, dir) => {
     data.filter = { key: "price", max: 140, label: "Under $140", rest: "over $140" };
@@ -167,7 +254,7 @@ try {
     data.items[0].store = { name: "Example Store", url: `${STORE}/slow-a`, readable: true };        // checks live (slowly)
     data.items[1].store = { name: "Example Store", url: `${STORE}/slow-b`, readable: true };        // has an old record (checks slowly)
     data.items.push({ ref: "option:option-d", name: "Option D", why: "Not checked yet", facts: {}, store: { name: "Shop D", url: "https://example.com/d", readable: true } });
-    data.items.push({ ref: "option:option-e", name: "Option E", why: "Its store link is broken", facts: { price: { v: "$150", src: "Example Store", url: "https://example.com/e", date: "2026-10-17" } }, store: { name: "Shop E", url: "not a web address", readable: true } });
+    data.items.push({ ref: "option:option-e", name: "Option E", why: "Its store link is broken", facts: { price: { v: "$150", src: "Example Store", url: "https://example.com/e", date: "2026-10-17", viewer: "server fetch" } }, store: { name: "Shop E", url: "not a web address", readable: true } });
     const old = new Date(Date.now() - 3 * 86400_000).toISOString();
     fs.mkdirSync(path.join(dir, "data/records"), { recursive: true });
     fs.writeFileSync(path.join(dir, "data/records/read_offer.json"), JSON.stringify({ schema: "instafy.records@1", records: [
@@ -245,6 +332,8 @@ try {
     ok(/\d more over \$140 · Show/.test(await text(phone)), "hidden rows leave one line");
     await phone.locator(".link-btn", { hasText: "Show" }).click();
     ok(/show=all/.test(phone.url()), "Show all goes into the query");
+    await phone.waitForTimeout(100);
+    eq(await emptyLines(phone), [], "phone: no empty line before a store link (a store that could not be read)");
     if (SHOTS) await phone.screenshot({ path: path.join(SHOTS, "compare-states-phone.png"), fullPage: true });
     await phone.context().close();
     // reduced motion: no fade, but the row chat pointed at is still marked
@@ -309,9 +398,9 @@ try {
       data.columns.push({ key: "approach", label: "Stability approach", type: "text" }, { key: "drop", label: "Heel drop", type: "text" });
       for (const item of data.items) {
         item.badge = "Previous generation (Arahi 8 current)";
-        item.facts.approach = { v: long, src: "Runner's World", url: "https://example.com/review", date: "2026-10-19" };
-        item.facts.weight = { v: "9.9 oz men's / 8.1 oz women's", src: "Running Shoes Guru", url: "https://example.com/specs", date: "2026-10-19" };
-        item.facts.drop = { v: "12 mm", src: "Running Shoes Guru", url: "https://example.com/specs", date: "2026-10-19" };
+        item.facts.approach = { v: long, src: "Runner's World", url: "https://example.com/review", date: "2026-10-19", viewer: "server fetch" };
+        item.facts.weight = { v: "9.9 oz men's / 8.1 oz women's", src: "Running Shoes Guru", url: "https://example.com/specs", date: "2026-10-19", viewer: "server fetch" };
+        item.facts.drop = { v: "12 mm", src: "Running Shoes Guru", url: "https://example.com/specs", date: "2026-10-19", viewer: "server fetch" };
       }
       return data;
     }));
@@ -333,7 +422,7 @@ try {
   // ---------- 2d. compare without "Sort by": the authored order holds through a check; fresh prices end the button ----------
   {
     const dir = makeSite("compare-order", "compare", (data) => {
-      data.items[0].facts.price = { v: "$200", src: "Example Store", url: "https://example.com/option-a", date: "2026-10-17" };
+      data.items[0].facts.price = { v: "$200", src: "Example Store", url: "https://example.com/option-a", date: "2026-10-17", viewer: "server fetch" };
       data.items[0].store = { name: "Example Store", url: `${STORE}/a`, readable: true };
       data.items[1].store = { name: "Example Store", url: `${STORE}/b`, readable: true };
       data.items[2].store = undefined;
@@ -362,8 +451,8 @@ try {
   // ---------- 2e. compare with Sort by: a price that may have changed never sorts first ----------
   {
     const dir = makeSite("compare-stale", "compare", (data, d) => {
-      data.items.push({ ref: "option:option-d", name: "Option D", why: "Fresh", facts: { price: { v: "$150", src: "Shop", url: "https://example.com/d", date: "2026-10-17" } } });
-      data.items.push({ ref: "option:option-e", name: "Option E", why: "Fresh", facts: { price: { v: "$170", src: "Shop", url: "https://example.com/e", date: "2026-10-17" } } });
+      data.items.push({ ref: "option:option-d", name: "Option D", why: "Fresh", facts: { price: { v: "$150", src: "Shop", url: "https://example.com/d", date: "2026-10-17", viewer: "server fetch" } } });
+      data.items.push({ ref: "option:option-e", name: "Option E", why: "Fresh", facts: { price: { v: "$170", src: "Shop", url: "https://example.com/e", date: "2026-10-17", viewer: "server fetch" } } });
       // option-b's $99 is an old live check: cheapest, but it may have changed
       fs.mkdirSync(path.join(d, "data/records"), { recursive: true });
       fs.writeFileSync(path.join(d, "data/records/read_offer.json"), JSON.stringify({ schema: "instafy.records@1", records: [
@@ -384,7 +473,7 @@ try {
   {
     const dir = makeSite("ranked-shared", "ranked", (data) => {
       data.items.forEach((item, i) => {
-        item.price = { v: `$${100 + i * 10}`, src: "Review Site", url: "https://reviews.example.net/best", date: "2026-10-17", asof: "2026-08-05", list: true };
+        item.price = { v: `$${100 + i * 10}`, src: "Review Site", url: "https://reviews.example.net/best", date: "2026-10-17", asof: "2026-08-05", list: true, viewer: "server fetch" };
         item.sources = [{ name: "Review Site review", url: `https://reviews.example.net/item-${i}` }];
       });
       data.items[0].name = "A rather long product name that wraps";
@@ -414,7 +503,7 @@ try {
   {
     // a row whose own values all come from one other page: the cells show the values, one line cites the page
     const rows = await staticServer(makeSite("compare-row-source", "compare", (d) => {
-      const lab = { src: "Lab Test", url: "https://lab.example.net/option-c", date: "2026-10-15" };
+      const lab = { src: "Lab Test", url: "https://lab.example.net/option-c", date: "2026-10-15", viewer: "server fetch" };
       d.items[2].facts.weight = { ...lab, v: "9.9 oz" };
       d.items[2].facts.rating = { ...lab, v: "4.1 of 5" };
       d.items[2].facts.warranty = { ...lab, v: "1 year" };
@@ -451,19 +540,20 @@ try {
 
     // every store refuses checks and one line names the list prices: that line says where today's price is, no box
     const blocked = await staticServer(makeSite("ranked-list-blocked", "ranked", (d) => ({ ...d, items: d.items.map((item, i) => ({ ...item,
-      price: { v: `$${100 + i * 10}`, src: "Review Site", url: "https://reviews.example.net/best", date: "2026-10-17", asof: "2026-08-05", list: true },
+      price: { v: `$${100 + i * 10}`, src: "Review Site", url: "https://reviews.example.net/best", date: "2026-10-17", asof: "2026-08-05", list: true, viewer: "server fetch" },
       store: { name: "Shop", url: `https://example.com/${i}`, readable: false } })) })));
     const bp = await open(`${blocked}/`);
     eq(await bp.locator(".notice").count(), 0, "no notice about checks nobody was offered");
     ok(/List prices on Review Site ↗ · seen 5 Aug( \d{4})? · may have changed\. Open a store for today's price\./.test(await text(bp)), `the list-price line says where today's price is: ${(await text(bp)).match(/List prices.*/)?.[0]}`);
     await bp.context().close();
 
-    // an empty page: no "Ask in chat" on a shared link (no chat there), only in Studio; no footer to confirm
+    // an empty page: no "Ask in chat" on a shared link (no chat there), only in Studio; what was not checked is still
+    // said, since it is why the page is empty
     const empty = await staticServer(makeSite("compare-empty", "compare", (d) => ({ ...d, items: [] })));
     const ep = await open(`${empty}/`);
     const shown = async () => (await ep.locator(".empty").innerText()).trim();
     eq(await shown(), "No options yet.", "a shared link says just that");
-    ok(await ep.locator("#notes").isHidden(), "an empty page has nothing to confirm");
+    ok(/Still to confirm/.test(await ep.locator("#notes").innerText()), "an empty page still says what was not checked");
     await ep.evaluate(() => document.documentElement.setAttribute("data-host-title", "shown"));
     eq(await shown(), "No options yet. Ask in chat to add some.", "in Studio it says where to ask");
     await ep.context().close();
@@ -476,7 +566,7 @@ try {
 
     // a checklist fact without a link reads like a note inside the row (one rhythm); one with a link sits under it
     const facts = await staticServer(makeSite("checklist-facts", "checklist", (d) => {
-      d.groups[0].items[0].fact = { v: "Sockets are type G", src: "Wikipedia", url: "https://en.wikipedia.org/wiki/AC_power_plugs_and_sockets", date: "2026-10-17" };
+      d.groups[0].items[0].fact = { v: "Sockets are type G", src: "Wikipedia", url: "https://en.wikipedia.org/wiki/AC_power_plugs_and_sockets", date: "2026-10-17", viewer: "server fetch" };
       return d;
     }));
     const cp = await open(`${facts}/`, { width: 1280, height: 800 });
@@ -497,9 +587,9 @@ try {
     const dir = makeSite("compare-limit", "compare", (d, siteDir) => {
       d.filter = { key: "price", max: 600, label: "€600 or less", rest: "over €600" };
       d.items = [
-        { ref: "option:read", name: "Read Model", why: "Its price was read", facts: { price: { v: "€549", src: "Shop One", url: "https://shop-one.example/read", date: "2026-10-27" }, weight: { v: "3.1 kg", src: "Maker", url: "https://maker.example/read", date: "2026-10-27" } } },
-        { ref: "option:over", name: "Over Model", why: "Over the limit", facts: { price: { v: "€699", src: "Shop One", url: "https://shop-one.example/over", date: "2026-10-27" } } },
-        { ref: "option:none", name: "Silent Model", why: "No price on its page", facts: { price: { src: "Maker", url: "https://maker.example/silent", date: "2026-10-27" }, weight: { v: "—", src: "Maker", url: "https://maker.example/silent", date: "2026-10-27" } } },
+        { ref: "option:read", name: "Read Model", why: "Its price was read", facts: { price: { v: "€549", src: "Shop One", url: "https://shop-one.example/read", date: "2026-10-27", viewer: "server fetch" }, weight: { v: "3.1 kg", src: "Maker", url: "https://maker.example/read", date: "2026-10-27", viewer: "server fetch" } } },
+        { ref: "option:over", name: "Over Model", why: "Over the limit", facts: { price: { v: "€699", src: "Shop One", url: "https://shop-one.example/over", date: "2026-10-27", viewer: "server fetch" } } },
+        { ref: "option:none", name: "Silent Model", why: "No price on its page", facts: { price: { src: "Maker", url: "https://maker.example/silent", date: "2026-10-27", viewer: "server fetch" }, weight: { v: "—", src: "Maker", url: "https://maker.example/silent", date: "2026-10-27", viewer: "server fetch" } } },
         { ref: "option:blocked", name: "Blocked Model", why: "Its shop blocks checks", facts: { price: { note: "shop-two.example blocks automated price checks" } }, store: { name: "Shop Two", url: "https://shop-two.example/blocked", readable: false } },
         { ref: "option:nosrc", name: "Unsourced Model", why: "A remembered price", facts: { price: { v: "€399" } } },
       ];
@@ -518,7 +608,10 @@ try {
       ok(/Not counted as €600 or less/.test(await page.locator("#group-unknown").innerText()), `${label}: and that they are not counted as within the limit`);
       ok(/1 more over €600 · Show/.test(await text(page)), `${label}: the row over the limit leaves one line`);
       const none = (await page.locator("#row-none").innerText()).replace(/\s+/g, " ");
-      ok(/Not listed/.test(none) && /checked 27 Oct( 2026)? on maker\.example ↗/.test(none), `${label}: a page without the price says so and cites it: ${none}`);
+      const said = (await page.locator("#notes").innerText()).replace(/\s+/g, " ");
+      ok(/^Still to confirm .*Silent Model: Price and Weight \(not found · checked 27 Oct( 2026)? on maker\.example ↗\)/.test(said), `${label}: under "Still to confirm", a page read without the price says where it was looked for and cites it: ${said}`);
+      ok(!/Still missing|Not found|maker\.example/.test(none) && (label === "phone" || /Unknown/.test(none)) && !/Not listed/.test(none), `${label}: ${label === "phone" ? "the row does not say it again" : "the table's cell reads Unknown"}: ${none}`);
+      eq(await page.locator("#missing").count(), 0, `${label}: nothing under the headline`);
       ok(!/—/.test(none), `${label}: a dash is never drawn as a value: ${none}`);
       const blocked = (await page.locator("#row-blocked").innerText()).replace(/\s+/g, " ");
       ok(/(Price unknown|Unknown) · shop-two\.example blocks automated price checks/.test(blocked), `${label}: a blocked shop says why: ${blocked}`);
@@ -542,12 +635,386 @@ try {
     await rp.context().close();
   }
 
+  // ---------- 2i. phones (320, 375, 414): a row shows the values found, what is missing is named once under "Still to
+  // confirm", a row's facts take one column when two would cut a value or its source line, and nothing is wider than
+  // the screen; the table's gaps read "Unknown".
+  // A comparison with 4 of 15 values found listed every column on every phone row with "Unknown" ("Unknown · Two
+  // independent reviews not checked"), and two narrow columns cut values and their sources over lines. ----------
+  {
+    const maker = (v, page) => ({ v, src: "Maker", url: `https://maker.example/${page}`, date: "2026-10-27", viewer: "server fetch" });
+    const gaps = (d) => ({
+      ...d, title: "Three laptops", lede: "The maker's site gives each CPU; battery, weight, price and reviews are not checked.", sort: [], filter: undefined,
+      columns: [{ key: "cpu", label: "CPU", type: "text" }, { key: "battery", label: "Battery", type: "text" }, { key: "weight", label: "Weight", type: "text" },
+        { key: "price", label: "Price", type: "text" }, { key: "reviews", label: "Two independent reviews", type: "text" }],
+      items: [
+        { ref: "laptop:pro", name: "Maker Laptop Pro", why: "CPU and battery found on the maker's site", sources: [{ name: "Maker", url: "https://maker.example/pro" }],
+          facts: { cpu: maker("Chip Ultra Series 3", "pro"), battery: maker("Up to 20 hours, the maker says", "pro/battery"), weight: { note: "Not checked" }, price: { note: "Not checked" }, reviews: { note: "Two independent reviews not checked" } } },
+        { ref: "laptop:air", name: "Maker Laptop Air", why: "CPU found on the maker's site",
+          facts: { cpu: maker("Chip Series 3", "air"), battery: { note: "Not checked" }, weight: { note: "Not checked" }, price: { note: "Not checked" }, reviews: { note: "Two independent reviews not checked" } } },
+        { ref: "laptop:max", name: "Maker Laptop Max", why: "CPU found on the maker's site",
+          facts: { cpu: maker("Other Chip AI 300 Series", "max"), battery: { note: "Not checked" }, weight: { note: "Not checked" }, price: { note: "Not checked" }, reviews: { note: "Two independent reviews not checked" } } },
+      ],
+      unchecked: ["How each holds up after a year"],
+    });
+    const site = await staticServer(makeSite("compare-gaps", "compare", gaps));
+    // short values whose column cites one page under the list (no source line in the cells) keep two columns
+    const short = await staticServer(makeSite("compare-short", "compare", (d) => ({ ...d, sort: [], items: d.items.map((i) => ({ ...i, store: undefined, facts: {
+      weight: { v: i.ref.slice(-1) === "a" ? "8.9 oz" : "9.1 oz", src: "Maker", url: "https://example.com/specs", date: "2026-10-17", viewer: "server fetch" },
+      rating: { v: "4.5 of 5", src: "Reviews", url: "https://example.com/reviews", date: "2026-10-16", viewer: "server fetch" } } })) })));
+    const missing = [
+      "Maker Laptop Pro: Weight, Price, Two independent reviews",
+      "Maker Laptop Air and Maker Laptop Max: Battery, Weight, Price, Two independent reviews",
+      "How each holds up after a year",
+    ];
+    for (const width of [320, 375, 414]) {
+      for (const scheme of ["light", "dark"]) {
+        const where = `${width} px ${scheme}`;
+        const page = await open(`${site}/`, { width, height: 812, scheme, touch: true });
+        const facts = await page.evaluate(() => {
+          const wider = [...document.querySelectorAll("body *")].filter((el) => { const r = el.getBoundingClientRect(); return r.width && (r.right > innerWidth + 0.5 || r.left < -0.5); }).map((el) => el.className || el.tagName);
+          const cards = [...document.querySelectorAll("ol.list.cards > li[data-ref]")].map((li) => ({
+            id: li.id, ref: li.getAttribute("data-ref"),
+            missing: [...li.querySelectorAll(".not-found")].map((p) => p.innerText),
+            found: [...li.querySelectorAll("dl.facts > div")].map((d) => `${d.querySelector("dt").innerText}: ${d.querySelector("dd").innerText.replace(/\s+/g, " ")}`),
+            details: li.querySelectorAll(".more-btn").length,
+          }));
+          const header = [...document.querySelectorAll("#notes li")].map((li) => li.innerText);
+          return { overflow: document.documentElement.scrollWidth - innerWidth, wider, cards, header, list: document.getElementById("list").innerText, notes: document.getElementById("notes").innerText };
+        });
+        eq(facts.overflow, 0, `${where}: no sideways scroll`);
+        eq(facts.wider, [], `${where}: nothing is wider than the screen`);
+        eq(facts.cards.map((c) => [c.id, c.ref]), [["row-pro", "laptop:pro"], ["row-air", "laptop:air"], ["row-max", "laptop:max"]], `${where}: ids and order`);
+        eq(facts.header, missing, `${where}: under "Still to confirm", what the rows are missing, once for rows missing the same`);
+        for (const c of facts.cards) eq(c.missing, [], `${where}: ${c.id} does not say it again`);
+        ok(!/Unknown/.test(facts.list), `${where}: no stack of unknowns`);
+        eq(facts.cards[0].found.map((t) => t.replace(/ 2026 on/, " on").replace(/(\S) (checked \d)/g, "$1 · $2")), [
+          "CPU: Chip Ultra Series 3 · checked 27 Oct on maker.example ↗",
+          "Battery: Up to 20 hours, the maker says · checked 27 Oct on maker.example ↗",
+        ], `${where}: what was found, each with its source line`);
+        eq(await drawnParts(page), { cut: [], past: [] }, `${where}: no value or source line is cut over two lines, nor ends past its cell`);
+        eq(facts.cards[0].details, 1, `${where}: Details stays`);
+        ok(/^Still to confirm\s+Maker Laptop Pro: Weight/.test(facts.notes), `${where}: Still to confirm starts with them`);
+        eq(page.errors.filter((e) => !/404|Failed to load resource/.test(e)), [], `${where}: no script errors`);
+        if (SHOTS && scheme === "dark") await page.screenshot({ path: path.join(SHOTS, `compare-gaps-${width}.png`), fullPage: true });
+        await page.context().close();
+      }
+      const sp = await open(`${short}/`, { width, height: 812, touch: true });
+      const tracks = await sp.evaluate(() => [...document.querySelectorAll("ol.list.cards .facts")].map((g) => getComputedStyle(g).gridTemplateColumns.split(" ").length));
+      eq(tracks, width >= 360 ? [2, 2, 2] : [1, 1, 1], `${width} px: short values cited under the list keep two columns where they fit`);
+      await sp.context().close();
+    }
+    // the wide table: a cell per column, each gap says only "Unknown", and no line of what was not found
+    const wide = await open(`${site}/`, { width: 1280, height: 800 });
+    const table = await wide.evaluate(() => ({
+      head: [...document.querySelectorAll("thead th")].map((th) => th.innerText.trim()),
+      pro: [...document.querySelectorAll("#row-pro td")].slice(1).map((td) => td.innerText.replace(/\s+/g, " ").trim()),
+      air: [...document.querySelectorAll("#row-air td")].slice(2).map((td) => td.innerText.replace(/\s+/g, " ").trim()),
+      lines: document.querySelectorAll("#list .not-found, #missing").length,
+      header: [...document.querySelectorAll("#notes li")].map((li) => li.innerText),
+    }));
+    eq(table.head, ["Option", "CPU", "Battery", "Weight", "Price", "Two independent reviews", "Details"], "1280 px: the table's columns");
+    eq(table.pro.map((t) => t.replace(/ 2026 on/, " on").replace(/(\S) (checked \d)/g, "$1 · $2")), [
+      "Chip Ultra Series 3 · checked 27 Oct on maker.example ↗", "Up to 20 hours, the maker says · checked 27 Oct on maker.example ↗",
+      "Unknown", "Unknown", "Unknown", "Details",
+    ], "1280 px: a cell per column");
+    eq(table.air, ["Unknown", "Unknown", "Unknown", "Unknown", ""], "1280 px: the gaps say only Unknown in their cells");
+    eq(table.lines, 0, "1280 px: no line of what was not found under the table or the headline");
+    eq(table.header, missing, "1280 px: the same entries under \"Still to confirm\"");
+    if (SHOTS) await wide.screenshot({ path: path.join(SHOTS, "compare-gaps-1280.png"), fullPage: true });
+    await wide.context().close();
+    // no binder: each row's store link ("Open Example Store ↗") stays inside its narrow price cell, with no empty line
+    const plain = await staticServer(makeSite("compare-plain-phone", "compare"));
+    const pp = await open(`${plain}/`, { width: 320, height: 812, touch: true });
+    const past = await pp.evaluate(() => [...document.querySelectorAll("ol.list.cards > li")].flatMap((li) => {
+      const box = li.getBoundingClientRect();
+      return [...li.querySelectorAll("a")].filter((a) => a.getBoundingClientRect().right > box.right + 0.5).map((a) => `${li.id}: ${a.innerText} past its row`);
+    }));
+    eq(past, [], "320 px without a binder: the store links stay inside their rows");
+    eq(await emptyLines(pp), [], "320 px without a binder: no empty line before a store link");
+    await pp.context().close();
+    // an old live price: "checked 1 Nov" and "may have changed" each take a line of their own, with no empty line
+    const oldSite = await serve(makeSite("compare-old-phone", "compare", (data, d) => {
+      fs.mkdirSync(path.join(d, "data/records"), { recursive: true });
+      fs.writeFileSync(path.join(d, "data/records/read_offer.json"), JSON.stringify({ schema: "instafy.records@1", records: [
+        { type: "offer", oid: "off_b", ref: "option:option-b", seller: { name: "Example Store" }, price: { amount: 160, currency: "USD" }, basis: "live",
+          prov: { source: "example.com", lane: "local", url: "https://example.com/option-b", observed_at: new Date(Date.now() - 3 * 86400_000).toISOString(), ttl_s: 3600 } }] }));
+      return data;
+    }));
+    for (const width of [320, 375, 414]) {
+      const op = await open(`${oldSite.url}/`, { width, height: 812, touch: true });
+      ok(/may have changed/.test(await op.locator("#row-option-b .sortv").innerText()), `${width} px: the old price says it may have changed`);
+      eq(await emptyLines(op), [], `${width} px: an old price's caption has no empty line`);
+      await op.context().close();
+    }
+  }
+
+  // ---------- 2j. a phone reader keeps their place, and every source line stays inside its row. Each redraw of a
+  // comparison (the binder's one-minute refresh, Details, a live price) sent a reader scrolled down back to the top; a
+  // row chat selected landed below the screen; a price jumped from "Not found yet" to the right of its row once the
+  // binder answered; and short source lines ("checked 27 Oct on asus.com ↗", a check's "amazon.com could not be read")
+  // were cut at the row's edge. ----------
+  {
+    const cols = ["cpu", "battery", "weight", "screen", "ports"];
+    const eight = (d) => ({ ...d, title: "Eight laptops", lede: "From the maker's pages.", sort: [], filter: undefined, unchecked: ["Reviews"],
+      columns: cols.map((k) => ({ key: k, label: k[0].toUpperCase() + k.slice(1), type: "text" })),
+      items: Array.from({ length: 8 }, (_, i) => ({ ref: `laptop:l${i}`, name: `Laptop ${i}`, why: "Listed by the maker",
+        sources: i === 5 ? [{ name: "Maker", url: "https://maker.example/l5" }] : undefined,
+        // the row chat selects opens its Details, whose own facts take one column too
+        more: i === 6 ? ["Colours", "Keyboard", "Webcam", "Charger"].map((label, j) => ({ label, fact: { v: `${label} detail`, src: "Maker", url: `https://maker${j}6.example/l6/more`, date: "2026-10-27", viewer: "server fetch" } })) : undefined,
+        facts: Object.fromEntries(cols.map((k, j) => [k, { v: `${k} value ${i}`, src: "Maker", url: `https://maker${j}${i}.example/l${i}/${k}`, date: "2026-10-27", viewer: "server fetch" }])) })) });
+    const binder = await serve(makeSite("compare-place", "compare", eight));
+    const view = (page) => page.evaluate(() => {
+      const row = [...document.querySelectorAll("ol.list.cards > li[data-ref]")].find((r) => r.getBoundingClientRect().bottom > 0);
+      return `scrolled ${Math.round(scrollY)}, ${row.id} at ${Math.round(row.getBoundingClientRect().top)}`;
+    });
+    // WebKit has no scroll anchoring: without it a page that grows shorter for a moment while it is measured clamps
+    // the scroll near its bottom
+    for (const anchoring of ["auto", "none"]) {
+      const page = await open(`${binder.url}/`, { width: 375, height: 700, touch: true });
+      if (anchoring === "none") await page.addStyleTag({ content: "* { overflow-anchor: none !important; }" });
+      for (const to of [1200, "the bottom"]) {
+        await page.evaluate((y) => window.scrollTo(0, typeof y === "number" ? y : document.documentElement.scrollHeight), to);
+        await page.waitForTimeout(100);
+        const before = await view(page);
+        await page.evaluate(() => window.site.render()); // what the one-minute refresh, a live price or Sort by does
+        await page.waitForTimeout(100);
+        eq(await view(page), before, `375 px, scroll anchoring ${anchoring}: a redraw keeps the reader's place (scrolled to ${to})`);
+      }
+      // a phone's browser bar hides and shows as the reader scrolls: the window gets taller or shorter, never wider,
+      // and the page scrolls up only as far as the window grew
+      for (const height of [760, 700]) {
+        const y = await page.evaluate(() => scrollY);
+        const was = page.viewportSize().height;
+        await page.setViewportSize({ width: 375, height });
+        await page.waitForTimeout(200);
+        const drop = Math.round(y - await page.evaluate(() => scrollY));
+        ok(drop <= Math.max(0, height - was) + 1, `375 px, scroll anchoring ${anchoring}: a window ${height > was ? "taller" : "shorter"} by the browser bar keeps the reader's place (up ${drop} px)`);
+      }
+      await page.evaluate(() => document.getElementById("row-l5").scrollIntoView({ block: "center" }));
+      await page.waitForTimeout(100);
+      const button = () => page.evaluate(() => Math.round(document.querySelector("#row-l5 .more-btn").getBoundingClientRect().top));
+      const at = await button();
+      await page.locator("#row-l5 .more-btn").tap();
+      await page.waitForFunction(() => document.querySelector("#row-l5 .more"));
+      await page.waitForTimeout(100);
+      eq(await button(), at, `375 px, scroll anchoring ${anchoring}: Details opens its row where it is`);
+      await page.context().close();
+    }
+    // the select command: the row lands centred, after the rows above have taken their final shape
+    for (const reducedMotion of ["no-preference", "reduce"]) {
+      const context = await browser.newContext({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1, reducedMotion });
+      const page = await context.newPage();
+      await page.goto(`${binder.url}/`);
+      await page.waitForSelector("#row-l7");
+      await page.waitForTimeout(400);
+      await command(binder, "select", { ref: "laptop:l6" });
+      await page.waitForFunction(() => document.querySelector("#row-l6.is-selected"));
+      // the scroll has ended once two readings 200 ms apart agree
+      for (let last = -1, i = 0; i < 25; i++) {
+        await page.waitForTimeout(200);
+        const y = await page.evaluate(() => scrollY);
+        if (y === last) break;
+        last = y;
+      }
+      const got = await page.evaluate(() => { const r = document.getElementById("row-l6").getBoundingClientRect(); return { centre: Math.round((r.top + r.bottom) / 2), screen: Math.round(innerHeight / 2) }; });
+      ok(Math.abs(got.centre - got.screen) <= 2, `375 px, motion ${reducedMotion}: the row chat selects lands centred (${JSON.stringify(got)})`);
+      await context.close();
+    }
+
+    // a price whose store can be opened keeps its place on the row while the binder answers (here 700 ms late)
+    const late = await serve(makeSite("compare-late", "compare"));
+    const lc = await browser.newContext({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+    const lp = await lc.newPage();
+    await lp.route("**/__bind/health", async (route) => { await new Promise((r) => setTimeout(r, 700)); await route.continue(); });
+    await lp.goto(`${late.url}/`);
+    await lp.waitForFunction(() => document.querySelector("#row-option-c"));
+    const shape = () => lp.evaluate(() => { const li = document.getElementById("row-option-c"); return { right: li.querySelector(".sortv")?.innerText.replace(/\s+/g, " ") ?? "", missing: [...document.querySelectorAll("#notes li")].some((e) => /^Option C\b/.test(e.innerText)) }; });
+    const first = await shape();
+    await lp.waitForFunction(() => /Open Other Store/.test(document.getElementById("row-option-c").innerText), null, { timeout: 5000 });
+    const settled = await shape();
+    eq(first, { right: "Price unknown · the store blocks price checks", missing: false }, "first view: the price is on the right of its row, not under \"Still to confirm\"");
+    eq(settled, { right: "Price unknown · the store blocks price checks Open Other Store ↗", missing: false }, "once the binder answers its store link joins it there");
+    await lc.close();
+
+    // short source lines and a check's reason stay inside their cell: a fact's grid takes one column, the sorted value
+    // wraps them; so does a store link alone in a fact's caption, drawn on touch as one box over two lines
+    const specs = (v) => ({ v, src: "Specs", url: "https://specs.example/all", date: "2026-10-27", viewer: "server fetch" });
+    const inside = makeSite("compare-inside", "compare", (d, dir) => {
+      fs.mkdirSync(path.join(dir, "data/records"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "data/records/read_offer.json"), JSON.stringify({ schema: "instafy.records@1", records: [
+        { type: "claim", cid: "clm_c", ref: "option:c", attr: "price", value: null, status: "uncertain", basis: "live", confidence: "low", note: "amazon.com could not be read",
+          prov: { source: "amazon.com", lane: "local", url: "https://www.amazon.com/c", observed_at: new Date().toISOString(), ttl_s: 3600 } }] }));
+      return { ...d, title: "Three laptops", lede: "From the makers' pages.", sort: [{ key: "price", label: "Price, low to high", dir: "asc" }], filter: undefined, unchecked: ["Reviews"],
+        columns: [{ key: "price", label: "Price", type: "price" }, { key: "cpu", label: "CPU", type: "text" }, { key: "weight", label: "Weight", type: "text" }, { key: "screen", label: "Screen", type: "text" }],
+        items: [
+          { ref: "option:a", name: "Asus Laptop", why: "The maker's page gives no weight", store: { name: "Shop", url: "https://shop.example/a", readable: false },
+            facts: { price: { v: "$999", src: "Shop", url: "https://shop.example/a", date: "2026-10-27", viewer: "server fetch" }, cpu: specs("Chip 7"), screen: specs("14 in"), weight: { src: "Asus", url: "https://www.asus.com/laptop/specs", date: "2026-10-27", viewer: "server fetch" } } },
+          { ref: "option:b", name: "Target Laptop", why: "Its store page gives no price",
+            facts: { price: { src: "Target", url: "https://www.target.com/p/b", date: "2026-10-27", viewer: "server fetch" }, cpu: specs("Chip 5"), screen: specs("13 in"), weight: specs("1.2 kg") } },
+          { ref: "option:c", name: "Amazon Laptop", why: "Its store could not be read", store: { name: "Amazon", url: "https://www.amazon.com/c", readable: true },
+            facts: { cpu: specs("Chip 3"), screen: specs("15 in"), weight: specs("1.4 kg") } },
+        ] };
+    });
+    const insideAt = (await serve(inside)).url;
+    const outlet = await staticServer(makeSite("compare-outlet", "compare", (d) => ({ ...d, sort: [], filter: undefined,
+      columns: [{ key: "suction", label: "Suction", type: "text" }, { key: "price", label: "Price", type: "price" }],
+      items: ["a", "b"].map((r) => ({ ref: `option:${r}`, name: `Vacuum ${r.toUpperCase()}`, why: "Listed by the maker", store: { name: "Example Home Appliance Outlet", url: `https://outlet.example/${r}`, readable: false },
+        facts: { suction: { v: "6000 Pa", src: "Maker", url: "https://maker.example/specs", date: "2026-10-27", viewer: "server fetch" }, price: { note: "Not checked" } } })) })));
+    for (const width of [320, 375, 414]) {
+      for (const url of [`${insideAt}/`, `${outlet}/`]) {
+        const page = await open(url, { width, height: 812, touch: true });
+        await page.waitForTimeout(300);
+        eq(await drawnParts(page), { cut: [], past: [] }, `${width} px, ${url === outlet + "/" ? "a long store link" : "short source lines"}: every part stays inside its cell, on one line in a fact`);
+        eq(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, `${width} px: no sideways scroll`);
+        await page.context().close();
+      }
+    }
+  }
+
+  // ---------- 2k. the page says what is missing itself, once, under "Still to confirm", on every screen, and names each
+  // source by its page's site. A comparison's lede, written before the check changed a cell, said two reviews were found
+  // for a laptop whose cell read "no independent review read", and a source named "Review One / Maker" linked only to
+  // the review's site; a later one told its missing values three times (under its title, in its cells and under "Still
+  // to confirm"). ----------
+  {
+    const day = "2026-11-08";
+    const fact = (v, src, url) => ({ v, src, url, date: day, viewer: "server fetch" });
+    const laptops = (d) => ({
+      ...d, title: "Three laptops compared", lede: "The Laptop 12 starts lowest and is lightest; the 16 has the largest battery.", sort: [], filter: undefined,
+      columns: [{ key: "cpu", label: "CPU", type: "text" }, { key: "battery", label: "Battery", type: "text" }, { key: "reviews", label: "Independent reviews", type: "text" },
+        { key: "price", label: "List price", type: "price" }],
+      items: [
+        // a review's list price and an estimate name their pages by their sites too
+        { ref: "laptop:12", name: "Maker Laptop 12", why: "Lowest starting price",
+          sources: [{ url: "https://maker.example/laptop12?tab=specs" }, { name: "Maker Laptop 12 overview", url: "https://maker.example/laptop12?tab=overview" }],
+          facts: { cpu: fact("Chip 3", "Maker Laptop 12 specs", "https://maker.example/laptop12?tab=specs"),
+            battery: fact("50 Wh", "Maker Laptop 12 specs", "https://maker.example/laptop12?tab=specs"), reviews: { note: "no independent review read" },
+            price: { ...fact("$999", "Review One / Maker", "https://review-one.example/12"), list: true } } },
+        { ref: "laptop:13-pro", name: "Maker Laptop 13 Pro", why: "The lightest 13-inch",
+          sources: [{ name: "Review One review", url: "https://review-one.example/13-pro" }, { name: "Review Two review", url: "https://www.review-two.example/13-pro" }],
+          facts: { cpu: fact("Chip 5", "Maker", "https://maker.example/laptop13pro?tab=specs"), battery: fact("74 Wh", "Review One / Maker", "https://review-one.example/13-pro"),
+            reviews: fact("Review One · Review Two", "Review One / Review Two reviews", "https://review-one.example/13-pro"),
+            price: { ...fact("$1,299", "Review Two / Maker", "https://www.review-two.example/13-pro/price"), list: true } } },
+        { ref: "laptop:16", name: "Maker Laptop 16", why: "The largest battery", sources: [{ url: "https://maker.example/laptop16?tab=specs" }],
+          facts: { cpu: fact("Chip 7", "Maker Laptop 16 specs", "https://maker.example/laptop16?tab=specs"),
+            battery: { ...fact("about 85 Wh", "Review Two / Maker", "https://review-two.example/16"), est: true }, reviews: { note: "no independent review read" },
+            price: { ...fact("$1,499", "Review One / Maker", "https://review-one.example/16"), list: true } } },
+      ],
+      // only what no cell says: "Still to confirm" names each row's missing values first
+      unchecked: ["Prices of configurations other than the base model"],
+    });
+    const site = await staticServer(makeSite("compare-says-missing", "compare", laptops));
+    for (const [width, height] of [[390, 844], [1280, 800]]) {
+      for (const scheme of ["light", "dark"]) {
+        const where = `${width} px ${scheme}`;
+        for (const open13 of [false, true]) {
+          const page = await open(`${site}/${open13 ? "?open=13-pro" : ""}`, { width, height, scheme });
+          const seen = await page.evaluate(() => {
+            const lede = document.getElementById("lede");
+            const entries = [...document.querySelectorAll("#notes li")];
+            const style = entries.length ? getComputedStyle(entries[0]) : null;
+            return {
+              lede: lede.innerText,
+              lines: entries.filter((li) => li.getClientRects().length > 0).map((li) => li.innerText),
+              underLede: !!document.getElementById("missing"),
+              saidMissing: (document.body.innerText.match(/no independent review read/g) || []).length,
+              // the gap itself, outside "Still to confirm": the title, the lede and the list (its rows and cells)
+              gapElsewhere: ["title", "lede"].map((id) => document.getElementById(id).innerText)
+                .concat([...document.querySelectorAll("#list [data-ref]")].map((row) => row.innerText))
+                .filter((text) => /review read/i.test(text)),
+              links: [...document.querySelectorAll("a[href]")].map((a) => ({ text: a.innerText.replace(/\s*↗\s*$/, "").trim(), site: new URL(a.href).hostname.replace(/^www\./, "") })),
+              details: [...document.querySelectorAll(".more .cap")].map((p) => p.innerText).filter((t) => /^Sources:/.test(t)),
+              overflow: document.documentElement.scrollWidth - innerWidth,
+              ink: style && style.color !== getComputedStyle(document.body).backgroundColor,
+            };
+          });
+          eq(seen.lines, ["Maker Laptop 12 and Maker Laptop 16: Independent reviews (no independent review read)", "Prices of configurations other than the base model"], `${where}: the page names the missing reviews itself, first under "Still to confirm"`);
+          eq(seen.underLede, false, `${where}: nothing under the headline`);
+          eq(seen.saidMissing, 1, `${where}: said in that one entry, by no row or cell`);
+          eq(seen.gapElsewhere, [], `${where}: the missing reviews are named in that entry only`);
+          eq(seen.lede, "", `${where}: with nothing to sort nothing is decided, and the stored lede is not drawn`);
+          ok(seen.links.length >= 6, `${where}: the page links its sources (${seen.links.length})`);
+          for (const link of seen.links) eq(link.text, link.site, `${where}: a source is named by its page's site`);
+          ok(!/Review One \/ Maker|Review Two review|Maker Laptop 12 overview/.test(JSON.stringify(seen.links)), `${where}: no source keeps a name of its own`);
+          if (open13) eq(seen.details, ["Sources: review-one.example ↗, review-two.example ↗"], `${where}: Details names each source by its site, once`);
+          eq(seen.overflow, 0, `${where}: no sideways scroll`);
+          ok(seen.ink, `${where}: the entry is drawn in a colour of its own`);
+          eq(page.errors.filter((e) => !/404|Failed to load resource/.test(e)), [], `${where}: no script errors`);
+          if (SHOTS && !open13) await page.screenshot({ path: path.join(SHOTS, `compare-says-missing-${width}-${scheme}.png`), fullPage: true });
+          await page.context().close();
+        }
+      }
+    }
+  }
+
+  // ---------- 2l. the line under the title names what the cells decide, from the page's own sorts. A comparison's
+  // free-text headline, asked for the verdict, gave none and named the missing reviews right above the line that names
+  // them; a "lede" in data.json is not drawn, and a page that still has one loads as any other. ----------
+  {
+    const day = "2026-11-09";
+    const at = (v, url) => ({ v, src: "Maker", url: `https://maker.example/${url}`, date: day, viewer: "server fetch" });
+    const laptops = (d) => ({
+      ...d, title: "Three latest laptops", filter: undefined, unchecked: [],
+      lede: "Maker's featured laptops include the 13 Pro, 12 and 16; two independent reviews per model were not found in the pages read.",
+      sort: [{ key: "price", label: "Starting price, low to high", dir: "asc" }, { key: "weight", label: "Weight, light first", dir: "asc" }],
+      columns: [{ key: "cpu", label: "CPU", type: "text" }, { key: "battery", label: "Battery", type: "text" }, { key: "weight", label: "Weight", type: "text" },
+        { key: "price", label: "Starting price", type: "price" }, { key: "reviews", label: "Independent reviews", type: "text" }],
+      items: [
+        { ref: "laptop:13-pro", name: "Maker Laptop 13 Pro", why: "The newest chip", facts: { cpu: at("Chip Ultra 5", "13pro?tab=specs"), battery: at("74.45 Wh", "13pro?tab=specs"),
+          weight: at("1.41 kg (no cards); 1.44 kg (four cards)", "13pro?tab=specs"), price: at("€1,349", "13pro/configure"), reviews: { note: "two independent reviews not found" } } },
+        { ref: "laptop:12", name: "Maker Laptop 12", why: "A small convertible", facts: { cpu: at("Chip 3", "12?tab=specs"), battery: at("50 Wh", "12?tab=specs"),
+          weight: at("1.3 kg", "12?tab=specs"), price: at("€619", "12/configure"), reviews: { note: "two independent reviews not found" } } },
+        { ref: "laptop:16", name: "Maker Laptop 16", why: "The largest", facts: { cpu: at("Chip AI 5", "16?tab=specs"), battery: at("85 Wh", "16?tab=specs"),
+          weight: at("2.10 kg", "16?tab=specs"), price: at("€1,409", "16/configure"), reviews: { note: "two independent reviews not found" } } },
+      ],
+    });
+    const site = await staticServer(makeSite("compare-says-what-cells-decide", "compare", laptops));
+    for (const [width, height] of [[390, 844], [1280, 800]]) {
+      for (const scheme of ["light", "dark"]) {
+        const where = `${width} px ${scheme}`;
+        const page = await open(`${site}/`, { width, height, scheme });
+        const seen = await page.evaluate(() => {
+          const lede = document.getElementById("lede");
+          return {
+            lede: lede.getClientRects().length ? lede.innerText : null,
+            ink: getComputedStyle(lede).color !== getComputedStyle(document.body).backgroundColor,
+            missing: [...document.querySelectorAll("#notes li")].filter((li) => li.getClientRects().length).map((li) => li.innerText),
+            saidMissing: (document.body.innerText.match(/Still missing/g) || []).length,
+            reviewsSaid: (document.body.innerText.match(/two independent reviews not found/g) || []).length,
+            elsewhere: ["title", "lede"].map((id) => document.getElementById(id).innerText).filter((t) => /independent review|featured/i.test(t)),
+            rows: document.querySelectorAll("#list [data-ref]").length,
+            notice: !!document.querySelector(".notice.is-error"),
+            overflow: document.documentElement.scrollWidth - innerWidth,
+          };
+        });
+        eq(seen.lede, "Lowest starting price and lowest weight: Maker Laptop 12", `${where}: the line under the title names what the cells decide`);
+        ok(seen.ink, `${where}: the line is drawn in a colour of its own`);
+        eq(seen.missing, ["Maker Laptop 13 Pro, Maker Laptop 12 and Maker Laptop 16: Independent reviews (two independent reviews not found)"], `${where}: what is missing, under "Still to confirm"`);
+        eq(seen.saidMissing, 0, `${where}: never under the headline`);
+        // said once, in that entry: a table's cell reads only "Unknown"
+        eq(seen.reviewsSaid, 1, `${where}: the missing reviews are said in that entry only`);
+        eq(seen.elsewhere, [], `${where}: not by the title or the line under it`);
+        eq({ rows: seen.rows, notice: seen.notice }, { rows: 3, notice: false }, `${where}: a page that still has a stored lede loads`);
+        eq(seen.overflow, 0, `${where}: no sideways scroll`);
+        eq(page.errors.filter((e) => !/404|Failed to load resource/.test(e)), [], `${where}: no script errors`);
+        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `compare-cells-decide-${width}-${scheme}.png`), fullPage: true });
+        await page.context().close();
+      }
+    }
+  }
+
   // ---------- 3. touch targets (coarse pointer) on every starter ----------
   for (const starter of STARTER_NAMES) {
-    const binder = await serve(makeSite(`touch-${starter}`, starter, starter === "checklist" ? (d) => ({ ...d, people: ["Ana", "Ben"] }) : null));
-    const page = await open(`${binder.url}/`, { touch: true });
+    // a stated limit gives compare and ranked their segmented control ("All | Under $140"); "All" keeps every row, and
+    // the rows' Details, on the page
+    const limited = ["compare", "ranked"].includes(starter);
+    const mutate = starter === "checklist" ? (d) => ({ ...d, people: ["Ana", "Ben"] })
+      : limited ? (d) => ({ ...d, filter: { key: "price", max: 140, label: "Under $140", rest: "over $140" } }) : null;
+    const binder = await serve(makeSite(`touch-${starter}`, starter, mutate));
+    const page = await open(`${binder.url}/${limited ? "?show=all" : ""}`, { touch: true });
     await page.waitForTimeout(400);
     ok(await page.evaluate(() => matchMedia("(pointer: coarse)").matches), "touch emulation gives a coarse pointer");
+    if (limited) ok(await page.locator(".seg").count() === 1 && await page.locator(".more-btn").count() >= 1, `${starter}: the limit's switch and a row's Details are both measured`);
     const small = await page.evaluate(() => {
       const out = [];
       for (const el of document.querySelectorAll("a, button, select, input, summary")) {
@@ -706,10 +1173,14 @@ try {
     eq(await off.locator(".btn.primary").count(), 0, "no Check all prices without a binder");
     eq(await off.locator("button", { hasText: /Check/ }).count(), 0, "no check buttons without a binder");
     ok(await off.locator(".trust a", { hasText: /^Open .+ ↗$/ }).count() >= 1, "each row links its store instead");
-    // looked for and not there is "Not listed" with where and when it was looked for; never a blank cell
-    const b = await off.locator("#row-option-b").innerText();
-    ok(/Not listed · checked 17 Oct( 2026)? on example\.com ↗/.test(b.replace(/\s+/g, " ").replace(/listed checked/, "listed · checked")) && !/Not checked|Unknown/.test(b), `a value the source does not give: Not listed (${b.replace(/\s+/g, " ")})`);
-    ok(await off.locator("#row-option-b td:nth-child(5) .trust a", { hasText: /^example\.com ↗$/ }).count() === 1, "it links the page that was read");
+    eq(await emptyLines(off), [], "no empty line before a store link in a price cell");
+    // looked for and not found: its cell reads "Unknown", never blank, and "Still to confirm" says once where and when
+    // it was looked for, linking the page that was read
+    const b = (await off.locator("#row-option-b").innerText()).replace(/\s+/g, " ");
+    ok(/Unknown/.test(b) && !/Not found|Not checked|specs/.test(b), `a value not found on the source reads only Unknown in its cell (${b})`);
+    const confirm = (await off.locator("#notes").innerText()).replace(/\s+/g, " ");
+    ok(/Option B: Warranty \(not found · checked 17 Oct( 2026)? on example\.com ↗\)/.test(confirm), `"Still to confirm" says where it was looked for: ${confirm}`);
+    ok(await off.locator('#notes li a[href="https://example.com/option-b/specs"]', { hasText: /^example\.com ↗$/ }).count() === 1, "it links the page that was read");
     // one link pattern at two weights: a cited source is quiet (caption colour), an action ("Open Store ↗") is in the
     // link colour; both are underlined
     const looks = await off.evaluate(() => {
@@ -722,15 +1193,16 @@ try {
     eq(off.errors.filter((e) => !/404|Failed to load resource/.test(e)), [], "no script errors without a binder");
     await off.context().close();
 
-    // a caption too long for its cell breaks before a " · ", never inside "Not listed" ("Not" / "listed · …"):
-    // a short part keeps its dot with it, so the break must come before the dot
-    const longSrc = await staticServer(makeSite("long-source", "compare", (d) => ({ ...d, items: d.items.map((i) => i.ref !== "option:option-b" ? i : { ...i, facts: { ...i.facts, warranty: { ...i.facts.warranty, src: "Maker's product spec sheet" } } }) })));
+    // a caption too long for its cell breaks before a " · ", never inside "Not found" ("Not" / "found · …"):
+    // a short part keeps its dot with it, so the break must come before the dot. A price a store can still open stays
+    // on its row, so its "Not found" caption is in its cell.
+    const longSrc = await staticServer(makeSite("long-source", "compare", (d) => ({ ...d, items: d.items.map((i) => i.ref !== "option:option-b" ? i : { ...i, facts: { ...i.facts, price: { src: "Maker's product spec sheet", url: "https://example.com/option-b/specs", date: "2026-10-17", viewer: "server fetch" } } }) })));
     const ls = await open(`${longSrc}/`, { width: 1024, height: 800 });
     const lines = await ls.evaluate(() => {
-      const part = [...document.querySelectorAll("#row-option-b .trust .part")].find((p) => p.textContent === "Not listed");
+      const part = [...document.querySelectorAll("#row-option-b .trust .part")].find((p) => p.textContent === "Not found");
       return part ? part.getClientRects().length : -1;
     });
-    eq(lines, 1, "\"Not listed\" stays on one line when its source wraps");
+    eq(lines, 1, "\"Not found\" stays on one line when its source wraps");
     eq(await dotLines(ls), [], "a wrapped caption starts its new line without a dot, and no line ends in one");
     await ls.context().close();
     const lsPhone = await open(`${longSrc}/`, { width: 390, height: 844 });

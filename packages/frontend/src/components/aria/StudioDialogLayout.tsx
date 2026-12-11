@@ -1,8 +1,9 @@
-import type { ReactNode } from "react";
+import type { HTMLAttributes, ReactNode } from "react";
 import { Xmark } from "iconoir-react";
 import { IconButton } from "../Button";
 import { Text } from "../Text";
 import { useStudioDialogGutterClass } from "./StudioDialogSpacing";
+import { useStudioMediaImmersive } from "./studioMediaLayout";
 
 type StudioDialogHeaderProps = {
   title: ReactNode;
@@ -12,6 +13,10 @@ type StudioDialogHeaderProps = {
   onClose?: (() => void) | null;
   closeLabel?: string;
   closeButtonDisabled?: boolean;
+  /** Media keeps its controls mounted while floating them over the mobile image. */
+  layout?: "default" | "media";
+  /** Keep a decision or question readable in narrow confirmation dialogs. */
+  wrapTitle?: boolean;
   className?: string;
   titleClassName?: string;
   descriptionClassName?: string;
@@ -25,32 +30,36 @@ export function StudioDialogHeader({
   onClose = null,
   closeLabel = "Close dialog",
   closeButtonDisabled = false,
+  layout = "default",
+  wrapTitle = false,
   className,
   titleClassName,
   descriptionClassName,
 }: StudioDialogHeaderProps) {
   const gutterClass = useStudioDialogGutterClass();
+  const immersive = useStudioMediaImmersive(layout === "media");
   const leftClassName = leading ? "flex min-w-0 items-start gap-2" : "min-w-0";
 
   return (
     <div
       className={[
-        "shrink-0 border-b border-slate-200/70 py-4 dark:border-[color:var(--color-studio-dark-divider)]",
-        gutterClass,
+        immersive
+          ? "absolute right-[var(--studio-media-safe-right)] top-[var(--studio-media-safe-top)] z-10"
+          : `shrink-0 border-b border-slate-200/70 py-4 dark:border-[color:var(--color-studio-dark-divider)] ${gutterClass}`,
         className,
       ]
         .filter(Boolean)
         .join(" ")}
     >
       <div className="flex items-start justify-between gap-4">
-        <div className={leftClassName}>
+        <div className={immersive ? "sr-only" : leftClassName}>
           {leading}
           <div className="min-w-0">
             <Text
               as="h2"
               variant="subtitle"
               tone="primary"
-              className={["truncate", titleClassName].filter(Boolean).join(" ")}
+              className={[wrapTitle ? "break-words" : "truncate", titleClassName].filter(Boolean).join(" ")}
             >
               {title}
             </Text>
@@ -89,16 +98,16 @@ export function StudioDialogHeader({
   );
 }
 
-type StudioDialogBodyProps = {
+type StudioDialogBodyProps = HTMLAttributes<HTMLDivElement> & {
   children: ReactNode;
   className?: string;
   scrollable?: boolean;
   padding?: "default" | "none";
 };
 
-export function StudioDialogBody({ children, className, scrollable = false, padding = "default" }: StudioDialogBodyProps) {
+export function StudioDialogBody({ children, className, scrollable = false, padding = "default", ...props }: StudioDialogBodyProps) {
   const gutterClass = useStudioDialogGutterClass();
-  return <div className={[
+  return <div {...props} className={[
     padding === "default" ? `${gutterClass} py-4` : "",
     scrollable ? "min-h-0 flex-1 overflow-y-auto overscroll-contain" : "",
     className,

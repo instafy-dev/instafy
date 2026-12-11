@@ -5,6 +5,7 @@ import type { HomeNotifications } from "../../../notifications/useNotificationCe
 import { useStudioNavigation } from "../../../navigation/useStudioNavigation";
 import { ChatLines, Check, Clock, Group, NavArrowRight, Plus, WarningTriangle } from "iconoir-react";
 import { OrgIdentity } from "../../../components/OrgIdentity";
+import { getOrgDisplayName } from "../../../org/orgNaming";
 import { HumanAvatar } from "../../../components/HumanAvatar";
 import { AttentionBadge } from "../../../components/AttentionBadge";
 import { Button, IconButton } from "../../../components/Button";
@@ -24,6 +25,7 @@ import { useAuth } from "../../../providers/AuthProvider";
 import { controllerClient, type NotificationInboxItem } from "../../../sdk/instafy";
 import { useStatus } from "../../../status/useStatus";
 import { DARK_DIVIDER_BORDER_CLASS, DARK_RAIL_HOVER_CLASS } from "../../../theme/darkSurfaces";
+import { SEMANTIC_TONE_CLASSES } from "../../../theme/semanticTones";
 import { isUUID } from "../../../utils/uuid";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import { buildHomeAttentionEntries, type HomeAttentionEntry } from "../homeAttention";
@@ -41,6 +43,7 @@ import { getHomeNotificationTarget } from "../homeNotifications";
 import type { HomeSupportReport } from "../homeSupportReports";
 import { useHomeActivity } from "../useHomeActivity";
 import { homeRecentChats } from "../homeRecentChats";
+import { arrangeHomeSections, homeChatKey, homeConversationChatKey } from "../homeSections";
 import { useWorkspaceControls } from "../workspaceControls";
 import { CHAT_COLUMN_CLASS_NAME } from "./ChatColumn";
 import { ChatMessageAvatar } from "./ChatMessageAvatar";
@@ -51,7 +54,8 @@ import { resolveHomeRecentConversationNavigationTarget } from "./homeRecentConve
 // section with rows, never a card inside it (darkSurfaces rule 5). The hover
 // tint lives on the wrapper so it runs edge to edge, dismiss column included.
 const ROW_DIVIDER_CLASS = `border-t border-slate-200/70 ${DARK_DIVIDER_BORDER_CLASS}`;
-const ROW_HOVER_CLASS = `group/row transition-colors hover:bg-slate-100 ${DARK_RAIL_HOVER_CLASS}`;
+// slate-50, not slate-100: a row's muted text keeps 4.5:1 while hovered.
+const ROW_HOVER_CLASS = `group/row transition-colors hover:bg-slate-50 ${DARK_RAIL_HOVER_CLASS}`;
 // 28px = ChatMessageAvatar xs, so a face fills its shell with no slack.
 const ROW_ICON_CLASS = "h-7 w-7 rounded-full";
 // Labels share the rows' 12px inner inset (EntityRow compact px-3).
@@ -170,7 +174,7 @@ function EventIcon({ event }: { event: HomeFeedEvent }) {
     return (
       <ChatMessageAvatar
         kind="assistant"
-        agent={{ handle: event.actor.handle, avatarSeed: event.actor.avatarSeed }}
+        agent={{ handle: event.actor.handle, avatarSeed: event.actor.avatarSeed, textOnly: event.actor.textOnly }}
         size="xs"
       />
     );
@@ -199,9 +203,11 @@ function statusSubtitle(event: HomeFeedEvent, viewerUserId: string | null): stri
     case "running":
       return "Run in progress";
     case "queued":
-      return "Waiting for a runtime";
+      return "Waiting for a machine";
     case "run_finished":
       return "Run finished";
+    case "run_stopped":
+      return "Stopped";
     case "support_reply":
     case "support_resolved":
       return null;
@@ -372,7 +378,6 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
       }),
     [activityItems, conversations, currentProject, notifications?.page.items, organizations, homeProjects, serverLastSeenEventId, teamFilter, visibleAttentionEntries, supportReports],
   );
-  const activityTotal = useMemo(() => feed.activity.reduce((count, day) => count + day.events.length, 0), [feed.activity]);
   useEffect(() => {
     // Keep search and the displayed filter in agreement after membership or
     // Personal-team resolution changes. Fresh activity can also supply a team.
@@ -382,10 +387,6 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
   }, [activityLoading, feed.teamFilter, membershipsReady, setHomeState, teamFilter]);
   const recentChatKeys = useStudioRecentChatKeys();
   const recentChats = useMemo(() => homeRecentChats([...feed.needs, ...feed.activity.flatMap(day => day.events)], recentChatKeys), [feed, recentChatKeys]);
-  const activityEvents = useMemo(
-    () => feed.activity.flatMap((day) => day.events).slice(0, recentLimit),
-    [feed.activity, recentLimit],
-  );
 
   const acknowledgeInbox = useCallback(
     async (event: HomeFeedEvent): Promise<boolean> => {
@@ -553,19 +554,39 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
     (feed.teamFilter === HOME_TEAM_FILTER_ALL || feed.teamFilter === teamKeyForOrgId(currentProject.orgId))
       ? conversations.find(conversation => conversation.localId === activeConversationId && conversation.lifecycleStatus === "active")
       : null;
+  // The team as every other row names it: the personal team is "Personal".
   const resumeTeamName = currentProject?.orgId
-    ? organizations.find(team => team.id === currentProject.orgId)?.name ?? currentProject.orgName ?? "Team" : "Personal";
-  const visibleRecentChats = resumeConversation ? recentChats.filter(event => event.project.id !== activeProjectId ||
-    event.source.type !== "activity" || event.source.item.conversation?.id !== resumeConversation.controllerId) : recentChats;
+    ? getOrgDisplayName(organizations.find(team => team.id === currentProject.orgId)?.name ?? currentProject.orgName ?? "Team")
+    : "Personal";
+  // Each chat once: Unread, then Continue working, Recent chats, Recent activity.
+  const resumeChatKey = resumeConversation ? homeConversationChatKey(resumeConversation) : null;
+  const sections = useMemo(
+    () => arrangeHomeSections({ feed, conversations, resumeChatKey, recentChats }),
+    [conversations, feed, recentChats, resumeChatKey],
+  );
+  const showResumeConversation = resumeConversation && sections.showResume ? resumeConversation : null;
+  const visibleRecentChats = sections.recentChats;
+  // A chat listed above Recent activity whose In progress row, or last
+  // Stop or failure, stepped aside for it says what that row said ("Run in
+  // progress", "Stopped") on its own row.
+  const liveStatusFor = (chatKey: string | null) => {
+    const live = chatKey === null ? undefined : sections.liveByChat.get(chatKey);
+    return live ? statusSubtitle(live, viewerUserId) : null;
+  };
+  const activityTotal = useMemo(() => sections.activity.reduce((count, day) => count + day.events.length, 0), [sections.activity]);
+  const activityEvents = useMemo(
+    () => sections.activity.flatMap((day) => day.events).slice(0, recentLimit),
+    [sections.activity, recentLimit],
+  );
   // All is cross-team even when the loaded page contains only one team's
   // activity. Keep the team and space together so each row identifies its scope.
   const showTeamOnRows = showTeamChips && feed.teamFilter === HOME_TEAM_FILTER_ALL;
   // Within one team, repeat space context only when multiple spaces are shown.
   // Names can repeat across spaces; their identities determine provenance.
   const spansSpaces = useMemo(() => {
-    const events = [...feed.needs, ...feed.activity.flatMap((day) => day.events)];
+    const events = [...feed.needs, ...sections.activity.flatMap((day) => day.events)];
     return new Set(events.map((event) => event.project.id).filter(Boolean)).size > 1;
-  }, [feed.activity, feed.needs]);
+  }, [sections.activity, feed.needs]);
   // "New space" lands in the team being looked at, else the current one.
   const newSpaceOrgId =
     feed.teamFilter === HOME_TEAM_FILTER_ALL
@@ -573,16 +594,23 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
       : feed.teamFilter === HOME_PERSONAL_TEAM_KEY
         ? null
         : feed.teamFilter;
-  const visibleNeeds = needsExpanded ? feed.needs : feed.needs.slice(0, UNREAD_PREVIEW_LIMIT);
+  const visibleNeeds = needsExpanded ? sections.needs : sections.needs.slice(0, UNREAD_PREVIEW_LIMIT);
   const canExpandUnread = !needsExpanded && feed.needs.length > COMPACT_UNREAD_PREVIEW_LIMIT;
   const filteredTeam = feed.teams.find((team) => team.key === feed.teamFilter) ?? null;
   const feedLoading = activityLoading || notifications?.loading === true || supportLoading;
   const feedError = activityError || notifications?.error || supportError;
   const moreHistory = activityHasMore || Boolean(notifications?.page.nextCursor);
-  const lanesEmpty = feed.needs.length === 0 && activityEvents.length === 0 && !feedLoading;
+  // Empty only when the feed is: a row that moved up to Continue working or
+  // Recent chats still means the team is not quiet.
+  const feedHasActivity = feed.activity.some((day) => day.events.length > 0);
+  const lanesEmpty = feed.needs.length === 0 && !feedHasActivity && !feedLoading;
   const filteredTeamHasSpaces =
     filteredTeam !== null && homeProjects.some((project) => teamKeyForOrgId(project.orgId) === filteredTeam.key);
   const canShowMoreRecent = activityTotal > recentLimit || moreHistory;
+  // Every activity row is about a chat already listed above: "Quiet so far"
+  // would be untrue, and an empty heading says nothing, so the lane steps aside.
+  const activityListedAbove = activityTotal === 0 && feedHasActivity &&
+    !feedLoading && !feedError && !canShowMoreRecent;
   const handleShowMoreRecent = useCallback(() => {
     if (activityTotal > recentLimit) {
       setRecentLimit((limit) => limit + RECENT_LIMIT);
@@ -597,14 +625,15 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
 
   const renderRow = (event: HomeFeedEvent, options: { divider: boolean }) => {
     const when = formatRelativeTimestamp(event.at);
-    const where = [showTeamOnRows ? event.team.name : null, showTeamOnRows || spansSpaces ? event.project.name : null].filter(Boolean).join(" · ") || null;
-    // A folded thread says how much is behind its newest state.
-    const updates =
-      event.group && event.group.count > 1
-        ? event.group.newCount > 0
-          ? `${event.group.newCount} new of ${event.group.count} updates`
-          : `${event.group.count} updates`
-        : null;
+    // A row from a space other than the open one names it: chats from two
+    // spaces can share a name ("Plan 3 days in Lisbon…").
+    const otherSpace = Boolean(event.project.id) && event.project.id !== activeProjectId;
+    const where = [showTeamOnRows ? event.team.name : null, showTeamOnRows || spansSpaces || otherSpace ? event.project.name : null].filter(Boolean).join(" · ") || null;
+    // A chat's row is its newest state, with no count of the updates behind it:
+    // "21 updates" says nothing a person acts on, and opening the chat shows
+    // them all. A row standing for several look-alike chats counts the chats,
+    // since opening it shows only the newest one.
+    const updates = event.group?.chats && event.group.chats > 1 ? `${event.group.chats} chats` : null;
     // A scheduled conversation says so once, ahead of its state.
     const scheduled =
       event.source.type === "activity" &&
@@ -613,7 +642,7 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
         ? "Scheduled"
         : null;
     const rest =
-      [scheduled, updates, statusSubtitle(event, viewerUserId), event.kind === "run_failed" || event.source.type === "notification" ? null : usablePreview(event.preview)].filter(Boolean).join(" · ") ||
+      [scheduled, updates, liveStatusFor(homeChatKey(event, conversations)), statusSubtitle(event, viewerUserId), event.kind === "run_failed" || event.source.type === "notification" ? null : usablePreview(event.preview)].filter(Boolean).join(" · ") ||
       null;
     return (
       <div key={event.key} className={[ROW_HOVER_CLASS, options.divider ? ROW_DIVIDER_CLASS : ""].filter(Boolean).join(" ")}>
@@ -671,10 +700,10 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
   return (
     <SettingsShell title="Home" hideTitle testId="home-panel">
       <div className={`${CHAT_COLUMN_CLASS_NAME} @container/home min-w-0 space-y-4`}>
-        {supportError ? <div role="alert" className="flex flex-wrap items-center gap-2 px-3 text-sm text-rose-600 dark:text-rose-300">
+        {supportError ? <div role="alert" className={`flex flex-wrap items-center gap-2 px-3 text-sm ${SEMANTIC_TONE_CLASSES.danger.text}`}>
           <span>{supportError}</span><Button variant="ghost" size="sm" onPress={() => void refreshSupport?.()} isDisabled={supportLoading}>Retry support updates</Button>
         </div> : null}
-        {notifications?.error ? <div role="alert" className="flex flex-wrap items-center gap-2 px-3 text-sm text-rose-600 dark:text-rose-300">
+        {notifications?.error ? <div role="alert" className={`flex flex-wrap items-center gap-2 px-3 text-sm ${SEMANTIC_TONE_CLASSES.danger.text}`}>
           <span>{notifications.error}</span>
           <Button variant="ghost" size="sm" onPress={() => void notifications.refresh()} isDisabled={notifications.loading}>Retry notifications</Button>
         </div> : null}
@@ -717,15 +746,16 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
           )}
         </header> : null}
 
-        {resumeConversation ? (
+        {showResumeConversation ? (
           <section aria-label="Continue working" data-testid="home-continue-working">
             <LaneHeader label="Continue working" />
             <div className={ROW_HOVER_CLASS}>
-              <FeedRow title={resumeConversation.title} subtitle={`${resumeTeamName} · ${currentSpaceName}`}
+              <FeedRow title={showResumeConversation.title}
+                subtitle={[resumeTeamName, currentSpaceName, liveStatusFor(resumeChatKey)].filter(Boolean).join(" · ")}
                 icon={<ChatLines className="h-5 w-5" aria-hidden="true" />} iconClassName={ROW_ICON_CLASS}
                 end={<NavArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />}
                 density="compact" surface="plain" verticalAlign="center" className="min-h-16 !rounded-none !bg-transparent"
-                onPress={() => { requestUrlPush(); openConversationTab(resumeConversation.localId, { restoreWorkspace: true }); }}
+                onPress={() => { requestUrlPush(); openConversationTab(showResumeConversation.localId, { restoreWorkspace: true }); }}
                 data-testid="home-resume-conversation" />
             </div>
           </section>
@@ -745,7 +775,7 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
         {feed.isEmpty && !feedLoading && !moreHistory && !feedError ? (
           <section className="space-y-3" data-testid="home-empty">
             <Heading level={2} variant="subtitle">
-              {resumeConversation ? "No updates yet" : "Nothing here yet"}
+              {showResumeConversation ? "No updates yet" : "Nothing here yet"}
             </Heading>
             <Text as="p" variant="body" tone="muted" className="max-w-prose">
               Replies, runs and changes from every space you belong to show up here.
@@ -829,9 +859,9 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
                 <LaneHeader label="Recent chats" />
                 {visibleRecentChats.map((event, index) => (
                   <div key={event.key} className={[ROW_HOVER_CLASS, index > 0 ? ROW_DIVIDER_CLASS : ""].join(" ")}>
-                    <FeedRow title={event.title} subtitle={`${event.team.name} · ${event.project.name}`}
+                    <FeedRow title={event.title}
+                      subtitle={[event.team.name, event.project.name, liveStatusFor(homeChatKey(event, conversations))].filter(Boolean).join(" · ")}
                       icon={<ChatLines className="h-4 w-4" aria-hidden="true" />} iconClassName={ROW_ICON_CLASS}
-                      trailingAction={event.lane === "needs" ? <Text variant="caption" tone="accent">Unread</Text> : undefined}
                       density="compact" surface="plain" verticalAlign="center"
                       className="min-h-14 !rounded-none !bg-transparent"
                       onPress={() => openEvent(event)} data-testid={`home-chat-${event.key}`} />
@@ -840,7 +870,7 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
               </section>
             ) : null}
 
-            <section data-testid="home-recent-section">
+            {activityListedAbove ? null : <section data-testid="home-recent-section">
               <LaneHeader label="Recent activity" action={feedLoading ? <span role="status" aria-label="Loading activity"><Spinner size="xs" /></span> : null} />
               {activityEvents.length === 0 && !feedLoading && !feedError ? (
                 <Text as="p" variant="body" tone="muted" className={`py-2 ${LANE_INSET_CLASS}`} data-testid="home-recent-empty">
@@ -849,14 +879,14 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
               ) : null}
               {(() => {
                 let flatIndex = 0;
-                return feed.activity.map((day, dayIndex) => {
+                return sections.activity.map((day, dayIndex) => {
                   const dayStart = flatIndex;
                   if (dayStart >= recentLimit) return null;
-                  const cutAtDayStart = feed.sinceCutIndex === dayStart;
+                  const cutAtDayStart = sections.sinceCutIndex === dayStart;
                   return (
                     <div key={day.key} className="min-w-0">
                       {cutAtDayStart ? <EarlierActivityCut /> : null}
-                      {feed.activity.length > 1 ? (
+                      {sections.activity.length > 1 ? (
                         // A sub-group label: a caption under the lane heading,
                         // and silent altogether when everything is one day.
                         <Text
@@ -877,7 +907,7 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
                         const index = flatIndex;
                         flatIndex += 1;
                         if (index >= recentLimit) return null;
-                        const cutHere = feed.sinceCutIndex === index && index !== dayStart;
+                        const cutHere = sections.sinceCutIndex === index && index !== dayStart;
                         return (
                           <Fragment key={event.key}>
                             {cutHere ? <EarlierActivityCut /> : null}
@@ -892,7 +922,7 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
               {canShowMoreRecent ? (
                 <LaneMore label={activityLoadingMore || notifications?.loading ? "Loading…" : activityEvents.length === 0 ? "Load older activity" : "Show more"} onPress={handleShowMoreRecent} disabled={activityLoadingMore || notifications?.loading} testId={activityEvents.length === 0 ? "home-recent-load-older" : "home-recent-show-more"} />
               ) : null}
-            </section>
+            </section>}
           </div>
         )}
       </div>

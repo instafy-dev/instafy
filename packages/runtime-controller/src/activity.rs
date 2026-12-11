@@ -31,6 +31,7 @@ pub(crate) const KIND_CONVERSATION_CREATED: &str = "conversation.created";
 pub(crate) const KIND_RUN_STARTED: &str = "run.started";
 pub(crate) const KIND_RUN_FINISHED: &str = "run.finished";
 pub(crate) const KIND_RUN_FAILED: &str = "run.failed";
+pub(crate) const KIND_RUN_STOPPED: &str = "run.stopped";
 
 const VISIBILITY_PROJECT: &str = "project";
 const VISIBILITY_CONVERSATION: &str = "conversation";
@@ -621,6 +622,38 @@ pub(crate) async fn record_run_completed(
     .await
 }
 
+/// A run was stopped before it ended (a person's Stop, or the work it was
+/// part of was cancelled). Its started row stops showing once the run is
+/// over, so this row is its end on Home, which reads it as "Stopped".
+pub(crate) async fn record_run_stopped(
+    client: &impl GenericClient,
+    project_id: &Uuid,
+    run_id: &Uuid,
+    conversation_id: Option<Uuid>,
+    job_payload: &JsonValue,
+) -> Option<i64> {
+    let (conversation_id, visibility) = run_scope(client, conversation_id).await?;
+    append(
+        client,
+        &ActivityRow {
+            kind: KIND_RUN_STOPPED,
+            org_id: None,
+            project_id: Some(*project_id),
+            conversation_id,
+            run_id: Some(*run_id),
+            prompt_id: None,
+            visibility,
+            actor: run_actor(job_payload),
+            owner_user_id: None,
+            target_user_id: run_trigger_user(job_payload),
+            title: None,
+            preview: None,
+            data: json!({ "outcome": "stopped" }),
+        },
+    )
+    .await
+}
+
 // ---------------------------------------------------------------------------
 // Reading
 // ---------------------------------------------------------------------------
@@ -726,8 +759,10 @@ fn parse_cursor(
 }
 
 /// The viewer's current grants, computed once so the scan is bounded to the
-/// projects and teams they belong to (the same rule the inbox applies).
-const ACCESS_CTE: &str = "with accessible as (
+/// projects and teams they belong to (the same rule the inbox applies). The
+/// Credits panel names a turn's chat by the same rule
+/// (crate::credits::load_turn_chat_names).
+pub(crate) const ACCESS_CTE: &str = "with accessible as (
         select p.id, p.org_id, p.name
         from projects p
         where p.status <> 'deleted'
@@ -1109,6 +1144,17 @@ mod tests {
         );
         assert!(agent_actor_from_metadata(&json!({})).is_none());
         assert!(agent_actor_from_metadata(&json!({ "agent": { "handle": " " } })).is_none());
+    }
+
+    #[test]
+    fn a_home_actor_keeps_the_face_dispatch_stamped() {
+        let metadata = json!({
+            "agent": { "handle": "reading_list", "avatarSeed": "hatchling:3" }
+        });
+        assert_eq!(
+            agent_actor_from_metadata(&metadata),
+            Some(json!({ "handle": "reading_list", "avatarSeed": "hatchling:3" }))
+        );
     }
 
     #[test]

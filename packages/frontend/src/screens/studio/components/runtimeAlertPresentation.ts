@@ -104,9 +104,34 @@ export function isRuntimeAlertSupersededByStart(input: {
   return input.alertTimestamp < input.workspaceStartingSince - RUNTIME_ALERT_SUPERSEDE_GRACE_MS;
 }
 
+/**
+ * Whether the space's machine has to start before the chat's turn can run: a
+ * start this page asked for, a queued run while no machine is ready, or a turn
+ * on its way with no run yet while none is (its send starts one). Only then
+ * does the turn read "Starting…"; on a running machine it reads "Thinking…".
+ */
+export function resolveWorkspaceStarting(input: {
+  waitingForPreferredRuntime: boolean;
+  hostedRuntimeEnsuring: boolean;
+  runtimeReady: boolean;
+  /** The chat's active run, or null while the page has none. */
+  activeRunStatus: string | null;
+  /** A turn of the chat is on its way or running (the typing row shows). */
+  turnPending: boolean;
+}): boolean {
+  if (input.waitingForPreferredRuntime || input.hostedRuntimeEnsuring) {
+    return true;
+  }
+  if (input.runtimeReady) {
+    return false;
+  }
+  return input.activeRunStatus === "queued" || (input.turnPending && input.activeRunStatus === null);
+}
+
 export interface AgentWaitingRuntimeLimit {
   limitReached: boolean;
   blockerProjectLabel: string | null;
+  /** The blocking machine's own name, which the waiting line does not use. */
   blockerRuntimeLabel: string | null;
 }
 
@@ -115,59 +140,57 @@ export function resolveAgentWaitingActivityCopy(input: {
   workspaceStarting: boolean;
   queued: boolean;
   runtimeLimit?: AgentWaitingRuntimeLimit | null;
+  /**
+   * The turn runs on a turn engine, which words its start itself
+   * (turnEngineStartingLine). Such a turn never waits on a cloud runtime, so
+   * this line also stands in for the runtime-busy notice.
+   */
+  turnEngineStartingLine?: string | null;
 }): { label: string; ariaLabel: string; isRuntimeBusyNotice?: true } {
   const names = input.displayNames.filter((name) => name.trim().length > 0);
   const multiple = names.length > 1;
   const subject = names.join(", ") || "Octo";
 
+  if (input.turnEngineStartingLine) {
+    return { label: input.turnEngineStartingLine, ariaLabel: `${subject}: ${input.turnEngineStartingLine}` };
+  }
+
   // The runtime slot wall must out-rank every generic waiting phrase: a
-  // message queued behind runtime_limit_reached will not send until the
-  // blocking runtime stops, and "starting its workspace…" reads as progress
-  // where there is none. The controller keeps retrying the launch and takes
-  // over the blocking runtime once it has been idle for a couple of minutes;
-  // after 30 minutes it gives up and fails the message with a reason
-  // (runtime/limit_waits.rs), which is the bound this copy promises.
+  // message queued behind runtime_limit_reached will not send until a hosted
+  // machine is free, and "Starting…" reads as progress where there is none.
+  // It opens as the chat's "Waiting for a machine" card does, in the words the
+  // controller stores for it (RUNTIME_LIMIT_WAIT_MESSAGE), so the two read as
+  // one wait. The controller keeps retrying the launch; after 30 minutes it
+  // gives up and fails the message with a reason (runtime/limit_waits.rs),
+  // which is the bound this copy promises. It names the blocker's space when
+  // the refusal does, and no place otherwise: the machine holding the slot can
+  // be in this same space. It does not promise that an idle machine is taken
+  // over either: the controller never takes one from this same space, and the
+  // takeover can be turned off (RUNTIME_LIMIT_RECLAIM_IDLE_SECONDS).
   if (input.runtimeLimit?.limitReached && (input.workspaceStarting || input.queued)) {
-    const blocker =
-      input.runtimeLimit.blockerProjectLabel ??
-      input.runtimeLimit.blockerRuntimeLabel;
-    const where = blocker ? `"${blocker}"` : "another project";
-    const label = `Your cloud runtime is busy in ${where}. Stop it there or let it go idle, and this message sends once a runtime is free. It waits up to 30 minutes.`;
+    // A machine's own name is no place to stop it in, so only a space is named.
+    const space = input.runtimeLimit.blockerProjectLabel;
+    const where = space ? `"${space}"` : "Machines";
+    const label = `Waiting for a free hosted machine. Stop one in ${where} and this message sends. It waits up to 30 minutes.`;
     // A notice to read, not a status line: the typing row lets it wrap.
     return { label, ariaLabel: label, isRuntimeBusyNotice: true };
   }
 
+  // Starting the workspace, waiting behind another turn and getting ready
+  // used to be three labels inside a second; the row holds one word from the
+  // send until the turn's first step, picked by what the turn waits on. Only
+  // a machine that has to start first reads "Starting…" (a start that stalls
+  // becomes its own notice, useStalledWorkspaceStart). On a running machine
+  // the turn is the model at work, also while it waits for its lease or
+  // behind another turn: "Thinking…", as the turn's own line reads.
   if (input.workspaceStarting) {
-    return multiple
-      ? {
-          label: `${subject} are starting their workspaces…`,
-          ariaLabel: `${subject} are starting their workspaces`,
-        }
-      : {
-          label: `${subject} is starting its workspace…`,
-          ariaLabel: `${subject} is starting its workspace`,
-        };
+    return {
+      label: "Starting…",
+      ariaLabel: `${subject} ${multiple ? "are" : "is"} starting`,
+    };
   }
-
-  if (input.queued) {
-    return multiple
-      ? {
-          label: `${subject} are waiting for their turns…`,
-          ariaLabel: `${subject} are waiting for their turns`,
-        }
-      : {
-          label: `${subject} is waiting for its turn…`,
-          ariaLabel: `${subject} is waiting for its turn`,
-        };
-  }
-
-  return multiple
-    ? {
-        label: `${subject} are getting ready…`,
-        ariaLabel: `${subject} are getting ready`,
-      }
-    : {
-        label: `${subject} is getting ready…`,
-        ariaLabel: `${subject} is getting ready`,
-      };
+  return {
+    label: "Thinking…",
+    ariaLabel: `${subject} ${multiple ? "are" : "is"} thinking`,
+  };
 }

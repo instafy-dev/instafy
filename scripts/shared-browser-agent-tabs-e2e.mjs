@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -11,7 +11,7 @@ import { fixtureEnvironment, policyScriptNames } from "./shared-browser-cobrowsi
 
 // Real-browser proof of Octo's own tabs in the Shared Browser: the production
 // controller script, composed as runtime-agent composes it, drives a real
-// Chromium over CDP against two loopback fixture sites. Every page, identity,
+// Chromium over CDP against loopback fixture sites. Every page, identity,
 // approval and profile is disposable; no model, Studio, controller, account
 // or external site is used, and Chromium resolves no other host.
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -32,6 +32,8 @@ const linkOnlySites = fs.readFileSync(
   path.join(repositoryRoot, "packages/runtime-agent/assets/instafy/.agents/skills/instafy-web-research/references/link-only-sites.json"),
   "utf8",
 );
+// Restrictive cases exercise a space's explicit policy, not a product denylist.
+const customLinkOnlyPolicy = path.join(repositoryRoot, "packages/browser-action-policy/test/link-only-policy.json");
 const scriptSource = [
   ...policyScriptNames.map(policyScript),
   `globalThis.__instafyLinkOnlySites = ${linkOnlySites};`,
@@ -40,6 +42,11 @@ const scriptSource = [
 ].join("\n");
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// What a turn's first open_tab says once its page opened in the chat's own tab.
+const OPENED_IN_CHAT_TAB = "This turn's first page opened in the chat's own tab, not in a new one: open_tab opens a tab of Octo's own only to keep a second page open at the same time.";
+// What a step Octo's own tabs do not take answers: where to take it instead.
+const OWN_TAB_STEP = /Octo's own tabs don't take this step, so nothing was done there\. Open this page in the chat's own tab with navigate \(its tabId is the one list_tabs shows opened by the person\) and take the step there; the browser asks the person as usual\./u;
 
 function writeProtectedJson(destination, value) {
   const temporary = `${destination}.${randomUUID()}.tmp`;
@@ -69,7 +76,11 @@ async function listenSite(name, routes) {
       response.writeHead(302, { location: route.redirect, "cache-control": "no-store" }).end();
       return;
     }
-    response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+    if (route.empty) {
+      response.writeHead(route.status, { "content-length": "0", "cache-control": "no-store" }).end();
+      return;
+    }
+    response.writeHead(route.status ?? 200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
     response.end(page(route.title, route.body, route.script, route.frame));
   });
   await new Promise((resolve, reject) => {
@@ -97,6 +108,8 @@ export async function runSharedBrowserAgentTabsFixture() {
   try {
     const research = await listenSite("research", {
       "/": { title: "Trip notes", body: "<p>The person's own page.</p>" },
+      // A form the person fills in on their own page.
+      "/notes": { title: "Trip notes", body: "<form><label>Hotel address <textarea name=\"address\"></textarea></label></form>" },
     });
     servers.push(research.server);
     // A link-only ("no-agents") site that really answers (www.nike.com is
@@ -112,6 +125,24 @@ export async function runSharedBrowserAgentTabsFixture() {
       "/timetable": { title: "Timetable", body: "<p>Trains leave every 20 minutes.</p><form method=\"post\" action=\"/order\"><button>Place order</button></form>" },
       "/hours": { title: "Opening hours", body: "<p>Open daily 9 to 17.</p>" },
       "/prices": { title: "Prices", body: "<p>Entry 12 EUR.</p>" },
+      // A journey planner whose button sends its form: a step Octo's own tabs
+      // do not take.
+      "/planner": { title: "Journey planner", body: "<form action=\"/route\" method=\"get\"><p><label>Start <select name=\"from\"><option>Central</option></select></label></p><p><label>End <select name=\"to\"><option>Airport</option></select></label></p><p><button>Plan your journey</button></p></form>" },
+      "/route?from=Central&to=Airport": { title: "Your route", body: "<p>Central to Airport: 2 stops, 24 minutes.</p>" },
+      // A guessed address and a page that is gone: the site's own not-found
+      // pages, and answers with no page at all, whose loads Chromium fails
+      // itself.
+      "/reviews/guessed": { status: 404, title: "Page not found", body: "<p>Oops! That page can't be found.</p>" },
+      "/reviews/gone": { status: 410, title: "Page gone", body: "<p>This review was removed.</p>" },
+      "/reviews/empty-guessed": { status: 404, empty: true },
+      "/reviews/empty-gone": { status: 410, empty: true },
+      // Not-found pages that send their tab on to the link-only site by
+      // themselves: at once, from a script, and from a script a moment later.
+      // The scripts follow the page's own link, so no address is written into
+      // code.
+      "/reviews/moved-on": { status: 404, title: "Page not found", body: `<meta http-equiv="refresh" content="0;url=${linkOnlyReview}"><p>Taking you to our partner.</p>` },
+      "/reviews/sent-on": { status: 404, title: "Page not found", body: `<p><a id="partner" href="${linkOnlyReview}">Taking you to our partner.</a></p>`, script: "location.href = document.getElementById(\"partner\").href;" },
+      "/reviews/sent-on-soon": { status: 404, title: "Page not found", body: `<p><a id="partner" href="${linkOnlyReview}">Taking you to our partner.</a></p>`, script: "setTimeout(() => { location.href = document.getElementById(\"partner\").href; }, 50);" },
       "/to-link-only": { redirect: "https://www.booking.com/hotel/fixture.html" },
       "/to-review": { redirect: linkOnlyReview },
       "/new-window": { title: "Reviews", body: "<p><a href=\"/to-review\" target=\"_blank\">Read the review</a></p>" },
@@ -131,8 +162,29 @@ export async function runSharedBrowserAgentTabsFixture() {
     const transport = await listenSite("transport", {
       "/": { title: "Transport", body: "<p>Lines and fares.</p>" },
       "/tram-15": { title: "Tram 15", body: "<p>Tram 15 runs to the tower every 10 minutes.</p>" },
+      // The operator's journey planner, whose button sends its form.
+      "/journeys": { title: "Plan a journey", body: "<form action=\"/journey\" method=\"get\"><p><label>From <select name=\"from\"><option>Central</option></select></label></p><p><label>To <select name=\"to\"><option>Tower</option></select></label></p><p><button>Plan your journey</button></p></form>" },
+      "/journey?from=Central&to=Tower": { title: "Your journey", body: "<p>Central to Tower: tram 15, 3 stops, 12 minutes.</p>" },
     });
     servers.push(transport.server);
+    // A reviewer's site, at a name of its own (mapped to loopback below):
+    // its home page links one review and spells out the address of another,
+    // and the task names a third. Its server records every request, so an
+    // address Octo made up is shown never to reach it.
+    const reviewRoutes = {
+      "/laptops/one": { title: "Laptop One review", body: "<p>Battery: 11 hours.</p>" },
+      "/laptops/two": { title: "Laptop Two review", body: "<p>Battery: 9 hours.</p>" },
+      "/laptops/three": { title: "Laptop Three review", body: "<p>Battery: 7 hours.</p>" },
+      "/laptops/named?from=chat": { title: "Laptop review", body: "<p>Battery: 10 hours.</p>" },
+    };
+    const reviewer = await listenSite("reviews", reviewRoutes);
+    servers.push(reviewer.server);
+    const reviewsSite = `http://reviews.test:${reviewer.server.address().port}`;
+    reviewRoutes["/wiki/Mercury_(planet)"] = { title: "Mercury", body: "<p>The smallest planet.</p>" };
+    reviewRoutes["/"] = {
+      title: "Reviews",
+      body: `<p><a href="/laptops/one">Laptop One review</a></p><p>Our Laptop Two review is at ${reviewsSite}/laptops/two.</p><p>Background (see ${reviewsSite}/wiki/Mercury_(planet)).</p>`,
+    };
 
     context = await chromium.launchPersistentContext(profileDirectory, {
       executablePath,
@@ -143,7 +195,7 @@ export async function runSharedBrowserAgentTabsFixture() {
       args: [
         "--remote-debugging-address=127.0.0.1",
         "--remote-debugging-port=0",
-        "--host-resolver-rules=MAP www.nike.com 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+        "--host-resolver-rules=MAP www.nike.com 127.0.0.1, MAP reviews.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
       ],
     });
     const runPage = context.pages()[0];
@@ -179,6 +231,7 @@ export async function runSharedBrowserAgentTabsFixture() {
         cwd: temporary,
         env: {
           ...environment,
+          INSTAFY_SHARED_BROWSER_SPACE_LINK_ONLY_FILE: customLinkOnlyPolicy,
           INSTAFY_SHARED_BROWSER_PLAYWRIGHT_PATH: playwrightDirectory,
           INSTAFY_SHARED_BROWSER_TRUSTED_NODE_MODULES_ROOT: path.dirname(playwrightDirectory),
           INSTAFY_SHARED_BROWSER_PAGE_ID: runPageId,
@@ -260,16 +313,44 @@ export async function runSharedBrowserAgentTabsFixture() {
     ]);
     const pageWithUrl = (url) => browserPages().find((entry) => entry.url() === url);
 
-    // 1. Octo opens a visible tab. In Ask, the site is approved in that tab
-    // with one prompt that names the tab and the page it opens; plain
-    // navigations on that site in the tab then ask nothing.
+    // 0. A turn's first open_tab, before any step of the turn acted in the
+    // chat's own tab, opens its page there, as navigate does, and says so:
+    // reading the page first does not count. A turn opened a journey planner
+    // in a tab of its own three times running, where neither a cookie
+    // notice's pause nor the planner's prompt can happen. Here the planner's
+    // button asks the person once and runs. Octo then takes the chat's tab
+    // back to the person's page.
+    await ok("GET", "/v1/status");
+    const firstPage = await ok("POST", "/v1/tabs/open", { url: `${transport.origin}/journeys` }, ["allow_origin"]);
+    assert.equal(firstPage.openedTab, undefined, "A tab was opened for the turn's first page");
+    assert.equal(firstPage.tabId, undefined, "The turn's first page is not in the chat's own tab");
+    assert.ok(firstPage.message.includes(OPENED_IN_CHAT_TAB), firstPage.message);
+    assert.deepEqual(firstPage.activity, { step: "navigate", url: `${transport.origin}/journeys`, approval: "once" });
+    assert.equal(runPage.url(), `${transport.origin}/journeys`);
+    assert.equal(browserPages().length, 1, "A tab was opened for the turn's first page");
+    // Asked as navigate asks, for the site in the chat's own tab.
+    assert.deepEqual(prompts.map((prompt) => [prompt.kind, prompt.display.label]), [["origin", `Open ${transport.origin}/journeys`]]);
+    const firstButton = firstPage.interactiveElements.find((element) => element.label === "Plan your journey");
+    assert.ok(firstButton, "The planner's button is observed");
+    const journey = await ok("POST", "/v1/click", { index: firstButton.index, snapshotId: firstPage.snapshotId }, ["allow_once"]);
+    assert.equal(prompts.length, 2, "The planner's button asked once");
+    assert.match(prompts.at(-1).display.label, /Plan your journey/u);
+    assert.match(journey.visibleText, /3 stops, 12 minutes/u);
+    await ok("POST", "/v1/navigate", { url: `${research.origin}/` }, ["allow_origin"]);
+    const promptsBeforeOwnTab = prompts.length;
+
+    // 1. Once the turn has used the chat's own tab, Octo opens a visible tab
+    // of its own. In Ask, the site is approved in that tab with one prompt
+    // that names the tab and the page it opens; plain navigations on that
+    // site in the tab then ask nothing.
     const opened = await ok("POST", "/v1/tabs/open", { url: `${sources.origin}/timetable` }, ["allow_origin"]);
     const firstTab = opened.tabId;
     assert.equal(opened.openedTab, true);
     assert.equal(opened.browserPageId, runPageId);
     assert.match(opened.visibleText, /Trains leave every 20 minutes/);
+    assert.doesNotMatch(opened.message ?? "", /first page/u);
     // One prompt: the site in the new tab, naming the exact page it opens.
-    assert.deepEqual(prompts.map((prompt) => [prompt.kind, prompt.display.label]), [
+    assert.deepEqual(prompts.slice(promptsBeforeOwnTab).map((prompt) => [prompt.kind, prompt.display.label]), [
       ["origin", `Octo's tab 1: Open ${sources.origin}/timetable in a new tab`],
     ]);
     assert.ok(prompts.every((prompt) => prompt.browserPageId === runPageId));
@@ -280,10 +361,11 @@ export async function runSharedBrowserAgentTabsFixture() {
     assert.equal(await timetable.evaluate(() => document.hasFocus()), true, "Octo's tab is in front");
     assert.equal(await runPage.evaluate(() => document.hasFocus()), false);
     assert.deepEqual(tabsRecord().tabs, [{ tabId: firstTab, number: 1, approvedOrigins: [sources.origin] }]);
-    assert.deepEqual(state().approvedOrigins, [], "The tab's site approval is the tab's only");
+    // The chat's own tab holds only the sites approved there (in 0).
+    assert.deepEqual(state().approvedOrigins, [transport.origin, research.origin], "The tab's site approval is the tab's only");
     const listed = await ok("GET", "/v1/tabs");
     assert.deepEqual(listed.tabs.map((tab) => [tab.openedBy, tab.label ?? null, tab.current, tab.originApproved]), [
-      ["person", null, false, false],
+      ["person", null, false, true],
       ["octo", "Octo's tab 1", true, true],
     ]);
     const navigation = fs.readFileSync(actionsPath, "utf8").trim().split("\n").map(JSON.parse)
@@ -291,12 +373,15 @@ export async function runSharedBrowserAgentTabsFixture() {
     assert.equal(navigation.at(-1).pageId, firstTab, "The action feed shows the step in Octo's tab");
 
     // 2. Octo's tabs are for reading: a form submission is refused before
-    // any prompt, and the site never receives it.
+    // any prompt, and the site never receives it. An order is a purchase, a
+    // named risk, so it is left to the person; a step with no named risk is
+    // sent to the chat's own tab (see 14).
     const before = prompts.length;
     const snapshot = await ok("GET", "/v1/snapshot");
     const order = snapshot.interactiveElements.find((element) => element.label === "Place order");
     assert.ok(order, "The order button is observed");
-    await refused(/for reading/, "POST", "/v1/click", { index: order.index, snapshotId: snapshot.snapshotId }, ["allow_once"]);
+    const orderWords = await refused(/Octo's own tabs are for reading, so this step was not performed there\. Leave it to the person/u, "POST", "/v1/click", { index: order.index, snapshotId: snapshot.snapshotId }, ["allow_once"]);
+    assert.doesNotMatch(orderWords, OWN_TAB_STEP);
     assert.equal(prompts.length, before, "A refused step shows no prompt");
     assert.ok(!sources.requests.some((request) => request.startsWith("POST")), "The site received no submission");
 
@@ -408,6 +493,43 @@ export async function runSharedBrowserAgentTabsFixture() {
     assert.equal(await hasFocus(runPage), true, "After Octo closes its last tab, the run's page is in front");
     assert.equal(runPage.url(), `${research.origin}/`, "The person's page was not touched by Octo's tabs");
 
+    // 11b. A tab opened at an address the site answers 404 or 410 for (a
+    // guessed review address, a page that is gone, with a not-found page or
+    // with none) fails as a step Octo tried, saying the address has no page
+    // and where to look instead, never as the browser going away; the tab it
+    // opened closes again, so no not-found page is left among Octo's tabs,
+    // and the run's page is in front. A tab at a page the site has opens as
+    // before.
+    for (const address of ["/reviews/guessed", "/reviews/gone", "/reviews/empty-guessed", "/reviews/empty-gone"]) {
+      await refused(
+        /This address has no page\. Go on in this turn as "Finding a page" says\./u,
+        "POST", "/v1/tabs/open", { url: `${sources.origin}${address}` }, ["allow_origin"],
+      );
+      assert.ok(sources.requests.includes(`GET ${address}`), "The site was asked");
+      assert.deepEqual(browserPages(), [runPage, personsTab], "The tab it opened closed again");
+      assert.deepEqual(tabsRecord().tabs, [], "No tab of Octo's is left");
+      assert.equal(tabsRecord().currentTabId, null);
+      assert.equal(await hasFocus(runPage), true, "The run's page is in front");
+    }
+    // A not-found page that sends its tab on to the link-only site by itself,
+    // at once or a moment later, never gets it there: the step stops the
+    // not-found page's load and settles while its guard still holds, so what
+    // the page sends is stopped before it leaves the browser, and the step
+    // fails. Its line says either why it stopped.
+    const sentOn = /This address has no page\. Go on in this turn as "Finding a page" says\.|led to Nike, which is link-only/u;
+    for (const address of ["/reviews/moved-on", "/reviews/sent-on", "/reviews/sent-on-soon"]) {
+      const linkOnlyAsked = linkOnly.requests.length;
+      await refused(sentOn, "POST", "/v1/tabs/open", { url: `${sources.origin}${address}` }, ["allow_origin"]);
+      await delay(1_000);
+      assert.deepEqual(linkOnly.requests.slice(linkOnlyAsked), [], `${address}: the link-only site was never asked`);
+      assert.ok(!browserPages().some((entry) => entry.url().includes("nike")), `${address}: no tab shows the link-only site`);
+      for (const tab of tabsRecord().tabs) await ok("POST", "/v1/tabs/close", { tabId: tab.tabId });
+    }
+    const found = await ok("POST", "/v1/tabs/open", { url: `${sources.origin}/prices` }, ["allow_origin"]);
+    assert.match(found.visibleText, /Entry 12 EUR/u);
+    assert.equal(tabsRecord().tabs.length, 1);
+    await ok("POST", "/v1/tabs/close", { tabId: found.tabId });
+
     // 12. The page the person chose is guarded like Octo's own tabs: Octo
     // never opens a link-only site there, not even through a redirect, and
     // reads nothing once the page is on one, all before any prompt.
@@ -416,6 +538,14 @@ export async function runSharedBrowserAgentTabsFixture() {
     assert.equal(prompts.length, promptsBeforeRunPage, "Refused before any prompt");
     await refused(/led to Booking\.com, which is link-only/, "POST", "/v1/navigate", { url: `${sources.origin}/to-link-only` }, ["allow_origin"]);
     assert.ok(!browserPages().some((entry) => entry.url().includes("booking")), "The run's page never showed the link-only site");
+    // Nor through a not-found page that sends it on by itself.
+    for (const address of ["/reviews/moved-on", "/reviews/sent-on", "/reviews/sent-on-soon"]) {
+      const linkOnlyAsked = linkOnly.requests.length;
+      await refused(sentOn, "POST", "/v1/navigate", { url: `${sources.origin}${address}` }, ["allow_origin"]);
+      await delay(1_000);
+      assert.deepEqual(linkOnly.requests.slice(linkOnlyAsked), [], `${address}: the link-only site was never asked`);
+      assert.ok(!runPage.url().includes("nike"), `${address}: the run's page never went to the link-only site`);
+    }
     await ok("POST", "/v1/navigate", { url: `${sources.origin}/later` }, []);
     for (let attempt = 0; attempt < 100 && runPage.url() !== linkOnlyReview; attempt += 1) await delay(50);
     assert.equal(runPage.url(), linkOnlyReview, "The run's page moved on by itself");
@@ -438,12 +568,12 @@ export async function runSharedBrowserAgentTabsFixture() {
     assert.equal(runPage.url(), `${sources.origin}/hotel`);
     assert.ok(linkOnly.requests.includes("GET /map"), "The page's own frame loaded");
 
-    // 13. Take over, then Let AI continue, then approve a navigation. Run A
+    // 13. Take over, then Let Octo continue, then approve a navigation. Run A
     // approves a site on the person's page and one in a tab of its own; the
     // person takes over while a prompt is on screen. runtime-agent ends the
     // run as it does after a confirmed shutdown: Octo's tabs close through
     // the DevTools endpoint, the run's records are revoked and the marker is
-    // removed. Let AI continue names run A, and runtime-agent starts the new
+    // removed. Let Octo continue names run A, and runtime-agent starts the new
     // run with what A approved on the person's page (the record it keeps for
     // that; its rules are unit-tested), written here the same way.
     const startRun = (approvedOrigins) => {
@@ -480,7 +610,7 @@ export async function runSharedBrowserAgentTabsFixture() {
     const promptsBeforeRunB = prompts.length;
     // The site the person approved on their page opens without asking again.
     await ok("POST", "/v1/navigate", { url: `${research.origin}/` }, []);
-    assert.equal(prompts.length, promptsBeforeRunB, "Let AI continue kept the run's approval");
+    assert.equal(prompts.length, promptsBeforeRunB, "Let Octo continue kept the run's approval");
     // A new site asks once, naming the exact page; the person's one answer
     // completes the step, so no approval is lost to a second prompt.
     const tram = await ok("POST", "/v1/navigate", { url: `${transport.origin}/tram-15` }, ["allow_origin"]);
@@ -503,6 +633,125 @@ export async function runSharedBrowserAgentTabsFixture() {
     const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
     assert.ok(version.Browser, "the browser still answers after the take-over and the continuation");
 
+    // 14. A journey planner read in Octo's own tab: its button is refused
+    // there before any prompt, and the refusal says to take the step in the
+    // chat's own tab. The turn does: navigate with that tab's id opens the
+    // planner there, and its button asks the person once and runs. A turn
+    // read a planner in its own tab, stopped at its button and replied that
+    // it couldn't run the planner from its reading tab.
+    startRun([]);
+    // The turn reads the person's page first, so its open_tab opens a tab of
+    // its own (0).
+    await ok("POST", "/v1/navigate", { url: `${research.origin}/` }, ["allow_origin"]);
+    const plannerTab = await ok("POST", "/v1/tabs/open", { url: `${sources.origin}/planner` }, ["allow_origin"]);
+    const plan = (reading) => {
+      const button = reading.interactiveElements.find((element) => element.label === "Plan your journey");
+      assert.ok(button, "The planner's button is observed");
+      return { index: button.index, snapshotId: reading.snapshotId };
+    };
+    const promptsBeforePlanner = prompts.length;
+    const ownTabWords = await refused(OWN_TAB_STEP, "POST", "/v1/click", plan(plannerTab), ["allow_once"]);
+    assert.doesNotMatch(ownTabWords, /Leave it to the person|for reading/u);
+    assert.equal(prompts.length, promptsBeforePlanner, "The refused step asked");
+    assert.ok(!sources.requests.some((request) => request.startsWith("GET /route")), "The planner's form was sent from Octo's tab");
+    const chatTab = (await ok("GET", "/v1/tabs")).tabs.find((tab) => tab.openedBy === "person");
+    const plannerInChatTab = await ok("POST", "/v1/navigate", { url: `${sources.origin}/planner`, tabId: chatTab.tabId }, ["allow_origin"]);
+    assert.equal(plannerInChatTab.tabId, undefined, "The planner opened in Octo's tab again");
+    assert.equal(runPage.url(), `${sources.origin}/planner`);
+    const routed = await ok("POST", "/v1/click", plan(plannerInChatTab), ["allow_once"]);
+    assert.equal(prompts.length, promptsBeforePlanner + 2, "The chat's own tab asked for its site and the step, once each");
+    assert.match(prompts.at(-1).display.label, /Plan your journey/u);
+    assert.match(routed.visibleText, /2 stops, 24 minutes/u);
+    await ok("POST", "/v1/tabs/close", { tabId: plannerTab.tabId });
+
+    // 15. An address no message and no page gave is never opened.
+    // runtime-agent starts each run's record of the addresses its chat was
+    // given with those the task names and their sites (written here the same
+    // way: the task named one review), and each page the run reads adds its
+    // own address and site, its links and the addresses its text spells out.
+    // A made-up address is refused before any prompt or load, with where to
+    // go instead: its site's root on a site the chat was given, else only
+    // that a site's home page always opens, naming no site.
+    startRun([]);
+    const siteOf = (url) => `${url.hostname.replace(/^www\./u, "")}${url.port ? `:${url.port}` : ""}`;
+    const fingerprint = (text) => createHash("sha256").update(text).digest("hex").slice(0, 32);
+    const givenKey = (address) => {
+      const url = new URL(address);
+      return fingerprint(`${siteOf(url)}${url.pathname.replace(/\/+$/u, "") || "/"}`);
+    };
+    const givenSiteKey = (address) => fingerprint(siteOf(new URL(address)));
+    const givenPath = path.join(approvalDirectory, "given.json");
+    writeProtectedJson(givenPath, {
+      version: 1, ownerId: authority.ownerId, runId: authority.runId,
+      initiatorUserId: authority.initiatorUserId, browserPageId: runPageId,
+      addresses: [givenKey(`${reviewsSite}/laptops/named`), givenSiteKey(reviewsSite)],
+    });
+    const madeUp = `No message and no page Octo read gave this address, so it was not opened and gets no finding line: Octo opens only addresses it was given, and this site's home page, ${reviewsSite}/, always opens. Go on in this turn as "Finding a page" says.`;
+    // A site nobody gave, a search engine's say: never its root.
+    const nobodyGave = await refused(/./u, "POST", "/v1/navigate", { url: "https://www.search.test/maps" }, []);
+    assert.ok(
+      nobodyGave.includes(`Octo opens only addresses it was given, and a site's home page always opens. Go on in this turn as "Finding a page" says.`) &&
+        !nobodyGave.includes("search.test"),
+      `/v1/navigate: ${nobodyGave}`,
+    );
+    const promptsBeforeMadeUp = prompts.length;
+    const pagesBeforeMadeUp = browserPages().length;
+    const madeUpWords = await refused(/./u, "POST", "/v1/navigate", { url: `${reviewsSite}/laptops/three` }, []);
+    assert.ok(madeUpWords.includes(madeUp), `/v1/navigate: ${madeUpWords}`);
+    assert.equal(prompts.length, promptsBeforeMadeUp, "A made-up address asked");
+    assert.deepEqual(reviewer.requests, [], "A made-up address reached its site");
+    // The site's root opens, and so do the link its home page gives, the
+    // address its text spells out and the one the task named.
+    await ok("POST", "/v1/navigate", { url: `${reviewsSite}/` }, ["allow_origin"]);
+    // Once the turn has used the chat's own tab, open_tab opens a tab of
+    // Octo's own (0), and refuses the made-up address itself, before any
+    // prompt, load or tab.
+    const promptsBeforeMadeUpTab = prompts.length;
+    const madeUpTabWords = await refused(/./u, "POST", "/v1/tabs/open", { url: `${reviewsSite}/laptops/three` }, []);
+    assert.ok(madeUpTabWords.includes(madeUp), `/v1/tabs/open: ${madeUpTabWords}`);
+    assert.equal(prompts.length, promptsBeforeMadeUpTab, "A made-up address asked in a tab of Octo's own");
+    assert.equal(browserPages().length, pagesBeforeMadeUp, "A tab was opened for a made-up address");
+    assert.equal(runPage.url(), `${reviewsSite}/`, "The made-up address opened in the chat's own tab");
+    await ok("POST", "/v1/navigate", { url: "/laptops/one" }, []);
+    await ok("POST", "/v1/navigate", { url: `${reviewsSite}/laptops/two` }, []);
+    const named = await ok("POST", "/v1/navigate", { url: `${reviewsSite}/laptops/named?from=chat` }, []);
+    assert.match(named.visibleText, /Battery: 10 hours/u);
+    // An address whose own parenthesis the text spells out, inside one of the
+    // sentence's.
+    const planet = await ok("POST", "/v1/navigate", { url: `${reviewsSite}/wiki/Mercury_(planet)` }, []);
+    assert.match(planet.visibleText, /The smallest planet/u);
+    assert.deepEqual(reviewer.requests, ["GET /", "GET /laptops/one", "GET /laptops/two", "GET /laptops/named?from=chat", "GET /wiki/Mercury_(planet)"]);
+    // The refusals that come before it stay as they were: a link-only site
+    // keeps its own words, and an address on no public site (the fixture's
+    // loopback pages) is left to the browser's network rules.
+    await refused(/Booking\.com is link-only: Octo never opens it, in any tab/u, "POST", "/v1/navigate", { url: "https://www.booking.com/hotel/fixture.html" });
+    await ok("POST", "/v1/navigate", { url: `${sources.origin}/prices` }, ["allow_origin"]);
+    // The record keeps fingerprints, never the addresses.
+    const givenRecord = fs.readFileSync(givenPath, "utf8");
+    assert.ok(!givenRecord.includes("reviews.test") && !givenRecord.includes("laptops"), givenRecord);
+    assert.ok(JSON.parse(givenRecord).addresses.includes(givenKey(`${reviewsSite}/laptops/one`)));
+
+    // 16. A turn's first open_tab keeps a page in the chat's own tab that
+    // holds what the person typed (a form they were handed and filled in
+    // before Let Octo continue, notes they wrote), and a page on a link-only
+    // site, which Octo leaves only when the person asks: the page opens in a
+    // tab of Octo's own, and the person's page stays as it was.
+    for (const [address, typed] of [[`${research.origin}/notes`, "Rua das Flores 12"], [linkOnlyReview, null]]) {
+      startRun([]);
+      await runPage.goto(address);
+      if (typed) await runPage.fill("textarea", typed);
+      const promptsBeforeKept = prompts.length;
+      const kept = await ok("POST", "/v1/tabs/open", { url: `${sources.origin}/hours` }, ["allow_origin"]);
+      assert.equal(kept.openedTab, true, `${address}: the turn's first page replaced the person's page`);
+      assert.ok(!String(kept.message ?? "").includes(OPENED_IN_CHAT_TAB), `${address}: ${kept.message}`);
+      assert.deepEqual(prompts.slice(promptsBeforeKept).map((prompt) => prompt.display.label), [
+        `Octo's tab 1: Open ${sources.origin}/hours in a new tab`,
+      ]);
+      assert.equal(runPage.url(), address);
+      if (typed) assert.equal(await runPage.inputValue("textarea"), typed, "What the person typed is gone");
+      await ok("POST", "/v1/tabs/close", { tabId: kept.tabId });
+    }
+
     const actionLog = fs.readFileSync(actionsPath, "utf8");
     assert.ok(!actionLog.includes("booking.com/hotel"), "The link-only address never reached the action feed as a step");
     const result = {
@@ -510,6 +759,7 @@ export async function runSharedBrowserAgentTabsFixture() {
       fixtureVersion: 3,
       prompts: prompts.length,
       checks: [
+        "a turn's first open_tab, before any step of it acted in the chat's own tab, opens its page there and says so, and a planner's button there asks once and runs; once the turn used that tab, open_tab opens a tab of Octo's own, and so does the first one when the chat's page holds what the person typed or is on a link-only site, which stays as it was",
         "visible agent tab in the run's browser context, brought to front",
         "per-tab site approval, asked once for a new tab",
         "form submission refused in an agent tab before any prompt",
@@ -521,11 +771,15 @@ export async function runSharedBrowserAgentTabsFixture() {
         "each tab keeps its number and label; numbers are never reused",
         "windows a page in Octo's tab opens by itself are closed before the next step",
         "closing Octo's tab, and its last tab, brings the run's page to the front",
+        "a tab at an address the site answers 404 or 410 for, with a not-found page or none, fails saying the address has no page, and the tab closes again",
+        "a not-found page that sends its tab or the run's page on to a link-only site by itself, at once or a moment later, never gets it there",
         "turn-end close through the DevTools HTTP endpoint",
         "the person's page: link-only refused before any prompt, through a redirect, and once the page is on one",
         "a page that frames a link-only site loads and Octo's step succeeds, reading nothing of the frame",
         "a plain navigation asks at most once, and its prompt names the exact page",
-        "take over mid-prompt, Let AI continue keeps the page's approvals, and one answer completes an approved navigation",
+        "take over mid-prompt, Let Octo continue keeps the page's approvals, and one answer completes an approved navigation",
+        "a planner's button in Octo's tab is refused before any prompt, saying to take the step in the chat's own tab, where navigate with its tabId opens the planner and the button asks once and runs",
+        "an address no message and no page gave is refused by navigate, and by open_tab in a tab of Octo's own, before any prompt or load; the site's root, a page's link, addresses its text spells out (one with a parenthesis of its own) and one the task named open; a link-only site and a loopback address are judged as before",
       ],
       limitations: [
         "No model, Studio UI, origin keep endpoint or runtime shutdown guard; those are unit-tested.",

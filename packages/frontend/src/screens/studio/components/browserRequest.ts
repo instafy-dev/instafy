@@ -3,10 +3,30 @@ import { didSendFailForPromptSentFromThisPage } from "../../../conversations/sen
 import type { ChatMessage } from "../types";
 import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
 import type { BrowserTransport } from "./usePersonalBrowserBridge";
+import { isRecord } from "../../../utils/isRecord";
 
 export type BrowserRequest = {
   task: string;
   location: "auto" | "device" | "workspace";
+  /**
+   * Octo builds something (a page, a map) from what the browser finds, so
+   * the browser turn hands its findings back (browserHandBack.ts). A card
+   * for a question leaves it out: the browser turn's reply is the answer.
+   */
+  continueBuilding?: boolean;
+  /**
+   * Octo sent the person's message straight to the browser: its words are the
+   * task, and when Studio opens the card by itself, the card and its
+   * continuation fold into the browser turn (routedBrowserFold.ts).
+   */
+  routed?: true;
+  /**
+   * The card opens a page Octo's own reader couldn't read in that turn (a
+   * robots.txt refusal or a sign-in among the reasons): it waits for the
+   * person's press, also for an address they wrote, and Studio never opens it
+   * by itself.
+   */
+  waitsForThePerson?: true;
 };
 
 /**
@@ -18,6 +38,12 @@ export type BrowserRequestCardState =
   | { kind: "opening"; note: string | null }
   | { kind: "opened" }
   | { kind: "button"; reason: string | null };
+
+/** A card is opening Instafy's browser, by itself or after a press. */
+export function anyBrowserCardOpening(cardStates: ReadonlyMap<string, BrowserRequestCardState>): boolean {
+  for (const state of cardStates.values()) if (state.kind === "opening") return true;
+  return false;
+}
 
 /**
  * What this Studio can open for a request_browser card. The card itself says
@@ -42,8 +68,27 @@ export type BrowserRequestHost = {
   personalTurnsAllowed?: boolean;
   /** Cards Studio considered starting by itself, by {@link browserRequestKey}. */
   cardStates?: ReadonlyMap<string, BrowserRequestCardState>;
-  /** Cards a continuation was already sent for, by {@link browserRequestKey}. */
+  /**
+   * Cards a continuation was already sent for, by {@link browserRequestKey}:
+   * they have left the chat.
+   */
   continuedKeys?: ReadonlySet<string>;
+  /**
+   * Cards for a message Octo sent straight to the browser whose continuation
+   * Studio sent by itself and is still opening (routedBrowserFold.ts), by
+   * {@link browserRequestKey}.
+   */
+  routedWaitingKeys?: ReadonlySet<string>;
+  /**
+   * Those of {@link routedWaitingKeys} whose browser turn handed the message
+   * to the building turn, which has shown nothing yet (routedBrowserFold.ts).
+   */
+  routedHandedOverKeys?: ReadonlySet<string>;
+  /**
+   * The conversation's newest card, by {@link browserRequestKey}. An older
+   * card leaves the chat: the newer one carries the task on.
+   */
+  newestCardKey?: string | null;
 };
 
 /**
@@ -59,7 +104,13 @@ export function browserRequestFromMessage(message: ChatMessage): BrowserRequest 
   const value = details?.browserRequest as Record<string, unknown> | undefined;
   if (!value || typeof value.task !== "string" || !value.task.trim() || value.task.length > 8_000) return null;
   if (value.location !== "auto" && value.location !== "device" && value.location !== "workspace") return null;
-  return { task: value.task.trim(), location: value.location };
+  return {
+    task: value.task.trim(),
+    location: value.location,
+    ...(value.continueBuilding === true ? { continueBuilding: true } : {}),
+    ...(value.routed === true ? { routed: true as const } : {}),
+    ...(value.waitsForThePerson === true ? { waitsForThePerson: true as const } : {}),
+  };
 }
 
 type BrowserRequestHostAvailability = Pick<BrowserRequestHost, "personalAvailable" | "sharedUnavailable" | "personalTurnsAllowed">;
@@ -125,12 +176,20 @@ export function browserRequestDestinations(task: string): string[] {
   return hosts.slice(0, 3);
 }
 
-const CONTINUATION_PREFIX =
-  "Continue this browser task using the browser attached to this turn. Inspect its current state first, preserve existing session state, and avoid repeating work that is already complete.\n\n";
-
+/**
+ * What a card's continuation sends: its task alone, in Octo's words for the
+ * person's request. `browserRequestOf` in its metadata marks it as the card's,
+ * and its tab reaches the browser turn as the turn's own page, so nothing goes
+ * in front: a line about "the browser attached to this turn" came back in
+ * replies as "the attached browser".
+ */
 export function browserRequestContinuation(request: BrowserRequest): string {
-  return `${CONTINUATION_PREFIX}${request.task}`;
+  return request.task;
 }
+
+/** What went in front of a continuation's task before, read back from older prompts only. */
+const OLDER_CONTINUATION_PREFIX =
+  "Continue this browser task using the browser attached to this turn. Inspect its current state first, preserve existing session state, and avoid repeating work that is already complete.";
 
 /**
  * Prompt metadata naming the card a continuation was sent for, by
@@ -140,10 +199,28 @@ export function browserRequestContinuation(request: BrowserRequest): string {
 export const BROWSER_REQUEST_OF_METADATA_KEY = "browserRequestOf";
 /** Prompt metadata on a continuation Studio sent by itself, without a press. */
 export const BROWSER_AUTO_STARTED_METADATA_KEY = "browserAutoStarted";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+/**
+ * Prompt metadata naming the sites of the browser cards the person pressed
+ * in this chat. A card names its site, so pressing it is the person's OK for
+ * that site: the runtime starts each later Instafy's browser turn of the chat
+ * with those sites approved on the person's page. Only a press counts, never
+ * a card Studio opened by itself, and the controller keeps it only on the
+ * person's own message.
+ */
+export const BROWSER_CARD_SITES_METADATA_KEY = "browserCardSites";
+const MAX_BROWSER_CARD_SITES = 8;
+/**
+ * Prompt metadata on a continuation of a card that continues building: the
+ * browser turn ends with labelled findings for the hand-back (runtime-agent
+ * `browser_hand_back.rs`), and only such a turn is handed back.
+ */
+export const BROWSER_HANDS_BACK_METADATA_KEY = "browserHandsBack";
+/**
+ * Prompt metadata naming the browser run a continuation goes on from, so the
+ * runtime can carry that run's approvals over (it checks the run, the person
+ * and the page itself).
+ */
+export const BROWSER_CONTINUES_RUN_METADATA_KEY = "browserContinuesRunId";
 
 function promptMetadataRecords(metadata: unknown): Record<string, unknown>[] {
   if (!isRecord(metadata)) return [];
@@ -174,6 +251,15 @@ export function browserRequestKey(message: Pick<ChatMessage, "id" | "metadata">)
   return jobId ? `job:${jobId}` : `message:${message.id}`;
 }
 
+/** The key of the newest card in these messages, or null when there is none. */
+export function newestBrowserRequestKey(messages: readonly ChatMessage[]): string | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    if (browserRequestFromMessage(message)) return browserRequestKey(message);
+  }
+  return null;
+}
+
 /** The job that sent a card, when the controller stamped one. */
 export function browserRequestJobId(message: Pick<ChatMessage, "metadata">): string | null {
   return readJobId(message.metadata);
@@ -187,6 +273,52 @@ export function readBrowserRequestOf(message: Pick<ChatMessage, "role" | "metada
     if (typeof value === "string" && value.trim()) return value.trim();
   }
   return null;
+}
+
+/** A continuation Studio sent for a card by itself, without a press. */
+export function isAutoStartedContinuation(message: Pick<ChatMessage, "metadata">): boolean {
+  return promptMetadataRecords(message.metadata).some((record) => record[BROWSER_AUTO_STARTED_METADATA_KEY] === true);
+}
+
+/**
+ * The sites of the cards the person pressed in a chat, oldest first: each
+ * continuation they sent by pressing a card, read back from its own prompt.
+ * Only the person's own presses count: in a shared chat, a teammate's press
+ * is that teammate's OK, never this person's.
+ */
+export function pressedBrowserCardSites(
+  messages: readonly ChatMessage[],
+  currentUserId: string | null | undefined,
+): string[] {
+  const person = currentUserId?.trim() ?? "";
+  if (!person) return [];
+  const sites: string[] = [];
+  for (const message of messages) {
+    if (message.authorId?.trim() !== person || !readBrowserRequestOf(message) ||
+        isUnsentBrowserRequestNotice(message) || isAutoStartedContinuation(message)) {
+      continue;
+    }
+    const request = browserRequestFromContinuationPrompt(message);
+    if (request) sites.push(...browserRequestDestinations(request.task));
+  }
+  return mergeBrowserCardSites(sites);
+}
+
+/** One list of card sites, without repeats, at most the runtime's bound (the newest kept). */
+export function mergeBrowserCardSites(...lists: ReadonlyArray<unknown>): string[] {
+  const merged: string[] = [];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const site of list) {
+      if (typeof site !== "string") continue;
+      const host = site.trim().toLowerCase();
+      if (!host) continue;
+      const seen = merged.indexOf(host);
+      if (seen >= 0) merged.splice(seen, 1);
+      merged.push(host);
+    }
+  }
+  return merged.slice(-MAX_BROWSER_CARD_SITES);
 }
 
 /** True when a prompt's metadata routes it to a browser or continues a card. */
@@ -218,33 +350,45 @@ export function browserRequestContinuedKeys(messages: readonly ChatMessage[]): S
 
 /**
  * The task a continuation sent, read back from its own prompt: the stored
- * prompt keeps what it dispatched as `dispatchContent`. Its browser is the
- * one it ran in. Null when the prompt is not a continuation or carries no
- * task, so a retry never resends the notice in its place.
+ * prompt keeps what it dispatched as `dispatchContent` (after the line older
+ * continuations put in front). Its browser is the one it ran in. Null when
+ * the prompt is not a continuation or carries no task (its dispatched text is
+ * its own notice), so a retry never resends the notice in its place.
  */
 export function browserRequestFromContinuationPrompt(
-  message: Pick<ChatMessage, "role" | "metadata">,
+  message: Pick<ChatMessage, "role" | "metadata" | "content">,
 ): BrowserRequest | null {
   if (!readBrowserRequestOf(message)) return null;
+  const notice = typeof message.content === "string" ? message.content.trim() : "";
   for (const record of promptMetadataRecords(message.metadata)) {
     const dispatched = record["dispatchContent"];
-    if (typeof dispatched !== "string" || !dispatched.trim().startsWith(CONTINUATION_PREFIX.trim())) continue;
-    const task = dispatched.trim().slice(CONTINUATION_PREFIX.trim().length).trim();
-    if (!task || task.length > 8_000) continue;
+    if (typeof dispatched !== "string") continue;
+    let task = dispatched.trim();
+    if (task.startsWith(OLDER_CONTINUATION_PREFIX)) task = task.slice(OLDER_CONTINUATION_PREFIX.length).trim();
+    if (!task || task.length > 8_000 || task === notice) continue;
     const transport = record["browserTransport"] ?? record["browser_transport"];
     const location = transport === "shared" ? "workspace" : transport === "desktop-personal" ? "device" : "auto";
-    return { task, location };
+    const continueBuilding = promptMetadataRecords(message.metadata)
+      .some((entry) => entry[BROWSER_HANDS_BACK_METADATA_KEY] === true);
+    return { task, location, ...(continueBuilding ? { continueBuilding: true } : {}) };
   }
   return null;
 }
 
 /**
  * The one-line record a continuation leaves in the chat, in place of the task
- * it sent: "Octo opened Instafy's browser for dashboard.stripe.com". The host
- * is where the task is headed; the browser may not have loaded it yet.
+ * it sent: "Opened Instafy's browser for dashboard.stripe.com". It names Octo
+ * only when Studio opened the browser by itself ("Octo opened Instafy's
+ * browser for …"); after the person's own press it never says Octo did it.
+ * The host is where the task is headed; the browser may not have loaded it
+ * yet.
  */
-export function browserRequestNotice(agentName: string, task: string): string {
-  const name = agentName.trim() || "Octo";
+export function browserRequestNotice(
+  agentName: string,
+  task: string,
+  options: { automatic?: boolean } = {},
+): string {
+  const opened = options.automatic ? `${agentName.trim() || "Octo"} opened` : "Opened";
   const [host] = browserRequestDestinations(task);
-  return host ? `${name} opened Instafy's browser for ${host}` : `${name} opened Instafy's browser`;
+  return host ? `${opened} Instafy's browser for ${host}` : `${opened} Instafy's browser`;
 }

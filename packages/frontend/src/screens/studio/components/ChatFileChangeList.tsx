@@ -1,11 +1,12 @@
 import { useConversationFileOpener } from "../../../workspace/ConversationFileContext";
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Eye, NavArrowRight, OpenNewWindow, Undo, UndoCircle, WarningTriangle } from "iconoir-react";
+import { Eye, NavArrowRight, OpenNewWindow, Undo, WarningTriangle } from "iconoir-react";
 import { Button, IconButton } from "../../../components/Button";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { useStatus } from "../../../status/useStatus";
 import { controllerClient } from "../../../sdk/instafy";
 import { WORKSPACE_SAVE_LEASE_RETRY_DELAY_MS } from "../../../services/runtimeController/workspaceSave";
+import { recordChangeUndone } from "../../../services/runtimeController/changeUndone";
 import type { RevertWorkspaceGitCommitResult } from "../../../services/runtimeController/workspaceGit";
 import { useRuntime } from "../../../runtime/useRuntime";
 import { useOptionalProjectAccess } from "../../../projects/ProjectAccessProvider";
@@ -25,6 +26,10 @@ import {
   REVERT_RUNNING_MESSAGE,
   REVERT_STILL_RUNNING_MESSAGE,
   REVERT_WAITING_AGAIN_MESSAGE,
+  STOPPED_CHANGE_SAVED_LATER_LABEL,
+  STOPPED_CHANGE_SAVED_LATER_MESSAGE,
+  UNSAVED_REVERT_CONFIRM_MESSAGE,
+  UNSAVED_REVERT_MACHINE_OFF_MESSAGE,
   autoRetryDelayMs,
   describeChangeRevertOutcome,
   describeFileNotSaved,
@@ -32,12 +37,17 @@ import {
   describeRevertConfirm,
   describeRevertOtherWork,
   describeUnsavedChanges,
+  describeUnsavedRevertOtherWork,
+  describeUnsavedRevertOutcome,
   revertAnswerCode,
   revertCheckFailedCopy,
   revertRetryDelayMs,
   unsavedWorkPlacementFor,
 } from "./versioningCopy";
 import { REQUEST_MESSAGE_UNDO_EVENT, type MessageUndoRequestDetail } from "./messageUndoRequest";
+import { pageFolderOf, useChatSite, useChatSiteSettled, useChatSiteSoFar, type ChatSite } from "./chatSiteContext";
+import { normalizeUndonePath, useChatLaterChanges } from "./chatLaterChanges";
+import { isFolderRevertablePath, runtimeFolderOriginId, undoFolderRuntimeId } from "./unsavedChangeRevert";
 
 const {
   fetchDiff: fetchWorkspaceGitDiffFromController,
@@ -65,13 +75,13 @@ function resolveChangeMeta(changeType: ChatMessageFileChangeType): { label: stri
       return {
         label: "Updated",
         badgeClass:
-          "border-secondary-200/80 bg-secondary-50/80 text-secondary-700 dark:border-secondary-400/25 dark:bg-secondary-400/[0.07] dark:text-secondary-200/85",
+          "border-secondary-200/80 bg-secondary-50/80 text-secondary-800 dark:border-secondary-400/25 dark:bg-secondary-400/[0.07] dark:text-secondary-200/85",
       };
     default:
       return {
         label: "Updated",
         badgeClass:
-          "border-slate-200/70 bg-slate-100/80 text-slate-600 dark:border-white/[0.08] dark:bg-white/[0.045] dark:text-slate-300",
+          "border-slate-200/70 bg-slate-100/80 text-slate-700 dark:border-white/[0.08] dark:bg-white/[0.045] dark:text-slate-300",
       };
   }
 }
@@ -105,6 +115,12 @@ type ChatChangeRevertScope =
   // The version lists no files of its own: a merge, which the card cannot
   // bound to this turn's commits.
   | { status: "combined" }
+  // A change a Stop left unsaved (see unsavedUndo): a later turn of the
+  // chat changed `paths`, or the turn found them already changed, or no
+  // machine serves the folder.
+  | { status: "changed_later"; paths: string[] }
+  | { status: "changed_before"; paths: string[] }
+  | { status: "machine_off" }
   // `code`: the gateway's answer when it said to try again later: still
   // fetching the space's history or making its copy again (even after one
   // retry), or out of room (never retried).
@@ -138,11 +154,11 @@ const actionUndoChipClass = `${chipBaseClass} border-transparent font-medium tex
 // The save state reads as glyph + words, not a pill; it is a button only so
 // touch and keyboard users can open the reason the hover title gives.
 const unsavedStateClass =
-  "inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-1.5 text-xs font-medium text-secondary-700 transition hover:bg-secondary-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-400 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:text-secondary-200 dark:hover:bg-secondary-400/[0.08] dark:focus-visible:ring-primary-300/80 dark:focus-visible:ring-offset-slate-950";
+  "inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-1.5 text-xs font-medium text-secondary-800 transition hover:bg-secondary-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-400 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:text-secondary-200 dark:hover:bg-secondary-400/[0.08] dark:focus-visible:ring-primary-300/80 dark:focus-visible:ring-offset-slate-950";
 const chipFileClass = `${chipBaseClass} border-slate-200/70 bg-white/75 font-mono text-slate-700 hover:border-slate-400/70 hover:bg-slate-100 hover:text-slate-900 dark:border-white/[0.09] dark:bg-white/[0.045] dark:text-slate-200 dark:hover:border-white/[0.16] dark:hover:bg-white/[0.10]`;
 const chipFileActiveClass = `${chipBaseClass} border-primary-300/70 bg-primary-50/70 font-mono text-primary-800 hover:border-primary-300 hover:bg-primary-50 dark:border-primary-300/50 dark:bg-primary-300/[0.16] dark:text-primary-200 dark:hover:bg-primary-300/[0.20]`;
-const chipFileRevertedClass = `${chipBaseClass} border-slate-200/70 bg-transparent font-mono text-slate-500 hover:border-slate-300 hover:bg-slate-50 dark:border-white/[0.07] dark:text-slate-400 dark:hover:bg-white/[0.05]`;
-const chipFileRevertedActiveClass = `${chipBaseClass} border-slate-300 bg-slate-100/80 font-mono text-slate-600 hover:bg-slate-100 dark:border-white/[0.14] dark:bg-white/[0.07] dark:text-slate-300 dark:hover:bg-white/[0.09]`;
+const chipFileRevertedClass = `${chipBaseClass} border-slate-200/70 bg-transparent font-mono text-slate-600 hover:border-slate-300 hover:bg-slate-50 dark:border-white/[0.07] dark:text-slate-400 dark:hover:bg-white/[0.05]`;
+const chipFileRevertedActiveClass = `${chipBaseClass} border-slate-300 bg-slate-100/80 font-mono text-slate-700 hover:bg-slate-100 dark:border-white/[0.14] dark:bg-white/[0.07] dark:text-slate-300 dark:hover:bg-white/[0.09]`;
 
 function LineDelta({ added, removed }: { added: number; removed: number }) {
   if (added === 0 && removed === 0) {
@@ -274,6 +290,54 @@ function formatFileCount(count: number): string {
   return `${count} file${count === 1 ? "" : "s"}`;
 }
 
+/**
+ * The page the files make up, by its folder's name, when every one of them is
+ * in the same page's folder (`sites/<name>/`); null otherwise.
+ */
+function pageOfFiles(entries: ResolvedChatFileChange[]): string | null {
+  let page: string | null = null;
+  for (const { workspacePath } of entries) {
+    const name = pageFolderOf(workspacePath);
+    if (name === null || (page !== null && name !== page)) {
+      return null;
+    }
+    page = name;
+  }
+  return page;
+}
+
+const SITE_CREATED = "Created";
+
+/**
+ * What the row says for a page's or a site's files, never a file count or the
+ * lines in them. Files that are all one page's name that page, in every chat,
+ * by the title its card in this chat gives it ("Changed Three days in
+ * Seville"), else as a page ("Changed a page"): never by its folder's name,
+ * which is no word of the person's, also while the chat's cards are still
+ * coming in, and never by a file in it ("data.json"). Other files of the
+ * chat's site read "Changed the site". Either reads "Created" for the turn
+ * that made the site, when it created every one of them. Null when the files
+ * are no site's.
+ */
+function siteChangeLabel(
+  site: ChatSite | null,
+  madeSite: boolean,
+  madeTheSite: boolean,
+  files: ChatMessageFileChange[],
+): string | null {
+  const entries = resolveUniqueChatFileChanges(files);
+  if (entries.length === 0) {
+    return null;
+  }
+  const page = pageOfFiles(entries);
+  const hasSite = madeSite || site !== null;
+  if (page === null && !hasSite) {
+    return null;
+  }
+  const verb = hasSite && madeTheSite && entries.every((entry) => entry.file.changeType === "created") ? SITE_CREATED : "Changed";
+  return page === null ? `${verb} the site` : `${verb} ${site?.pageTitles.get(page) ?? "a page"}`;
+}
+
 function resolveChangeSetVerb(entries: ResolvedChatFileChange[]): string {
   if (entries.length === 0) {
     return "Edited";
@@ -333,6 +397,7 @@ export function ChatFileChangeList({
   unsavedReason,
   messageId,
   messageTimestamp,
+  madeSite = false,
 }: {
   files: ChatMessageFileChange[];
   projectId?: string | null;
@@ -350,10 +415,30 @@ export function ChatFileChangeList({
   // versions the old way, and to "Revert this change" alone elsewhere.
   messageId?: string | null;
   messageTimestamp?: number | null;
+  // The turn opened a site in a preview. Its files, like those of any turn in
+  // a chat that has a site, read as its page ("Created Three days in
+  // Seville") or the site ("Changed the site"): what the person asked for,
+  // not a file count and the lines in them. The files stay one press away.
+  madeSite?: boolean;
 }) {
+  // Undefined while the chat's history is still coming in: the row waits for
+  // it (below), so it never names its page one way, then another.
+  const chatSiteOrPending = useChatSite();
+  const chatSite = chatSiteOrPending ?? null;
+  const chatSiteSettled = useChatSiteSettled();
+  const chatSiteSoFar = useChatSiteSoFar();
+  // The turn that made the site: the one that opened its card, or the chat's
+  // first change. A later turn whose files are all new (a page added, a list
+  // written) changed the site.
+  const madeTheSite =
+    madeSite ||
+    chatSite?.firstChangeAt == null ||
+    messageTimestamp == null ||
+    messageTimestamp <= chatSite.firstChangeAt;
   const { openPanelTab, requestUrlPush, openGitDiffTab } = useWorkspaceTabs();
   const { showStatus } = useStatus();
-  const { effectiveRuntimeId, runtimeReady } = useRuntime();
+  const { effectiveRuntimeId, runtimeReady, runtimeStatuses } = useRuntime();
+  const laterChanges = useChatLaterChanges();
   const projectAccess = useOptionalProjectAccess();
   // How the space keeps versions. Instances share one probe and cache, and
   // the store's origin counts only when it belongs to this card's project.
@@ -377,7 +462,7 @@ export function ChatFileChangeList({
   const [diffRefreshNonce, setDiffRefreshNonce] = useState(0);
   const [undoStatusByPath, setUndoStatusByPath] = useState<Record<string, ChatFileUndoStatus>>({});
   const [railExpanded, setRailExpanded] = useState(
-    () => resolveUniqueChatFileChanges(files).length <= MAX_FILES_EXPANDED_BY_DEFAULT,
+    () => !siteChangeLabel(chatSite, madeSite, madeTheSite, files) && resolveUniqueChatFileChanges(files).length <= MAX_FILES_EXPANDED_BY_DEFAULT,
   );
   const [unsavedNoteOpen, setUnsavedNoteOpen] = useState(false);
   const [openNotSavedNotes, setOpenNotSavedNotes] = useState<Record<string, boolean>>({});
@@ -385,6 +470,8 @@ export function ChatFileChangeList({
   const [revertingChange, setRevertingChange] = useState(false);
   // The files were undone by a saved revert version, not by a path discard.
   const [revertedByVersion, setRevertedByVersion] = useState(false);
+  // The files were put back in the folder by Undo of a change no save took.
+  const [revertedInFolder, setRevertedInFolder] = useState(false);
   const [revertScope, setRevertScope] = useState<ChatChangeRevertScope | null>(null);
   const revertScopeRequestRef = useRef(0);
   // The revert request this card has running, settled once its answer has
@@ -444,9 +531,31 @@ export function ChatFileChangeList({
     });
   }, [uniquePaths, uniquePathsKey]);
 
+  // The files the person already undid (the chat holds the lines an Undo
+  // leaves, naming them) read as undone, with nothing left to review or undo,
+  // after a reload or a switch back to the chat too. A file that Undo left as
+  // it was (one the turn's save never took, say) keeps its state.
+  const undonePathsInChat = messageId ? laterChanges?.undone?.(messageId) ?? null : null;
+  const shownUndoStatusByPath = useMemo(() => {
+    if (!undonePathsInChat || undonePathsInChat.size === 0) return undoStatusByPath;
+    const undone: Record<string, ChatFileUndoStatus> = {};
+    for (const { file, workspacePath } of resolvedFiles) {
+      if (!undonePathsInChat.has(normalizeUndonePath(workspacePath))) continue;
+      undone[workspacePath] = file.changeType === "created" ? "removed" : "reverted";
+    }
+    return { ...undone, ...undoStatusByPath };
+  }, [resolvedFiles, undoStatusByPath, undonePathsInChat]);
+  // How those files were undone, as the row knew it when its Undo answered:
+  // a saved change by a new saved version, a change no save took in the
+  // folder. Either way that Undo is spent, also after a reload; what it left
+  // (a file the save never took) keeps the Undo that asks the agent.
+  const undoneByLine = Boolean(undonePathsInChat && undonePathsInChat.size > 0);
+  const shownRevertedByVersion = revertedByVersion || (undoneByLine && commitRange?.source === "git");
+  const shownRevertedInFolder = revertedInFolder || (undoneByLine && commitRange?.source !== "git");
+
   const pendingEntries = useMemo(
-    () => resolvedFiles.filter(({ workspacePath }) => !undoStatusByPath[workspacePath]),
-    [resolvedFiles, undoStatusByPath],
+    () => resolvedFiles.filter(({ workspacePath }) => !shownUndoStatusByPath[workspacePath]),
+    [resolvedFiles, shownUndoStatusByPath],
   );
 
   const pendingPaths = useMemo(
@@ -458,30 +567,90 @@ export function ChatFileChangeList({
   const totalCount = uniquePaths.length;
 
   const revertedCount = totalCount - pendingCount;
+  // Every file of the change is undone: the row is history.
+  const allUndone = totalCount > 0 && pendingCount === 0;
   // Files the turn's save left out; reverted ones have nothing left to save.
   const notSavedCount = pendingEntries.filter((entry) => entry.file.notSaved).length;
 
+  const siteLabel = revertedCount === 0 ? siteChangeLabel(chatSite, madeSite, madeTheSite, files) : null;
+  const siteSummary = siteLabel !== null;
+  // A page's row says nothing until its words are known: its title and
+  // "Created" or "Changed" come from the page's card, which the chat's history
+  // may still be bringing. Once the cards are all here, a page none of them
+  // names (deleted, or another chat's) reads "a page".
+  const pageOfTheFiles = siteSummary ? pageOfFiles(resolvedFiles) : null;
+  // "Created" by the turn's own card is known. By being the chat's first
+  // change it is not, until the history has settled: an older change may yet
+  // arrive, and the row would turn to "Changed".
+  const createdByOrderAlone = !madeSite && siteLabel !== null && siteLabel.startsWith(`${SITE_CREATED} `);
+  const pageWordsPending = pageOfTheFiles !== null &&
+    (chatSiteOrPending === undefined ||
+      (!chatSiteSettled && (!chatSite?.pageTitles.has(pageOfTheFiles) || createdByOrderAlone)));
+  // The words that row will most likely show, from the history loaded so far:
+  // its placeholder takes their width, so the row keeps its size when they
+  // come and nothing beside it moves. Never shown, and only for a page whose
+  // title is in, never "a page".
+  const likelySite = chatSiteOrPending === undefined ? chatSiteSoFar : chatSite;
+  const likelyWords = pageWordsPending && pageOfTheFiles !== null && likelySite?.pageTitles.has(pageOfTheFiles)
+    ? siteChangeLabel(
+        likelySite,
+        madeSite,
+        madeSite || likelySite.firstChangeAt == null || messageTimestamp == null || messageTimestamp <= likelySite.firstChangeAt,
+        files,
+      )
+    : null;
+  // The chat's site can show up after these files did (a later turn opened its
+  // card): its files then fold behind the site's line, unless the person opened them.
+  // So do the files of a change that is undone, behind "Undone", before the row
+  // is drawn, also when it was undone elsewhere or before a reload.
+  const railToggledByPerson = useRef(false);
+  useLayoutEffect(() => {
+    if ((siteSummary || allUndone) && !railToggledByPerson.current) setRailExpanded(false);
+  }, [allUndone, siteSummary]);
   const compactSummaryLabel = (() => {
     if (totalCount === 0) {
       return "No file changes";
     }
-    if (pendingCount === 0) {
-      return `Reverted ${formatFileCount(totalCount)}`;
+    // One word, so the reply above it no longer reads as how things are now.
+    if (allUndone) {
+      return "Undone";
     }
     const notSavedSuffix = notSavedCount > 0 ? ` · ${notSavedCount} not saved` : "";
+    if (siteLabel) {
+      return `${siteLabel}${notSavedSuffix}`;
+    }
     if (revertedCount > 0) {
-      return `${resolveChangeSetVerb(pendingEntries)} ${formatFileCount(totalCount)} · ${revertedCount} reverted${notSavedSuffix}`;
+      return `${resolveChangeSetVerb(pendingEntries)} ${formatFileCount(totalCount)} · ${revertedCount} undone${notSavedSuffix}`;
     }
     return `${resolveChangeSetVerb(pendingEntries)} ${formatFileCount(pendingCount)}${notSavedSuffix}`;
   })();
 
+  const likelyLabel = likelyWords ? `${likelyWords}${notSavedCount > 0 ? ` · ${notSavedCount} not saved` : ""}` : null;
+
+  // A change a Stop left unsaved that a later turn's save took with its own
+  // (that turn's reply says which files): the row says so once a save took
+  // every file it still shows that a save can take (never the files the
+  // space's history leaves out). Until then one of them is still unsaved in
+  // the folder, and the row keeps saying that.
+  const savedLaterPaths = messageId ? laterChanges?.savedLater?.(messageId) ?? null : null;
+  const savedLater = (() => {
+    if (unsavedReason !== "stopped_before_save" || savedLaterPaths === null) return false;
+    const savable = pendingPaths.filter((path) => !isExcludedFromSpaceHistoryPath(path));
+    return savable.length > 0 && savable.every((path) => savedLaterPaths.has(normalizeUndonePath(path)));
+  })();
   // Reverted files have nothing left to save, so the state follows the actions.
   const unsavedNote =
-    unsavedReason && pendingCount > 0 ? describeUnsavedChanges(unsavedReason, unsavedWorkPlacement) : null;
+    unsavedReason && pendingCount > 0
+      ? savedLater
+        ? STOPPED_CHANGE_SAVED_LATER_MESSAGE
+        : describeUnsavedChanges(unsavedReason, unsavedWorkPlacement)
+      : null;
   const unsavedNoteId = `${cardIdBase}-unsaved`;
 
-  // A single file needs no summary/toggle chip: the file chip carries everything.
-  const showSummaryToggle = totalCount > 1;
+  // A single file needs no summary/toggle chip: the file chip carries
+  // everything. A site the turn made has one, whatever its size, and so does
+  // an undone change ("Undone"), its files one press away.
+  const showSummaryToggle = totalCount > 1 || siteSummary || allUndone;
   const visibleChipEntries = railExpanded || !showSummaryToggle ? resolvedFiles : [];
   const chipLabels = resolveChipLabels(resolvedFiles);
   // Stats load only from a ready runtime. A space whose machine is not running
@@ -756,7 +925,7 @@ export function ChatFileChangeList({
         return;
       }
       if (!runtimeReady) {
-        showStatus("Runtime not ready yet.", "error", 4000);
+        showStatus("This space's machine isn't ready yet.", "error", 4000);
         return;
       }
       if (gitSupported === false) {
@@ -813,11 +982,6 @@ export function ChatFileChangeList({
         });
         showStatus("Undid changes.", "success", 4000);
         setDiffRefreshNonce((value) => value + 1);
-        // Fully reverted rails are history: tuck them down to the summary chip.
-        const remainingPending = pendingPaths.filter((path) => !targetPaths.includes(path));
-        if (remainingPending.length === 0 && totalCount > 1) {
-          setRailExpanded(false);
-        }
       } finally {
         setUndoing(false);
       }
@@ -831,7 +995,6 @@ export function ChatFileChangeList({
       projectId,
       runtimeReady,
       showStatus,
-      totalCount,
       undoing,
     ],
   );
@@ -869,7 +1032,42 @@ export function ChatFileChangeList({
 
   // One saved revert undoes the whole version; files it left alone (never
   // saved) are not something a second revert can reach.
-  const canRevertChange = Boolean(projectId && projectWriteEnabled && revertRange && !revertedByVersion);
+  const canRevertChange = Boolean(projectId && projectWriteEnabled && revertRange && !shownRevertedByVersion);
+
+  // A change a Stop left unsaved (the turn's save never ran) has no version
+  // to revert. Its Undo puts the files back in the folder the turn ran in,
+  // as the saved version has them: no message, no turn of Octo's, so no
+  // credit and no message of the day's. Only while each file still holds
+  // what the turn left, as its report recorded it (`folderUndo`), which the
+  // folder's origin checks as it puts them back. What it undoes is kept
+  // under Unsaved work, as a saved change's Undo keeps the version it undid.
+  // The files the space's history leaves out (tmp, dependencies) stay as
+  // they are, as that Undo leaves them. A failed save keeps the Undo that
+  // asks the agent: its files are no turn's report.
+  const unsavedRevertEntries = useMemo(
+    () =>
+      pendingEntries.filter(
+        ({ workspacePath }) => isFolderRevertablePath(workspacePath) && !isExcludedFromSpaceHistoryPath(workspacePath),
+      ),
+    [pendingEntries],
+  );
+  const unsavedUndo = Boolean(
+    projectId &&
+      projectWriteEnabled &&
+      savesAreVersions &&
+      unsavedReason === "stopped_before_save" &&
+      !revertRange &&
+      !shownRevertedInFolder &&
+      unsavedRevertEntries.length > 0 &&
+      unsavedRevertEntries.every(({ file }) => file.folderUndo),
+  );
+  // That folder's origin: a Desktop space's folder, or the machine that ran
+  // the turn (`undoFolderRuntimeId`; the origin checks the files either way).
+  const turnRuntimeId = unsavedRevertEntries.find(({ file }) => file.folderUndo?.runtimeId)?.file.folderUndo?.runtimeId ?? null;
+  const folderRuntimeId = undoFolderRuntimeId(runtimeStatuses, { runtimeId: turnRuntimeId }, effectiveRuntimeId);
+  const folderOriginId =
+    versioning.mode === "desktop" ? versioning.originId : runtimeFolderOriginId(runtimeStatuses, folderRuntimeId);
+  const canUndo = canRevertChange || unsavedUndo;
 
   // The canonical range's head is the version this turn's save published.
   // Its own change (against its first parent) is what the revert undoes, and
@@ -956,6 +1154,46 @@ export function ChatFileChangeList({
     });
   }, [changeTypeByPath, projectId, revertRange, uniquePaths, versioning.originId]);
 
+  // Undo of a change a Stop left unsaved puts nothing back where that would
+  // also take back work that is not the turn's: a later turn of the chat
+  // changed one of the files, or the turn found one already changed (the
+  // person's own edit, an earlier turn's unsaved work). The folder's origin
+  // checks the rest as it puts the files back: each must still hold what the
+  // turn left.
+  const unsavedRevertBlocker = useCallback((): ChatChangeRevertScope | null => {
+    const changedLater =
+      messageId && laterChanges
+        ? unsavedRevertEntries
+            .map(({ workspacePath }) => workspacePath)
+            .filter((path) => laterChanges(messageId, [path]))
+        : [];
+    if (changedLater.length > 0) {
+      return { status: "changed_later", paths: changedLater };
+    }
+    const changedBefore = unsavedRevertEntries
+      .filter(({ file }) => file.folderUndo?.changedBefore)
+      .map(({ workspacePath }) => workspacePath);
+    if (changedBefore.length > 0) {
+      return { status: "changed_before", paths: changedBefore };
+    }
+    if (!projectId || !folderOriginId) {
+      return { status: "machine_off" };
+    }
+    return null;
+  }, [folderOriginId, laterChanges, messageId, projectId, unsavedRevertEntries]);
+
+  const checkUnsavedRevertScope = useCallback(() => {
+    revertScopeRequestRef.current += 1;
+    setRevertScope(
+      unsavedRevertBlocker() ?? {
+        status: "ready",
+        paths: unsavedRevertEntries.map(({ workspacePath }) => workspacePath),
+        unlistedPaths: [],
+        renameSources: [],
+      },
+    );
+  }, [unsavedRevertBlocker, unsavedRevertEntries]);
+
   // Waits for the running revert with the dialog busy and the chip
   // "Reverting…", but only for REVERT_WAIT_TIMEOUT_MS. Then the card stops
   // waiting: it says the revert may still finish and frees the chip. The
@@ -994,8 +1232,9 @@ export function ChatFileChangeList({
       void waitForRevert(running);
       return;
     }
-    void checkRevertScope();
-  }, [checkRevertScope, revertingChange, waitForRevert]);
+    if (unsavedUndo) checkUnsavedRevertScope();
+    else void checkRevertScope();
+  }, [checkRevertScope, checkUnsavedRevertScope, revertingChange, unsavedUndo, waitForRevert]);
 
   const closeRevertDialog = useCallback(() => {
     revertScopeRequestRef.current += 1;
@@ -1022,8 +1261,9 @@ export function ChatFileChangeList({
   // on a Revert the user did not move to.
   const retryRevertScopeCheck = useCallback(() => {
     revertCancelRef.current?.focus();
-    void checkRevertScope();
-  }, [checkRevertScope]);
+    if (unsavedUndo) checkUnsavedRevertScope();
+    else void checkRevertScope();
+  }, [checkRevertScope, checkUnsavedRevertScope, unsavedUndo]);
 
   // What a revert answered: mark the files it undid and say so. Also runs
   // for an answer that arrives after the card stopped waiting for it.
@@ -1057,11 +1297,13 @@ export function ChatFileChangeList({
           }
           return next;
         });
-        if (targetPaths.length === pendingPaths.length && totalCount > 1) {
-          setRailExpanded(false);
-        }
         if (typeof window !== "undefined") {
           window.dispatchEvent(new CustomEvent("instafy:workspace-commit", { detail: { projectId } }));
+        }
+        // One line in the chat's history names the files it undid, for the
+        // next turn and its routing, and for this row after a reload.
+        if (projectId && messageId && targetPaths.length > 0) {
+          void recordChangeUndone({ projectId, messageId, paths: targetPaths });
         }
       }
       const askAgent = outcome.offerAgentUndo && messageId ? handleUndoRequest : null;
@@ -1072,7 +1314,7 @@ export function ChatFileChangeList({
         askAgent ? { actionLabel: "Ask the agent to undo it", onAction: askAgent } : undefined,
       );
     },
-    [changeTypeByPath, handleUndoRequest, messageId, pendingEntries, pendingPaths, projectId, showStatus, totalCount],
+    [changeTypeByPath, handleUndoRequest, messageId, pendingEntries, projectId, showStatus],
   );
 
   // A late answer is shown with the card as it is then, not as it was when
@@ -1081,6 +1323,131 @@ export function ChatFileChangeList({
   useEffect(() => {
     applyRevertOutcomeRef.current = applyRevertOutcome;
   }, [applyRevertOutcome]);
+
+  // What Undo of a change a Stop left unsaved answered: mark the files it put
+  // back, and say so. Also runs for an answer that arrives after the card
+  // stopped waiting for it.
+  const applyUnsavedRevertOutcome = useCallback(
+    (result: Awaited<ReturnType<typeof revertWorkspaceGitPathsFromController>>, targetPaths: readonly string[]) => {
+      const outcome = describeUnsavedRevertOutcome(result);
+      if (outcome.reverted) {
+        const reverted = new Set((result?.reverted ?? []).map((path) => normalizeWorkspacePath(path)));
+        const removed = new Set((result?.removed ?? []).map((path) => normalizeWorkspacePath(path)));
+        const undone = targetPaths.filter((path) => reverted.has(path) || removed.has(path));
+        setRevertedInFolder(true);
+        setUndoStatusByPath((prev) => {
+          const next = { ...prev };
+          for (const path of undone) {
+            next[path] = removed.has(path) ? "removed" : "reverted";
+          }
+          return next;
+        });
+        if (projectId && messageId && undone.length > 0) void recordChangeUndone({ projectId, messageId, paths: undone });
+      }
+      const askAgent = outcome.offerAgentUndo && messageId ? handleUndoRequest : null;
+      showStatus(
+        outcome.message,
+        outcome.intent,
+        askAgent ? 9000 : outcome.intent === "success" ? 4000 : 6500,
+        askAgent ? { actionLabel: "Ask the agent to undo it", onAction: askAgent } : undefined,
+      );
+    },
+    [handleUndoRequest, messageId, projectId, showStatus],
+  );
+
+  const applyUnsavedRevertOutcomeRef = useRef(applyUnsavedRevertOutcome);
+  useEffect(() => {
+    applyUnsavedRevertOutcomeRef.current = applyUnsavedRevertOutcome;
+  }, [applyUnsavedRevertOutcome]);
+
+  // Undo of a change a Stop left unsaved: the files go back in the folder as
+  // the saved version has them (`/git/revert` on the folder's own origin),
+  // with what the turn left in each (`expected`): the origin puts nothing
+  // back unless every file still holds it, and keeps what it undoes on a
+  // recovery ref. What the chat shows is checked again first, as it may have
+  // changed while the dialog was open. Like "Revert this change", the dialog
+  // stays busy while it runs, and the answer is shown when it settles.
+  const handleRevertUnsaved = useCallback(async () => {
+    if (revertingChange || runningRevertRef.current || revertScope?.status !== "ready") {
+      return;
+    }
+    if (!unsavedUndo || !projectId || !folderOriginId) {
+      closeRevertDialog();
+      setReturnFocusAfterRevert(true);
+      return;
+    }
+    const blocker = unsavedRevertBlocker();
+    if (blocker) {
+      setRevertScope(blocker);
+      return;
+    }
+    const targetPaths = revertScope.paths;
+    const expected: Record<string, string | null> = {};
+    for (const { file, workspacePath } of unsavedRevertEntries) {
+      if (targetPaths.includes(workspacePath) && file.folderUndo) {
+        expected[workspacePath] = file.folderUndo.leftAs;
+      }
+    }
+    const answer = revertWorkspaceGitPathsFromController({
+      projectId,
+      paths: targetPaths,
+      runtimeId: folderRuntimeId,
+      originId: folderOriginId,
+      routing: "default",
+      // A turn's save holds the space's lease for a moment: retry once.
+      leaseConflictRetryDelayMs: WORKSPACE_SAVE_LEASE_RETRY_DELAY_MS,
+      keep: true,
+      expected,
+    }).catch(() => null);
+    const running = answer.then((result) => {
+      runningRevertRef.current = null;
+      applyUnsavedRevertOutcomeRef.current(result, targetPaths);
+    });
+    runningRevertRef.current = running;
+    setRevertWaitingAgain(false);
+    await waitForRevert(running);
+  }, [
+    closeRevertDialog,
+    folderOriginId,
+    folderRuntimeId,
+    projectId,
+    revertScope,
+    revertingChange,
+    unsavedRevertBlocker,
+    unsavedRevertEntries,
+    unsavedUndo,
+    waitForRevert,
+  ]);
+
+  // Undo of a saved change saves a version that undoes it, but the machine's
+  // folder, which serves the page the person sees, still holds the change
+  // until its next turn. So the folder follows that version at once, as a
+  // refresh does (`/git/revert` with `saved` on the folder's own origin): it
+  // keeps every local edit, moves only when nothing is in the way, and its
+  // machine then sends the page's reload to every view open on it and
+  // pictures it again. That folder is on the machine the change was saved
+  // from (`undoFolderRuntimeId`), as for the Undo of a change no save took. A
+  // Desktop folder is where the version was saved, so it holds it already.
+  const savedFolderRuntimeId = undoFolderRuntimeId(runtimeStatuses, { originId: revertRange?.originId }, effectiveRuntimeId);
+  const savedFolderOriginId =
+    versioning.mode === "desktop" ? null : runtimeFolderOriginId(runtimeStatuses, savedFolderRuntimeId);
+  const followSavedRevertInFolder = useCallback(
+    async (saved: string | null | undefined, paths: readonly string[]) => {
+      if (!projectId || !saved || !savedFolderOriginId || savedFolderOriginId === versioning.originId) {
+        return;
+      }
+      await revertWorkspaceGitPathsFromController({
+        projectId,
+        paths: [...paths],
+        runtimeId: savedFolderRuntimeId,
+        originId: savedFolderOriginId,
+        routing: "default",
+        leaseConflictRetryDelayMs: WORKSPACE_SAVE_LEASE_RETRY_DELAY_MS,
+        saved,
+      }).catch(() => null);
+    },
+    [projectId, savedFolderOriginId, savedFolderRuntimeId, versioning.originId],
+  );
 
   // "Revert this change": a new version that undoes the saved version the
   // dialog checked (`{commit: head}`, no base, so the origin reverts exactly
@@ -1134,6 +1501,10 @@ export function ChatFileChangeList({
     const running = answer.then(({ result, retriedAfter }) => {
       runningRevertRef.current = null;
       applyRevertOutcomeRef.current(result, revertedVersionPaths, retriedAfter);
+      // Then the page the machine serves follows the new saved version. The
+      // card and the chat's history already say the change is undone; this
+      // never holds them back.
+      if (result?.ok) void followSavedRevertInFolder(result.rev, [...revertedVersionPaths]);
     });
     runningRevertRef.current = running;
     setRevertWaitingAgain(false);
@@ -1141,6 +1512,7 @@ export function ChatFileChangeList({
   }, [
     canRevertChange,
     closeRevertDialog,
+    followSavedRevertInFolder,
     projectId,
     revertRange,
     revertScope,
@@ -1154,11 +1526,11 @@ export function ChatFileChangeList({
   // versions the old way, or write access is re-resolving), the chip behind
   // it is gone: close the dialog and return focus to the card.
   useEffect(() => {
-    if (revertConfirmOpen && !canRevertChange && !revertingChange) {
+    if (revertConfirmOpen && !canUndo && !revertingChange) {
       closeRevertDialog();
       setReturnFocusAfterRevert(true);
     }
-  }, [canRevertChange, closeRevertDialog, revertConfirmOpen, revertingChange]);
+  }, [canUndo, closeRevertDialog, revertConfirmOpen, revertingChange]);
 
   // After a revert the dialog's own button is gone and the Revert chip may be
   // too (every file reverted). Focus lands on the chip when it is still
@@ -1205,11 +1577,17 @@ export function ChatFileChangeList({
     }
     switch (revertScope?.status) {
       case "ready":
-        return describeRevertConfirm(revertScope.unlistedPaths);
+        return unsavedUndo ? UNSAVED_REVERT_CONFIRM_MESSAGE : describeRevertConfirm(revertScope.unlistedPaths);
       case "other_work":
         return describeRevertOtherWork(revertScope.otherPaths, Boolean(messageId));
       case "combined":
         return describeRevertCombined(Boolean(messageId));
+      case "changed_later":
+        return describeUnsavedRevertOtherWork("later", revertScope.paths, Boolean(messageId));
+      case "changed_before":
+        return describeUnsavedRevertOtherWork("before", revertScope.paths, Boolean(messageId));
+      case "machine_off":
+        return UNSAVED_REVERT_MACHINE_OFF_MESSAGE;
       case "failed":
         return revertCheckFailedCopy(revertScope.code);
       default:
@@ -1231,6 +1609,16 @@ export function ChatFileChangeList({
     </button>
   ) : null;
 
+  // The chat's history is still coming in, and a card in it may name these
+  // files' page or site: the row waits for it rather than read one way, then
+  // another.
+  // A page's row keeps its place meanwhile, without words (below). A row
+  // whose files were undone reads "Undone" (or how many were) whatever the
+  // cards say, so it shows at once, with the rows beside it.
+  if (chatSiteOrPending === undefined && !pageWordsPending && revertedCount === 0) {
+    return null;
+  }
+
   return (
     <div ref={cardRef} className="mt-2 text-sm" data-testid="chat-file-change-summary">
       {/* Chips and their actions flow as one row: actions follow the chips after a thin
@@ -1241,14 +1629,41 @@ export function ChatFileChangeList({
               ref={summaryToggleRef}
               type="button"
               className={summaryToggleClass}
-              onClick={() => setRailExpanded((value) => !value)}
+              onClick={() => {
+                railToggledByPerson.current = true;
+                setRailExpanded((value) => !value);
+              }}
               aria-expanded={railExpanded}
               aria-controls={`${cardIdBase}-files`}
               title={railExpanded ? "Hide files" : "Show files"}
               data-testid="chat-file-change-toggle-files"
+              aria-busy={pageWordsPending || undefined}
             >
-              <span className="truncate">{compactSummaryLabel}</span>
-              {totals && (pendingCount > 1 || !railExpanded) ? (
+              {pageWordsPending ? (
+                <>
+                  <span className="sr-only">Loading…</span>
+                  {likelyLabel ? (
+                    // As wide as the words will be: the pulse lies over them,
+                    // drawn unseen (and read by no one) until they come.
+                    <span
+                      className="relative truncate before:invisible before:content-[attr(data-words)]"
+                      data-words={likelyLabel}
+                      aria-hidden="true"
+                      data-testid="chat-file-change-pending-words"
+                    >
+                      <span className="absolute inset-x-0 top-1/2 h-2 -translate-y-1/2 animate-pulse rounded-full bg-slate-200 dark:bg-white/[0.10]" />
+                    </span>
+                  ) : (
+                    <span
+                      className="h-2 w-28 shrink-0 animate-pulse rounded-full bg-slate-200 dark:bg-white/[0.10]"
+                      aria-hidden="true"
+                    />
+                  )}
+                </>
+              ) : (
+                <span className="truncate">{compactSummaryLabel}</span>
+              )}
+              {siteSummary ? null : totals && (pendingCount > 1 || !railExpanded) ? (
                 <LineDelta added={totals.added} removed={totals.removed} />
               ) : !railExpanded && statsLoading ? (
                 <span
@@ -1268,7 +1683,7 @@ export function ChatFileChangeList({
           <span id={`${cardIdBase}-files`} className="contents">
           {visibleChipEntries.map(({ file, workspacePath }, index) => {
             const stat = statsByPath[workspacePath];
-            const isReverted = Boolean(undoStatusByPath[workspacePath]);
+            const isReverted = Boolean(shownUndoStatusByPath[workspacePath]);
             const cardOpen = Boolean(expandedDiffByPath[workspacePath]);
             const isDeleted = file.changeType === "deleted";
             const chipLabel = middleTruncateLabel(chipLabels.get(workspacePath) ?? workspacePath);
@@ -1359,7 +1774,7 @@ export function ChatFileChangeList({
             data-testid="chat-file-change-unsaved"
           >
             <WarningTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span>Not saved</span>
+            <span>{savedLater ? STOPPED_CHANGE_SAVED_LATER_LABEL : "Not saved"}</span>
           </button>
         ) : null}
 
@@ -1380,26 +1795,29 @@ export function ChatFileChangeList({
               <span>Review changes</span>
             </button>
             {projectWriteEnabled && savesAreVersions ? (
-              <>
-                {conversationalUndoChip}
-                {canRevertChange ? (
-                  <button
-                    ref={revertChipRef}
-                    type="button"
-                    // Not `disabled` while a revert runs: focus can rest here
-                    // after the dialog is closed, and a press opens nothing.
-                    className={revertingChange ? `${actionChipClass} opacity-45` : actionChipClass}
-                    onClick={openRevertDialog}
-                    aria-disabled={revertingChange || undefined}
-                    aria-busy={revertingChange || undefined}
-                    title="Save a new version that undoes this change"
-                    data-testid="chat-file-change-revert"
-                  >
-                    <UndoCircle className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
-                    <span>{revertingChange ? "Reverting…" : "Revert this change"}</span>
-                  </button>
-                ) : null}
-              </>
+              // One Undo. Where the change's saved version can be undone, it
+              // saves a new version that does; where no save took the change,
+              // it puts the files back in the folder: either with no turn of
+              // Octo's. Otherwise it asks Octo to undo the change.
+              canUndo ? (
+                <button
+                  ref={revertChipRef}
+                  type="button"
+                  // Not `disabled` while a revert runs: focus can rest here
+                  // after the dialog is closed, and a press opens nothing.
+                  className={revertingChange ? `${actionUndoChipClass} opacity-45` : actionUndoChipClass}
+                  onClick={openRevertDialog}
+                  aria-disabled={revertingChange || undefined}
+                  aria-busy={revertingChange || undefined}
+                  title={unsavedUndo ? "Put the files back as they were before this turn" : "Save a new version that undoes this change"}
+                  data-testid="chat-file-change-revert"
+                >
+                  <Undo className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
+                  <span>{revertingChange ? "Undoing…" : "Undo"}</span>
+                </button>
+              ) : (
+                conversationalUndoChip
+              )
             ) : projectWriteEnabled ? (
               messageId ? (
                 conversationalUndoChip
@@ -1436,7 +1854,7 @@ export function ChatFileChangeList({
       ) : null}
 
       {visibleChipEntries.map(({ file, workspacePath }, index) => {
-        if (!file.notSaved || undoStatusByPath[workspacePath]) {
+        if (!file.notSaved || shownUndoStatusByPath[workspacePath]) {
           return null;
         }
         return (
@@ -1464,7 +1882,7 @@ export function ChatFileChangeList({
         const primaryRange = file.lineRanges[0] ?? null;
         const openDiff = () => handleOpenDiff(workspacePath);
         const openFile = () => handleNavigate(workspacePath, primaryRange);
-        const undoStatus = undoStatusByPath[workspacePath] ?? null;
+        const undoStatus = shownUndoStatusByPath[workspacePath] ?? null;
         const isReverted = Boolean(undoStatus);
         const previewMode = stat?.kind === "ready" ? stat.previewMode ?? "diff" : "diff";
         const canOpenExternalDiff =
@@ -1524,11 +1942,13 @@ export function ChatFileChangeList({
                         : "border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200",
                     ].join(" ")}
                     title={
-                      revertedByVersion
+                      shownRevertedByVersion
                         ? "Undone by a new saved version"
-                        : undoStatus === "removed"
-                          ? "Removed from workspace"
-                          : "Reverted to git HEAD"
+                        : shownRevertedInFolder
+                          ? "Put back as it was before this turn"
+                          : undoStatus === "removed"
+                            ? "Removed from workspace"
+                            : "Reverted to git HEAD"
                     }
                   >
                     {undoStatus === "removed" ? "Removed" : "Reverted"}
@@ -1545,7 +1965,7 @@ export function ChatFileChangeList({
                   onPress={() => openDiff()}
                   isDisabled={!canOpenExternalDiff}
                 >
-                  <OpenNewWindow className="h-3 w-3 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+                  <OpenNewWindow className="h-3 w-3 text-slate-600 dark:text-slate-400" aria-hidden="true" />
                 </IconButton>
                 {!isReverted && projectWriteEnabled && !savesAreVersions ? (
                   <>
@@ -1578,14 +1998,14 @@ export function ChatFileChangeList({
                 {stat?.kind === "ready" ? (
                   previewMode === "content" ? (
                     <div className="max-h-56 overflow-auto">
-                      <div className="border-b border-slate-200/70 px-3 py-2 text-xxs font-medium uppercase tracking-[0.08em] text-slate-500 dark:border-white/[0.06] dark:text-slate-400">
+                      <div className="border-b border-slate-200/70 px-3 py-2 text-xxs font-medium uppercase tracking-[0.08em] text-slate-600 dark:border-white/[0.06] dark:text-slate-400">
                         Current file contents
                       </div>
                       <pre className="overflow-x-auto px-3 py-2 whitespace-pre-wrap break-words text-slate-700 dark:text-slate-300">
                         {stat.diffPreview.length > 0 ? stat.diffPreview : "No preview available."}
                       </pre>
                       {stat.truncated ? (
-                        <div className="border-t border-slate-200/70 px-3 py-2 text-xs text-slate-500 dark:border-white/[0.06] dark:text-slate-400">
+                        <div className="border-t border-slate-200/70 px-3 py-2 text-xs text-slate-600 dark:border-white/[0.06] dark:text-slate-400">
                           File preview truncated.
                         </div>
                       ) : null}
@@ -1615,16 +2035,16 @@ export function ChatFileChangeList({
                             );
                           })
                         ) : (
-                          <div className="px-3 py-2 text-xs text-slate-500 dark:text-slate-400">
+                          <div className="px-3 py-2 text-xs text-slate-600 dark:text-slate-400">
                             No diff available.
                           </div>
                         )}
                         {stat.truncated ? (
-                          <div className="px-3 py-1 text-xs text-slate-500 dark:text-slate-400">…</div>
+                          <div className="px-3 py-1 text-xs text-slate-600 dark:text-slate-400">…</div>
                         ) : null}
                       </div>
                       {stat.truncated ? (
-                        <div className="flex items-center justify-between gap-3 border-t border-slate-200/70 px-3 py-2 text-xs text-slate-500 dark:border-white/[0.06] dark:text-slate-300">
+                        <div className="flex items-center justify-between gap-3 border-t border-slate-200/70 px-3 py-2 text-xs text-slate-600 dark:border-white/[0.06] dark:text-slate-300">
                           <span>Diff preview truncated.</span>
                           <button
                             type="button"
@@ -1638,7 +2058,7 @@ export function ChatFileChangeList({
                     </>
                   )
                 ) : (
-                  <div className="px-3 py-2 text-xs text-slate-500 dark:text-slate-200/80">
+                  <div className="px-3 py-2 text-xs text-slate-600 dark:text-slate-200/80">
                     {stat?.kind === "loading"
                       ? "Loading diff…"
                       : stat?.kind === "unsupported"
@@ -1668,11 +2088,11 @@ export function ChatFileChangeList({
         >
           <div data-testid="chat-file-change-revert-dialog" data-state={revertScope?.status ?? "checking"}>
             <h2 id={`${cardIdBase}-revert-title`} className="text-lg font-semibold">
-              Revert this change?
+              Undo this change?
             </h2>
             <p
               role="status"
-              className="mt-2 text-sm text-slate-500 dark:text-slate-400"
+              className="mt-2 text-sm text-slate-600 dark:text-slate-400"
               data-testid="chat-file-change-revert-scope"
             >
               {revertScopeMessage}
@@ -1684,7 +2104,11 @@ export function ChatFileChangeList({
               </Button>
               {/* Each action has its own key, so React never reuses one
                   button's node (and its focus) for another action. */}
-              {revertScope?.status === "other_work" || revertScope?.status === "combined" ? (
+              {revertScope?.status === "other_work" ||
+              revertScope?.status === "combined" ||
+              revertScope?.status === "changed_later" ||
+              revertScope?.status === "changed_before" ||
+              revertScope?.status === "machine_off" ? (
                 messageId ? (
                   <Button
                     key="ask"
@@ -1703,10 +2127,10 @@ export function ChatFileChangeList({
                   key="revert"
                   isDisabled={revertScope?.status !== "ready"}
                   isPending={revertingChange}
-                  onPress={() => void handleRevertChange()}
+                  onPress={() => void (unsavedUndo ? handleRevertUnsaved() : handleRevertChange())}
                   data-testid="chat-file-change-revert-confirm"
                 >
-                  Revert
+                  Undo
                 </Button>
               )}
             </div>

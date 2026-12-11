@@ -3,8 +3,7 @@ import { extractChatClientIdentity } from "./chatMessageDetailHelpers";
 import { ChatMessageAvatar } from "./ChatMessageAvatar";
 import { formatSpeakerTimestamp } from "./chatSpeakerTimestamp";
 import { HumanProfilePopover } from "../../../profile/HumanProfilePopover";
-import { useBreakpoint } from "../../../hooks/useBreakpoint";
-import { SPEAKER_PILL_CLASS_NAME } from "./AssistantSpeakerIdentityPill";
+import "./ChatIdentityLayout.css";
 
 export type HumanChatIdentity = {
   avatarSeed: string | null;
@@ -29,30 +28,6 @@ export function resolveHumanChatIdentity(
   };
 }
 
-export function HumanSpeakerIdentityPill({
-  avatarSeed,
-  label,
-}: {
-  avatarSeed: string | null;
-  label: string;
-}) {
-  const wideLayout = useBreakpoint("sm");
-  return (
-    <div
-      className={`${SPEAKER_PILL_CLASS_NAME} dark:border-[color:var(--color-studio-dark-panel-border)] dark:bg-[var(--color-studio-dark-panel)] dark:text-slate-200`}
-      data-testid="chat-human-speaker-pill"
-    >
-      <ChatMessageAvatar
-        kind="human"
-        seed={avatarSeed}
-        label={label}
-        size={wideLayout ? "sm" : "xs"}
-      />
-      <span className="min-w-0 truncate">{label}</span>
-    </div>
-  );
-}
-
 export function HumanSpeakerIdentityLabel({
   avatarSeed,
   label,
@@ -65,7 +40,7 @@ export function HumanSpeakerIdentityLabel({
   timestamp?: number | null;
   projectId?: string | null;
   /**
-   * "narrow" hides the label's own avatar at sm+ where the message row's
+   * "narrow" hides the label's own avatar in a wide transcript where the row's
    * avatar gutter shows the face instead, so name and body share one left
    * alignment line (#177).
    */
@@ -78,7 +53,7 @@ export function HumanSpeakerIdentityLabel({
       data-testid="chat-human-speaker-label"
     >
       <HumanProfilePopover projectId={projectId} userId={avatarSeed} displayName={label} className="inline-flex min-w-0 items-center gap-2 rounded-lg text-left">
-        <span className={`flex-none ${avatarVisibility === "narrow" ? "sm:hidden" : ""}`.trim()}>
+        <span className={`chat-speaker-inline-avatar flex-none ${avatarVisibility === "narrow" ? "chat-speaker-inline-avatar--narrow" : ""}`.trim()}>
           <ChatMessageAvatar
             kind="human"
             seed={avatarSeed}

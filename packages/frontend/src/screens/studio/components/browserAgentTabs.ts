@@ -67,11 +67,28 @@ const MEDIA_TYPE_TITLE = /^(?:image|video|audio|application|text|font|model|mult
 
 /**
  * A page's title as a tab shows it, or null when it has none: a title that
- * is only a media type names nothing, so the tab is named by its site.
+ * is only a media type names nothing, so the tab is named by its site. Nor
+ * does a blank tab's address: while a tab that was blank loads its first
+ * page, the browser reports the new address with the blank tab's title,
+ * "about:blank", until the page arrives.
  */
 export function shownBrowserPageTitle(title: string | null | undefined): string | null {
   const value = title?.replace(/\s+/g, " ").trim() ?? "";
-  return value && !MEDIA_TYPE_TITLE.test(value) ? value : null;
+  return value && !MEDIA_TYPE_TITLE.test(value) && !browserSessionPageIsPlaceholder({ url: value }) ? value : null;
+}
+
+/**
+ * Whether a page has answered. Instafy's browser says whether a tab is still
+ * on its way to its page (`loading`): a page that has arrived may still have
+ * no title to show, such as an svg shown on its own. A browser that does not
+ * say goes by the title: until the page arrives, its tab lists the new
+ * address with no title, or with the blank tab's "about:blank". A page with
+ * no title of its own is named by its address, so it answers too.
+ */
+export function browserPageAnswered(page: Pick<BrowserSessionPage, "title" | "loading">): boolean {
+  if (page.loading !== undefined) return !page.loading;
+  const title = page.title?.trim() ?? "";
+  return title.length > 0 && !browserSessionPageIsPlaceholder({ url: title });
 }
 
 /**

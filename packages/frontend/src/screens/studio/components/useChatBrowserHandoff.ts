@@ -5,7 +5,8 @@ import type { RunRecord } from "../../../types";
 import { continuedSharedBrowserRunId, sharedBrowserTakeoverJob } from "./browserHandoffRouting";
 import type { BrowserSessionPage, BrowserSessionPageTarget } from "./browserSessionPages";
 import { buildSharedBrowserSubmitMetadata, withPersonalBrowserRuntimeExpectations } from "./sharedBrowserSubmitRouting";
-import { BROWSER_AUTO_STARTED_METADATA_KEY } from "./browserRequest";
+import { BROWSER_AUTO_STARTED_METADATA_KEY, BROWSER_CONTINUES_RUN_METADATA_KEY } from "./browserRequest";
+import { LET_OCTO_CONTINUE } from "./useBrowserHumanInput";
 import {
   personalBrowserKnownHosts,
   resolvePersonalBrowserApprovalMode,
@@ -27,7 +28,7 @@ export type BrowserContinuationExtras = {
 };
 
 /** The metadata key naming the browser run a continuation continues. */
-export const BROWSER_CONTINUES_RUN_METADATA_KEY = "browserContinuesRunId";
+export { BROWSER_CONTINUES_RUN_METADATA_KEY };
 
 function displayOptions(message: string, extras: BrowserContinuationExtras | null | undefined) {
   const display = extras?.display?.trim();
@@ -44,13 +45,41 @@ type Options = {
   open: boolean;
   canWrite: boolean;
   runtimeId: string | null;
-  /** The page on screen; `openedBy` lets Take over on the agent's own tab find its run. */
-  page: (BrowserSessionPageTarget & Pick<BrowserSessionPage, "openedBy">) | null;
+  /**
+   * The page on screen; `openedBy` lets Take over on the agent's own tab find
+   * its run, and keep that tab unless it is `kept` already.
+   */
+  page: (BrowserSessionPageTarget & Partial<Pick<BrowserSessionPage, "openedBy" | "kept">>) | null;
   runs: RunRecord[];
+  /** The sites of the cards the person pressed in this chat: their OK for each one. */
+  browserCardSites?: readonly string[];
   personal: ReturnType<typeof usePersonalBrowserBridge>;
   agentHandle: string;
   onSubmit: (id: string | null, message: string, options?: SubmitConversationOptions) => Promise<void>;
+  /**
+   * Keeps one of the agent's tabs open past the end of its turn. Take over
+   * on such a tab keeps it, so the page the person took stays on screen.
+   */
+  keepAgentTab?: ((pageId: string) => Promise<unknown>) | null;
 };
+
+/**
+ * How long Take over waits to keep the agent's tab on screen before it stops
+ * the turn anyway: the turn's end closes the agent's tabs that are not kept.
+ */
+export const TAKE_OVER_KEEP_TAB_WAIT_MS = 1_500;
+
+async function keepAgentTabBriefly(keep: (pageId: string) => Promise<unknown>, pageId: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    await Promise.race([
+      keep(pageId).catch(() => false),
+      new Promise((resolve) => { timer = setTimeout(resolve, TAKE_OVER_KEEP_TAB_WAIT_MS); }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
 
 function identity(value: Options) {
   return JSON.stringify([
@@ -62,6 +91,14 @@ function identity(value: Options) {
 
 function pageUrl(value: Options) {
   return value.transport === "shared" ? value.page?.url : value.personal.status?.url;
+}
+
+/** The chat and its browser, without the page on screen. */
+function chatIdentity(value: Options) {
+  return JSON.stringify([
+    value.userId, value.projectId, value.conversationId, value.transport, value.open,
+    value.transport === "shared" ? value.runtimeId : value.personal.ownerId,
+  ]);
 }
 
 export function useChatBrowserHandoff(options: Options) {
@@ -80,6 +117,13 @@ export function useChatBrowserHandoff(options: Options) {
   const assertCurrent = useCallback((captured: Options, epoch: number) => {
     if (!mounted.current || generation.current !== epoch || !latest.current.canWrite || !latest.current.open || !captured.userId || !captured.projectId || !captured.conversationId || identity(latest.current) !== identity(captured) || pageUrl(latest.current) !== pageUrl(captured)) {
       throw new Error("The browser or conversation changed. Return to the intended page before continuing.");
+    }
+  }, []);
+  // A turn sent for the chat's own tab does not depend on the page on screen,
+  // which may change meanwhile (Studio brings that tab forward itself).
+  const assertSameChat = useCallback((captured: Options) => {
+    if (!mounted.current || !latest.current.canWrite || !latest.current.open || !captured.userId || !captured.projectId || !captured.conversationId || chatIdentity(latest.current) !== chatIdentity(captured)) {
+      throw new Error("The browser or conversation changed before this task could continue.");
     }
   }, []);
   const sharedJob = sharedBrowserTakeoverJob(options.runs, options.runtimeId, options.page?.id ?? null, {
@@ -107,6 +151,12 @@ export function useChatBrowserHandoff(options: Options) {
       agentHoldsBrowser,
     });
     if (!job) return false;
+    // Taking over on one of the agent's own tabs keeps that tab: the turn's
+    // end would otherwise close it under the person who just took it.
+    const page = captured.page;
+    if (captured.keepAgentTab && page?.openedBy === "agent" && page.kept !== true) {
+      await keepAgentTabBriefly(captured.keepAgentTab, page.id);
+    }
     const result = await cancelAgentJob(job.jobId, "User taking over the browser");
     assertCurrent(captured, epoch);
     // This acknowledges the cancellation request only. The surface separately
@@ -114,11 +164,29 @@ export function useChatBrowserHandoff(options: Options) {
     return result?.ok === true && (result.canceledJobIds.includes(job.jobId) || result.canceledRunIds.includes(job.runId));
   }, [assertCurrent]);
 
-  const continueShared = useCallback(async (message: string, extras?: BrowserContinuationExtras | null) => {
+  /**
+   * `resolveTab`: the chat's own tab (chatBrowserTab.ts), which the turn is
+   * sent for. It is read after the chat is captured, and the chat is checked
+   * again once it is in: opening a tab takes a moment, and a chat the person
+   * switched to meanwhile never gets this task. Without one (an older
+   * browser), the page on screen, as Let Octo continue after a manual step.
+   */
+  const continueShared = useCallback(async (
+    message: string,
+    extras?: BrowserContinuationExtras | null,
+    resolveTab?: (() => Promise<BrowserSessionPageTarget | null>) | null,
+  ) => {
     const captured = latest.current;
     const epoch = generation.current;
-    assertCurrent(captured, epoch);
-    if (captured.transport !== "shared" || !captured.runtimeId || !captured.page) return false;
+    let tab: BrowserSessionPageTarget | null = null;
+    if (resolveTab) {
+      assertSameChat(captured);
+      tab = await resolveTab();
+    }
+    const assertSendable = tab ? () => assertSameChat(captured) : () => assertCurrent(captured, epoch);
+    assertSendable();
+    const page = tab ?? captured.page;
+    if (captured.transport !== "shared" || !captured.runtimeId || !page) return false;
     const shown = displayOptions(message, extras);
     await captured.onSubmit(captured.conversationId, shown.text, {
       agentHandles: [captured.agentHandle],
@@ -127,24 +195,27 @@ export function useChatBrowserHandoff(options: Options) {
       expectedLaneIdle: true,
       requireDispatch: true,
       ...(shown.dispatchInput ? { dispatchInput: shown.dispatchInput } : {}),
-      assertDispatchCurrent: () => assertCurrent(captured, epoch),
+      assertDispatchCurrent: assertSendable,
       runtimeOverride: { runtimeId: captured.runtimeId, runtimeDisplayName: null, preferRuntime: true },
       metadata: buildSharedBrowserSubmitMetadata({
         baseMetadata: extras?.metadata ?? null,
-        browserPageTarget: captured.page,
+        browserPageTarget: page,
         runtimeId: captured.runtimeId,
+        cardSites: captured.browserCardSites,
       }),
     });
     return true;
-  }, [assertCurrent]);
+  }, [assertCurrent, assertSameChat]);
 
   /**
-   * Let AI continue in Instafy's browser, after the person took over or did
+   * Let Octo continue in Instafy's browser, after the person took over or did
    * a manual step: the new run names the run it continues, so the runtime
    * can keep that run's approvals (it checks that the run is the last one
-   * that held this browser, for this person on this page).
+   * that held this browser, for this person on this page). The chat shows
+   * the button's own words; the turn gets the whole prompt. `metadata` joins
+   * the prompt's, as a retry's link to the failure it retries does.
    */
-  const continueSharedRun = useCallback(async (message: string) => {
+  const continueSharedRun = useCallback(async (message: string, metadata?: Record<string, unknown> | null) => {
     const captured = latest.current;
     const continuesRunId = continuedSharedBrowserRunId(captured.runs, {
       conversationId: captured.conversationId,
@@ -152,9 +223,13 @@ export function useChatBrowserHandoff(options: Options) {
       pageId: captured.page?.id ?? null,
       userId: captured.userId,
     });
-    return continueShared(message, continuesRunId
-      ? { metadata: { [BROWSER_CONTINUES_RUN_METADATA_KEY]: continuesRunId } }
-      : null);
+    return continueShared(message, {
+      display: LET_OCTO_CONTINUE,
+      metadata: {
+        ...(metadata ?? {}),
+        ...(continuesRunId ? { [BROWSER_CONTINUES_RUN_METADATA_KEY]: continuesRunId } : {}),
+      },
+    });
   }, [continueShared]);
 
   const continuePersonal = useCallback(async (
@@ -235,6 +310,30 @@ export function useChatBrowserHandoff(options: Options) {
     }
   }, [assertCurrent]);
 
+  /** Let Octo continue in the browser on this device: the chat shows the button's own words too. */
+  const continuePersonalRun = useCallback(
+    (message: string, approvalMode: PersonalBrowserApprovalMode, metadata?: Record<string, unknown> | null) =>
+      continuePersonal(message, approvalMode, { display: LET_OCTO_CONTINUE, metadata }),
+    [continuePersonal],
+  );
+
+  /**
+   * Try again on a turn that a press of Let Octo continue started: the same
+   * press again, in the chat's browser, with the retry's metadata. The
+   * browser on this device takes the person's own approval choice, as a
+   * press there does. False, with nothing sent, while the chat's browser is
+   * not open.
+   */
+  const retryContinue = useCallback(async (message: string, metadata: Record<string, unknown>) => {
+    const captured = latest.current;
+    if (!captured.open) return false;
+    if (captured.transport !== "personal") return continueSharedRun(message, metadata);
+    return continuePersonalRun(message, resolvePersonalBrowserApprovalMode({
+      status: captured.personal.status,
+      choice: captured.personal.approvalModeChoice ?? null,
+    }), metadata);
+  }, [continuePersonalRun, continueSharedRun]);
+
   const startPersonal = useCallback(async (message: string, extras?: BrowserContinuationExtras | null) => {
     const captured = latest.current;
     const epoch = generation.current;
@@ -243,7 +342,7 @@ export function useChatBrowserHandoff(options: Options) {
     // The pending handoff outlives the status request, which Desktop clears
     // on the navigations that follow a sign-in.
     if (captured.personal.status?.humanInputRequest || captured.personal.pendingHandoff) {
-      throw new Error("Finish the current manual step and choose Let AI continue, or pause the browser, before starting another browser task.");
+      throw new Error("Finish the current manual step and choose Let Octo continue, or pause the browser, before starting another browser task.");
     }
     const runtimeOverride = captured.personal.runtimeOverride;
     if (!runtimeOverride) {
@@ -280,6 +379,6 @@ export function useChatBrowserHandoff(options: Options) {
 
   return {
     identityKey, sharedJob, sharedJobWhileAgentHolds, takeOverShared, continueShared, continueSharedRun,
-    continuePersonal, startPersonal,
+    continuePersonal, continuePersonalRun, retryContinue, startPersonal,
   };
 }

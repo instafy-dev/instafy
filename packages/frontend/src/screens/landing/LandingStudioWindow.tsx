@@ -18,6 +18,7 @@ import {
   Undo,
   Xmark,
 } from "iconoir-react";
+import { AiFace } from "../../components/AiFace";
 import { ChatsIcon, HomeIcon } from "../../components/AppIcons";
 import { ControlChevron } from "../../components/ControlChevron";
 import { OctoCoin } from "../../components/OctoCoin";
@@ -47,11 +48,11 @@ import {
   type TurnStep,
 } from "./landingTurnScript";
 
-// Crew colours, one per participant in roster order, as inline styles
-// (Tailwind never sees them). Octo has no crew colour: it stays ink.
+// Crew colours, one per person in roster order, as inline styles (Tailwind
+// never sees them). No AI has a crew colour: Octo stays ink, and the
+// scenario agent wears its hatchling.
 const ADA = LANDING_CREW.ada;
 const KIM = LANDING_CREW.kim;
-const AGENT = LANDING_CREW.agent;
 
 const FORMA_TEAM = { key: "forma", name: "Forma", avatarUrl: null };
 
@@ -87,27 +88,16 @@ function Reveal({
 type AvatarSize = "2xs" | "sm" | "roster";
 const AVATAR_SIZE: Record<AvatarSize, string> = { "2xs": chrome.AVATAR_2XS, sm: chrome.AVATAR_SM, roster: chrome.AVATAR_ROSTER };
 
-// ChatMessageAvatar.tsx:102-166 for a human: the crew colour stands in for the
+// ChatMessageAvatar.tsx:85-91 for a person: the crew colour stands in for the
 // app's muted ID-hashed palette so Ada and Kim keep one colour across the whole
-// page, with the label colour that reads on that fill. An agent other than
-// Octo is the same coin as a rounded square (docs/Brand.md): its crew fill and
-// its initial, never Octo's mark in a crew colour.
-function CrewAvatar({
-  initial,
-  crew,
-  size,
-  agent = false,
-}: {
-  initial: string;
-  crew: CrewColor;
-  size: AvatarSize;
-  agent?: boolean;
-}) {
+// page, with the label colour that reads on that fill. People are round
+// (docs/Brand.md, "One rule for faces"); a crew colour is only ever a person's.
+function CrewAvatar({ initial, crew, size }: { initial: string; crew: CrewColor; size: AvatarSize }) {
   return (
     <span
       aria-hidden="true"
       data-crew-fill={crew.fill}
-      className={`${agent ? chrome.AVATAR_SHELL_AGENT : chrome.AVATAR_SHELL} ${AVATAR_SIZE[size]} ${chrome.AVATAR_HUMAN}`}
+      className={`${chrome.AVATAR_SHELL} ${AVATAR_SIZE[size]} ${chrome.AVATAR_HUMAN}`}
       style={{ backgroundColor: crew.fill, color: crew.on }}
     >
       {initial}
@@ -143,7 +133,7 @@ function OctoAvatar({
   );
 }
 
-// AssistantSpeakerIdentityPill.tsx:100-138 / chatHumanIdentity.tsx:52-75 minus
+// AssistantSpeakerIdentityLabel (AssistantSpeakerIdentityPill.tsx) / HumanSpeakerIdentityLabel (chatHumanIdentity.tsx) minus
 // the label's own 28px avatar: the gutter avatar is kept at every width here.
 function SpeakerLabel({ name, time }: { name: string; time: string }) {
   return (
@@ -404,6 +394,10 @@ export function MiniPhoneBar({ title }: { title: ReactNode }) {
 // left of him. The scenario agent's slot is laid out from the first frame and
 // slides in at step4. Each coin names its participant in data-roster-coin so
 // the hero can find Octo's coin and the others without reaching into classes.
+// The separator ring takes each face's shape: round for people, the AI tile
+// for Octo and the agent. The agent's face is the studio's own AiFace, not a
+// copy of its tile: the scenario's fixed hatchling (presenceSeed), one ink on
+// Octo's tile.
 export function RosterStack({ scenario, agentVisible }: { scenario: SessionScenario; agentVisible: boolean }) {
   return (
     <div aria-hidden="true" data-testid="landing-roster" className={chrome.ROSTER}>
@@ -413,7 +407,7 @@ export function RosterStack({ scenario, agentVisible }: { scenario: SessionScena
       <span data-roster-coin="kim" data-cub-anchor="coin" className={chrome.ROSTER_RING}>
         <CrewAvatar initial="K" crew={KIM} size="roster" />
       </span>
-      <span data-roster-coin="octo" data-testid="landing-roster-octo" data-cub-anchor="coin" className={chrome.ROSTER_RING}>
+      <span data-roster-coin="octo" data-testid="landing-roster-octo" data-cub-anchor="coin" className={chrome.ROSTER_RING_AGENT}>
         <OctoAvatar size="roster" />
       </span>
       <span
@@ -424,7 +418,7 @@ export function RosterStack({ scenario, agentVisible }: { scenario: SessionScena
         data-agent-name={scenario.presenceAgent}
         className={`${chrome.ROSTER_RING_AGENT} ${chrome.REVEAL_BASE} ${agentVisible ? chrome.REVEAL_SLIDE_SHOWN : chrome.REVEAL_SLIDE_HIDDEN}`}
       >
-        <CrewAvatar initial={scenario.presenceAgent.charAt(0)} crew={AGENT} size="roster" agent />
+        <AiFace identity={{ handle: scenario.presenceHandle, avatarSeed: scenario.presenceSeed }} className={AVATAR_SIZE.roster} />
       </span>
     </div>
   );
@@ -613,7 +607,7 @@ function BrowserRequestCard({
           Continue in browser
         </Text>
         <Text as="div" variant="caption" tone="muted" className="leading-snug">
-          Open your browser and let the AI continue this task there.
+          Open your browser and let Octo continue this task there.
         </Text>
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -669,8 +663,9 @@ const BROWSE_TEST_IDS: RunTestIds = {
  * One of Octo's runs, the agent job thread preview as the studio draws it
  * (AgentJobThreadPreviewLayout.tsx): one quiet activity line that says what
  * the run does while it runs ("Thinking…", then each step's own label) and
- * what it did once it ended, with Details beside it (TurnActivityLine.tsx),
- * then the summary and whatever the run left (sections), joined by the spine.
+ * what it did once it ended, with the arrow that opens Details after it
+ * (TurnActivityLine.tsx), then the summary and whatever the run left
+ * (sections), joined by the spine.
  */
 function OctoRun({
   steps,
@@ -694,7 +689,7 @@ function OctoRun({
   doneBeat: number;
   beat: number;
   playing: boolean;
-  /** The done line ("Edited 3 files, ran tests"). */
+  /** The done line ("Ran tests, edited 3 files"). */
   activity: string;
   summary: ReactNode;
   sections?: ReactNode;
@@ -757,12 +752,7 @@ function OctoRun({
                 >
                   {lineText}
                 </span>
-                {done ? (
-                  <span className={chrome.ACTIVITY_DETAILS}>
-                    Details
-                    <NavArrowRight aria-hidden="true" className="h-3 w-3" />
-                  </span>
-                ) : null}
+                {done ? <NavArrowRight aria-hidden="true" strokeWidth={2} className={chrome.ACTIVITY_ARROW} /> : null}
               </div>
             </div>
           </Reveal>
@@ -1089,7 +1079,7 @@ export function MiniComposer({
     <div aria-hidden="true" data-landing-composer="" className={chrome.COMPOSER_WRAP}>
       {viewNavigation ? <div className={CHAT_COLUMN_CLASS_NAME}>{viewNavigation}</div> : null}
       <div className={CHAT_COLUMN_CLASS_NAME} data-cub-anchor="composer">
-        <Surface tone="default" radius="3xl" shadow="none" className={chrome.COMPOSER_SURFACE}>
+        <Surface preset="composer" radius="3xl" className={chrome.COMPOSER_SURFACE}>
           <div className={chrome.COMPOSER_ROW}>
             <div className={chrome.COMPOSER_LEADING}>
               {/* The phone composer's navigation button, without its Home unread badge. */}

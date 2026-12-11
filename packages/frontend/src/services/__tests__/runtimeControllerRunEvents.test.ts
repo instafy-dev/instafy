@@ -883,7 +883,7 @@ describe("runtime controller run event streaming", () => {
       streamingRequests[0].write(`data: ${JSON.stringify({
         kind: "run.progress", project_id: projectId, run_id: runId,
         timestamp: "2026-10-13T12:00:15.000Z",
-        data: { status: "in_progress", stage: "agent:leased", percent: 1, message: "Working",
+        data: { status: "in_progress", stage: "agent:leased", percent: 1,
           run: { id: runId, project_id: projectId, run_type: "prompt", status: "canceled",
             progress: 100, progress_stage: "canceled", last_message: "Stop requested", updated_at: stoppedAt } },
       })}\n\n`);
@@ -943,7 +943,7 @@ describe("runtime controller run event streaming", () => {
     streamingRequests[0].write(`data: ${JSON.stringify({
       kind: "run.progress", project_id: projectId, run_id: runId,
       timestamp: "2026-10-08T12:03:00.004Z",
-      data: { status: "in_progress", percent: 90, message: "Writing the summary" },
+      data: { status: "in_progress", percent: 90 },
     })}\n\n`);
     await vi.waitFor(() => expect(state.runs[runId]?.status).toBe("in_progress"));
     streamingRequests[0].write(`data: ${JSON.stringify({
@@ -1009,15 +1009,15 @@ describe("runtime controller run event streaming", () => {
       });
       expect(state.latestRunIds).toEqual({ [runType]: hydrated.id });
 
-      // An older controller can send a job association or preview without status.
+      // An older controller can send a job association without status.
       streamingRequests[0].write(`data: ${JSON.stringify({
         kind: "run.preview", run_id: hydrated.id, job_id: "job-2",
-        data: { previewUrl: null },
+        data: {},
       })}\n\n`);
       await vi.waitFor(() => expect(onRunPatch).toHaveBeenCalledTimes(2));
       expect(state.runs[hydrated.id]).toEqual({
         ...hydrated, status: "success", progress: 1, updatedAt: timestamp,
-        previewUrl: null, metadata: { ...hydrated.metadata, jobId: "job-2" },
+        metadata: { ...hydrated.metadata, jobId: "job-2" },
       });
 
       // Full snapshots still own all fields, including explicit nulls.
@@ -1133,6 +1133,30 @@ describe("runtime controller run event streaming", () => {
     expect(onEvent).toHaveBeenNthCalledWith(1, membersChanged);
     expect(onEvent).toHaveBeenNthCalledWith(2, creditsUpdated);
     expect(onRun).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
+  it("requests and forwards provisional reply snapshots without turning them into run rows", async () => {
+    const { subscribeToRunsFromController } = await import("../runtimeController/runs");
+    const onEvent = vi.fn();
+    const onRun = vi.fn();
+    const onRunPatch = vi.fn();
+    const unsubscribe = subscribeToRunsFromController({
+      projectId: "11111111-1111-4111-8111-111111111111", quietErrors: true,
+      onRun, onRunPatch, onEvent,
+    });
+    await vi.waitFor(() => expect(streamingRequests).toHaveLength(1));
+    const request = streamingRequests[0];
+    expect(new URL(request.url).searchParams.getAll("kinds[]")).toContain("run.reply_draft");
+    const event = {
+      kind: "run.reply_draft", project_id: "11111111-1111-4111-8111-111111111111",
+      conversation_id: "conversation-1", run_id: "run-1", job_id: "job-1",
+      data: { attempt: 1, segment: 1, seq: 1, text: "A growing reply" },
+    };
+    request.write(`data: ${JSON.stringify(event)}\n\n`);
+    await vi.waitFor(() => expect(onEvent).toHaveBeenCalledWith(event));
+    expect(onRun).not.toHaveBeenCalled();
+    expect(onRunPatch).not.toHaveBeenCalled();
     unsubscribe();
   });
 
@@ -1562,5 +1586,50 @@ describe("runtime controller run event streaming", () => {
     });
     await flushAsyncWork();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("streams exactly the kinds a subscriber names, with the session's credential", async () => {
+    const { subscribeToControllerEvents } = await import("../runtimeController/runs");
+    const projectId = "11111111-1111-4111-8111-111111111111";
+    const kinds = ["provider.request.created", "provider.request.updated", "events.resync"];
+    const onEvent = vi.fn();
+    const onOpen = vi.fn();
+    const unsubscribe = subscribeToControllerEvents({
+      projectId,
+      kinds,
+      quietErrors: true,
+      onEvent,
+      onOpen,
+    });
+
+    await vi.waitFor(() => expect(onOpen).toHaveBeenCalledOnce());
+    expect(streamingRequests).toHaveLength(1);
+    const request = streamingRequests[0];
+    const url = new URL(request.url);
+    expect(url.origin + url.pathname).toBe("https://controller.example.test/events");
+    expect([...new Set(url.searchParams.keys())]).toEqual(["projectId", "kinds[]"]);
+    expect(url.searchParams.get("projectId")).toBe(projectId);
+    expect(url.searchParams.getAll("kinds[]")).toEqual(kinds);
+    expect(request.url).not.toContain("test-access-token");
+    expect(new Headers(request.init.headers).get("authorization")).toBe(
+      "Bearer test-access-token",
+    );
+
+    // Each event is handed on as the controller sent it.
+    const created = {
+      kind: "provider.request.created",
+      project_id: projectId,
+      timestamp: "2026-10-14T05:00:00Z",
+      data: { requestId: "req-1", providerId: "device:kit", status: "pending" },
+    };
+    const resync = { kind: "events.resync", project_id: projectId, data: { reason: "lagged" } };
+    request.write(`data: ${JSON.stringify(created)}\n\n`);
+    request.write(`data: ${JSON.stringify(resync)}\n\n`);
+
+    await vi.waitFor(() => expect(onEvent).toHaveBeenCalledTimes(2));
+    expect(onEvent.mock.calls.map(([event]) => event)).toEqual([created, resync]);
+
+    unsubscribe();
+    expect((request.init.signal as AbortSignal).aborted).toBe(true);
   });
 });

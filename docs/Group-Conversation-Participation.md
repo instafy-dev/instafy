@@ -21,9 +21,9 @@ There is no pre-dispatch participation judgment for ambient turns. The controlle
 - answers (or claims/corrects) normally — from the first visible output onward the run bills and presents exactly like any other Octo turn; or
 - declines by emitting exactly `NO_RESPONSE` as its entire reply. The controller swallows the sentinel: the message is never persisted, never rendered on any client, and the job records as a normal success. No credit is burned, no prompt is counted, and no Octo activity was ever shown.
 
-The runtime includes the pinned participation policy and bounded supplied conversation evidence whenever the main agent owns this ambient decision, even when routing, compact recovery, or a restored provider thread omits ordinary workspace memory. Assigned worker lanes and lead checkpoints retain their delegated task contract; they do not reopen the parent's participation decision. An ordinary initial main call permits a tool-free decline even when routing predicted task work. Ordinary host routing observations also wait for that decision. Only a clean first-and-only `NO_RESPONSE`, with no proposed output, tool activity, or prior visible speech, skips missing-work recovery. An agent that answers retains the ordinary evidence and file-change requirements. Explicit browser and MCP execution lanes keep their existing tool requirements.
+The runtime includes the pinned participation policy and bounded supplied conversation evidence whenever the main agent owns this ambient decision, even when routing, compact recovery, or a restored provider thread omits ordinary workspace memory. A one-on-one turn (the controller answers it and counted at most one participant, also when the message names Octo) is told nothing of the policy: its workspace memory neither lists nor loads the `instafy-group-participation` skill, so its prompt never names the decline word (`one_on_one_turn`). A group chat's turns keep the skill. Assigned worker lanes and lead checkpoints retain their delegated task contract; they do not reopen the parent's participation decision. An ordinary initial main call permits a tool-free decline even when routing predicted task work. Ordinary host routing observations also wait for that decision. Only a clean first-and-only `NO_RESPONSE`, with no proposed output, tool activity, or prior visible speech, skips missing-work recovery. An agent that answers retains the ordinary evidence and file-change requirements. Explicit browser and MCP execution lanes keep their existing tool requirements.
 
-The sentinel is only honored as the agent's first and only conversational output — both the streamed-message path and the completion-summary path swallow it. Once the agent has produced visible output it is committed to a real answer, and a direct address (`@octo`, reply to Octo, **Ask Octo**) is never eligible for the sentinel. Deciding is required to be cheap: the skill forbids opening files or running tools just to decide whether to speak.
+The sentinel is only honored as the agent's first and only conversational output — both the streamed-message path and the completion-summary path swallow it. Once the agent has produced visible output it is committed to a real answer, and a direct address (`@octo`, reply to Octo, **Ask Octo**) is never eligible for the sentinel. On a turn the controller did not dispatch as an evaluation (a one-on-one chat, a direct address), the Codex runtime does not accept a final answer that is only the sentinel: it runs the turn once more and tells the model that this turn needs an answer, and a second decline fails the turn instead of posting the word as the reply (`declined_a_turn_that_needs_an_answer`). Deciding is required to be cheap: the skill forbids opening files or running tools just to decide whether to speak.
 
 **Multiple AI participants behave as selective peers.** When more than one agent is active in the conversation, every ambient turn dispatches one evaluation job per agent, each with the same server-stamped marker. Each agent's delivered turn addresses it by its own identity and lists the other AI participants (handle plus description when available), so an agent whose turn is clearly better suited to a listed peer declines and lets that peer take it — a multi-AI room does not answer in chorus. An explicit mention of one agent (`@octo` or a verified `@custom-agent`) stays a direct dispatch to that agent only, with no evaluation marker, and a custom agent's `NO_RESPONSE` decline is swallowed and recorded exactly like the default agent's.
 
@@ -95,6 +95,50 @@ Ambient runs are silent-until-speaking: the lifecycle presentation above begins 
 Normal provisioning must not create a standalone controller-style **Runtime** pseudo-message between the human turn and Octo's avatar. Do not show both a runtime warning and a separate **Starting…** row for the same state. A queued request that will continue automatically must not tell the user to “try again,” because resubmission can create duplicate work.
 
 A terminal failure may offer actions such as **Try again** or **Open Runtime & AI**, but its ownership must remain visually attached to the verified selected agent. A custom-agent failure must never be labeled Octo, and a legacy controller notice without verified agent metadata remains neutral. Controller notices are reserved provenance: human-authored record-only messages cannot claim controller runtime/cancellation metadata or custom-agent ownership, including through nested metadata. Electron, browser, Android, and iPhone clients must render the same lifecycle in the same transcript order.
+
+## Transcript reading space
+
+Chat spacing follows the chat pane's width, including when a browser is open
+beside it. The shared transcript, composer and presence header use 16px side
+insets below 640px and 24px at wider sizes, plus any native scrollbar reservation.
+Long messages and code stay inside the reading column.
+
+Below 640px, participant faces and clickable names sit above the message instead
+of taking a separate avatar column. Wider group conversations keep that column.
+A confirmed conversation with only the current user and their own Octo omits the
+repeated avatar, name and timestamp on ordinary replies at every width. The
+participant rail must list one AI, Octo, wearing its own tile rather than a
+picture. The controller answers each person with their own saved Octo and
+stamps that agent's id on each reply and run, so a stamped reply counts as Octo
+only by the exact id the rail shows; a reply without an id counts only with
+Octo's own handle and seed. Another member's Octo has another id, so a chat with
+two Octo ids keeps attribution. Octo's small face stays beside the live thinking
+or working status; waiting states do not animate. Message actions expose the
+exact sent time, and the existing participant rail provides profile access.
+Group and custom-agent replies retain their identities, as do targeted results
+and explicit active or failed states. Unresolved membership, partial history,
+custom agents or earlier collaborators keep participant attribution; clients do
+not load older history just to choose a cosmetic layout. These presentation
+rules do not change participation policy.
+
+The transcript uses quiet, centered time landmarks before its first dated
+message, at local calendar-day changes and after at least an hour without
+recorded message activity. Labels show **Today**, **Yesterday** or a calendar
+date, followed by the local sent time; older years are explicit. A folded task's
+latest nested message counts as activity, so a long run does not create a false
+idle break. Invalid timestamps and unsent browser continuations do not create
+landmarks. These are chronological cues, not stored session boundaries.
+Reopening the app does not add a divider. Labels refresh at local midnight or
+when the app regains focus/visibility. Loading earlier history recomputes its
+first landmark while preserving message keys and scroll anchors. Group speaker
+attribution restarts after a time break; the quiet solo-reply treatment remains.
+
+Desktop transcript and message-menu scroll areas share the opt-in
+`studio-scrollbar` preset. Chromium/Electron use a 12px lane with a 6px painted
+thumb; other engines retain their native thin scrollbar. Touch and forced-color
+environments keep native styling. The transcript reserves a stable gutter and
+measures its actual occupied width to align the composer and presence header,
+rather than assuming the visual thumb width is the layout reservation.
 
 ## Scenario matrix
 

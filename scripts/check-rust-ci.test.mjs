@@ -2,10 +2,13 @@ import { withoutManualCiRouting } from "./lib/manualCiRoutingTestBaseline.mjs";
 import { withoutAddedBuildContractTests } from "./lib/buildContractTestsBaseline.mjs";
 import { assertMainOnlySave, assertNoPullRequestCacheSave, withoutMainOnlyCaches } from "./lib/mainOnlyCacheTestBaseline.mjs";
 import { withoutMergeQueue } from "./lib/mergeQueueTestBaseline.mjs";
+import { withoutRustAgentTestBudget } from "./lib/rustAgentTestBudgetTestBaseline.mjs";
+import { withoutCargoCacheCompilerKey } from "./lib/cargoCacheCompilerKeyTestBaseline.mjs";
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -17,6 +20,40 @@ const agentLinkerDefault = `          if [[ '\${{ runner.environment == 'self-ho
             export RUSTFLAGS='-C link-arg=-fuse-ld=lld'
           fi
 `;
+// The dead-code gate: one job-level line in every Rust lane but runtime-agent's,
+// clippy with only the same two lints denied in runtime-agent's check lane, the
+// comment above the Rust aggregate that explains it, and --all-targets in every
+// check lane.
+const deadCodeFlags = '      RUSTFLAGS: "-D dead_code -D unused_imports"\n';
+const agentDeadCodeGate = 'cargo clippy --locked --all-targets --manifest-path packages/runtime-agent/Cargo.toml -- -A clippy::all -D dead_code -D unused_imports';
+const deadCodeComment = `  # Dead code and unused imports fail every Rust crate's CI. rustc counts every
+  # item a library exports as used, so the gate catches dead private and
+  # pub(crate) items but not an unused pub item a pub path exports, such as a
+  # pub fn in one of the pub modules runtime-agent's lib.rs declares; finding
+  # those still takes an audit. The check lanes check all targets: \`--tests\`
+  # alone builds binaries only as tests, where code that only tests call looks
+  # used. Every lane but runtime-agent's denies them through RUSTFLAGS.
+  # runtime-agent's check lane runs clippy with only those two lints denied
+  # instead: Cargo passes RUSTFLAGS to path dependencies uncapped, which would
+  # lint its Codex crates, while clippy lints only runtime-agent itself; and
+  # its test lane links with lld only while RUSTFLAGS is unset.
+`;
+// The cargo cache key follows the compiler: the comment that says why, the
+// lines every child's setup step adds to fingerprint the rustc it installed,
+// and the end of both cache keys, which reads that step's output.
+const cacheKeyComment = `  # Every Rust child's cargo cache key ends with a fingerprint of the compiler
+  # its "Set up stable Rust" step installed. rustup installs the newest stable,
+  # and Cargo rebuilds in full a target directory another rustc built. Keyed by
+  # the lockfiles alone, the stale entry still matched exactly, so main never
+  # saved a fresh one.
+  #
+`;
+const rustcFingerprint = `          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+`;
+const rustcKeySuffix = '-${{ steps.rustc.outputs.fingerprint }}';
 const checks = [
   ['controller', 'runtime controller', 'runtime-controller'],
   ['agent', 'runtime agent', 'runtime-agent'],
@@ -38,6 +75,15 @@ const aggregates = [
   { key: 'rust-tests', label: 'public-rust-test-aggregate', name: 'Rust tests', children: suites },
 ];
 const children = [...checks, ...suites], jobs = [...aggregates, ...children];
+// Each Rust child's job limit. The runtime agent's suite outgrew thirty minutes.
+const childMinutes = {
+  'rust-check-controller': 30, 'rust-check-agent': 30, 'rust-check-git': 30, 'rust-check-provider': 30, 'rust-check-tunnel': 30,
+  'rust-test-contracts': 30, 'rust-test-agent': 45, 'rust-test-proxy': 30, 'rust-test-origin': 30, 'rust-test-git': 30, 'rust-test-broker': 30,
+};
+// Exactly one job-level limit, the child's own; step limits are indented further.
+function assertChildMinutes(item, text = job(item.key)) {
+  assert.deepEqual(text.match(/^    timeout-minutes: .*$/gmu), [`    timeout-minutes: ${childMinutes[item.key]}`], item.key);
+}
 function job(key, text = source) {
   const start = text.indexOf(`\n  ${key}:\n`);
   assert.ok(start >= 0, `missing Rust job ${key}`);
@@ -48,6 +94,11 @@ function step(key, name, workflow = source) {
   assert.ok(start >= 0, `missing ${key}/${name}`);
   const end = text.indexOf('\n      - name: ', start + marker.length);
   return text.slice(start, end < 0 ? text.length : end);
+}
+// The lines of a step's `run: |` block, indentation kept.
+function runBlock(text) {
+  const block = text.split('        run: |\n')[1]?.match(/^(?:          .*\n)+/u)?.[0];
+  assert.ok(block); return block;
 }
 function program(key, name) {
   const match = step(key, name).match(/          node <<'NODE'\n([\s\S]*?)          NODE/u);
@@ -146,10 +197,11 @@ test('public visibility, forks, unrelated repositories and unsupported events ca
 });
 
 test('eleven bounded children independently check out exact source and retain native stable Rust', () => {
+  assert.deepEqual(Object.keys(childMinutes).sort(), children.map(item => item.key).sort());
   for (const item of children) {
     const text = job(item.key);
     assert.match(text, new RegExp(`^    name: ${item.name}$`, 'mu'));
-    assert.match(text, /^    timeout-minutes: 30$/mu);
+    assertChildMinutes(item, text);
     assert.doesNotMatch(text, /^    (?:if|needs|strategy|environment|defaults):|continue-on-error|secrets\./mu);
     assert.match(text, /actions\/checkout@d23441a48e516b6c34aea4fa41551a30e30af803/u);
     assert.match(text, /submodules: recursive/u);
@@ -167,13 +219,49 @@ test('eleven bounded children independently check out exact source and retain na
   }
 });
 
-test('only self-hosted Rust children install the fixed missing native packages within the original thirty-minute job', () => {
+test("every Rust lane denies dead code and unused imports, runtime-agent's through clippy in its check lane, and every check covers all targets", () => {
+  assert.equal(source.split(`\n${deadCodeComment}  rust:\n`).length, 2);
+  for (const item of children) {
+    const text = job(item.key);
+    const env = text.match(/^    env:\n((?:      .*\n)+)/mu)?.[1];
+    assert.ok(env, `${item.key} env`);
+    if (item.pkg === 'runtime-agent') {
+      // Never a job-level RUSTFLAGS here: Cargo passes it uncapped to the Codex
+      // path crates, and the test step links with lld only while it is unset.
+      assert.doesNotMatch(env, /RUSTFLAGS/u, item.key);
+      continue;
+    }
+    // A job-level variable reaches every Cargo command of the lane, and nothing
+    // else in the lane may set or clear it.
+    assert.ok(env.endsWith(deadCodeFlags), item.key);
+    assert.equal(text.split('RUSTFLAGS').length, 2, item.key);
+  }
+  assert.ok(!job('rust-check-agent').includes('RUSTFLAGS'));
+  for (const item of checks) {
+    const run = step(item.key, 'Check public Rust package').split('        run: |\n')[1];
+    assert.equal(run.split('\n')[0].trim(), item.pkg === 'runtime-agent'
+      ? agentDeadCodeGate : `cargo check --locked --all-targets --manifest-path packages/${item.pkg}/Cargo.toml`);
+  }
+  assert.equal(source.split(' --all-targets ').length - 1, 5);
+  // Clippy runs in runtime-agent's check lane alone, which adds the component
+  // the minimal profile leaves out. Cargo runs clippy-driver only for
+  // runtime-agent's own targets, so the -D flags reach no path dependency.
+  // The component stays the setup step's last line, after the compiler fingerprint.
+  for (const item of children) {
+    const agentCheck = item.name === 'Rust check runtime agent';
+    assert.equal(step(item.key, 'Set up stable Rust').endsWith(`${rustcFingerprint}          rustup component add clippy\n`), agentCheck, item.key);
+    assert.equal(job(item.key).split('clippy').length - 1, agentCheck ? 3 : 0, item.key);
+  }
+  assert.equal(source.split('cargo clippy').length, 2);
+});
+
+test("only self-hosted Rust children install the fixed missing native packages within each child's own job limit", () => {
   assert.equal((source.match(/      - name: Install scoped Rust native prerequisites/g) ?? []).length,11);
   const commands=[];
   for(const item of children){
     const text=job(item.key),install=step(item.key,'Install scoped Rust native prerequisites');
     assert.match(install,/^        if: runner\.environment == 'self-hosted'$/mu);
-    assert.match(install,/^        timeout-minutes: 5$/mu);assert.match(text,/^    timeout-minutes: 30$/mu);
+    assert.match(install,/^        timeout-minutes: 5$/mu);assertChildMinutes(item,text);
     assert.match(install,/^        shell: bash$/mu);assert.match(install,/set -euo pipefail/u);
     assert.match(install,/sudo -n apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update/u);
     assert.match(install,/sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install --yes --no-install-recommends clang lld cmake libcap-dev protobuf-compiler/u);
@@ -190,17 +278,22 @@ test('only self-hosted Rust children install the fixed missing native packages w
   for(const item of aggregates)assert.doesNotMatch(job(item.key),/apt-get|Install scoped Rust native prerequisites/u);
 });
 
-test('the full reviewed seven check and twelve test command lines (not lanes) and working directories are hash-bound', () => {
+test('the full reviewed seven check and twenty-eight test command lines (not lanes) and working directories are hash-bound', () => {
   // Exact normalized command order + working-directory from build.yml at f20002b,
-  // plus the reviewed runtime-agent proxy_retry_budget and read-reference selectors,
+  // plus the reviewed runtime-agent proxy_retry_budget, provider_mcp and read-reference selectors,
   // the proxy_retry_budget runs for the own-AI default and gpt-5.5, and the runtime
   // provider core and service unit tests in the provider check, plus the inert
-  // native_compaction selector for the real proxy's ChatGPT and API-key paths,
-  // plus the complete tunnel-broker suite in its own lane.
+  // native_compaction selector for the real proxy's ChatGPT and API-key paths and
+  // the inert native_images, granted_turns, native_subagents, browser_hand_back, stopped_turn, thread_mode, evidence_retry, reply_draft_stream, page_cards and codex_never_starts_claude selectors,
+  // the inert pages_of_their_own_chats, saved_change_reload, turn_wrap_up, client_timezone and proxy_stream selectors,
+  // the hermetic local-engine turn targets (claude_code_lane, claude_code_supervision and the live suite's own checks in claude_code_live) and
+  // the inert run_instructions target,
+  // plus the complete tunnel-broker suite in its own lane,
+  // and --all-targets instead of --tests in every check lane, runtime-agent's as its clippy dead-code gate.
   // Commands are literal steps, not a matrix/shell fragment that can drop a crate.
   for (const [list, stepName, hash, expectedCount] of [
-    [checks, 'Check public Rust package', '7ab805f6d9f99e7d6cae9fd5ab924ebb4cc3612d07690f954330bbc0f6381608', 7],
-    [suites, 'Run database-free Rust test suite', '244d0ee4c85d0f79f5d96c47acc5fb5fa85e2e2e7c650b2143d0c2f16e55ac80', 12],
+    [checks, 'Check public Rust package', 'ef9a05105379dd87a058da083f0986e022fd73766a1b7b252c2db687c4d05ace', 7],
+    [suites, 'Run database-free Rust test suite', '567722190a795d0e29e957a939bdb46f4f6f98bcc02457c8b83f4b8d0291e065', 28],
   ]) {
     const inventory = list.flatMap(item => {
       const part = step(item.key, stepName);
@@ -219,15 +312,105 @@ test('the full reviewed seven check and twelve test command lines (not lanes) an
     assert.equal(inventory.length, expectedCount);
     assert.equal(createHash('sha256').update(JSON.stringify(inventory)).digest('hex'), hash);
   }
-  assert.equal(children.reduce((sum, item) => sum + (job(item.key).match(/^          cargo (?:check|test) /gmu) ?? []).length, 0), 17);
+  assert.equal(children.reduce((sum, item) => sum + (job(item.key).match(/^          cargo (?:check|clippy|test) /gmu) ?? []).length, 0), 33);
   // The whole tunnel-broker workspace (broker and its types crate), locked like its check lane.
   assert.match(step('rust-test-broker', 'Run database-free Rust test suite'),
     /run: \|\n          cargo test --locked --manifest-path packages\/tunnel-broker\/Cargo.toml\n/u);
   const agent = step('rust-test-agent', 'Run database-free Rust test suite');
-  assert.match(agent, /--no-run\n          cargo test .* --lib --test controller_client --test proxy_retry_budget -- --test-threads=1/u);
+  assert.match(agent, /--no-run\n          cargo test .* --lib --test controller_client --test provider_mcp --test proxy_retry_budget -- --test-threads=1/u);
   assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration codex_read_reference_ -- --test-threads=1\n/u);
   assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration native_compaction:: -- --test-threads=1\n/u);
   assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration native_images:: -- --test-threads=1\n/u);
+  assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration granted_turns:: -- --test-threads=1\n/u);
+  assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration native_subagents:: -- --test-threads=1\n/u);
+  assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration browser_hand_back:: -- --test-threads=1\n/u);
+  assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration stopped_turn:: -- --test-threads=1\n/u);
+  assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration thread_mode:: -- --test-threads=1\n/u);
+  assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration evidence_retry:: -- --test-threads=1\n/u);
+  assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration reply_draft_stream:: -- --test-threads=1\n/u);
+  assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration page_cards:: -- --test-threads=1\n/u);
+  assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration codex_never_starts_claude:: -- --test-threads=1\n/u);
+  assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration pages_of_their_own_chats:: -- --test-threads=1\n/u);
+  assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration saved_change_reload:: -- --test-threads=1\n/u);
+  assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration turn_wrap_up:: -- --test-threads=1\n/u);
+  assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration client_timezone:: -- --test-threads=1\n/u);
+  assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test proxy_integration proxy_stream:: -- --test-threads=1\n/u);
+  // The local-engine turn targets run without a Claude login: the live suite's checks of a real
+  // claude stay ignored, and run only by hand.
+  assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test claude_code_lane --test claude_code_supervision --test claude_code_live -- --test-threads=1\n/u);
+  assert.doesNotMatch(agent, /--ignored|--include-ignored|INSTAFY_CLAUDE_CODE_LIVE/u);
+  assert.match(agent, /cargo test --manifest-path packages\/runtime-agent\/Cargo.toml --test run_instructions\n/u);
+});
+
+// What tests/proxy_integration.rs declares that no filter of the runtime-agent
+// test step selects, each with the reason. Everything else there must match a
+// filter, so a new module or top-level test runs in CI or is named here.
+const proxyIntegrationNotRunInCi = {
+  code_mode_host_support: 'shared with proxy_retry_budget, whose whole run in CI covers its one test',
+  codex_embedded_via_proxy_creates_file: 'its default model (gpt-6.1-sol) needs the code-mode host, which it does not stage; not yet shown to pass with the host built',
+  codex_embedded_retries_after_stream_error: 'its default model (gpt-6.1-sol) needs the code-mode host, which it does not stage; not yet shown to pass with the host built',
+  isolated_tool_workers: "its workers run their tools in Codex's sandbox, which on Linux needs bubblewrap and unprivileged user namespaces; no runtime-agent lane installs bubblewrap or lifts Ubuntu's AppArmor restriction on those namespaces, and it has passed only on macOS",
+  codex_proxy_live_creates_file: 'a live probe: it needs RUN_LIVE_PROXY_TEST=1 and the Codex login of the machine',
+  codex_proxy_live_browser_prompt_simulation: 'a live probe: it needs RUN_LIVE_BROWSER_SIM_TEST=1 and the Codex login of the machine',
+  codex_proxy_live_browser_prompt_direct_codex_client_probe: 'a live probe: it needs RUN_LIVE_BROWSER_DIRECT_PROBE_TEST=1 and the Codex login of the machine',
+  codex_proxy_direct_custom_mcp_server_probe: 'a live probe: it needs RUN_CUSTOM_MCP_DIRECT_PROBE_TEST=1 and the Codex login of the machine',
+  codex_proxy_direct_personal_browser_mcp_probe: 'a live probe: it needs RUN_PERSONAL_BROWSER_MCP_DIRECT_PROBE_TEST=1 and the Codex login of the machine',
+};
+
+test('every proxy_integration module and top-level test runs under a CI filter or is named with why it does not', () => {
+  const lines = step('rust-test-agent', 'Run database-free Rust test suite').split('\n')
+    .filter(line => !line.trim().startsWith('#'));
+  // A cargo test that does not name its targets, or names them by pattern, also
+  // runs proxy_integration unfiltered, live probes included.
+  for (const line of lines.filter(line => line.includes('cargo test'))) {
+    const args = line.split(' -- ')[0].trim().split(/\s+/u);
+    if (args.includes('--no-run')) continue;
+    const message = `${line.trim()}: name each target with --lib or --test <name>`;
+    assert.ok(args.includes('--lib') || args.includes('--test'), message);
+    args.forEach((arg, index) => {
+      assert.doesNotMatch(arg, /^--(?:tests|all-targets|test=)/u, message);
+      if (arg === '--test') assert.match(args[index + 1] ?? '', /^\w+$/u, message);
+    });
+  }
+  // Every line that names proxy_integration, whatever its environment prefix or
+  // argument order, runs that target alone with one filter: an unfiltered run
+  // would also start the live probes.
+  const runs = lines.filter(line => line.includes('proxy_integration'));
+  const form = /^          cargo test --manifest-path packages\/runtime-agent\/Cargo\.toml --test proxy_integration (\S+) -- --test-threads=1$/u;
+  for (const line of runs) {
+    assert.match(line, form, `${line.trim()}: run proxy_integration alone, with one filter, in the form the other lines use`);
+  }
+  const filters = runs.map(line => line.match(form)[1]);
+  assert.ok(filters.length > 0);
+  assert.equal(new Set(filters).size, filters.length);
+  const integration = fs.readFileSync(path.join(root, 'packages/runtime-agent/tests/proxy_integration.rs'), 'utf8');
+  const modules = [...integration.matchAll(/^mod (\w+);$/gmu)].map(match => match[1]);
+  const tests = [...integration.matchAll(/^#\[(?:tokio::)?test\b[^\n]*\n(?:#\[[^\n]*\n)*(?:async )?fn (\w+)/gmu)]
+    .map(match => match[1]);
+  // Every module declaration and test attribute at the top level is one of those.
+  assert.equal(modules.length, (integration.match(/^(?:pub(?:\([^)\n]*\))? )?mod \w+/gmu) ?? []).length);
+  assert.equal(tests.length, (integration.match(/^#\[(?:tokio::)?test\b/gmu) ?? []).length);
+  // libtest runs the tests whose name contains the filter: `module::test` for a
+  // module's tests, its own name for a top-level test.
+  const names = [...modules.map(name => `${name}::`), ...tests];
+  for (const name of names) {
+    const key = name.replace(/::$/u, '');
+    const selected = filters.some(filter => name.includes(filter));
+    const named = Object.hasOwn(proxyIntegrationNotRunInCi, key);
+    assert.ok(selected || named,
+      `${key}: give it a filter line in the runtime-agent test step, or name it in proxyIntegrationNotRunInCi with why`);
+    assert.ok(!(selected && named), `${key} is named in proxyIntegrationNotRunInCi, but a filter runs it: drop one`);
+  }
+  for (const [key, reason] of Object.entries(proxyIntegrationNotRunInCi)) {
+    assert.ok(modules.includes(key) || tests.includes(key), `${key} is no longer in tests/proxy_integration.rs`);
+    assert.match(reason, /^\S[^\n]{9,}$/u, key);
+  }
+  // A filter that selects nothing passes without running a test. Each one names a
+  // module (`module::`) or is part of a top-level test's name: a `module::test`
+  // filter would run part of a module that still counts as unselected above.
+  for (const filter of filters) {
+    assert.ok(names.some(name => name.includes(filter)), `${filter} selects no module (module::) or top-level test`);
+  }
 });
 
 test('test children preserve unfiltered frozen Node20 installation and host-only disk cleanup', () => {
@@ -263,12 +446,28 @@ test('actual runtime-agent Bash defaults only unset flags on self-hosted Linux a
   // harness default (gpt-6-luna).
   const commands = [
     ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--no-run'],
-    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--lib', '--test', 'controller_client', '--test', 'proxy_retry_budget', '--', '--test-threads=1'],
+    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--lib', '--test', 'controller_client', '--test', 'provider_mcp', '--test', 'proxy_retry_budget', '--', '--test-threads=1'],
     ['own-ai-default', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_retry_budget', '--', '--test-threads=1'],
     ['gpt-5.5', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_retry_budget', '--', '--test-threads=1'],
     ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_integration', 'codex_read_reference_', '--', '--test-threads=1'],
     ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_integration', 'native_compaction::', '--', '--test-threads=1'],
     ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_integration', 'native_images::', '--', '--test-threads=1'],
+    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_integration', 'granted_turns::', '--', '--test-threads=1'],
+    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_integration', 'native_subagents::', '--', '--test-threads=1'],
+    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_integration', 'browser_hand_back::', '--', '--test-threads=1'],
+    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_integration', 'stopped_turn::', '--', '--test-threads=1'],
+    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_integration', 'thread_mode::', '--', '--test-threads=1'],
+    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_integration', 'evidence_retry::', '--', '--test-threads=1'],
+    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_integration', 'reply_draft_stream::', '--', '--test-threads=1'],
+    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_integration', 'page_cards::', '--', '--test-threads=1'],
+    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_integration', 'codex_never_starts_claude::', '--', '--test-threads=1'],
+    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_integration', 'pages_of_their_own_chats::', '--', '--test-threads=1'],
+    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_integration', 'saved_change_reload::', '--', '--test-threads=1'],
+    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_integration', 'turn_wrap_up::', '--', '--test-threads=1'],
+    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_integration', 'client_timezone::', '--', '--test-threads=1'],
+    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'proxy_integration', 'proxy_stream::', '--', '--test-threads=1'],
+    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'claude_code_lane', '--test', 'claude_code_supervision', '--test', 'claude_code_live', '--', '--test-threads=1'],
+    ['', 'test', '--manifest-path', 'packages/runtime-agent/Cargo.toml', '--test', 'run_instructions'],
   ];
   const fixture = `cargo() { printf 'CALL\\0%s\\0%s\\0%s\\0' "\${RUSTFLAGS+x}" "\${RUSTFLAGS-}" "\${INSTAFY_TEST_CODEX_MODEL-}"; printf '%s\\0' "$@"; return "\${CARGO_FIXTURE_STATUS:-0}"; }\n`;
   for (const environment of ['self-hosted', 'github-hosted', '', 'unknown']) for (const os of ['Linux', 'macOS', 'Windows', '']) {
@@ -309,11 +508,94 @@ test('runtime-agent tests get a checksum-verified code-mode host and run proxy_r
   }
 });
 
-test('cargo caches cannot cross OS, CPU architecture, crate lane or lockfile inventory', () => {
+test("every Rust child's setup step fingerprints the compiler it installed before either cache step reads it", () => {
+  assert.equal(source.split(`\n${cacheKeyComment}${deadCodeComment}  rust:\n`).length, 2);
+  for (const item of children) {
+    const text = job(item.key), setup = step(item.key, 'Set up stable Rust');
+    // No condition, shell, environment or other key: the step always runs, in
+    // the default shell, so the output exists whenever a cache step reads it.
+    const header = '      - name: Set up stable Rust\n        id: rustc\n        run: |\n';
+    assert.ok(setup.startsWith(header), item.key);
+    const run = runBlock(setup);
+    assert.equal(run, '          rustup toolchain install stable --profile minimal\n          rustup default stable\n'
+      + rustcFingerprint + (item.key === 'rust-check-agent' ? '          rustup component add clippy\n' : ''), item.key);
+    // Only a comment for the next step may follow the commands.
+    assert.match(setup.slice(header.length + run.length), /^(?:\n {6}#.*)*$/u, item.key);
+    // The job's only step id and only step output, read by its two cache keys and nothing else.
+    assert.deepEqual(text.match(/^ *(?:- )?id:.*$/gmu), ['        id: rustc'], item.key);
+    assert.equal(text.split('GITHUB_OUTPUT').length, 2, item.key);
+    assert.deepEqual(text.match(/steps\.[\w.-]+/gu), ['steps.rustc.outputs.fingerprint', 'steps.rustc.outputs.fingerprint'], item.key);
+    // The step that writes the output comes before both steps that read it.
+    const order = ['Set up stable Rust', 'Restore cargo cache without saving', 'Restore cargo cache'].map(name => {
+      assert.equal(text.split(`      - name: ${name}\n`).length, 2, `${item.key}/${name}`);
+      return text.indexOf(`      - name: ${name}\n`);
+    });
+    assert.ok(order[0] < order[1] && order[1] < order[2], item.key);
+  }
+});
+
+test('the actual setup step writes one fingerprint that follows the compiler, and fails rather than leave a key without one', () => {
+  // Ten children share one script; the runtime agent check's adds clippy last.
+  const scripts = new Set(children.map(item => runBlock(step(item.key, 'Set up stable Rust')).replace(/^ {10}/gmu, '')));
+  assert.equal(scripts.size, 2);
+  // rustup and rustc record their calls; rustc prints what the case gives it.
+  // sha256sum prints the case's digest as GNU coreutils does, and nothing
+  // unless its input is exactly the compiler's verbose version.
+  const fixture = `rustup() { printf 'rustup %s\\n' "$*" >&2; }
+rustc() { printf 'rustc %s\\n' "$*" >&2; printf '%s\\n' "$RUSTC_FIXTURE_OUTPUT"; return "$RUSTC_FIXTURE_STATUS"; }
+sha256sum() {
+  if [[ "$(cat)" != "$RUSTC_FIXTURE_OUTPUT" ]]; then return 2; fi
+  if [[ "$SHA256SUM_FIXTURE" == failing ]]; then return 1; fi
+  printf '%s  -\\n' "$SHA256SUM_FIXTURE"
+}
+`;
+  const version = release => `rustc ${release} (0123456789 2026-12-01)\nbinary: rustc\ncommit-hash: 0123456789abcdef0123456789abcdef01234567\n`
+    + `commit-date: 2026-12-01\nhost: x86_64-unknown-linux-gnu\nrelease: ${release}\nLLVM version: 21.1.0`;
+  // What `rustc -vV | sha256sum` prints first: the digest of the text and its final newline.
+  const digest = text => createHash('sha256').update(`${text}\n`).digest('hex');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rust-ci-setup-'));
+  let runs = 0;
+  // GitHub runs a step that names no shell as `bash -e {0}`: errexit without
+  // pipefail, so the lines may not rely on a pipeline to report the compiler.
+  const run = (script, { output = version('1.100.1'), status = 0, sha256sum = digest(output) } = {}) => {
+    const written = path.join(directory, `output-${runs += 1}`);
+    const result = spawnSync('/bin/bash', ['--noprofile', '--norc', '-e', '-c', fixture + script], { timeout: 5000,
+      env: { PATH: '/usr/bin:/bin', GITHUB_OUTPUT: written, RUSTC_FIXTURE_OUTPUT: output, RUSTC_FIXTURE_STATUS: String(status), SHA256SUM_FIXTURE: sha256sum } });
+    return { status: result.status, stdout: result.stdout.toString(), calls: result.stderr.toString(),
+      written: fs.existsSync(written) ? fs.readFileSync(written, 'utf8') : '' };
+  };
+  try {
+    for (const script of scripts) {
+      const installed = 'rustup toolchain install stable --profile minimal\nrustup default stable\nrustc -vV\n';
+      const clippy = script.includes('clippy') ? 'rustup component add clippy\n' : '';
+      const written = ['1.100.0', '1.100.1'].map(release => {
+        const output = version(release), result = run(script, { output });
+        assert.deepEqual(result, { status: 0, stdout: '', calls: installed + clippy, written: `fingerprint=${digest(output).slice(0, 16)}\n` });
+        return result.written;
+      });
+      // A new stable release is another key: one miss, then a save from main.
+      assert.notEqual(written[0], written[1]);
+      // A compiler that fails stops the step there, even after it printed a version.
+      for (const [output, status] of [['', 1], [version('1.100.1'), 101]]) {
+        assert.deepEqual(run(script, { output, status }), { status, stdout: '', calls: installed, written: '' });
+      }
+      // So does a hash that fails or is anything but sixteen hex characters:
+      // without pipefail the pipeline alone would report success.
+      for (const sha256sum of ['failing', '', digest(version('1.100.1')).slice(0, 15), 'sha256sum: error']) {
+        assert.deepEqual(run(script, { sha256sum }), { status: 1, stdout: '', calls: installed, written: '' }, sha256sum);
+      }
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('cargo caches cannot cross OS, CPU architecture, crate lane, lockfile inventory or compiler', () => {
   for (const item of children) {
     for (const name of ['Restore cargo cache', 'Restore cargo cache without saving']) {
       const cache = step(item.key, name);
-      assert.ok(cache.includes(`key: rust-ci-v3-\${{ runner.os }}-\${{ runner.arch }}-${item.label}-\${{ hashFiles('packages/*/Cargo.lock') }}`));
+      // The key is the step's last line and ends with the compiler its job installed.
+      assert.ok(cache.endsWith(`          key: rust-ci-v3-\${{ runner.os }}-\${{ runner.arch }}-${item.label}-\${{ hashFiles('packages/*/Cargo.lock') }}${rustcKeySuffix}\n`));
       // Downloaded crates, the sparse index and git databases only: Cargo
       // re-extracts sources under CARGO_HOME, whose mtimes it does not compare.
       assert.ok(cache.includes('          path: |\n            ~/.cargo/registry/index\n            ~/.cargo/registry/cache\n'
@@ -348,9 +630,12 @@ test('Rust children save cargo caches only from hosted main; self-hosted runs an
 test('the restore-only mitigation preserves every other byte of the reviewed Build workflow', () => {
   assert.equal((source.match(/ -o DPkg::Lock::Timeout=120/g) ?? []).length,11);
   // Start from the bytes before main-only saves and trimmed cargo paths (their
-  // finite inverse is exact), then undo the separately tested cancelled-main
-  // aggregate guards as well.
-  const reviewed = withoutMainOnlyCaches('build.yml', source);
+  // finite inverse is exact) and before the runtime agent's test job got 45
+  // minutes (childMinutes binds every limit), then undo the separately tested
+  // cancelled-main aggregate guards as well.
+  // The compiler fingerprint in the cargo cache keys comes out first, through
+  // its own exact inverse; the setup step and cache key tests above bind it.
+  const reviewed = withoutMainOnlyCaches('build.yml', withoutRustAgentTestBudget('build.yml', withoutCargoCacheCompilerKey('build.yml', source)));
   let normalized = reviewed.replaceAll(aggregateIf, '    if: ${{ always() }}')
     .replaceAll(' -o DPkg::Lock::Timeout=120','').replace(agentLinkerDefault, '');
   for (const item of children) {
@@ -360,14 +645,16 @@ test('the restore-only mitigation preserves every other byte of the reviewed Bui
       hosted.replace("        if: runner.environment == 'github-hosted'\n", ''));
   }
   // Full build.yml at the reviewed combined source 2ef4dde, plus only the reviewed
-  // proxy_retry_budget and read-reference selectors, the code-mode host build, the
+  // proxy_retry_budget, provider_mcp and read-reference selectors, the code-mode host build, the
   // per-model proxy_retry_budget runs, the runtime provider core and service unit
   // tests, CLI git wrapper suite, local author pseudonym key test and inert native
-  // compaction selector, CLI preview check, bound-sites binder, web read (with its offline fixtures), preview picture and web search and link suites, and the tunnel
-  // broker test lane with its Rust tests aggregate entry: retains all functional commands, aggregate
-  // guards, routing, permissions and other jobs.
+  // compaction, granted turn, native subagent, browser hand-back, stopped turn, thread mode, evidence retry, reply draft stream, page card and Codex-never-starts-claude selectors, the pages of their own chats, saved change reload, turn wrap-up, client time zone and proxy stream selectors, the hermetic local-engine turn targets and run_instructions target, CLI preview check, bound-sites binder, web read (with its offline fixtures), preview picture, web search and link, MCP server, login profile and space id path, and account and team, chat and support, agent and diagnostics, preview server and page, bound site check, space setup, research settings and local tunnel suites, and the tunnel
+  // broker test lane with its Rust tests aggregate entry, and the dead-code gate (RUSTFLAGS in every
+  // lane but runtime-agent's, --all-targets in their check lanes, runtime-agent's clippy check with
+  // its clippy component, and its comment): retains all functional commands, aggregate guards,
+  // routing, permissions and other jobs.
   assert.equal(createHash('sha256').update(normalized).digest('hex'),
-    'b13c463c453b3367855654de05759be3a30ae252cd58dec6c15651be38e915e6');
+    '75c31bbf745ec8330481ff5babcafd331a2ea75b9c0e59dfec27cec004b2a0d6');
 });
 
 test('actual inline runner qualification rejects wrong native identity, ambient private env and missing compilers', () => {

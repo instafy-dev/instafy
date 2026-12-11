@@ -9,6 +9,7 @@ import type { BrowserSessionPage } from "./browserSessionPages";
 import { SHARED_BROWSER_HOST_WAIT_TIMEOUT_MS } from "./sharedBrowserHostAttach";
 import { BOOT_BROWSER_RESTARTING_CODE } from "./bootBrowserWait";
 import { useAdaptivePoll } from "../../../runtime/pollingGate";
+import { BrowserTabRefusedError } from "../../../services/runtimeController/browserSession";
 
 const BROWSER_SESSION_POLL_INTERVAL_MS = 2500;
 /**
@@ -24,6 +25,12 @@ export const BROWSER_SESSION_QUIET_POLL_INTERVAL_MS = 15_000;
 export const BROWSER_SESSION_PAGES_REQUEST_TIMEOUT_MS = 10_000;
 /** A capability read that has not answered by then is given up and asked again. */
 export const BROWSER_SESSION_CAPABILITIES_REQUEST_TIMEOUT_MS = 10_000;
+/**
+ * How long a focus on its way keeps the tab it brought forward in front
+ * against reads that began meanwhile: a focus that never answers does not
+ * hold the tab list for longer.
+ */
+export const BROWSER_SESSION_FOCUS_ANSWER_WAIT_MS = 5_000;
 /**
  * How long an open browser may keep answering `browser_host_not_ready` before
  * the hook says it did not start (the same bound as the browser view's own
@@ -60,6 +67,7 @@ function toBrowserSessionPage(
     host: page.host,
     label: page.label,
     title: page.title,
+    ...(page.loading !== undefined ? { loading: page.loading } : {}),
     lastReferencedAt: total - index,
     isActive: page.id === activePageId,
     canGoBack: page.canGoBack,
@@ -68,6 +76,7 @@ function toBrowserSessionPage(
     ...(page.kept ? { kept: true } : {}),
     ...(page.agentTabNumber ? { agentTabNumber: page.agentTabNumber } : {}),
     ...(page.leftover ? { leftover: true } : {}),
+    ...(page.leftByRun ? { leftByRun: page.leftByRun } : {}),
   };
 }
 
@@ -152,9 +161,10 @@ export function useBrowserSessionPages(params: {
   }>({ scopeKey, capabilities: null, resolved: false, retryable: false, unsupported: false });
   const [commandState, setCommandState] = useState<{
     scopeKey: string;
+    pageId: string | null;
     pending: RuntimeBrowserSessionPageCommandAction | null;
     error: string | null;
-  }>({ scopeKey, pending: null, error: null });
+  }>({ scopeKey, pageId: null, pending: null, error: null });
   const preferredActivePageIdRef = useRef<{ scopeKey: string; pageId: string | null }>({
     scopeKey,
     pageId: null,
@@ -177,6 +187,8 @@ export function useBrowserSessionPages(params: {
   const commandGenerationRef = useRef(0);
   const commandPendingRef = useRef<{ scopeKey: string; generation: number } | null>(null);
   const focusGenerationRef = useRef(0);
+  /** When the latest focus asked for left for the browser, while it is on its way; null once it answered. */
+  const focusPendingRef = useRef<number | null>(null);
 
   const pages = pageState.scopeKey === scopeKey ? pageState.pages : [];
   const resolved = pageState.scopeKey === scopeKey ? pageState.resolved : false;
@@ -189,7 +201,9 @@ export function useBrowserSessionPages(params: {
   const capabilitiesUnsupported =
     capabilityState.scopeKey === scopeKey ? capabilityState.unsupported : false;
   const commandPending = commandState.scopeKey === scopeKey ? commandState.pending : null;
-  const commandError = commandState.scopeKey === scopeKey ? commandState.error : null;
+  // A delayed failure from one tab must not mark the address of another invalid.
+  const commandError = commandState.scopeKey === scopeKey &&
+    commandState.pageId === pages.find((page) => page.isActive)?.id ? commandState.error : null;
   // One unbroken run of `browser_host_not_ready` answers for this scope: when
   // it began, and whether it has lasted past the bound. Any page read that
   // succeeds, and any change of scope, ends it. Token and gateway failures
@@ -249,6 +263,11 @@ export function useBrowserSessionPages(params: {
       return inFlight.promise;
     }
 
+    // A focus on its way, or asked for after this read began, is newer than
+    // the read's answer about the tab in front.
+    const focusAtStart = focusGenerationRef.current;
+    const focusPendingAtStart = focusPendingRef.current !== null &&
+      Date.now() - focusPendingRef.current < BROWSER_SESSION_FOCUS_ANSWER_WAIT_MS;
     const request = (async (): Promise<boolean> => {
       let livePages: RuntimeBrowserSessionPage[] | null;
       const abort = new AbortController();
@@ -304,7 +323,17 @@ export function useBrowserSessionPages(params: {
         preferredActivePageIdRef.current.scopeKey === requestScope
           ? preferredActivePageIdRef.current.pageId
           : null;
+      // A read that began before a focus says which tab was in front before
+      // it: the focused tab stays in front until a read after it says
+      // otherwise. Taking it back and forth made the view open a new picture
+      // stream on each flip, until the browser refused one.
+      const focusNewer = focusPendingAtStart || focusGenerationRef.current !== focusAtStart;
+      const focusedPageId = focusNewer && preferredPageId !== null &&
+        livePages.some((page) => page.id === preferredPageId)
+        ? preferredPageId
+        : null;
       const resolvedActivePageId =
+        focusedPageId ??
         livePages.find((page) => page.isActive)?.id ??
         (preferredPageId && livePages.some((page) => page.id === preferredPageId)
           ? preferredPageId
@@ -463,7 +492,7 @@ export function useBrowserSessionPages(params: {
       const requestScope = scopeKey;
       const generation = ++commandGenerationRef.current;
       commandPendingRef.current = { scopeKey: requestScope, generation };
-      setCommandState({ scopeKey: requestScope, pending: params.action, error: null });
+      setCommandState({ scopeKey: requestScope, pageId, pending: params.action, error: null });
       const commandIsCurrent = () =>
         scopeIsCurrent(requestScope) &&
         commandPendingRef.current?.scopeKey === requestScope &&
@@ -483,6 +512,7 @@ export function useBrowserSessionPages(params: {
         if (!commanded) {
           setCommandState({
             scopeKey: requestScope,
+            pageId,
             pending: params.action,
             error: "Shared browser controls are unavailable.",
           });
@@ -495,6 +525,7 @@ export function useBrowserSessionPages(params: {
         }
         setCommandState({
           scopeKey: requestScope,
+          pageId,
           pending: params.action,
           error: error instanceof Error ? error.message : "Shared browser command failed.",
         });
@@ -538,8 +569,13 @@ export function useBrowserSessionPages(params: {
 
       const requestScope = scopeKey;
       const generation = ++focusGenerationRef.current;
+      focusPendingRef.current = Date.now();
       const focusIsCurrent = () =>
         scopeIsCurrent(requestScope) && focusGenerationRef.current === generation;
+      // The browser answered: reads that begin from now on say what it shows.
+      const settle = () => {
+        if (focusGenerationRef.current === generation) focusPendingRef.current = null;
+      };
       preferredActivePageIdRef.current = { scopeKey: requestScope, pageId: trimmedPageId };
       setPageState((current) => ({
         scopeKey: requestScope,
@@ -552,12 +588,16 @@ export function useBrowserSessionPages(params: {
 
       let focused = false;
       try {
-        focused = await controllerClient.browserSessions.focusPage({
-          projectId,
-          browserSessionId,
-          pageId: trimmedPageId,
-          preferRuntimeId,
-        });
+        try {
+          focused = await controllerClient.browserSessions.focusPage({
+            projectId,
+            browserSessionId,
+            pageId: trimmedPageId,
+            preferRuntimeId,
+          });
+        } finally {
+          settle();
+        }
       } catch (error) {
         if (!focusIsCurrent()) {
           return false;
@@ -586,8 +626,9 @@ export function useBrowserSessionPages(params: {
     [browserSessionId, enabled, preferRuntimeId, projectId, refreshAfterMutation, scopeIsCurrent, scopeKey],
   );
 
-  // Keep tab: one of Octo's tabs stays open when its turn ends. Works while
-  // Octo has control, so it is not a page command.
+  // One of Octo's tabs stays open when its turn ends: Take over on that tab
+  // keeps it. Works while Octo has control, so it is not a page command, and
+  // it says nothing when it fails: the take-over goes on either way.
   const keepPage = useCallback(
     async (pageId: string): Promise<boolean> => {
       const trimmedPageId = pageId.trim();
@@ -595,37 +636,61 @@ export function useBrowserSessionPages(params: {
         return false;
       }
       const requestScope = scopeKey;
+      let kept = false;
       try {
-        const kept = await controllerClient.browserSessions.keepPage({
+        kept = await controllerClient.browserSessions.keepPage({
           projectId,
           browserSessionId,
           pageId: trimmedPageId,
           preferRuntimeId,
         });
-        if (scopeIsCurrent(requestScope)) {
-          await refreshAfterMutation().catch(() => false);
-        }
-        return kept;
-      } catch (error) {
-        if (scopeIsCurrent(requestScope)) {
-          setCommandState({
-            scopeKey: requestScope,
-            pending: null,
-            error: error instanceof Error ? error.message : "Keeping the tab failed.",
-          });
-          await refreshAfterMutation().catch(() => false);
-        }
-        return false;
+      } catch {
+        kept = false;
       }
+      if (scopeIsCurrent(requestScope)) {
+        void refreshAfterMutation().catch(() => false);
+      }
+      return kept;
     },
     [browserSessionId, enabled, preferRuntimeId, projectId, refreshAfterMutation, scopeIsCurrent, scopeKey],
   );
+
+  // A chat's own tab: one blank tab, behind the one on screen. Resolves to
+  // its id once the list has been read again, or null when the browser cannot
+  // open one now; a browser that refuses (it is full, or busy with another
+  // task) rejects with its plain reason. It shows nothing itself: the caller
+  // decides what to do.
+  const openPage = useCallback(async (): Promise<string | null> => {
+    if (!enabled || !projectId) {
+      return null;
+    }
+    const requestScope = scopeKey;
+    let opened: string | null = null;
+    try {
+      opened = await controllerClient.browserSessions.openPage({
+        projectId,
+        browserSessionId,
+        preferRuntimeId,
+      });
+    } catch (error) {
+      if (error instanceof BrowserTabRefusedError) throw error;
+      opened = null;
+    }
+    if (!scopeIsCurrent(requestScope)) {
+      return null;
+    }
+    if (opened) {
+      await refreshAfterMutation().catch(() => false);
+    }
+    return opened;
+  }, [browserSessionId, enabled, preferRuntimeId, projectId, refreshAfterMutation, scopeIsCurrent, scopeKey]);
 
   useEffect(() => {
     preferredActivePageIdRef.current = { scopeKey, pageId: null };
     unavailableSuspendedRef.current = { scopeKey, suspended: false };
     commandGenerationRef.current += 1;
     focusGenerationRef.current += 1;
+    focusPendingRef.current = null;
     commandPendingRef.current = null;
     setPageState({ scopeKey, pages: [], resolved: false });
     setCapabilityState({
@@ -635,7 +700,7 @@ export function useBrowserSessionPages(params: {
       retryable: false,
       unsupported: false,
     });
-    setCommandState({ scopeKey, pending: null, error: null });
+    setCommandState({ scopeKey, pageId: null, pending: null, error: null });
     // Each open counts its own run of not-ready answers: closing the browser
     // and opening it again never brings back an earlier one.
     setNotReadyState(null);
@@ -649,6 +714,7 @@ export function useBrowserSessionPages(params: {
         mountedRef.current = false;
         commandGenerationRef.current += 1;
         focusGenerationRef.current += 1;
+        focusPendingRef.current = null;
         commandPendingRef.current = null;
       };
     },
@@ -744,6 +810,7 @@ export function useBrowserSessionPages(params: {
     refresh,
     refreshCapabilities,
     focusPage,
+    openPage,
     keepPage,
     clearCommandError,
     navigatePage,

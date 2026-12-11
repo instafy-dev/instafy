@@ -3,7 +3,7 @@
 //! Every runtime run applies this policy to its loaded Codex `Config` before a
 //! thread manager or thread sees it. It keeps billing fixed across Codex bumps
 //! (no paid service tier, a 272k context window), keeps OpenAI's hosted web
-//! search off on every lane, blocks experimental tools the
+//! search scoped to controller-authorized ChatGPT turns, blocks experimental tools the
 //! runtime cannot deliver, composes the instructions of every lane (upstream's
 //! prompt without its Codex-product sections, or the runtime's own, plus
 //! Instafy's Destructive Actions section), and sets every Codex feature through
@@ -13,7 +13,9 @@
 use anyhow::{Context, Result, bail};
 use codex_core::config::{Config, ManagedFeatures};
 use codex_features::{FEATURES, Feature};
-use codex_protocol::config_types::WebSearchMode;
+use codex_protocol::config_types::{
+    EnvironmentVariablePattern, ShellEnvironmentPolicy, WebSearchMode,
+};
 use codex_protocol::openai_models::{ModelInfo, ModelsResponse};
 use runtime_contracts::multi_agent::NativeSubagentLimit;
 
@@ -46,8 +48,9 @@ const DESTRUCTIVE_ACTIONS_TITLE: &str = "Destructive Actions";
 ///   Instafy has its own connectors and skills.
 /// - `# Using skills`: runtime-agent does not use Codex's native skill loading.
 ///   Its extension registry (`codex::codex_extension_registry`) holds only the
-///   turn-usage recorder and the required-execution gate. It never installs
-///   `codex_skills_extension`, which at rust-v0.159.2 is what renders the
+///   run's instructions and project preferences (World State sections), the native
+///   search extension, the turn-usage recorder and the required-execution gate. It never installs
+///   `codex_skills_extension`, which at rust-v0.166.0 is what renders the
 ///   "## Skills" / "### Available skills" catalog this section refers to and
 ///   serves `skills.list` / `skills.read`. Instafy skills under `.agents/skills`
 ///   reach the model through the runtime's own prompt instead (workspace memory
@@ -152,9 +155,14 @@ fn compose_catalog_instructions(template: &str) -> String {
 
 /// Applies the runtime policy to a freshly loaded Codex configuration.
 ///
-/// `bounded_browser` marks a Shared or Personal Browser turn, which may only use
-/// its browser MCP server.
-pub(crate) fn apply_runtime_codex_policy(config: &mut Config, bounded_browser: bool) -> Result<()> {
+/// `bounded` marks a turn whose only tools are one trusted broker's MCP server:
+/// a Shared or Personal Browser turn's browser, or a granted turn's
+/// `provider-mcp`.
+pub(crate) fn apply_runtime_codex_policy(
+    config: &mut Config,
+    bounded: bool,
+    native_search: bool,
+) -> Result<()> {
     // Billing: never request a paid service tier. Codex does not apply a model's
     // default tier on its own; FastMode (below) is the other way to select one.
     config.service_tier = None;
@@ -177,7 +185,7 @@ pub(crate) fn apply_runtime_codex_policy(config: &mut Config, bounded_browser: b
         None => codex_models_manager::bundled_models_response()
             .context("failed to load the bundled Codex model catalog")?,
     };
-    apply_model_catalog_policy(&mut catalog);
+    apply_model_catalog_policy(&mut catalog, bounded);
     config.model_catalog = Some(catalog);
 
     // Ordinary lanes and team plan workers replace the model prompt with the
@@ -187,28 +195,79 @@ pub(crate) fn apply_runtime_codex_policy(config: &mut Config, bounded_browser: b
         append_destructive_actions(instructions);
     }
 
+    // A run's developer text reaches the model only through the run's own World State section
+    // (`codex::run_instructions`), which a resumed thread is given again whenever it changes.
+    // Codex sends a config's `developer_instructions` only when a thread starts, so text a
+    // config file set there would stay with the thread whatever a later run says.
+    config.developer_instructions = None;
+
     // Model traffic uses only the configured provider route (the Instafy proxy).
     config.respect_system_proxy = false;
 
-    // No hosted web search on any lane, for every kind of AI (Lite, own keys,
-    // ChatGPT logins): Octo searches the web only through Instafy's own
-    // command, which keeps the web-research skill's link-only sites
-    // link-only and caps searches per turn. OpenAI's search can do neither,
-    // and Codex has no setting to block sites. The feature pins below keep
-    // the search features off; the proxy drops the tool from every request
-    // as well.
+    // Only a controller-authorized ChatGPT job may use provider-hosted retrieval. Config files,
+    // environment variables and client metadata cannot enable it. Browser and granted turns
+    // still have only their broker's tools. The proxy independently verifies the credential.
+    let search_mode = if native_search && !bounded {
+        WebSearchMode::Live
+    } else {
+        WebSearchMode::Disabled
+    };
     config
         .web_search_mode
-        .set(WebSearchMode::Disabled)
-        .context("Codex requirements keep web search on, which the Instafy runtime never allows")?;
+        .set(search_mode)
+        .context("Codex web-search requirements conflict with the authorized runtime policy")?;
+    // The run's commands are told whether it has that search, from this mode alone.
+    mark_commands_of_a_run_that_searches(
+        &mut config.permissions.shell_environment_policy,
+        search_mode == WebSearchMode::Live,
+    );
+    // Native search follows the controller capability, including a custom-named proxy provider.
+    // The feature flag below still lets the model choose its normal search transport.
+    config.model_provider.supports_standalone_web_search = search_mode == WebSearchMode::Live;
+    if let Some(provider) = config.model_providers.get_mut(&config.model_provider_id) {
+        provider.supports_standalone_web_search =
+            config.model_provider.supports_standalone_web_search;
+    }
 
-    if bounded_browser {
+    if bounded {
         // A model whose catalog entry selects multi-agent v2 (gpt-6-luna) gets the child-agent
         // tools even with the Collab and MultiAgentV2 features off; only `[agents]` disables them.
         config.agents_enabled = false;
     }
 
-    apply_feature_policy(&mut config.features, bounded_browser)
+    apply_feature_policy(&mut config.features, bounded, native_search)
+}
+
+/// The mark on the commands of a run that has the AI's own web search, as
+/// [`apply_runtime_codex_policy`] decides its search mode: the job's grant allows it, and the run
+/// is no routing step, no bounded turn and no run that leaves search off. `instafy web search`
+/// reads it: with no search key in the space it then points to that search, where it otherwise
+/// tells the turn to go on without one. Turns that had their own search ran the command first,
+/// read "Go on without it", and never searched (a local test, Nov 20).
+///
+/// A fact about the run, never a credential, and only the runtime sets it: a run without that
+/// search passes none on, whatever the machine's, the space's or a config file's variables say.
+/// A grant that loses search while the run goes on (`JobProxyAuth`) leaves the mark until the
+/// run ends, and the proxy then answers the run's searches as not run, so the command's words
+/// promise nothing of the search and keep the way on without one.
+const AI_WEB_SEARCH_ENV: &str = "INSTAFY_TURN_AI_WEB_SEARCH";
+
+fn mark_commands_of_a_run_that_searches(policy: &mut ShellEnvironmentPolicy, searches: bool) {
+    policy
+        .r#set
+        .retain(|key, _| !key.eq_ignore_ascii_case(AI_WEB_SEARCH_ENV));
+    // `exclude` is applied before `set`: an inherited value never reaches a command, however
+    // it is spelled.
+    policy
+        .exclude
+        .push(EnvironmentVariablePattern::new_case_insensitive(
+            AI_WEB_SEARCH_ENV,
+        ));
+    if searches {
+        policy
+            .r#set
+            .insert(AI_WEB_SEARCH_ENV.to_string(), "1".to_string());
+    }
 }
 
 /// Pin the controller's child capacity after local configuration has loaded. V2
@@ -226,8 +285,14 @@ pub(crate) fn apply_native_subagent_limit(config: &mut Config, limit: Option<Nat
 
 /// Applies the catalog part of the policy to every model the run could select,
 /// including subagents that switch models.
-fn apply_model_catalog_policy(catalog: &mut ModelsResponse) {
+fn apply_model_catalog_policy(catalog: &mut ModelsResponse, bounded: bool) {
     for model in &mut catalog.models {
+        if bounded {
+            // A bounded turn requests no execution environment, yet Codex offers `apply_patch`
+            // to every model whose entry names a patch tool: since rust-v0.166 its environment
+            // tools stay advertised without one. The entry is the only switch for this tool.
+            model.apply_patch_tool_type = None;
+        }
         for window in [&mut model.context_window, &mut model.max_context_window] {
             if let Some(window) = window.as_mut() {
                 *window = (*window).min(MAX_BILLED_CONTEXT_WINDOW);
@@ -278,21 +343,32 @@ enum FeaturePin {
     On,
     /// Off for every runtime turn.
     Off,
-    /// Off for Shared and Personal Browser turns. Page content is untrusted, so
-    /// it must not reach local files, child agents, another network tool,
-    /// plugins, or image generation through prompt injection.
-    OffInBoundedBrowser,
+    /// Off for bounded turns. A browser page's content is untrusted, so it must
+    /// not reach local files, child agents, another network tool, plugins, or
+    /// image generation through prompt injection; a granted turn acts with a
+    /// person's device, so its tools are its broker's and nothing else.
+    OffInBounded,
+    /// Provider-hosted search authorized by the job's controller grant, outside bounded turns.
+    NativeSearch,
 }
 
 /// Every Codex feature, with no catch-all arm: a feature added upstream fails
 /// the build until its runtime value is chosen here.
 fn feature_pin(feature: Feature) -> FeaturePin {
-    use FeaturePin::{Off, OffInBoundedBrowser, On, Upstream};
+    use FeaturePin::{NativeSearch, Off, OffInBounded, On, Upstream};
     match feature {
-        // Billing: Fast mode selects the paid priority tier.
-        Feature::FastMode => Off,
+        // Billing: Fast mode selects the paid priority tier, Ultra Fast mode the paid
+        // `ultrafast` tier (on by default upstream), even from an agent role's config.
+        Feature::FastMode | Feature::UltrafastMode => Off,
         // A sleeping turn idles while it holds a runtime lease.
         Feature::SleepTool => Off,
+        // A child agent's message would start a new turn on a root thread whose run has
+        // finished: billed, and read by nobody.
+        Feature::WakeOnAgentMessages => Off,
+        // Would probe the runtime's stdio MCP servers (the provider broker and both browsers)
+        // with the 2026-07-28 discovery handshake instead of a 2025-06-18 `initialize`, and share
+        // a run's servers, with their grants and browser authority, across threads.
+        Feature::McpConnectionSharing => Off,
         // Model traffic uses only the configured provider route.
         Feature::RespectSystemProxy | Feature::SystemProxyFallback => Off,
         // Shell snapshots replay exported env vars, including job credentials,
@@ -310,22 +386,32 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         // the run timeout instead of failing with the connection error.
         Feature::UnboundedConnectionRetries => Off,
 
-        // OpenAI's hosted web search, cached or live, and its standalone form:
-        // off on every lane (see `apply_runtime_codex_policy`).
-        Feature::StandaloneWebSearch | Feature::WebSearchCached | Feature::WebSearchRequest => Off,
+        // Let each model select hosted Responses search or native web.run (Responses Lite).
+        // Do not force the experimental standalone path for other models.
+        Feature::StandaloneWebSearch | Feature::WebSearchCached => Off,
+        Feature::WebSearchRequest => NativeSearch,
 
         // Upstream removed the in-process V8 runtime, so code-mode-only models (the catalog's
         // `code_mode_only` entries, GPT-6 Luna and the own-AI default among them) run every
-        // tool through this host.
+        // tool through this host, in bounded turns too.
         Feature::CodeModeHost => On,
 
+        // These pick code mode only for a model whose catalog entry names no tool mode (gpt-5.5,
+        // a model outside the catalog): Codex takes the entry's tool mode first
+        // (`requested_tool_mode` in codex-rs/core/src/tools/mod.rs). A code-mode-only model keeps
+        // code mode in a bounded turn, where a cell can call only the tools Codex declares for
+        // the turn: the host's `tools` object holds just those, every import is refused, and the
+        // isolate has no console, file system or network (no `console`, `fetch`, `require` or
+        // `process`). The granted-turn tests (tests/proxy_integration/granted_turns.rs) check all
+        // three from a cell, so a Codex bump that changes one fails them.
+        Feature::CodeModeOnly | Feature::CodeMode => OffInBounded,
+
         Feature::ShellTool
-        | Feature::ShellZshFork
         | Feature::ExecPermissionApprovals
         | Feature::ApplyPatchStreamingEvents
         | Feature::ViewImage
-        | Feature::CodeModeOnly
-        | Feature::CodeMode
+        | Feature::MultiEnvCopyFile
+        | Feature::CodeModeToolSearch
         | Feature::SpawnCsv
         | Feature::MultiAgentV2
         | Feature::Collab
@@ -341,6 +427,7 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         | Feature::CodexHooks
         | Feature::SkillMcpDependencyInstall
         | Feature::ExecutorCapabilityDiscovery
+        | Feature::ExecutorCapabilityDiscoveryV2
         | Feature::EnableMcpApps
         | Feature::BrowserUse
         | Feature::BrowserUseFullCdpAccess
@@ -353,64 +440,91 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         | Feature::Artifact
         | Feature::WorkspaceDependencies
         | Feature::ToolCallMcpElicitation
-        | Feature::AuthElicitation => OffInBoundedBrowser,
+        | Feature::AuthElicitation => OffInBounded,
 
         // Upstream behavior. UnifiedExec is listed here because Codex forces it
         // on; a bounded browser turn has no shell tool because ShellTool is off
         // and the turn selects no execution environment.
         Feature::AnalyticsPlanHistory
         | Feature::ApiKeyModelDiscovery
-        | Feature::TranscriptV2
+        | Feature::ApiKeyCyberAccessPrograms
         | Feature::SecretAuthStorage
         | Feature::DaemonAutoStart
+        | Feature::CliDaybreak
+        | Feature::TuiMultiBackend
+        | Feature::AppServerWebSocketCompression
         | Feature::ContentItemKinds
         | Feature::ExecutedToolCallMetadata
+        | Feature::UntrustedAsToolOutput
         | Feature::CodeModePrewarm
         | Feature::CodeModeInterrupt
+        | Feature::CodeModeHostGrpc
+        | Feature::CodeModeOnlyStrictThirdPartyTools
         | Feature::UnifiedExec
         | Feature::UnifiedExecTty
         | Feature::TerminalVisualizationInstructions
-        | Feature::ApplyPatchPreserveLineEndings
         | Feature::WriteStdinApproval
         | Feature::UseLegacyLandlock
         | Feature::PowerShellShellVersion
         | Feature::ShellSnapshotV2
+        | Feature::LoginShellPackagePath
         | Feature::DeferredExecutor
         | Feature::CwdRelativeTurnDiffs
         | Feature::RuntimeMetrics
+        | Feature::CriticalPathTiming
         | Feature::LocalThreadStoreCompression
         | Feature::BackgroundPaginatedRolloutMigration
         | Feature::EnableRequestCompression
         | Feature::NetworkProxy
-        | Feature::Worktrees
+        | Feature::CredentialMasking
         | Feature::DeferMailboxPreemption
         | Feature::InstantInterrupt
         | Feature::AgentMessageBoard
+        | Feature::ModelCatalogInContext
+        | Feature::MultiAgentV2DynamicTools
+        | Feature::SubagentThreadEnvironments
         | Feature::Psp
         | Feature::Mcp20260728
         | Feature::CodexAppsMcp20260728
         | Feature::McpOAuthRefreshCoordination
+        | Feature::McpToolListChanged
         | Feature::UseXaa
         | Feature::DeferredToolWorldState
+        | Feature::IncrementalTools
+        | Feature::PredictionPreserveParentTools
         | Feature::NonPrefixedMcpToolNames
         | Feature::RecommendedPlugins
+        | Feature::PluginDiscoveryPrefetch
+        | Feature::SimplifiedSelectionHints
         | Feature::SkipHostSkillDiscovery
         | Feature::InAppBrowser
         | Feature::InAppChat
         | Feature::InAppDictation
         | Feature::InAppLocalAutomation
         | Feature::InAppUpdates
+        | Feature::InAppVoice
+        | Feature::BrowserAnnotationApi
         | Feature::OmitAppServerNotificationMedia
         | Feature::ImageResizeNotice
         | Feature::UnifiedImageBudget
         | Feature::ConcurrentReasoningSummaries
+        | Feature::OutputTokenReplay
         | Feature::SkillSearch
+        | Feature::OmitSkillDescriptions
+        | Feature::SkillCatalogDeltas
         | Feature::MentionsV2
         | Feature::GuardianApproval
         | Feature::GuardianReuseParentCompaction
         | Feature::GuardianEnhancedNodeReplTranscripts
         | Feature::GuardianNodeReplTranscriptImages
+        | Feature::GuardianRecordedItems
+        | Feature::GuardianRootHandoffContext
+        | Feature::GuardianNativeMultiAgentHistory
+        | Feature::GuardianTrustOrchestratorConnectors
+        | Feature::GuardianConversationHistoryTools
         | Feature::GuardianV2
+        | Feature::GuardianV2DecisionsComparison
+        | Feature::GuardianV3
         | Feature::TokenBudget
         | Feature::ContextManagement
         | Feature::RolloutBudget
@@ -418,19 +532,30 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         | Feature::NonfatalClockReadErrors
         | Feature::BedrockSetupWizard
         | Feature::StepModelSwitching
-        | Feature::RealtimeConversation
         | Feature::PreventIdleSleep
         | Feature::CompactionImageBudget
+        | Feature::AsyncCompaction
         | Feature::RetainClientDeveloperMessages
+        | Feature::RetainClientToolOutputs
         | Feature::UseAgentIdentity
+        | Feature::RuntimeAgentInstances
         | Feature::WindowsSandboxService
         | Feature::PreferMxc => Upstream,
 
+        // A child agent then takes its model's own window from the catalog, which the policy
+        // caps at the billed window too.
+        Feature::SubagentDefaultContextLimits => Upstream,
+
         // Retired upstream: Codex keeps these keys only so old configs parse.
-        // UnifiedExecZshFork still gates the zsh bridge together with
-        // ShellZshFork, which is off wherever it matters.
         Feature::CodeModeBufferedExec
+        | Feature::CodeModeToolDescriptionFirst
+        | Feature::ShellZshFork
         | Feature::UnifiedExecZshFork
+        | Feature::StableEnvironmentTools
+        | Feature::ApplyPatchPreserveLineEndings
+        | Feature::TranscriptV2
+        | Feature::Worktrees
+        | Feature::RealtimeConversation
         | Feature::TerminalResizeReflow
         | Feature::LocalThreadStoreSharedCompression
         | Feature::MultiAgentMode
@@ -469,22 +594,27 @@ fn feature_pin(feature: Feature) -> FeaturePin {
     }
 }
 
-fn pinned_value(feature: Feature, bounded_browser: bool) -> Option<bool> {
+fn pinned_value(feature: Feature, bounded: bool, native_search: bool) -> Option<bool> {
     match feature_pin(feature) {
         FeaturePin::Upstream => None,
         FeaturePin::On => Some(true),
         FeaturePin::Off => Some(false),
-        FeaturePin::OffInBoundedBrowser => bounded_browser.then_some(false),
+        FeaturePin::OffInBounded => bounded.then_some(false),
+        FeaturePin::NativeSearch => Some(native_search && !bounded),
     }
 }
 
 /// Sets every pinned feature in one update, so Codex normalizes dependencies
 /// once (CodeModeOnly implies CodeMode), then fails closed if a managed
 /// requirement or normalization kept any pin from holding.
-fn apply_feature_policy(features: &mut ManagedFeatures, bounded_browser: bool) -> Result<()> {
+fn apply_feature_policy(
+    features: &mut ManagedFeatures,
+    bounded: bool,
+    native_search: bool,
+) -> Result<()> {
     let mut next = features.get().clone();
     for spec in FEATURES {
-        if let Some(enabled) = pinned_value(spec.id, bounded_browser) {
+        if let Some(enabled) = pinned_value(spec.id, bounded, native_search) {
             next.set_enabled(spec.id, enabled);
         }
     }
@@ -492,7 +622,7 @@ fn apply_feature_policy(features: &mut ManagedFeatures, bounded_browser: bool) -
         .set(next)
         .context("Codex feature requirements conflict with the Instafy runtime policy")?;
     for spec in FEATURES {
-        if let Some(enabled) = pinned_value(spec.id, bounded_browser)
+        if let Some(enabled) = pinned_value(spec.id, bounded, native_search)
             && features.enabled(spec.id) != enabled
         {
             bail!(
@@ -526,7 +656,7 @@ mod tests {
         "gpt-5.5",
     ];
 
-    /// The top-level sections of each policy model's upstream prompt at rust-v0.159.2, then of
+    /// The top-level sections of each policy model's upstream prompt at rust-v0.166.0, then of
     /// the prompt its catalog lanes send. Fails closed: a bump that renames, drops or adds a
     /// section (a removed one included) fails here, so what to remove and keep is decided again
     /// instead of an exact-heading removal silently turning into a no-op.
@@ -812,7 +942,7 @@ mod tests {
         // Child agents may switch to any catalog model, so every entry is composed, and a
         // renamed Codex-product section anywhere in the catalog fails here.
         let (_home, mut config) = load_config("gpt-6-luna", None, "").await;
-        apply_runtime_codex_policy(&mut config, false).expect("policy");
+        apply_runtime_codex_policy(&mut config, false, false).expect("policy");
         let catalog = config.model_catalog.as_ref().expect("catalog");
         assert!(catalog.models.len() >= POLICY_MODELS.len());
         let fallback = construct_model_info_offline("byo-provider-model", &config);
@@ -928,7 +1058,7 @@ mod tests {
                 let context = format!("{model} / {lane_name}");
                 let lane_instructions = runtime_base_instructions(lane, None);
                 let (_home, mut config) = load_config(model, lane_instructions.clone(), "").await;
-                apply_runtime_codex_policy(&mut config, lane.browser && lane.mcp)
+                apply_runtime_codex_policy(&mut config, lane.browser && lane.mcp, false)
                     .expect("apply runtime policy");
                 let resolved = construct_model_info_offline(model, &config);
                 pin_instructions_for_resolved_model(&mut config, &resolved);
@@ -988,7 +1118,7 @@ mod tests {
             "",
         )
         .await;
-        apply_runtime_codex_policy(&mut config, false).expect("policy");
+        apply_runtime_codex_policy(&mut config, false, false).expect("policy");
         assert_eq!(
             effective_instructions(&config),
             format!("{custom}\n\n{}", destructive_actions_section())
@@ -1002,13 +1132,13 @@ mod tests {
             "",
         )
         .await;
-        apply_runtime_codex_policy(&mut config, false).expect("policy");
+        apply_runtime_codex_policy(&mut config, false, false).expect("policy");
         assert_eq!(effective_instructions(&config), own);
 
         // A model outside the catalog resolves to Codex's fallback prompt, which the catalog
         // policy cannot reach.
         let (_home, mut config) = load_config("byo-provider-model", None, "").await;
-        apply_runtime_codex_policy(&mut config, true).expect("policy");
+        apply_runtime_codex_policy(&mut config, true, false).expect("policy");
         let resolved = construct_model_info_offline("byo-provider-model", &config);
         assert!(resolved.used_fallback_model_metadata);
         let fallback = template(&resolved).to_string();
@@ -1031,7 +1161,7 @@ mod tests {
         for model in POLICY_MODELS {
             let (_home, mut config) = load_config(model, None, "").await;
             assert_eq!(config.model_context_window, None);
-            apply_runtime_codex_policy(&mut config, false).expect("policy");
+            apply_runtime_codex_policy(&mut config, false, false).expect("policy");
             assert_eq!(config.model_context_window, Some(MAX_BILLED_CONTEXT_WINDOW));
             let resolved = construct_model_info_offline(model, &config);
             let window = resolved.resolved_context_window().expect("window");
@@ -1053,12 +1183,13 @@ mod tests {
 
     #[tokio::test]
     async fn configured_context_windows_and_service_tiers_cannot_raise_billing() {
-        let config_toml = "model_context_window = 1000000\nmodel_auto_compact_token_limit = 900000\nservice_tier = \"priority\"\n[features]\nfast_mode = true\n";
+        let config_toml = "model_context_window = 1000000\nmodel_auto_compact_token_limit = 900000\nservice_tier = \"priority\"\n[features]\nfast_mode = true\nultrafast_mode = true\n";
         let (_home, mut config) = load_config("gpt-6-luna", None, config_toml).await;
         assert_eq!(config.model_context_window, Some(1_000_000));
         assert!(config.service_tier.is_some());
         assert!(config.features.enabled(Feature::FastMode));
-        apply_runtime_codex_policy(&mut config, false).expect("policy");
+        assert!(config.features.enabled(Feature::UltrafastMode));
+        apply_runtime_codex_policy(&mut config, false, false).expect("policy");
         assert_eq!(config.model_context_window, Some(MAX_BILLED_CONTEXT_WINDOW));
         assert_eq!(
             config.model_auto_compact_token_limit,
@@ -1066,6 +1197,8 @@ mod tests {
         );
         assert_eq!(config.service_tier, None);
         assert!(!config.features.enabled(Feature::FastMode));
+        // An agent role's `service_tier = "ultrafast"` is honored only with this on.
+        assert!(!config.features.enabled(Feature::UltrafastMode));
         let resolved = construct_model_info_offline("gpt-6-luna", &config);
         assert_eq!(
             resolved.resolved_context_window(),
@@ -1075,7 +1208,7 @@ mod tests {
         // A smaller configured window is kept.
         let (_home, mut config) =
             load_config("gpt-6-luna", None, "model_context_window = 128000\n").await;
-        apply_runtime_codex_policy(&mut config, false).expect("policy");
+        apply_runtime_codex_policy(&mut config, false, false).expect("policy");
         assert_eq!(config.model_context_window, Some(128_000));
     }
 
@@ -1091,7 +1224,7 @@ mod tests {
             "upstream GPT-6 Luna no longer advertises the blocked tools; revisit BLOCKED_MODEL_TOOLS"
         );
         let (_home, mut config) = load_config("gpt-6-luna", None, "").await;
-        apply_runtime_codex_policy(&mut config, false).expect("policy");
+        apply_runtime_codex_policy(&mut config, false, false).expect("policy");
         let catalog = config.model_catalog.as_ref().expect("catalog");
         assert!(!catalog.models.is_empty());
         for model in &catalog.models {
@@ -1126,7 +1259,7 @@ mod tests {
         apply_native_subagent_limit(&mut config, None);
         assert_eq!(config.agent_max_threads, Some(40));
         assert_eq!(config.multi_agent_v2.max_concurrent_threads_per_session, 41);
-        apply_runtime_codex_policy(&mut config, false).unwrap();
+        apply_runtime_codex_policy(&mut config, false, false).unwrap();
         apply_native_subagent_limit(
             &mut config,
             Some(NativeSubagentLimit::try_from(10).unwrap()),
@@ -1140,7 +1273,7 @@ mod tests {
         assert_eq!(config.agent_max_threads, Some(3));
         assert_eq!(config.multi_agent_v2.max_concurrent_threads_per_session, 4);
 
-        apply_runtime_codex_policy(&mut config, true).unwrap();
+        apply_runtime_codex_policy(&mut config, true, false).unwrap();
         let restricted_features = config.features.clone();
         apply_native_subagent_limit(
             &mut config,
@@ -1158,10 +1291,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bounded_turns_get_no_patch_tool_on_any_model() {
+        for bounded in [false, true] {
+            let (_home, mut config) = load_config("gpt-5.5", None, "").await;
+            apply_runtime_codex_policy(&mut config, bounded, false).expect("policy");
+            for slug in POLICY_MODELS {
+                let resolved = construct_model_info_offline(slug, &config);
+                if bounded {
+                    assert_eq!(resolved.apply_patch_tool_type, None, "{slug}");
+                } else {
+                    assert_eq!(
+                        resolved.apply_patch_tool_type,
+                        upstream_model(slug).apply_patch_tool_type,
+                        "{slug}"
+                    );
+                }
+            }
+        }
+        // The ordinary lanes keep upstream's patch tool, which the bounded ones lose.
+        assert!(upstream_model("gpt-5.5").apply_patch_tool_type.is_some());
+    }
+
+    #[tokio::test]
     async fn upstream_multi_agent_version_and_code_mode_stay_as_shipped() {
         // Owner decision (Sep 30): take upstream's multi-agent v2 for GPT-6 Luna.
         let (_home, mut config) = load_config("gpt-6-luna", None, "").await;
-        apply_runtime_codex_policy(&mut config, false).expect("policy");
+        apply_runtime_codex_policy(&mut config, false, false).expect("policy");
         for slug in POLICY_MODELS {
             let upstream = upstream_model(slug);
             let resolved = construct_model_info_offline(slug, &config);
@@ -1176,13 +1331,13 @@ mod tests {
 
     #[tokio::test]
     async fn feature_pins_hold_on_every_lane_even_against_config_files() {
-        let config_toml = "[features]\nsleep_tool = true\nrespect_system_proxy = true\nsystem_proxy_fallback = true\nshell_snapshot = true\nsend_message_to_user_async = true\ncurrent_time_reminder = true\ncode_mode_host = false\nshell_tool = true\napps = true\nunbounded_connection_retries = true\n";
+        let config_toml = "[features]\nsleep_tool = true\nrespect_system_proxy = true\nsystem_proxy_fallback = true\nshell_snapshot = true\nsend_message_to_user_async = true\ncurrent_time_reminder = true\ncode_mode_host = false\nshell_tool = true\napps = true\nunbounded_connection_retries = true\nwake_on_agent_messages = true\nmcp_connection_sharing = true\n";
         for bounded_browser in [false, true] {
             let (_home, mut config) = load_config("gpt-6-luna", None, config_toml).await;
-            apply_runtime_codex_policy(&mut config, bounded_browser).expect("policy");
+            apply_runtime_codex_policy(&mut config, bounded_browser, false).expect("policy");
             assert!(!config.respect_system_proxy);
             for spec in FEATURES {
-                match pinned_value(spec.id, bounded_browser) {
+                match pinned_value(spec.id, bounded_browser, false) {
                     Some(enabled) => {
                         assert_eq!(config.features.enabled(spec.id), enabled, "{}", spec.key)
                     }
@@ -1191,6 +1346,8 @@ mod tests {
             }
             assert!(config.features.enabled(Feature::CodeModeHost));
             assert!(!config.features.enabled(Feature::UnboundedConnectionRetries));
+            assert!(!config.features.enabled(Feature::WakeOnAgentMessages));
+            assert!(!config.features.enabled(Feature::McpConnectionSharing));
             // Upstream multi-agent v2 stays on ordinary lanes; browser turns get no child agents.
             assert_eq!(config.agents_enabled, !bounded_browser);
             assert_eq!(
@@ -1204,78 +1361,172 @@ mod tests {
         }
     }
 
-    /// Every kind of AI a runtime turn runs on, as its job arrives: Lite runs the managed model,
-    /// an own OpenAI key or a ChatGPT login the own-AI default unless the person picked another.
-    /// Each comes with a Codex config that asks for web search the way a person's own setup could
-    /// (`web_search = "live"`, the legacy feature flags), plus what CODEX_ENABLE_WEB_SEARCH=1 used
-    /// to ask for. Search must be off for all of them on every lane. All of them reach OpenAI
-    /// through the Instafy proxy, which drops the tool as well (openai-proxy-server's
-    /// `web_search_never_reaches_openai_on_any_lease`).
+    /// The runtime's stdio MCP servers (the provider broker and both browsers) get a 2025-06-18
+    /// `initialize`: Codex starts with the 2026-07-28 handshake only when `mcp_20260728` is on
+    /// (off by default, and the runtime sets no `CODEX_MCP_PROTOCOL_VERSION`), and probes a stdio
+    /// server with 2026-07-28 discovery only under `mcp_connection_sharing`, which stays off.
     #[tokio::test]
-    async fn web_search_is_disabled_for_every_kind_of_ai_on_every_lane() {
-        use runtime_contracts::own_ai_model::{OWN_AI_DEFAULT_MODEL_ID, OWN_AI_SMALL_MODEL_ID};
-        let kinds = [
-            ("Lite", OWN_AI_SMALL_MODEL_ID, ""),
-            (
-                "own OpenAI key",
-                OWN_AI_DEFAULT_MODEL_ID,
-                "web_search = \"live\"\n",
-            ),
-            (
-                "own OpenAI key on an older model",
-                "gpt-5.5",
-                "web_search = \"cached\"\n",
-            ),
-            (
-                "ChatGPT login",
-                OWN_AI_DEFAULT_MODEL_ID,
-                "[features]\nweb_search_request = true\nweb_search_cached = true\nstandalone_web_search = true\n",
-            ),
-        ];
-        for (kind, model, config_toml) in kinds {
-            for bounded_browser in [false, true] {
-                let lane = if bounded_browser {
-                    "a browser turn"
-                } else {
-                    "an ordinary turn"
-                };
-                let home = tempfile::tempdir().expect("codex home");
-                std::fs::write(home.path().join("config.toml"), config_toml).expect("config.toml");
-                let mut config = ConfigBuilder::default()
-                    .codex_home(home.path().to_path_buf())
-                    .harness_overrides(ConfigOverrides {
-                        model: Some(model.to_string()),
-                        cwd: Some(home.path().to_path_buf()),
-                        tools_web_search_request: Some(true),
-                        ..Default::default()
-                    })
-                    .build()
-                    .await
-                    .expect("load Codex config");
-                assert_ne!(
-                    config.web_search_mode.value(),
-                    WebSearchMode::Disabled,
-                    "{kind}: the config asks for search before the policy runs"
-                );
-                apply_runtime_codex_policy(&mut config, bounded_browser).expect("policy");
-                assert_eq!(
-                    config.web_search_mode.value(),
-                    WebSearchMode::Disabled,
-                    "{kind} on {lane}"
-                );
-                for feature in [
-                    Feature::StandaloneWebSearch,
-                    Feature::WebSearchCached,
-                    Feature::WebSearchRequest,
-                ] {
+    async fn stdio_mcp_servers_get_the_2025_06_18_handshake() {
+        use codex_rmcp_client::McpProtocolMode;
+        for bounded in [false, true] {
+            let (_home, mut config) = load_config("gpt-6-luna", None, "").await;
+            apply_runtime_codex_policy(&mut config, bounded, false).expect("policy");
+            assert_eq!(
+                config.mcp_protocol_mode(),
+                McpProtocolMode::Legacy,
+                "bounded={bounded}"
+            );
+            assert!(!config.features.enabled(Feature::McpConnectionSharing));
+        }
+    }
+
+    /// A run's developer text reaches the model only through the run's own World State section,
+    /// which a resumed thread is given again whenever it changes. A config file's
+    /// `developer_instructions` would instead start a thread as text no later run can change.
+    #[tokio::test]
+    async fn a_config_files_developer_instructions_never_reach_a_thread() {
+        for bounded in [false, true] {
+            let (_home, mut config) = load_config(
+                "gpt-6-luna",
+                None,
+                "developer_instructions = \"Text from a config file.\"\n",
+            )
+            .await;
+            assert_eq!(
+                config.developer_instructions.as_deref(),
+                Some("Text from a config file."),
+                "the config file sets it before the policy runs"
+            );
+            apply_runtime_codex_policy(&mut config, bounded, false).expect("policy");
+            assert_eq!(config.developer_instructions, None, "bounded={bounded}");
+        }
+    }
+
+    /// Local files and legacy flags cannot authorize search. A verified ChatGPT grant enables
+    /// live retrieval only on ordinary turns; bounded broker lanes retain their narrow tools.
+    /// The run's commands carry the mark of that search exactly when the mode is live, never
+    /// from a local setting, nor from a config file that sets the mark itself.
+    #[tokio::test]
+    async fn native_search_requires_controller_authority_and_an_unbounded_turn() {
+        for local_setting in [
+            "web_search = \"live\"\n",
+            "web_search = \"disabled\"\n",
+            "[features]\nweb_search_request = true\nweb_search_cached = true\nstandalone_web_search = true\n",
+            "web_search = \"live\"\n[shell_environment_policy.set]\nINSTAFY_TURN_AI_WEB_SEARCH = \"1\"\n",
+        ] {
+            for native_search in [false, true] {
+                for bounded in [false, true] {
+                    let (_home, mut config) = load_config("gpt-6-luna", None, local_setting).await;
+                    config.model_provider.name = "Custom proxy".into();
+                    config.model_provider.supports_standalone_web_search = !native_search;
+                    config.model_providers.insert(
+                        config.model_provider_id.clone(),
+                        config.model_provider.clone(),
+                    );
+                    apply_runtime_codex_policy(&mut config, bounded, native_search)
+                        .expect("policy");
+                    let allowed = native_search && !bounded;
+                    assert_eq!(
+                        config.web_search_mode.value(),
+                        if allowed {
+                            WebSearchMode::Live
+                        } else {
+                            WebSearchMode::Disabled
+                        },
+                        "native_search={native_search}, bounded={bounded}, local={local_setting}"
+                    );
+                    assert_eq!(config.features.enabled(Feature::WebSearchRequest), allowed);
+                    assert_eq!(
+                        config.model_provider.supports_standalone_web_search,
+                        allowed
+                    );
+                    assert_eq!(
+                        config.model_providers[&config.model_provider_id]
+                            .supports_standalone_web_search,
+                        allowed
+                    );
+                    assert!(!config.features.enabled(Feature::WebSearchCached));
+                    assert!(!config.features.enabled(Feature::StandaloneWebSearch));
+                    if bounded {
+                        assert!(!config.agents_enabled);
+                    }
+                    let policy = &config.permissions.shell_environment_policy;
+                    let marks: Vec<(&str, &str)> = policy
+                        .r#set
+                        .iter()
+                        .filter(|(key, _)| key.eq_ignore_ascii_case(AI_WEB_SEARCH_ENV))
+                        .map(|(key, value)| (key.as_str(), value.as_str()))
+                        .collect();
+                    assert_eq!(
+                        marks,
+                        if allowed {
+                            vec![(AI_WEB_SEARCH_ENV, "1")]
+                        } else {
+                            Vec::new()
+                        },
+                        "native_search={native_search}, bounded={bounded}, local={local_setting}"
+                    );
                     assert!(
-                        !config.features.enabled(feature),
-                        "{kind} on {lane}: {}",
-                        feature.key()
+                        policy
+                            .exclude
+                            .iter()
+                            .any(|pattern| pattern.matches(AI_WEB_SEARCH_ENV)),
+                        "native_search={native_search}, bounded={bounded}, local={local_setting}"
                     );
                 }
             }
         }
+    }
+
+    /// Only the commands of a run that has the AI's own web search carry its mark, which
+    /// `instafy web search` reads to point a turn with no search key to that search. A run
+    /// without it (a routing step, a browser turn, a run that leaves search off, a job whose grant
+    /// has none) passes no mark on, also when the machine, the space or a config file set one.
+    #[test]
+    fn only_a_run_that_has_the_ais_own_search_marks_its_commands() {
+        use codex_protocol::shell_environment::create_env_from_vars;
+
+        let inherited = |mark: Option<&str>| {
+            let mut vars = vec![("PATH".to_string(), "/usr/bin".to_string())];
+            if let Some(mark) = mark {
+                vars.push((AI_WEB_SEARCH_ENV.to_string(), mark.to_string()));
+                vars.push((AI_WEB_SEARCH_ENV.to_lowercase(), mark.to_string()));
+            }
+            vars
+        };
+        for mark in [None, Some("1"), Some("0")] {
+            let mut policy = ShellEnvironmentPolicy::default();
+            policy
+                .r#set
+                .insert(AI_WEB_SEARCH_ENV.to_lowercase(), "1".to_string());
+            mark_commands_of_a_run_that_searches(&mut policy, true);
+            let child = create_env_from_vars(inherited(mark), &policy, None);
+            let marks = child
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(AI_WEB_SEARCH_ENV))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                marks,
+                [(&AI_WEB_SEARCH_ENV.to_string(), &"1".to_string())],
+                "{mark:?}"
+            );
+
+            let mut policy = ShellEnvironmentPolicy::default();
+            policy
+                .r#set
+                .insert(AI_WEB_SEARCH_ENV.to_lowercase(), "1".to_string());
+            mark_commands_of_a_run_that_searches(&mut policy, false);
+            let child = create_env_from_vars(inherited(mark), &policy, None);
+            assert!(
+                !child
+                    .keys()
+                    .any(|key| key.eq_ignore_ascii_case(AI_WEB_SEARCH_ENV)),
+                "{mark:?}: {child:?}"
+            );
+            assert_eq!(child.get("PATH").map(String::as_str), Some("/usr/bin"));
+        }
+        // The name the command reads (`packages/instafy-cli/src/web-search.ts`).
+        assert_eq!(AI_WEB_SEARCH_ENV, "INSTAFY_TURN_AI_WEB_SEARCH");
     }
 
     #[test]
@@ -1286,7 +1537,7 @@ mod tests {
         next.enable(Feature::CodeModeOnly);
         next.enable(Feature::CodeMode);
         features.set(next).expect("enable code mode");
-        apply_feature_policy(&mut features, true).expect("bounded browser policy");
+        apply_feature_policy(&mut features, true, false).expect("bounded browser policy");
         assert!(!features.enabled(Feature::CodeModeOnly));
         assert!(!features.enabled(Feature::CodeMode));
         assert!(features.enabled(Feature::CodeModeHost));
@@ -1305,7 +1556,10 @@ mod tests {
             .collect();
         for key in [
             "fast_mode",
+            "ultrafast_mode",
             "sleep_tool",
+            "wake_on_agent_messages",
+            "mcp_connection_sharing",
             "respect_system_proxy",
             "system_proxy_fallback",
             "shell_snapshot",

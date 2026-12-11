@@ -148,6 +148,33 @@ describe("Shared modal reconnects", () => {
     expect(document.querySelector('[data-testid="browser-session-error-retry"]')?.textContent).toBe("Try again");
   });
 
+  // Studio opens the browser by itself for a card and leaves the person in
+  // Chat. The roster that picks this person's viewer connects only while the
+  // view is on screen, so a view opened off screen does not give up on it:
+  // it stays opening, and the card's turn goes on, until the person looks.
+  it("waits for the roster only while the view is on screen", async () => {
+    const kinds: Array<string | null> = [];
+    const view = (shown: boolean) => (
+      <BrowserSessionModal isOpen onOpenChange={vi.fn()} projectId={projectId} currentUserId="user-1"
+        preferRuntimeId={null} resumeRuntimeId={sessionId} presentation="docked" fillContainer canControlBrowser
+        transportActive={shown} onViewStateChange={(kind) => { kinds.push(kind); }}
+        sharedBrowserCapabilitiesResolved sharedBrowserCapabilitiesAvailable
+        sharedBrowserViewerKind="rfb" sharedBrowserAvailableViewerKinds={["rfb"]} />
+    );
+    // Opened with the person in Chat.
+    await act(async () => { root.render(view(false)); });
+    await advance(SHARED_BROWSER_VIEWER_WAIT_TIMEOUT_MS + 5_000);
+    expect(kinds.length).toBeGreaterThan(0);
+    expect(kinds).not.toContain("failed");
+    // On screen, the wait is bounded as before.
+    await act(async () => { root.render(view(true)); });
+    await advance(SHARED_BROWSER_VIEWER_WAIT_TIMEOUT_MS - 1_000);
+    expect(kinds).not.toContain("failed");
+    await advance(1_500);
+    expect(kinds.at(-1)).toBe("failed");
+    expect(document.querySelector("[data-debug-reason]")?.getAttribute("data-debug-reason")).toBe(SHARED_BROWSER_VIEWER_WAIT_REASON);
+  });
+
   const reconnecting = () => document.querySelector('[data-testid="browser-session-reconnecting"]') !== null;
   const retryShown = () => document.querySelector('[data-testid="browser-session-error-retry"]') !== null;
 
@@ -161,7 +188,8 @@ describe("Shared modal reconnects", () => {
     const url = latest().wsUrl;
     mocks.fetchStatus.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve({ runtimes: [session] }), 400)));
     await act(async () => { latest().onDisconnected({ connected: true, reason: "WebSocket closed (1006)" }); });
-    expect(reconnecting()).toBe(true);
+    // The note waits for the grace period; this picture is back before it.
+    expect(reconnecting()).toBe(false);
     await advance(1_000);
     await advance(100);
     await act(async () => { latest().onConnected(); });
@@ -484,6 +512,11 @@ describe("Shared modal after the space's machine restarts", () => {
     for (let left = ms; left > 0; left -= 1_000) await act(async () => { await vi.advanceTimersByTimeAsync(Math.min(1_000, left)); });
     if (ms === 0) await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   }
+  async function advanceQuietPeriod(ms: number) {
+    // After asserting a terminal state, still run every due timer and promise,
+    // but avoid hundreds of empty React flushes during the no-work window.
+    await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  }
   const latest = () => mocks.cdpProps[mocks.cdpProps.length - 1]!;
   const text = () => document.body.textContent ?? "";
   const retryButton = () => document.querySelector<HTMLButtonElement>('[data-testid="browser-session-error-retry"]');
@@ -515,7 +548,7 @@ describe("Shared modal after the space's machine restarts", () => {
     await advance(2_000);
     expect(text()).toContain(sentence);
     const before = { refreshes: refreshesTo("origin-old"), sockets: socketsTo("origin-old") };
-    await advance(15 * 60_000);
+    await advanceQuietPeriod(15 * 60_000);
     expect(refreshesTo("origin-old")).toBe(before.refreshes);
     expect(socketsTo("origin-old")).toBe(before.sockets);
     expect(approvalOn("origin-old")).toBe(false);
@@ -532,7 +565,7 @@ describe("Shared modal after the space's machine restarts", () => {
     }
     expect(text()).toContain(SHARED_BROWSER_HOST_COPY.didNotOpen);
     const before = { refreshes: refreshesTo("origin-old"), sockets: socketsTo("origin-old") };
-    await advance(15 * 60_000);
+    await advanceQuietPeriod(15 * 60_000);
     expect(refreshesTo("origin-old")).toBe(before.refreshes);
     expect(socketsTo("origin-old")).toBe(before.sockets);
     expect(approvalOn("origin-old")).toBe(false);
@@ -560,7 +593,7 @@ describe("Shared modal after the space's machine restarts", () => {
     await advance(2_000);
     expect(text()).toContain(SHARED_BROWSER_HOST_COPY.off);
     const before = { sockets: socketsTo("origin-old"), refreshes: refreshesTo("origin-old") };
-    await advance(10 * 60_000);
+    await advanceQuietPeriod(10 * 60_000);
     expect(socketsTo("origin-old")).toBe(before.sockets);
     expect(refreshesTo("origin-old")).toBe(before.refreshes);
     expect(approvalOn("origin-old")).toBe(false);
@@ -578,7 +611,7 @@ describe("Shared modal after the space's machine restarts", () => {
     expect(mocks.fetchStatus.mock.calls.length).toBe(reads + 1);
     expect(text()).toContain(SHARED_BROWSER_HOST_COPY.off);
     expect(retryButton()?.textContent).toBe("Open browser");
-    await advance(10 * 60_000);
+    await advanceQuietPeriod(10 * 60_000);
     expect(refreshesTo("origin-old")).toBe(1);
     expect(refreshesTo("origin-new")).toBe(0);
     expect(mocks.fetchStatus.mock.calls.length).toBe(reads + 1);
@@ -604,7 +637,7 @@ describe("Shared modal after the space's machine restarts", () => {
     await advance(272_000);
     expect(refreshesTo("origin-old")).toBe(1);
     expect(text()).toContain(sentence);
-    await advance(10 * 60_000);
+    await advanceQuietPeriod(10 * 60_000);
     expect(refreshesTo("origin-old")).toBe(1);
     expect(mocks.fetchStatus.mock.calls.length).toBe(reads);
     expect(socketsTo("origin-old")).toBeGreaterThan(0);

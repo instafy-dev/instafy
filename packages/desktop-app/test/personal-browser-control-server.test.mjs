@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const packageRoot = path.resolve(__dirname, "..");
 const modulePath = path.join(packageRoot, "dist", "personalBrowserControlServer.js");
-const { PersonalBrowserControlServer } = await import(modulePath);
+const { PersonalBrowserControlServer, PersonalBrowserControlError } = await import(modulePath);
 
 function requestJson(url, options = {}) {
   const target = new URL(url);
@@ -190,6 +190,13 @@ test("Personal Browser exposes only its bounded operations as authenticated MCP 
       initialized.body.result.instructions,
       /never a link-only site: link_only_site, link_only_list_unavailable and private_address_blocked are final for that step/,
     );
+    // A link-only site ends that address, not the task: the agent goes on with the source's own site, and gives the
+    // person the link only for a site they asked for.
+    assert.match(
+      initialized.body.result.instructions,
+      /A link-only site ends that address, not the task: go on with the maker's, venue's or reviewer's own site, and give the person the plain link only if they asked for that site\./,
+    );
+    assert.doesNotMatch(initialized.body.result.instructions, /Give the person the plain link/);
     // A page load stopped after the previous step is reported as that step's, not as a refusal of this one.
     assert.match(initialized.body.result.instructions, /this step was not run because Desktop stopped a page load after your previous step, it is the previous step's/);
     // A form that would open another window is refused for good.
@@ -266,7 +273,7 @@ test("Personal Browser exposes only its bounded operations as authenticated MCP 
         },
       },
     });
-    assert.equal(unknownArgument.body.error.code, -32602);
+    assertRefusedStep(unknownArgument);
     assert.equal(calls.length, 1);
 
     const selectorArgument = await requestJson(`${credentials.controlUrl}/mcp`, {
@@ -279,7 +286,7 @@ test("Personal Browser exposes only its bounded operations as authenticated MCP 
         params: { name: "click", arguments: { selector: "button" } },
       },
     });
-    assert.equal(selectorArgument.body.error.code, -32602);
+    assertRefusedStep(selectorArgument);
     assert.equal(calls.length, 1);
 
     const tabWithScript = await requestJson(`${credentials.controlUrl}/mcp`, {
@@ -292,7 +299,7 @@ test("Personal Browser exposes only its bounded operations as authenticated MCP 
         params: { name: "open_tab", arguments: { url: "https://example.test", background: true } },
       },
     });
-    assert.equal(tabWithScript.body.error.code, -32602, "open_tab has no hidden or background variant");
+    assertRefusedStep(tabWithScript, "open_tab has no hidden or background variant");
     assert.equal(calls.length, 1);
 
     const opened = await requestJson(`${credentials.controlUrl}/mcp`, {
@@ -319,6 +326,17 @@ test("Personal Browser exposes only its bounded operations as authenticated MCP 
     await server.stop();
   }
 });
+
+// A step whose arguments the browser refused ran nowhere, and says why as any failed step does:
+// in its text and as its structured content's `error.reason`.
+function assertRefusedStep(answer, message) {
+  assert.equal(answer.body.error, undefined, message);
+  assert.equal(answer.body.result.isError, true, message);
+  const [text] = answer.body.result.content;
+  assert.equal(typeof text.text, "string", message);
+  assert.notEqual(text.text, "", message);
+  assert.deepEqual(answer.body.result.structuredContent, { error: { reason: text.text } }, message);
+}
 
 test("binding rotation while a request body is streaming prevents operation dispatch", async () => {
   const calls = [];
@@ -370,6 +388,115 @@ test("binding rotation while a request body is streaming prevents operation disp
     assert.equal(response.statusCode, 401);
     assert.equal(["stale_token", "invalid_token"].includes(response.body.error.code), true);
     assert.deepEqual(calls, []);
+  } finally {
+    await server.stop();
+  }
+});
+
+// A step's page reaches the agent once: as the result's structured content, which Codex hands a
+// call made outside a code cell alone, while a cell's `text(r)` prints the whole result. Its text
+// is one line that says what the step did, in the browser's own words when it has them. The
+// text was the same result as JSON, so a cell printed every page twice.
+test("a Personal Browser step's result holds its page once, beside one line that says what it did", async () => {
+  const pageText = "Battery: up to 20 hours on one charge";
+  const withheld = "This page could not be checked for secrets, so it is withheld. Navigate to another page or ask the user to continue.";
+  const results = {
+    snapshot: {
+      snapshot: { url: "https://example.test/", title: "Example", text: pageText, interactive: [] },
+      activity: { step: "snapshot", url: "https://example.test/" },
+    },
+    click: {
+      snapshot: { url: "", title: "", text: "", secretScreen: true, message: withheld, interactive: [] },
+    },
+    navigate: { status: { state: "ready", url: "https://example.test/" } },
+  };
+  const server = new PersonalBrowserControlServer({ handle: async (operation) => results[operation] });
+  const credentials = await server.bindProject("page-once-project");
+  const target = new URL(credentials.controlUrl);
+  const headers = {
+    Authorization: `Bearer ${credentials.token}`,
+    Host: target.host,
+    "X-Instafy-Project-Id": "page-once-project",
+    "Content-Type": "application/json",
+  };
+  const call = async (name, args) =>
+    (await requestJson(`${credentials.controlUrl}/mcp`, {
+      method: "POST",
+      headers,
+      body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+    })).body.result;
+  try {
+    const snapshot = await call("snapshot", {});
+    assert.deepEqual(snapshot, {
+      content: [{ type: "text", text: "Read the page. Its result is in structuredContent." }],
+      structuredContent: results.snapshot,
+      isError: false,
+    });
+    assert.equal(JSON.stringify(snapshot).split(pageText).length - 1, 1);
+
+    const secret = await call("click", { index: 0 });
+    assert.equal(secret.content[0].text, `${withheld} Its result is in structuredContent.`);
+    assert.deepEqual(secret.structuredContent, results.click);
+
+    const navigate = await call("navigate", { url: "https://example.test/" });
+    assert.equal(navigate.content[0].text, "Opened the page. Its result is in structuredContent.");
+    assert.deepEqual(navigate.structuredContent, results.navigate);
+  } finally {
+    await server.stop();
+  }
+});
+
+// A step that failed reaches the agent with why, as its text and as its structured content's
+// `error.reason`, beside the browser's code for it: a code cell that printed a step's
+// `r.structuredContent`, as a successful step's text tells it to, read "undefined" for a protocol
+// error, which reaches the agent with no structured content. A tool the browser doesn't offer is
+// no step of it.
+test("a failed Personal Browser step says why in its result, never as a protocol error", async () => {
+  const server = new PersonalBrowserControlServer({
+    handle: async (operation) => {
+      if (operation === "click") {
+        throw new PersonalBrowserControlError(403, "activation_denied", "The user denied the browser activation.");
+      }
+      throw new Error("the page crashed");
+    },
+    logger: () => {},
+  });
+  const credentials = await server.bindProject("failed-step-project");
+  const target = new URL(credentials.controlUrl);
+  const headers = {
+    Authorization: `Bearer ${credentials.token}`,
+    Host: target.host,
+    "X-Instafy-Project-Id": "failed-step-project",
+    "Content-Type": "application/json",
+  };
+  const call = async (name, args) =>
+    (await requestJson(`${credentials.controlUrl}/mcp`, {
+      method: "POST",
+      headers,
+      body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+    })).body;
+  try {
+    const denied = await call("click", { index: 0 });
+    assert.equal(denied.error, undefined);
+    assert.deepEqual(denied.result, {
+      content: [{ type: "text", text: "The user denied the browser activation." }],
+      structuredContent: {
+        error: { reason: "The user denied the browser activation.", code: "activation_denied" },
+      },
+      isError: true,
+    });
+    const failed = await call("snapshot", {});
+    assert.equal(failed.error, undefined);
+    assert.deepEqual(failed.result, {
+      content: [{ type: "text", text: "Personal Browser tool failed." }],
+      structuredContent: {
+        error: { reason: "Personal Browser tool failed.", code: "personal_browser_failed" },
+      },
+      isError: true,
+    });
+    const unknown = await call("evaluate", {});
+    assert.equal(unknown.error.code, -32602);
+    assert.equal(unknown.result, undefined);
   } finally {
     await server.stop();
   }

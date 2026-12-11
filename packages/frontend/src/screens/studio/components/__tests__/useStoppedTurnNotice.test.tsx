@@ -32,7 +32,6 @@ import { StoppedTurnRow } from "../ChatSystemRows";
 import { ChatTypingRows } from "../ChatTypingRows";
 import { resolveAgentWaitingActivityCopy } from "../runtimeAlertPresentation";
 import {
-  hasStoppedTurn,
   resolveStoppedTurn,
   useStoppedTurnNotice,
   type StoppedTurnInput,
@@ -44,10 +43,11 @@ const STOPPED_COPY = "Octo was stopped before finishing. It picks up again when 
 const KEPT_IN_HISTORY = "Any unsaved changes are kept under History, in Unsaved work.";
 /** The stop's flush pushed everything it kept, so History lists it. */
 const SAVED_FLUSH = { status: "flushed", unpushedRefs: 0, error: null };
-const THINKING_LABEL = "Running sleep 120";
+/** What the typing status says before the turn's first step. */
+const THINKING_LABEL = "Starting…";
 /** What the typing status says while a send waits on the team's one machine. */
 const LIMIT_COPY =
-  'Your cloud runtime is busy in "Space B". Stop it there or let it go idle, and this message sends once a runtime is free. It waits up to 30 minutes.';
+  'Waiting for a free hosted machine. Stop one in "Space B" and this message sends. It waits up to 30 minutes.';
 /** The ensure's refusal when another space holds the team's only machine. */
 const LIMIT_REFUSAL: HostedRuntimeLimitErrorDetails = {
   limitReached: true,
@@ -143,45 +143,43 @@ function input(overrides: Partial<StoppedTurnInput> = {}): StoppedTurnInput {
   };
 }
 
-describe("hasStoppedTurn", () => {
+describe("resolveStoppedTurn, from this tab's Stop", () => {
   it("is a started run with no machine left after the person's Stop", () => {
-    expect(hasStoppedTurn(input())).toBe(true);
-    expect(hasStoppedTurn(input({ activeRuns: [run({ status: "awaiting_approval" })] }))).toBe(true);
+    expect(resolveStoppedTurn(input())).not.toBeNull();
+    expect(resolveStoppedTurn(input({ activeRuns: [run({ status: "awaiting_approval" })] }))).not.toBeNull();
   });
 
   it("is nothing without a Stop, while a machine is ready, or for a run that had not started", () => {
     // No Stop in this tab: an idle pause between turns holds differently.
-    expect(hasStoppedTurn(input({ manualStopAt: null }))).toBe(false);
+    expect(resolveStoppedTurn(input({ manualStopAt: null }))).toBeNull();
     // Stop is still on its way, or another machine runs the turn.
-    expect(hasStoppedTurn(input({ runtimeReady: true }))).toBe(false);
-    expect(hasStoppedTurn(input({ activeRuns: [run({ status: "queued" })] }))).toBe(false);
-    expect(hasStoppedTurn(input({ activeRuns: [] }))).toBe(false);
+    expect(resolveStoppedTurn(input({ runtimeReady: true }))).toBeNull();
+    expect(resolveStoppedTurn(input({ activeRuns: [run({ status: "queued" })] }))).toBeNull();
+    expect(resolveStoppedTurn(input({ activeRuns: [] }))).toBeNull();
   });
 
   it("is nothing for a turn that began after the Stop, or one with no known start", () => {
     // The hold outlives the Stop while a machine that came back without asking
     // through this tab (a Desktop runtime, another tab) runs later turns.
-    expect(hasStoppedTurn(input({ activeRuns: [run({ createdAt: new Date(NOW + 120_000).toISOString() })] }))).toBe(
-      false,
-    );
-    expect(hasStoppedTurn(input({ activeRuns: [run({ createdAt: null })] }))).toBe(false);
-    expect(hasStoppedTurn(input({ activeRuns: [run({ createdAt: "soon" })] }))).toBe(false);
-    expect(hasStoppedTurn(input({ manualStopAt: NOW }))).toBe(true);
+    expect(resolveStoppedTurn(input({ activeRuns: [run({ createdAt: new Date(NOW + 120_000).toISOString() })] }))).toBeNull();
+    expect(resolveStoppedTurn(input({ activeRuns: [run({ createdAt: null })] }))).toBeNull();
+    expect(resolveStoppedTurn(input({ activeRuns: [run({ createdAt: "soon" })] }))).toBeNull();
+    expect(resolveStoppedTurn(input({ manualStopAt: NOW }))).not.toBeNull();
   });
 
   it("is nothing for a finished run", () => {
     for (const status of ["success", "failed", "canceled"] as const) {
-      expect(hasStoppedTurn(input({ activeRuns: [run({ status })] }))).toBe(false);
+      expect(resolveStoppedTurn(input({ activeRuns: [run({ status })] }))).toBeNull();
     }
   });
 
   it("is nothing for a silent skill-mode evaluation", () => {
     const silent = run({ metadata: { groupParticipation: { decision: "agent_evaluation" } } });
-    expect(hasStoppedTurn(input({ activeRuns: [silent] }))).toBe(false);
+    expect(resolveStoppedTurn(input({ activeRuns: [silent] }))).toBeNull();
     const silentRecord = requeued("user_stop", {
       metadata: { ...requeued().metadata, groupParticipation: { decision: "agent_evaluation" } },
     });
-    expect(hasStoppedTurn(input({ manualStopAt: null, activeRuns: [silentRecord] }))).toBe(false);
+    expect(resolveStoppedTurn(input({ manualStopAt: null, activeRuns: [silentRecord] }))).toBeNull();
   });
 });
 
@@ -289,9 +287,11 @@ function Harness({
         hasMultipleTypingAgents={false}
         typingAgentHandle="octo"
         typingAgentAvatarSeed="octo"
-        typingIndicatorState={limitWait ? { phase: "waiting", label: null } : { phase: "thinking", label: THINKING_LABEL }}
-        typingStatusLabel={limitWait?.label ?? "Thinking…"}
-        typingStatusAriaLabel={limitWait?.ariaLabel ?? "Octo is thinking"}
+        typingIndicatorState={limitWait ? { phase: "waiting", label: null } : { phase: "thinking", label: null }}
+        typingStatusLabel={limitWait?.label ?? THINKING_LABEL}
+        typingStatusAriaLabel={limitWait?.ariaLabel ?? "Octo is starting"}
+        // As ChatPanel passes it: the runtime-busy notice is the label that wraps.
+        typingStatusWraps={limitWait?.isRuntimeBusyNotice === true}
         suppressAssistantStatus={stoppedTurnNotice !== null}
         isThinkingLabelExpanded={false}
         onToggleThinkingLabel={() => undefined}

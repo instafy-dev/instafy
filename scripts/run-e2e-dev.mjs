@@ -35,6 +35,14 @@ import {
   resolvePrivateEnvPath,
   writePrivateEnvFileSync,
 } from "./lib/privateEnvPaths.mjs";
+import {
+  STACK_BROWSER_HOST_BUILD_TARGET,
+  STACK_BROWSER_HOST_IMAGE,
+  stackBrowserHostEnabled,
+  stackBrowserHostReuseWarning,
+  withStackBrowserHostControllerEnv,
+  withStackBrowserHostProviderEnv,
+} from "./lib/stackBrowserHost.mjs";
 import { ensureSupabaseEmailTemplateMounts } from "./lib/supabaseEmailTemplateMounts.mjs";
 import { computeGitServicesImageFingerprint } from "./lib/gitServicesImageFingerprint.mjs";
 import { resolveRustBinaryLaunch } from "./lib/prebuiltRustBinary.mjs";
@@ -49,6 +57,7 @@ import {
   tunnelBrokerComposeCalls,
   tunnelBrokerStartPlan,
 } from "./lib/localTunnelBroker.mjs";
+import { isRecordedService, stopOwnedService } from "./lib/devStackProcesses.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -246,19 +255,17 @@ function ensureGitCanonicalBindRoots() {
 
 /**
  * Before the provider starts with git-canonical on: an earlier local stack
- * kept runtime checkouts in the gateway's folder, which the gateway now
- * moves out of the way (or refuses to start on). Move them to the
+ * kept runtime checkouts in the gateway's folder. Move them to the
  * provider's own folder once, except for a space whose runtime container
- * still exists; while such a checkout stays, the gateway refuses to start
- * (see relocateRuntimeCheckouts).
+ * still exists (see relocateRuntimeCheckouts).
  *
  * With `providerRunning` (a provider this run reuses, which may be one that
  * keeps its checkouts in the gateway's folder), nothing moves: every
- * checkout there stays and keeps the gateway from starting on it, with a
- * warning to stop the provider so the next start moves them. Unless
- * `providerRoot` (the folder this script recorded when it launched that
- * provider) is another folder, the gateway's folder is kept from the
- * gateway even before the provider makes a checkout there.
+ * checkout there stays, with a warning to stop the provider so the next
+ * start moves them. Unless `providerRoot` (the folder this script recorded
+ * when it launched that provider) is another folder, the stamp folder is
+ * made in the gateway's folder even before the provider makes a checkout
+ * there.
  */
 function separateRuntimeCheckoutsFromGateway(
   checkoutRoot,
@@ -275,8 +282,7 @@ function separateRuntimeCheckoutsFromGateway(
   if (path.resolve(gatewayRoot) === checkouts) {
     console.warn(
       `[runtime-dev] DOCKER_REPO_HOST is the origin gateway's folder (${gatewayRoot}); ` +
-        "the gateway refuses to start on a folder that holds runtime checkouts. Unset DOCKER_REPO_HOST " +
-        "or point it elsewhere."
+        "runtime checkouts belong in a folder of their own. Unset DOCKER_REPO_HOST or point it elsewhere."
     );
     stampGatewayFolder(gatewayRoot, { why: "because DOCKER_REPO_HOST keeps runtime checkouts there" });
     return;
@@ -2421,6 +2427,12 @@ async function startProxyIfNeeded(runtimeRepoHost, proxyConfig) {
   };
   if (byocMode) {
     delete env.OPENAI_API_KEY;
+  } else if (!env.PROXY_STATIC_PLATFORM_CREDENTIALS) {
+    // RUNTIME_PROXY_STATIC_AUTH=1 asks for this proxy's own credentials on
+    // managed runs, which a proxy with a controller serves only when told to
+    // (packages/openai-proxy-server/README.md, "Static credentials with a
+    // controller").
+    env.PROXY_STATIC_PLATFORM_CREDENTIALS = "1";
   }
   if (!("CODEX_INCLUDE_PLAN_TOOL" in env)) env.CODEX_INCLUDE_PLAN_TOOL = "true";
   if (!("CODEX_INCLUDE_APPLY_PATCH_TOOL" in env)) env.CODEX_INCLUDE_APPLY_PATCH_TOOL = "true";
@@ -2644,6 +2656,11 @@ function isProviderProcess(pid) {
   return command.includes("runtime-provider-service");
 }
 
+/** Whether `pid` is still the provider this checkout recorded in its pid file. */
+function isRecordedProvider(pid) {
+  return isRecordedService(pid, { pidFile: providerPidFile, name: "runtime-provider-service" });
+}
+
 function findProviderPidByPort() {
   const byPort = tryCapture("lsof", ["-ti", `:${providerPort}`]);
   if (byPort.code !== 0 || !(byPort.stdout ?? "").trim()) {
@@ -2657,41 +2674,33 @@ function findProviderPidByPort() {
   return 0;
 }
 
-async function clearProviderPortForPrebuiltLaunch() {
-  const candidatePids = new Set();
-  const managedPid = readProviderPid();
-  if (managedPid && isProviderProcess(managedPid)) {
-    candidatePids.add(managedPid);
-  } else if (managedPid) {
+/**
+ * Stops the provider this checkout started (its pid file), never one it did
+ * not start: see scripts/lib/devStackProcesses.mjs.
+ */
+async function stopOwnedProvider() {
+  const recordedPid = readProviderPid();
+  const result = await stopOwnedService({
+    recordedPid,
+    isService: isRecordedProvider,
+    listeners: () => portListeners(providerPort),
+    kill: killPid,
+    wait,
+    onStop: (pids) => console.log(`[runtime-dev] Stopping provider service (pid=${pids.join(", ")})...`),
+  });
+  if (recordedPid && result.pids.length === 0) {
     console.warn(
-      `[runtime-dev] Ignoring stale provider pid file for pid ${managedPid}; the process identity did not match runtime-provider-service.`
+      `[runtime-dev] Ignoring stale provider pid file for pid ${recordedPid}; the process identity did not match runtime-provider-service.`
     );
   }
-  const listeningPid = findProviderPidByPort();
-  if (listeningPid) {
-    candidatePids.add(listeningPid);
+  if (result.pids.length === 0 || result.stopped) {
+    clearProviderPid();
   }
-  clearProviderPid();
+  return result;
+}
 
-  for (const signal of ["SIGINT", "SIGTERM", "SIGKILL"]) {
-    for (const pid of candidatePids) {
-      if (killPid(pid, 0)) {
-        killPid(pid, signal);
-      }
-    }
-    if (candidatePids.size > 0) {
-      await wait(signal === "SIGKILL" ? 150 : 400);
-    }
-    const listening = await waitForPort(providerPort, {
-      attempts: 1,
-      delayMs: 1,
-      host: "127.0.0.1",
-    });
-    if (!listening) {
-      break;
-    }
-  }
-
+async function clearProviderPortForPrebuiltLaunch() {
+  await stopOwnedProvider();
   const closed = await waitForPortClose(providerPort);
   if (!closed) {
     throw new Error(
@@ -2736,7 +2745,9 @@ export function providerEnv(baseEnv = {}) {
   }
   // Let runtime proxy bindings use random host ports to avoid conflicts with the host-level proxy.
   env.PROXY_PORT = env.PROXY_PORT || "0";
-  return env;
+  // STACK_BROWSER_HOST=1: space machines from the base image, which hosts the
+  // browser on demand, as users' do (lib/stackBrowserHost.mjs).
+  return withStackBrowserHostProviderEnv(env);
 }
 
 function providerLogFd() {
@@ -2759,13 +2770,12 @@ async function waitForProvider(port) {
 /**
  * Keep the provider that is already running. It may have been started
  * before runtime checkouts had a folder of their own, so the checkouts it
- * keeps in the gateway's folder stay there, and the gateway refuses to
- * start on that folder instead of moving them into its .legacy/ folder.
- * Unless this script launched it with a folder of its own, that holds
- * before it makes its first checkout there too.
+ * keeps in the gateway's folder stay there.
  */
 function reuseRunningProvider(pid) {
   console.log(`[runtime-dev] Provider already running (pid=${pid}).`);
+  const browserHostWarning = stackBrowserHostReuseWarning("provider");
+  if (browserHostWarning) console.warn(browserHostWarning);
   separateRuntimeCheckoutsFromGateway(
     resolveRuntimeCheckoutRoot({ env: process.env, repoRoot, sandboxDir }),
     {
@@ -2802,7 +2812,7 @@ async function startProviderService() {
     await clearProviderPortForPrebuiltLaunch();
   } else if (fileExists(providerPidFile)) {
     const pid = readProviderPid();
-    if (pid && killPid(pid, 0)) {
+    if (pid && isRecordedProvider(pid)) {
       const ready = await waitForProvider(providerPort);
       if (ready) {
         return reuseRunningProvider(pid);
@@ -2811,9 +2821,13 @@ async function startProviderService() {
     clearProviderPid();
   }
 
+  // A provider this checkout did not start is used as it is, and is not
+  // recorded as this checkout's: `down` leaves it running.
   const existingPid = prebuiltLaunch ? 0 : findProviderPidByPort();
   if (existingPid) {
-    writeProviderPid(existingPid);
+    console.log(
+      `[runtime-dev] Using the provider already on port ${providerPort}; this checkout did not start it, so it is left running on down.`
+    );
     return reuseRunningProvider(existingPid);
   }
 
@@ -2877,27 +2891,15 @@ async function startProviderService() {
 }
 
 async function stopProviderService() {
-  const fromFile = readProviderPid();
-  const pid = fromFile && killPid(fromFile, 0) ? fromFile : findProviderPidByPort();
-  if (!pid) {
-    clearProviderPid();
-    return false;
+  const { pids, stopped } = await stopOwnedProvider();
+  if (pids.length === 0 && findProviderPidByPort()) {
+    console.log(
+      `[runtime-dev] A provider this checkout did not start is on port ${providerPort}; leaving it running.`
+    );
   }
-  clearProviderPid();
-  const stopped = killPid(pid, "SIGINT") || killPid(pid, "SIGTERM");
   return stopped;
 }
 
-function forceKillControllerProcess() {
-  try {
-    const result = spawnSync("pkill", ["-f", "runtime-controller"], {
-      stdio: "ignore"
-    });
-    return (result.status ?? result.code ?? 0) === 0;
-  } catch {
-    return false;
-  }
-}
 function parsePidOutput(raw) {
   return raw
     .split(/\r?\n/)
@@ -2916,19 +2918,9 @@ function listListeningPidsByPort(port) {
   }
   return parsePidOutput(result.stdout ?? "");
 }
-function isControllerProcess(pid) {
-  if (!Number.isFinite(pid) || pid <= 0) {
-    return false;
-  }
-  const result = tryCapture("ps", ["-p", String(pid), "-o", "command="]);
-  if (result.code !== 0) {
-    return false;
-  }
-  const command = (result.stdout ?? "").trim().toLowerCase();
-  if (!command) {
-    return false;
-  }
-  return command.includes("runtime-controller");
+/** Whether `pid` is still the controller this checkout recorded in its pid file. */
+function isRecordedController(pid) {
+  return isRecordedService(pid, { pidFile: controllerPidFile, name: "runtime-controller" });
 }
 /** The process group of `pid`, or 0 when it cannot be read. */
 function processGroupOf(pid) {
@@ -2941,87 +2933,34 @@ function thisCheckoutStartedController() {
   const recordedPid = readPid();
   return ownsControllerListener({
     recordedPid,
-    recordedIsController: isControllerProcess(recordedPid),
-    listeners: listListeningPidsByPort(controllerPort).map((pid) => ({ pid, pgid: processGroupOf(pid) })),
+    recordedIsController: isRecordedController(recordedPid),
+    listeners: portListeners(controllerPort),
   });
 }
-function listControllerPids() {
-  const pids = new Set();
-
-  const byName = tryCapture("pgrep", ["-f", "runtime-controller"]);
-  if (byName.code === 0) {
-    for (const pid of parsePidOutput(byName.stdout ?? "")) {
-      pids.add(pid);
-    }
-  }
-
-  if (pids.size === 0) {
-    const byPort = tryCapture("lsof", ["-ti", `:${controllerPort}`]);
-    if (byPort.code === 0 && (byPort.stdout ?? "").trim()) {
-      for (const pid of parsePidOutput(byPort.stdout ?? "")) {
-        if (isControllerProcess(pid)) {
-          pids.add(pid);
-        }
-      }
-    }
-  }
-
-  return Array.from(pids);
+/** `[{ pid, pgid }]` for each process listening on `port`. */
+function portListeners(port) {
+  return listListeningPidsByPort(port).map((pid) => ({ pid, pgid: processGroupOf(pid) }));
 }
-async function terminateControllerProcesses(pids) {
-  if (!Array.isArray(pids) || pids.length === 0) {
-    return false;
+/**
+ * Stops the controller this checkout started (its pid file), never one it did
+ * not start: see scripts/lib/devStackProcesses.mjs.
+ */
+async function stopOwnedController() {
+  const result = await stopOwnedService({
+    recordedPid: readPid(),
+    isService: isRecordedController,
+    listeners: () => portListeners(controllerPort),
+    kill: killPid,
+    wait,
+    onStop: (pids) => console.log(`[runtime-dev] Stopping controller (pid=${pids.join(", ")})...`),
+  });
+  if (result.pids.length === 0 || result.stopped) {
+    clearPid();
   }
-  let signalled = false;
-  const signals = ["SIGINT", "SIGTERM", "SIGKILL"];
-
-  for (const signal of signals) {
-    let anySentThisRound = false;
-    for (const pid of pids) {
-      if (killPid(pid, signal)) {
-        signalled = true;
-        anySentThisRound = true;
-      }
-    }
-    if (!anySentThisRound) {
-      continue;
-    }
-    await wait(signal === "SIGKILL" ? 150 : 400);
-    const stillListening = await waitForPort(controllerPort, {
-      attempts: 1,
-      delayMs: 1,
-    });
-    if (!stillListening) {
-      break;
-    }
-  }
-
-  const closed = await waitForPortClose(controllerPort);
-  if (!closed) {
-    console.warn(
-      `[runtime-dev] Controller port ${controllerPort} still in use after termination attempts (pids: ${pids.join(
-        ", "
-      )}).`
-    );
-  }
-  return signalled && closed;
+  return result;
 }
 async function clearControllerPortForPrebuiltLaunch() {
-  const candidatePids = new Set();
-  const managedPid = readPid();
-  if (managedPid && isControllerProcess(managedPid)) {
-    candidatePids.add(managedPid);
-  }
-  for (const pid of listListeningPidsByPort(controllerPort)) {
-    if (isControllerProcess(pid)) {
-      candidatePids.add(pid);
-    }
-  }
-  clearPid();
-
-  if (candidatePids.size > 0) {
-    await terminateControllerProcesses(Array.from(candidatePids));
-  }
+  await stopOwnedController();
   const closed = await waitForPortClose(controllerPort);
   if (!closed) {
     throw new Error(
@@ -3030,23 +2969,14 @@ async function clearControllerPortForPrebuiltLaunch() {
     );
   }
 }
+/** Stops the controller this checkout started; true once its port is closed. */
 async function stopControllerInternal() {
-  const pid = readPid();
-  if (!pid) return false;
-  console.log(`[runtime-dev] Stopping controller (pid=${pid})...`);
-  if (!killPid(pid, "SIGINT")) {
-    console.warn("[runtime-dev] SIGINT failed or not running; trying SIGTERM...");
-    if (!killPid(pid, "SIGTERM")) {
-      console.warn("[runtime-dev] SIGTERM failed; trying SIGKILL...");
-      killPid(pid, "SIGKILL");
-    }
-  }
-  await wait(500);
-  clearPid();
-  const closed = await waitForPortClose(controllerPort);
+  const { pids, stopped } = await stopOwnedController();
+  if (pids.length === 0) return false;
+  const closed = stopped && (await waitForPortClose(controllerPort));
   if (!closed) {
     console.warn(
-      `[runtime-dev] Controller port ${controllerPort} still in use after stopping pid ${pid}.`
+      `[runtime-dev] Controller port ${controllerPort} still in use after stopping pid ${pids.join(", ")}.`
     );
   }
   return closed;
@@ -3127,6 +3057,8 @@ async function startControllerIfNeeded(
       }
     } else {
       console.log(`[runtime-dev] Detected controller on ${controllerBaseUrl}; reusing existing instance.`);
+      const browserHostWarning = stackBrowserHostReuseWarning("controller");
+      if (browserHostWarning) console.warn(browserHostWarning);
       try {
         run("node", ["scripts/runtime-projects.mjs", "ensure", `--base-url=${controllerBaseUrl}`, "--quiet"]);
       } catch (error) {
@@ -3211,6 +3143,14 @@ async function startControllerIfNeeded(
   if (!env.GIT_REMOTE_BASE_URL && (process.env.GIT_CANONICAL || "").trim() === "1") {
     const edgePort = Number(process.env.GIT_EDGE_PORT || 8080);
     env.GIT_REMOTE_BASE_URL = `http://host.docker.internal:${edgePort}`;
+  }
+  if (!env.GIT_REMOTE_PUBLIC_BASE_URL && (process.env.GIT_CANONICAL || "").trim() === "1") {
+    // Desktop and CLI runtimes on this computer check a space out only when the controller
+    // advertises a remote they can reach (docs/Architecture.md); host.docker.internal is the
+    // runtime containers' name for it. Without it a Desktop space's folder has no repository,
+    // and a Claude Code turn there fails its pre-flight (docs/Local-Engine-Turns.md).
+    const edgePort = Number(process.env.GIT_EDGE_PORT || 8080);
+    env.GIT_REMOTE_PUBLIC_BASE_URL = `http://127.0.0.1:${edgePort}`;
   }
   if (!env.GIT_SHARDS && (process.env.GIT_CANONICAL || "").trim() === "1") {
     env.GIT_SHARDS = process.env.GIT_SHARDS || "http://git-shard-0:8081";
@@ -3300,6 +3240,9 @@ async function startControllerIfNeeded(
   if (!supabaseProjectUrl) {
     console.warn("[runtime-dev] SUPABASE project URL missing; controller will fail to verify JWTs.");
   }
+  // STACK_BROWSER_HOST=1: every space's own machine hosts the browser, as
+  // users' spaces do (lib/stackBrowserHost.mjs).
+  Object.assign(env, withStackBrowserHostControllerEnv(env, process.env));
 
   // ---- spawn detached with file-backed stdio so parent can exit ----
   ensureTmpDir();
@@ -3459,60 +3402,27 @@ async function startControllerIfNeeded(
   }
 }
 
+/**
+ * Stops the controller this checkout started, by the pid it recorded. A
+ * controller this checkout did not start (another worktree's or project's,
+ * or one started by hand) is left running, even on this port.
+ */
 async function stopControllerIfWeStarted() {
-  if (fileExists(controllerPidFile)) {
-    const stopped = await stopControllerInternal();
-    if (stopped) {
-      return true;
-    }
-    console.warn(
-      `[runtime-dev] Controller port ${controllerPort} still responding after managed shutdown; attempting forced cleanup.`
-    );
-  }
-
-  const stillListening = await waitForPort(controllerPort, {
-    attempts: 1,
-    delayMs: 1,
-  });
-  if (!stillListening) {
-    return false;
-  }
-
-  console.warn(
-    `[runtime-dev] Controller still responding on ${controllerBaseUrl}; attempting forced shutdown...`
-  );
-  const candidatePids = listControllerPids();
-  if (candidatePids.length === 0) {
-    const forced = forceKillControllerProcess();
-    if (forced) {
-      const closed = await waitForPortClose(controllerPort);
-      if (closed) {
-        clearPid();
-        return true;
-      }
-      console.warn(
-        `[runtime-dev] Controller process was signalled but port ${controllerPort} is still active.`
-      );
-      return false;
-    }
-    console.warn(
-      `[runtime-dev] Unable to locate a controller process to stop automatically. ` +
-        `If you started it manually, terminate the process listening on port ${controllerPort}.`
-    );
-    return false;
-  }
-
-  const terminated = await terminateControllerProcesses(candidatePids);
-  if (terminated) {
-    clearPid();
+  const stopped = await stopControllerInternal();
+  if (stopped) {
     return true;
   }
-
-  console.warn(
-    `[runtime-dev] Controller processes (${candidatePids.join(
-      ", "
-    )}) resisted termination. Please stop them manually before restarting.`
-  );
+  if (fileExists(controllerPidFile)) {
+    console.warn(
+      `[runtime-dev] The controller this checkout started (pid file ${controllerPidFile}) did not stop. Stop it by hand before restarting.`
+    );
+    return false;
+  }
+  if (await waitForPort(controllerPort, { attempts: 1, delayMs: 1 })) {
+    console.log(
+      `[runtime-dev] A controller this checkout did not start is on port ${controllerPort}; leaving it running.`
+    );
+  }
   return false;
 }
 async function controllerStatus() {
@@ -3889,6 +3799,26 @@ function ensureRuntimeImage() {
         "build",
         "runtime"
       ]);
+    }
+
+    if (stackBrowserHostEnabled()) {
+      const hostInspect = tryCapture("docker", ["image", "inspect", STACK_BROWSER_HOST_IMAGE]);
+      if (hostInspect.code !== 0 || forceBuild) {
+        console.log(
+          `[runtime-dev] Building ${STACK_BROWSER_HOST_IMAGE}, the base image with the on-demand browser host (${hostInspect.code !== 0 ? "image missing" : "forced build"})...`
+        );
+        run(
+          "docker",
+          ["compose", "-p", composeProject, "-f", composeFile, "build", "runtime"],
+          {
+            env: {
+              ...process.env,
+              RUNTIME_AGENT_BUILD_TARGET: STACK_BROWSER_HOST_BUILD_TARGET,
+              RUNTIME_AGENT_IMAGE: STACK_BROWSER_HOST_IMAGE
+            }
+          }
+        );
+      }
     }
 
     const webdevInspect = tryCapture("docker", ["image", "inspect", "runtime-agent:webdev"]);

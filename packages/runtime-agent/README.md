@@ -11,6 +11,12 @@ Rust binary that runs inside the hosted runtime container. Responsibilities:
   same time as the agent token, and re-registration would fail forever.
 - Execute Codex workflows (headless) for each leased job.
 - Collect Codex event logs and return artifacts via `/agent/complete`.
+- Heartbeat each running job every second: a Stop cancels the job on the controller, and the turn
+  learns of it from its next heartbeat. A job whose first heartbeat or secrets request says it is
+  no longer leased (a Stop as it was leased) ends there, before its folder is brought up to date,
+  its thread restored or its prompt written, and reports nothing. A stopped turn that already changed files sends one end
+  report of them via `/agent/stopped`, as does one whose completion the controller refused because
+  a Stop reached it while it saved (see [Chat activity](../../docs/Chat-Activity.md#a-stopped-turns-changes)).
 - Stop per-job heartbeat and secret-refresh requests when cleanup begins, including requests
   awaiting an HTTP response, so completed jobs cannot block the next lease poll.
 
@@ -18,7 +24,7 @@ Rust binary that runs inside the hosted runtime container. Responsibilities:
 
 - The agent now embeds `codex-core` + `codex-exec` directly. We run conversations in-process, collect streaming events via the JSONL event processor, and surface the final assistant JSON without spawning the CLI.
 - Plan / approval flows are unimplemented placeholders and will be wired once Codex events feed into progress reporting.
-- Credits are handled by the controller; the runtime will forward proxy metadata when those APIs land.
+- Credits are handled by the controller.
 
 Ordinary jobs may use native Codex helpers within the parent job. The collaboration skill
 chooses between direct work, available helpers and durable Instafy workers. Native helpers
@@ -27,6 +33,12 @@ set their capacity. Each attempt shuts down registered native threads before ret
 Unconfirmed cleanup prevents runtime reuse. See [Multi-Agent Evaluation](../../docs/Multi-Agent-Evaluation.md)
 for delegation boundaries, usage coverage, deterministic proxy integration tests and the
 remaining upstream child-admission cleanup gap.
+
+On structured turns, workspace changes detected during an attempt take precedence over
+final inline file snapshots. This uses the same Git-status fingerprints as change receipts;
+inline-only generation remains available for unchanged paths. A recovery attempt starts
+from a fresh baseline. Ignored files and changes committed entirely inside a tool call
+remain outside that change detector.
 
 ## Runtime images (base vs webdev)
 
@@ -86,6 +98,8 @@ tags from a sealed manifest is a follow-up (see
 - `CONTROLLER_JWKS_URL` — controller JWKS endpoint used to verify controller-issued agent tokens. Defaults to `<CONTROLLER_BASE_URL>/.well-known/jwks.json`.
 - `CODEX_DISABLED` — set to `1`/`true` to disable Codex automation (useful for smoke tests that stub job execution).
 - `CODEX_MODEL`, `CODEX_MODEL_PROVIDER` — optional overrides for the model slug or provider id used by Codex.
+- `CODEX_RUN_TIMEOUT_SECONDS` — optional overall execution budget. Unset or `0` permits ordinary Codex turns to finish without an implicit ten-minute cutoff. A positive value retains a hard wall-clock limit, including tools and waiting; a smaller explicit team deadline still applies. Invalid input logs a warning and uses a 600-second safety fallback. Cancellation, lease loss, bounded native retries and model read inactivity remain enforced. The experimental isolated tool-worker process retains its own explicit 600-second resource budget.
+- `CODEX_MODEL_READ_TIMEOUT_SECONDS` — model read inactivity allowance, default 600 seconds. Direct scoped workers use it while waiting for headers and reset it on each body chunk; their connection establishment is bounded to 30 seconds and buffered responses to 64 MiB. Native proxy providers use this allowance when they have no explicit `stream_idle_timeout_ms` setting. This is not a total answer duration. Configure the proxy's `PROXY_MODEL_READ_TIMEOUT_MS` consistently when increasing it. An ordinary turn without a total budget may continue through many healthy requests; operators wanting a spending/time bound should set `CODEX_RUN_TIMEOUT_SECONDS` explicitly.
 - `CODEX_RUNTIME_REASONING_EFFORT` — explicit reasoning effort for runtime runs (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `ultra`; choose a value supported by the selected model and proxy). A valid setting takes precedence over job heuristics, including feature jobs and retries. When unset or invalid, the runtime retains the job's effort selection or defaults to `low`. A controller-supplied `CODEX_AGENT_REASONING_EFFORT` override remains authoritative.
 - `CODEX_MANAGED_AI_REASONING_EFFORT`: set by the controller in a job's secrets, not by an operator. A chat turn (intent `feature`) that runs on Instafy AI, the managed tier, carries the controller's `MANAGED_AI_CHAT_REASONING_EFFORT` (`medium` by default, none when that is empty or `off`), and the runtime runs it at that effort instead of its own `high`. Shared Browser and Personal Browser turns are chat turns and get the same. A turn on the person's own login or API key never carries it and stays at `high`, and team planning, plan workers and lead checkpoints keep their own effort. An agent's reasoning setting (`CODEX_AGENT_REASONING_EFFORT`) and `CODEX_RUNTIME_REASONING_EFFORT` still take precedence. Only `minimal`, `low`, `medium` and `high` are read.
 - `CODEX_PROFILE` — optional profile from the runtime home's `config.toml` used when loading configuration.
@@ -95,8 +109,10 @@ tags from a sealed manifest is a follow-up (see
 - `INSTAFY_EXPERIMENTAL_ISOLATED_TOOL_WORKERS=1` — opt into concurrent native tool workers for disjoint owned-path jobs on Linux and macOS. Disabled by default; other platforms fail before spawning a worker. Private bounded source copies, restricted filesystem access, no browser/MCP/attachments. See [experimental worker limits](../../docs/Multi-Agent-Evaluation.md#experimental-tool-workers). The default scoped file generator remains tool-free.
 - `CODEX_BASE_INSTRUCTIONS` — inline override for the runtime's own base instructions, which ordinary runs and team plan workers send instead of the model prompt. MCP, Shared Browser and Personal Browser runs send the model's Codex prompt without its `# Apps (Connectors)`, `# Plugins` and `# Using skills` sections. Every run's prompt carries Instafy's `# Destructive Actions` section exactly once (it is appended unless the prompt already has a section with that title), because runtime agents run without approval prompts and with full filesystem access.
 - `CODEX_INCLUDE_PLAN_TOOL`, `CODEX_INCLUDE_APPLY_PATCH_TOOL`, `CODEX_INCLUDE_VIEW_IMAGE_TOOL`, `CODEX_SHOW_RAW_AGENT_REASONING` — boolean toggles (`true`/`false`). Plan/apply_patch/view_image default to `true` when unset so the runtime exposes the full toolbelt out of the box.
-- OpenAI's hosted web search is off on every lane and for every kind of AI (Lite, own keys, ChatGPT logins); `CODEX_ENABLE_WEB_SEARCH` and Codex config files no longer turn it on. Octo searches the web only through Instafy's own commands, which keep the web-research skill's link-only sites link-only. The proxy drops the tool from every request too.
+- Native web search is available on ordinary turns only with the controller's signed `native_web_search` proxy grant: for an onboarded ChatGPT connection, or for an Instafy AI (managed) job, which the controller grants only with `MANAGED_AI_NATIVE_WEB_SEARCH` on. The grant defaults off; the proxy independently verifies the credential, or for a managed job its own `PROXY_MANAGED_NATIVE_WEB_SEARCH`. Each search Codex reports becomes the room's search step: its words and the pages it returned (`docs/Chat-Activity.md`, "Web searches"). A person's own ChatGPT login searches the AI's words as they are, so its step shows them only as the search bridge's query rules pass them (`search_query.rs`), and lists the pages only when those rules held nothing back. `CODEX_ENABLE_WEB_SEARCH`, Codex configuration and client metadata cannot authorize it. Routing preflight, browser and granted provider-tool turns keep search disabled. Codex selects hosted Responses search or native `web.run` for Responses Lite models; both use the scoped Instafy proxy. Codex's search response contract does not expose token usage, so its request count is separate from model token totals. An Instafy AI message runs at most 2 searches in all, or 8 when its routing step reads the person's own words as asking for deeper research, which the job tells the controller (`managed_web_search.rs`): the controller counts the message's searches across its jobs and the proxy asks it before each search, and this runtime's search tool also runs only the queries left; a search with none left does not run and tells the model so. A hand-back goes on with its message's allowance. A recovery retry that starts on a new thread reads what the first attempt's searches answered and the pages it read, and runs no search of its own. A job's later lease attempt (it went back to the queue) goes on with its earlier attempt's allowance on the runtime that ran it; on any other it starts over, and tells the controller, which gives the earlier attempt's searches back to the message. A grant renewed without search (the controller's switch turned off) keeps the job running, with search off for its later runs. The job's completion, whether it succeeded or failed, reports what its searches cost in one `ai/web-search-usage` artifact (from the proxy's `search_usage`, over all of the job's runs), which the controller charges in credits; a person's own ChatGPT login has no allowance and no charge. Provider-retrieved source content can support citations. Instafy ships no curated domain restrictions; supported direct readers and browsers honor explicit workspace policies while retaining private-network, authentication, consent and access-denial safeguards. Page/search budgets remain separate. Exact previously generated site lists are retired; edited policies are preserved.
 - `INSTAFY_NATIVE_CHAT_IMAGES`: set to `0`/`false` to stop sending a chat turn's attached images to the model as image input. The prompt then only lists them for `view_image`. On by default; see [Chat attachments](../../docs/Chat-Attachments.md#images-as-model-input).
+- `INSTAFY_RESEARCH_PAGES_SEARCH_FIRST`: set to `1`/`true`/`on`/`yes` to let research whose answer ends in a page (a comparison, news put on a page) search before Instafy's browser where the job's AI can search the web: the routing step then reads, after the line saying Octo can search for the message, a second one saying such research searches first, and such a message stays with Octo unless a site must be used first (availability at a place named, a sign-in or the person's account, a form or a planner). Both lines come above the browser skill's routing section, which the step then reads without the words the section puts in braces: those hold only until such research searches first. Off by default: where Octo can search, the second line then says such research doesn't search first, so those routes stay as they were, a person's own ChatGPT login's too; turn it off again to go back at once. The first line follows the job's grant alone: wherever Octo can search, availability for dates where nobody named the places stays with it when answered in a reply, as other research answered in a reply does, while put on a page it goes to the browser first until this setting is on. Hosted runtimes get it from the provider service's own environment (`docker/docker-compose.runtime.provider.yml`), self-hosted ones from `.env.local`. See how the routing step reads it in [Shared Browser](../../docs/Shared-Browser.md).
+- `INSTAFY_HOLD_PAGES`: set to `0`/`false`/`off`/`no` to stop holding the pages another chat made. On by default: what a turn's own steps change under a page another chat made is put back once its model is done, a file it returns there is never written, and its reply says which page it didn't change (see [`instafy preview open`](../../docs/CLI.md), "Which chat made each page"). Off, nothing is put back or left unwritten on this runtime, so a problem with holding needs no rollback; a turn is still told which chat made each page and that another chat's page is read-only. Where to set it on Desktop, on a self-hosted Docker runtime and on a hosted runtime (the provider service's own environment): [Which chat made a page](../../docs/Previews.md#which-chat-made-a-page), "The switch".
 - `ORIGIN_ID`, `ORIGIN_LEASE_ID`, `RUNTIME_ACCESS_TOKEN` (also exported as `ORIGIN_INTERNAL_TOKEN` for compatibility), `ORIGIN_MODE`, `ORIGIN_PROTOCOLS`, `ORIGIN_METADATA` — supplied by the controller so the agent can register the filesystem origin via `/origin/register`. These are required for every runtime launch.
 - `ORIGIN_MODE`, `ORIGIN_PROTOCOLS`, `ORIGIN_ENDPOINT`, `ORIGIN_DEVICE_ID`, `ORIGIN_METADATA` — optional hints forwarded to the controller when registering the origin instance. Defaults mirror the desktop runtime (`mode=desktop`, `protocols=http`).
 - `INSTAFY_PERSONAL_BROWSER_CONTROL_URL`, `INSTAFY_PERSONAL_BROWSER_CONTROL_TOKEN`, `INSTAFY_PERSONAL_BROWSER_PROJECT_ID` — an all-or-nothing, short-lived capability supplied by the Electron host to its desktop runtime. When present for a Personal Browser turn, the runtime exposes only the native browser's token-authenticated high-level MCP tools (`status`, `snapshot`, `navigate`, `click`, `type`, `press`, `scroll`, `request_human_input`, and the tab tools `list_tabs`, `open_tab`, `select_tab` and `close_tab`) instead of Playwright/CDP. Manual-input handoff revokes this capability and requires a fresh turn after the user finishes. Never log or persist the token. Hosted runtimes must not receive these values.
@@ -123,13 +139,21 @@ so a long turn that recovers from occasional rate limits is not aborted. A trans
 rate limit reaches Codex as a streamed `rate_limit_exceeded` failure, which Codex waits out and
 retries inside the turn; when those retries run out, the run is not restarted. Codex does not
 retry an HTTP 429 at all, so a proxy 429, such as a plan limit, a rate-limit window measured in
-hours or a rate limit on a request that does not stream, ends the turn without waiting. A retry in progress is reported as a
-`Retrying:` status message (kind `codex_stream_retry`), which the Studio shows as calm progress
-while the message keeps the cause, and only a failure that ends the turn is reported as an error.
+hours or a rate limit on a request that does not stream, ends the turn without waiting. A retry in progress
+leaves no message of the turn's: the run log keeps the event and its cause, and the turn's line in
+Studio keeps its step and then says "Thinking…" as after any pause. Only a failure that ends the
+turn is reported as an error.
 
 See `TODO.md` for upcoming work: streaming progress, implementing plan/approval, and tying into credit accounting.
 
 ## Routing evidence
+
+Conversation continuation restores the saved provider thread when possible. If actual restore
+fails after prompt construction, the runtime stops before model sampling, rebuilds the current
+turn with the existing lane-scoped history replay, and retries setup once within the original
+deadline. It preserves the turn's permissions and does not replay completed tool work. Missing
+or corrupt rollout files therefore do not defer history recovery until the next user message.
+Low-level Codex callers that cannot supply a rebuilt prompt fail before sampling instead.
 
 Ordinary routing receives sanitized current-conversation history. Required prior-context
 retrieval and fresh workspace observations are tracked independently from successful command
@@ -138,9 +162,14 @@ retaining evidence from the first attempt. See [Execution Evidence and Recovery]
 for receipt limitations and compatibility behavior.
 
 The preflight's `workspaceFileChangeRequirement` distinguishes `none` (no mutation requested),
-`conditional` (edit only when review or validation warrants it), and `required` (success needs
-an actual change). Conditional work can finish with a justified no-change result; required
-writes retain their missing-change checks. These are completion requirements, not write
+`conditional` (edit only when review or validation warrants it), and `required` (the request
+asks for an actual change). Conditional work can finish without a change. A required write that
+changes nothing gets one recovery pass; when that pass changes nothing either, its reply is the
+turn's result, with the runtime's line "Nothing was changed." under it. A reply that lists a
+file missing from disk fails the turn, and so does a recovery pass that stops with no reply.
+What a reply that changes nothing says is one rule in `AGENTS.md`'s replies guide. Every turn
+that saves to the workspace lists the files it changed on disk. These are completion
+requirements, not write
 permissions: controller `writeIntent` and write scopes remain authoritative. Legacy Boolean
 decisions remain readable, and artifacts retain `requiresWorkspaceFileChanges`, true only
 for `required`. Invalid or conflicting requirements fail before the main turn. See the

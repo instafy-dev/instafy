@@ -1,4 +1,28 @@
+import {
+  hasFailedRunMetadata,
+  nextSignInForViewer,
+  resolveRunFailurePresentation,
+  runFailureSentenceForViewer,
+  runtimeEntryOfTurn,
+  type TurnEngineTurnOwner,
+} from "../../../conversations/runFailurePresentation";
+import { viewerSignInsSnapshot } from "../../../conversations/aiSignIns";
+import type { ControllerRuntimeStatusEntry } from "../../../services/runtimeController/runtimes";
 import type { ChatMessage, ChatMessageFileChange } from "../types";
+import { readRowStopNotice, rowWentOnFromStop } from "./chatMessagePresentation";
+import { isRecord } from "../../../utils/isRecord";
+
+/**
+ * Who copies the chat, as its rows word a failed turn for them: a failed
+ * turn of someone's own AI (a turn engine) reads one way for its person and
+ * another for everyone else (RunFailureNotice).
+ */
+export type ChatCopyReader = {
+  /** Whose turn-engine turn a message belongs to, as the chat tells it (RunFailureRetryContextValue). */
+  turnEngineOwnerOf?: (message: ChatMessage) => TurnEngineTurnOwner | null;
+  /** The runtimes the reader's chat knows: its person's sentence names what the one that ran the turn says. */
+  runtimeStatuses?: readonly ControllerRuntimeStatusEntry[] | null;
+};
 
 const THREAD_COPY_EXCLUDED_TYPES = new Set([
   "command_execution",
@@ -9,10 +33,6 @@ const THREAD_COPY_EXCLUDED_TYPES = new Set([
   "runtime_switch",
   "reasoning",
 ]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function normalizeMessageType(message: ChatMessage): string {
   const directType =
@@ -26,6 +46,34 @@ function normalizeMessageType(message: ChatMessage): string {
 
 function normalizeText(value: string | null | undefined): string {
   return typeof value === "string" ? value.replace(/\r\n/g, "\n").trim() : "";
+}
+
+/**
+ * A message's words as the chat shows them to `reader`. A failed turn shows
+ * a plain sentence ("Instafy AI is unavailable right now: …"), with the
+ * service's own words one press away in Details: a copy carries that
+ * sentence too, never the raw text it stands for.
+ */
+function chatWords(message: ChatMessage, reader: ChatCopyReader | undefined): string {
+  if (message.role === "assistant" && (normalizeMessageType(message) === "error" || hasFailedRunMetadata(message.metadata))) {
+    const failure = resolveRunFailurePresentation({ metadata: message.metadata, content: message.content, assumeFailed: true });
+    const owner = failure?.turnEngine || failure?.nextSignIn ? reader?.turnEngineOwnerOf?.(message) ?? null : null;
+    // A turn that stopped at its sign-in's plan's limit names the agent's next
+    // sign-in for its owner alone, as its card does (11.20).
+    const nextSignIn = failure?.nextSignIn
+      ? nextSignInForViewer(failure, { owner, signIns: viewerSignInsSnapshot() })
+      : null;
+    const sentence = failure
+      ? normalizeText(nextSignIn?.sentence ?? runFailureSentenceForViewer(failure, {
+        owner: failure.turnEngine ? owner : null,
+        runtime: runtimeEntryOfTurn(message, reader?.runtimeStatuses),
+      }))
+      : "";
+    if (sentence) {
+      return sentence;
+    }
+  }
+  return normalizeText(message.content);
 }
 
 function coerceThreadMessages(rawThreadMessages: unknown): ChatMessage[] {
@@ -74,21 +122,6 @@ function formatFileChangeSummary(files: ChatMessageFileChange[] | null | undefin
   return `Files changed: ${labels.join(", ")}.`;
 }
 
-function contentReferencesFileSummary(content: string, files: ChatMessageFileChange[] | null | undefined): boolean {
-  if (!Array.isArray(files) || files.length === 0) {
-    return false;
-  }
-  const normalizedContent = content.toLowerCase();
-  return files.every((file) => {
-    const candidates = [
-      file.label?.trim(),
-      file.path?.trim(),
-      file.workspacePath?.trim(),
-    ].filter((candidate): candidate is string => Boolean(candidate));
-    return candidates.some((candidate) => normalizedContent.includes(candidate.toLowerCase()));
-  });
-}
-
 function shouldTreatStatusAsSummary(message: ChatMessage): boolean {
   if (normalizeMessageType(message) !== "status") {
     return true;
@@ -119,7 +152,12 @@ function shouldTreatStatusAsSummary(message: ChatMessage): boolean {
   return true;
 }
 
-function resolveThreadSummary(threadMessages: ChatMessage[]): string {
+/**
+ * A turn's row as Copy conversation has it: its reply's words and nothing
+ * after them, never the names of the files it changed. Only a turn with no
+ * words copies what it changed.
+ */
+function resolveThreadSummary(threadMessages: ChatMessage[], reader: ChatCopyReader | undefined): string {
   let latestFileSummary = "";
 
   for (let index = threadMessages.length - 1; index >= 0; index -= 1) {
@@ -127,7 +165,7 @@ function resolveThreadSummary(threadMessages: ChatMessage[]): string {
     if (!latestFileSummary) {
       latestFileSummary = formatFileChangeSummary(candidate.files);
     }
-    const content = normalizeText(candidate.content);
+    const content = chatWords(candidate, reader);
     if (!content) {
       continue;
     }
@@ -138,33 +176,39 @@ function resolveThreadSummary(threadMessages: ChatMessage[]): string {
     if (!shouldTreatStatusAsSummary(candidate)) {
       continue;
     }
-    if (latestFileSummary && !contentReferencesFileSummary(content, candidate.files)) {
-      return `${content}\n\n${latestFileSummary}`;
-    }
     return content;
   }
 
   return latestFileSummary;
 }
 
-export function resolveCopyableMessageContent(message: ChatMessage): string {
-  const directContent = normalizeText(message.content);
+export function resolveCopyableMessageContent(message: ChatMessage, reader?: ChatCopyReader): string {
+  const directContent = chatWords(message, reader);
   if (directContent) {
     return directContent;
   }
 
   if (normalizeMessageType(message) === "agent_job_thread") {
     const metadata = isRecord(message.metadata) ? message.metadata : null;
-    return resolveThreadSummary(coerceThreadMessages(metadata?.threadMessages));
+    return resolveThreadSummary(coerceThreadMessages(metadata?.threadMessages), reader);
   }
 
   return formatFileChangeSummary(message.files);
 }
 
-export function formatConversationTranscript(messages: ChatMessage[]): string {
+export function formatConversationTranscript(messages: ChatMessage[], reader?: ChatCopyReader): string {
+  const listed = new Set(messages.map((message) => message.id));
   return messages
+    // A stopped turn's row holds the notice of its Stop (foldStopNotices): the
+    // copy still says the turn was stopped, after it, as the chat stored it,
+    // once (a chat opened at that notice lists it too). A row that went on
+    // from its Stop (Continue) ends on what came after, as on screen.
+    .flatMap((message) => {
+      const stopNotice = readRowStopNotice(message);
+      return stopNotice && !listed.has(stopNotice.id) && !rowWentOnFromStop(message) ? [message, stopNotice] : [message];
+    })
     .map((message) => {
-      const content = resolveCopyableMessageContent(message);
+      const content = resolveCopyableMessageContent(message, reader);
       if (!content) {
         return null;
       }
