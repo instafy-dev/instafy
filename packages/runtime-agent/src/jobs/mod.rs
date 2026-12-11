@@ -379,7 +379,8 @@ const NO_FILE_CHANGES_MARKER: &str = "NO_FILE_CHANGES";
 // the turn's result, with [`NOTHING_CHANGED_LINE`] under it. In a chat with a
 // page of its own, a message that names only pages another chat made gets
 // none: the first reply is the result, with that line under it
-// (`space_pages::HeldPages::names_only_held_pages`).
+// (`space_pages::HeldPages::names_only_held_pages`). Nor does a turn a step of
+// which was held at another chat's page (`space_pages::HeldPages::held_a_step`).
 // A reply that lists a file missing from disk fails the turn, and so does a
 // recovery pass that stops with no reply of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -496,6 +497,9 @@ pub type JobMessageSender = UnboundedSender<JobMessage>;
 /// each turn (`agent::complete_job`); public for the stub-provider tests.
 pub use browser_hand_back::move_findings_into_details;
 pub use reply_draft::{ReplyDraft, ReplyDraftSender};
+/// Codex's page hooks, which runtime-agent's own executable runs for a turn that holds a page
+/// another chat made (`space_pages::page_hold`).
+pub use space_pages::page_hold::{PAGE_HOLD_FLAG, run_page_hold_hook};
 
 #[derive(Clone)]
 pub struct JobProgress {
@@ -9264,6 +9268,8 @@ impl JobProcessor {
             turn_wrap_up: turn_files.wrap_up(),
             turn_continue_note: turn_files.continue_note_path(),
             turn_given_dir: turn_files.given_dir(),
+            // Given once the turn knows which pages it holds (below).
+            held_pages_hold: None,
             // A team's turn ends by the team's deadline (`turn_continuation`).
             run_timeout: turn_files.limit(),
             run_deadline: turn_files.deadline(),
@@ -9537,9 +9543,10 @@ impl JobProcessor {
                 turn_continuation::continued_job_id(&job.payload).as_ref(),
             );
         }
-        // A page another chat made is read-only here, and held: what the model's own steps change
-        // there goes back as it was when this attempt began, once the model is done. An
-        // automation's run has no chat to ask in: it changes what its standing request names.
+        // A page another chat made is read-only here, and held: a step that would change it fails
+        // at that step, and what a step changed there anyway goes back as it was when this
+        // attempt began, once the model is done. An automation's run has no chat to ask in: it
+        // changes what its standing request names.
         let mut held_pages =
             if read_only_workspace || is_browser_turn(job) || job_is_an_automations_run(job) {
                 space_pages::HeldPages::default()
@@ -9551,6 +9558,8 @@ impl JobProcessor {
                     git_status_before.as_ref(),
                 )
             };
+        codex_run_options.held_pages_hold =
+            held_pages.hold_steps(&workspace_dir, git_status_before.as_ref());
         let codex_guard = CODEX_EXECUTION_LOCK.lock().await;
         {
             let _step = crate::turn_phases::span(job.id, crate::turn_phases::Phase::MainLeaseCheck);
@@ -10144,17 +10153,20 @@ impl JobProcessor {
         // So is no change for a message that names only pages another chat made, in a chat with
         // a page of its own: the person changes those in that chat, and the answer that says so
         // is the turn's. Run again for files, it vanished while the retry began, and came back
-        // rewritten (a local test, Nov 20). A decline says nothing, and neither does a run that
-        // ended with no reply of its own: neither is such an answer.
+        // rewritten (a local test, Nov 20). And so is no change from a turn a step of which was
+        // refused at another chat's page, or had its change there put back as it ended: it was
+        // told so at that step, and what it made of that is its answer, as when its change went
+        // back at its end; it gets no pass that turn didn't. A decline says nothing, and neither
+        // does a run that ended with no reply of its own: neither is such an answer.
         let answered = has_final_reply_event(&output.events)
             && !outcome.summary.trim().is_empty()
             && outcome.summary != DEFAULT_CODEX_OUTCOME_SUMMARY
             && !participation_decline_sentinel(&outcome.summary);
-        let names_only_another_chats_pages = no_files_for_a_required_change
+        let answers_for_another_chats_page = no_files_for_a_required_change
             && answered
-            && held_pages.names_only_held_pages(prompt_text);
+            && (held_pages.held_a_step() || held_pages.names_only_held_pages(prompt_text));
         let workspace_file_changes_missing =
-            no_files_for_a_required_change && !names_only_another_chats_pages;
+            no_files_for_a_required_change && !answers_for_another_chats_page;
 
         // A browser turn that hands the person's message to the building turn
         // has its answer: no reason to run it again.
@@ -10191,7 +10203,7 @@ impl JobProcessor {
         let run_once = codex_run_options.run_once();
         // The one turn that would have run again for its files and doesn't: its answer stands,
         // with the runtime's line under it.
-        let stands_for_another_chats_page = names_only_another_chats_pages
+        let stands_for_another_chats_page = answers_for_another_chats_page
             && !run_once
             && should_retry_codex_once(
                 first_shared_browser_terminal_consent_failure,

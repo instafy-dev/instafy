@@ -34,6 +34,16 @@ fn main() -> anyhow::Result<()> {
     {
         std::process::exit(runtime_agent::codex_claude_guard::run_hook());
     }
+    // A turn's page hooks (`jobs::space_pages::page_hold`): Codex runs them before a patch and as
+    // a command ends, so they answer before anything else here can fail or slow them down.
+    let hook_args = std::env::args_os().collect::<Vec<_>>();
+    if let [_, flag, hold] = hook_args.as_slice()
+        && flag == runtime_agent::jobs::PAGE_HOLD_FLAG
+    {
+        std::process::exit(runtime_agent::jobs::run_page_hold_hook(
+            std::path::Path::new(hold),
+        ));
+    }
     // Electron-owned Windows runtimes join a KILL_ON_JOB_CLOSE Job Object
     // before any model-controlled process can spawn. If the Rust root exits,
     // Windows then terminates the full descendant tree as one lifetime unit.
