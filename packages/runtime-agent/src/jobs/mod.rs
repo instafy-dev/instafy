@@ -3029,9 +3029,10 @@ fn format_project_memory_snapshot_with_preferences(
     // run the AI's own web search, the research skill, which says how to say what a search
     // found ("<its site>, <its own date>, via a web search: …"). Searching turns whose words
     // routed other skills stated a search's excerpts as facts, and called a page they never read
-    // "checked" (a local test, Nov 19). A turn with a pinned skill has no shell and never searches. The research skill
-    // a searching turn carries draws on a room of its own, as the topic skills do: taken from the
-    // shared room, it left the skills loaded after it, the router last of all, without theirs.
+    // "checked" (a local test, Nov 19). A turn with a pinned skill has no shell and never
+    // searches. The research skill a searching turn carries draws on a room of its own, as the
+    // topic skills do: taken from the shared room, it left the skills loaded after it, the router
+    // last of all, without theirs.
     let searching_skill = (searches && pinned.is_none()).then_some(WEB_RESEARCH_SKILL_ID);
     let carried_skill = pinned_skill.or(searching_skill);
     let mut remaining = PROJECT_MEMORY_MAX_TOTAL_BYTES;
