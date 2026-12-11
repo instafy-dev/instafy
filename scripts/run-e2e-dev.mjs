@@ -399,10 +399,8 @@ function loadEnvFile(filePath) {
   }
 }
 
+// The Supabase CLI reads migrations only from this copy, so a stale one builds an old schema.
 function syncSupabaseMigrationsDir() {
-  if (!fileExists(supabaseMigrationsDir)) {
-    return;
-  }
   try {
     fs.mkdirSync(supabaseProjectDir, { recursive: true });
     fs.rmSync(supabaseProjectMigrationsDir, { recursive: true, force: true });
@@ -413,8 +411,8 @@ function syncSupabaseMigrationsDir() {
       recursive: true,
     });
   } catch (error) {
-    console.warn(
-      `[runtime-dev] Unable to mirror Supabase migrations into ${supabaseProjectMigrationsDir}: ${error.message}`
+    throw new Error(
+      `Unable to mirror Supabase migrations into ${supabaseProjectMigrationsDir}: ${error.message}`
     );
   }
 }

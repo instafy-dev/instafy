@@ -41,6 +41,7 @@ Use this when you want to dogfood production-mode frontend behavior locally with
 
 ## Supabase (local)
 - Start only Supabase: `pnpm supabase:up`
+- Rebuild its running database from `supabase/migrations` (deletes its data): `pnpm supabase:reset`
 - Stop Supabase: `pnpm supabase:down`
 
 ## Supabase release paths

@@ -6,6 +6,7 @@
  * Usage:
  *   pnpm supabase:up      # launches Supabase, applies migrations, prints env hints
  *   pnpm supabase:migrate # applies pending migrations to the already-running local stack
+ *   pnpm supabase:reset   # rebuilds the running local database from supabase/migrations (deletes its data)
  *   pnpm supabase:down    # stops Supabase
  */
 
@@ -68,10 +69,8 @@ function ensureTmpDir() {
   if (!fileExists(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
 }
 
+// The Supabase CLI reads migrations only from this copy, so a stale one builds an old schema.
 function syncSupabaseMigrationsDir() {
-  if (!fileExists(supabaseMigrationsDir)) {
-    return;
-  }
   try {
     fs.mkdirSync(supabaseProjectDir, { recursive: true });
     fs.rmSync(supabaseProjectMigrationsDir, { recursive: true, force: true });
@@ -82,8 +81,8 @@ function syncSupabaseMigrationsDir() {
       recursive: true,
     });
   } catch (error) {
-    console.warn(
-      `[supabase-stack] Unable to copy migrations into ${supabaseProjectMigrationsDir}: ${error.message}`
+    throw new Error(
+      `Unable to copy migrations into ${supabaseProjectMigrationsDir}: ${error.message}`
     );
   }
 }
@@ -92,6 +91,12 @@ function applySupabaseMigrations() {
   syncSupabaseMigrationsDir();
   console.log("[supabase-stack] Applying Supabase migrations...");
   runSupabase(["migration", "up", "--local"]);
+}
+
+function resetSupabase() {
+  syncSupabaseMigrationsDir();
+  console.log("[supabase-stack] Rebuilding the local database from supabase/migrations...");
+  runSupabase(["db", "reset", "--local", "--yes"]);
 }
 
 function readSupabaseEnv() {
@@ -216,14 +221,15 @@ try {
     stopSupabase();
     process.exit(0);
   }
-  if (action === "migrate") {
-    // Only ever the local stack: `migration up --local` cannot reach another
-    // database, and a stack that is not running is a setup problem to report,
-    // not a reason to start one behind the caller's back.
+  if (action === "migrate" || action === "reset") {
+    // Only ever the local stack: both commands pass `--local`, which cannot reach
+    // another database, and a stack that is not running is a setup problem to
+    // report, not a reason to start one behind the caller's back.
     if (!readSupabaseEnv()) {
       throw new Error("local Supabase is not running; start it with 'pnpm supabase:up'");
     }
-    applySupabaseMigrations();
+    if (action === "reset") resetSupabase();
+    else applySupabaseMigrations();
     process.exit(0);
   }
 

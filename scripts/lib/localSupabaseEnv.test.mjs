@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import {
   parseShellEnv,
   primeProcessEnvFromLocalSupabase,
@@ -209,3 +210,96 @@ exit 99`,
       assert.equal(targetEnv.SERVICE_ROLE_KEY, "explicit-service");
     },
   ));
+
+const readScript = (name) =>
+  fs.readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
+
+function migrationFolders(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-migration-copy-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const tracked = path.join(root, "migrations");
+  const copy = path.join(root, "supabase", "migrations");
+  fs.mkdirSync(tracked);
+  fs.writeFileSync(path.join(tracked, "2_new.sql"), "");
+  fs.mkdirSync(copy, { recursive: true });
+  fs.writeFileSync(path.join(copy, "1_stale.sql"), "");
+  return { tracked, copy };
+}
+
+// Runs `source`, cut from a script that would start a stack, with an inert Supabase CLI.
+// `status` is what the stack reports, or null when it is stopped.
+function runStackSource(source, { tracked, copy }, { action, status } = {}) {
+  const cli = [];
+  const output = [];
+  let exitCode;
+  const print = (line) => output.push(line);
+  const exited = new Error("process.exit");
+  try {
+    vm.runInNewContext(source, {
+      action,
+      console: { log: print, warn: print, error: print },
+      ensureSupabaseEmailTemplateMounts: () => {},
+      fs,
+      process: {
+        env: {},
+        exit: (code) => {
+          exitCode ??= code;
+          throw exited;
+        },
+      },
+      readLocalSupabaseStatusEnv: () => status,
+      repoRoot: path.dirname(tracked),
+      resolveLocalSupabaseApiUrl,
+      resolveLocalSupabaseDbUrl,
+      resolveLocalSupabaseServiceRoleKey,
+      resolveSupabaseStartMode: () => "full",
+      runSupabase: (args) => {
+        const migrations = fs.existsSync(copy) ? fs.readdirSync(copy) : [];
+        cli.push([args.join(" "), ...migrations]);
+      },
+      supabaseMigrationsDir: tracked,
+      supabaseProjectDir: path.dirname(copy),
+      supabaseProjectMigrationsDir: copy,
+    });
+  } catch (error) {
+    if (error !== exited) throw error;
+  }
+  return { cli, exitCode, output: output.join("\n") };
+}
+
+function runSupabaseStack(action, status, folders) {
+  const source = readScript("supabase-stack.mjs");
+  const start = source.indexOf("function syncSupabaseMigrationsDir()");
+  return runStackSource(source.slice(start), folders, { action, status });
+}
+
+test("supabase:reset and the other commands never run the CLI on stale migrations", (t) => {
+  const folders = migrationFolders(t);
+  const status = { DB_URL: "status-db" };
+
+  const reset = runSupabaseStack("reset", status, folders);
+  assert.deepEqual(reset.cli, [["db reset --local --yes", "2_new.sql"]]);
+  assert.equal(reset.exitCode, 0);
+  const stopped = runSupabaseStack("reset", null, folders);
+  assert.deepEqual([stopped.cli, stopped.exitCode], [[], 1], "a stopped stack is not started");
+
+  const { scripts } = JSON.parse(readScript("../package.json"));
+  assert.equal(scripts["supabase:reset"], "node scripts/supabase-stack.mjs reset");
+  assert.match(readScript("test-e2e-supabase.mjs"), /const resetArgs = \["supabase:reset"\];/);
+
+  fs.rmSync(folders.tracked, { recursive: true });
+  for (const action of ["reset", "migrate", "up"]) {
+    const refused = runSupabaseStack(action, status, folders);
+    assert.deepEqual([refused.cli, refused.exitCode], [[], 1], action);
+    assert.match(refused.output, /Unable to copy migrations into \S+: \S/);
+  }
+  // run-e2e-dev.mjs has its own function for the same copy.
+  const launcher = readScript("run-e2e-dev.mjs");
+  const start = launcher.indexOf("function syncSupabaseMigrationsDir()");
+  const end = launcher.indexOf("function ensureOriginSigningKeys()", start);
+  const migrate = `${launcher.slice(start, end)}\napplySupabaseMigrations();`;
+  assert.throws(
+    () => runStackSource(migrate, folders),
+    /Unable to mirror Supabase migrations into \S+: \S/,
+  );
+});

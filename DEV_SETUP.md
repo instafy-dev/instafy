@@ -493,6 +493,6 @@ pnpm test:e2e:supabase
 
 If a run gets stuck (or you launched it from an IDE and lost the terminal), you can check/kill it via `pnpm test:e2e:status` and `pnpm test:e2e:stop` (the runner writes a pidfile to `tmp/test-e2e.pid`).
 
-`pnpm test:e2e:supabase` resets the local Supabase database, primes the local Supabase URL + anon key + service-role key into the Playwright build/test env, and then delegates to the same root `pnpm test:e2e` runner so schema regressions surface against a fresh local stack.
+`pnpm test:e2e:supabase` rebuilds the local Supabase database from `supabase/migrations` (`pnpm supabase:reset`, which deletes its data), primes the local Supabase URL + anon key + service-role key into the Playwright build/test env, and then delegates to the same root `pnpm test:e2e` runner so schema regressions surface against a fresh local stack.
 
 If the runtime stack is already up (check with `pnpm runtime:status` or `pnpm stack:check`), Playwright now reuses it and skips teardown automatically, so you can iterate quickly without extra flags.

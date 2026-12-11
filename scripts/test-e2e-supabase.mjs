@@ -47,16 +47,8 @@ async function main() {
     return;
   }
 
-  const resetArgs = [
-    "exec",
-    "supabase",
-    "--workdir",
-    "supabase",
-    "db",
-    "reset",
-    "--local",
-    "--yes",
-  ];
+  // Not a raw `supabase db reset`: the CLI's copy of the migrations may be stale.
+  const resetArgs = ["supabase:reset"];
   let resetCode = await runCommand("pnpm", resetArgs);
   if (resetCode !== 0) {
     console.warn("[test:e2e:supabase] Local Supabase reset failed; recycling the local stack and retrying once.");
