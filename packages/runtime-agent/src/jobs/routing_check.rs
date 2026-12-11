@@ -1784,7 +1784,8 @@ mod tests {
     /// browser's, and news answered in a reply and a hotel for dates nobody named stay `direct`,
     /// while hotels for dates nobody named put on a page browse first unless research that ends in
     /// a page searches first. A question about a shop's policy beside an order number stays
-    /// `direct`, with search or without, while that order's own status is the browser's, a page a
+    /// `direct`, with search or without, while that order's own status and its items are the
+    /// browser's (the rule names the person's account and an order's status), a page a
     /// reply linked, opened in the browser, goes by its address whatever the person calls it, also
     /// where the reply linked no article, and a change to another chat's page, which the routing
     /// input's pages name, stays `direct` with no change.
@@ -1841,7 +1842,10 @@ mod tests {
             (
                 "unless the message names the browser, it carries on this chat's browser work or a site must be used first (availability at a place taking bookings that is named, their account, an order's status, a form or planner)",
                 "browser",
-                &["order-status-beside-an-order-number"],
+                &[
+                    "order-status-beside-an-order-number",
+                    "order-items-beside-an-order-number",
+                ],
             ),
             (
                 "or a site must be used first (availability at a place taking bookings that is named, their account, an order's status, a form or planner)",
