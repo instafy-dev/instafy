@@ -372,6 +372,12 @@ export type TurnActivity = {
   details: DetailItem[];
   /** Someone stopped the turn: its done line says so at once. */
   stopped?: true;
+  /**
+   * The turn was stopped while it saved its change, and nothing since says
+   * the save ended: when the save began (epoch ms). A Stop at the save lets
+   * the save run on, and the turn's change comes once it lands.
+   */
+  savingSince?: number;
 };
 
 /** The line before the turn's first step while the space's machine still starts. */
@@ -1552,7 +1558,9 @@ export function summarizeTurnActivity(
     // A turn Instafy tries again by itself starts as any turn does: one
     // word, never a "Trying again…" of its own. That word is "Starting…"
     // only while the space's machine starts; a turn on a running machine,
-    // waiting for its lease or behind another turn, reads "Thinking…".
+    // waiting for its lease, reads "Thinking…". One that has waited a few
+    // seconds behind another chat's turn says so (its startingLine,
+    // WAITING_FOR_ANOTHER_CHAT_LINE).
     live = options.startingLine || (options.machineStarting ? STARTING_LINE : THINKING_LINE);
   } else if (phase === "stale") {
     live = "Status unavailable";
@@ -1607,5 +1615,19 @@ export function summarizeTurnActivity(
     }
   }
 
-  return { live, summary, stepCount, details, ...(phase === "cancelled" ? { stopped: true as const } : {}) };
+  // A Stop at the save lets the save run on: its start is still the newest
+  // thing in the turn, as no outcome of it, step or report came after.
+  const save = newestStatus as { index: number; activity: StepActivity } | null;
+  const savingSince =
+    phase === "cancelled" && save?.activity.key === SAVE_KEY && save.index > newestOtherIndex
+      ? threadMessages[save.index]?.timestamp
+      : undefined;
+  return {
+    live,
+    summary,
+    stepCount,
+    details,
+    ...(phase === "cancelled" ? { stopped: true as const } : {}),
+    ...(typeof savingSince === "number" && Number.isFinite(savingSince) ? { savingSince } : {}),
+  };
 }

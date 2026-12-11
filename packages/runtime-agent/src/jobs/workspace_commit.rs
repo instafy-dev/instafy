@@ -39,14 +39,23 @@ pub(crate) struct CommitToOriginResult {
     /// What did not reach canonical `main`, and where it is kept.
     pub(crate) save: SaveReport,
     pub(crate) paths: Vec<String>,
+    /// The save's `/git/sync` gave no answer in time, and the origin, asked
+    /// again ([`settle_git_sync`]), did not say the work reached the saved
+    /// history: the reply says so in one plain line
+    /// ([`super::save_report::unfinished_save_line`]), with no paths.
+    pub(crate) unfinished: bool,
 }
 
 impl CommitToOriginResult {
     /// The "Not saved: ..." sentences for this checkpoint: paths the origin
-    /// left out, and every path when the save failed as a whole.
+    /// left out, and every path when the save failed as a whole. A save that
+    /// did not finish in time has its one plain line instead.
     pub(crate) fn not_saved_sentences(&self) -> Vec<String> {
         if !self.git_sync_attempted {
             return Vec::new();
+        }
+        if self.unfinished {
+            return vec![super::save_report::unfinished_save_line(&self.paths).to_string()];
         }
         let failed_whole = self
             .git_sync_error
@@ -191,6 +200,15 @@ const LEASE_CONFLICT_RETRY_DELAYS: [Duration; 3] = [
 /// How long the refresh before a turn may take before the turn goes ahead
 /// without it.
 const PRE_TURN_REFRESH_TIMEOUT: Duration = Duration::from_secs(45);
+/// How long a save's `/git/sync` may take before the runtime stops waiting
+/// for its answer and asks the origin for it again ([`git_sync_answer`]).
+#[cfg(not(test))]
+const GIT_SYNC_TIMEOUT: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const GIT_SYNC_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long the runtime waits for that answer: the origin holds the question
+/// while the save still runs, for at most 45 s (its `SYNC_STATUS_WAIT`).
+const GIT_SYNC_ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 /// The most characters a version's title holds: one short line, as a git
 /// subject is. History cuts it to its row and shows all of it when the row
 /// opens.
@@ -844,13 +862,15 @@ where
             git_sync_error: None,
             save: SaveReport::default(),
             paths,
+            unfinished: false,
         };
         if attempted {
-            let sync = match commit.rev {
+            match commit.rev {
                 // An explicit empty selection publishes existing commits without
                 // staging later edits, and retains the origin's stopping fence.
                 Some(_) => {
-                    try_git_sync(
+                    settle_git_sync(
+                        &mut result,
                         &client,
                         &access.endpoint,
                         &access.token.token,
@@ -859,25 +879,12 @@ where
                     )
                     .await
                 }
-                None => Err(anyhow!(
-                    "workspace is not a Git checkout; files remain local"
-                )),
-            };
-            match sync {
-                Ok(synced) if synced.is_not_saved() => {
-                    result.git_base_rev = synced.base_rev.clone();
-                    result.save = synced.save_report();
-                    result.git_sync_error = synced
-                        .error
-                        .or(synced.failure)
-                        .or_else(|| Some("Not saved".into()));
-                }
-                Ok(synced) => {
-                    result.save = synced.save_report();
-                    result.git_rev = synced.rev;
-                    result.git_base_rev = synced.base_rev;
-                }
-                Err(error) => result.git_sync_error = Some(error.to_string()),
+                None => settle_git_sync_answer(
+                    &mut result,
+                    Err(anyhow!(
+                        "workspace is not a Git checkout; files remain local"
+                    )),
+                ),
             }
         }
         Ok::<_, anyhow::Error>(result)
@@ -1416,52 +1423,28 @@ async fn commit_with_lease(
             base_rev: None,
         });
 
-    let mut git_rev = None;
-    let mut git_base_rev = None;
-    let mut git_sync_attempted = false;
-    let mut git_sync_error = None;
-    let mut save = SaveReport::default();
-    if auto_sync_after_apply {
-        git_sync_attempted = true;
-        match try_git_sync(client, &endpoint, &token.token, title, paths).await {
-            Ok(synced) if synced.is_not_saved() => {
-                // Nothing reached `main`; the report says where it is kept.
-                git_base_rev = synced.base_rev.clone();
-                save = synced.save_report();
-                let error = synced
-                    .error
-                    .clone()
-                    .or_else(|| synced.failure.clone())
-                    .unwrap_or_else(|| "Not saved".to_string());
-                warn!(error = %error, project_id = %project_id, "git sync after apply saved nothing");
-                git_sync_error = Some(error);
-            }
-            Ok(synced) => {
-                save = synced.save_report();
-                git_rev = synced.rev;
-                git_base_rev = synced.base_rev;
-            }
-            Err(error) => {
-                warn!(?error, project_id = %project_id, "git sync after apply failed");
-                git_sync_error = Some(error.to_string());
-            }
-        };
-    }
-
-    Ok(CommitToOriginResult {
+    let mut result = CommitToOriginResult {
         origin_id: token.origin_id,
-        origin_endpoint: endpoint,
-        origin_mode: token.mode,
+        origin_endpoint: endpoint.clone(),
+        origin_mode: token.mode.clone(),
         lease_id,
         apply_rev: apply_response.rev,
         apply_base_rev: apply_response.base_rev,
-        git_rev,
-        git_base_rev,
-        git_sync_attempted,
-        git_sync_error,
-        save,
+        git_rev: None,
+        git_base_rev: None,
+        git_sync_attempted: auto_sync_after_apply,
+        git_sync_error: None,
+        save: SaveReport::default(),
         paths: Vec::new(),
-    })
+        unfinished: false,
+    };
+    if auto_sync_after_apply {
+        settle_git_sync(&mut result, client, &endpoint, &token.token, title, paths).await;
+        if result.git_sync_error.is_some() {
+            warn!(project_id = %project_id, "the save after the apply did not reach the saved history");
+        }
+    }
+    Ok(result)
 }
 
 /// How many times a turn folder's save reads the space's folder again after
@@ -1710,30 +1693,13 @@ async fn save_turn_folder_with_lease(
         git_sync_error: None,
         save: SaveReport::default(),
         paths: saved.clone(),
+        unfinished: false,
     };
     if git_sync_enabled() {
         result.git_sync_attempted = true;
-        match try_git_sync(client, &endpoint, &token.token, title, &saved).await {
-            Ok(synced) if synced.is_not_saved() => {
-                result.git_base_rev = synced.base_rev.clone();
-                result.save = synced.save_report();
-                let error = synced
-                    .error
-                    .clone()
-                    .or_else(|| synced.failure.clone())
-                    .unwrap_or_else(|| "Not saved".to_string());
-                warn!(error = %error, project_id = %project_id, "git sync after a turn folder's apply saved nothing");
-                result.git_sync_error = Some(error);
-            }
-            Ok(synced) => {
-                result.save = synced.save_report();
-                result.git_rev = synced.rev;
-                result.git_base_rev = synced.base_rev;
-            }
-            Err(error) => {
-                warn!(?error, project_id = %project_id, "git sync after a turn folder's apply failed");
-                result.git_sync_error = Some(error.to_string());
-            }
+        settle_git_sync(&mut result, client, &endpoint, &token.token, title, &saved).await;
+        if result.git_sync_error.is_some() {
+            warn!(project_id = %project_id, "the save after a turn folder's apply did not reach the saved history");
         }
     }
     outcome.result = Some(result);
@@ -2111,6 +2077,7 @@ async fn try_git_sync(
         .post(url)
         .bearer_auth(origin_token)
         .json(&body)
+        .timeout(GIT_SYNC_TIMEOUT)
         .send()
         .await
         .context("origin git sync request failed")?;
@@ -2141,6 +2108,107 @@ async fn try_git_sync(
         bail!("origin git sync failed ({status}): {details}");
     }
     Ok(parsed)
+}
+
+/// A save's `/git/sync`, settled into `result`. The origin runs a save to its
+/// end whether or not anyone still waits, and keeps its answer: under load a
+/// turn's save reached `main` after the runtime gave up waiting, and its
+/// reply said "Not saved: … send /sync to try again" of a map History held.
+/// So a sync that gives no answer in time ([`GIT_SYNC_TIMEOUT`]) says nothing
+/// until the origin is asked for that answer again ([`git_sync_answer`]): a
+/// save that reached `main` reads as if it had answered in time, and one that
+/// did not, or that the origin can't tell of, is
+/// [`CommitToOriginResult::unfinished`].
+async fn settle_git_sync(
+    result: &mut CommitToOriginResult,
+    client: &reqwest::Client,
+    endpoint: &str,
+    origin_token: &str,
+    title: &str,
+    paths: &[String],
+) {
+    let mut sync = try_git_sync(client, endpoint, origin_token, title, paths).await;
+    if sync.as_ref().is_err_and(gave_no_answer_in_time) {
+        match git_sync_answer(client, endpoint, origin_token).await {
+            Some(answer) => {
+                result.unfinished = answer.is_not_saved();
+                sync = Ok(answer);
+            }
+            None => result.unfinished = true,
+        }
+    }
+    settle_git_sync_answer(result, sync);
+}
+
+/// What a save's `/git/sync` answered, in `result`.
+fn settle_git_sync_answer(result: &mut CommitToOriginResult, sync: Result<OriginSaveResponse>) {
+    match sync {
+        Ok(synced) if synced.is_not_saved() => {
+            // Nothing reached `main`; the report says where it is kept.
+            result.git_base_rev = synced.base_rev.clone();
+            result.save = synced.save_report();
+            let error = synced
+                .error
+                .or(synced.failure)
+                .unwrap_or_else(|| "Not saved".to_string());
+            warn!(error = %error, "git sync saved nothing");
+            result.git_sync_error = Some(error);
+        }
+        Ok(synced) => {
+            result.save = synced.save_report();
+            result.git_rev = synced.rev;
+            result.git_base_rev = synced.base_rev;
+        }
+        Err(error) => {
+            warn!(?error, "git sync failed");
+            result.git_sync_error = Some(error.to_string());
+        }
+    }
+}
+
+/// The request gave up waiting for its answer: the save may still run.
+fn gave_no_answer_in_time(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(reqwest::Error::is_timeout)
+    })
+}
+
+/// What the origin answered the latest save under this workspace lease, asked
+/// for again after its `/git/sync` gave no answer in time (the origin's
+/// `/git/sync/status`, which waits while that save still runs). `None` when
+/// it has none to give: the save never reached it or failed there, it still
+/// runs past the origin's wait, or the origin predates the route.
+async fn git_sync_answer(
+    client: &reqwest::Client,
+    endpoint: &str,
+    origin_token: &str,
+) -> Option<OriginSaveResponse> {
+    let url = format!("{}/git/sync/status", endpoint.trim_end_matches('/'));
+    let response = match client
+        .post(url)
+        .bearer_auth(origin_token)
+        .json(&json!({}))
+        .timeout(GIT_SYNC_ANSWER_TIMEOUT)
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(error) => {
+            warn!(?error, "asking the origin for a save's answer failed");
+            return None;
+        }
+    };
+    let status = response.status();
+    let text = response.text().await.unwrap_or_default();
+    let answer = OriginSaveResponse::parse(&text);
+    // A save's own answer always says how it went.
+    let answered = answer.git_sync_status.is_some() && (status.is_success() || answer.is_not_saved());
+    if !answered {
+        info!(%status, "the origin has no answer for the save");
+    }
+    answered.then_some(answer)
 }
 
 #[cfg(test)]
@@ -4389,6 +4457,252 @@ mod tests {
             version
                 == "Add a one-line tip about the best time to visit.\n\nInstafy Origin <origin@instafy.dev>",
             "{version}"
+        );
+        Ok(())
+    }
+
+    /// How long canonical takes over a push to `main` in the tests below:
+    /// longer than a test's [`super::GIT_SYNC_TIMEOUT`].
+    const SLOW_MAIN: Duration = Duration::from_secs(4);
+    /// A `pre-receive` hook that takes [`SLOW_MAIN`] over `main`, then takes it.
+    #[cfg(unix)]
+    const SLOW_MAIN_TAKEN: &str = "#!/bin/sh\nwhile read -r old new ref; do\n  if [ \"$ref\" = refs/heads/main ]; then sleep 4; fi\ndone\nexit 0\n";
+    /// A `pre-receive` hook that takes [`SLOW_MAIN`] over `main`, then refuses it.
+    #[cfg(unix)]
+    const SLOW_MAIN_REFUSED: &str = "#!/bin/sh\nstatus=0\nwhile read -r old new ref; do\n  if [ \"$ref\" = refs/heads/main ]; then sleep 4; echo closed >&2; status=1; fi\ndone\nexit $status\n";
+
+    /// A real single-tenant origin over a canonical remote whose `pre-receive`
+    /// hook is `hook`, set up as in
+    /// [`an_ignored_path_in_a_checkpoint_is_reported_by_a_real_origin`].
+    #[cfg(unix)]
+    struct RealOrigin {
+        _temp: tempfile::TempDir,
+        remote: std::path::PathBuf,
+        workspace: std::path::PathBuf,
+        controller: reqwest::Url,
+        project_id: Uuid,
+        server: origin_http_server::server::OriginHttpServer,
+    }
+
+    #[cfg(unix)]
+    async fn real_origin_with_hook(hook: &str) -> Result<RealOrigin> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let remote = root.join("remote.git");
+        let seed = root.join("seed");
+        std::fs::create_dir_all(&seed)?;
+        git(
+            &root,
+            &[
+                "init",
+                "-q",
+                "--bare",
+                "-b",
+                "main",
+                remote.to_str().unwrap(),
+            ],
+        );
+        git(&seed, &["init", "-q", "-b", "main"]);
+        std::fs::write(seed.join("README.md"), "seed\n")?;
+        git(&seed, &["add", "-A"]);
+        git(&seed, &["commit", "-q", "-m", "seed"]);
+        git(&seed, &["push", "-q", remote.to_str().unwrap(), "main"]);
+        let hook_path = remote.join("hooks").join("pre-receive");
+        std::fs::create_dir_all(remote.join("hooks"))?;
+        std::fs::write(&hook_path, hook)?;
+        std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755))?;
+
+        let workspace = root.join("ws");
+        std::fs::create_dir_all(&workspace)?;
+        let origin_id = Uuid::new_v4();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let origin_port = listener.local_addr()?.port();
+        drop(listener);
+        let project_id = Uuid::new_v4();
+        let controller_address = spawn_controller_for_real_origin(
+            project_id,
+            origin_id,
+            format!("http://127.0.0.1:{origin_port}"),
+        )
+        .await;
+        let controller = reqwest::Url::parse(&format!("http://{controller_address}/"))?;
+        let mut server = origin_http_server::server::OriginHttpServer::new(
+            origin_http_server::config::ServerConfig {
+                project_id,
+                origin_id,
+                workspace_root: workspace.clone(),
+                git_remote_url: Some(format!("file://{}", remote.display())),
+                git_remote_base_url: None,
+                git_branch: "main".to_string(),
+                git_remote_name: "origin".to_string(),
+                git_author_name: "Instafy Origin".to_string(),
+                git_author_email: "origin@instafy.dev".to_string(),
+                bind_host: "127.0.0.1".to_string(),
+                bind_port: origin_port,
+                controller_base_url: controller.clone(),
+                controller_internal_token: None,
+                controller_token_source: None,
+                jwks_url: controller.join("/.well-known/jwks.json")?,
+                skip_auth: false,
+                enable_presence_heartbeat: false,
+                presence_interval: Duration::from_secs(60),
+                max_archive_bytes: 1024 * 1024,
+                staging_base: None,
+                multi_tenant: false,
+                hosted_checkout: true,
+            },
+        )?;
+        server.start().await?;
+        Ok(RealOrigin {
+            _temp: temp,
+            remote,
+            workspace,
+            controller,
+            project_id,
+            server,
+        })
+    }
+
+    /// A page's save through `origin`, as a lane's checkpoint: how long it
+    /// took, its artifacts, the lines under its reply and its status lines.
+    #[cfg(unix)]
+    async fn save_a_page(
+        origin: &RealOrigin,
+    ) -> Result<(Duration, Vec<serde_json::Value>, Vec<String>, Vec<String>)> {
+        let mut checkpoint =
+            lane_checkpoint(&origin.controller, Some("workspace-token"), &origin.workspace);
+        checkpoint.project_id = origin.project_id;
+        let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
+        checkpoint.progress_sender = Some(sender);
+        std::fs::create_dir_all(origin.workspace.join("sites/tip"))?;
+        std::fs::write(
+            origin.workspace.join("sites/tip/index.html"),
+            "<p>Go early.</p>\n",
+        )?;
+        let started = std::time::Instant::now();
+        let (artifacts, not_saved) = checkpoint_lane_files_with_report(
+            checkpoint,
+            &[changed_file_descriptor("sites/tip/index.html")],
+        )
+        .await;
+        let took = started.elapsed();
+        let mut statuses = Vec::new();
+        while let Ok(message) = progress.try_recv() {
+            statuses.push(message.content);
+        }
+        Ok((took, artifacts, not_saved, statuses))
+    }
+
+    /// Under load a turn's save went on and reached canonical `main` after the
+    /// runtime stopped waiting for its `/git/sync` (a map History held all of,
+    /// while the reply ended "Not saved: … send /sync to try again"). Here
+    /// canonical takes longer over `main` than the runtime waits: the runtime
+    /// asks the origin for the save's answer before it says anything, and the
+    /// save reads as saved, with nothing under the reply.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_save_that_landed_after_its_sync_gave_up_adds_nothing() -> Result<()> {
+        let mut origin = real_origin_with_hook(SLOW_MAIN_TAKEN).await?;
+        let (took, artifacts, not_saved, statuses) = save_a_page(&origin).await?;
+        origin.server.stop().await?;
+
+        ensure!(not_saved.is_empty(), "{not_saved:?}");
+        let metadata = &artifacts[0]["metadata"];
+        ensure!(metadata["gitSyncStatus"] == "synced", "{metadata}");
+        ensure!(metadata["gitSyncError"].is_null(), "{metadata}");
+        ensure!(
+            metadata["gitRev"] == git(&origin.remote, &["rev-parse", "main"]),
+            "{metadata}"
+        );
+        ensure!(
+            git(&origin.remote, &["show", "main:sites/tip/index.html"]) == "<p>Go early.</p>"
+        );
+        ensure!(
+            statuses.last().map(String::as_str) == Some("Workspace sync complete."),
+            "{statuses:?}"
+        );
+        // The sync could not have answered in time.
+        ensure!(took >= SLOW_MAIN, "{took:?}");
+        Ok(())
+    }
+
+    /// A save whose sync gave no answer in time and that did not reach the
+    /// saved history (canonical refused `main` after its wait): one plain line
+    /// under the reply, with no paths, references or commands. Studio's note
+    /// for a save that failed still has the artifact it reads.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_save_missing_after_its_sync_gave_up_says_so_in_one_plain_line() -> Result<()> {
+        let mut origin = real_origin_with_hook(SLOW_MAIN_REFUSED).await?;
+        let (took, artifacts, not_saved, _) = save_a_page(&origin).await?;
+        origin.server.stop().await?;
+
+        ensure!(
+            not_saved
+                == vec![
+                    "Your page is ready; saving it to History didn't finish, and it will be saved with your next change."
+                ],
+            "{not_saved:?}"
+        );
+        let metadata = &artifacts[0]["metadata"];
+        ensure!(metadata["gitSyncStatus"] == "failed", "{metadata}");
+        ensure!(
+            metadata["recoveryRef"]
+                .as_str()
+                .is_some_and(|reference| reference.contains("-unpublished-")),
+            "{metadata}"
+        );
+        let tree = git(&origin.remote, &["ls-tree", "-r", "--name-only", "main"]);
+        ensure!(!tree.contains("sites/tip"), "{tree}");
+        ensure!(took >= SLOW_MAIN, "{took:?}");
+        Ok(())
+    }
+
+    /// An origin with no answer to give (one from before it kept them, or
+    /// whose save never ran to its report) leaves the save unconfirmed: the
+    /// same plain line, never "saved".
+    #[tokio::test]
+    async fn a_save_its_origin_has_no_answer_for_is_told_in_one_plain_line() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        std::fs::write(temp.path().join("notes.md"), "hello\n")?;
+        let app = Router::new()
+            .route(
+                "/apply",
+                post(|| async { (AxumStatusCode::OK, r#"{"rev":"applyrev"}"#) }),
+            )
+            .route(
+                "/git/sync",
+                post(|| async {
+                    tokio::time::sleep(SLOW_MAIN).await;
+                    (AxumStatusCode::OK, r#"{"rev":"gitrev","gitSyncStatus":"published"}"#)
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let origin_address = listener.local_addr()?;
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let (controller_address, _) =
+            spawn_stub_controller(Uuid::new_v4(), format!("http://{origin_address}")).await;
+        let controller = reqwest::Url::parse(&format!("http://{controller_address}/"))?;
+
+        let (artifacts, not_saved) = checkpoint_lane_files_with_report(
+            lane_checkpoint(&controller, Some("workspace-token"), temp.path()),
+            &[changed_file_descriptor("notes.md")],
+        )
+        .await;
+        ensure!(
+            not_saved
+                == vec![
+                    "Your changes are ready; saving them to History didn't finish, and they will be saved with your next change."
+                ],
+            "{not_saved:?}"
+        );
+        ensure!(
+            artifacts[0]["metadata"]["gitSyncStatus"] == "failed",
+            "{artifacts:?}"
         );
         Ok(())
     }

@@ -3094,6 +3094,95 @@ async fn sync_route_reports_conflicts_refusals_and_refresh() {
     server.abort();
 }
 
+/// `/git/sync/status` as `token`'s holder asks it: its status and body.
+async fn sync_answer_again(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+) -> (reqwest::StatusCode, serde_json::Value) {
+    let response = client
+        .post(format!("{base}/git/sync/status"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    (
+        status,
+        response.json().await.unwrap_or(serde_json::Value::Null),
+    )
+}
+
+/// A caller that stopped waiting for a save (a turn's runtime, under load)
+/// asks for its answer again: `/git/sync/status` answers as the latest save
+/// under the caller's workspace lease did, a save that kept nothing on `main`
+/// included, and gives no other lease's caller anything. Asking changes
+/// nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saves_answer_is_given_again_to_its_own_lease_only() {
+    let sc = Scenario::new(Options::default());
+    let lease_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let runtime_id = Uuid::new_v4();
+    let controller =
+        StubController::start(sc.config.project_id, lease_id, user_id, runtime_id).await;
+    let mut config = sc.config.clone();
+    config.skip_auth = false;
+    config.controller_base_url = Url::parse(&controller.base).unwrap();
+    config.jwks_url = Url::parse(&format!("{}/.well-known/jwks.json", controller.base)).unwrap();
+    config.controller_internal_token = Some(MACHINE_TOKEN.to_string());
+    let writer = controller.origin_token(&config, lease_id, user_id, runtime_id);
+    let other = controller.origin_token(&config, Uuid::new_v4(), user_id, runtime_id);
+    let (base, server) = serve_config(config, sc.ws.clone()).await;
+    let client = reqwest::Client::new();
+
+    let (status, body) = sync_answer_again(&client, &base, &writer).await;
+    assert_eq!(status, reqwest::StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], crate::routes::NO_SYNC_ANSWER_CODE, "{body}");
+
+    sc.write("notes.md", b"saved\n");
+    let response = client
+        .post(format!("{base}/git/sync"))
+        .bearer_auth(&writer)
+        .json(&serde_json::json!({ "paths": ["notes.md"], "message": "Save the notes" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let saved: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(saved["gitSyncStatus"], "published", "{saved}");
+    let main = sc.main();
+    let (status, again) = sync_answer_again(&client, &base, &writer).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{again}");
+    assert_eq!(again, saved);
+    assert_eq!(sc.main(), main, "asking published nothing");
+    let (status, body) = sync_answer_again(&client, &base, &other).await;
+    assert_ne!(status, reqwest::StatusCode::OK, "{body}");
+    assert!(body.get("rev").is_none(), "{body}");
+
+    let hook = sc.remote.join("hooks").join("pre-receive");
+    install_script(&hook, "#!/bin/sh\necho 'closed' >&2\nexit 1\n");
+    sc.write("x.rs", b"fn x() {}\n");
+    let response = client
+        .post(format!("{base}/git/sync"))
+        .bearer_auth(&writer)
+        .json(&serde_json::json!({ "paths": ["x.rs"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::CONFLICT);
+    let refused: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(refused["code"], "not_saved", "{refused}");
+    fs::remove_file(&hook).unwrap();
+    let (status, again) = sync_answer_again(&client, &base, &writer).await;
+    assert_eq!(status, reqwest::StatusCode::CONFLICT, "{again}");
+    assert_eq!(again, refused);
+    assert!(sc.remote_file("x.rs").is_none(), "asking published nothing");
+    server.abort();
+    controller.server.abort();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn revert_route_reverts_through_the_publish() {
     let sc = Scenario::new(Options::default());

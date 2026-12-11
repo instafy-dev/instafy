@@ -1,15 +1,18 @@
 import { describe, expect, it } from "vitest";
 
 import type { ControllerRuntimeStatusEntry } from "../../../../sdk/instafy";
-import type { RunStatus } from "../../../../types";
+import type { RunRecord, RunStatus } from "../../../../types";
 import { resolveControllerConversationNoticeContent } from "../controllerConversationNotice";
 import {
+  anotherChatWaitStartsAt,
   isRecoverableRuntimeStartAlert,
   isRuntimeAlertSupersededByStart,
+  QUEUED_WAIT_LINE_AFTER_MS,
   RUNTIME_ALERT_SUPERSEDE_GRACE_MS,
   resolveAgentWaitingActivityCopy,
   resolveTurnRuntimeReady,
   resolveWorkspaceStarting,
+  WAITING_FOR_ANOTHER_CHAT_LINE,
 } from "../runtimeAlertPresentation";
 
 describe("isRecoverableRuntimeStartAlert", () => {
@@ -211,6 +214,98 @@ describe("resolveAgentWaitingActivityCopy", () => {
         turnEngineStartingLine: null,
       }).label,
     ).toBe("Starting…");
+  });
+});
+
+// A message sent while another chat's turn was at work read "Thinking…", with
+// Stop, for 6 min 23 s of waiting in the queue. Past its first few seconds
+// there, a turn says what it waits for.
+describe("a turn queued behind another chat's turn", () => {
+  const SENT_AT = Date.parse("2026-11-25T10:02:43.500Z");
+  const run = (id: string, conversationId: string, status: RunStatus, at = SENT_AT): RunRecord => ({
+    id,
+    projectId: "project-1",
+    sessionId: null,
+    conversationId,
+    promptId: null,
+    runType: "prompt",
+    status,
+    progress: 0,
+    progressStage: null,
+    previewUrl: null,
+    lastMessage: null,
+    metadata: null,
+    createdAt: new Date(at).toISOString(),
+    updatedAt: new Date(at).toISOString(),
+  });
+  const queued = run("run-queued", "chat-2", "queued");
+  const otherChatAtWork = run("run-other", "chat-1", "in_progress");
+
+  it("waits a few seconds in the queue before it says so", () => {
+    const runs = { [queued.id]: queued, [otherChatAtWork.id]: otherChatAtWork };
+    expect(anotherChatWaitStartsAt(queued, runs, SENT_AT + 1_000)).toBe(SENT_AT + QUEUED_WAIT_LINE_AFTER_MS);
+    expect(QUEUED_WAIT_LINE_AFTER_MS).toBe(5_000);
+    expect(
+      anotherChatWaitStartsAt(queued, { ...runs, "run-other": run("run-other", "chat-1", "awaiting_approval") }, SENT_AT),
+    ).toBe(SENT_AT + QUEUED_WAIT_LINE_AFTER_MS);
+  });
+
+  it("says nothing of a wait while no other chat's turn is at work", () => {
+    for (const [name, runs] of [
+      ["no other run", { [queued.id]: queued }],
+      ["a turn of the same chat", { [queued.id]: queued, other: run("other", "chat-2", "in_progress") }],
+      ["another chat's turn that ended", { [queued.id]: queued, other: run("other", "chat-1", "success") }],
+      ["another chat's turn still queued", { [queued.id]: queued, other: run("other", "chat-1", "queued") }],
+      [
+        "another chat's turn that went silent long ago",
+        { [queued.id]: queued, other: run("other", "chat-1", "in_progress", SENT_AT - 2 * 60 * 60 * 1000) },
+      ],
+    ] as const) {
+      expect(anotherChatWaitStartsAt(queued, runs, SENT_AT + 60_000), name).toBeNull();
+    }
+    const runs = { [otherChatAtWork.id]: otherChatAtWork };
+    expect(anotherChatWaitStartsAt(run("run-1", "chat-2", "in_progress"), runs, SENT_AT)).toBeNull();
+    expect(anotherChatWaitStartsAt(null, runs, SENT_AT)).toBeNull();
+  });
+
+  it("reads the waiting line, below Starting… and the runtime slot wall", () => {
+    expect(
+      resolveAgentWaitingActivityCopy({
+        displayNames: ["Octo"],
+        workspaceStarting: false,
+        queued: true,
+        waitingForAnotherChat: true,
+      }),
+    ).toEqual({
+      label: "Waiting for another chat's reply to finish…",
+      ariaLabel: "Octo is waiting for another chat's reply to finish",
+    });
+    expect(WAITING_FOR_ANOTHER_CHAT_LINE).toBe("Waiting for another chat's reply to finish…");
+    expect(
+      resolveAgentWaitingActivityCopy({
+        displayNames: ["Octo"],
+        workspaceStarting: false,
+        queued: true,
+        waitingForAnotherChat: false,
+      }).label,
+    ).toBe("Thinking…");
+    expect(
+      resolveAgentWaitingActivityCopy({
+        displayNames: ["Octo"],
+        workspaceStarting: true,
+        queued: true,
+        waitingForAnotherChat: true,
+      }).label,
+    ).toBe("Starting…");
+    expect(
+      resolveAgentWaitingActivityCopy({
+        displayNames: ["Octo"],
+        workspaceStarting: false,
+        queued: true,
+        runtimeLimit: { limitReached: true, blockerProjectLabel: null, blockerRuntimeLabel: null },
+        waitingForAnotherChat: true,
+      }).isRuntimeBusyNotice,
+    ).toBe(true);
   });
 });
 

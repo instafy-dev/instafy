@@ -215,6 +215,39 @@ impl SaveReport {
     }
 }
 
+/// The folder that holds a space's pages, each in a folder of its own.
+const PAGES_FOLDER: &str = "sites/";
+
+/// The one line under a reply whose save gave no answer in time and is not
+/// in the saved history (`CommitToOriginResult::unfinished`): no paths and no
+/// command, as the person sees History, not files. Its work is in the folder,
+/// and the next turn's save takes it, as Studio's note for a save that failed
+/// says. A turn that changed only one page, or only pages, names them so.
+pub(crate) fn unfinished_save_line(paths: &[String]) -> &'static str {
+    let pages = paths
+        .iter()
+        .map(|path| {
+            path.trim()
+                .trim_start_matches("./")
+                .strip_prefix(PAGES_FOLDER)
+                .and_then(|inside| inside.split_once('/'))
+                .map(|(page, _)| page)
+                .filter(|page| !page.is_empty())
+        })
+        .collect::<Option<std::collections::BTreeSet<_>>>();
+    match pages.as_ref().map(std::collections::BTreeSet::len) {
+        Some(1) => {
+            "Your page is ready; saving it to History didn't finish, and it will be saved with your next change."
+        }
+        Some(count) if count > 1 => {
+            "Your pages are ready; saving them to History didn't finish, and they will be saved with your next change."
+        }
+        _ => {
+            "Your changes are ready; saving them to History didn't finish, and they will be saved with your next change."
+        }
+    }
+}
+
 /// Append each sentence (with a full stop) to the end of `summary`, on a new
 /// paragraph, unless the summary already says it.
 pub(crate) fn append_not_saved(summary: &mut String, sentences: &[String]) {
@@ -453,5 +486,32 @@ mod tests {
         let mut empty = String::new();
         append_not_saved(&mut empty, &sentences);
         assert_eq!(empty, "Not saved: a.md (kept at refs/x).");
+    }
+
+    /// A save that didn't finish is told in one plain line: a page, pages, or
+    /// changes, never a path or a command.
+    #[test]
+    fn an_unfinished_save_names_what_the_person_made() {
+        let paths = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            unfinished_save_line(&paths(&["sites/gdansk/index.html", "./sites/gdansk/data/plan.json"])),
+            "Your page is ready; saving it to History didn't finish, and it will be saved with your next change."
+        );
+        assert_eq!(
+            unfinished_save_line(&paths(&["sites/one/index.html", "sites/two/index.html"])),
+            "Your pages are ready; saving them to History didn't finish, and they will be saved with your next change."
+        );
+        for other in [
+            paths(&["sites/one/index.html", "notes.md"]),
+            paths(&["sites/index.html"]),
+            paths(&["src/app.ts"]),
+            Vec::new(),
+        ] {
+            assert_eq!(
+                unfinished_save_line(&other),
+                "Your changes are ready; saving them to History didn't finish, and they will be saved with your next change.",
+                "{other:?}"
+            );
+        }
     }
 }
