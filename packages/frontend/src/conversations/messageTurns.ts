@@ -15,10 +15,12 @@ type RunsById<Fields extends keyof RunRecord> =
   | undefined;
 
 /**
- * The runs and agents a queued turn waits for, in the order the message
- * names them (docs/Local-Engine-Turns.md 11.22): a message that names several
- * agents runs their turns one after another. Empty for a run that is not
- * queued, and for one that waits for none or carries no version 1 stamp.
+ * The runs and agents a queued turn waits for (docs/Local-Engine-Turns.md
+ * 11.22): its own agent's earlier turns, when the message reached that agent
+ * busy (D61), then the earlier turns of its message, in the order the message
+ * names them, since a message that names several agents runs their turns one
+ * after another. Empty for a run that is not queued, and for one that waits
+ * for none or carries no version 1 stamp.
  */
 function earlierTurns(
   run: Pick<RunRecord, "status" | "metadata"> | null | undefined,
@@ -100,15 +102,28 @@ export function waitsForEarlierTurn(
   return earlierTurnAgent(run, runs) !== null;
 }
 
+/** The handle of the agent whose turn a run is, as the controller stamps it. */
+function runAgentHandle(run: Pick<RunRecord, "metadata"> | null | undefined): string | null {
+  const agent = isRecord(run?.metadata) ? run.metadata["agent"] : null;
+  const handle = isRecord(agent) && typeof agent["handle"] === "string" ? agent["handle"] : "";
+  return handle.trim().replace(/^@/, "").trim().toLowerCase() || null;
+}
+
 /**
- * What a queued turn reads while it waits for an earlier agent's turn
+ * What a queued turn reads while it waits for an earlier turn
  * ({@link waitsForEarlierTurn}), or null, so the turn then reads what it
- * would otherwise.
+ * would otherwise. A turn that waits for its own agent's earlier one, as the
+ * part of a message that found its agent busy does (D61), says so.
  */
 export function earlierTurnWaitingLine(
   run: Pick<RunRecord, "status" | "metadata"> | null | undefined,
   runs: RunsById<"status">,
 ): string | null {
   const agent = earlierTurnAgent(run, runs);
-  return agent ? `Waiting for @${agent} to finish…` : null;
+  if (!agent) {
+    return null;
+  }
+  return agent.toLowerCase() === runAgentHandle(run)
+    ? `Waiting for @${agent}'s earlier turn to finish…`
+    : `Waiting for @${agent} to finish…`;
 }

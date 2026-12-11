@@ -1,7 +1,10 @@
 import { shouldSuppressAgentEvaluationRunPresence } from "../../../conversations/groupParticipation";
+import { waitsForEarlierTurn } from "../../../conversations/messageTurns";
 import { readControllerStampedTurnEngine } from "../../../conversations/runFailurePresentation";
 import type { RunRecord } from "../../../types";
+import { isRecord } from "../../../utils/isRecord";
 import type { ChatMessage } from "../types";
+import { extractAgentIdentityFromMetadata } from "./chatAssistantIdentity";
 
 /**
  * Whether a run takes a steer, words added while it runs. A turn engine's
@@ -28,6 +31,13 @@ export function resolveSteerableComposerRuns<T extends Pick<RunRecord, "id" | "m
   );
 }
 
+/**
+ * Whether the composer's Enter steers the running turn or sends. It steers
+ * only when every agent the message names is at work: a message that also
+ * names an idle agent is sent, so that agent starts now while the busy
+ * one's part waits for its turn (docs/Local-Engine-Turns.md 11.22, D61). A
+ * steer would hand the whole message to one running turn.
+ */
 export function resolveComposerPrimaryActionMode({
   isAssistantActive,
   targetAgentHandles,
@@ -43,9 +53,78 @@ export function resolveComposerPrimaryActionMode({
   if (activeAgentHandles.size === 0) {
     return "steer";
   }
-  return targetAgentHandles.some((handle) => activeAgentHandles.has(handle))
+  return targetAgentHandles.every((handle) => activeAgentHandles.has(handle))
     ? "steer"
     : "send";
+}
+
+/**
+ * Whether a message waits whole in the send queue rather than going out now,
+ * while a turn of the chat runs (docs/Local-Engine-Turns.md 11.22, D61). It
+ * waits when every agent it names is at work, when the page cannot tell
+ * which agents are, and when a message queued before it names one of its
+ * agents, which it must not go ahead of. A message that also names an idle
+ * agent goes out: that agent starts now, and the controller has each busy
+ * agent's part wait for the turns that agent already has.
+ */
+export function messageWaitsForBusyAgents({
+  isAssistantActive,
+  targetAgentHandles,
+  activeAgentHandles,
+  queuedAgentHandles,
+}: {
+  isAssistantActive: boolean;
+  targetAgentHandles: readonly string[];
+  activeAgentHandles: ReadonlySet<string>;
+  queuedAgentHandles: ReadonlySet<string>;
+}): boolean {
+  if (!isAssistantActive) {
+    return false;
+  }
+  if (activeAgentHandles.size === 0 || targetAgentHandles.length === 0) {
+    return true;
+  }
+  const busy = targetAgentHandles.filter((handle) => activeAgentHandles.has(handle));
+  if (busy.length === 0) {
+    return false;
+  }
+  if (busy.length === targetAgentHandles.length) {
+    return true;
+  }
+  return targetAgentHandles.some((handle) => queuedAgentHandles.has(handle));
+}
+
+/**
+ * The running turn a steer of the composer's message goes into: the one run
+ * of the agents it names that takes steering, or, with no agent of any run
+ * known, the one such run. A turn that waits for an earlier one has not
+ * started and takes no steer, so while a busy agent's part of a later message
+ * waits behind its running turn (docs/Local-Engine-Turns.md 11.22, D61), the
+ * running turn is the one steered. Null when none, or several, could be meant.
+ */
+export function resolveSteerTargetRun<T extends Pick<RunRecord, "status" | "metadata">>({
+  steeringRuns,
+  targetAgentHandles,
+  steerableAgentHandles,
+  runs,
+}: {
+  steeringRuns: readonly T[];
+  targetAgentHandles: readonly string[];
+  steerableAgentHandles: ReadonlySet<string>;
+  runs: Readonly<Record<string, Pick<RunRecord, "status">>> | null | undefined;
+}): T | null {
+  const matching = steeringRuns.filter((run) => {
+    if (waitsForEarlierTurn(run, runs)) {
+      return false;
+    }
+    if (steerableAgentHandles.size === 0) {
+      return true;
+    }
+    const metadata = run.metadata && isRecord(run.metadata) ? run.metadata : null;
+    const identity = extractAgentIdentityFromMetadata(metadata);
+    return Boolean(identity && targetAgentHandles.includes(identity.handle));
+  });
+  return matching.length === 1 ? (matching[0] ?? null) : null;
 }
 
 export function resolveExpectedSteerJobId(

@@ -132,6 +132,7 @@ function createOptions(overrides: Partial<HookOptions> = {}): HookOptions {
     shouldAutoScrollRef: { current: false },
     submitSendIntent: vi.fn(async () => true),
     targetsOverlapActiveRuns: vi.fn(() => true),
+    targetsWaitForBusyAgents: vi.fn(() => true),
     ...overrides,
   };
 }
@@ -444,7 +445,7 @@ describe("useChatSubmitFlow and the images in the tray", () => {
 
   it("sends a programmatic message at once while Octo is busy with a run it does not touch", async () => {
     // Was refused with "Wait for the current reply before sending images."
-    const options = createOptions({ imageFiles: [IMAGE], targetsOverlapActiveRuns: vi.fn(() => false) });
+    const options = createOptions({ imageFiles: [IMAGE], targetsOverlapActiveRuns: vi.fn(() => false), targetsWaitForBusyAgents: vi.fn(() => false) });
     const resultRef = await mount(options);
 
     await act(async () => {
@@ -455,6 +456,31 @@ describe("useChatSubmitFlow and the images in the tray", () => {
 
     expect(options.showStatus).not.toHaveBeenCalled();
     expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0].imageFiles).toEqual([]);
+  });
+
+  it("sends a message that names an idle agent beside a busy one, expecting its agents idle", async () => {
+    // "@clara …, @claudy …" while @claudy works: its agents overlap the
+    // running turn, yet it goes out now, and the controller has @claudy's
+    // part wait for @claudy's turn (docs/Local-Engine-Turns.md 11.22, D61).
+    const toBoth = { ...OCTO_SELECTION, targetHandles: ["clara", "claudy"] };
+    const targetsWaitForBusyAgents = vi.fn(() => false);
+    const options = createOptions({
+      resolvePromptAgentTargets: vi.fn(() => toBoth),
+      targetsOverlapActiveRuns: vi.fn(() => true),
+      targetsWaitForBusyAgents,
+    });
+    const resultRef = await mount(options);
+
+    await act(async () => {
+      await expect(resultRef.current?.submitMessage()).resolves.toBe(true);
+    });
+
+    expect(targetsWaitForBusyAgents).toHaveBeenCalledWith(["clara", "claudy"]);
+    expect(options.enqueueServerSendQueueItem).not.toHaveBeenCalled();
+    expect(options.enqueueChatSendQueueItem).not.toHaveBeenCalled();
+    expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0]).toMatchObject({
+      expectedLaneIdle: true,
+    });
   });
 
   it("falls back to the local queue for a programmatic send the server queue does not take", async () => {
@@ -784,6 +810,7 @@ describe("useChatSubmitFlow sends made for the person", () => {
   it("an Ask Octo send that would only be recorded (no Octo turn) is not sent at all", async () => {
     const options = createOptions({
       targetsOverlapActiveRuns: vi.fn(() => false),
+      targetsWaitForBusyAgents: vi.fn(() => false),
       resolveGroupParticipationBeforeSubmit: vi.fn(async ({ metadata }) => ({
         mode: "record_only" as const,
         metadata: metadata ?? null,
@@ -812,6 +839,7 @@ describe("useChatSubmitFlow sends made for the person", () => {
       inputValue: "",
       isAssistantTyping: false,
       targetsOverlapActiveRuns: vi.fn(() => false),
+      targetsWaitForBusyAgents: vi.fn(() => false),
       activeConversationMessages: [
         { id: "ask", role: "user", content: "Please keep going and find the metro route.", timestamp: 1 },
         {

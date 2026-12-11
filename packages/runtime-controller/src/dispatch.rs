@@ -1937,6 +1937,11 @@ pub(crate) async fn process_dispatch_prompt_timed(
         }
     }
 
+    // The turns that keep an agent this send names busy, by its handle, when
+    // the send expects its agents idle and goes out all the same because
+    // another agent it names is idle: that agent's turn waits for them
+    // (crate::message_turns::waits_for_busy_agents, 11.22, D61).
+    let mut busy_agent_turns: HashMap<String, Vec<crate::message_turns::BusyTurn>> = HashMap::new();
     // Idempotent retries must win before the optimistic lane comparison. A
     // retry of a successfully admitted message naturally finds its own active
     // job and must return that run, never enqueue a duplicate follow-up.
@@ -1947,12 +1952,12 @@ pub(crate) async fn process_dispatch_prompt_timed(
         // handle names their agent, not this person's
         // (crate::claude_code_lane, docs/Local-Engine-Turns.md 11.7). Nor does
         // a teammate's turn that has not started and still waits for an
-        // earlier agent's turn of its message (crate::message_turns, 11.22),
-        // which may itself wait for their computer.
+        // earlier turn (crate::message_turns, 11.22), which may itself wait
+        // for their computer.
         let rows = transaction
             .query(
                 concat!(
-                    "select payload from agent_jobs
+                    "select id, run_id, payload from agent_jobs
                  where conversation_id = $1
                    and status in ('queued','leased')
                    and not (
@@ -1965,7 +1970,8 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     crate::message_turns::waits_for_an_earlier_turn!("agent_jobs"),
                     "
                        )
-                   )"
+                   )
+                 order by created_at, id"
                 ),
                 &[
                     &conversation.id,
@@ -1978,7 +1984,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     "failed to verify dispatch lane availability: {error}"
                 ))
             })?;
-        let mut active_handles = HashSet::new();
+        let mut active_turns: HashMap<String, Vec<crate::message_turns::BusyTurn>> = HashMap::new();
         let mut has_unknown_active_lane = false;
         for row in rows {
             let payload = row.get::<_, PgJson<JsonValue>>("payload").0;
@@ -1991,7 +1997,13 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 .and_then(JsonValue::as_str)
                 .and_then(normalize_agent_handle);
             if let Some(handle) = handle {
-                active_handles.insert(handle);
+                active_turns
+                    .entry(handle)
+                    .or_default()
+                    .push(crate::message_turns::BusyTurn {
+                        job_id: row.get("id"),
+                        run_id: row.get("run_id"),
+                    });
             } else {
                 has_unknown_active_lane = true;
             }
@@ -2038,19 +2050,39 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     "failed to verify queued lane reservations: {error}"
                 ))
             })?;
+        let mut held_handles = HashSet::new();
         for row in reservation_rows {
             let queued_request = row.get::<_, PgJson<JsonValue>>("request").0;
             let metadata = queued_request
                 .get("metadata")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            active_handles.extend(extract_agent_selection_handles(&metadata));
+            held_handles.extend(extract_agent_selection_handles(&metadata));
         }
-        if has_unknown_active_lane
-            || requested_handles
-                .iter()
-                .any(|handle| active_handles.contains(handle))
-        {
+        // A send whose agents are all busy, or one of whose agents a queued
+        // message holds, waits whole in the send queue, as before. One that
+        // also names an idle agent goes out now: the idle agents start at
+        // once, and each busy one's turn waits for the turns that agent
+        // already has (11.22, D61). A goal's wake-up still needs every agent
+        // it names idle, so it never adds a turn behind another (11.7).
+        let busy_agents = if request.goal_wakeup.is_some() {
+            crate::message_turns::BusyAgents::Refuse
+        } else {
+            crate::message_turns::BusyAgents::Wait
+        };
+        let waits = if has_unknown_active_lane {
+            None
+        } else {
+            crate::message_turns::waits_for_busy_agents(
+                &requested_handles,
+                &active_turns,
+                &held_handles,
+                busy_agents,
+            )
+        };
+        if let Some(waits) = waits {
+            busy_agent_turns = waits;
+        } else {
             return Err((
                 StatusCode::CONFLICT,
                 Json(ApiError::with_details(
@@ -2810,18 +2842,25 @@ pub(crate) async fn process_dispatch_prompt_timed(
         let mut run_request = request.clone();
         apply_agent_prompt_segment(&mut run_request, &prompt_segments, target, &message_handles);
         inject_agent_target_metadata(&mut run_request.metadata, target);
+        // A busy agent's turn waits for the turns its agent already has
+        // (D61), and then, while the agents take turns, for the message's
+        // earlier ones: its run names them all, in that order.
+        let mut waited_for: Vec<(Uuid, &str)> = busy_agent_turns
+            .get(&target.handle)
+            .into_iter()
+            .flatten()
+            .filter_map(|turn| turn.run_id)
+            .map(|busy_run_id| (busy_run_id, target.handle.as_str()))
+            .collect();
         if takes_turns {
-            let waited_for = crate::message_turns::waited_for(
+            waited_for.extend(crate::message_turns::waited_for(
                 &earlier_turn_runs,
                 target.claude_code && !follows_on_earlier(&follow_on, &target.handle),
-            );
-            if !waited_for.is_empty() {
-                crate::message_turns::stamp_run(
-                    ensure_object(&mut run_request.metadata),
-                    &waited_for,
-                );
-            }
+            ));
             earlier_turn_runs.push(((*run_id, target.handle.as_str()), target.claude_code));
+        }
+        if !waited_for.is_empty() {
+            crate::message_turns::stamp_run(ensure_object(&mut run_request.metadata), &waited_for);
         }
         if target.claude_code {
             crate::claude_code_lane::stamp(
@@ -3752,25 +3791,30 @@ pub(crate) async fn process_dispatch_prompt_timed(
         )
         .await?;
         if let Some(job_uuid) = job_id {
-            // Each agent's turn after the first waits, queued, until the turns
-            // of every agent named before it have ended, and a Claude Code
+            // A busy agent's turn waits, queued, until every turn its agent
+            // already has in the conversation has ended, so it never runs
+            // beside one of them: two turns of one Claude Code agent would
+            // resume one session (D61). While the agents take turns, each
+            // agent's turn after the first also waits until the turns of
+            // every agent named before it have ended, and a Claude Code
             // agent's until those of the agents on other AIs have
             // (crate::message_turns).
+            let mut waited_for: Vec<Uuid> = busy_agent_turns
+                .get(&target.handle)
+                .into_iter()
+                .flatten()
+                .map(|turn| turn.job_id)
+                .collect();
             if takes_turns {
-                let waited_for = crate::message_turns::waited_for(
+                waited_for.extend(crate::message_turns::waited_for(
                     &earlier_turn_jobs,
                     target.claude_code && !follows_on_earlier(&follow_on, &target.handle),
-                );
-                if !waited_for.is_empty() {
-                    crate::message_turns::wait_for(
-                        &transaction,
-                        &project.id,
-                        &job_uuid,
-                        &waited_for,
-                    )
-                    .await?;
-                }
+                ));
                 earlier_turn_jobs.push((job_uuid, target.claude_code));
+            }
+            if !waited_for.is_empty() {
+                crate::message_turns::wait_for(&transaction, &project.id, &job_uuid, &waited_for)
+                    .await?;
             }
             research_dispatch_parent.get_or_insert(job_uuid);
             // The run is the frontend's authoritative live-activity record,

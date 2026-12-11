@@ -28,6 +28,14 @@
 //!   started and still waited for it are given up too, except a Claude Code
 //!   agent's. Nothing but a runtime that happened to start later would run
 //!   them, after their sender was told to send the message again.
+//!
+//! A message that names a busy agent waits the same way (11.22, D61). A send
+//! that expects its agents idle goes out when one of the agents it names is
+//! idle ([`waits_for_busy_agents`]): each busy agent's turn waits, queued,
+//! for that agent's turns in the conversation, so the idle agents start at
+//! once and one agent never runs two turns at once.
+
+use std::collections::{HashMap, HashSet};
 
 use axum::http::StatusCode;
 use axum::Json;
@@ -368,6 +376,62 @@ pub(crate) fn waited_for<T: Copy>(earlier: &[(T, bool)], claude_code: bool) -> V
         .collect()
 }
 
+/// A turn that keeps its agent busy in a conversation, for a send that
+/// expects its agents idle: its queued or leased job, and the job's run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BusyTurn {
+    pub(crate) job_id: Uuid,
+    pub(crate) run_id: Option<Uuid>,
+}
+
+/// Whether a send that expects its agents idle may go out while some of the
+/// agents it names are busy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BusyAgents {
+    /// It goes out when one of them is idle, and each busy one's turn waits
+    /// for that agent's turns (D61): a person's message, or the send queue's.
+    Wait,
+    /// It is refused while any of them is busy: a goal's wake-up, which never
+    /// adds a turn behind another (11.7).
+    Refuse,
+}
+
+/// What a send that expects its agents idle (`expected_lane_idle`) does when
+/// some of the agents it names are busy (11.22, D61), by the agents it names
+/// (`requested`, normalized), the turns that keep an agent busy (`busy`, by
+/// handle, in the order they were queued) and the agents a message queued
+/// ahead of it, or one on its way out of the queue, holds (`held`):
+/// - None, so it is refused as busy, when every agent it names is busy, when
+///   one of them is held, as no turn can wait for a queued message and going
+///   first would take that agent's turn ahead of it, and when any is busy and
+///   the send must not wait for one (`BusyAgents::Refuse`);
+/// - otherwise the turns each busy agent it names waits for, all of those
+///   under its handle, the chat's lane for it, so the idle agents start at
+///   once while a busy one's turn starts after the turns it already has,
+///   never beside them. Empty when none of them is busy.
+pub(crate) fn waits_for_busy_agents(
+    requested: &[String],
+    busy: &HashMap<String, Vec<BusyTurn>>,
+    held: &HashSet<String>,
+    busy_agents: BusyAgents,
+) -> Option<HashMap<String, Vec<BusyTurn>>> {
+    if requested.iter().any(|handle| held.contains(handle)) {
+        return None;
+    }
+    let waits: HashMap<String, Vec<BusyTurn>> = requested
+        .iter()
+        .filter_map(|handle| {
+            busy.get(handle)
+                .filter(|turns| !turns.is_empty())
+                .map(|turns| (handle.clone(), turns.clone()))
+        })
+        .collect();
+    if !waits.is_empty() && (busy_agents == BusyAgents::Refuse || waits.len() == requested.len()) {
+        return None;
+    }
+    Some(waits)
+}
+
 /// Records that `job_id`'s turn waits for those of `earlier_job_ids`, in
 /// the dispatch transaction that queued them all, so no lease sees the later
 /// job before it waits.
@@ -494,6 +558,58 @@ mod tests {
         assert_eq!(waited_for(&earlier, false), vec![1, 2, 3]);
         assert!(waited_for(&[(1, true)], true).is_empty());
         assert!(waited_for::<u8>(&[], false).is_empty());
+    }
+
+    #[test]
+    fn a_send_waits_only_for_its_busy_agents_turns() {
+        let handles =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|name| name.to_string()).collect() };
+        let turn = |job: u128, run: Option<u128>| BusyTurn {
+            job_id: Uuid::from_u128(job),
+            run_id: run.map(Uuid::from_u128),
+        };
+        let busy = HashMap::from([
+            ("claudy".to_string(), vec![turn(1, Some(11)), turn(2, None)]),
+            ("codey".to_string(), vec![turn(3, Some(13))]),
+        ]);
+        let none_held = HashSet::new();
+        let waits = |names: &[&str], held: &HashSet<String>| {
+            waits_for_busy_agents(&handles(names), &busy, held, BusyAgents::Wait)
+        };
+
+        // "@clara …, @claudy …" while @claudy works: @clara starts, and
+        // @claudy's turn waits for every turn @claudy has.
+        assert_eq!(
+            waits(&["clara", "claudy"], &none_held),
+            Some(HashMap::from([(
+                "claudy".to_string(),
+                vec![turn(1, Some(11)), turn(2, None)]
+            )]))
+        );
+        // Nobody it names is busy: nothing to wait for.
+        assert_eq!(waits(&["clara", "octo"], &none_held), Some(HashMap::new()));
+        // Every agent it names is busy: it is refused, as before, and waits
+        // in the send queue.
+        assert_eq!(waits(&["claudy"], &none_held), None);
+        assert_eq!(waits(&["codey", "claudy"], &none_held), None);
+        // A message queued ahead holds an agent it names, busy or idle: it
+        // is refused, so it never goes ahead of that message.
+        for held in ["claudy", "clara"] {
+            assert_eq!(
+                waits(&["clara", "claudy"], &HashSet::from([held.to_string()])),
+                None,
+                "{held} held"
+            );
+        }
+        // One held only for an agent it does not name holds nothing of it.
+        assert!(waits(&["clara", "claudy"], &HashSet::from(["codey".to_string()])).is_some());
+        // A goal's wake-up never waits for a busy agent: refused while any
+        // agent it names is busy, admitted while none is.
+        let wake_up = |names: &[&str]| {
+            waits_for_busy_agents(&handles(names), &busy, &none_held, BusyAgents::Refuse)
+        };
+        assert_eq!(wake_up(&["clara", "claudy"]), None);
+        assert_eq!(wake_up(&["clara", "octo"]), Some(HashMap::new()));
     }
 
     #[test]
