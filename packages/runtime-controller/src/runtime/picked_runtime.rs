@@ -39,10 +39,10 @@ pub(crate) fn runtime_starts_on_request(
 /// database does not show yet. Read those before the statement runs: a message
 /// lets go of its runtime only once the start is in the database.
 ///
-/// A message also holds its runtime while the provider cleans up after a start
-/// that failed, which can take minutes. That start is over: its lease never
-/// came up (`launched_at`), unlike that of a runtime which is released to be
-/// started again.
+/// A message goes on holding its runtime while a generation that had come up
+/// (`launched_at`) is released to be started again, which can take minutes. The
+/// release of one that never came up holds nothing: that start had failed, or
+/// was stopped before it was through.
 ///
 /// The machine list tells the apps the same (`isUpOrStarting`), so that they go
 /// by the runtime that gets the space's work, but leaves out a start that a
@@ -57,6 +57,34 @@ pub(super) fn runtime_is_up_or_starting(r: &str, rl: &str, being_started: &str) 
            false
          )",
         live = runtime_is_live(r, rl),
+    )
+}
+
+/// Whether the runtime `r`, joined to its active lease as `rl`, runs the turns
+/// of the agents that have it for their own (`user_agent_project_settings`).
+/// While it does not, their turns go where those of the space's other agents
+/// go. The setting stays, and counts again once the runtime is back.
+///
+/// A runtime that is off runs none of them, nor one that only finishes its last
+/// work before it quits. One that is only `requested` runs them while its start
+/// is on, not once that was refused or has failed: the turn would wait for a
+/// start that nobody is making. Nobody makes that of a person's own computer but
+/// its person. A message to one that is off, Reconnect and the heartbeat sweep
+/// ask for it all the same and leave a lease that looks like a start, so a
+/// `requested` one never runs them. Any other runs them, also a computer that has
+/// gone quiet, until the sweeps find that it is gone.
+///
+/// Dispatch goes by this, and the machine list tells the apps (`runsItsAgents`),
+/// so that they show such an agent where its turns run.
+pub(crate) fn runtime_runs_its_agents(r: &str, rl: &str) -> String {
+    format!(
+        "coalesce(
+           {r}.status not in ('stopped', 'offline', 'removed', 'draining')
+             and ({r}.status <> 'requested' or (({live}) and not {private})),
+           false
+         )",
+        live = runtime_is_live(r, rl),
+        private = runtime_is_private(r),
     )
 }
 
@@ -107,7 +135,7 @@ impl RunsInstead {
     pub(crate) fn notice(self) -> &'static str {
         match self {
             Self::OnTheirComputer { .. } => {
-                "The hosted machine couldn't start, so this runs on the sender's computer."
+                "The hosted machine couldn't start, so the sender's computer runs this while it's on."
             }
             Self::OnAnotherRuntime => {
                 "The hosted machine couldn't start, so this runs on another machine."

@@ -2830,7 +2830,12 @@ async fn the_hosting_process_keeps_and_puts_a_turn_folders_changes() {
         "nothing moved"
     );
 
-    // Put in unsaved, while the folder holds what the turn began from.
+    // Put in unsaved, while the folder holds what the turn began from. What
+    // can run there stays so.
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt as _;
+    #[cfg(unix)]
+    fs::set_permissions(sc.ws.join("README.md"), fs::Permissions::from_mode(0o755)).unwrap();
     let put = crate::routes::put_turn_changes_unsaved(
         &state,
         vec![
@@ -2853,6 +2858,11 @@ async fn the_hosting_process_keeps_and_puts_a_turn_folders_changes() {
     .expect("put");
     assert_eq!(put.put, ["README.md", "notes/new.md"]);
     assert!(put.changed.is_empty(), "{put:?}");
+    #[cfg(unix)]
+    {
+        let mode = fs::metadata(sc.ws.join("README.md")).unwrap().permissions();
+        assert_eq!(mode.mode() & 0o111, 0o111);
+    }
     assert_eq!(
         sc.disk("README.md").as_deref(),
         Some("one\nTHE TURN'S\nthree\n")
@@ -2885,6 +2895,33 @@ async fn the_hosting_process_keeps_and_puts_a_turn_folders_changes() {
     assert_eq!(put.changed, ["README.md"]);
     assert_eq!(sc.disk("README.md").as_deref(), Some("the person's own\n"));
     assert_eq!(sc.disk("notes/new.md"), None);
+
+    // So is one that changes while the others go in.
+    let edited = "z-edited-as-a-turn-is-put-in.md";
+    sc.write(edited, b"old\n");
+    let path = sc.ws.join(edited);
+    crate::exchange::second_hand::acts_at(edited, move |moment| {
+        if moment == 0 {
+            fs::write(&path, b"the person's own\n").unwrap();
+        }
+    });
+    let put = crate::routes::put_turn_changes_unsaved(
+        &state,
+        vec![
+            ("notes/new.md".to_string(), Some(b"again\n".to_vec())),
+            (edited.to_string(), Some(b"again\n".to_vec())),
+        ],
+        std::collections::BTreeMap::from([
+            ("notes/new.md".to_string(), None),
+            (edited.to_string(), Some(blob(b"old\n"))),
+        ]),
+    )
+    .await
+    .expect("put");
+    assert_eq!(put.put, ["notes/new.md"]);
+    assert_eq!(put.changed, [edited]);
+    assert_eq!(sc.disk(edited).as_deref(), Some("the person's own\n"));
+    assert_eq!(sc.disk("notes/new.md").as_deref(), Some("again\n"));
 }
 
 /// Undo of a saved change: the saved revert lands on canonical `main` from
@@ -6222,13 +6259,19 @@ async fn saves_after_a_flush_wait_for_the_next_refresh() {
 }
 
 fn apply_archive(path: &str, content: &[u8]) -> String {
+    apply_archive_of(&[(path, content)])
+}
+
+fn apply_archive_of(files: &[(&str, &[u8])]) -> String {
     use base64::Engine as _;
     use std::io::Write as _;
     let mut writer = zip::write::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    writer
-        .start_file(path, zip::write::FileOptions::<()>::default())
-        .unwrap();
-    writer.write_all(content).unwrap();
+    for (path, content) in files {
+        writer
+            .start_file(*path, zip::write::FileOptions::<()>::default())
+            .unwrap();
+        writer.write_all(content).unwrap();
+    }
     let archive = writer.finish().unwrap().into_inner();
     base64::engine::general_purpose::STANDARD.encode(archive)
 }
@@ -6394,6 +6437,102 @@ async fn apply_route_refuses_a_stale_expected_blob_and_keeps_the_edit() {
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(sc.disk("README.md").as_deref(), Some("from editor\n"));
+    server.abort();
+}
+
+/// An edit saved while a Desktop `/apply` runs, after it compared `expected`
+/// with the folder, is refused like a stale one, and stays. With
+/// `keepChanged` neither it nor a stale path stops the rest, the answer names
+/// both, and the version saved next holds the newer text.
+#[tokio::test(flavor = "multi_thread")]
+async fn apply_route_keeps_an_edit_saved_while_it_runs() {
+    const EDITED: &str = "z-edited-while-the-route-applies.md";
+    const STALE: &str = "stale.md";
+    let sc = Scenario::new(Options {
+        desktop: true,
+        ..Options::default()
+    });
+    let blob = crate::workspace_git::blob_oid;
+    let (base, server) = serve(&sc).await;
+    let client = reqwest::Client::new();
+    let files: [(&str, &[u8]); 3] = [
+        ("README.md", b"applied\n"),
+        (EDITED, b"applied\n"),
+        (STALE, b"applied\n"),
+    ];
+    let apply = |keep_changed: Option<bool>, stale: &[u8]| {
+        sc.write(EDITED, b"old\n");
+        sc.write(STALE, stale);
+        let edited = sc.ws.join(EDITED);
+        crate::exchange::second_hand::acts_at(EDITED, move |moment| {
+            if moment == 0 {
+                fs::write(&edited, b"edit\n").unwrap();
+            }
+        });
+        let mut manifest = serde_json::json!({
+            "projectId": sc.config.project_id,
+            "files": files.map(|(path, content)| {
+                serde_json::json!({ "path": path, "size": content.len() })
+            }),
+            "deletes": [],
+            "expected": {
+                "README.md": blob(README.as_bytes()),
+                EDITED: blob(b"old\n"),
+                STALE: blob(b"old\n"),
+            },
+        });
+        if let Some(keep_changed) = keep_changed {
+            manifest["keepChanged"] = keep_changed.into();
+        }
+        let request = client
+            .post(format!("{base}/apply-json"))
+            .json(&serde_json::json!({
+                "manifest": manifest,
+                "archiveBase64": apply_archive_of(&files),
+            }));
+        async move {
+            let response = request.send().await.unwrap();
+            let status = response.status().as_u16();
+            (status, response.json::<serde_json::Value>().await.unwrap())
+        }
+    };
+
+    for keep_changed in [None, Some(false)] {
+        let (status, body) = apply(keep_changed, b"old\n").await;
+        assert_eq!(
+            (status, body["code"].as_str()),
+            (409, Some("head_moved")),
+            "{body}"
+        );
+        assert_eq!(body["paths"], serde_json::json!([EDITED]), "{body}");
+        assert_eq!(sc.disk("README.md").as_deref(), Some(README));
+        assert_eq!(sc.disk(EDITED).as_deref(), Some("edit\n"));
+        assert_eq!(sc.disk(STALE).as_deref(), Some("old\n"));
+    }
+
+    let (status, body) = apply(Some(true), b"edit\n").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["keptPaths"],
+        serde_json::json!([STALE, EDITED]),
+        "{body}"
+    );
+    assert_eq!(body["fileCount"], 1, "{body}");
+    let saved = client
+        .post(format!("{base}/git/sync"))
+        .json(&serde_json::json!({ "paths": ["README.md", EDITED, STALE] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), reqwest::StatusCode::OK);
+    for (path, holds) in [
+        ("README.md", "applied\n"),
+        (EDITED, "edit\n"),
+        (STALE, "edit\n"),
+    ] {
+        assert_eq!(sc.disk(path).as_deref(), Some(holds), "{path}");
+        assert_eq!(sc.remote_file(path).as_deref(), Some(holds), "{path}");
+    }
     server.abort();
 }
 

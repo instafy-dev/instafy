@@ -31324,6 +31324,16 @@ async fn studio_ensure_runtime(
     project_id: Uuid,
     runtime_id: Uuid,
 ) -> anyhow::Result<Uuid> {
+    studio_ensure_runtime_with(state, project_id, runtime_id, None).await
+}
+
+/// [`studio_ensure_runtime`] with the request's own settings.
+async fn studio_ensure_runtime_with(
+    state: AppState,
+    project_id: Uuid,
+    runtime_id: Uuid,
+    metadata: Option<serde_json::Value>,
+) -> anyhow::Result<Uuid> {
     let request = Request::builder()
         .method("POST")
         .uri("/runtime/ensure")
@@ -31333,6 +31343,7 @@ async fn studio_ensure_runtime(
             "project_id": project_id,
             "provider": "instafy-cloud",
             "runtimeId": runtime_id,
+            "metadata": metadata,
         }))?))?;
     let response = runtime::router().with_state(state).oneshot(request).await?;
     let status = response.status();
@@ -32122,6 +32133,90 @@ async fn dispatch_reconnect_relaunches_an_idle_stopped_webdev_runtime_as_webdev(
         ] {
             assert_eq!(launch["metadata"]["env"][key], json!("1"), "{key}");
         }
+        Ok(())
+    })
+    .await
+}
+
+/// The Studio's own start names the runtime and no image, as when a person
+/// types with a "Browser session" picked that went off for idling. It came back
+/// on the base image, without its browser. Now it keeps the webdev image and
+/// its browser settings, at the size the request names. Start in Machines,
+/// pressed while that launch is on its way, gets the same launch and changes
+/// nothing about it, where the live webdev lease used to refuse it.
+#[tokio::test]
+async fn a_studio_start_relaunches_an_idle_stopped_webdev_runtime_as_webdev() -> anyhow::Result<()>
+{
+    let pool = require_origin_test_pool("studio start idle-stopped webdev test").await?;
+    let org_id = Uuid::new_v4();
+    let project_id = Uuid::new_v4();
+    let fixture = SharedDbFixture {
+        organizations: vec![org_id],
+        projects: vec![project_id],
+    };
+
+    with_shared_db_fixture(fixture, async {
+        let label = "studio-start-idle-webdev";
+        seed_dispatch_reconnect_projects(&pool, org_id, &[project_id], label).await?;
+        let provider = spawn_recording_hosted_provider().await?;
+        let mut config = dispatch_reconnect_test_config(label);
+        config.runtime_providers[0].endpoint = Some(provider.endpoint.clone());
+        let state = build_test_state(pool.clone(), config);
+
+        let runtime_id = Uuid::new_v4();
+        let ended_lease_id = Uuid::new_v4();
+        seed_idle_stopped_hosted_runtime(
+            &pool,
+            project_id,
+            runtime_id,
+            "Browser session",
+            &[EndedRuntimeLease {
+                id: ended_lease_id,
+                requested_seconds_ago: 3600,
+                metadata: webdev_boost_lease_metadata(ended_lease_id),
+            }],
+        )
+        .await?;
+
+        let started = studio_ensure_runtime_with(
+            state.clone(),
+            project_id,
+            runtime_id,
+            Some(json!({
+                "source": "studio",
+                "runtimeImagePreset": "default",
+                "sizeId": "standard",
+            })),
+        )
+        .await?;
+        assert_ne!(started, ended_lease_id, "an ended lease is not revived");
+        let metadata = lease_metadata(&pool, started).await?;
+        let calls = provider.calls.lock().await.clone();
+        let kinds: Vec<&str> = calls.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(kinds, vec!["launch"], "{calls:?}");
+        assert_eq!(calls[0].1["lease_id"], json!(started.to_string()));
+        for launch in [&metadata, &calls[0].1["metadata"]] {
+            assert_eq!(launch["runtimeFlavor"], json!("webdev"), "{launch}");
+            assert_eq!(
+                launch["_instafyManagedRuntimeLaunch"]["generation"],
+                json!(started.to_string()),
+                "attested for its own generation: {launch}"
+            );
+            assert_eq!(launch["sizeId"], json!("standard"), "{launch}");
+            assert_eq!(launch["env"]["RUNTIME_MEMORY_LIMIT"], json!("4g"));
+            for key in [
+                "INSTAFY_ENABLE_BROWSER_SESSION",
+                "INSTAFY_BROWSER_CDP_SCREENCAST",
+                "INSTAFY_BROWSER_VIEWPORT_ONLY",
+            ] {
+                assert_eq!(launch["env"][key], json!("1"), "{key}: {launch}");
+            }
+        }
+
+        let pressed = studio_ensure_runtime(state.clone(), project_id, runtime_id).await?;
+        assert_eq!(pressed, started, "the launch on its way is the one it gets");
+        assert_eq!(lease_metadata(&pool, started).await?, metadata);
+        assert_eq!(provider.calls.lock().await.len(), 1);
         Ok(())
     })
     .await

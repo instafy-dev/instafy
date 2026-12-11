@@ -3450,7 +3450,7 @@ mod tests {
         let finding = &finding[..finding.find("\n## ").expect("next section")];
         assert!(
             finding.contains(
-                "write a finding's fact under a page you read that states it, not one that only quotes it, in a few words of your own, never long listing text"
+                "write a finding's fact under a page you read that states it, not one that only quotes it, briefly, saying which of its values you chose"
             ),
             "{finding}"
         );

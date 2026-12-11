@@ -234,6 +234,19 @@ lane too. `node --test scripts/check-merge-queue-ci.test.mjs scripts/check-publi
 covers both lanes with stubbed `gh` reads; these source tests do not prove
 GitHub's queue behavior.
 
+The image coordinator (`continuous-image-publication.yml`) counts a passed
+merge-group Public Build as CI for the commit it tested once that commit is
+current protected `main`. The queue fast-forwards `main` to the group commit,
+so the group run and `main`'s push run build the same commit with the same
+workflow file. The group run uses hosted runners and skips `Secret scan`,
+which runs only for `main`. Publication therefore no longer waits for `main`'s
+push Build, which the next merge cancels whenever merges land faster than a
+Build takes. A push Build of the commit that has failed still refuses
+publication, and one that passed decides as before. The coordinator keeps its
+single `workflow_run` trigger on a passed push Build; a group run's completion
+starts no pass. `node --test scripts/check-image-coordinator.test.mjs` covers
+this decision.
+
 The boundary job alone has a temporary, default-off runner bootstrap switch:
 `CI_BOOTSTRAP_SELF_HOSTED=true`. It selects a disposable Linux ARM64 runner only
 while this repository is private, for same-repository `pull_request_target`
@@ -921,7 +934,8 @@ Consequences for consumers:
 `node --test scripts/check-image-coordinator.test.mjs` runs the coordinator's
 real step Bash against inert fixtures, including a replay of an arm64-only scan
 lag (production seals and ships while arm64 fails three times, then the fourth
-arm64 run seals) and the retry cap.
+arm64 run seals), the retry cap, and the CI decision over a commit's push and
+merge-queue Builds.
 `node --test scripts/check-runtime-multiarch-workflow.test.mjs` runs both
 runtime publishers' binding, verification, assembly and re-scan steps against
 stub `gh`, `docker` and `trivy`.

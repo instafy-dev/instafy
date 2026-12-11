@@ -438,7 +438,7 @@ describe("ConversationMessageRows", () => {
       id: "runs-instead",
       role: "assistant",
       authorId: null,
-      content: "The hosted machine couldn't start, so this runs on the sender's computer.",
+      content: "The hosted machine couldn't start, so the sender's computer runs this while it's on.",
       metadata: {
         source: "controller",
         kind: "runtime_alert",
@@ -450,10 +450,10 @@ describe("ConversationMessageRows", () => {
     const handlers = { onOpenMachines: vi.fn(), onShowSelfHostHelp: vi.fn(), onOpenCredits: vi.fn() };
 
     await renderWithNoticeActions([notice], { ...handlers, viewerUserId: sender });
-    expect(noticeText()).toContain("so this runs on your computer.");
+    expect(noticeText()).toContain("so your computer runs this while it's on.");
 
     await renderWithNoticeActions([notice], { ...handlers, viewerUserId: "22222222-2222-4222-8222-222222222222" });
-    expect(noticeText()).toContain("so this runs on the sender's computer.");
+    expect(noticeText()).toContain("so the sender's computer runs this while it's on.");
     expect(noticeText()).not.toContain("your computer");
   });
 
