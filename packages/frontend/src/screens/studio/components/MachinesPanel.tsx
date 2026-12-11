@@ -5,7 +5,12 @@ import {
   DialogTrigger,
   MenuTrigger,
 } from "react-aria-components";
-import { agentRunsOnInstafyAi, resolveInstafyAiMachine, type AgentDefaultAi } from "./agentMachine";
+import {
+  agentRunsOnInstafyAi,
+  resolveInstafyAiMachine,
+  resolveOwnMachine,
+  type AgentDefaultAi,
+} from "./agentMachine";
 import { AgentProfilePopoverCard } from "./AssistantAvatarPopover";
 import { ChatMessageAvatar } from "./ChatMessageAvatar";
 import { formatRuntimeResourcesSummary } from "./chatRuntimeResources";
@@ -49,8 +54,9 @@ import {
  * ride the workspace's shared machine, and that stays the norm. Pinning is the
  * deliberate exception (native/local work, isolation, a differently-sized box),
  * so its controls live here where machines are the subject: assign an agent to
- * a machine, or unpin it back to shared. A pin is strict — the page surfaces an
- * offline pinned machine rather than silently falling back to shared.
+ * a machine, or unpin it back to shared. A pin holds while its machine is up or
+ * starting. While that one is off, the agent runs where the unpinned ones do,
+ * so the page shows it there and says why.
  */
 
 const READY_STATES = new Set(["ready", "online", "healthy"]);
@@ -82,7 +88,7 @@ function AssignAgentMenu({
         aria-haspopup="menu"
         title={
           disabledReason ??
-          "Pinned agents always run on this machine; unpinned ones ride the shared machine."
+          "Pinned agents run on this machine while it is on; unpinned ones ride the shared machine."
         }
         data-testid={`machines-assign-agent-${machine.id ?? "unknown"}`}
         onPress={() => {
@@ -119,7 +125,7 @@ function AssignAgentMenu({
 
 export function MachinesPanel() {
   const runtimeMenu = useRuntimeMenuOptions();
-  const { runtime: ops, runtimeOptions } = runtimeMenu;
+  const { runtime: ops, runtimeOptions, runtimeOptionsById } = runtimeMenu;
   const {
     preferredRuntimeId,
     setPreferredRuntime,
@@ -154,8 +160,9 @@ export function MachinesPanel() {
   }, [refreshRuntimeStatuses]);
 
   // Agents per machine: pinned agents name their runtime directly; unpinned
-  // ones ride the workspace's current shared machine (auto resolved to the
-  // concrete ready box when one exists — auto is a policy, not a place).
+  // ones, and pinned ones whose machine is off, ride the workspace's current
+  // shared machine (auto resolved to the concrete ready box when one exists —
+  // auto is a policy, not a place).
   const [agents, setAgents] = useState<ControllerAgentProfile[]>([]);
   const [savingAgentId, setSavingAgentId] = useState<string | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
@@ -233,13 +240,16 @@ export function MachinesPanel() {
     const onInstafyAi = runsOnInstafyAi(agent);
     // While the page does not know an agent's AI, it is left out where that
     // decides the machine, so that no chip jumps from one to another.
-    if (onInstafyAi === null && instafyAiMachine !== sharedMachine) return null;
+    if (onInstafyAi === null && instafyAiMachine !== sharedMachine) return undefined;
     return onInstafyAi === false ? sharedMachine : instafyAiMachine;
   };
 
   const agentsByRuntimeId = new Map<string, ControllerAgentProfile[]>();
   for (const agent of agents) {
-    const runtimeId = agent.runtimeId?.trim() || unpinnedMachineOf(agent)?.id;
+    const machine = resolveOwnMachine(agent.runtimeId, runtimeOptionsById) ?? unpinnedMachineOf(agent);
+    if (machine === undefined) continue;
+    // With nothing else to run it, it stays with its own machine that is off.
+    const runtimeId = machine?.id ?? agent.runtimeId?.trim();
     if (!runtimeId) continue;
     const bucket = agentsByRuntimeId.get(runtimeId);
     if (bucket) bucket.push(agent);
@@ -307,8 +317,8 @@ export function MachinesPanel() {
         <div className="min-w-0 flex-1">
           <span className="flex min-w-0 flex-wrap items-center gap-1">
             {machineAgents.map((agent) => {
-              const pinnedHere =
-                (agent.runtimeId?.trim() || null) === machineId;
+              const pinnedTo = agent.runtimeId?.trim() || null;
+              const pinnedHere = pinnedTo === machineId;
               return (
                 // The chip and its profile button round their corners to the
                 // 24px face's AI tile (7.2px), the chip's 2px further out, so
@@ -321,9 +331,11 @@ export function MachinesPanel() {
                   title={
                     pinnedHere
                       ? `@${agent.handle} is pinned to this machine`
-                      : machineId === sharedMachine?.id
-                        ? `@${agent.handle} rides the shared machine (default)`
-                        : `@${agent.handle} is on Instafy AI, which runs on a hosted machine`
+                      : pinnedTo
+                        ? `@${agent.handle} runs here while the machine it is pinned to is off`
+                        : machineId === sharedMachine?.id
+                          ? `@${agent.handle} rides the shared machine (default)`
+                          : `@${agent.handle} is on Instafy AI, which runs on a hosted machine`
                   }
                 >
                   {/* Avatar + handle open the agent's profile; the unpin
@@ -360,7 +372,7 @@ export function MachinesPanel() {
                           ? agent.displayName.trim()
                           : `@${agent.handle}`)
                       }
-                      pinnedRuntimeId={agent.runtimeId ?? null}
+                      pinnedRuntimeId={pinnedHere ? machineId : null}
                       runtimeLabel={option.label}
                       runtimeState={String(option.state ?? "unknown")}
                       resourcesSummary={formatRuntimeResourcesSummary(
@@ -368,7 +380,7 @@ export function MachinesPanel() {
                       )}
                     />
                   </DialogTrigger>
-                  {pinnedHere ? (
+                  {pinnedTo ? (
                     // Only an explicit pin can be removed; shared riders aren't
                     // pinned, so they carry no unpin control.
                     <button

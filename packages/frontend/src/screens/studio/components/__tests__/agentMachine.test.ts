@@ -5,11 +5,29 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 import type { RuntimeMenuOption } from "../../../../runtime/useRuntimeMenu";
-import { agentRunsOnInstafyAi, resolveInstafyAiMachine } from "../agentMachine";
+import { agentRunsOnInstafyAi, resolveInstafyAiMachine, resolveOwnMachine } from "../agentMachine";
 
 vi.mock("../../../../features/turnEngineRegistry", () => ({
   turnEngineAgentAiOf: (provider: string | null) => (provider === "claude-code" ? { engineId: provider } : null),
 }));
+
+describe("resolveOwnMachine", () => {
+  it("is the machine an agent is pinned to, until that one is off or gone", () => {
+    // A controller that does not say: it keeps the agent's turns there all the same.
+    const unsaid = {};
+    const on = { runsItsAgents: true };
+    const machines = new Map<string, { runsItsAgents?: boolean }>([
+      ["unsaid", unsaid],
+      ["on", on],
+      ["off", { runsItsAgents: false }],
+    ]);
+    expect(resolveOwnMachine("unsaid", machines)).toBe(unsaid);
+    expect(resolveOwnMachine(" on ", machines)).toBe(on);
+    for (const runtimeId of ["off", "gone", "", null, undefined]) {
+      expect(resolveOwnMachine(runtimeId, machines)).toBeNull();
+    }
+  });
+});
 
 describe("resolveInstafyAiMachine", () => {
   type Machine = Pick<RuntimeMenuOption, "id" | "isAuto" | "isPrivateSelfHosted" | "state">;
@@ -42,11 +60,14 @@ describe("resolveInstafyAiMachine", () => {
   // MachinesPanel.test.tsx mounts the Machines page. ChatPanel cannot be
   // mounted in jsdom (see chatPanelTurnEngineWiring.test.ts), so this reads
   // its source.
-  it("places the unpinned agents on Instafy AI in the chat's people list too", () => {
+  it("places each agent in the chat's people list too", () => {
     const componentsDir = path.dirname(fileURLToPath(import.meta.url)) + "/..";
     const chatPanel = fs.readFileSync(path.resolve(componentsDir, "ChatPanel.tsx"), "utf8");
     expect(chatPanel).toMatch(
-      /if \(!pinnedId && onInstafyAi\) \{\s*option = resolveInstafyAiMachine\(option, runtimeMenu\.runtimeOptions\);\s*\}/,
+      /const ownMachine = resolveOwnMachine\(runtimeId, runtimeMenu\.runtimeOptionsById\);\s*let option: RuntimeMenuOption \| null = ownMachine \?\? runtimeMenu\.currentRuntime;/,
+    );
+    expect(chatPanel).toMatch(
+      /if \(!ownMachine && onInstafyAi\) \{\s*option = resolveInstafyAiMachine\(option, runtimeMenu\.runtimeOptions\);\s*\}/,
     );
     expect(chatPanel).toContain(
       "resolveRuntime(profile.runtimeId ?? null, agentRunsOnInstafyAi(profile, defaultAi) === true)",
