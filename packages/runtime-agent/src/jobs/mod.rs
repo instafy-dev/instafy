@@ -16290,7 +16290,7 @@ fn normalize_codex_files(
             }
         };
 
-        let relative_string = sanitized_rel.to_string_lossy().to_string();
+        let mut relative_string = sanitized_rel.to_string_lossy().to_string();
         let target_path = workspace_dir.join(&sanitized_rel);
         let change_kind = file.change.as_ref().map(|descriptor| &descriptor.kind);
         let has_inline_content = file.content.is_some() || file.content_base64.is_some();
@@ -16299,12 +16299,20 @@ fn normalize_codex_files(
             let renamed = kept
                 .iter()
                 .find(|path| is_the_same_file(workspace_dir, &sanitized_rel, path));
-            match renamed {
-                Some(path) => fs::rename(&target_path, workspace_dir.join(path))
+            let as_reported = sanitize_relative_workspace_path(&file.workspace_path)
+                .filter(|reported| *reported != sanitized_rel);
+            match (renamed, as_reported) {
+                (Some(path), _) => fs::rename(&target_path, workspace_dir.join(path))
                     .with_context(|| format!("failed to rename workspace path {target_path:?}"))?,
                 // Nothing of this folder is there.
-                None if is_below_a_link(workspace_dir, &sanitized_rel) => {}
-                None => delete_path_if_exists(&target_path).with_context(|| {
+                (None, _) if is_below_a_link(workspace_dir, &sanitized_rel) => {}
+                // Found only without the space's own name, which the reply put first, it can be
+                // another file: the one that the reply deleted may have been in a folder of that
+                // name, which went with it.
+                (None, Some(reported)) if fs::symlink_metadata(&target_path).is_ok() => {
+                    relative_string = reported.to_string_lossy().to_string();
+                }
+                (None, _) => delete_path_if_exists(&target_path).with_context(|| {
                     format!("failed to delete workspace path {:?}", target_path)
                 })?,
             }
@@ -16437,6 +16445,11 @@ fn read_only_coordination_workspace_paths(files: &[CodexFileDescriptor]) -> Hash
         .collect()
 }
 
+/// Where a path that a model's reply or a person's message names leads in the space's folder;
+/// `None` when that is nowhere in it. An absolute path tells exactly. Any other starts at the
+/// folder, or at times at the one above it, with the folder's own name first, which is left out
+/// then. Not where the folder holds a folder of that name, as a Django project `mysite` does:
+/// there `mysite/urls.py` is the file in it, and the space's own `urls.py` is another.
 fn sanitize_codex_workspace_path(workspace_dir: &Path, raw_path: &str) -> Option<PathBuf> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
@@ -16444,20 +16457,14 @@ fn sanitize_codex_workspace_path(workspace_dir: &Path, raw_path: &str) -> Option
     }
 
     let path = Path::new(trimmed);
-    let workspace_root = workspace_dir.parent().unwrap_or(workspace_dir);
-
-    let mut relative = if path.is_absolute() {
-        path.strip_prefix(workspace_dir)
-            .or_else(|_| path.strip_prefix(workspace_root))
-            .ok()?
-    } else {
-        path
-    };
-
-    if let Some(project_name) = workspace_dir.file_name().map(Path::new) {
-        if let Ok(without_project_name) = relative.strip_prefix(project_name) {
-            relative = without_project_name;
-        }
+    let mut relative = path;
+    if path.is_absolute() {
+        relative = path.strip_prefix(workspace_dir).ok()?;
+    } else if let Some(name) = workspace_dir.file_name()
+        && let Ok(without_name) = path.strip_prefix(name)
+        && (without_name.as_os_str().is_empty() || !workspace_dir.join(name).is_dir())
+    {
+        relative = without_name;
     }
 
     let mut buf = PathBuf::new();
@@ -45735,6 +45742,114 @@ pub(crate) mod tests {
             fs::read_to_string(ws.join("folder/kept.txt")).unwrap(),
             "kept"
         );
+    }
+
+    /// A folder that holds a folder of its own name, as a Django project does: a path that starts
+    /// with it is the file in there. Its deletion deleted the space's own file of that name, and its
+    /// new content went there.
+    #[test]
+    fn a_path_in_a_folder_named_like_the_space_is_taken_as_written() {
+        let tmp = tempdir().unwrap();
+        let ws = tmp.path().join("mysite");
+        fs::create_dir_all(ws.join("mysite")).unwrap();
+        for path in ["models.py", "urls.py", "views.py", "mysite/views.py"] {
+            fs::write(ws.join(path), "before").unwrap();
+        }
+        let with_content = |path: &str| CodexFileDescriptor {
+            content: Some("new".into()),
+            ..changed_file(path, Some(FileChangeKind::Created))
+        };
+        let absolute = ws.join("mysite/views.py").to_string_lossy().to_string();
+
+        let normalized = normalize_codex_files(
+            &ws,
+            vec![
+                changed_file("mysite/models.py", Some(FileChangeKind::Deleted)),
+                with_content("mysite/urls.py"),
+                changed_file("mysite/views.py", Some(FileChangeKind::Changed)),
+                changed_file(&absolute, Some(FileChangeKind::Changed)),
+                // The space itself, which no reply deletes.
+                changed_file("mysite", Some(FileChangeKind::Deleted)),
+            ],
+        )
+        .unwrap();
+
+        let listed: Vec<_> = normalized
+            .iter()
+            .map(|file| &*file.workspace_path)
+            .collect();
+        let [models, urls, views] = ["mysite/models.py", "mysite/urls.py", "mysite/views.py"];
+        assert_eq!(listed, [models, urls, views, views]);
+        let holds = |path: &str| fs::read_to_string(ws.join(path)).ok();
+        for path in ["models.py", "urls.py", "views.py", views] {
+            assert_eq!(holds(path).as_deref(), Some("before"), "{path}");
+        }
+        assert_eq!(holds(urls).as_deref(), Some("new"));
+        assert_eq!(
+            resolve_prompt_referenced_file_path(&ws, urls),
+            Some(urls.into())
+        );
+    }
+
+    /// Models at times write the space's own name in front of a path. Where no folder of that name
+    /// is there, it is left out, as before. But what is found that way is not deleted: the reply can
+    /// mean a file that went with a folder of that name.
+    #[test]
+    fn a_path_with_the_spaces_name_first_deletes_nothing_it_may_not_mean() {
+        let tmp = tempdir().unwrap();
+        let ws = tmp.path().join("site");
+        fs::create_dir(&ws).unwrap();
+        for path in ["index.html", "old.html"] {
+            fs::write(ws.join(path), "before").unwrap();
+        }
+
+        let normalized = normalize_codex_files(
+            &ws,
+            vec![
+                changed_file("site/index.html", Some(FileChangeKind::Changed)),
+                changed_file("site/gone.html", Some(FileChangeKind::Deleted)),
+                changed_file("site/old.html", Some(FileChangeKind::Deleted)),
+            ],
+        )
+        .unwrap();
+
+        let listed: Vec<_> = normalized
+            .iter()
+            .map(|file| &*file.workspace_path)
+            .collect();
+        assert_eq!(listed, ["index.html", "gone.html", "site/old.html"]);
+        assert_eq!(fs::read_to_string(ws.join("old.html")).unwrap(), "before");
+    }
+
+    /// A file elsewhere on the machine is none of the space's: a reply that changed one there
+    /// changed the space's file of that name.
+    #[test]
+    fn an_absolute_path_outside_the_space_changes_nothing_in_it() {
+        let tmp = tempdir().unwrap();
+        let ws = tmp.path().join("site");
+        fs::create_dir(&ws).unwrap();
+        for path in ["notes.md", "todo.md"] {
+            fs::write(ws.join(path), "the space's").unwrap();
+        }
+        let above = |path: &str| tmp.path().join(path).to_string_lossy().to_string();
+
+        let normalized = normalize_codex_files(
+            &ws,
+            vec![
+                changed_file(&above("notes.md"), Some(FileChangeKind::Deleted)),
+                CodexFileDescriptor {
+                    content: Some("someone else's".into()),
+                    ..changed_file(&above("todo.md"), Some(FileChangeKind::Changed))
+                },
+            ],
+        )
+        .unwrap();
+
+        assert!(normalized.is_empty());
+        for path in ["notes.md", "todo.md"] {
+            let held = fs::read_to_string(ws.join(path)).unwrap();
+            assert_eq!(held, "the space's", "{path}");
+        }
     }
 
     #[test]
