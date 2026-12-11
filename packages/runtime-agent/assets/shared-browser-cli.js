@@ -604,7 +604,7 @@ function maskedUrl(value) {
 // Set once this step began to act on the page: its click, key, typing,
 // scroll or load, or the browser's own press on a cookie notice, goes to the
 // action feed (emitAction) right before it is made. A step that failed before
-// that did nothing on the page (stepFailureText).
+// that did nothing on the page (stepFailureText, resolveExpectedPage).
 let stepActed = false;
 
 function emitAction(event) {
@@ -702,7 +702,9 @@ async function resolveExpectedPage(browser) {
   if (inAgentTab()) {
     // Not the browser going away: the person (or the page) closed the tab.
     throw new Error(
-      "The tab Octo was using was closed, so nothing was done. Call list_tabs, then select_tab.",
+      stepActed
+        ? "The tab Octo was using was closed as this step ended; check what the step did. Call list_tabs, then select_tab."
+        : "The tab Octo was using was closed, so nothing was done. Call list_tabs, then select_tab.",
     );
   }
   throw new BrowserUnavailableError(
@@ -8286,6 +8288,7 @@ async function executeTabCommand(browser, method, requestPath, body, tabs) {
       // names the exact address, and none once the site is approved here.
       await ensureSiteApproved(url, () => `Open ${labelAddress(url)} in a new tab`, { destinationUrl: url });
       const opened = await resolveExpectedPage(browser);
+      stepStart = { page: opened, document: documentOf(opened) };
       const documents = await guardStepDocuments(opened);
       try {
         assertStepOnTime();
@@ -10193,6 +10196,12 @@ async function denyDownloads(browser) {
   return session;
 }
 
+// The way out of a page that gives step after step the same answer, in the
+// answers of a step that did nothing. Nothing counts such steps, so the words
+// themselves end the page when the next step says them again, as every step
+// that ends a page does (NEXT_SOURCE).
+const ENDS_PAGE_WHEN_SAID_AGAIN =
+  'If the next step says this again, that ends this page: go on in this turn as "Finding a page" says.';
 // What a step answers that failed because its page went on to another
 // document while the step ran (a load, a reload or a redirect). Playwright's
 // own words for it ("locator.elementHandles: Execution context was destroyed,
@@ -10205,7 +10214,7 @@ async function denyDownloads(browser) {
 // (`step_stop` in shared_browser_activity.rs). The status says when the page
 // has loaded (pageLoaded).
 const PAGE_STILL_LOADING_MESSAGE =
-  "The page was still loading, so nothing was read or done. Read it again once its status shows it loaded.";
+  `The page was still loading, so nothing was read or done. Read it again once its status shows it loaded. ${ENDS_PAGE_WHEN_SAID_AGAIN}`;
 // The same for a step that had begun to act: what it did may have happened,
 // so it is never said to be nothing.
 const PAGE_LOADING_AS_STEP_ENDED_MESSAGE =
@@ -10217,23 +10226,47 @@ const PAGE_LOADING_AS_STEP_ENDED_MESSAGE =
 // wrote it ("page.evaluate: …"), an instruction, an approval's code that ends
 // the run or a page that went on alike.
 const STEP_NOT_TAKEN_MESSAGE =
-  "The browser could not take this step, so nothing was read or done. Take a fresh snapshot to see the page as it is now.";
+  `The browser could not take this step, so nothing was read or done. Take a fresh snapshot to see the page as it is now. ${ENDS_PAGE_WHEN_SAID_AGAIN}`;
 const STEP_NOT_FINISHED_MESSAGE =
   "The browser could not finish this step, so it may not have happened. Take a fresh snapshot to see the page as it is now.";
 // Playwright's words for a call it could not make: the call's name, then its
 // error ("elementHandle.click: …").
 const PLAYWRIGHT_CALL_FAILED = /^[A-Za-z]+\.[A-Za-z$]+: /u;
 // Among them, those for a call whose document, or whose control's document,
-// went away while it ran. A page's script can throw the same words, so only
-// a document the browser itself names anew says the page went on
-// (pageWentOn).
+// went away while it ran, or while Playwright took over the controls it had
+// listed, one by one ("Unable to adopt …", "Protocol error (DOM.…)"). A page's
+// script can throw the same words, so only a document the browser itself names
+// anew says the page went on (pageWentOn).
 const DOCUMENT_GONE_WORDS =
-  /^[A-Za-z]+\.[A-Za-z$]+: (?:Execution context was destroyed|Navigation interrupted the evaluation|Element is not attached to the DOM|Navigation to .* is interrupted by another navigation)/u;
+  /^[A-Za-z]+\.[A-Za-z$]+: (?:Execution context was destroyed|Navigation interrupted the evaluation|Element is not attached to the DOM|Unable to adopt element handle from a different document|Protocol error \(DOM\.[A-Za-z]+\): Cannot find context with specified id|Navigation to .* is interrupted by another navigation)/u;
 // A load the network did not deliver (openAddress): runtime-agent says so in
 // its own words and keeps only its code (`network_failure` in
 // shared_browser.rs). Only a load gives one; a page's script can throw the
 // words in any other call.
 const LOAD_FAILURE_CODE = /^(?:page|frame)\.goto: (net::ERR_[A-Z0-9_]{1,60})/u;
+// The fixed sentences Playwright has for a text a control does not take and
+// for an address that is a file, and what the step says for each. Its own code
+// says them, apart from the page's scripts, and each is matched whole, so a
+// line with a word of the page's in it is none of them. A field that keeps a
+// value of one kind (a date, a time, a colour, a slider) is set before
+// Playwright finds that it holds something else: it is empty then, or holds
+// what the browser made of the text. Chromium's own code for a file it does
+// not load is net::ERR_ABORTED.
+const PLAYWRIGHT_SENTENCES = [
+  [
+    /^elementHandle\.fill: Error: Malformed value$/u,
+    "This field did not take the text as typed, and what it held before may be gone. A date goes in as 2026-12-24, a time as 09:30, both as 2026-12-24T15:00.",
+  ],
+  [
+    /^elementHandle\.fill: Error: Cannot type text into input\[type=number\]$/u,
+    "This field takes only a number, so nothing was typed. Type the number alone, as 1234.5.",
+  ],
+  [
+    /^elementHandle\.fill: Error: (?:Input of type "[a-z]+" cannot be filled|Element is not an <input>, <textarea> or \[contenteditable\] element|Element is not an <input>, <textarea>, <select> or \[contenteditable\] and does not have a role allowing \[aria-readonly\])$/u,
+    "The browser cannot type into this control, so nothing was typed. Click it instead, or use choose if it is a select.",
+  ],
+  [/^page\.goto: Download is starting$/u, "The page did not load (net::ERR_ABORTED)."],
+];
 
 // The page a step ran on and its document as the step began (documentOf),
 // asked for as the step begins and waited for only when it fails.
@@ -10274,11 +10307,11 @@ function ownReason(error) {
 // What a failed step says. None of Playwright's words reach Octo: neither its
 // call log (each retry, in terminal colours, naming the page's markup) nor its
 // first line. An action Playwright gave up waiting on says so in words, and so
-// does a step whose page went on to another document while it ran; any other
-// call Playwright could not make says the step wasn't taken, or may not have
-// happened once it began to act, and a load the network did not deliver says
-// only its code, which runtime-agent words. The controller's own words are
-// said as they are.
+// do a step whose page went on to another document while it ran and one whose
+// control did not take its text; any other call Playwright could not make says
+// the step wasn't taken, or may not have happened once it began to act, and a
+// load that brought no page says only its code, which runtime-agent words. The
+// controller's own words are said as they are.
 function stepFailureText(error, acted = stepActed, wentOn = stepPageWentOn) {
   if (error && error.name === "TimeoutError") {
     return "The page did not take this step in time, so it may not have happened. Take a fresh snapshot to see the page as it is now.";
@@ -10288,6 +10321,8 @@ function stepFailureText(error, acted = stepActed, wentOn = stepPageWentOn) {
   if (wentOn) return acted ? PAGE_LOADING_AS_STEP_ENDED_MESSAGE : PAGE_STILL_LOADING_MESSAGE;
   const load = LOAD_FAILURE_CODE.exec(line);
   if (load) return `The page did not load (${load[1]}).`;
+  const own = PLAYWRIGHT_SENTENCES.find(([sentence]) => sentence.test(line));
+  if (own) return own[1];
   return acted ? STEP_NOT_FINISHED_MESSAGE : STEP_NOT_TAKEN_MESSAGE;
 }
 

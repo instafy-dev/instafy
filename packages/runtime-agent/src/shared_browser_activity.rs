@@ -780,7 +780,7 @@ mod tests {
             (
                 false,
                 failed(
-                    "The page was still loading, so nothing was read or done. Read it again once its status shows it loaded.",
+                    "The page was still loading, so nothing was read or done. Read it again once its status shows it loaded. If the next step says this again, that ends this page: go on in this turn as \"Finding a page\" says.",
                 ),
                 None,
                 None,
@@ -798,7 +798,7 @@ mod tests {
             (
                 false,
                 failed(
-                    "The browser could not take this step, so nothing was read or done. Take a fresh snapshot to see the page as it is now.",
+                    "The browser could not take this step, so nothing was read or done. Take a fresh snapshot to see the page as it is now. If the next step says this again, that ends this page: go on in this turn as \"Finding a page\" says.",
                 ),
                 None,
                 None,

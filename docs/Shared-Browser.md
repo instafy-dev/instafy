@@ -614,16 +614,19 @@ Two steps never ask, in Ask too:
   waiting on says that the page did not take the step in time. A step whose
   page went on to another document while it ran (a load, a reload or a
   redirect) says `The page was still loading, so nothing was read or done.
-  Read it again once its status shows it loaded.` when it had not begun to
+  Read it again once its status shows it loaded. …` when it had not begun to
   act, and `The page was still loading as this step ended, so nothing was
-  read. …`, with what to check, once its click, key, typing, scroll or load
-  went to the action feed. Playwright's "Execution context was destroyed,
-  most likely because of a navigation" reached a turn as it was, and its
-  reply said the planner's page "kept reloading"; a control the step read
-  before the page went on fails as "Element is not attached to the DOM". Only
-  the browser says the page went on: its words are Playwright's for a call
-  whose document or control went away, and the browser names another
-  document for the tab than the one the step began on. A page's own script
+  read. …`, with what to check, once its click, key, typing, scroll or load,
+  or the browser's own press on a cookie notice, went to the action feed.
+  Playwright's "Execution context was destroyed, most likely because of a
+  navigation" reached a turn as it was, and its reply said the planner's page
+  "kept reloading"; a control the step read before the page went on fails as
+  "Element is not attached to the DOM", and controls Playwright was still
+  taking over, one by one, as "Unable to adopt element handle from a
+  different document" or "Cannot find context with specified id". Only the
+  browser says the page went on: its words are Playwright's for a call whose
+  document or control went away, and the browser names another document for
+  the tab than the one the step began on. A page's own script
   can throw the same words inside a call the controller makes in the page,
   and on the document the step began on they are no page that went on.
   Neither answer marks a page change or stops a page, and a step that had not
@@ -634,9 +637,16 @@ Two steps never ask, in Ask too:
   only its `net::ERR_…` code, which runtime-agent words: what a page's script
   throws comes in Playwright's words as the page wrote it, so it reached a
   turn as an instruction would, and an approval's code in it could end the
-  run. An unreachable browser, or a tab that closed, says so in the
-  controller's own words. The status says `loaded`, whether the page's
-  document is parsed.
+  run. Nothing counts a step that failed before it acted, so both its answers
+  end with the way out of a page that never comes to rest: `If the next step
+  says this again, that ends this page: go on in this turn as "Finding a page"
+  says.` A step whose text its control does not take says what the control
+  takes (a date as 2026-12-24, a number alone, a click or `choose` in place of
+  typing), and an address that is a file gives `net::ERR_ABORTED`, Chromium's
+  own code for it. Playwright has a fixed sentence for each, matched whole, so
+  none of a page's words are in it. An unreachable browser, or a tab that
+  closed, says so in the controller's own words. The status says `loaded`,
+  whether the page's document is parsed.
   A plain link the page does not
   take a click on within 5 seconds (one that keeps moving, or whose events
   something the click's own look does not see takes) opens its address in the
@@ -1447,7 +1457,8 @@ Browser has tabs of its own (see Personal-Browser.md).
 - **Control.** Agent control stays runtime-wide: while a run holds the marker
   the origin refuses human input on every tab, and Pause, Escape or taking over
   ends the run and with it every tab's agent control. A tab the person closes
-  leaves the run; the next step in it reports that and does nothing.
+  leaves the run; the next step in it reports that and does nothing, and a step
+  that had begun to act as the tab closed says to check what it did.
 - **Closed at the end, unless kept.** When the run's tool processes are
   confirmed gone, runtime-agent closes Octo's tabs through the loopback
   DevTools endpoint (`GET /json/close/<id>`), apart from the ones kept through
