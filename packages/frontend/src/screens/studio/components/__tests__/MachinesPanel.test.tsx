@@ -8,12 +8,17 @@ import { MachinesPanel } from "../MachinesPanel";
 
 const mocks = vi.hoisted(() => ({
   listMyAgents: vi.fn(),
+  updateMyAgent: vi.fn(),
   getCredentialRequirements: vi.fn(),
   menu: { runtimeOptions: [] as unknown[], currentRuntime: null as unknown },
 }));
 
 vi.mock("../../../../runtime/useRuntimeMenu", () => ({
-  useRuntimeMenuOptions: () => ({ ...mocks.menu, runtime: { refreshRuntimeStatuses: () => undefined } }),
+  useRuntimeMenuOptions: () => ({
+    ...mocks.menu,
+    runtimeOptionsById: new Map((mocks.menu.runtimeOptions as RuntimeMenuOption[]).map((option) => [option.id, option])),
+    runtime: { refreshRuntimeStatuses: () => undefined },
+  }),
 }));
 vi.mock("../../../../projects/useProject", () => ({
   useProject: () => ({ canWriteProject: true, projectCapabilitiesResolved: true }),
@@ -21,7 +26,7 @@ vi.mock("../../../../projects/useProject", () => ({
 vi.mock("../../../../projects/useProjects", () => ({ useProjects: () => ({ activeProjectId: "project-a" }) }));
 vi.mock("../../../../services/runtimeController/agents", () => ({
   listMyAgents: mocks.listMyAgents,
-  updateMyAgent: vi.fn(),
+  updateMyAgent: mocks.updateMyAgent,
 }));
 vi.mock("../../../../services/runtimeController/credentials", () => ({
   getCredentialRequirements: mocks.getCredentialRequirements,
@@ -46,7 +51,9 @@ vi.mock("../../../../runtime/components/RuntimeMenuPanel", () => ({
     )),
 }));
 vi.mock("../SettingsShell", () => ({ SettingsShell: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
-vi.mock("../AssistantAvatarPopover", () => ({ AgentProfilePopoverCard: () => null }));
+vi.mock("../AssistantAvatarPopover", () => ({
+  AgentProfilePopoverCard: ({ pinnedRuntimeId }: { pinnedRuntimeId: string | null }) => <i data-pinned-to={pinnedRuntimeId} />,
+}));
 vi.mock("../ChatMessageAvatar", () => ({ ChatMessageAvatar: () => null }));
 
 function machine(id: string, overrides: Partial<RuntimeMenuOption> = {}): RuntimeMenuOption {
@@ -116,6 +123,10 @@ describe("MachinesPanel: the machine each agent is listed under", () => {
     [...card(id).querySelectorAll('[data-testid^="machines-agent-chip-"]')].map((chip) => chip.textContent);
   const titleOf = (handle: string) =>
     container.querySelector(`[data-testid="machines-agent-chip-${handle}"]`)?.getAttribute("title");
+  const unpinLabelOf = (handle: string) =>
+    container.querySelector(`[data-testid="machines-unpin-${handle}"]`)?.getAttribute("aria-label");
+  const pinnedOnProfileOf = (handle: string) =>
+    container.querySelector(`[data-testid="machines-agent-chip-${handle}"] i`)?.getAttribute("data-pinned-to") ?? null;
   const notes = () =>
     [...container.querySelectorAll('[data-testid="machines-instafy-ai-note"]')].map((note) => ({
       machine: note.closest("[data-card]")?.getAttribute("data-card"),
@@ -156,8 +167,49 @@ describe("MachinesPanel: the machine each agent is listed under", () => {
 
     expect(agentsIn("computer")).toEqual(["@octo"]);
     expect(titleOf("octo")).toBe("@octo is pinned to this machine");
+    expect(unpinLabelOf("octo")).toBe("Unpin @octo (back to shared)");
     // It is refused there, so the card says why.
     expect(notes()).toEqual([{ machine: "computer", text: NOTE }]);
+  });
+
+  it("is the one an unpinned agent runs on while its own machine is off, and the pin can end there", async () => {
+    mocks.listMyAgents.mockResolvedValue({
+      success: true,
+      agents: [{ ...octo, runtimeId: "own" }, { ...onOwnAi, runtimeId: "own" }],
+    });
+    mocks.updateMyAgent.mockReset().mockResolvedValue({ success: true });
+    const own = machine("own", { runsItsAgents: true });
+    mocks.menu = { runtimeOptions: [computer, hosted, own], currentRuntime: computer };
+    await renderPanel();
+    expect(agentsIn("own")).toEqual(["@octo", "@reviewer"]);
+    expect(pinnedOnProfileOf("octo")).toBe("own");
+
+    // It stopped, and then left the list.
+    for (const listed of [[{ ...own, state: "offline", runsItsAgents: false }], []]) {
+      mocks.menu = { runtimeOptions: [computer, hosted, ...listed], currentRuntime: computer };
+      await renderPanel();
+      expect(listed.map((machine) => agentsIn(machine.id!))).toEqual(listed.map(() => []));
+      expect(agentsIn("hosted")).toEqual(["@octo"]);
+      expect(agentsIn("computer")).toEqual(["@reviewer"]);
+      expect(titleOf("octo")).toBe("@octo runs here while the machine it is pinned to is off or gone");
+      expect(unpinLabelOf("octo")).toBe("Unpin @octo from a machine that is off or gone");
+      expect(pinnedOnProfileOf("octo")).toBeNull();
+    }
+
+    await act(async () => {
+      card("hosted").querySelector<HTMLButtonElement>('[data-testid="machines-unpin-octo"]')!.click();
+    });
+    expect(mocks.updateMyAgent).toHaveBeenCalledWith("agent-octo", { runtimeId: null, projectId: "project-a" });
+  });
+
+  it("stays its own machine that is off while no other runs its turns", async () => {
+    mocks.listMyAgents.mockResolvedValue({ success: true, agents: [{ ...onClaudeCode, runtimeId: "computer" }] });
+    const off = { ...computer, state: "offline", runsItsAgents: false };
+    mocks.menu = { runtimeOptions: [hosted, off], currentRuntime: hosted };
+    await renderPanel();
+
+    expect(agentsIn("computer")).toEqual(["@claude"]);
+    expect(titleOf("claude")).toBe("@claude is pinned to this machine");
   });
 
   it("is the selected machine for everyone when nobody is on Instafy AI", async () => {
@@ -185,13 +237,20 @@ describe("MachinesPanel: the machine each agent is listed under", () => {
   it("leaves an agent out until its AI is known, instead of moving its chip", async () => {
     let answer!: (value: unknown) => void;
     mocks.getCredentialRequirements.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    const own = machine("own", { state: "offline", runsItsAgents: false });
+    mocks.menu = { runtimeOptions: [computer, hosted, own], currentRuntime: computer };
+    mocks.listMyAgents.mockResolvedValue({
+      success: true,
+      agents: [octo, onOwnAi, onClaudeCode, agent("scout", { runtimeId: "own" })],
+    });
     await renderPanel();
     expect(agentsIn("computer")).toEqual(["@reviewer", "@claude"]);
     expect(agentsIn("hosted")).toEqual([]);
+    expect(agentsIn("own")).toEqual([]);
 
     await act(async () => answer(requirements()));
     expect(agentsIn("computer")).toEqual(["@reviewer", "@claude"]);
-    expect(agentsIn("hosted")).toEqual(["@octo"]);
+    expect(agentsIn("hosted")).toEqual(["@octo", "@scout"]);
   });
 
   it("is the selected hosted machine at once, except for one on Claude Code, which never runs there", async () => {

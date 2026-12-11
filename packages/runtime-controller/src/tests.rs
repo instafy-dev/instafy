@@ -137,6 +137,18 @@ pub(crate) fn test_origin_public_key() -> &'static str {
     &test_origin_key_pair().public_pem
 }
 
+/// A token with these claims, signed as the controller signs it. For one whose
+/// time has run out, which no mint gives.
+pub(crate) fn sign_test_claims(claims: &AccessTokenClaims) -> String {
+    jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA),
+        claims,
+        &jsonwebtoken::EncodingKey::from_ed_pem(test_origin_private_key().as_bytes())
+            .expect("the test signing key"),
+    )
+    .expect("sign the test claims")
+}
+
 fn test_origin_key_pair() -> &'static TestOriginKeyPair {
     TEST_ORIGIN_KEY_PAIR.get_or_init(|| {
         let rng = SystemRandom::new();
@@ -2230,6 +2242,39 @@ pub(crate) async fn sql_one<T: tokio_postgres::types::FromSqlOwned>(
         .query_one(query, params)
         .await?
         .try_get(0)?)
+}
+
+/// `seconds` pass for a person's own computer that came back and stays awake
+/// (`runtime::returning_computer`): the time its row keeps, and the times of
+/// the work queued in its space, move back by them.
+pub(crate) async fn stay_back_for(
+    pool: &PgPool,
+    runtime_id: &Uuid,
+    seconds: i64,
+) -> anyhow::Result<()> {
+    let moved = sql(
+        pool,
+        "update runtimes
+         set capabilities = jsonb_set(
+                 capabilities, '{_instafyBackSinceMs}',
+                 to_jsonb((capabilities ->> '_instafyBackSinceMs')::bigint - $2::bigint * 1000)
+             )
+         where id = $1 and capabilities ? '_instafyBackSinceMs'",
+        &[runtime_id, &seconds],
+    )
+    .await?;
+    anyhow::ensure!(moved == 1, "no word of {runtime_id}'s return");
+    sql(
+        pool,
+        "update agent_jobs
+            set created_at = created_at - $2::bigint * interval '1 second',
+                trigger_received_at = trigger_received_at - $2::bigint * interval '1 second'
+          where status = 'queued'
+            and project_id = (select project_id from runtimes where id = $1)",
+        &[runtime_id, &seconds],
+    )
+    .await?;
+    Ok(())
 }
 
 /// Polls `check` every 20 ms for up to 10 s, and gives what it first finds.

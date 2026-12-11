@@ -108,6 +108,10 @@ pub(crate) struct RuntimeStatusEntry {
     /// ([`super::picked_runtime::runtime_is_up_or_starting`]), without the
     /// starts that messages are still asking for.
     is_up_or_starting: bool,
+    /// Whether the agents that have it for their own run their turns on it
+    /// ([`super::picked_runtime::runtime_runs_its_agents`]), as dispatch has
+    /// it. While they do not, they run where the space's other agents do.
+    runs_its_agents: bool,
     endpoint_url: Option<String>,
     task_ref: Option<String>,
     #[serde(default)]
@@ -1071,6 +1075,7 @@ async fn load_runtime_status_response_for_viewer(
                     r.updated_at,
                     r.display_name,
                     {up_or_starting} as is_up_or_starting,
+                    {runs_its_agents} as runs_its_agents,
                     oi.id as origin_instance_id,
                     oi.status as origin_status,
                     oi.origin_id as origin_origin_id,
@@ -1155,6 +1160,7 @@ async fn load_runtime_status_response_for_viewer(
                end,
                r.updated_at desc",
                 up_or_starting = super::picked_runtime::runtime_is_up_or_starting("r", "rl", "$2"),
+                runs_its_agents = super::picked_runtime::runtime_runs_its_agents("r", "rl"),
             ),
             // None that a message is still asking for.
             &[project_id, &Vec::<Uuid>::new()],
@@ -1263,6 +1269,7 @@ async fn load_runtime_status_response_for_viewer(
             last_stopped_at: last_stop.as_ref().map(|stop| stop.at.to_rfc3339()),
             last_stop_reason: last_stop.map(|stop| stop.reason),
             is_up_or_starting: row.get("is_up_or_starting"),
+            runs_its_agents: row.get("runs_its_agents"),
             endpoint_url: endpoint_url.clone(),
             task_ref: row.get("task_ref"),
             is_local,

@@ -8,6 +8,8 @@
 
 use super::*;
 
+#[path = "agents_own_runtime_tests.rs"]
+mod agents_own_runtime_tests;
 #[path = "picked_runtime_tests.rs"]
 mod picked_runtime_tests;
 
@@ -257,15 +259,17 @@ impl Space {
         Ok(machines[0])
     }
 
-    async fn pin_octo_to_the_computer(&self) -> anyhow::Result<()> {
+    /// Make `runtime_id` the own machine of the owner's agent `handle`.
+    async fn pin(&self, handle: &str, runtime_id: Uuid) -> anyhow::Result<()> {
         sql(
             &self.managed.pool,
             "insert into user_agent_project_settings (user_id, project_id, agent_id, runtime_id)
-             select user_id, $2, id, $3 from user_agents where user_id = $1 and handle = 'octo'",
+             select user_id, $2, id, $4 from user_agents where user_id = $1 and handle = $3",
             &[
                 &self.managed.owner_user_id,
                 &self.managed.project_id,
-                &self.computer(),
+                &handle,
+                &runtime_id,
             ],
         )
         .await?;
@@ -737,7 +741,7 @@ async fn instafy_ai_is_refused_on_a_computer_somebody_chose() -> anyhow::Result<
             "a send an agent's job makes stays with that job's machine",
         );
 
-        space.pin_octo_to_the_computer().await?;
+        space.pin("octo", space.computer()).await?;
         assert_hosted_runtime_refusal(
             space
                 .send(space.turn(Uuid::new_v4(), &["octo"], Some(true)))
@@ -894,7 +898,7 @@ async fn an_automation_for_a_chosen_computer_says_why_instafy_ai_did_not_run() -
             refused,
             "its settings ask for a self-hosted machine"
         );
-        space.pin_octo_to_the_computer().await?;
+        space.pin("octo", space.computer()).await?;
         space.update_last(space.computer()).await?;
         assert_eq!(
             space.run_automation("auto", None, &["octo"]).await?,

@@ -393,14 +393,21 @@ fn slot_ref(id: &str) -> String {
     )
 }
 
-/// Whether a rolling save leaves `path` for later: it lies at or under a
-/// folder holding a `.git` (a nested repository, found without renaming
-/// anything), or it is a file over [`TICK_MAX_BLOB_BYTES`].
+/// Whether a rolling save leaves `path` for later: it is in a nested
+/// repository, or it is a file over [`TICK_MAX_BLOB_BYTES`].
 pub(crate) fn deferred_by_tick(workspace: &WorkspaceDir, root: &Path, path: &str) -> bool {
+    in_nested_repository(workspace, path)
+        || std::fs::symlink_metadata(root.join(path))
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() > TICK_MAX_BLOB_BYTES)
+}
+
+/// Whether `path` lies at or under a folder holding a `.git` (a nested
+/// repository, found without renaming anything).
+pub(crate) fn in_nested_repository(workspace: &WorkspaceDir, path: &str) -> bool {
     let mut cursor = Path::new(path);
     loop {
         if cursor.as_os_str().is_empty() {
-            break;
+            return false;
         }
         let candidate = format!("{}/.git", cursor.to_string_lossy().replace('\\', "/"));
         match workspace.entry_kind(&candidate) {
@@ -416,11 +423,9 @@ pub(crate) fn deferred_by_tick(workspace: &WorkspaceDir, root: &Path, path: &str
         }
         match cursor.parent() {
             Some(parent) => cursor = parent,
-            None => break,
+            None => return false,
         }
     }
-    std::fs::symlink_metadata(root.join(path))
-        .is_ok_and(|metadata| metadata.is_file() && metadata.len() > TICK_MAX_BLOB_BYTES)
 }
 
 /// The confirmed slot commit the local record names.

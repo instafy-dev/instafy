@@ -31,6 +31,8 @@ export interface RuntimeMenuOption {
   isLikelyLocal: boolean;
   /** A person's own computer, as the controller says. Only its owner's work runs there. */
   isPrivateSelfHosted?: boolean;
+  /** False while the agents pinned to it run elsewhere, as the controller says: it is off. */
+  runsItsAgents?: boolean;
   resources?: RuntimeResourceUsage | null;
   isAuto?: boolean;
   endpoint?: string | null;
@@ -224,6 +226,7 @@ export function useRuntimeMenuOptions(): RuntimeMenuData & {
         needsActivation,
         isLikelyLocal: isLocalLike,
         isPrivateSelfHosted: entry.isPrivateSelfHosted === true,
+        runsItsAgents: entry.runsItsAgents,
         isAuto: false,
         endpoint: originEndpoint,
         launchedAt,

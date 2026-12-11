@@ -52,7 +52,7 @@ const SHARED_BROWSER_MAX_PAGE_ID_BYTES: usize = 256;
 const SHARED_BROWSER_PAGE_REQUIRED_CODE: &str = "shared_browser_page_required";
 /// A dispatch sends work straight to a ready runtime only when its last
 /// heartbeat is at most this old.
-const DISPATCHABLE_RUNTIME_HEARTBEAT_MAX_AGE_SECONDS: i64 = 90;
+pub(crate) const DISPATCHABLE_RUNTIME_HEARTBEAT_MAX_AGE_SECONDS: i64 = 90;
 /// The job metadata that says who can read the chat a job runs in
 /// ([`conversations::effective_visibility`]): the runtime titles a version in
 /// History, which the whole space reads, with the person's words only when it
@@ -825,24 +825,27 @@ async fn resolve_agent_targets(
         if let Some(user_uuid) = user_id {
             let row = transaction
                 .query_typed_opt(
-                    concat!(
+                    &format!(
                         "select ua.id as agent_id,
-                            uaps.runtime_id as runtime_id,
+                            case when {runs_its_agents} then own.id end as runtime_id,
                             ua.display_name as display_name,
                             ua.description as description,
                             ua.avatar_seed as avatar_seed,
-                            ",
-                        crate::sign_in_room::agent_ai_columns!("ua"),
-                        "
+                            {ai_columns}
                      from user_agents ua
                      left join user_agent_project_settings uaps
                        on uaps.user_id = ua.user_id
                       and uaps.agent_id = ua.id
                       and uaps.project_id = $3
+                     -- The agent's own runtime, only while that runs its turns.
+                     left join runtimes own on own.id = uaps.runtime_id
+                     left join runtime_leases own_lease on own_lease.id = own.active_lease_id
                      where ua.user_id = $1
                        and lower(ua.handle) = lower($2)
                        and ua.deleted_at is null
-                     limit 1"
+                     limit 1",
+                        runs_its_agents = runtime::runtime_runs_its_agents("own", "own_lease"),
+                        ai_columns = crate::sign_in_room::agent_ai_columns!("ua"),
                     ),
                     typed![&user_uuid, &handle, project_id],
                 )
