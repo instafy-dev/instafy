@@ -8428,27 +8428,59 @@ async fn a_stop_with_a_save_keeps_to_its_deadline_when_write_access_is_slow() {
     controller.server.abort();
 }
 
+/// The server's answer to a rolling save, asked again as long as it is
+/// `passing`.
+async fn rolling_save_after(passing: reqwest::StatusCode, base: &str) -> reqwest::Response {
+    let waited = Instant::now();
+    loop {
+        let answer = reqwest::Client::new()
+            .post(format!("{base}/workspace/persist"))
+            .json(&serde_json::json!({ "reason": "tick" }))
+            .send()
+            .await
+            .unwrap();
+        if answer.status() != passing {
+            return answer;
+        }
+        assert!(
+            waited.elapsed() < Duration::from_secs(30),
+            "still {passing}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// The controller gives up on a stop's flush while it waits for the
 /// workspace, and the stop does not happen. The stop flag goes down with the
 /// dropped request, so rolling saves go on.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_flush_the_controller_gave_up_on_lowers_the_stop_flag() {
+    use reqwest::StatusCode;
     let sc = Scenario::new(Options::default());
     sc.write("notes.md", b"in progress\n");
     let (base, server) = serve(&sc).await;
     let held = crate::workspace_lock::try_acquire_workspace_apply_lock(&sc.ws)
         .unwrap()
         .expect("the workspace lock");
-    let impatient = reqwest::Client::builder()
-        .timeout(Duration::from_millis(500))
-        .build()
-        .unwrap();
-    let flushed = impatient
+    // A rolling save is answered 503 while the flag is up, and else 409, as
+    // long as `held` has the workspace.
+    let asked = Instant::now();
+    let flush = reqwest::Client::new()
         .post(format!("{base}/git/flush"))
         .json(&serde_json::json!({ "turnActive": false, "workingState": true }))
-        .send()
-        .await;
-    assert!(flushed.is_err(), "the flush answered: {flushed:?}");
+        .send();
+    tokio::select! {
+        answer = flush => panic!("the flush answered: {answer:?}"),
+        answer = rolling_save_after(StatusCode::CONFLICT, &base) => {
+            assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
+    // The controller gave up with that. The workspace is let go only once the
+    // server has noticed: until then the flush still waits for it, and would
+    // run. One that goes on gives up by itself, and not before 22 seconds.
+    let answer = rolling_save_after(StatusCode::SERVICE_UNAVAILABLE, &base).await;
+    assert_eq!(answer.status(), StatusCode::CONFLICT);
+    assert!(asked.elapsed() < Duration::from_secs(20), "it went on");
     drop(held);
     // The abandoned flush lets the workspace go once its wait ends.
     let waited = Instant::now();
@@ -8464,15 +8496,10 @@ async fn a_flush_the_controller_gave_up_on_lowers_the_stop_flag() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(sc.remote_refs("refs/instafy/").is_empty(), "the flush ran");
 
-    let response = reqwest::Client::new()
-        .post(format!("{base}/workspace/persist"))
-        .json(&serde_json::json!({ "reason": "tick" }))
-        .send()
-        .await
-        .unwrap();
+    let response = rolling_save_after(StatusCode::CONFLICT, &base).await;
     let status = response.status();
     let body: serde_json::Value = response.json().await.unwrap_or_default();
-    assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["durable"], true, "{body}");
     server.abort();
 }
