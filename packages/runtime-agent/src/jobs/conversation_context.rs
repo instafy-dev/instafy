@@ -54,10 +54,10 @@ const BROWSER_RUN_FINDINGS_MAX_CHARS: usize = 6_000;
 /// what a finding says it doesn't confirm goes with its fact, as the hand-back says them
 /// (`browser_hand_back::stopped_finding`, `browser_hand_back::FINDING_LIMITS_LINE`). With
 /// `not_found` (a turn it quotes names what it didn't find), what it didn't find is read as data and
-/// written as a page writes a value nobody found, as the hand-back reads it
-/// (`browser_hand_back::NOT_FOUND_LINE`): quoted with its
-/// findings alone, a metro turn's "did not show a route" was printed on the page people share as
-/// what the planner returned (a local test, Nov 9).
+/// written as a note that cites no page, as the hand-back reads it
+/// (`browser_hand_back::NOT_FOUND_LINE`): quoted with its findings alone, a metro turn's "did not
+/// show a route" was printed on the page people share as what the planner returned (a local test,
+/// Nov 9).
 fn browser_runs_note(not_found: bool) -> String {
     let not_found = if not_found {
         format!(" {}", super::browser_hand_back::NOT_FOUND_LINE)
@@ -1832,8 +1832,8 @@ fn format_role_label(role: &str) -> &'static str {
 /// and backticks are escaped too, so its text cannot close the fence. A turn that carries on
 /// the person's own message has no request of its own to quote. Its findings go whole, in
 /// order, within `max_chars` (by default [`BROWSER_RUN_FINDINGS_MAX_CHARS`]), and
-/// `findingsLeftOut` counts the rest. What it didn't find (`notFound`) always goes, by name, as
-/// words: the runtime bounds it (`browser_hand_back::MISSING_MAX`).
+/// `findingsLeftOut` counts the rest. What it didn't find (`notFound`) always goes, by name: the
+/// runtime bounds it (`browser_hand_back::MISSING_MAX`).
 fn fenced_browser_run(run: &BrowserRun, max_chars: Option<usize>) -> String {
     let cut = |value: &str| match max_chars {
         Some(max) => compact_content(value, max),
