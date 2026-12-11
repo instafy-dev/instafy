@@ -333,12 +333,12 @@ async fn an_idle_lease_poll_still_leases_every_job_the_runtime_may_take() -> any
     .await
 }
 
-/// A queued job holding device grants that can no longer start, one a lease
-/// of which ended or one past its minute to start, is no work: the poll still
-/// answers from one read, without waiting on the runtime row, and leases
-/// nothing.
+/// A queued job that can no longer start is no work: one holding device grants
+/// a lease of which ended, one past its minute to start, and one whose
+/// person's own AI connection is gone. The poll still answers from one read,
+/// without waiting on the runtime row, and leases nothing.
 #[tokio::test]
-async fn an_idle_lease_poll_counts_no_granted_job_that_can_no_longer_start() -> anyhow::Result<()> {
+async fn an_idle_lease_poll_counts_no_job_that_can_no_longer_start() -> anyhow::Result<()> {
     let pool = require_origin_test_pool("an_idle_lease_poll_counts_no_undeliverable_job").await?;
     let project_id = Uuid::new_v4();
     let fixture = SharedDbFixture {
@@ -363,6 +363,9 @@ async fn an_idle_lease_poll_counts_no_granted_job_that_can_no_longer_start() -> 
                 )
                 .await?;
         }
+        let names_a_connection =
+            json!({ "metadata": { "aiSignIn": { "credentialId": Uuid::new_v4() } } });
+        queue_job(&pool, &project_id, None, names_a_connection).await?;
 
         let mut stop_connection = pool.get().await?;
         let stop = stop_connection.transaction().await?;

@@ -1547,6 +1547,9 @@ async fn idle_lease_poll_finds_no_work(
                           and not ",
                 crate::device_grants::run_once_job_cannot_start!("$4"),
                 "
+                          and not ",
+                crate::sign_in_room::job_connection_is_gone!("aj"),
+                "
                           and (
                               aj.target_runtime_id is null
                               or aj.target_runtime_id = r.id
@@ -5230,6 +5233,10 @@ pub(crate) async fn lease_next_agent_job(
                   -- turn of the agent named before it has ended
                   -- (`message_turns`, docs/Local-Engine-Turns.md 11.22).
                   and not ", crate::message_turns::waits_for_an_earlier_turn!("aj"), "
+                  -- A job whose person's own AI connection is gone never
+                  -- runs, on Instafy AI or anywhere; the idle sweep fails it
+                  -- (`sign_in_room::job_connection_is_gone!`).
+                  and not ", crate::sign_in_room::job_connection_is_gone!("aj"), "
                   -- A job holding device grants is leased once, only within
                   -- its minute to start, and only by a runtime that says it
                   -- runs such a job as a granted turn (`device_grants.rs`).
@@ -5513,8 +5520,10 @@ pub(crate) async fn lease_next_agent_job(
                -- Stop or another lease that changed the job since then has
                -- committed by the time this update gets the row, and the
                -- update reads the row again: only a job still queued is
-               -- leased, never one a Stop cancelled meanwhile.
+               -- leased, never one a Stop cancelled meanwhile, nor one whose
+               -- AI connection was removed meanwhile.
                and aj.status = 'queued'
+               and not ", crate::sign_in_room::job_connection_is_gone!("aj"), "
              returning aj.*"),
             &[
                 project_id,
@@ -5542,7 +5551,14 @@ pub(crate) async fn lease_next_agent_job(
 
     let conversation_id: Option<Uuid> = row.get("conversation_id");
     let run_id: Option<Uuid> = row.get("run_id");
-    let credential_id: Option<Uuid> = row.try_get("credential_id").unwrap_or(None);
+    // A job without a credential runs on Instafy AI, so one whose credential
+    // cannot be read fails the lease, which leaves the job queued, rather than
+    // reading as none.
+    let credential_id: Option<Uuid> = row.try_get("credential_id").map_err(|error| {
+        internal_error(format!(
+            "failed to read the leased job's credential: {error}"
+        ))
+    })?;
     // A local-engine turn (crate::claude_code_lane): its person's own Claude
     // Code runs their recorded message alone, so its lease adds nothing to
     // the payload dispatch built.

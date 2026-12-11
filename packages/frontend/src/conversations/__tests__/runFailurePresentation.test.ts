@@ -1297,6 +1297,25 @@ describe("resolveRunFailurePresentation", () => {
     }
   });
 
+  it("says why a turn stopped when its AI connection was removed, and offers Manage AI", () => {
+    // runtime/sweeps.rs, AI_CONNECTION_REMOVED_MESSAGE.
+    const reason =
+      "The AI connection this turn was sent with was removed, so the turn stopped. Connect an AI again, or choose another one for the agent, then send your message again.";
+    const presentation = resolveRunFailurePresentation({
+      metadata: {
+        source: "controller",
+        kind: "ai_connection_removed",
+        outcome: "failed",
+        messageType: "error",
+        jobId: "job-1",
+        runId: "run-1",
+        errorMessage: reason,
+      },
+      content: reason,
+    });
+    expect(presentation).toEqual({ kind: "generic", friendlyText: reason, rawText: reason, manageAi: true });
+  });
+
   it("shows the controller's run-once reasons in full for a turn that holds device grants", () => {
     // runtime/sweeps.rs: a turn that runs only once that no machine started
     // within its minute, and one a lease of which ended. A local-engine turn's

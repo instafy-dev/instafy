@@ -43,7 +43,9 @@
 //! connection carries the run's `aiSignIn` in its payload too, which its
 //! secrets read: a backup of another provider than the agent's first AI runs
 //! that backup's own default model, not the agent's model and effort
-//! ([`job_backup_credential`], `secrets::agent_secrets`). A client's copy
+//! ([`job_backup_credential`], `secrets::agent_secrets`). It also keeps a job
+//! whose connection was removed from running on Instafy AI instead
+//! ([`lost_its_connection`]). A client's copy
 //! never survives intake ([`CONTROLLER_KEYS`],
 //! `claude_code_lane::strip_client_marks`).
 
@@ -764,6 +766,36 @@ pub(crate) fn job_backup_credential(
         .and_then(JsonValue::as_str)
         .and_then(canonical_uuid)?;
     (Some(id) == credential_id).then_some(id)
+}
+
+/// Whether the `agent_jobs` row `$job` was sent on one of its person's own
+/// connections, as the `aiSignIn` in its payload names it, and that connection
+/// is gone: deleting its row clears its jobs' `credential_id`. Removing a
+/// connection in Studio or the CLI only revokes it
+/// (`credentials::retire_user_credential`): its jobs keep their
+/// `credential_id`, and the credential lease refuses it. Only that stamp tells
+/// a job whose connection is gone from one on Instafy AI, which has no
+/// credential and no stamp. `aiAccessMode` cannot: the service role's jobs on
+/// Instafy AI (a team's workers, say) say `byoc` too. A terminal command and a
+/// Claude Code turn carry no such stamp. The lease and the idle poll leave such
+/// a job out, and the idle sweep fails it. [`lost_its_connection`] is the same
+/// rule.
+macro_rules! job_connection_is_gone {
+    ($job:literal) => {
+        concat!(
+            "(",
+            $job,
+            ".credential_id is null and ",
+            $job,
+            ".payload #> '{metadata,aiSignIn,credentialId}' is not null)"
+        )
+    };
+}
+pub(crate) use job_connection_is_gone;
+
+/// [`job_connection_is_gone`]'s rule, for a job already read.
+pub(crate) fn lost_its_connection(payload: &JsonValue, credential_id: Option<Uuid>) -> bool {
+    credential_id.is_none() && payload.pointer("/metadata/aiSignIn/credentialId").is_some()
 }
 
 /// Stamps a failure message with `aiSignInNext`: the agent's next AI with
@@ -1832,6 +1864,52 @@ mod tests {
              ai_claude_code_login_id, ua.backup_ais as ai_backup_ais"
         );
         assert_eq!(crate::claude_code_lane::PROVIDER, "claude-code");
+    }
+
+    /// Only a job that names a connection and has lost it is gone. The service
+    /// role's jobs on Instafy AI say `byoc` with no credential, and they are
+    /// not.
+    #[test]
+    fn only_a_job_that_names_a_connection_can_have_lost_it() {
+        let id = Uuid::new_v4();
+        let mut connection = JsonMap::new();
+        stamp(&mut connection, SignIn::Credential(id), false);
+        let mut login = JsonMap::new();
+        stamp(&mut login, SignIn::Login(id), false);
+        for (what, metadata, credential_id, gone) in [
+            (
+                "a connection that is there",
+                json!(connection),
+                Some(id),
+                false,
+            ),
+            ("a connection that is gone", json!(connection), None, true),
+            ("a Claude Code login", json!(login), None, false),
+            (
+                "the service role's job on Instafy AI",
+                json!({ "aiAccessMode": "byoc", "managedAiUsed": false }),
+                None,
+                false,
+            ),
+            (
+                "a person's job on Instafy AI",
+                json!({ "aiAccessMode": "managed", "managedAiUsed": true }),
+                None,
+                false,
+            ),
+        ] {
+            assert_eq!(
+                lost_its_connection(&json!({ "metadata": metadata }), credential_id),
+                gone,
+                "{what}"
+            );
+        }
+        assert!(!lost_its_connection(&json!({}), None));
+        assert_eq!(
+            job_connection_is_gone!("aj"),
+            "(aj.credential_id is null and \
+             aj.payload #> '{metadata,aiSignIn,credentialId}' is not null)"
+        );
     }
 
     #[test]
