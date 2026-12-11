@@ -189,10 +189,12 @@ function stopSupabase() {
 }
 
 function printEnvHints(env) {
-  const dbUrl = resolveLocalSupabaseDbUrl({ statusEnv: env });
-  const projectUrl =
-    resolveLocalSupabaseApiUrl({ statusEnv: env }) || "http://127.0.0.1:54321";
-  const serviceRoleKey = resolveLocalSupabaseServiceRoleKey({ statusEnv: env });
+  // Only what this stack reports: the resolvers otherwise read the shell first, and it may hold
+  // a hosted project's database URL and service-role key.
+  const local = { env: {}, statusEnv: env };
+  const dbUrl = resolveLocalSupabaseDbUrl(local);
+  const projectUrl = resolveLocalSupabaseApiUrl(local);
+  const serviceRoleKey = resolveLocalSupabaseServiceRoleKey(local);
 
   console.log("\n[supabase-stack] Supabase is ready.");
   if (dbUrl) {
@@ -207,7 +209,9 @@ function printEnvHints(env) {
   if (serviceRoleKey) {
     console.log(`  SERVICE_ROLE_KEY:   ${serviceRoleKey}`);
   }
-  console.log(`  SUPABASE_PROJECT_URL: ${projectUrl}`);
+  if (projectUrl) {
+    console.log(`  SUPABASE_PROJECT_URL: ${projectUrl}`);
+  }
 
   console.log("\nTo run controller integration tests:");
   console.log("  pnpm test:controller");

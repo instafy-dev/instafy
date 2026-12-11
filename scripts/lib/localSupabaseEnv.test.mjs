@@ -273,6 +273,38 @@ function runSupabaseStack(action, status, folders) {
   return runStackSource(source.slice(start), folders, { action, status });
 }
 
+test("supabase:up prints only what the local stack reports, whatever the shell holds", (t) => {
+  const folders = migrationFolders(t);
+  const shell = process.env;
+  t.after(() => {
+    process.env = shell;
+  });
+  process.env = {
+    DATABASE_URL: "hosted-db",
+    SUPABASE_PROJECT_URL: "hosted-url",
+    SUPABASE_SERVICE_ROLE_KEY: "hosted-service",
+  };
+  const hints = (status) =>
+    runSupabaseStack("up", status, folders).output.match(/^ +[A-Z_]+: .*$/gm);
+
+  assert.deepEqual(
+    hints({
+      DB_URL: "status-db",
+      API_URL: "status-url",
+      ANON_KEY: "status-anon",
+      SERVICE_ROLE_KEY: "status-service",
+    }),
+    [
+      "  DATABASE_URL:       status-db",
+      "  ANON_KEY:           status-anon",
+      "  SERVICE_ROLE_KEY:   status-service",
+      "  SUPABASE_PROJECT_URL: status-url",
+    ],
+  );
+  // A database-only stack reports neither keys nor an API.
+  assert.deepEqual(hints({ DB_URL: "status-db" }), ["  DATABASE_URL:       status-db"]);
+});
+
 test("supabase:reset and the other commands never run the CLI on stale migrations", (t) => {
   const folders = migrationFolders(t);
   const status = { DB_URL: "status-db" };
