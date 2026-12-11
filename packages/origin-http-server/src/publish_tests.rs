@@ -2582,10 +2582,11 @@ fn a_path_git_cannot_store_is_reported_and_the_rest_is_saved() {
 }
 
 /// Git takes what a `.gitignore` names for new files while it cannot read that,
-/// so nothing is saved until it can, also where a nested repository has it.
+/// so a save of everything fails until it can, and so does a stop, also where a
+/// nested repository has it.
 #[cfg(unix)]
 #[test]
-fn nothing_is_saved_while_git_cannot_read_a_gitignore() {
+fn a_save_of_everything_fails_while_git_cannot_read_a_gitignore() {
     use std::os::unix::fs::PermissionsExt as _;
     for folder in ["", "web/"] {
         let sc = Scenario::new(Options {
@@ -2802,6 +2803,15 @@ fn a_file_taken_out_of_the_index_in_an_ignored_folder_is_not_published() {
     }
 }
 
+/// What keeps the checkout behind `main`, as the log names it.
+fn held_back_by(sc: &Scenario) -> Option<String> {
+    let ctx = sc.ctx(true);
+    let publisher = crate::publish::Publisher::new(&ctx, Duration::ZERO);
+    let (from, to) = (sc.head(), sc.main());
+    let changed = crate::tree_merge::changed_paths(&publisher.git, &from, &to).unwrap();
+    publisher.in_the_way(&from, &to, &changed).unwrap()
+}
+
 /// A saved file became a folder with a new file in it, and `main` deleted the
 /// saved one or has a folder there too. A refresh never deletes the new file,
 /// also when the agent staged it or it is ignored: the checkout stays where it
@@ -2827,6 +2837,7 @@ fn a_refresh_keeps_the_new_files_of_a_folder_that_took_a_files_place() {
             let disk = || sc.disk("notes/mine.md");
             let report = refresh(&sc.ctx(true)).expect("a refresh");
             assert!(!report.checkout_moved, "{mine}: {report:?}");
+            assert_eq!(held_back_by(&sc).as_deref(), Some("notes"), "{mine}");
             assert_eq!(disk().as_deref(), Some("for this folder only\n"), "{mine}");
 
             let saved = sc.publish(Selection::AllDirty);
@@ -2855,6 +2866,7 @@ fn a_refresh_keeps_what_is_staged_in_a_folder_that_main_made_a_file() {
         sc.push_other(&[("docs", Some(b"made there\n"))], "a file for a folder");
         let report = refresh(&sc.ctx(true)).expect("a refresh");
         assert!(!report.checkout_moved, "{path}: {report:?}");
+        assert_eq!(held_back_by(&sc).as_deref(), Some("docs"), "{path}");
         assert_eq!(sc.disk(path).as_deref(), Some("for this folder only\n"));
 
         let saved = sc.publish(Selection::AllDirty);
@@ -2922,6 +2934,8 @@ fn a_refresh_never_deletes_what_took_a_saved_paths_place() {
         }
         let report = refreshed();
         assert!(!report.checkout_moved, "{last}: {report:?}");
+        let name = last.trim_end_matches("/a.md");
+        assert_eq!(held_back_by(&sc).as_deref(), Some(name));
         assert_eq!(sc.disk(last).as_deref(), Some("for this folder only\n"));
 
         move_away(last);

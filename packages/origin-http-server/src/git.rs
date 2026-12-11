@@ -1484,12 +1484,13 @@ pub fn ensure_git_checkout(
             } else if has_remote_branch
                 && !has_tracked_worktree_changes(workspace_root, bearer_token)
                     .map_err(|error| OriginError::internal(error.to_string()))?
-                && !crate::publish::move_would_lose_files(
+                && crate::publish::move_would_lose_files(
                     &crate::workspace_git::WorkspaceGit::new(workspace_root, None),
                     "HEAD",
                     &remote_branch_ref,
                 )
                 .map_err(|error| OriginError::internal(error.to_string()))?
+                .is_none()
             {
                 // Keep read/list calls in sync with remote updates (for example, external pushes).
                 // We only fast-forward when tracked workspace files are clean, and when that

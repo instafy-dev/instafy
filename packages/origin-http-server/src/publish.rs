@@ -248,10 +248,16 @@ pub struct FlushReport {
     /// Recovery refs this flush created or reused.
     pub recovery_refs: Vec<RecoveryRefReport>,
     /// Local recovery refs still waiting for a push. Zero means everything
-    /// this checkout holds is on canonical; a drain treats more as a failure.
+    /// this checkout holds is on canonical, less `left_out`; a drain treats
+    /// more as a failure.
     pub unpushed_refs: usize,
     /// The names of those refs (under `refs/instafy/local-recovery/`).
     pub unpushed_ref_names: Vec<String>,
+    /// The paths git cannot store, or whose names are not valid UTF-8: only the
+    /// folder still holds them. What policy keeps out, such as `.env` or a file
+    /// that is too big, is not here.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
     /// The publish of finished local commits, when one ran.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub publish: Option<PublishReport>,
@@ -1262,17 +1268,19 @@ impl<'a> Publisher<'a> {
     /// not ignored. An untracked directory (an embedded repository) is listed
     /// once, without a trailing slash.
     pub(crate) fn status(&self) -> Result<Vec<(String, bool)>> {
-        self.status_with(false)
+        Ok(self.status_with(false)?.0)
     }
 
     /// [`Self::status`] that never takes `index.lock` (`GIT_OPTIONAL_LOCKS=0`,
     /// so git does not refresh the index's stat data either): a rolling save
     /// lists the folder while the agent's own git may be running.
     pub(crate) fn status_without_locks(&self) -> Result<Vec<(String, bool)>> {
-        self.status_with(true)
+        Ok(self.status_with(true)?.0)
     }
 
-    fn status_with(&self, without_locks: bool) -> Result<Vec<(String, bool)>> {
+    /// The paths of [`Self::status`], and as far as they can be written those
+    /// whose names are not valid UTF-8: they are in no save.
+    fn status_with(&self, without_locks: bool) -> Result<(Vec<(String, bool)>, Vec<String>)> {
         let raw = self.git.bytes_opts(
             &[
                 "status",
@@ -1291,11 +1299,13 @@ impl<'a> Publisher<'a> {
                 ..RunOpts::default()
             },
         )?;
-        let mut entries = Vec::new();
+        let (mut entries, mut unnamed) = (Vec::new(), Vec::new());
         for record in raw.split(|byte| *byte == 0).filter(|r| r.len() > 3) {
             let code = &record[..2];
             let Ok(path) = std::str::from_utf8(&record[3..]) else {
-                warn!("skipping a path that is not valid UTF-8");
+                let path = String::from_utf8_lossy(&record[3..]).into_owned();
+                warn!(%path, "skipping a path that is not valid UTF-8");
+                unnamed.push(path);
                 continue;
             };
             let path = path.trim_end_matches('/').to_string();
@@ -1308,7 +1318,7 @@ impl<'a> Publisher<'a> {
         }
         entries.sort();
         entries.dedup();
-        Ok(entries)
+        Ok((entries, unnamed))
     }
 
     /// The `wanted` paths, in the form of [`Self::status`], of the nested
@@ -2251,20 +2261,9 @@ impl<'a> Publisher<'a> {
         // reset) look modified to `reset --keep` on older git until the
         // index is refreshed. A non-zero exit only means some files differ.
         let _ = self.git.run(&["update-index", "-q", "--refresh"])?;
-        // A folder that has a saved file's name by now holds unsaved work, and so
-        // does one with something staged in it where `to` has a file. Git would
-        // delete some of that without asking.
         let changed = changed_paths(&self.git, from, to)?;
-        let folders: Vec<String> = changed
-            .iter()
-            .filter(|path| crate::git::is_folder(self.git.root(), path))
-            .cloned()
-            .collect();
-        let mut replaced = self.git.tree_entries(from, &folders)?.into_values();
-        if replaced.any(|entry| entry.kind == "blob")
-            || self.holds_staged(from, &folders)?
-            || move_would_lose_files(&self.git, from, to)?
-        {
+        if let Some(path) = self.in_the_way(from, to, &changed)? {
+            warn!(%path, "moving the checkout would delete unsaved work; it stays behind main");
             return Ok(false);
         }
         if self
@@ -2294,11 +2293,36 @@ impl<'a> Publisher<'a> {
                 .success())
     }
 
-    /// Whether something in one of `folders` is staged that `head` does not
+    /// The first path with unsaved work that git would delete, some of it
+    /// without asking, when the checkout moves from `from` to `to`. A folder
+    /// that has a saved file's name by now is one, and so is one with something
+    /// staged in it where `to` has a file.
+    pub(crate) fn in_the_way(
+        &self,
+        from: &str,
+        to: &str,
+        changed: &[String],
+    ) -> Result<Option<String>> {
+        let folders: Vec<String> = changed
+            .iter()
+            .filter(|path| crate::git::is_folder(self.git.root(), path))
+            .cloned()
+            .collect();
+        let mut replaced = self.git.tree_entries(from, &folders)?.into_values();
+        if let Some(file) = replaced.find(|entry| entry.kind == "blob") {
+            return Ok(Some(file.path));
+        }
+        match self.holds_staged(from, &folders)? {
+            Some(folder) => Ok(Some(folder)),
+            None => move_would_lose_files(&self.git, from, to),
+        }
+    }
+
+    /// The first of `folders` with something staged in it that `head` does not
     /// have: a new file, or an edit.
-    fn holds_staged(&self, head: &str, folders: &[String]) -> Result<bool> {
+    fn holds_staged(&self, head: &str, folders: &[String]) -> Result<Option<String>> {
         if folders.is_empty() {
-            return Ok(false);
+            return Ok(None);
         }
         let raw = self.git.bytes(&[
             "diff-index",
@@ -2314,7 +2338,10 @@ impl<'a> Publisher<'a> {
             .map(|change| change.path)
             .collect();
         let staged = folders_above(&staged);
-        Ok(folders.iter().any(|folder| staged.contains(folder)))
+        Ok(folders
+            .iter()
+            .find(|folder| staged.contains(*folder))
+            .cloned())
     }
 
     /// Stage those of the `changed` paths whose local copy is `to`'s version
@@ -2688,6 +2715,16 @@ impl<'a> Publisher<'a> {
         Ok(())
     }
 
+    /// The tree of all the folder holds on top of `head`, and in `flush` what is
+    /// not in it. One flush can ask twice: what counts is the last answer.
+    fn stage_for_stop(&mut self, head: Option<&str>, flush: &mut FlushReport) -> Result<String> {
+        let (status, mut unnamed) = self.status_with(false)?;
+        unnamed.retain(|path| unpublishable_reason(path).is_none());
+        let (tree, left_out) = self.stage_paths(&Selection::AllDirty, head, Some(status), false)?;
+        flush.left_out = [left_out, unnamed].concat();
+        Ok(tree)
+    }
+
     /// Store what a stop must keep, without any network call. With a turn
     /// active, its local commits and every unsaved edit go to one `unsaved`
     /// recovery commit and leave the branch, so no later publish sends them.
@@ -2726,7 +2763,7 @@ impl<'a> Publisher<'a> {
                 None => None,
             };
             let parent = base.clone().or_else(|| main.clone());
-            let dirty_tree = self.stage(&Selection::AllDirty, Some(&head))?;
+            let dirty_tree = self.stage_for_stop(Some(&head), flush)?;
             self.scan_history(&head, main.as_deref())?;
             let frozen: Vec<String> = self.filtered.keys().cloned().collect();
             let tree = match (base.as_deref(), main.as_deref()) {
@@ -2802,7 +2839,7 @@ impl<'a> Publisher<'a> {
             keep(stored, flush);
             head = self.git.commit_id("HEAD")?;
         }
-        let dirty_tree = self.stage(&Selection::AllDirty, head.as_deref())?;
+        let dirty_tree = self.stage_for_stop(head.as_deref(), flush)?;
         let head_tree = match head.as_deref() {
             Some(head) => self.git.tree_id(head)?,
             None => self.git.empty_tree()?,
@@ -3467,16 +3504,20 @@ fn untracked_in_the_way(git: &WorkspaceGit<'_>, from: &str, to: &str) -> Result<
     Ok(found.into_iter().collect())
 }
 
-/// Whether moving the checkout `git` from `from` to `to` would lose ignored
-/// files or a link that took another path's place. Git takes them for nobody's:
-/// for a file of `to` it deletes a whole folder of them, and for a folder the
-/// file or link that has its name. Only what is left in a folder of `from` goes
-/// with it.
-pub(crate) fn move_would_lose_files(git: &WorkspaceGit<'_>, from: &str, to: &str) -> Result<bool> {
+/// The first path where moving the checkout `git` from `from` to `to` would
+/// lose ignored files or a link that took another path's place. Git takes them
+/// for nobody's: for a file of `to` it deletes a whole folder of them, and for
+/// a folder the file or link that has its name. Only what is left in a folder
+/// of `from` goes with it.
+pub(crate) fn move_would_lose_files(
+    git: &WorkspaceGit<'_>,
+    from: &str,
+    to: &str,
+) -> Result<Option<String>> {
     let in_the_way = untracked_in_the_way(git, from, to)?;
     let ours = git.tree_entries(from, &in_the_way)?;
     let theirs = git.tree_entries(to, &in_the_way)?;
-    Ok(in_the_way.iter().any(|path| {
+    Ok(in_the_way.into_iter().find(|path| {
         let folder = crate::git::is_folder(git.root(), path);
         let left_over = folder && ours.contains_key(path);
         !left_over

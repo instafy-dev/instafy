@@ -2546,6 +2546,63 @@ async fn every_shutdown_decides_the_durable_stop_marker() {
     assert_eq!(marker(&fx), None, "a skipped flush keeps no marker");
 }
 
+/// What git cannot store stays in the folder alone, so neither a stop that
+/// left it out nor the shutdown after it leaves a marker: here a repository
+/// without a commit in a new nested one, also when the stop sets aside a
+/// turn's commits. Without its `.git` the next ones take it and are durable.
+/// A name that is not valid UTF-8 counts too (here in git's index alone, as
+/// not every disk takes one), and what policy keeps out does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_that_left_files_out_leaves_no_durable_stop_marker() {
+    let marker = |fx: &Fixture| fs::read(fx.ws.join(crate::server::CLEAN_STOP_MARKER)).ok();
+    let name_in_index = |fx: &Fixture, mode: &str, name: &[u8]| {
+        let entry = format!("{mode} {}\t", ig(&fx.ws, &["rev-parse", "HEAD:doc.md"]));
+        let args = [
+            "--git-dir=.instafy/.git",
+            "--work-tree=.",
+            "update-index",
+            "-z",
+            "--index-info",
+        ];
+        let entry = [entry.as_bytes(), name, b"\0"].concat();
+        let written = git_output(&fx.ws, &args, Some(&entry));
+        assert!(written.status.success(), "{written:?}");
+    };
+    for turn_active in [false, true] {
+        let fx = Fixture::new();
+        for folder in ["app", "app/inner", "app/tmp/built"] {
+            fx.write(&format!("{folder}/x"), b"one\n");
+            git_in(&fx.ws.join(folder), &["init", "-q", "-b", "main"]);
+        }
+        fx.write(".env", b"KEY=1\n");
+        name_in_index(&fx, "100644", b"tmp/caf\xe9.txt");
+        let stopped = || async {
+            let mut server = crate::server::OriginHttpServer::new(fx.config.clone()).unwrap();
+            server.start().await.unwrap();
+            if turn_active {
+                let empty = ["commit", "-q", "--allow-empty", "--only", "-m", "a turn"];
+                ig(&fx.ws, &empty);
+            }
+            let report = flush_within(&fx.ctx(), turn_active, Duration::from_secs(18)).unwrap();
+            assert_eq!(report.parked_commits, usize::from(turn_active));
+            assert_eq!(report.unpushed_refs, 0, "{report:?}");
+            server.stop_flushing_workspace().await.unwrap();
+            assert!(fx.local_refs(LOCAL_RECOVERY_ROOT).is_empty());
+            (report.left_out, marker(&fx))
+        };
+        assert_eq!(stopped().await, (vec!["app/inner".to_string()], None));
+
+        fs::remove_dir_all(fx.ws.join("app/inner/.git")).unwrap();
+        let durable = Some(DURABLE_MARKER.to_vec());
+        assert_eq!(stopped().await, (Vec::new(), durable.clone()));
+
+        name_in_index(&fx, "100644", b"caf\xe9.txt");
+        assert_eq!(stopped().await, (vec!["caf\u{fffd}.txt".to_string()], None));
+        name_in_index(&fx, "0", b"caf\xe9.txt");
+        assert_eq!(stopped().await, (Vec::new(), durable));
+    }
+}
+
 /// A sibling runtime that goes on working after another's durable stop
 /// clears that stop's marker as soon as it takes the workspace, so when it
 /// then dies without a shutdown of its own, eviction finds no marker.
