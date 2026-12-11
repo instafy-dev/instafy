@@ -19,6 +19,7 @@ import { markManualStop } from "../idlePauseRegistry";
 import {
   resolveEffectiveRuntimeSelection,
   resolveHasLocalRuntime,
+  resolveHonoredPreferredRuntimeId,
   resolveLastReadyHostedRuntime,
   resolvePreferredRuntimeEntry,
   resolveReadyRuntimeEntries,
@@ -125,22 +126,32 @@ export function useHostedRuntimeSelectionState({
     () => resolveRecommendedCloudRuntime(readyRuntimeEntries),
     [readyRuntimeEntries],
   );
+  const honoredPreferredRuntimeId = useMemo(
+    () =>
+      resolveHonoredPreferredRuntimeId({
+        preferredRuntimeId: resolvedPreferredRuntimeId,
+        preferredRuntimeEntry,
+        readyRuntimeEntries,
+        hostedRuntimeRefused: runtimeEnsureError !== null,
+      }),
+    [preferredRuntimeEntry, readyRuntimeEntries, resolvedPreferredRuntimeId, runtimeEnsureError],
+  );
   const waitingForPreferredRuntime = useMemo(
     () =>
       resolveWaitingForPreferredRuntime({
-        preferredRuntimeId: resolvedPreferredRuntimeId,
+        preferredRuntimeId: honoredPreferredRuntimeId,
         sessionRuntimeId,
         preferredRuntimeEntry,
       }),
-    [preferredRuntimeEntry, resolvedPreferredRuntimeId, sessionRuntimeId],
+    [honoredPreferredRuntimeId, preferredRuntimeEntry, sessionRuntimeId],
   );
   const { effectiveRuntimeId, effectiveRuntimeSource } = useMemo(
     () =>
       resolveEffectiveRuntimeSelection({
         sessionRuntimeId,
-        preferredRuntimeId: resolvedPreferredRuntimeId,
+        preferredRuntimeId: honoredPreferredRuntimeId,
       }),
-    [resolvedPreferredRuntimeId, sessionRuntimeId],
+    [honoredPreferredRuntimeId, sessionRuntimeId],
   );
   const runtimeReady = useMemo(
     () =>

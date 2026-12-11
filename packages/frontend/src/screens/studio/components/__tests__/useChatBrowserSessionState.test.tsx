@@ -19,7 +19,6 @@ function TestHarness({ resultRef, userId = "user-1", projectId = "project-1", on
     activeConversationId: "conversation-1",
     activeProjectId: projectId,
     effectiveRuntimeId: null,
-    preferredRuntimeId: null,
     refreshRuntimeStatuses,
     setSessionRuntimeOverride,
   });

@@ -128,7 +128,6 @@ function createOptions(overrides: Partial<HookOptions> = {}): HookOptions {
     personalBrowserRuntimeOverride: null,
     personalBrowserSetAgentControlEnabled: vi.fn(),
     preferredBrowserPage: OTHER_TAB,
-    preferredRuntimeId: RUNTIME_ID,
     revealAiGatesForCurrentDraft: vi.fn(() => true),
     requestRuntimeRecovery: vi.fn(),
     resolveGroupParticipationBeforeSubmit: vi.fn(async ({ metadata }) => ({

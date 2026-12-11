@@ -7,6 +7,7 @@ import type { ControllerRuntimeStatusEntry } from "../../sdk/instafy";
 import { useRuntimeMenuOptions, type RuntimeMenuOption } from "../useRuntimeMenu";
 
 const runtimeStatuses: ControllerRuntimeStatusEntry[] = [];
+let preferredRuntimeId: string | null = null;
 
 vi.mock("../useRuntime", () => ({
   useRuntime: () => ({
@@ -16,16 +17,16 @@ vi.mock("../useRuntime", () => ({
     sessionRuntimeId: null,
     effectiveRuntimeId: null,
     effectiveRuntimeSource: null,
-    preferredRuntimeId: null,
+    preferredRuntimeId,
     hostedRuntimeStopAtMs: null,
     runtime: { controllerProjectMissing: false, controllerUnavailable: false },
   }),
 }));
 
-function renderOption(runtimeId: string): RuntimeMenuOption | undefined {
-  let option: RuntimeMenuOption | undefined;
+function renderMenu(): ReturnType<typeof useRuntimeMenuOptions> {
+  let menu: ReturnType<typeof useRuntimeMenuOptions> | undefined;
   function Probe() {
-    option = useRuntimeMenuOptions().runtimeOptionsById.get(runtimeId);
+    menu = useRuntimeMenuOptions();
     return null;
   }
   const root = createRoot(document.createElement("div"));
@@ -35,7 +36,11 @@ function renderOption(runtimeId: string): RuntimeMenuOption | undefined {
   act(() => {
     root.unmount();
   });
-  return option;
+  return menu!;
+}
+
+function renderOption(runtimeId: string): RuntimeMenuOption | undefined {
+  return renderMenu().runtimeOptionsById.get(runtimeId);
 }
 
 describe("useRuntimeMenuOptions launch time", () => {
@@ -55,6 +60,44 @@ describe("useRuntimeMenuOptions launch time", () => {
       health: "online",
     });
     expect(renderOption(runtimeId)?.launchedAt).toBe("2026-10-10T16:22:07.000Z");
+  });
+});
+
+describe("useRuntimeMenuOptions with a picked machine that is off", () => {
+  it("names the machine the page goes by, which is not the picked one, and still lists that", () => {
+    // The hosted machine's start was refused, so the person's computer runs
+    // the messages: the page goes by no machine in particular.
+    const picked = "33333333-3333-4333-8333-333333333333";
+    const entry: ControllerRuntimeStatusEntry = {
+      runtimeId: picked,
+      status: "stopped",
+      provider: "instafy-cloud",
+      idleTtlSeconds: 300,
+      createdAt: "2026-12-11T06:00:00.000Z",
+      isLocal: false,
+      isPreferred: true,
+      health: "offline",
+    };
+    const computer: ControllerRuntimeStatusEntry = {
+      ...entry,
+      runtimeId: "44444444-4444-4444-8444-444444444444",
+      status: "ready",
+      provider: "self-hosted",
+      lastSeenAt: "2026-12-11T06:00:00.000Z",
+      isPrivateSelfHosted: true,
+      isPreferred: false,
+      health: "online",
+    };
+    runtimeStatuses.splice(0, runtimeStatuses.length, entry, computer);
+    preferredRuntimeId = picked;
+    try {
+      const { currentRuntime, runtimeOptions } = renderMenu();
+      expect(currentRuntime.isAuto).toBe(true);
+      expect(currentRuntime.state).toBe("online");
+      expect(runtimeOptions.map((option) => option.id).sort()).toEqual([entry.runtimeId, computer.runtimeId]);
+    } finally {
+      preferredRuntimeId = null;
+    }
   });
 });
 

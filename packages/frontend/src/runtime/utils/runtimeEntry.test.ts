@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ControllerRuntimeStatusEntry } from "../../sdk/instafy";
 import {
+  hostedLaunchIsOnItsWay,
   latestHostedLaunchRequestedAtMs,
   reportedRuntimeStopHold,
   resolveStalledHostedLaunch,
@@ -111,6 +112,35 @@ describe("stalled hosted launch", () => {
     expect(resolveStalledHostedLaunch(launching({ provider: "self-hosted" }), late)).toBe(false);
     expect(resolveStalledHostedLaunch(launching({ endpointUrl: "http://127.0.0.1:8080" }), late)).toBe(false);
     expect(resolveStalledHostedLaunch(null, late)).toBe(false);
+  });
+});
+
+describe("hostedLaunchIsOnItsWay", () => {
+  const requested = createEntry({
+    status: "requested",
+    health: "offline",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    lastSeenAt: null,
+    launchRequestedAt: "2026-12-11T10:00:00.000Z",
+  });
+
+  it("is a launch on record that has not been seen yet, however old its runtime is", () => {
+    for (const status of ["requested", "launching", "starting"]) {
+      expect(hostedLaunchIsOnItsWay({ ...requested, status }), status).toBe(true);
+    }
+  });
+
+  it("is neither what a refused start leaves behind, nor a stop's release, nor a machine that is up", () => {
+    for (const entry of [
+      { ...requested, launchRequestedAt: undefined },
+      { ...requested, stopRequestedAt: "2026-12-11T10:01:00.000Z", stopReason: "user_stop" },
+      { ...requested, status: "stopped" },
+      { ...requested, status: "ready", health: "online" as const, lastSeenAt: "2026-12-11T10:00:40.000Z" },
+      { ...requested, provider: "self-hosted" },
+      null,
+    ]) {
+      expect(hostedLaunchIsOnItsWay(entry), JSON.stringify(entry)).toBe(false);
+    }
   });
 });
 

@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
 import type { RunRecord } from "../../../types";
+import type { HostedRuntimeLimitErrorDetails } from "../../hostedRuntimeLimitError";
 import {
   clearIdlePaused,
   clearManualStop,
@@ -46,7 +47,7 @@ const PROJECT_ID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 
 // The row the controller leaves behind when a queued prompt asked for a
 // machine and the org slot check refused it: requested, never seen, and
-// young enough to still read as booting.
+// young enough to still read as booting, but with no launch on record.
 function staleRequestedRow(): ControllerRuntimeStatusEntry {
   return {
     runtimeId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
@@ -64,11 +65,19 @@ function staleRequestedRow(): ControllerRuntimeStatusEntry {
   } as ControllerRuntimeStatusEntry;
 }
 
+/** The same row while its machine really starts: the launch is on record. */
+function startingRow(): ControllerRuntimeStatusEntry {
+  const row = staleRequestedRow();
+  return { ...row, launchRequestedAt: row.createdAt };
+}
+
 describe("useHostedRuntimeEnsure force", () => {
   let container: HTMLDivElement;
   let root: Root;
   let ensureHostedRuntime: ReturnType<typeof useHostedRuntimeEnsure>["ensureHostedRuntime"] | null = null;
   const showStatus = vi.fn();
+  const setRuntimeEnsureError = vi.fn<(message: string | null) => void>();
+  const setRuntimeEnsureLimit = vi.fn<(details: HostedRuntimeLimitErrorDetails | null) => void>();
 
   function Harness({
     statuses,
@@ -84,8 +93,8 @@ describe("useHostedRuntimeEnsure force", () => {
       runtimeStatusesResolved: true,
       refreshRuntimeStatuses: async () => {},
       showStatus,
-      setRuntimeEnsureError: () => {},
-      setRuntimeEnsureLimit: () => {},
+      setRuntimeEnsureError,
+      setRuntimeEnsureLimit,
       showDesktopRuntimeHelp: () => {},
       runs,
     });
@@ -98,6 +107,8 @@ describe("useHostedRuntimeEnsure force", () => {
     ensure.mockReset();
     ensure.mockResolvedValue({ runtimeId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee" });
     showStatus.mockReset();
+    setRuntimeEnsureError.mockReset();
+    setRuntimeEnsureLimit.mockReset();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -115,7 +126,10 @@ describe("useHostedRuntimeEnsure force", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  it("reuses a young requested row on a plain ensure and requests nothing", async () => {
+  it("reuses a machine that is already starting on a plain ensure and requests nothing", async () => {
+    await act(async () => {
+      root.render(<Harness statuses={[startingRow()]} />);
+    });
     let result: boolean | undefined;
     await act(async () => {
       result = await ensureHostedRuntime!();
@@ -123,6 +137,54 @@ describe("useHostedRuntimeEnsure force", () => {
     expect(result).toBe(true);
     expect(ensure).not.toHaveBeenCalled();
     expect(showStatus).toHaveBeenCalledWith("A hosted machine is already starting.", "info", 3000);
+  });
+
+  it("asks for a machine that a refused start only left requested, and learns why it isn't up", async () => {
+    const refused = Object.assign(new Error("Runtime limit reached"), {
+      code: "runtime_limit_reached",
+      details: { activeCount: 1, maxActiveCount: 1 },
+    });
+    ensure.mockRejectedValue(refused);
+    let result: boolean | undefined;
+    await act(async () => {
+      result = await ensureHostedRuntime!();
+    });
+    expect(result).toBe(false);
+    expect(ensure).toHaveBeenCalledWith(expect.objectContaining({ projectId: PROJECT_ID, provider: "instafy-cloud" }));
+    expect(setRuntimeEnsureError).toHaveBeenLastCalledWith("Runtime limit reached");
+    expect(setRuntimeEnsureLimit).toHaveBeenLastCalledWith(expect.objectContaining({ limitReached: true }));
+    expect(showStatus).not.toHaveBeenCalledWith("A hosted machine is already starting.", "info", 3000);
+  });
+
+  it("forgets the last refusal once a hosted machine is up, however that one started", async () => {
+    const answers = () => [setRuntimeEnsureError.mock.calls.length, setRuntimeEnsureLimit.mock.calls.length];
+    // Neither a start on its way nor the viewer's own computer settles it.
+    const computer = {
+      ...staleRequestedRow(),
+      runtimeId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+      status: "ready",
+      provider: "self-hosted",
+      isLocal: true,
+      isPrivateSelfHosted: true,
+      health: "online",
+    } as ControllerRuntimeStatusEntry;
+    await act(async () => {
+      root.render(<Harness statuses={[startingRow(), computer]} />);
+    });
+    expect(answers()).toEqual([0, 0]);
+
+    const up = { ...startingRow(), status: "ready", health: "online" } as ControllerRuntimeStatusEntry;
+    await act(async () => {
+      root.render(<Harness statuses={[up, computer]} />);
+    });
+    expect(setRuntimeEnsureError.mock.calls).toEqual([[null]]);
+    expect(setRuntimeEnsureLimit.mock.calls).toEqual([[null]]);
+
+    // While it stays up, a newer refusal is the next request's own.
+    await act(async () => {
+      root.render(<Harness statuses={[{ ...up }, computer]} />);
+    });
+    expect(answers()).toEqual([1, 1]);
   });
 
   it("requests a machine anyway when forced", async () => {
@@ -158,12 +220,15 @@ describe("useHostedRuntimeEnsure force", () => {
   });
 
   it("does not let a forced request wait on a plain one", async () => {
+    await act(async () => {
+      root.render(<Harness statuses={[startingRow()]} />);
+    });
     let results: boolean[] = [];
     await act(async () => {
       results = await Promise.all([ensureHostedRuntime!(), ensureHostedRuntime!({ force: true })]);
     });
     expect(results).toEqual([true, true]);
-    // The plain one reuses the young requested row; only the forced one asks.
+    // The plain one reuses the machine that is starting; only the forced one asks.
     expect(ensure).toHaveBeenCalledTimes(1);
   });
 

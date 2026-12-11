@@ -1,5 +1,5 @@
 import type { ControllerRuntimeStatusEntry } from "../../sdk/instafy";
-import { isHostedRuntime, runtimeEntryIsReady } from "../utils/runtimeEntry";
+import { hostedLaunchIsOnItsWay, isHostedRuntime, runtimeEntryIsReady } from "../utils/runtimeEntry";
 
 export function sortRuntimeStatuses(
   entries: ControllerRuntimeStatusEntry[],
@@ -56,6 +56,33 @@ export function resolveRecommendedCloudRuntime(
     return null;
   }
   return sortRuntimeStatuses(readyCloudRuntimes, true)[0] ?? null;
+}
+
+/**
+ * The picked machine the page goes by: the pick, unless another machine stands
+ * in for it. That is while the picked hosted machine is off and not on its way
+ * up, and one that is up does its work: any, once this page's last request for
+ * a hosted machine was refused or failed, or another hosted one, as the page
+ * asks for none while the space has one. The controller leaves the space's
+ * messages to that one too (runtime/picked_runtime.rs), so the page goes by the
+ * machines that are up, as if none were picked. The pick itself stays: each
+ * message asks for its machine again, and the page goes by it from then on.
+ */
+export function resolveHonoredPreferredRuntimeId(args: {
+  preferredRuntimeId: string | null;
+  preferredRuntimeEntry: ControllerRuntimeStatusEntry | null;
+  readyRuntimeEntries: ControllerRuntimeStatusEntry[];
+  /** This page's last request for a hosted machine was refused or failed. */
+  hostedRuntimeRefused: boolean;
+}): string | null {
+  const { hostedRuntimeRefused, preferredRuntimeEntry, preferredRuntimeId, readyRuntimeEntries } = args;
+  const anotherStandsIn =
+    preferredRuntimeEntry !== null &&
+    isHostedRuntime(preferredRuntimeEntry) &&
+    !runtimeEntryIsReady(preferredRuntimeEntry) &&
+    !hostedLaunchIsOnItsWay(preferredRuntimeEntry) &&
+    readyRuntimeEntries.some((entry) => hostedRuntimeRefused || isHostedRuntime(entry));
+  return anotherStandsIn ? null : preferredRuntimeId;
 }
 
 export function resolveWaitingForPreferredRuntime(args: {

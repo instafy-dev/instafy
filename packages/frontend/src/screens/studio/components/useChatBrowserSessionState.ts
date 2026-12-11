@@ -7,7 +7,6 @@ type UseChatBrowserSessionStateOptions = {
   activeConversationId: string | null;
   activeProjectId: string | null;
   effectiveRuntimeId: string | null;
-  preferredRuntimeId: string | null;
   refreshRuntimeStatuses: () => Promise<unknown> | void;
   setSessionRuntimeOverride: (runtimeId: string | null) => void;
 };
@@ -55,7 +54,6 @@ export function useChatBrowserSessionState({
   activeConversationId,
   activeProjectId,
   effectiveRuntimeId,
-  preferredRuntimeId,
   refreshRuntimeStatuses,
   setSessionRuntimeOverride,
 }: UseChatBrowserSessionStateOptions) {
@@ -182,8 +180,7 @@ export function useChatBrowserSessionState({
   }, [browserSessionOpen, browserSessionRuntimeId, browserViewClosed, exactBrowserRuntimeId, browserSessionStateHydrated, browserSessionStateStorageKey]);
 
   const resolvedBrowserRuntimeId = browserSessionRuntimeId ?? null;
-  const preferredBrowserRuntimeId =
-    resolvedBrowserRuntimeId ?? effectiveRuntimeId ?? preferredRuntimeId ?? null;
+  const preferredBrowserRuntimeId = resolvedBrowserRuntimeId ?? effectiveRuntimeId;
   // A browser that is not open but still has a machine keeps its tab, which
   // opens it again; a view the person closed has none.
   const hasHiddenBrowserSession = !browserSessionOpen && !browserViewClosed && Boolean(resolvedBrowserRuntimeId);

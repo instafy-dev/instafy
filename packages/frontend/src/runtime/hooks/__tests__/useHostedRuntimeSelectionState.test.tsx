@@ -9,6 +9,7 @@ import {
   type HostedRuntimeLimitErrorDetails,
 } from "../../hostedRuntimeLimitError";
 import { clearManualStop, isManualStopHeld, manualStopHold } from "../../idlePauseRegistry";
+import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
 import { createInitialRuntimeStoreState } from "../../runtimeStore";
 
 // vi.mock is hoisted above module-level consts, so the spy has to be too.
@@ -67,6 +68,92 @@ function releasedByAnotherStop() {
     url: null,
   });
 }
+
+describe("useHostedRuntimeSelectionState with a picked machine that is off", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let selection: ReturnType<typeof useHostedRuntimeSelectionState> | null = null;
+
+  const machine = (overrides: Partial<ControllerRuntimeStatusEntry>): ControllerRuntimeStatusEntry => ({
+    runtimeId: "hosted",
+    status: "stopped",
+    provider: "instafy-cloud",
+    idleTtlSeconds: 300,
+    isLocal: false,
+    isPreferred: false,
+    health: "offline",
+    ...overrides,
+  });
+  const computer = machine({
+    runtimeId: "computer",
+    status: "ready",
+    provider: "self-hosted",
+    isLocal: true,
+    isPrivateSelfHosted: true,
+    health: "online",
+  });
+
+  function Harness({ hosted, refused }: { hosted: ControllerRuntimeStatusEntry; refused: boolean }) {
+    selection = useHostedRuntimeSelectionState({
+      activeProjectId: "current-project",
+      state: {
+        ...createInitialRuntimeStoreState(),
+        runtimeStatuses: [hosted, computer],
+        preferredRuntimeId: "hosted",
+      },
+      dispatch: vi.fn(),
+      runtimeEnsureError: refused ? LIMIT_ERROR : null,
+      runtimeEnsureLimit: null,
+      refreshRuntimeStatuses: async () => {},
+      ensureHostedRuntime: async () => true,
+      lastHostedEnsureLimitRef: { current: null },
+    });
+    return null;
+  }
+
+  const read = async (hosted: ControllerRuntimeStatusEntry, refused: boolean) => {
+    await act(async () => {
+      root.render(<Harness hosted={hosted} refused={refused} />);
+    });
+    const { runtimeReady, waitingForPreferredRuntime, effectiveRuntimeId, resolvedPreferredRuntimeId } = selection!;
+    return { runtimeReady, waitingForPreferredRuntime, effectiveRuntimeId, resolvedPreferredRuntimeId };
+  };
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it("goes by the person's computer once its start was refused, and by the pick again when it starts", async () => {
+    const waiting = {
+      runtimeReady: false,
+      waitingForPreferredRuntime: true,
+      effectiveRuntimeId: "hosted",
+      resolvedPreferredRuntimeId: "hosted",
+    };
+    expect(await read(machine({}), false)).toEqual(waiting);
+    // The pick itself stays, for Machines and for the next message.
+    expect(await read(machine({}), true)).toEqual({
+      runtimeReady: true,
+      waitingForPreferredRuntime: false,
+      effectiveRuntimeId: null,
+      resolvedPreferredRuntimeId: "hosted",
+    });
+    // The next message's start was accepted, whatever this page's own last request came to.
+    const starting = machine({ status: "requested", launchRequestedAt: "2026-12-11T10:00:00.000Z", lastSeenAt: null });
+    expect(await read(starting, true)).toEqual(waiting);
+  });
+});
 
 describe("useHostedRuntimeSelectionState takeover", () => {
   let container: HTMLDivElement;

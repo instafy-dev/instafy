@@ -344,8 +344,7 @@ export function useRuntimeMenuOptions(): RuntimeMenuData & {
       aggregateState === "offline" &&
       runtimeOptions.length > 0 &&
       !effectiveRuntimeId &&
-      !sessionRuntimeId &&
-      !preferredRuntimeId
+      !sessionRuntimeId
     ) {
       return runtimeOptions[0] ?? missingRuntimeOption;
     }
@@ -361,19 +360,12 @@ export function useRuntimeMenuOptions(): RuntimeMenuData & {
         missingRuntimeOption
       );
     }
-    if (preferredRuntimeId) {
-      return (
-        runtimeOptions.find((option) => option.id === preferredRuntimeId) ??
-        missingRuntimeOption
-      );
-    }
     return autoOption;
   }, [
     runtimeOptions,
     effectiveRuntimeId,
     effectiveRuntimeSource,
     sessionRuntimeId,
-    preferredRuntimeId,
     aggregateState,
     controllerProjectMissing,
     controllerUnavailable,

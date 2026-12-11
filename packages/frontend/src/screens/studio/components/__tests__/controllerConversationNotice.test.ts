@@ -141,6 +141,55 @@ describe("controllerConversationNotice", () => {
     }
   });
 
+  describe("of a message that another machine runs, as its hosted one did not start", () => {
+    // Whatever kept it from starting: the team's limit, its credits, a failed launch.
+    const notice = (runsOn: Record<string, unknown>, code = "runtime_limit_reached") =>
+      makeMessage({
+        content: "Your hosted machine couldn't start, so this runs on your computer.",
+        metadata: {
+          source: "controller",
+          kind: "runtime_alert",
+          details: { reason: "runtime_not_ready", reconnect: { status: "failed", code }, runsOn },
+        },
+      });
+    const onComputer = { kind: "computer", ownerUserId: "AAAAAAAA-aaaa-4aaa-8aaa-aaaaaaaaaaaa" };
+    const sender = { viewerUserId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" };
+
+    // Word for word what the controller stores (RunsInstead::notice in
+    // packages/runtime-controller/src/runtime/picked_runtime.rs).
+    it("says which machine runs it, in the words the controller stores", () => {
+      for (const code of ["runtime_limit_reached", "insufficient_credits", "provider_launch_failed"]) {
+        for (const reader of [sender, undefined, null, { viewerUserId: null }]) {
+          expect(resolveControllerConversationNoticeContent(notice(onComputer, code), reader)).toBe(
+            "Your hosted machine couldn't start, so this runs on your computer.",
+          );
+        }
+        expect(resolveControllerConversationNoticeContent(notice({ kind: "machine" }, code), sender)).toBe(
+          "The hosted machine couldn't start, so this runs on another machine.",
+        );
+      }
+    });
+
+    it("calls the computer the sender's for everyone else", () => {
+      for (const canChangeSpace of [true, false]) {
+        const reader = { viewerUserId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", canChangeSpace };
+        expect(resolveControllerConversationNoticeContent(notice(onComputer), reader)).toBe(
+          "The hosted machine couldn't start, so this runs on the sender's computer.",
+        );
+      }
+    });
+
+    it("is neither a wait nor the end of the turn, and still opens Machines", () => {
+      for (const runsOn of [onComputer, { kind: "machine" }]) {
+        const message = notice(runsOn);
+        expect(resolveControllerConversationNoticeLabel(message)).toBe("Hosted machine unavailable");
+        // A thread preview reads this status as the turn's own.
+        expect(extractControllerConversationNoticeStatus(message)).toBeNull();
+        expect(resolveControllerConversationNoticeAction(message)).toEqual({ label: "Open Machines", kind: "open_machines" });
+      }
+    });
+  });
+
   it("renders unavailable runtimes as Octo-owned actionable notices", () => {
     const message = makeMessage({
       metadata: {

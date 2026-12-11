@@ -124,7 +124,6 @@ function createOptions(overrides: Partial<HookOptions> = {}): HookOptions {
     // A browser that just started has only its blank tab: no real page to aim
     // at, so the composer's targeting offers the blank tab as the binding page.
     preferredBrowserPage: null,
-    preferredRuntimeId: RUNTIME_ID,
     revealAiGatesForCurrentDraft: vi.fn(() => true),
     requestRuntimeRecovery: vi.fn(),
     resolveGroupParticipationBeforeSubmit: vi.fn(async ({ metadata }) => ({

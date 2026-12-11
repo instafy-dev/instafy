@@ -450,8 +450,11 @@ The neutral selection surface includes the whole header, including its disclosur
 action controls; each control retains its own focus and hit area. In pickers the name
 selects a machine and the separate chevron opens details. On the Machines page the name
 and chevron form one disclosure control; choosing a machine requires **Use this machine**
-in its details. Start/Stop stay visible in the header, while More actions opens the existing
-Remove confirmation. Inspecting a machine never changes the space's preferred machine.
+in its details. A hosted machine that is off can be chosen too: it
+[starts on intent](Runtime-Machines.md#starting-a-machine-on-intent) as any other, at the latest with
+the next message. When a choice is refused, the selection stays as it was and a toast says so.
+Start/Stop stay visible in the header, while More actions opens the existing Remove confirmation.
+Inspecting a machine never changes the space's preferred machine.
 Expanded machine details use alignment and spacing, without a divider or enclosing card.
 Routine actions use the shared ghost button treatment; empty states remain plain content.
 The Machines page's empty state lines up with the heading and says what a machine is for. Only to

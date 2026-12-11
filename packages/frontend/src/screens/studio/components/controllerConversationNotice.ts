@@ -1,5 +1,5 @@
 import type { ChatMessage } from "../types";
-import { isRecoverableRuntimeStartAlert, isRuntimeLimitWaitAlert } from "./runtimeAlertPresentation";
+import { isRecoverableRuntimeStartAlert, isRuntimeLimitWaitAlert, readRunsInstead } from "./runtimeAlertPresentation";
 import { isRecord } from "../../../utils/isRecord";
 
 export type ControllerConversationNoticeKind = "runtime_alert" | "run_cancellation";
@@ -65,24 +65,37 @@ export type ControllerConversationNoticeReader = {
 
 /// What a person who can change the space reads is what
 /// `runtime_alert_fallback_message` (and RUNTIME_LIMIT_WAIT_MESSAGE) in
-/// packages/runtime-controller/src/dispatch.rs stores, in the Studio's words
-/// for machines; keep the two in step. Someone who can only view the space
-/// reads it without the instruction, which Machines would refuse them; the
-/// stored copy stays the writer's. Both sides used to say "Use the
-/// Runtime button by the composer"; that button's only renderer lost its last
-/// importer and has since been deleted, so the copy pointed at a control that
-/// does not exist. Machines is where runtimes live now, and
-/// `resolveControllerConversationNoticeAction` puts a button on the card.
+/// packages/runtime-controller/src/dispatch.rs and `RunsInstead::notice` in its
+/// runtime/picked_runtime.rs store, in the Studio's words for machines; keep
+/// them in step. Someone who can only view the space reads it without the
+/// instruction, which Machines would refuse them; the stored copy stays the
+/// writer's. Both sides used to say "Use the Runtime button by the composer";
+/// that button's only renderer lost its last importer and has since been
+/// deleted, so the copy pointed at a control that does not exist. Machines is
+/// where runtimes live now, and `resolveControllerConversationNoticeAction`
+/// puts a button on the card.
 function resolveRuntimeAlertContent(
   metadata: Record<string, unknown> | null,
   legacyContent: string | null | undefined,
-  canChangeSpace: boolean,
+  reader: ControllerConversationNoticeReader | null | undefined,
 ): string {
   const details = extractMessageDetails(metadata);
   const reason = normalizeString(details?.["reason"] ?? metadata?.["reason"]);
+  const canChangeSpace = reader?.canChangeSpace !== false;
+  const runsInstead = readRunsInstead(details);
 
   switch (reason) {
     case "runtime_not_ready":
+      // Whatever kept the hosted machine from starting, this waits for nothing.
+      if (runsInstead?.kind === "machine") {
+        return "The hosted machine couldn't start, so this runs on another machine.";
+      }
+      if (runsInstead) {
+        const viewerId = normalizeString(reader?.viewerUserId);
+        return viewerId && runsInstead.ownerUserId && viewerId !== runsInstead.ownerUserId
+          ? "The hosted machine couldn't start, so this runs on the sender's computer."
+          : "Your hosted machine couldn't start, so this runs on your computer.";
+      }
       if (isRuntimeLimitWaitAlert(details)) {
         // Count-neutral, because plans allow different numbers of runtimes,
         // and place-neutral, because the busy one can be in this same space.
@@ -316,6 +329,10 @@ export function extractControllerConversationNoticeStatus(message: ChatMessage):
 
   const metadata = message.metadata && isRecord(message.metadata) ? message.metadata : null;
   const details = extractMessageDetails(metadata);
+  // Its turn runs on another machine, so the notice ends nothing.
+  if (readRunsInstead(details)) {
+    return null;
+  }
   const candidates: unknown[] = [
     details?.["finalStatus"],
     details?.["runStatus"],
@@ -349,7 +366,7 @@ export function resolveControllerConversationNoticeContent(
   }
 
   const metadata = message.metadata && isRecord(message.metadata) ? message.metadata : null;
-  return resolveRuntimeAlertContent(metadata, message.content, reader?.canChangeSpace !== false);
+  return resolveRuntimeAlertContent(metadata, message.content, reader);
 }
 
 export function resolveControllerConversationNoticeLabel(message: ChatMessage): string {
@@ -362,6 +379,9 @@ export function resolveControllerConversationNoticeLabel(message: ChatMessage): 
   const details = extractMessageDetails(metadata);
   if (normalizeString(details?.["reason"] ?? metadata?.["reason"]) === "automation_launch_failed") {
     return "Scheduled run couldn't start";
+  }
+  if (readRunsInstead(details)) {
+    return "Hosted machine unavailable";
   }
   if (isRuntimeLimitWaitAlert(details)) {
     return "Waiting for a machine";

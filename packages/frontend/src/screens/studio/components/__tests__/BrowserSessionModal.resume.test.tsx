@@ -45,7 +45,7 @@ function RoutedSessionHarness({ onResolved }: { onResolved: (runtimeId: string |
   const location = useLocation();
   const navigate = useNavigate();
   const state = useChatBrowserSessionState({ currentUserId: "user-1", activeProjectId: projectId, activeConversationId: "conversation-1",
-    activeConversationControllerId: null, effectiveRuntimeId: null, preferredRuntimeId: null,
+    activeConversationControllerId: null, effectiveRuntimeId: null,
     refreshRuntimeStatuses: noop, setSessionRuntimeOverride: noop });
   const onReplaceSearch = useCallback((search: string) => navigate({ search }, { replace: true }), [navigate]);
   const resume = useSharedBrowserResume({ search: location.search, projectId, userId: "user-1",

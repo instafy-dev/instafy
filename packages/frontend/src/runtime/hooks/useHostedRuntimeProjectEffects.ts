@@ -115,7 +115,20 @@ export function useHostedRuntimeProjectEffects({
     previousPreferredRuntimeIdRef.current = state.preferredRuntimeId;
     setPreferredPromptDismissed(false);
     dispatch({ type: "setSessionRuntime", runtimeId: null });
-  }, [dispatch, previousPreferredRuntimeIdRef, setPreferredPromptDismissed, state.preferredRuntimeId]);
+    if (state.preferredRuntimeId) {
+      // Nobody asked for this machine yet: what the last request came to was
+      // about the space's machine before it.
+      setRuntimeEnsureError(null);
+      setRuntimeEnsureLimit(null);
+    }
+  }, [
+    dispatch,
+    previousPreferredRuntimeIdRef,
+    setPreferredPromptDismissed,
+    setRuntimeEnsureError,
+    setRuntimeEnsureLimit,
+    state.preferredRuntimeId,
+  ]);
 
   useEffect(() => {
     if (!state.sessionRuntimeId) {
