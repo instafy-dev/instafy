@@ -11482,7 +11482,7 @@ impl JobProcessor {
                 self.picture_sender(),
             );
             // A page the turn left without its card gets it now, before the reply.
-            let retry_unopened_pages = page_cards::post_missing_cards(
+            let mut retry_unopened_pages = page_cards::post_missing_cards(
                 &workspace_dir,
                 &project_id,
                 read_only_workspace,
@@ -11493,6 +11493,20 @@ impl JobProcessor {
                 cancel_signal.as_ref(),
             )
             .await;
+            // A page it changed whose check fails: the check's own line for the person.
+            retry_unopened_pages.extend(
+                page_cards::check_changed_pages(
+                    &workspace_dir,
+                    read_only_workspace,
+                    retry_picture_files
+                        .as_deref()
+                        .unwrap_or(&retry_outcome.files),
+                    &[&output.events, &retry_output.events],
+                    &held_pages,
+                    cancel_signal.as_ref(),
+                )
+                .await,
+            );
 
             if read_only_workspace
                 && (retry_reported_files_len > 0 || !retry_read_only_changed_paths.is_empty())
@@ -11586,8 +11600,8 @@ impl JobProcessor {
                 // An empty reply is no reply: the building turn answers.
                 retry_outcome.summary.clear();
             }
-            // The page another chat made that it didn't change, and a page it made that nobody
-            // can open, each on a line of its own.
+            // The page another chat made that it didn't change, a page it made that nobody can
+            // open, and a page it changed whose check fails, each on a line of its own.
             held_pages.reply(&mut retry_outcome.summary, &retry_outcome.files);
             save_report::append_not_saved(&mut retry_outcome.summary, &retry_unopened_pages);
             save_report::append_not_saved(&mut retry_outcome.summary, &retry_not_saved);
@@ -11849,7 +11863,7 @@ impl JobProcessor {
             self.picture_sender(),
         );
         // A page the turn left without its card gets it now, before the reply.
-        let unopened_pages = page_cards::post_missing_cards(
+        let mut unopened_pages = page_cards::post_missing_cards(
             &workspace_dir,
             &project_id,
             read_only_workspace,
@@ -11858,6 +11872,18 @@ impl JobProcessor {
             cancel_signal.as_ref(),
         )
         .await;
+        // A page it changed whose check fails: the check's own line for the person.
+        unopened_pages.extend(
+            page_cards::check_changed_pages(
+                &workspace_dir,
+                read_only_workspace,
+                picture_files.as_deref().unwrap_or(&outcome.files),
+                &[&output.events],
+                &held_pages,
+                cancel_signal.as_ref(),
+            )
+            .await,
+        );
 
         if read_only_workspace && (reported_files_len > 0 || !read_only_changed_paths.is_empty()) {
             artifacts.push(build_read_only_write_blocked_artifact(
@@ -11879,8 +11905,8 @@ impl JobProcessor {
             // An empty reply is no reply: the building turn answers.
             outcome.summary.clear();
         }
-        // The page another chat made that it didn't change, and a page it made that nobody can
-        // open, each on a line of its own.
+        // The page another chat made that it didn't change, a page it made that nobody can open,
+        // and a page it changed whose check fails, each on a line of its own.
         held_pages.reply(&mut outcome.summary, &outcome.files);
         save_report::append_not_saved(&mut outcome.summary, &unopened_pages);
         save_report::append_not_saved(&mut outcome.summary, &not_saved);
@@ -35941,7 +35967,7 @@ mod tests {
                     .expect("the build's hand-back");
             assert!(
                 section.contains(
-                    "Wherever a value only that step would give goes, write \"not checked\", in place of `notFound`'s words for it."
+                    "Wherever a value only that step would give goes, write \"not checked\", whatever `notFound` says of it."
                 ),
                 "{section}"
             );

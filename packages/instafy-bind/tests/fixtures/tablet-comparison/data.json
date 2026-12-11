@@ -1,0 +1,66 @@
+{
+  "title": "The latest reMarkable paper tablets",
+  "sort": [
+    { "key": "price", "label": "Price, low to high", "dir": "asc" },
+    { "key": "screen", "label": "Screen size, small first", "dir": "asc" },
+    { "key": "weight", "label": "Weight, light first", "dir": "asc" }
+  ],
+  "columns": [
+    { "key": "screen", "label": "Screen", "type": "number" },
+    { "key": "battery", "label": "Battery life", "type": "text" },
+    { "key": "weight", "label": "Weight", "type": "number" },
+    { "key": "price", "label": "Price", "type": "price" },
+    { "key": "reviews", "label": "Independent reviews", "type": "text" },
+    { "key": "warranty", "label": "Warranty", "type": "text" }
+  ],
+  "items": [
+    {
+      "ref": "tablet:paper-pure",
+      "name": "reMarkable Paper Pure",
+      "why": "Black-and-white paper tablet",
+      "facts": {
+        "screen": { "v": "10.3 in", "src": "reMarkable Paper Pro comparison", "url": "https://remarkable.com/products/remarkable-paper/pro/details/compare", "date": "2026-11-25", "viewer": "server fetch" },
+        "battery": { "v": "Up to 3 weeks", "src": "reMarkable Paper Pure", "url": "https://remarkable.com/products/remarkable-paper/pure", "date": "2026-11-25", "viewer": "server fetch" },
+        "weight": { "v": "360 g", "src": "reMarkable Paper Pro comparison", "url": "https://remarkable.com/products/remarkable-paper/pro/details/compare", "date": "2026-11-25", "viewer": "server fetch" },
+        "price": { "v": "EUR 399", "src": "reMarkable Paper Pro comparison", "url": "https://remarkable.com/products/remarkable-paper/pro/details/compare", "date": "2026-11-25", "viewer": "server fetch" },
+        "reviews": { "note": "I didn't find independent reviews" },
+        "warranty": { "v": "1-year limited warranty for device and accessories (when bought from reMarkable or an authorized reseller)", "src": "Limited Warranty Policy", "url": "https://support.remarkable.com/s/article/Limited-Warranty-Policy", "date": "2026-11-25", "viewer": "shared browser" }
+      },
+      "sources": [{ "url": "https://remarkable.com/products/remarkable-paper/pure" }, { "url": "https://remarkable.com/products/remarkable-paper/pro/details/compare" }],
+      "more": [
+        { "label": "The Verge review", "fact": { "v": "Not read: page did not answer in time", "src": "The Verge", "url": "https://www.theverge.com/tech/922843/remarkable-paper-pure-e-ink-tablet-digital-notebook-notepad-hands-on", "date": "2026-11-25", "viewer": "shared browser" } },
+        { "label": "WIRED review", "fact": { "v": "Not read", "src": "WIRED", "url": "https://www.wired.com/review/remarkable-paper-pure/", "date": "2026-11-25", "viewer": "server fetch" } },
+        { "label": "Digital Trends review", "fact": { "v": "Not read", "src": "Digital Trends", "url": "https://www.digitaltrends.com/computing/remarkable-paper-pure-review/", "date": "2026-11-25", "viewer": "server fetch" } }
+      ]
+    },
+    {
+      "ref": "tablet:paper-pro-move",
+      "name": "reMarkable Paper Pro Move",
+      "why": "Compact color paper tablet",
+      "facts": {
+        "screen": { "v": "7.3 in", "src": "reMarkable Paper Pro Move comparison", "url": "https://remarkable.com/products/remarkable-paper/pro-move/details/compare", "date": "2026-11-25", "viewer": "shared browser" },
+        "battery": { "v": "Up to 2 weeks", "src": "reMarkable Paper Pro Move", "url": "https://remarkable.com/products/remarkable-paper/pro-move", "date": "2026-11-25", "viewer": "shared browser" },
+        "weight": { "v": "230 g", "src": "reMarkable Paper Pro Move comparison", "url": "https://remarkable.com/products/remarkable-paper/pro-move/details/compare", "date": "2026-11-25", "viewer": "shared browser" },
+        "price": { "v": "EUR 479", "src": "reMarkable Paper Pro Move", "url": "https://remarkable.com/products/remarkable-paper/pro-move", "date": "2026-11-25", "viewer": "shared browser" },
+        "reviews": { "note": "I didn't find independent reviews" },
+        "warranty": { "v": "1-year limited warranty for device and accessories (when bought from reMarkable or an authorized reseller)", "src": "Limited Warranty Policy", "url": "https://support.remarkable.com/s/article/Limited-Warranty-Policy", "date": "2026-11-25", "viewer": "shared browser" }
+      },
+      "sources": [{ "url": "https://remarkable.com/products/remarkable-paper/pro-move" }]
+    },
+    {
+      "ref": "tablet:paper-pro",
+      "name": "reMarkable Paper Pro",
+      "why": "Large color paper tablet",
+      "facts": {
+        "screen": { "v": "11.8 in", "src": "reMarkable Paper Pro", "url": "https://remarkable.com/products/remarkable-paper/pro", "date": "2026-11-25", "viewer": "shared browser" },
+        "battery": { "v": "Up to 2 weeks", "src": "reMarkable Paper Pro comparison", "url": "https://remarkable.com/products/remarkable-paper/pro/details/compare", "date": "2026-11-25", "viewer": "server fetch" },
+        "weight": { "v": "525 g", "src": "reMarkable Paper Pro comparison", "url": "https://remarkable.com/products/remarkable-paper/pro/details/compare", "date": "2026-11-25", "viewer": "server fetch" },
+        "price": { "v": "EUR 649", "src": "reMarkable Paper Pro", "url": "https://remarkable.com/products/remarkable-paper/pro", "date": "2026-11-25", "viewer": "shared browser" },
+        "reviews": { "note": "I didn't find independent reviews" },
+        "warranty": { "v": "1-year limited warranty for device and accessories (when bought from reMarkable or an authorized reseller)", "src": "Limited Warranty Policy", "url": "https://support.remarkable.com/s/article/Limited-Warranty-Policy", "date": "2026-11-25", "viewer": "shared browser" }
+      },
+      "sources": [{ "url": "https://remarkable.com/products/remarkable-paper/pro" }, { "url": "https://remarkable.com/products/remarkable-paper/pro/details/compare" }]
+    }
+  ],
+  "unchecked": []
+}

@@ -669,6 +669,39 @@ test("a page whose text the check can't read gets one answer from one check: its
   }
 });
 
+// After a turn that changed a page, the runtime checks it and puts the check's line for the person under the reply when
+// it fails (runtime-agent `jobs::page_cards`). That check reads the files only (`--files-only`): in a space it posts no
+// card, even for a new page whose check passes, and never loads the page as drawn, so it changes nothing and waits on
+// nothing. A failing one says what the page doesn't show, for the person (`for_the_person`).
+test("a check with --files-only posts no card and never loads the page; a failing one has a line for the person", () => {
+  const s = space();
+  try {
+    s.run(["init", "sites/laptops", "--starter", "compare"]);
+    const expect = ["--expect", "Option A, Option B, Option C"];
+    const passed = s.run(["check", "sites/laptops", ...expect, "--json", "--files-only"]);
+    assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+    const json = JSON.parse(passed.stdout);
+    assert.deepEqual([json.ok, json.card, json.next, json.for_the_person, json.for_the_reply], [true, undefined, undefined, undefined, STARTER_SHOWS]);
+    const failed = s.run(["check", "sites/laptops", "--expect", "Option D", "--json", "--files-only"]);
+    assert.equal(failed.status, 1, failed.stdout);
+    assert.equal(JSON.parse(failed.stdout).for_the_person, "“Compare three options” doesn't show Option D.");
+    // a page whose items its files can't tell about, served by a preview: not loaded, so the check can't tell (2)
+    s.run(["init", "sites/visit", "--starter", "blank"]);
+    fs.writeFileSync(path.join(s.project, "sites", "visit", "app.js"), DRAWS);
+    s.drawn("Bookshop hours and metro\n\nOpen daily. Metro from Sao Bento to Aliados.");
+    s.open("sites/visit");
+    const unseen = s.run(["check", "sites/visit", "--expect", "Sao Bento, Aliados", "--json", "--files-only"]);
+    assert.equal(unseen.status, 2, unseen.stdout);
+    assert.deepEqual(JSON.parse(unseen.stdout).drawn, { port: null, error: "the check read the files only" });
+    assert.deepEqual(s.cards(), []);
+    // without it, the same check of the new comparison posts its card
+    assert.equal(s.run(["check", "sites/laptops", ...expect]).status, 0);
+    assert.deepEqual(s.cards().map((c) => c.args[1]), ["open"]);
+  } finally {
+    s.done();
+  }
+});
+
 test("an item the page as drawn doesn't show fails the check, named, and so does an error on the page", () => {
   const s = space();
   try {

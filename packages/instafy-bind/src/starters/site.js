@@ -20,7 +20,9 @@
  *   gave (what the search provider wrote, not a page that was read): it reads
  *   "from a web search, 17 Oct · maker.com ↗" (the day of the search; a source's own date follows its page:
  *   "maker.com ↗, 5 Oct"), never "checked" or "seen", and no filter or sort counts it as read. A value that only says
- *   nothing is known ("—", "n/a", "?", "unknown") is no value.
+ *   nothing is known ("—", "n/a", "?", "unknown") is no value, and so is one whose words say its page wasn't read
+ *   ("Not read", "did not answer", "could not be read", "refused"): its words are a note, and it is never "checked" or
+ *   "seen" (site.unread, site.asNote). A value with no source reads "<value>, not checked".
  *   site.trust(fact | record, opts) draws the one trust line: "checked 17 Oct on maker.com ↗", "at Store ↗ · checked
  *   4 min ago", "Estimate", "Price not checked" (nobody checked it), "Not found · checked 16 Oct on maker.com ↗" (a
  *   fact with a source and no value: the source was read and the value not found on it); in a table of options a value nobody
@@ -225,8 +227,40 @@
   function isRecord(x) { return !!(x && typeof x === "object" && x.prov && x.type); }
   /** A value that only says nothing is known: blank, dashes, "?", "n/a", "unknown", "TBD". */
   var NO_VALUE = /^(?:[\s\-\u2010-\u2015?.\u00b7\u2026/]*|n\s*\/\s*a|unknown|tb[ad])$/i;
-  /** The text of a fact or record value ("" when there is none, or it only says nothing is known: a dash in a table
-   * is never drawn as if it were a value). */
+  /** Words that say a fact's page wasn't read, the reader's and the browser's own: "Not read", a page or a site that
+   * "did not answer", "could not be read" or "refused" (robots.txt, the reader). They name a page as what wasn't read,
+   * so a value that only has them ("did not answer requests for comment") stays a value. `instafy bind check` reads them
+   * the same way (UNREAD). */
+  var UNREAD = new RegExp([
+    "^\\s*(?:not read|refused)\\b",
+    "\\b(?:page|site|review|article|server|robots(?:\\.txt)?|reader)s?\\s+(?:was |were )?(?:not read|refused)\\b",
+    "\\b(?:was|were)(?: not|n['\u2019]t) read\\b",
+    "\\b(?:page|site|review|article|it)s?\\s+(?:could|can)(?:not| not|n['\u2019]t) be read\\b",
+    "\\b(?:page|site|server|[\\w-]+(?:\\.[\\w-]+)+)s?\\s+(?:did|does)(?: not|n['\u2019]t) answer\\b",
+    "\\bdid(?: not|n['\u2019]t) answer in time\\b",
+    "\\brefused\\s+(?:the\\s+)?(?:read|reader|request)\\b"
+  ].join("|"), "i");
+  /** A fact (not a check's record) whose value or note says its page wasn't read (UNREAD): no value but a note, so it
+   * counts as none and is never "checked" or "seen", whatever its source, day or reader say. A comparison's Details
+   * said "WIRED review \u00b7 Not read \u00b7 checked 25 Nov on wired.com \u2197" of a review whose page the reader was refused (a
+   * local test, Nov 25). */
+  function unread(x) {
+    if (!x || typeof x !== "object" || isRecord(x)) return false;
+    return [x.v, x.note].some(function (t) { return t != null && typeof t !== "object" && UNREAD.test(String(t)); });
+  }
+  /** An unread fact as the page draws it: its words as a note, and its page as where to check ({note, url}). Any other
+   * fact as it is. */
+  function asNote(x) {
+    if (!unread(x)) return x;
+    var words = [];
+    [x.v, x.note].forEach(function (t) {
+      var text = t == null ? "" : String(t).trim();
+      if (text && words.indexOf(text) < 0) words.push(text);
+    });
+    return { note: words.join(" \u00b7 "), url: x.url };
+  }
+  /** The text of a fact or record value ("" when there is none, it only says nothing is known, or it says its page
+   * wasn't read: a dash in a table is never drawn as if it were a value). */
   function valueText(x) {
     if (!x) return "";
     var text;
@@ -236,6 +270,7 @@
       if (x.value === false) return "No";
       text = x.value == null ? "" : String(x.value);
     } else {
+      if (unread(x)) return "";
       text = x.v == null ? "" : String(x.v);
     }
     return NO_VALUE.test(text.trim()) ? "" : text;
@@ -272,8 +307,8 @@
     return numberIn(valueText(x));
   }
   /** Whether the page shows a value for x, in words or numbers: only when its trust line draws it, as a live value, an
-   * estimate, or a fact with its source. An unsourced fact (drawn "Not checked"), a check that could not read it, and
-   * a dash are unknown. */
+   * estimate, or a fact with its source. An unsourced fact (drawn "<value>, not checked"), one that says its page wasn't
+   * read, a check that could not read it, and a dash are unknown. */
   function shown(x) {
     if (!x) return false;
     if (isRecord(x)) return !(x.type === "claim" && (x.status === "uncertain" || x.status === "not_found" || x.status === "error")) && !!valueText(x);
@@ -324,7 +359,7 @@
   /** A fact that says how its page was read ("viewer": the reader, a browser or a skill's command): only such a fact is
    * "checked" or "seen" there. A page captioned "checked 19 Nov on <site>" what a web search's excerpt said, with no
    * reader named, and the excerpt's own data said its review was never read (a local test, Nov 19). */
-  function readThere(x) { return !!x && typeof x.viewer === "string" && !!x.viewer.trim() && !fromSearch(x); }
+  function readThere(x) { return !!x && typeof x.viewer === "string" && !!x.viewer.trim() && !fromSearch(x) && !unread(x); }
   /** A web search's label: "from a web search, 17 Oct", the day of the search ("date"); without a day, just that. */
   function searchText(x) { return "from a web search" + (date(x.date) ? ", " + date(x.date) : ""); }
   /** "seen 17 Oct": the source's own date when it gives one, else the day it was read; a fact a web search gave reads
@@ -343,7 +378,8 @@
    * ("Maker"): no day. o.price: the value is a price. */
   function citeParts(x, o) {
     o = o || {};
-    if (!x) return [];
+    // a fact that says its page wasn't read cites no page and no day
+    if (!x || unread(x)) return [];
     var site = host(x.url);
     if (fromSearch(x)) {
       // its page is its own part, after the label: the caption's dot joins them (no line starts with one)
@@ -417,7 +453,8 @@
    *                                            fact that doesn't say how it was read)
    *   value at Store ↗ · checked 4 min ago     (a live check; " · may have changed" once it is old)
    *   value · Estimate · how ↗
-   *   Price not checked · reason · where to check ↗
+   *   value, not checked                       (a fact with no source: no page gave it)
+   *   Price not checked · reason · where to check ↗   (also a fact whose words say its page wasn't read: "Not read")
    * opts: label ("Price": says what was not checked), unknown (the word for a missing value: "Unknown" in a table of
    * options, "To confirm" on a checklist), price (a price: "at <store>"), shared (the source is said once for the
    * whole column: value only), and for a row that can be checked live: ref, intent, store, params. Then the
@@ -438,6 +475,8 @@
     var seed = opts.seed || null;
     // a blocked check keeps the seed value it had (the reason is said once, under the list or on this row)
     if (blocked && isRecord(x) && x.type === "claim" && x.attr === blocked.attr && x.prov.observed_at === blocked.prov.observed_at) x = seed;
+    // a fact that says its page wasn't read is a note, with its page as where to check: no value, source or day
+    x = asNote(x);
     var value = valueText(x);
     // "Not checked" has one meaning on every page: nobody checked it. A checklist says "To confirm" (opts.unknown),
     // because there "checked" is the tick.
@@ -513,6 +552,14 @@
       }
     } else if (x && x.src && !value) {
       notFoundOn(x.note, x.src, x.url, x);
+    } else if (x && value) {
+      // a value with no source: "<value>, not checked" ("to confirm" on a checklist, where "checked" is the tick), as a
+      // page from what Octo knows reads, for the page's viewers, whom no reply reaches. It was drawn "Not checked"
+      // alone: a comparison whose values from memory read "10.3-inch, not checked" read "Unknown" once its
+      // "from": "memory" was taken off, and nothing said why (a local test, Nov 25).
+      value = value + ", " + (/^to confirm$/i.test(opts.unknown || "") ? "to confirm" : "not checked");
+      if (usefulNote(x.note)) add(usefulNote(x.note));
+      if (safeUrl(x.url)) add(link(x.url, "where to check", "act"));
     } else {
       value = "";
       // a check that failed says so once ("Couldn't check · reason · Try again"), not under "Not checked" as well
@@ -973,10 +1020,10 @@
     }
     el.hidden = !el.firstChild;
   }
-  /** Every {src, url} in a list of facts, for notes(). */
+  /** Every {src, url} in a list of facts, for notes(): never the page of one that says it wasn't read. */
   function sourcesOf(facts) {
     var out = [];
-    (facts || []).forEach(function (f) { if (f && f.src && !f.est) out.push({ name: f.src, url: f.url }); });
+    (facts || []).forEach(function (f) { if (f && f.src && !f.est && !unread(f)) out.push({ name: f.src, url: f.url }); });
     return out;
   }
 
@@ -1176,9 +1223,10 @@
   }
 
   window.site = {
-    version: "1.12.0",
+    version: "1.13.0",
     h: h, append: append, icon: icon, link: link, clip: clip, slug: slug, rowAttrs: rowAttrs, safeUrl: safeUrl,
     date: date, dayDate: dayDate, ago: ago, money: money, num: num, valueText: valueText, host: host, seen: seenText, fromSearch: fromSearch, readThere: readThere,
+    unread: unread, asNote: asNote,
     cite: cite, shown: shown, known: known, within: within, byFilter: byFilter, old: isOld, expired: expired,
     live: live, trust: trust, rowAction: rowAction, checkButton: checkButton, checkAll: checkAll, canCheck: canCheck,
     anyPending: anyPending, priceNotice: priceNotice, storesBlocked: storesBlocked, blocked: blockedRecord, tidy: tidyCaptions, remember: remember, recall: recall,

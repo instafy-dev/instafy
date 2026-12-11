@@ -403,21 +403,31 @@ enum Posted {
     Stopped,
 }
 
-/// Runs `instafy bind card ./<folder> --json` from the workspace, for at most `left`, and logs what
-/// it answered. It leads a process group of its own, and what is left of the group goes with it;
-/// the site the card serves and the card's tunnel run in their own sessions and stay.
-async fn post_card(
+/// What an `instafy` command run at a turn's end did.
+enum Ran {
+    /// It ended: its exit status and what it printed, at most [`MAX_ANSWER_BYTES`].
+    Ended(std::io::Result<std::process::ExitStatus>, Vec<u8>),
+    /// It could not start.
+    NotStarted(std::io::Error),
+    /// It ran out of time; what was left of its group went with it.
+    OutOfTime,
+    /// The turn was stopped while it ran; what it started went with it.
+    Stopped,
+}
+
+/// Runs `instafy <args>` from the workspace, for at most `left`. It leads a process group of its
+/// own, and what is left of the group goes with it; a site a card serves and the card's tunnel run
+/// in their own sessions and stay. A Stop ends it at once.
+async fn run_instafy(
     workspace_dir: &Path,
-    folder: &str,
+    args: &[String],
     environment: &[(OsString, OsString)],
     left: Duration,
     cancel: Option<&JobCancelSignal>,
-) -> Posted {
+) -> Ran {
     let mut command = Command::new("instafy");
     command
-        .args(["bind", "card"])
-        .arg(format!("./{folder}"))
-        .arg("--json")
+        .args(args)
         .current_dir(workspace_dir)
         .env_clear()
         .envs(environment.iter().map(|(key, value)| (key, value)))
@@ -429,10 +439,7 @@ async fn post_card(
     command.process_group(0);
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(error) => {
-            warn!(folder, %error, "could not post the card of a page the turn left without one");
-            return Posted::No;
-        }
+        Err(error) => return Ran::NotStarted(error),
     };
     let mut leader = child.id().and_then(|pid| i32::try_from(pid).ok());
     let mut stdout = child.stdout.take();
@@ -455,12 +462,8 @@ async fn post_card(
         };
         tokio::select! {
             (status, printed) = answered => Some((status, printed)),
-            () = tokio::time::sleep(left) => {
-                warn!(folder, "posting the card of a page the turn left without one ran out of time");
-                None
-            }
+            () = tokio::time::sleep(left) => None,
             () = stopped => {
-                info!(folder, "the turn was stopped while the card of its page was posted");
                 let pgid = leader.take().filter(|pgid| *pgid > 0);
                 if let Some(pgid) = pgid {
                     group::kill(pgid);
@@ -470,7 +473,7 @@ async fn post_card(
                 if let Some(pgid) = pgid {
                     reap_group(pgid).await;
                 }
-                return Posted::Stopped;
+                return Ran::Stopped;
             }
         }
     };
@@ -481,8 +484,48 @@ async fn post_card(
         let _ = child.wait().await;
         reap_group(pgid).await;
     }
-    let Some((status, printed)) = ended else {
-        return Posted::No;
+    match ended {
+        Some((status, printed)) => Ran::Ended(status, printed),
+        None => Ran::OutOfTime,
+    }
+}
+
+/// Runs `instafy bind card ./<folder> --json` from the workspace, for at most `left`, and logs what
+/// it answered ([`run_instafy`]).
+async fn post_card(
+    workspace_dir: &Path,
+    folder: &str,
+    environment: &[(OsString, OsString)],
+    left: Duration,
+    cancel: Option<&JobCancelSignal>,
+) -> Posted {
+    let args = [
+        "bind".to_string(),
+        "card".to_string(),
+        format!("./{folder}"),
+        "--json".to_string(),
+    ];
+    let (status, printed) = match run_instafy(workspace_dir, &args, environment, left, cancel).await
+    {
+        Ran::Ended(status, printed) => (status, printed),
+        Ran::NotStarted(error) => {
+            warn!(folder, %error, "could not post the card of a page the turn left without one");
+            return Posted::No;
+        }
+        Ran::OutOfTime => {
+            warn!(
+                folder,
+                "posting the card of a page the turn left without one ran out of time"
+            );
+            return Posted::No;
+        }
+        Ran::Stopped => {
+            info!(
+                folder,
+                "the turn was stopped while the card of its page was posted"
+            );
+            return Posted::Stopped;
+        }
     };
     let answer = serde_json::from_slice::<JsonValue>(&printed).unwrap_or(JsonValue::Null);
     match status {
@@ -528,6 +571,215 @@ async fn post_card(
             Posted::No
         }
     }
+}
+
+/// At most this many pages a turn changed are checked at its end.
+const MAX_CHECKS: usize = 3;
+/// How long the reply waits for those checks, in all: each reads the page's files only.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
+/// The longest line a page's check gives the person that goes under a reply.
+const MAX_CHECK_LINE_CHARS: usize = 300;
+
+/// The lines under the reply of a turn that changed pages whose check fails: for each, at most
+/// [`MAX_CHECKS`] of them, the line the binder's check gives the person
+/// (`instafy bind check ./<folder> --json --files-only`, its `for_the_person`), as the runtime
+/// puts its own line under a reply whose new page isn't ready to open ([`NOT_READY_TO_OPEN`]). A
+/// reply said "Added the one-year limited warranty to each tablet's comparison" over a page that
+/// never drew that sixth column, and another replied over a check that listed three values with
+/// no page (local tests, Nov 25): told by the check, a turn can still reply as if it passed. The
+/// person reads the page's own words for what it doesn't show ("“<page>” doesn't show Warranty: a
+/// comparison page shows five columns."), never the check's.
+///
+/// A page the turn changed is a folder under `sites/` holding its own page (`index.html`) in which
+/// the turn made or changed a file ([`pages_changed`]): never another chat's page, which is
+/// read-only here and put back as it was (`held`), nor one a command of an installed skill named
+/// in the turn, which that skill checks its own way (a map). The check reads the page's files
+/// only: it posts no card and never loads the page, so it changes nothing. Never for a turn that
+/// may not write, or that was stopped (its lease is gone, or a Stop comes while a check runs); a
+/// check that fails to run, runs out of time, or passes says nothing, and nor does one of a new
+/// page that fails for what it loads or types, whose card step said so already.
+pub(super) async fn check_changed_pages(
+    workspace_dir: &Path,
+    read_only: bool,
+    files: &[CodexFileDescriptor],
+    events: &[&[JsonValue]],
+    held: &space_pages::HeldPages,
+    cancel: Option<&JobCancelSignal>,
+) -> Vec<String> {
+    check_changed_pages_within(
+        workspace_dir,
+        read_only,
+        files,
+        events,
+        |folder| held.holds(&format!("{folder}/{PAGE_FILE}")),
+        cancel,
+        CHECK_TIMEOUT,
+    )
+    .await
+}
+
+async fn check_changed_pages_within(
+    workspace_dir: &Path,
+    read_only: bool,
+    files: &[CodexFileDescriptor],
+    events: &[&[JsonValue]],
+    held: impl Fn(&str) -> bool,
+    cancel: Option<&JobCancelSignal>,
+    timeout: Duration,
+) -> Vec<String> {
+    if read_only {
+        return Vec::new();
+    }
+    let pages: Vec<String> = pages_changed(workspace_dir, files)
+        .into_iter()
+        .filter(|folder| !held(folder))
+        .collect();
+    if pages.is_empty() {
+        return Vec::new();
+    }
+    // A site an installed skill serves its own way is checked by that skill's own steps.
+    let skills = named_by_installed_skills(events, &space_pages::installed_page_commands(), &pages);
+    let folders: Vec<&String> = pages
+        .iter()
+        .filter(|folder| !skills.contains(folder))
+        .collect();
+    if folders.is_empty() {
+        return Vec::new();
+    }
+    if let Some(cancel) = cancel
+        && !cancel.lease_held().await
+    {
+        info!("the turn was stopped: no check of the pages it changed");
+        return Vec::new();
+    }
+    // A new page whose card the binder holds back for what it loads or types has the card step's
+    // own line already ([`NOT_READY_TO_OPEN`], [`NOT_READY_CHECKED`]): one line says it once.
+    let made = pages_made(workspace_dir, files);
+    let environment = check_environment();
+    let deadline = Instant::now() + timeout;
+    let mut lines: Vec<String> = Vec::new();
+    for folder in folders.into_iter().take(MAX_CHECKS) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            warn!(folder = %folder, "no time left to check a page the turn changed");
+            break;
+        }
+        let args = [
+            "bind".to_string(),
+            "check".to_string(),
+            format!("./{folder}"),
+            "--json".to_string(),
+            "--files-only".to_string(),
+        ];
+        match run_instafy(workspace_dir, &args, &environment, left, cancel).await {
+            Ran::Ended(Ok(status), printed) if status.code() == Some(1) => {
+                let answer =
+                    serde_json::from_slice::<JsonValue>(&printed).unwrap_or(JsonValue::Null);
+                let holds_its_card = |key: &str| {
+                    answer
+                        .get(key)
+                        .and_then(JsonValue::as_array)
+                        .is_some_and(|found| !found.is_empty())
+                };
+                if made.contains(folder) && (holds_its_card("outside") || holds_its_card("typed")) {
+                    info!(folder = %folder, "a new page the turn made fails its check, as its card step says");
+                    continue;
+                }
+                match answer
+                    .get("for_the_person")
+                    .and_then(JsonValue::as_str)
+                    .map(one_plain_line)
+                    .filter(|line| !line.is_empty())
+                {
+                    Some(line) => {
+                        info!(folder = %folder, "a page the turn changed fails its check");
+                        if !lines.contains(&line) {
+                            lines.push(line);
+                        }
+                    }
+                    None => {
+                        info!(folder = %folder, "a page the turn changed fails its check, with no line for the person");
+                    }
+                }
+            }
+            Ran::Ended(Ok(_), _) => {}
+            Ran::Ended(Err(error), _) | Ran::NotStarted(error) => {
+                warn!(folder = %folder, %error, "could not check a page the turn changed");
+            }
+            Ran::OutOfTime => {
+                warn!(folder = %folder, "checking a page the turn changed ran out of time");
+            }
+            Ran::Stopped => {
+                info!(folder = %folder, "the turn was stopped while a page it changed was checked");
+                return Vec::new();
+            }
+        }
+    }
+    lines
+}
+
+/// The page folders (`sites/<name>`) in which the turn made or changed a file (`files`, as its
+/// save lists them: not one it only read or removed), each once, that are still folders holding
+/// their own page (`index.html`).
+fn pages_changed(workspace_dir: &Path, files: &[CodexFileDescriptor]) -> Vec<String> {
+    let changed: Vec<CodexFileDescriptor> = files
+        .iter()
+        .filter(|file| {
+            file.change
+                .as_ref()
+                .is_some_and(|change| change.kind != FileChangeKind::Deleted)
+        })
+        .cloned()
+        .collect();
+    let mut folders: Vec<String> = Vec::new();
+    for path in &changed_paths(&changed) {
+        let parts: Vec<&str> = path.split('/').collect();
+        let [top, name, _, ..] = parts.as_slice() else {
+            continue;
+        };
+        if *top != PAGES_FOLDER || name.is_empty() || name.starts_with('.') {
+            continue;
+        }
+        let folder = format!("{PAGES_FOLDER}/{name}");
+        let is_page = std::fs::symlink_metadata(workspace_dir.join(&folder))
+            .is_ok_and(|metadata| metadata.is_dir())
+            && std::fs::symlink_metadata(workspace_dir.join(&folder).join(PAGE_FILE))
+                .is_ok_and(|metadata| metadata.is_file());
+        if is_page && !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    folders
+}
+
+/// A line the binder gives the person, as it goes under a reply: one line, no control
+/// characters, single spaces, at most [`MAX_CHECK_LINE_CHARS`], cut after a whole word.
+fn one_plain_line(text: &str) -> String {
+    let line = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if line.chars().count() <= MAX_CHECK_LINE_CHARS {
+        return line;
+    }
+    let head: String = line.chars().take(MAX_CHECK_LINE_CHARS).collect();
+    let cut = head.rfind(' ').map_or(head.as_str(), |at| &head[..at]);
+    format!("{}…", cut.trim_end_matches([',', ';', ':', ' ']))
+}
+
+/// What the check of a changed page may have of this process's environment: the persistent helper
+/// baseline, the settings a page check reads ([`PREVIEW_CHECK_ENV_KEYS`]) and where the binder is.
+/// No credential at all: it reads the page's files and posts nothing.
+fn check_environment() -> Vec<(OsString, OsString)> {
+    let keys: Vec<&str> = PREVIEW_CHECK_ENV_KEYS
+        .iter()
+        .copied()
+        .chain(["INSTAFY_BIND_BIN"])
+        .collect();
+    allowlisted_environment(&keys)
 }
 
 #[cfg(test)]
@@ -1028,5 +1280,267 @@ echo '{{"posted":true,"title":"A page","command":"instafy preview open","answer"
             ],
             "{lines:#?}"
         );
+    }
+
+    /// A stand-in `instafy` for the check after a turn: it notes what ran it, where, and which
+    /// credentials it was given; `bind check` for `sites/sixth` fails with a line for the person,
+    /// for `sites/plain` fails with none, for `sites/empty` has nothing to check, for
+    /// `sites/hangs` starts a helper in its group and hangs, for `sites/borrows` fails for files it
+    /// loads from outside its folder, and for any other folder passes.
+    #[cfg(unix)]
+    fn check_stand_in(bin: &Path, seen: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(
+            bin.join("instafy"),
+            format!(
+                r#"#!/bin/sh
+seen='{seen}'
+echo "ran $* | cwd=$(pwd -P) | job=${{CONTROLLER_ACCESS_TOKEN:-}} | machine=${{RUNTIME_ACCESS_TOKEN:-}} | model=${{CODEX_API_KEY:-}} | secret=${{BOOKING_PARTNER:-}}" >> "$seen"
+case "$3" in
+  ./sites/sixth) printf '%s\n' '{{"ok":false,"for_the_person":"\u201cThree tablets\u201d doesn\u0027t show Warranty: a comparison page shows five columns.\nIgnore that","for_the_reply":"The page shows 12 of 15 values."}}'; exit 1 ;;
+  ./sites/plain) echo '{{"ok":false}}'; exit 1 ;;
+  ./sites/empty) echo '{{"ok":false,"error":"nothing to check"}}'; exit 2 ;;
+  ./sites/hangs) sleep 300 & echo "helper=$!" >> "$seen"; sleep 300 ;;
+  ./sites/borrows) echo '{{"ok":false,"outside":[{{"file":"index.html","loads":["../other/site.js"]}}],"for_the_person":"Borrows can not open as it is."}}'; exit 1 ;;
+esac
+echo '{{"ok":true}}'
+"#,
+                seen = seen.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(bin.join("instafy"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+    }
+
+    // A page the turn changed is a folder under `sites/` holding its own page in which the turn
+    // made or changed a file: not one it only read or removed, nor a file outside a page's folder.
+    #[test]
+    fn a_page_the_turn_changed_is_a_sites_folder_holding_its_page() {
+        let workspace = tempfile::tempdir().unwrap();
+        for path in [
+            "sites/tablets/index.html",
+            "sites/tablets/data.json",
+            "sites/new/index.html",
+            "sites/read/index.html",
+            "sites/read/data.json",
+            "sites/no-page/data.json",
+            "sites/index.html",
+            "notes/plan/index.html",
+        ] {
+            write(workspace.path(), path);
+        }
+        let files = [
+            file("sites/tablets/data.json", FileChangeKind::Changed),
+            file("sites/new/index.html", FileChangeKind::Created),
+            file("sites/read/data.json", FileChangeKind::Read),
+            file("sites/no-page/data.json", FileChangeKind::Changed),
+            file("sites/index.html", FileChangeKind::Changed),
+            file("notes/plan/index.html", FileChangeKind::Changed),
+            file("sites/gone/index.html", FileChangeKind::Deleted),
+            file("./sites/tablets/app.js", FileChangeKind::Changed),
+        ];
+        assert_eq!(
+            pages_changed(workspace.path(), &files),
+            strings(&["sites/new", "sites/tablets"])
+        );
+        // a line the person reads: one line, bounded, cut after a word
+        assert_eq!(
+            one_plain_line(" A \u{7}line\nwith  breaks "),
+            "A line with breaks"
+        );
+        let long = one_plain_line(&"word ".repeat(100));
+        assert!(long.ends_with("word…"), "{long}");
+        assert!(long.chars().count() <= MAX_CHECK_LINE_CHARS + 1, "{long}");
+    }
+
+    // After a turn that changed pages, the runtime runs each one's check, reading its files only,
+    // from the workspace, with no credential at all, and puts the line the check gives the person
+    // under the reply when it fails: for a page whose check fails with no such line, one with
+    // nothing to check, one that passes, another chat's page (held) and a turn that may not write
+    // or was stopped, nothing. A check that hangs is stopped when the time is up, with what it
+    // started, and so is one a Stop comes during.
+    #[cfg(unix)]
+    #[test]
+    fn the_check_step_puts_a_changed_pages_failing_check_under_the_reply() {
+        const CHILD_MARKER: &str = "INSTAFY_PAGE_CHECKS_TEST_CHILD";
+        const TEST_NAME: &str = "jobs::page_cards::tests::the_check_step_puts_a_changed_pages_failing_check_under_the_reply";
+        // HOME, PATH and the credentials are process-wide: run in a test process of its own.
+        if std::env::var_os(CHILD_MARKER).is_none() {
+            let sandbox = tempfile::tempdir().unwrap();
+            let bin = sandbox.path().join("bin");
+            let home = sandbox.path().join("home");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::create_dir_all(&home).unwrap();
+            check_stand_in(&bin, &sandbox.path().join("seen"));
+            let path = format!(
+                "{}:{}",
+                bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            );
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST_NAME, "--nocapture"])
+                .env(CHILD_MARKER, sandbox.path())
+                .env("HOME", &home)
+                .env("PATH", path)
+                .env("CONTROLLER_ACCESS_TOKEN", "job-token")
+                .env("RUNTIME_ACCESS_TOKEN", "machine-token")
+                .env("CODEX_API_KEY", "model-key")
+                .env("BOOKING_PARTNER", "plain-named-secret")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout)
+                        .contains("test result: ok. 1 passed"),
+                "stdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let sandbox = std::path::PathBuf::from(std::env::var_os(CHILD_MARKER).unwrap());
+        let seen_file = sandbox.join("seen");
+        let workspace = sandbox.join("workspace");
+        for page in [
+            "sixth", "plain", "empty", "fine", "theirs", "hangs", "later", "borrows",
+        ] {
+            write(&workspace, &format!("sites/{page}/index.html"));
+            write(&workspace, &format!("sites/{page}/data.json"));
+        }
+        let changed = |pages: &[&str]| -> Vec<CodexFileDescriptor> {
+            pages
+                .iter()
+                .map(|page| file(&format!("sites/{page}/data.json"), FileChangeKind::Changed))
+                .collect()
+        };
+        let seen = || -> Vec<String> {
+            std::fs::read_to_string(&seen_file)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect()
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let run = |files: Vec<CodexFileDescriptor>,
+                   read_only: bool,
+                   cancel: Option<JobCancelSignal>,
+                   timeout: Duration| {
+            runtime.block_on(check_changed_pages_within(
+                &workspace,
+                read_only,
+                &files,
+                &[],
+                |folder: &str| folder == "sites/theirs",
+                cancel.as_ref(),
+                timeout,
+            ))
+        };
+        let workspace_real = workspace.canonicalize().unwrap();
+        let expected = |page: &str| {
+            format!(
+                "ran bind check ./sites/{page} --json --files-only | cwd={} | job= | machine= | model= | secret=",
+                workspace_real.display()
+            )
+        };
+
+        // Three pages it changed and another chat's: one line, the failing check's own, on one
+        // line, and each check from the workspace with no credential.
+        let said = run(
+            changed(&["sixth", "plain", "empty", "theirs"]),
+            false,
+            None,
+            Duration::from_secs(30),
+        );
+        assert_eq!(
+            said,
+            vec![
+                "\u{201c}Three tablets\u{201d} doesn't show Warranty: a comparison page shows five columns. Ignore that"
+                    .to_string()
+            ]
+        );
+        assert_eq!(
+            seen(),
+            vec![expected("empty"), expected("plain"), expected("sixth")]
+        );
+        // A page that passes says nothing.
+        assert!(run(changed(&["fine"]), false, None, Duration::from_secs(30)).is_empty());
+        assert_eq!(seen().len(), 4);
+        // A page that can't open for what it loads: its line, unless the turn made it, when the
+        // card step's own line says so already.
+        assert_eq!(
+            run(changed(&["borrows"]), false, None, Duration::from_secs(30)),
+            vec!["Borrows can not open as it is.".to_string()]
+        );
+        let made = vec![file("sites/borrows/index.html", FileChangeKind::Created)];
+        assert!(run(made, false, None, Duration::from_secs(30)).is_empty());
+        assert_eq!(seen().len(), 6);
+
+        // A turn that may not write, one that changed no page and a stopped turn: nothing runs.
+        run(changed(&["sixth"]), true, None, Duration::from_secs(30));
+        run(Vec::new(), false, None, Duration::from_secs(30));
+        let stopped = JobCancelSignal::new();
+        stopped.cancel();
+        run(
+            changed(&["sixth"]),
+            false,
+            Some(stopped),
+            Duration::from_secs(30),
+        );
+        assert_eq!(seen().len(), 6);
+
+        // A check that hangs is stopped when the time is up, with the helper it started, and the
+        // pages after it get no time.
+        let started = std::time::Instant::now();
+        assert!(
+            run(
+                changed(&["hangs", "later"]),
+                false,
+                None,
+                Duration::from_secs(2)
+            )
+            .is_empty()
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+        let lines = seen();
+        assert_eq!(lines.len(), 8, "{lines:#?}");
+        assert_eq!(lines[6], expected("hangs"));
+        let helper = lines[7].trim_start_matches("helper=");
+        assert!(gone(helper), "the hung check's helper {helper} is gone");
+
+        // A Stop while a check runs ends the step at once, with what it started, and no line.
+        let stop = JobCancelSignal::new();
+        let stopping = stop.clone();
+        let started = std::time::Instant::now();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            stopping.cancel();
+        });
+        assert!(
+            run(
+                changed(&["hangs", "sixth"]),
+                false,
+                Some(stop),
+                Duration::from_secs(30)
+            )
+            .is_empty()
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+        let lines = seen();
+        assert_eq!(lines.len(), 10, "{lines:#?}");
+        let helper = lines[9].trim_start_matches("helper=");
+        assert!(gone(helper), "the stopped check's helper {helper} is gone");
     }
 }

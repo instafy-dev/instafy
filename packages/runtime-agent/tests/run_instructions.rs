@@ -1992,8 +1992,7 @@ fn check_messages_after_a_long_browser_thread(harness: &Harness) -> Result<()> {
         for quoted in [
             J_FACT,
             J_REVIEW_FACT,
-            "I didn't find Sixteen weight",
-            "I didn't find Twelve second independent review",
+            r#""notFound":["Sixteen weight","Twelve second independent review"]"#,
             asked,
         ] {
             ensure!(text.contains(quoted), "{label} never read: {quoted}");

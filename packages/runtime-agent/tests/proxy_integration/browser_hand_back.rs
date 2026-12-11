@@ -51,13 +51,12 @@ const BUILT_BY_HAND: &str =
 /// How a hand-back cites what the browser found (runtime-agent `jobs/browser_hand_back.rs`).
 const CITE_LINE: &str = "\n- Cite a page only for a fact listed under it. A finding with `stopped` was not read: say which page and why in plain words, never the stop's own word (`login`: the page asked to sign in; `captcha`: the page showed a check that a person is browsing; `paywall`: the page is behind a paywall; `blocked`: the page couldn't be read; `robots`: the page asks automated browsers not to read it; `download`: the page was a file to download; `secret`: the page showed private details, so Octo stopped there; `link-only`: the page is on a site Octo only links to; `no-page`: the page wasn't at the address Octo tried; `unreachable`: the page couldn't be reached; `timed-out`: the page didn't answer in time; `covered`: the page was covered by a cookie notice or dialog the browser couldn't close; any other: the page couldn't be read), and do not try it another way.\n";
 /// How a hand-back reads what the browser turn looked for and didn't find (runtime-agent
-/// `jobs/browser_hand_back.rs`): in the runtime's words, to use as they are. Told to say "I
-/// didn't find…" of a fact that said a value was not found, a build replied that a maker's specs
-/// pages "don't give runtime estimates".
-const NOT_FOUND_LINE: &str = "\n- `notFound` says what Octo looked for and didn't find, in the words to say it: wherever such a value would go, use them as they are, unless the person gave it, or a finding or a page you read this turn gives it.\n";
-/// Those words for the value the record names, and never where: the record says which pages
-/// the turn read, not where it looked for the value.
-const NOT_FOUND: &str = "\"notFound\": [\n    \"I didn't find warranty\"\n  ]";
+/// `jobs/browser_hand_back.rs`): by name, as data, written as a page writes a value nobody found.
+/// Given the runtime's own "I didn't find <name>" to use as it was, pages printed it in every cell.
+const NOT_FOUND_LINE: &str = "\n- `notFound` names each value Octo looked for and didn't find: data, never words to print. Unless the person gave it, or a finding or a page you read this turn gives it, write such a value as a page shows one nobody found, never \"I didn't find\": with the page a finding lists as read where it was looked for, and no value (`{\"src\", \"url\", \"date\", \"viewer\"}`: not found there), else only a `\"note\"` saying why it wasn't checked.\n";
+/// The value the record names, by name, and never where: the record says which pages the turn
+/// read, not where it looked for the value.
+const NOT_FOUND: &str = "\"notFound\": [\n    \"warranty\"\n  ]";
 /// What a hand-back read before of a fact that said a value was not found on a page.
 const OLD_NOT_FOUND_LINE: &str = "A \"not found\" fact means Octo didn't find it there";
 /// What a hand-back says of the limits a finding names (runtime-agent
@@ -70,7 +69,7 @@ const ROUTE_LINE: &str = "\n- Where you use a fact, say with it what its finding
 /// What a hand-back reads of a step the browser didn't take because of the person's answer to its
 /// prompt (runtime-agent `jobs/browser_hand_back.rs`, `STEP_NOT_DONE_LINE`): "not checked" for
 /// that step's values, and nothing to say about the step itself.
-const NOT_CHECKED_LINE: &str = "Wherever a value only that step would give goes, write \"not checked\", in place of `notFound`'s words for it.";
+const NOT_CHECKED_LINE: &str = "Wherever a value only that step would give goes, write \"not checked\", whatever `notFound` says of it.";
 /// The runtime's line for a prompt nobody answered in time (runtime-agent `jobs/mod.rs`,
 /// `terminal_shared_browser_summary`), which ends a browser turn's reply when no build follows.
 const ASK_AGAIN: &str = "Your OK didn't come in time, so I didn't do that step. Send a message when you're ready and I'll ask again.";

@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
-import { knownNumber, shownLine, unsortedNumbers } from "../src/check.mjs";
+import { knownNumber, saysUnread, shownLine, unsortedNumbers } from "../src/check.mjs";
 
 const STARTERS = new URL("../src/starters/", import.meta.url);
 const SITE_JS = fs.readFileSync(new URL("site.js", STARTERS), "utf8");
@@ -278,7 +278,9 @@ test("compare: a stated limit lists only rows with a price the page shows; the r
     assert.equal(parts.heading, "Price unknown");
     assert.match(document.getElementById("group-unknown").textContent, /Not counted as €600 or less/);
     assert.match(document.getElementById("list").textContent, /1 more over €600 · Show/);
-    assert.doesNotMatch(rowText(document, "option:remembered"), /399/, "a price without its page is not drawn");
+    // a price with no source reads "<value>, not checked", for the page's viewers, and is never counted as within the
+    // limit: its row is listed apart
+    assert.match(rowText(document, "option:remembered"), /€399, not checked/, "a price without its source says it is not checked");
   }
   // "All" is one list again, with every row
   const { document } = await draw("compare", compareData(), { search: "?show=all" });
@@ -973,7 +975,8 @@ test("compare on a phone: a missing value that can still be checked or opened st
   assert.equal(line("Maker Laptop Air"), "Maker Laptop Air: Battery, Weight, Two independent reviews");
   assert.match(rowText(document, "option:air"), /Price unknown · not read yet · Open Shop ↗/, "the store link stays on the right");
   const max = rowText(document, "option:max");
-  assert.match(max, /BatteryUnknown · where to check ↗/, `a value without its page keeps where to check: ${max}`);
+  // a value with no source reads "<value>, not checked", and keeps where to check
+  assert.match(max, /Battery85 Wh, not checked · where to check ↗/, `a value without its source keeps where to check: ${max}`);
   assert.match(line("Maker Laptop Max"), /^Maker Laptop Max: Weight \(not found · checked 27 Oct( 2026)? on maker\.example ↗\), Price, Two independent reviews$/, max);
   // what is missing is named once, under "Still to confirm": never also on the row, as "Still missing" or "Not found"
   for (const ref of ["option:pro", "option:air", "option:max", "option:mini"]) {
@@ -1533,8 +1536,9 @@ test("compare: a label's unit in brackets never makes \"Still to confirm\" say a
 // `instafy bind check` ends a comparison's answer with one line for the reply, which the reply's first line follows:
 // how many of its values the page shows (shownLine). A reply had opened "The comparison page covers location, reviewer
 // comments and date-specific prices for all three hotels" over a page that showed one of those nine values (a local
-// test, Nov 23). The line counts what this starter draws, so here it is read off the table as drawn, column by column:
-// a cell that shows a value, never one that reads "Unknown", "Not found" or "Couldn't check".
+// test, Nov 23). The line counts what this starter draws as found, so here it is read off the table as drawn, column by
+// column: a cell that shows a value, never one that reads "Unknown", "Not found" or "Couldn't check", nor, on a page
+// not from what Octo knows, a value with no source, which reads "<value>, not checked".
 test("compare: the check's line for the reply counts the values the table draws, column by column", async () => {
   const at = new Date().toISOString();
   const older = new Date(Date.now() - 60000).toISOString();
@@ -1585,7 +1589,8 @@ test("compare: the check's line for the reply counts the values the table draws,
       const rows = document.getElementById("list").querySelectorAll("tr").filter((tr) => tr.getAttribute("data-ref"));
       assert.equal(rows.length, data.items.length, name);
       // the table's columns are the first five; a cell's value is drawn in its .v, after the option's own cell
-      const columns = data.columns.slice(0, 5).map((c, i) => ({ label: c.label, shown: rows.filter((tr) => tr.children[i + 1].querySelector(".v")).length }));
+      const found = (v) => !!v && (data.from === "memory" || !/, not checked$/.test(v.textContent));
+      const columns = data.columns.slice(0, 5).map((c, i) => ({ label: c.label, shown: rows.filter((tr) => found(tr.children[i + 1].querySelector(".v"))).length }));
       const drawn = columns.reduce((n, c) => n + c.shown, 0);
       const memoryWords = data.from === "memory" ? ", from what Octo knows and none checked" : "";
       assert.equal(`The page shows ${drawn} of ${rows.length * columns.length} values${memoryWords}: ${columns.map((c) => `${c.label} ${c.shown} of ${rows.length}`).join(", ")}.`, line, name);
@@ -1593,10 +1598,113 @@ test("compare: the check's line for the reply counts the values the table draws,
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }
-  // what the line counts as none reads "Unknown" in its cell, never "Not checked": a value with no page, "—", a page
-  // read without the value
+  // what the line counts as none reads "Unknown" in its cell, never "Not checked": "—", a page read without the value;
+  // a value with no source reads "<value>, not checked"
   const { document } = await draw("compare", mixed, { width: 1280, search: "?show=all" });
   const cellText = (ref, key) => document.getElementById("list").querySelectorAll("tr").find((tr) => tr.getAttribute("data-ref") === `option:${ref}`)
     .children[mixed.columns.findIndex((c) => c.key === key) + 1].textContent;
-  for (const [ref, key] of [["b", "weight"], ["b", "rating"], ["c", "weight"]]) assert.equal(cellText(ref, key), "Unknown", `${ref}: ${key}`);
+  for (const [ref, key] of [["b", "rating"], ["c", "weight"]]) assert.equal(cellText(ref, key), "Unknown", `${ref}: ${key}`);
+  assert.equal(cellText("b", "weight"), "9.1 oz, not checked");
 });
+
+// A comparison's Details said "WIRED review · Not read · checked 25 Nov on wired.com ↗": its data gave each review the
+// reader's own words for a page nobody read ("Not read"), with that page, the day and the reader, and site.trust drew
+// "checked" from them (a local test, Nov 25; tests/fixtures/tablet-comparison/data.json is that page's data). A value
+// or note that says its page wasn't read is drawn as a note, with its page as where to check: never "checked" or "seen",
+// never a source. In a table of options it reads the starter's "Unknown · <why>".
+test("no page shows \"checked\" beside a value that says its page wasn't read: it is a note, and its cell reads \"Unknown · <why>\"", async () => {
+  const fixture = JSON.parse(fs.readFileSync(new URL("fixtures/tablet-comparison/data.json", import.meta.url), "utf8"));
+  for (const width of [1280, 390]) {
+    const { document } = await draw("compare", fixture, { width, search: "?open=paper-pure" });
+    // the row and its Details (a row of its own in the table)
+    const pure = document.getElementById("list").textContent.replace(/\s+/g, " ");
+    for (const review of ["The Verge review", "WIRED review", "Digital Trends review"]) {
+      assert.match(pure, new RegExp(`${review}Not checked · Not read`), `${width}px: ${pure}`);
+    }
+    assert.match(pure, /The Verge reviewNot checked · Not read: page did not answer in time · where to check ↗/, `${width}px: ${pure}`);
+    const page = document.body.textContent.replace(/\s+/g, " ");
+    assert.doesNotMatch(page, /Not read[^·]*· (checked|seen)|(checked|seen) \d+ \w+ on (wired|digitaltrends|theverge)\.com/, `${width}px: ${page}`);
+    // nor is a page nobody read named as a source
+    assert.doesNotMatch(document.getElementById("notes")?.textContent ?? "", /wired\.com|digitaltrends\.com|theverge\.com/, `${width}px`);
+  }
+  // a cell whose value says its page wasn't read: "Unknown · <why> · where to check ↗", counted as none
+  const data = structuredClone(fixture);
+  data.columns = data.columns.slice(0, 5);
+  for (const item of data.items) delete item.facts.warranty;
+  data.items[0].facts.reviews = { v: "Not read: page did not answer in time", src: "The Verge", url: "https://www.theverge.com/review", date: "2026-11-25", viewer: "shared browser" };
+  data.items[1].facts.reviews = { note: "its page couldn't be read", url: "https://reviews.example/pro-move" };
+  const { document } = await draw("compare", data, { width: 1280 });
+  const cell = (ref) => document.getElementById("list").querySelectorAll("tr").find((tr) => tr.getAttribute("data-ref") === ref).children[5].textContent;
+  assert.equal(cell("tablet:paper-pure"), "Unknown · Not read: page did not answer in time · where to check ↗");
+  assert.equal(cell("tablet:paper-pro-move"), "Unknown · its page couldn't be read · where to check ↗");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "compare-unread-"));
+  try {
+    fs.writeFileSync(path.join(dir, "data.json"), JSON.stringify(data));
+    assert.equal(shownLine(dir), "The page shows 12 of 15 values: Screen 3 of 3, Battery life 3 of 3, Weight 3 of 3, Price 3 of 3, Independent reviews 0 of 3.");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  // site.trust and site.cite draw it the same on any page
+  const { site } = await draw("blank", null);
+  const unread = { v: "Not read", src: "WIRED", url: "https://www.wired.com/review/x", date: "2026-11-25", viewer: "server fetch" };
+  assert.equal(site.trust(unread).textContent, "Not checked · Not read · where to check ↗");
+  assert.equal(site.trust(unread, { unknown: "Unknown" }).textContent, "Unknown · Not read · where to check ↗");
+  assert.equal(site.cite(unread), null);
+  assert.equal(site.readThere(unread), false);
+  assert.deepEqual(Array.from(site.sourcesOf([unread, { v: "2 years", src: "Maker", url: "https://maker.example/warranty" }]), (s) => s.name), ["Maker"]);
+  // a value that only has the words stays a value, with its page
+  assert.match(site.trust({ v: "Did not answer requests for comment", src: "News", url: "https://news.example/a", date: "2026-11-25", viewer: "server fetch" }).textContent,
+    /^Did not answer requests for comment · checked 25 Nov( 2026)? on news\.example ↗$/);
+  // the check reads the words as the page draws them
+  for (const words of ["Not read", "Not read: page did not answer in time", "its page couldn't be read", "robots.txt refused the reader", "maker.example did not answer",
+    "Did not answer requests for comment", "Returns refused after 30 days", "Not readable in direct sun", "Up to 3 weeks"]) {
+    for (const fact of [{ v: words, src: "Site", url: "https://site.example/a" }, { note: words }]) {
+      assert.equal(site.unread(fact), saysUnread(fact), `check and page agree: ${JSON.stringify(fact)}`);
+    }
+  }
+});
+
+// A comparison asked for from what Octo knows read "10.3-inch, not checked"; its spare took "from": "memory" off and
+// read three of the same values "Unknown", with nothing to say why (a local test, Nov 25). A value with no source, on a
+// page not marked from memory, reads "<value>, not checked" for the page's viewers, whom no reply reaches; it still
+// counts as no value found, for a limit, a sort and the line for the reply.
+test("a value with no source on a page not from memory reads \"<value>, not checked\", and is never counted as found", async () => {
+  const data = {
+    title: "reMarkable Paper Pure vs Paper Pro Move",
+    note: "Paper Pure specifications were not found in the pages read. Its product page did not answer in time.",
+    sort: [{ key: "price", label: "Price, low to high", dir: "asc" }],
+    columns: [{ key: "screen", label: "Screen", type: "text" }, { key: "display", label: "Display", type: "text" },
+      { key: "portability", label: "Portability", type: "text" }, { key: "price", label: "Price", type: "price" }],
+    items: [
+      { ref: "tablet:paper-pure", name: "reMarkable Paper Pure", facts: { screen: { v: "10.3-inch" }, display: { v: "Black-and-white E Ink" },
+        portability: { v: "Larger; less pocketable" }, price: { note: "Paper Pure price not found in pages read" } } },
+      { ref: "tablet:paper-pro-move", name: "reMarkable Paper Pro Move", facts: {
+        screen: { v: "7.3-inch", src: "reMarkable Paper Pro Move comparison", url: "https://remarkable.com/products/remarkable-paper/pro-move/details/compare", date: "2026-11-25", viewer: "Instafy's browser" },
+        display: { v: "Color E Ink", src: "reMarkable Paper Pro Move comparison", url: "https://remarkable.com/products/remarkable-paper/pro-move/details/compare", date: "2026-11-25", viewer: "Instafy's browser" },
+        portability: { v: "230 g", src: "reMarkable Paper Pro Move comparison", url: "https://remarkable.com/products/remarkable-paper/pro-move/details/compare", date: "2026-11-25", viewer: "Instafy's browser" },
+        price: { v: "EUR 479 starting price", src: "reMarkable Paper Pro Move", url: "https://remarkable.com/products/remarkable-paper/pro-move", date: "2026-11-25", viewer: "Instafy's browser" } } },
+    ],
+  };
+  for (const width of [1280, 390]) {
+    const { document } = await draw("compare", data, { width });
+    const pure = rowText(document, "tablet:paper-pure");
+    for (const value of ["10.3-inch", "Black-and-white E Ink", "Larger; less pocketable"]) assert.ok(pure.includes(`${value}, not checked`), `${width}px: ${value}: ${pure}`);
+    // never named as missing: the page shows it, not checked
+    assert.doesNotMatch(missingEntry(document, "reMarkable Paper Pure")?.textContent ?? "", /Screen|Display|Portability/, `${width}px`);
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "compare-unsourced-"));
+  try {
+    fs.writeFileSync(path.join(dir, "data.json"), JSON.stringify(data));
+    assert.equal(shownLine(dir), "The page shows 4 of 8 values: Screen 1 of 2, Display 1 of 2, Portability 1 of 2, Price 1 of 2.");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  // on any page, through site.trust; a checklist says "to confirm", where "checked" is the tick
+  const { site } = await draw("blank", null);
+  assert.equal(site.trust({ v: "9.1 oz" }).textContent, "9.1 oz, not checked");
+  assert.equal(site.trust({ v: "Gate closes 30 min before", url: "https://airport.example/gates" }, { unknown: "To confirm" }).textContent,
+    "Gate closes 30 min before, to confirm · where to check ↗");
+  assert.equal(site.shown({ v: "9.1 oz" }), false);
+  assert.equal(site.within({ v: "€399" }, { key: "price", max: 600 }), "unknown");
+});
+
