@@ -1,10 +1,34 @@
 import { describe, expect, it } from "vitest";
+// Registers the Claude Code turn engine, as the app does.
+import "../../../../features/applicationFrontendFeatureComposition";
 import {
   requireExpectedJobForSteer,
   resolveComposerPrimaryActionMode,
   resolveExpectedSteerJobId,
   resolveSteerableComposerRuns,
+  runTakesSteering,
 } from "../composerSendMode";
+
+describe("runTakesSteering", () => {
+  it("never steers a Claude Code turn, which takes no words while it runs", () => {
+    const claudeCodeRun = {
+      metadata: {
+        jobId: "55555555-5555-4555-8555-555555555555",
+        agent: { handle: "claudy" },
+        aiAccessMode: "claude-code",
+        claudeCode: { version: 1, loginId: "66666666-6666-4666-8666-666666666666" },
+      },
+    };
+    expect(runTakesSteering(claudeCodeRun)).toBe(false);
+  });
+
+  it("steers any other turn, and a run whose stamp a client could have written", () => {
+    expect(runTakesSteering({ metadata: { agent: { handle: "codey" }, aiAccessMode: "byoc" } })).toBe(true);
+    expect(runTakesSteering({ metadata: null })).toBe(true);
+    // Only the controller's whole stamp counts as a Claude Code turn.
+    expect(runTakesSteering({ metadata: { aiAccessMode: "claude-code" } })).toBe(true);
+  });
+});
 
 describe("resolveSteerableComposerRuns", () => {
   const silentEvaluationRun = {

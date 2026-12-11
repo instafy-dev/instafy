@@ -454,42 +454,60 @@ fn agent_mentions_in(prompt: &str, explicit_handles: &[String]) -> Vec<(String, 
     mentions
 }
 
+/// Each agent's part of a message that names several, by handle: from its
+/// mention to the next agent's. Mentions joined by nothing but "and", "&",
+/// commas or spaces share one part, which each of them gets: "@alpha and
+/// @beta add your names to names.txt" hands both the whole task
+/// (`message_turns::joins_mentions`).
 fn build_prompt_segments_by_handle(
     prompt: &str,
     explicit_handles: &[String],
 ) -> HashMap<String, String> {
     let mentions = agent_mentions_in(prompt, explicit_handles);
     let mut segments = HashMap::new();
-    for index in 0..mentions.len() {
-        let (handle, start, _end) = &mentions[index];
+    let mut group_start = 0;
+    while group_start < mentions.len() {
+        let mut group_end = group_start + 1;
+        while group_end < mentions.len()
+            && crate::message_turns::joins_mentions(
+                &prompt[mentions[group_end - 1].2..mentions[group_end].1],
+            )
+        {
+            group_end += 1;
+        }
+        let start = mentions[group_start].1;
         let next_start = mentions
-            .get(index + 1)
+            .get(group_end)
             .map(|(_handle, next_start, _end)| *next_start)
             .unwrap_or(prompt.len());
-        let raw_segment = prompt[*start..next_start].trim();
+        let raw_segment = prompt[start..next_start].trim();
         // A "then" that ends the part is the next agent's (11.23, D58), and
         // the comma or semicolon before the next agent's mention is neither's:
         // an agent handed "do x," asks what else was meant.
-        let raw_segment = if index + 1 < mentions.len() {
-            crate::message_turns::without_follow_on_ending(raw_segment)
-                .trim_end_matches([',', ';'])
-                .trim_end()
+        // So is an "and" that links it to the next agent's part.
+        let raw_segment = if group_end < mentions.len() {
+            crate::message_turns::without_joining_ending(
+                crate::message_turns::without_follow_on_ending(raw_segment)
+                    .trim_end_matches([',', ';'])
+                    .trim_end(),
+            )
         } else {
             raw_segment
         };
-        if raw_segment.is_empty() {
-            continue;
+        if !raw_segment.is_empty() {
+            let segment_without_mentions = strip_leading_agent_mentions(raw_segment);
+            let segment = if segment_without_mentions.is_empty() {
+                prompt.trim()
+            } else {
+                raw_segment
+            };
+            if !segment.is_empty() {
+                for (handle, _start, _end) in &mentions[group_start..group_end] {
+                    segments.insert(handle.clone(), segment.to_string());
+                }
+            }
         }
-
-        let segment_without_mentions = strip_leading_agent_mentions(raw_segment);
-        let segment = if segment_without_mentions.is_empty() {
-            prompt.trim()
-        } else {
-            raw_segment
-        };
-        if !segment.is_empty() {
-            segments.insert(handle.clone(), segment.to_string());
-        }
+        group_start = group_end;
     }
 
     segments
@@ -612,7 +630,8 @@ fn apply_agent_prompt_segment(
 
 /// The words a Claude Code agent's turn gets: its text after the mentions of
 /// the message's own agents (`message_handles`) it opens with, and the commas
-/// or colons after them, as in "@claude, fix the build"
+/// or colons after them, as in "@claude, fix the build", or the "and" between
+/// them, as in "@claude and @codex add your names"
 /// (docs/Local-Engine-Turns.md 11.22). Claude Code reads a leading `@name` as
 /// another agent to hand the work to, and looks for one among its person's
 /// own sessions before it starts. Any other leading `@word`, such as a Java
@@ -634,15 +653,24 @@ fn claude_code_words<'a>(text: &'a str, message_handles: &[String]) -> &'a str {
         } else {
             rest
         };
-        let Some((handle, end)) = candidate
+        // "and" between two of the message's own mentions joins them
+        // (`message_turns::joins_mentions`); before anything else it stays.
+        let mention = match cut
+            .then(|| crate::message_turns::after_joining_word(candidate))
+            .flatten()
+        {
+            Some(after) if after.starts_with('@') => after,
+            _ => candidate,
+        };
+        let Some((handle, end)) = mention
             .starts_with('@')
-            .then(|| parse_agent_mention_at(candidate, 0))
+            .then(|| parse_agent_mention_at(mention, 0))
             .flatten()
         else {
             rest = candidate;
             break;
         };
-        let after = candidate.get(end..).unwrap_or_default();
+        let after = mention.get(end..).unwrap_or_default();
         if !ours.contains(&handle) || !(after.is_empty() || after.starts_with(separator)) {
             rest = candidate;
             break;
@@ -2460,6 +2488,20 @@ pub(crate) async fn process_dispatch_prompt_timed(
     // The agents the message names, whose leading mentions a Claude Code
     // agent's words leave out (`claude_code_words`).
     let message_handles = agent_handles.clone();
+    // Try again on a failed turn of a message to several agents runs only the
+    // agents whose turns of it did not finish and are not still running, and
+    // the ones after them whose parts follow on from theirs, each with its
+    // own part of the message: never an agent's finished work that stands
+    // again, nor a second turn beside one still at work (11.24, D59).
+    let agent_handles = crate::message_turns::agents_a_retry_runs(
+        &transaction,
+        &conversation.id,
+        &request.metadata,
+        &agent_handles,
+        &follow_on,
+    )
+    .await?
+    .unwrap_or(agent_handles);
     let mut agent_targets = resolve_agent_targets(
         &transaction,
         &project.id,
@@ -8856,6 +8898,81 @@ mod tests {
 
         assert_eq!(segments.get("ben").map(String::as_str), Some(prompt));
         assert_eq!(segments.get("octo").map(String::as_str), Some(prompt));
+    }
+
+    #[test]
+    fn agents_joined_by_and_share_one_part() {
+        let handles = vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()];
+        let part = |prompt: &str, handle: &str| {
+            build_prompt_segments_by_handle(prompt, &handles)
+                .get(handle)
+                .cloned()
+        };
+        // Before, @alpha got "@alpha and", which reached its Claude Code as "and".
+        let prompt = "@alpha and @beta each add your own name to names.txt";
+        assert_eq!(part(prompt, "alpha").as_deref(), Some(prompt));
+        assert_eq!(part(prompt, "beta").as_deref(), Some(prompt));
+        for prompt in [
+            "@alpha & @beta fix it",
+            "@alpha, @beta fix it",
+            "@alpha + @beta fix it",
+        ] {
+            assert_eq!(part(prompt, "alpha").as_deref(), Some(prompt), "{prompt:?}");
+            assert_eq!(part(prompt, "beta").as_deref(), Some(prompt), "{prompt:?}");
+        }
+        // A shared part ends where the next agent's starts, "then" and all.
+        let prompt = "@alpha and @beta write a poem each, then @gamma pick the best";
+        assert_eq!(
+            part(prompt, "alpha").as_deref(),
+            Some("@alpha and @beta write a poem each")
+        );
+        assert_eq!(
+            part(prompt, "beta").as_deref(),
+            Some("@alpha and @beta write a poem each")
+        );
+        assert_eq!(
+            part(prompt, "gamma").as_deref(),
+            Some("@gamma pick the best")
+        );
+        assert_eq!(
+            follow_on_handles(prompt, &handles),
+            HashSet::from(["gamma".to_string()])
+        );
+        // "and" between two parts is neither's.
+        let prompt = "@alpha create a.txt and @beta create b.txt";
+        assert_eq!(
+            part(prompt, "alpha").as_deref(),
+            Some("@alpha create a.txt")
+        );
+        assert_eq!(part(prompt, "beta").as_deref(), Some("@beta create b.txt"));
+        assert!(follow_on_handles(prompt, &handles).is_empty());
+        let prompt = "@alpha create a.txt, and then @beta check it";
+        assert_eq!(
+            part(prompt, "alpha").as_deref(),
+            Some("@alpha create a.txt")
+        );
+        assert_eq!(
+            follow_on_handles(prompt, &handles),
+            HashSet::from(["beta".to_string()])
+        );
+    }
+
+    #[test]
+    fn a_claude_code_turn_of_agents_joined_by_and_gets_the_task() {
+        let ours = ["alpha".to_string(), "beta".to_string()];
+        for (text, words) in [
+            ("@alpha and @beta add your names", "add your names"),
+            ("@alpha AND @beta, add your names", "add your names"),
+            ("@alpha & @beta add your names", "add your names"),
+            ("@alpha &@beta add your names", "add your names"),
+            ("@alpha plus @beta add your names", "add your names"),
+            // "and" before anything but one of the message's agents stays.
+            ("@alpha and @sam add it", "and @sam add it"),
+            ("@alpha and then fix it", "and then fix it"),
+            ("@alpha android tests fail", "android tests fail"),
+        ] {
+            assert_eq!(claude_code_words(text, &ours), words, "{text:?}");
+        }
     }
 
     #[test]

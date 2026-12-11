@@ -22,7 +22,8 @@
 //!   [`FOLLOW_UP_GRACE`] to start one, restarted when another top-level turn ran in between, at
 //!   most [`FOLLOW_UP_REARMS`] times, and the turn then ends at the `result`s read. The runtime
 //!   stops `claude` as for a Stop and ignores what it prints afterwards. Exit 143 after that
-//!   SIGTERM counts as 0. Until then it reads on, within the wall clock and the stall limit. A
+//!   SIGTERM counts as 0, and so does the runtime's own kill once the grace after it ran out.
+//!   Until then it reads on, within the wall clock and the stall limit. A
 //!   `claude` that exits by itself during that wait with 0, or with 1 after a last `result` that
 //!   was an error, ends the turn as the wait would; any other exit, and an exit at any other
 //!   time, ends it as the exit says.
@@ -234,7 +235,8 @@ pub struct TurnSpec<'a> {
 /// How a turn ended.
 #[derive(Debug)]
 pub enum TurnEnd {
-    /// Exit 0, or 143 after the runtime's own SIGTERM, and a reply's top-level `result`
+    /// Exit 0, or 143 after the runtime's own SIGTERM at the end of the turn, or its kill once
+    /// the grace after that SIGTERM ran out, and a reply's top-level `result`
     /// ([`EventAdapter::reply_result`]) that is no error, after launch checks that passed. The
     /// adapter has its reply and usage.
     Succeeded,
@@ -948,6 +950,8 @@ async fn supervise_one(
     // Every exit: what the tracker saw goes with the turn, `claude` too if it is still there.
     let programs_stopped = tree.running_descendants();
     let cleanup = tree.terminate_and_confirm().await;
+    // `claude` had not exited by itself: what ended it was this runtime's own kill.
+    let killed_by_the_runtime = exit.is_none();
     let status = match exit {
         Some(Ok(status)) => Some(status),
         Some(Err(error)) => {
@@ -1024,8 +1028,14 @@ async fn supervise_one(
                 // wait ends it, and the reply's `result` alone says whether it succeeded (3.6).
                 // Any other exit, such as a signal's or 1 after a `result` that was no error, is
                 // judged as its status says. A crash's own error `result` fails the turn anyway.
+                // The one exception is this runtime's own kill once the grace after its own
+                // SIGTERM ran out at the end of the turn: the turn had ended, so the reply's
+                // `result` alone says whether it succeeded (3.6). On a busy computer `claude`
+                // can take longer than the grace to exit.
+                let killed_after_the_turn = after_own_sigterm && killed_by_the_runtime;
                 let exited_ok = (reason.is_none() && follow_up.ends_at_claudes_exit(adapter, code))
-                    || exit_counts_as_zero(code, after_own_sigterm);
+                    || exit_counts_as_zero(code, after_own_sigterm)
+                    || killed_after_the_turn;
                 if exited_ok && adapter.succeeded() {
                     TurnEnd::Succeeded
                 } else {
