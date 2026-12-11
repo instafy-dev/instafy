@@ -2848,6 +2848,9 @@ function policyTarget(description) {
     menuOpener: facts.menuOpener === true,
     credentialContext: facts.credentialContext === true,
     consentContext: facts.consentContext === true,
+    // Never the page's: only the browser's own decline of a notice sets it
+    // (besideAnAccept).
+    consentAcceptBeside: facts.consentAcceptBeside === true,
     row: facts.row === true,
     nearMaskedText: facts.nearMaskedText === true,
     iconHint: facts.iconHint || "",
@@ -4855,29 +4858,54 @@ function pressesNothingElse(description, pageUrl) {
     !isFormSubmissionControl(description);
 }
 
+// A notice's control as the action policy judges it beside an accept of the
+// same notice (`consentAcceptBeside`): only there is a refusal worded with an
+// accept's verb ("Nichts akzeptieren", "Accept none", "Do not accept") the
+// notice's refusal. The page never sets it (policyFactsOf).
+function besideAnAccept(description) {
+  return { ...description, policy: { ...(description.policy || {}), consentAcceptBeside: true } };
+}
+
 // A notice's controls among those a reading lists: only a control the
 // describer found in a consent banner can be one, each with the action
 // policy's step for a click on it. Its accepts are those the reading leaves
 // out of its list (`leftOut`, collectInteractiveElements) and any the policy
 // refuses as one (`step_refused_consent`); its refusals are those the policy
-// tells from an accept (`consentRejection`) that press nothing else.
-function noticeControls(interactive, leftOut, pageUrl) {
+// tells from an accept (`consentRejection`) that press nothing else. A
+// refusal worded with an accept's verb, which a reading leaves out as an
+// accept ("Nichts akzeptieren") or lists as an ordinary control ("Nicht
+// akzeptieren"), is one of its refusals, and none of its accepts, only beside
+// another of its accepts (besideAnAccept): one that stays an accept judged
+// so, or, with `accepted`, one the notice is known to hold already (its
+// settings, shown beside such an accept). Otherwise the notice is as before.
+// `accepting`: it holds such an accept.
+function noticeControls(interactive, leftOut, pageUrl, accepted = false) {
   const judged = interactive
     .filter((entry) => entry.description.policy?.consentContext === true)
     .map((entry) => ({
       entry,
       step: classifyStep("click", entry.description, { pageUrl }),
     }));
+  const accepts = [
+    ...leftOut,
+    ...judged.filter(({ step }) => step.verdict === "refuse" && step.category === "consent").map(({ entry }) => entry),
+  ];
+  const worded = [...leftOut.map((entry) => ({ entry, step: null })), ...judged]
+    .filter(({ step }) => step?.consentRejection !== true)
+    .map(({ entry }) => ({ entry, step: classifyStep("click", besideAnAccept(entry.description), { pageUrl }) }))
+    .filter(({ step }) => step.verdict === "allow" && step.consentRejection === true);
+  const others = accepts.filter((entry) => !worded.some((refusal) => refusal.entry === entry));
+  const accepting = accepted || others.length > 0;
+  const beside = accepting ? worded.filter(({ entry }) => pressesNothingElse(entry.description, pageUrl)) : [];
   return {
     judged,
-    accepts: [
-      ...leftOut.map(({ locator }) => locator),
-      ...judged
-        .filter(({ step }) => step.verdict === "refuse" && step.category === "consent")
-        .map(({ entry }) => entry.locator),
+    accepting,
+    accepts: (beside.length ? others : accepts).map(({ locator }) => locator),
+    refusals: [
+      ...judged.filter(({ entry, step }) =>
+        step.verdict === "allow" && step.consentRejection === true && pressesNothingElse(entry.description, pageUrl)),
+      ...beside,
     ],
-    refusals: judged.filter(({ entry, step }) =>
-      step.verdict === "allow" && step.consentRejection === true && pressesNothingElse(entry.description, pageUrl)),
   };
 }
 
@@ -4923,13 +4951,18 @@ async function framesHoldNoSecretField(page) {
 // a refusal by its words, and that holds no sign-in, password, code or
 // payment field. Null otherwise: settings a press would only draw, or ones
 // with no refusal, are never shown, so none is left open over the page. The
-// refusal pressed in them must sit in it (cookieBannerInPage).
-async function noticeSettingsOf(entry, accepts, pageUrl) {
+// refusal pressed in them must sit in it (cookieBannerInPage). With
+// `accepting`, the notice holds an accept that is no refusal in an accept's
+// words (noticeControls), so such a refusal is one in its settings too
+// (besideAnAccept).
+async function noticeSettingsOf(entry, accepts, pageUrl, accepting = false) {
   const request = { kind: "notice-settings", others: accepts, names: CONSENT_NAMES_SOURCE };
   const places = await entry.locator.evaluate(noticeSettingsInPage, request).catch(() => null);
   if (!Array.isArray(places)) return null;
-  const refuses = (name) =>
-    classifyStep("click", { tag: "button", text: name, policy: { consentContext: true } }, { pageUrl }).consentRejection === true;
+  const refuses = (name) => {
+    const button = { tag: "button", text: name, policy: { consentContext: true } };
+    return classifyStep("click", accepting ? besideAnAccept(button) : button, { pageUrl }).consentRejection === true;
+  };
   const level = places.findIndex((place) => Array.isArray(place?.names) && place.names.some(refuses));
   if (level < 0 || places[level].personal !== false) return null;
   const handle = await (async () => entry.locator.evaluateHandle(noticeSettingsInPage, { ...request, level }))().catch(() => null);
@@ -5081,10 +5114,14 @@ async function refuseNotice(page, refusals, others, pageUrl, request = {}) {
 
 // Before Octo reads a page, the browser declines its cookie banner itself:
 // the banner's own refusal ("Reject all", "Reject", "Only necessary",
-// "Decline"), as the action policy tells a banner's refusal from its accept
-// (`consentRejection`), only beside a button of the same banner that accepts
-// (`step_refused_consent`), in a banner that speaks of cookies or tracking
-// (cookieBannerInPage). A banner whose own buttons hold no refusal is refused
+// "Decline", or one worded with an accept's verb: "Nichts akzeptieren",
+// "Accept none", "Nicht akzeptieren"), as the action policy tells a banner's
+// refusal from its accept (`consentRejection`, noticeControls), only beside
+// a button of the same banner that accepts (`step_refused_consent`), in a
+// banner that speaks of cookies or tracking (cookieBannerInPage). A transit
+// operator's notice whose only refusal read "Nichts akzeptieren" stayed over
+// its planner's stops for four turns of a local test (Nov 25), every click
+// on them refused. A banner whose own buttons hold no refusal is refused
 // in its own settings when the page holds them already, hidden, with a
 // refusal and no sign-in or payment field (noticeSettingsOf): its settings
 // button beside its accept (isNoticeSettingsButton) is pressed once on the
@@ -5126,7 +5163,7 @@ async function declineCookieBanner(page, interactive, leftOut = []) {
       .evaluate(cookieBannerInPage, { kind: "cookie-banner", others: notice.accepts })
       .catch(() => false);
     if (beside !== true) continue;
-    const root = await noticeSettingsOf(entry, notice.accepts, pageUrl);
+    const root = await noticeSettingsOf(entry, notice.accepts, pageUrl, notice.accepting);
     if (!root) continue;
     try {
       const shown = await pressOnNotice(page, entry, pageUrl, { once: true, label: "Open cookie settings" });
@@ -5144,7 +5181,7 @@ async function declineCookieBanner(page, interactive, leftOut = []) {
       let refused = false;
       if (!holdsPersonalFields(shownControls) && !holdsPersonalFields(settingsControls) &&
         (await framesHoldNoSecretField(page))) {
-        const inSettings = noticeControls(settingsControls, accepts, pageUrl);
+        const inSettings = noticeControls(settingsControls, accepts, pageUrl, notice.accepting);
         refused = await refuseNotice(page, noticeRefusalFirst(inSettings.refusals), [...inSettings.accepts, entry.locator], pageUrl, {
           settings: true,
           root,

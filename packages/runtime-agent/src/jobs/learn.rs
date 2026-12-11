@@ -928,6 +928,10 @@ const LEGACY_GETTING_AROUND_SHA256: &[&str] = &[
     // own words (a city or tourism page's never the place's), with every line, stop and closure
     // it names, and a page asked for after a route turn carried that turn's lines.
     "cb6a748770dc88b2ebc1a25dd1d6e9fcd43a258abcacf75894e9c2dc7b8d5e5e", // v4
+    // From before a cookie notice the browser couldn't decline over a planner was the person's
+    // to decline, highlighted for them after the place's own getting-there lines, and a planner
+    // a notice covered wasn't typed into again in the chat until they had.
+    "4dd675492cbac099e2a8f770d799ec8c77f9fbdbf8ab157824a82f79d4c115ac", // v5
 ];
 const WEB_RESEARCH_LINK_ONLY_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),

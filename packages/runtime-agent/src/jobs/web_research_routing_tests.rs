@@ -3107,7 +3107,7 @@ fn a_planner_that_cant_be_run_gives_the_places_own_lines_and_isnt_opened_again()
     let route = flat(GETTING_AROUND_SKILL);
     let section = "\n## When the planner can't be run\n";
     for line in [
-        "- When a planner's fields never show, one is the person's, or no stop could be chosen, open the place's own getting-there tab or question (click a closed one open) before you highlight a field or end.",
+        "- When a planner's fields never show, one is the person's, or no stop could be chosen, a notice the browser couldn't decline over the list included, open the place's own getting-there tab or question (click a closed one open) before you highlight anything or end.",
         "Say \"the planner wasn't run, so no times\". A listing, a map snippet and memory stay out.",
         "- A planner that showed no fields in this chat isn't opened the same way again (its address, whatever values it carries): give its link and the start and stop to type in it.",
     ] {
@@ -3207,6 +3207,86 @@ fn a_planner_whose_list_opened_empty_is_tried_once_from_its_own_page_and_each_li
     assert!(browser.contains("isn't one this browser gave in this run"));
     assert!(browser.contains("Nothing was done on the page."));
     assert!(GETTING_AROUND_SKILL.len() <= PROJECT_MEMORY_MAX_FILE_BYTES);
+}
+
+/// A transit operator's privacy dialog covered its planner's list of stops, the browser couldn't decline it, and every
+/// click on a stop was refused: the route turn, its spare, the page to share and "keep going" typed into the planner
+/// or clicked under the notice again, and none opened the place's own getting-there page, which the chat's hours turn
+/// had read (a local test, Nov 25). `instafy-getting-around` says such a notice leaves no stop chosen, so the place's
+/// own getting-there lines come first; that declining it is the person's step, highlighted with
+/// `request_human_input` as a field the browser refuses is, and said to be the site's cookie notice; and that a
+/// planner a notice covered isn't typed into again in the chat until the person has declined the notice. No line of it
+/// about a notice says accept or consent, and the words it reads are the browser's own.
+#[test]
+fn a_notice_over_a_planner_is_the_persons_to_decline_after_the_places_own_lines() {
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let route = flat(GETTING_AROUND_SKILL);
+    for (line, section) in [
+        (
+            "- If a cookie notice the browser couldn't decline covers the planner, declining it is the person's step: highlight it with `request_human_input` and say it's the site's cookie notice.",
+            "\n## Where a route comes from\n",
+        ),
+        (
+            "- When a planner's fields never show, one is the person's, or no stop could be chosen, a notice the browser couldn't decline over the list included, open the place's own getting-there tab or question (click a closed one open) before you highlight anything or end.",
+            "\n## When the planner can't be run\n",
+        ),
+        (
+            "A planner a notice covered isn't typed into again in this chat until the person has declined the notice.",
+            "\n## A page or reply built from a route\n",
+        ),
+    ] {
+        let at = GETTING_AROUND_SKILL
+            .find(line)
+            .unwrap_or_else(|| panic!("{line}"));
+        let heading = GETTING_AROUND_SKILL[..at]
+            .rfind("\n## ")
+            .unwrap_or_else(|| panic!("{line}"));
+        assert!(
+            GETTING_AROUND_SKILL[heading..].starts_with(section),
+            "{line}"
+        );
+    }
+    // The notice's line follows the field's, whose step it is like.
+    let field = route
+        .find("- If the browser refuses a planner's field as a secret")
+        .expect("the field's line");
+    let notice = route
+        .find("- If a cookie notice the browser couldn't decline covers the planner")
+        .expect("the notice's line");
+    assert!(field < notice);
+    for line in GETTING_AROUND_SKILL
+        .lines()
+        .filter(|line| line.contains("notice"))
+    {
+        assert!(!line.to_lowercase().contains("accept"), "{line}");
+        assert!(!line.contains("consent"), "{line}");
+    }
+    let browser = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/shared-browser-cli.js"
+    ));
+    assert!(
+        browser.contains("A cookie notice covers this page, and the browser could not decline it")
+    );
+    assert!(GETTING_AROUND_SKILL.len() <= PROJECT_MEMORY_MAX_FILE_BYTES);
+    assert!(COMPARING_SKILL.len() + GETTING_AROUND_SKILL.len() <= TOPIC_SKILLS_MAX_BYTES);
+    // A browser turn whose words ask for a route reads them, in either browser.
+    let tmp = scaffolded_space();
+    for transport in ["shared", "desktop-personal"] {
+        let prompt = fresh_prompt(
+            tmp.path(),
+            "Now find how to get there by tram from the main square.",
+            json!({ "browserTransport": transport }),
+        );
+        assert!(
+            prompt.contains("declining it is the person's step"),
+            "{transport}"
+        );
+        assert!(
+            prompt.contains("until the person has declined the notice."),
+            "{transport}"
+        );
+    }
 }
 
 /// A cookie notice is never a step Octo pauses on by itself: the skill's line of the person's steps once named

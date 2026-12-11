@@ -56,9 +56,10 @@ pub const MAX_TURNS_AT_ONCE: u64 = 3;
 /// its failure message as `claudeCodeFailure` (2.6): the rows of 5.5's table above
 /// `claude_code_turn_not_allowed`, in its order. The controller leaves any other code off, and
 /// Studio words such a failure as one with no code.
-pub const RUNTIME_FAILURE_CODES: [&str; 14] = [
+pub const RUNTIME_FAILURE_CODES: [&str; 15] = [
     "not_signed_in",
     "plan_limit",
+    "subscription_unusable",
     "binary_missing",
     "binary_unsafe",
     "unsupported_version",

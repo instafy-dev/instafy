@@ -49,7 +49,9 @@ import { fixtureEnvironment, policyScriptNames } from "./shared-browser-cobrowsi
 // 8. A cookie banner is the browser's: once a page settles, the browser
 //    presses the banner's own reject button itself, in a banner that speaks of
 //    cookies or of tracking technologies, never its accept, and the step says
-//    so once the banner is gone. A banner whose own buttons hold no refusal is
+//    so once the banner is gone. A refusal worded with an accept's verb
+//    ("Nichts akzeptieren", "Accept none", "Nicht akzeptieren") is one
+//    beside the banner's accept, and none without one. A banner whose own buttons hold no refusal is
 //    refused in its own settings, which its settings button shows once when
 //    the page holds them hidden with a refusal: their refusal of the whole
 //    notice, never an accept, a purpose's box or button, the save there, or a
@@ -1449,6 +1451,19 @@ export async function runSharedBrowserPageReadingFixture() {
       // maker's German page and an English one word it.
       "site.test /reading/banner-optional-de": page("Bookshop", BANNER("bookshop_optional_de_consent", "", { reject: "Optionale Cookies ablehnen", accept: "Alle akzeptieren" })),
       "site.test /reading/banner-optional-en": page("Bookshop", BANNER("bookshop_optional_en_consent", "", { reject: "Reject optional cookies", accept: "Accept all cookies" })),
+      // A refusal worded with an accept's verb beside the accept: the verb with
+      // a word for nothing, either way round, or negated, and "Ganz ablehnen".
+      "site.test /reading/banner-nothing-de": page("Bookshop", BANNER("bookshop_nothing_de_consent", "", { reject: "Nichts akzeptieren", accept: "Alles akzeptieren" })),
+      "site.test /reading/banner-nothing-en": page("Bookshop", BANNER("bookshop_nothing_en_consent", "", { reject: "Accept none", accept: "Accept all" })),
+      "site.test /reading/banner-nothing-after-de": page("Bookshop", BANNER("bookshop_nothing_after_de_consent", "", { reject: "Akzeptiere nichts", accept: "Alle akzeptieren" })),
+      "site.test /reading/banner-not-de": page("Bookshop", BANNER("bookshop_not_de_consent", "", { reject: "Nicht akzeptieren", accept: "Alles akzeptieren" })),
+      "site.test /reading/banner-whole-de": page("Bookshop", BANNER("bookshop_whole_de_consent", "", { reject: "Ganz ablehnen", accept: "Alles akzeptieren" })),
+      // Accepts with a word for nothing in them, and no refusal; that refusal
+      // with no accept beside it (a save is none); and beside one over a
+      // sign-in form.
+      "site.test /reading/banner-nothing-in-accepts": page("Bookshop", BANNER("bookshop_nothing_in_accepts_consent", "", { reject: "Alles akzeptieren und nichts verpassen", accept: "Accept all, nothing else" })),
+      "site.test /reading/banner-nothing-alone": page("Bookshop", BANNER("bookshop_nothing_alone_consent", "", { reject: "Nichts akzeptieren", accept: "Auswahl speichern" })),
+      "site.test /reading/banner-nothing-sign-in": page("Bookshop", BANNER("bookshop_nothing_sign_in_consent", SIGN_IN_FORM, { reject: "Nichts akzeptieren", accept: "Alles akzeptieren" })),
       "site.test /reading/banner-late": page("Bookshop", BANNER("bookshop_late_consent", "", { late: true })),
       "site.test /reading/policy": page("Your account", POLICY),
       "site.test /reading/checkout": page("Checkout", BANNER("checkout_consent", CHECKOUT)),
@@ -1974,6 +1989,34 @@ export async function runSharedBrowserPageReadingFixture() {
       assert.equal(await consentAnswer(), "rejected", `"${label}" was not pressed`);
       assert.equal(reading.activity.declined, "cookies", label);
       assert.ok(!labels(reading).includes(label), `${label} is still on the page Octo read`);
+    }
+    // A refusal worded with an accept's verb is the banner's refusal beside
+    // its accept: a notice whose refusal read "Nichts akzeptieren" beside
+    // "Alles akzeptieren" stayed over a journey planner's stops, and every
+    // click on them was refused. It is pressed, never the accept.
+    for (const [where, label] of [
+      ["/reading/banner-nothing-de", "Nichts akzeptieren"],
+      ["/reading/banner-nothing-en", "Accept none"],
+      ["/reading/banner-nothing-after-de", "Akzeptiere nichts"],
+      ["/reading/banner-not-de", "Nicht akzeptieren"],
+      ["/reading/banner-whole-de", "Ganz ablehnen"],
+    ]) {
+      reading = await read(where);
+      assert.equal(await consentAnswer(), "rejected", `"${label}" was not pressed`);
+      assert.equal(reading.activity.declined, "cookies", label);
+      assert.ok(!labels(reading).includes(label), `${label} is still on the page Octo read`);
+    }
+    // Accepts with a word for nothing in them stay accepts, that refusal is
+    // none with no accept beside it, and a page with a sign-in field is left
+    // alone: nothing is pressed, and the step says nothing.
+    for (const [where, what] of [
+      ["/reading/banner-nothing-in-accepts", "a banner whose accepts hold a word for nothing"],
+      ["/reading/banner-nothing-alone", "a refusal in an accept's words with no accept beside it"],
+      ["/reading/banner-nothing-sign-in", "a refusal in an accept's words on a sign-in page"],
+    ]) {
+      reading = await read(where);
+      assert.equal(await consentAnswer(), null, `${what} was answered`);
+      assert.equal(reading.activity.declined, undefined, what);
     }
     // c. A banner on a page with a sign-in field, one in a frame, a notice
     // with no reject button, a dialog about a privacy policy on the person's
