@@ -604,8 +604,8 @@ mod tests {
     /// out and a page still too busy to be read are `timed-out`; a click a notice or anything
     /// else covered, and a pause on a notice for the person, are `covered`; a page that reads as
     /// before, a link whose address opened in the tab when the page did not take its click, one
-    /// with no page, one still loading when the step read it, a page's own text and the labels a
-    /// step's answer quotes from it are neither.
+    /// with no page, one still loading when the step read it, one the browser could not take, a
+    /// page's own text and the labels a step's answer quotes from it are neither.
     #[test]
     fn a_step_is_told_a_stop_only_by_the_browsers_own_words() {
         let failed = |reason: &str| json!({ "error": { "reason": reason } });
@@ -789,6 +789,24 @@ mod tests {
                 false,
                 failed(
                     "The page was still loading as this step ended, so nothing was read. Read it again once its status shows it loaded, and check what the step did before you act again.",
+                ),
+                None,
+                None,
+            ),
+            // A step Playwright could not make for any other reason, said in the browser's own
+            // words, never Playwright's: before it acted and once it had.
+            (
+                false,
+                failed(
+                    "The browser could not take this step, so nothing was read or done. Take a fresh snapshot to see the page as it is now.",
+                ),
+                None,
+                None,
+            ),
+            (
+                false,
+                failed(
+                    "The browser could not finish this step, so it may not have happened. Take a fresh snapshot to see the page as it is now.",
                 ),
                 None,
                 None,
