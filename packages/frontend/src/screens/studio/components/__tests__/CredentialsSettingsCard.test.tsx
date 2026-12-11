@@ -1172,8 +1172,35 @@ describe("CredentialsSettingsCard", () => {
 
     expect(mocks.testCredential).toHaveBeenCalledWith("cred-old");
     expect(container.textContent).toContain("Needs reconnect");
-    expect(container.textContent).toContain("The saved AI login is stale. Reconnect it below, then test again.");
+    expect(container.textContent).toContain("This sign-in no longer works. Reconnect it, then test it.");
     expect(container.querySelector('[data-testid="credentials-connection-reconnect-cred-old"]')).not.toBeNull();
+  });
+
+  // A Test brings the proxy's message without a status in front. With an
+  // expired Codex sign-in the row showed the first text as it is (live, Dec 11).
+  const refusedSignIn =
+    'controller credential lease failed: controller credentials returned 500 Internal Server Error: {"message":"Codex OAuth refresh failed: Could not validate your refresh token. Please try signing in again."}';
+  it.each([
+    ["an uploaded auth.json", { ...oldCredential }, refusedSignIn,
+      "This sign-in no longer works. Reconnect it, then test it.", "reconnect"],
+    ["a ChatGPT sign-in", { ...oldCredential, label: "ChatGPT", metadata: { source: "device_code" } }, refusedSignIn,
+      "This sign-in no longer works. Sign in again, then test it.", "sign-in-again"],
+    ["an API key", { ...oldCredential, kind: "openai_api_key", label: "OpenAI", metadata: { provider: "openai" } },
+      "The upstream provider rejected authentication.",
+      "This key no longer works. Replace it with a new one.", "replace"],
+  ] as const)("says what to do about %s that no longer works, not what the server said", async (_name, credential, output, advice, button) => {
+    mocks.listCredentials.mockResolvedValue({ success: true, credentials: [credential] });
+    mocks.testCredential.mockResolvedValue({ success: true, ok: false, output });
+    await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="credentials-connection-test-cred-old"]')!.click();
+      await flush();
+    });
+    const result = container.querySelector('[data-testid="credentials-connection-test-result-cred-old"]')!;
+    expect(result.textContent).toBe(`Needs reconnect${advice}`);
+    expect(container.textContent?.split("Needs reconnect")).toHaveLength(2);
+    expect(container.textContent).not.toContain(output);
+    expect(container.querySelector(`[data-testid="credentials-connection-${button}-cred-old"]`)).not.toBeNull();
   });
 
   it("reconnects browser-upload auth.json without deleting the old row first", async () => {
