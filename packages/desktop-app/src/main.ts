@@ -3741,12 +3741,15 @@ function installDesktopApplicationMenu() {
   if (process.platform !== "darwin") {
     return;
   }
+  // The app's name is spelled out here: these roles' own labels use Electron's
+  // name for the app, the package's "@instafy/desktop-app". That name stays, as
+  // the folder with the app's data goes by it.
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       {
-        label: app.name,
+        label: "Instafy",
         submenu: [
-          { role: "about" },
+          { role: "about", label: "About Instafy" },
           {
             label: "Check for Updates\u2026",
             click: () => {
@@ -3762,11 +3765,11 @@ function installDesktopApplicationMenu() {
           { type: "separator" },
           { role: "services" },
           { type: "separator" },
-          { role: "hide" },
+          { role: "hide", label: "Hide Instafy" },
           { role: "hideOthers" },
           { role: "unhide" },
           { type: "separator" },
-          { role: "quit" },
+          { role: "quit", label: "Quit Instafy" },
         ],
       },
       { role: "fileMenu" },
