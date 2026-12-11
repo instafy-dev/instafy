@@ -184,8 +184,10 @@ fn the_rule_names_the_limits_and_rides_on_every_chat_turn_for_few_tokens() {
         "Recommend at most one",
         // The card shows the raw marks.
         "no Markdown",
+        // The card shows the question right under the reply's words.
+        "only ask in `question`, shown right under it: say nothing twice",
         // What an older app, the command line and a chat's preview line show.
-        "or mentioning buttons: some apps show a plain list",
+        "No options or buttons in `summary`: some apps show a plain list",
         "Never ask this way for a secret or a sign-in",
     ] {
         assert!(CONTRACT.contains(phrase), "{phrase}");

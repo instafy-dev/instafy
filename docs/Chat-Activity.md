@@ -353,9 +353,9 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
 ## A question with buttons
 
 When Octo needs a decision, its reply can end with one question and two to four answers to press, at
-most one of them recommended: "The fastest repeat is every hour. What would you like?", with **Every
-hour** (recommended), **Just once, now** and **Don't set it up**. The question ends the turn, so no
-machine waits for the answer.
+most one of them recommended. The reply says "The fastest repeat is every hour.", and the card under
+it asks "What would you like?" with **Every hour** (recommended), **Just once, now** and **Don't set
+it up**. The question ends the turn, so no machine waits for the answer.
 
 A skill says when to ask this way. The automations skill does, for a repeat faster than every hour.
 It says so in its one-line description, which the prompt lists with the other skills': Octo often
@@ -363,7 +363,9 @@ answers from that line, without opening the skill. The line says "with buttons i
 turn without buttons and an older runtime read it too. The prompt also says how (`CONTRACT`,
 `jobs/choice_question.rs`): one `request_choice` action, in plain words without Markdown, never to
 confirm what the person just asked for, and never for a secret or a sign-in, which have cards of
-their own.
+their own. The reply's words say why Octo asks, and only the question asks, because the card shows it
+right under those words. A reply that ended "Choose what you'd like instead." above a card that asked
+"What would you prefer?" asked twice.
 
 - The words come first. The reply's text ends with the question and its numbered options (`1. Every
   hour (recommended)`), which is what an older app, the command line, a chat's preview line and
