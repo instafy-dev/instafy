@@ -25,6 +25,7 @@ const SIGN_IN_SUMMARY = "Your AI connection needs you to sign in again.";
 const QUOTA_SUMMARY = "Your AI account has reached its limit.";
 const REFUSED_SUMMARY = "Your AI connection couldn't answer this message.";
 const BUSY_SUMMARY = "Your AI connection is busy right now.";
+export const AI_SERVICE_UNREACHABLE = "Instafy can't reach its AI service right now.";
 
 // Summaries this module wrote before. A message that is exactly one of these,
 // or of the summaries above, gets the same guidance back (a summary shown
@@ -34,11 +35,11 @@ const LEGACY_SIGN_IN_SUMMARIES = [
   "AI credentials need reconnecting. Reconnect AI credentials, then retry the message.",
 ];
 
-type ProxyEnvelope = { status: number; code: string; sentence: string };
+type ProxyEnvelope = { status: number; code: string; sentence: string; type?: string };
 
 // The proxy's safe envelopes (openai-proxy-server/src/upstream_error.rs) for
-// a sign-in it could not use and for a spent quota. A JSON diagnostic carries
-// the code. Codex's plain diagnostic quotes only the envelope's message
+// a sign-in it could not use and for a limit. A JSON diagnostic carries the
+// code. Codex's plain diagnostic quotes only the envelope's message
 // ("unexpected status 424 Failed Dependency: Upstream credentials could not
 // be refreshed., url: …"), so the proxy's fixed sentence stands in for it.
 const SIGN_IN_PROXY_ENVELOPES: readonly ProxyEnvelope[] = [
@@ -53,10 +54,31 @@ const SIGN_IN_PROXY_ENVELOPES: readonly ProxyEnvelope[] = [
     sentence: "upstream credentials could not be refreshed",
   },
 ];
-const QUOTA_PROXY_ENVELOPE: ProxyEnvelope = {
-  status: 402,
-  code: "upstream_insufficient_quota",
-  sentence: "the upstream provider has no available quota",
+const QUOTA_PROXY_ENVELOPES: readonly ProxyEnvelope[] = [
+  {
+    status: 402,
+    code: "upstream_insufficient_quota",
+    sentence: "the upstream provider has no available quota",
+  },
+  // A ChatGPT plan's limit keeps the provider's type, by which Codex words it
+  // itself in a chat (conversations/runFailurePresentation.ts).
+  {
+    status: 429,
+    type: "usage_limit_reached",
+    code: "upstream_usage_limit_reached",
+    sentence: "the upstream plan usage limit was reached",
+  },
+  {
+    status: 429,
+    type: "usage_not_included",
+    code: "upstream_usage_not_included",
+    sentence: "the upstream plan does not include this usage",
+  },
+];
+const RATE_LIMIT_PROXY_ENVELOPE: ProxyEnvelope = {
+  status: 429,
+  code: "upstream_rate_limit",
+  sentence: "the upstream provider rate limit was reached",
 };
 
 function asRecord(value: unknown): ProxyErrorRecord | null {
@@ -224,7 +246,7 @@ function isProxyEnvelope(
   }
   const upstreamCode = info.upstreamCode?.trim().toLowerCase() ?? "";
   if (upstreamCode) {
-    return info.upstreamType === "upstream_error" && upstreamCode === envelope.code;
+    return info.upstreamType === (envelope.type ?? "upstream_error") && upstreamCode === envelope.code;
   }
   return diagnosticText.toLowerCase().includes(envelope.sentence);
 }
@@ -425,19 +447,56 @@ export function isExpiredCredentialProxyError(content: string): boolean {
 }
 
 /**
- * True when a Test of a saved AI connection failed on its sign-in or key. The
- * controller answers a Test with the proxy's message alone, without the
- * "unexpected status …" Codex puts in front of it in a chat. Nobody else's
- * words come that way, so each status the proxy gives a sign-in it cannot use
- * stands in for the missing one.
+ * The answer to a Test of a saved AI connection as the diagnostic a chat gets
+ * for the same failure. The controller passes on the proxy's message alone,
+ * without the "unexpected status …" Codex puts in front of it in a chat, so the
+ * status of the envelope it belongs to stands in, or that of a failed request.
+ * Null for a message that isn't the proxy's.
  */
-export function isRefusedCredentialTest(message: string): boolean {
+function credentialTestDiagnostic(message: string): string | null {
   if (extractProxyDiagnosticText(message)) {
-    return isExpiredCredentialProxyError(message);
+    return message;
   }
-  return SIGN_IN_PROXY_ENVELOPES.some(({ status }) =>
-    isExpiredCredentialProxyError(`unexpected status ${status}: ${message}`),
+  const lowered = message.trim().toLowerCase();
+  if (!/^(?:the )?upstream |^controller credential lease failed/.test(lowered)) {
+    return null;
+  }
+  const envelope = [...SIGN_IN_PROXY_ENVELOPES, ...QUOTA_PROXY_ENVELOPES, RATE_LIMIT_PROXY_ENVELOPE].find(
+    ({ sentence }) => lowered.includes(sentence),
   );
+  return `unexpected status ${envelope?.status ?? 502}: ${message}`;
+}
+
+/** True when a Test of a saved AI connection failed on its sign-in or key. */
+export function isRefusedCredentialTest(message: string): boolean {
+  const diagnostic = credentialTestDiagnostic(message);
+  return diagnostic !== null && isExpiredCredentialProxyError(diagnostic);
+}
+
+const CREDENTIAL_TEST_FAILURE_MAX_CHARS = 220;
+
+/**
+ * What a failed Test of an AI connection says: a chat's words for the same
+ * failure. A message that isn't the proxy's stays as it is, on one line and
+ * cut to what a row can show.
+ */
+export function describeFailedCredentialTest(raw: string | null | undefined): string | null {
+  const message = raw?.replace(/\s+/g, " ").trim();
+  if (!message) {
+    return null;
+  }
+  const diagnostic = credentialTestDiagnostic(message);
+  const summary = diagnostic === null ? null : formatProxyUpstreamErrorSummary(diagnostic);
+  if (summary) {
+    return summary;
+  }
+  if (/^AI proxy request failed/i.test(message)) {
+    return AI_SERVICE_UNREACHABLE;
+  }
+  const text = message.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() || message;
+  return text.length <= CREDENTIAL_TEST_FAILURE_MAX_CHARS
+    ? text
+    : `${text.slice(0, CREDENTIAL_TEST_FAILURE_MAX_CHARS - 1).trimEnd()}…`;
 }
 
 export function formatProxyUpstreamErrorSummary(content: string): string | null {
@@ -462,7 +521,7 @@ export function resolveProxyUpstreamErrorGuidance(content: string): ProxyUpstrea
 
   if (
     hasUpstreamErrorToken(info, "insufficient_quota") ||
-    isProxyEnvelope(info, diagnosticText, QUOTA_PROXY_ENVELOPE)
+    QUOTA_PROXY_ENVELOPES.some((envelope) => isProxyEnvelope(info, diagnosticText, envelope))
   ) {
     return buildQuotaGuidance();
   }

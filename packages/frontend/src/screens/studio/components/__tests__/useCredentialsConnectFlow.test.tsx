@@ -104,8 +104,6 @@ describe("useCredentialsConnectFlow API-key verification", () => {
             loadCredentials,
             notifyAiConfigChanged,
             showStatus,
-            formatCredentialTestFailureMessage: (raw) =>
-              raw ? `Readable: ${raw}` : null,
           }}
         />,
       );
@@ -158,7 +156,7 @@ describe("useCredentialsConnectFlow API-key verification", () => {
     expect(loadCredentials).not.toHaveBeenCalled();
     expect(notifyAiConfigChanged).not.toHaveBeenCalled();
     expect(showStatus).toHaveBeenLastCalledWith(
-      "Readable: provider unavailable",
+      "provider unavailable",
       "error",
       6500,
     );
@@ -168,11 +166,11 @@ describe("useCredentialsConnectFlow API-key verification", () => {
     );
   });
 
-  it("does not advance when the provider rejects the saved key", async () => {
+  it("does not advance when the saved key has no quota left, and says so in a chat's words", async () => {
     controllerMocks.test.mockResolvedValue({
       success: true,
       ok: false,
-      output: "invalid API key",
+      output: "The upstream provider has no available quota.",
     });
 
     let connected = true;
@@ -186,7 +184,7 @@ describe("useCredentialsConnectFlow API-key verification", () => {
     expect(loadCredentials).not.toHaveBeenCalled();
     expect(notifyAiConfigChanged).not.toHaveBeenCalled();
     expect(showStatus).toHaveBeenLastCalledWith(
-      "Credential verification failed: Readable: invalid API key",
+      "Credential verification failed: Your AI account has reached its limit.",
       "error",
       7000,
     );
@@ -279,7 +277,6 @@ describe("useCredentialsConnectFlow replace ordering", () => {
             loadCredentials: vi.fn().mockResolvedValue(undefined),
             notifyAiConfigChanged: vi.fn(),
             showStatus,
-            formatCredentialTestFailureMessage: (raw) => (raw ? `Readable: ${raw}` : null),
             isCredentialDefault: isDefault as unknown as (id: string) => boolean,
           }}
         />,
@@ -449,7 +446,6 @@ describe("useCredentialsConnectFlow default choice", () => {
             loadCredentials: vi.fn().mockResolvedValue(undefined),
             notifyAiConfigChanged: vi.fn(),
             showStatus: vi.fn(),
-            formatCredentialTestFailureMessage: (raw) => raw ?? null,
             newConnectionDefault,
           }}
         />,
@@ -614,7 +610,6 @@ describe("useCredentialsConnectFlow Sign in again", () => {
             loadCredentials: vi.fn().mockResolvedValue(undefined),
             notifyAiConfigChanged: vi.fn(),
             showStatus,
-            formatCredentialTestFailureMessage: (raw) => raw ?? null,
             isCredentialDefault: () => true,
             newConnectionDefault: () => undefined,
           }}
@@ -751,7 +746,6 @@ describe("useCredentialsConnectFlow names", () => {
             loadCredentials: vi.fn().mockResolvedValue(undefined),
             notifyAiConfigChanged: vi.fn(),
             showStatus,
-            formatCredentialTestFailureMessage: (raw) => raw ?? null,
             isCredentialDefault: () => false,
           }}
         />,
@@ -803,7 +797,6 @@ describe("useCredentialsConnectFlow names", () => {
           loadCredentials: vi.fn().mockResolvedValue(undefined),
           notifyAiConfigChanged: vi.fn(),
           showStatus,
-          formatCredentialTestFailureMessage: (raw) => raw ?? null,
         }}
       />,
     ));

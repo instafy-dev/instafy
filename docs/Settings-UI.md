@@ -290,8 +290,10 @@ menus contain actions only, including Replace. Selecting Test closes the menu an
 returns focus to its trigger. Testing progress and results stay in the connection row;
 failure guidance wraps instead of relying on a hover tooltip. A sign-in or key that no
 longer works reads "Needs reconnect" and says what the row's own button does about it
-(sign in again, reconnect or replace), never the server's text. The Default badge also
-belongs to the row, rather than a disabled menu item.
+(sign in again, reconnect or replace), never the server's text. Any other failure of the
+AI service reads as it does in a chat (`describeFailedCredentialTest`), also when a new
+key fails its check. The Default badge also belongs to the row, rather than a disabled
+menu item.
 
 New-chat, recent-space, organization-context and compact-header action popovers also
 use the menu preset. They retain their content-specific widths and navigation behavior;
