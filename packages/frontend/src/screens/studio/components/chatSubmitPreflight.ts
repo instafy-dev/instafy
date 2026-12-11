@@ -87,7 +87,13 @@ type RunChatSubmitPreflightParams = {
   showCredentialsGate: () => void;
   showStatus: ShowStatus;
   targetAgentHandles: string[];
-  targetsOverlapActiveRuns: (targetAgentHandles: string[]) => boolean;
+  /**
+   * Whether a message to these agents waits whole in the send queue while a
+   * turn runs, rather than going out now: every agent it names is at work,
+   * or a message queued before it names one of them
+   * (composerSendMode messageWaitsForBusyAgents, D61).
+   */
+  targetsWaitForBusyAgents: (targetAgentHandles: string[]) => boolean;
   trimmed: string;
 };
 
@@ -128,7 +134,7 @@ async function tryHandleInviteCommand({
   | "sendingAttachment"
   | "showCredentialsGate"
   | "targetAgentHandles"
-  | "targetsOverlapActiveRuns"
+  | "targetsWaitForBusyAgents"
   | "trimmed"
   | "clearQueuedComposerDraft"
 > & {
@@ -264,7 +270,7 @@ async function tryHandleGithubRepoImport({
   | "sendingAttachment"
   | "showCredentialsGate"
   | "targetAgentHandles"
-  | "targetsOverlapActiveRuns"
+  | "targetsWaitForBusyAgents"
   | "trimmed"
   | "clearQueuedComposerDraft"
   | "consumeBrowserComposerTarget"
@@ -512,13 +518,15 @@ export async function runChatSubmitPreflight(
     }
     if (
       params.sendingAttachment ||
-      params.targetsOverlapActiveRuns(params.targetAgentHandles)
+      params.targetsWaitForBusyAgents(params.targetAgentHandles)
     ) {
       // Prefer the controller's durable send queue: it survives reloads and the
       // controller auto-dispatches entries once the target agents go idle. The
       // localStorage queue stays as fallback when the controller client is
       // unavailable. Attachment sends stay local so ordering with the in-flight
-      // upload is preserved.
+      // upload is preserved. A message that also names an idle agent is not
+      // held: it goes out below, and each busy agent's part waits for that
+      // agent's turn (docs/Local-Engine-Turns.md 11.22, D61).
       const queuedToServer =
         !params.sendingAttachment && params.queueMessageToServer
           ? await params.queueMessageToServer()

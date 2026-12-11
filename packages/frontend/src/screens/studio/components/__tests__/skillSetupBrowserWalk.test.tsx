@@ -137,6 +137,7 @@ function submitOptions(overrides: Partial<SubmitOptions>): SubmitOptions {
     shouldAutoScrollRef: { current: false },
     submitSendIntent: vi.fn(async () => true),
     targetsOverlapActiveRuns: vi.fn(() => false),
+    targetsWaitForBusyAgents: vi.fn(() => false),
     ...overrides,
   };
 }

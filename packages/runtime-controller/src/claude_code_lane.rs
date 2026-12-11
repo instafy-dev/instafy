@@ -687,7 +687,13 @@ pub(crate) fn skipped_run_metadata() -> JsonValue {
 /// Whether a lane turn of `person`'s waits in `conversation_id`, queued for
 /// their computer: an automation whose thread holds one of its owner's skips
 /// its due run rather than pile another up behind it (11.7). A teammate's
-/// waiting turn there never makes it skip.
+/// waiting turn there never makes it skip. Nor does one that a turn of another
+/// message holds up, as it does a busy agent's part and the later turns of the
+/// same message that wait for that part, also through one between them
+/// (11.22, D61): none waits for the computer yet, and a due run goes while a
+/// turn runs. A turn that waits only for turns of its own message still
+/// counts, so an automation whose agents take turns starts no new run behind
+/// one that waits.
 pub(crate) async fn a_turn_waits_in(
     state: &AppState,
     conversation_id: &Uuid,
@@ -704,6 +710,21 @@ pub(crate) async fn a_turn_waits_in(
                     and engine is not null
                     and status = 'queued'
                     and (payload ->> 'user_id') = $2
+                    and not exists (
+                        with recursive ahead(id) as (
+                            select unnest(agent_jobs.after_job_ids)
+                            union
+                            select unnest(waiting.after_job_ids)
+                              from ahead
+                              join agent_jobs waiting on waiting.id = ahead.id
+                             where waiting.status = 'queued'
+                        )
+                        select 1
+                          from ahead
+                          join agent_jobs earlier on earlier.id = ahead.id
+                         where earlier.status in ('queued', 'leased')
+                           and earlier.prompt_id is distinct from agent_jobs.prompt_id
+                    )
              )",
             &[conversation_id, &person.to_string()],
         )
@@ -1342,14 +1363,17 @@ pub(crate) fn stamp_failure(map: &mut JsonMap<String, JsonValue>, code: &str, lo
 /// (docs/Local-Engine-Turns.md 2.7, 11.9, 11.19): that of the latest lane
 /// job, of those that saved a lane-shaped one, in `conversation_id` of
 /// `project_id`, for `agent_id`, of `person` (`payload.user_id`) and on
-/// `login`, the Claude Code login the next turn's job expects (its first),
-/// whichever computer ran it. A session lives in one login's folder, so
-/// another login never resumes it, and a turn whose job names no login has
-/// none to resume. A job that saved none, such as a stopped turn or one a
-/// sweep or runtime stop failed, is passed over. None when there is no such
-/// job, or when its state is the reset: the next turn then starts a new
-/// session. The runtime resumes the session where its computer holds it, and
-/// starts a new one in the same turn where it does not.
+/// `login`, whichever computer ran it. `login` is the Claude Code login the
+/// next turn's job expects (its first) or, for a turn that waited for others
+/// and is read for again as it is leased
+/// ([`crate::message_turns::resume_after_waiting`]), the one its lease took.
+/// A session lives in one login's folder, so another login never resumes it,
+/// and a turn whose job names no login has none to resume. A job that saved
+/// none, such as a stopped turn or one a sweep or runtime stop failed, is
+/// passed over. None when there is no such job, or when its state is the
+/// reset: the next turn then starts a new session. The runtime resumes the
+/// session where its computer holds it, and starts a new one in the same turn
+/// where it does not.
 pub(crate) async fn load_session(
     transaction: &Transaction<'_>,
     project_id: &Uuid,

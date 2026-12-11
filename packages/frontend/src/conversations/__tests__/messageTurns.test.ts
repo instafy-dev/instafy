@@ -39,6 +39,22 @@ describe("earlierTurnWaitingLine", () => {
     ).toBe("Waiting for @a to finish…");
   });
 
+  it("says a turn waits for its own agent's earlier turn, when the message found that agent busy", () => {
+    const busyAgentsPart = {
+      status: "queued" as const,
+      metadata: {
+        agent: { handle: "@Claudy" },
+        [MESSAGE_TURNS_KEY]: { version: 1, after: [{ runId: FIRST, agent: "claudy" }, { runId: SECOND, agent: "codey" }] },
+      },
+    };
+    expect(
+      earlierTurnWaitingLine(busyAgentsPart, { [FIRST]: { status: "in_progress" }, [SECOND]: { status: "success" } }),
+    ).toBe("Waiting for @claudy's earlier turn to finish…");
+    expect(
+      earlierTurnWaitingLine(busyAgentsPart, { [FIRST]: { status: "success" }, [SECOND]: { status: "in_progress" } }),
+    ).toBe("Waiting for @codey to finish…");
+  });
+
   it("says nothing once every earlier turn has ended, so the turn reads what it otherwise would", () => {
     for (const status of ["success", "failed", "canceled", "merged"] as const) {
       expect(earlierTurnWaitingLine(waitingRun(), { [FIRST]: { status } })).toBeNull();

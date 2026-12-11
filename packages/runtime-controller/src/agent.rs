@@ -1367,7 +1367,7 @@ pub(crate) async fn agent_lease(
         // Which chat made each of the space's pages, as of this lease: the
         // runtime holds another chat's page for the turn from it. A
         // local-engine turn gets no pages, as it gets no attachment URLs
-        // below: its lease adds nothing to its payload.
+        // below.
         let mut leased: Vec<crate::previews::LeasedPages<'_>> = jobs
             .iter_mut()
             .filter(|job| job.engine.is_none())
@@ -5247,8 +5247,9 @@ pub(crate) async fn lease_next_agent_job(
                 ", crate::claude_code_lane::lane_job_login!(), "
                 where aj.project_id = $1
                   and status = 'queued'
-                  -- One of the agents a message names takes its turn once the
-                  -- turn of the agent named before it has ended
+                  -- A turn that waits for earlier ones goes once they have
+                  -- all ended: those of the agents its message names before
+                  -- it, and its own agent's when the message found it busy
                   -- (`message_turns`, docs/Local-Engine-Turns.md 11.22).
                   and not ", crate::message_turns::waits_for_an_earlier_turn!("aj"), "
                   -- A job whose person's own AI connection is gone never
@@ -5579,9 +5580,15 @@ pub(crate) async fn lease_next_agent_job(
     })?;
     // A local-engine turn (crate::claude_code_lane): its person's own Claude
     // Code runs their recorded message alone, so its lease adds nothing to
-    // the payload dispatch built.
+    // the payload dispatch built, but the session to resume when the turn
+    // waited for others (next).
     let engine: Option<String> = row.get("engine");
     let mut payload: JsonValue = row.get("payload");
+    // A turn that waited for others, on any engine, resumes the session or
+    // thread those left, which dispatch read before they ended. The stored
+    // payload, and the payload of a turn that waited for none, stay as
+    // dispatch built them.
+    crate::message_turns::resume_after_waiting(transaction, project_id, &row, &mut payload).await?;
     // A granted turn's grants, and when its person asked (job_trigger.rs).
     let grant_ids: Vec<Uuid> = row
         .try_get::<_, Option<Vec<Uuid>>>("grant_ids")

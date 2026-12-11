@@ -6,7 +6,10 @@ import { describe, expect, it } from "vitest";
 // repository and fails only in the composed application. This test pins the
 // runtime surface those callers rely on.
 describe("feature-api/controller runtime surface", () => {
-  it("exports the controller client and project provider helpers", async () => {
+  // The import loads the controller client cold, as those callers do: about
+  // 4 seconds on a busy machine, and past vitest's 5-second default in a full
+  // run there.
+  it("exports the controller client and project provider helpers", { timeout: 30_000 }, async () => {
     const namespace = await import("../controller");
     expect(typeof namespace.controllerClient).toBe("object");
     expect(typeof namespace.getProjectIntegrationByProvider).toBe("function");

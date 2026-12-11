@@ -388,10 +388,12 @@ import { ControllerApiError } from "../../../services/runtimeController/core";
 import { normalizeChatMessageStashEnvelope } from "./chatMessageStashEnvelope";
 import { describeSendIntentError } from "./sendIntentErrorMessage";
 import {
+  messageWaitsForBusyAgents,
   requireExpectedJobForSteer,
   resolveComposerPrimaryActionMode,
   resolveExpectedSteerJobId,
   resolveSteerableComposerRuns,
+  resolveSteerTargetRun,
   runTakesSteering,
 } from "./composerSendMode";
 import {
@@ -3317,25 +3319,24 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     activeAgentHandles: steerableActiveConversationRunAgentHandles,
   });
   const composerHasActiveMatchingAgent = candidateComposerPrimaryActionMode === "steer";
-  const expectedSteerRun = useMemo(() => {
-    if (!composerHasActiveMatchingAgent) {
-      return null;
-    }
-    const matchingRuns = steeringActiveConversationRuns.filter((run) => {
-      if (steerableActiveConversationRunAgentHandles.size === 0) {
-        return true;
-      }
-      const metadata = run.metadata && isRecord(run.metadata) ? run.metadata : null;
-      const identity = extractAgentIdentityFromMetadata(metadata);
-      return Boolean(identity && composerTargetAgentHandles.includes(identity.handle));
-    });
-    return matchingRuns.length === 1 ? matchingRuns[0] : null;
-  }, [
-    composerHasActiveMatchingAgent,
-    composerTargetAgentHandles,
-    steerableActiveConversationRunAgentHandles,
-    steeringActiveConversationRuns,
-  ]);
+  const expectedSteerRun = useMemo(
+    () =>
+      composerHasActiveMatchingAgent
+        ? resolveSteerTargetRun({
+            steeringRuns: steeringActiveConversationRuns,
+            targetAgentHandles: composerTargetAgentHandles,
+            steerableAgentHandles: steerableActiveConversationRunAgentHandles,
+            runs,
+          })
+        : null,
+    [
+      composerHasActiveMatchingAgent,
+      composerTargetAgentHandles,
+      runs,
+      steerableActiveConversationRunAgentHandles,
+      steeringActiveConversationRuns,
+    ],
+  );
   const expectedActiveJobId = resolveExpectedSteerJobId(expectedSteerRun, messages);
   // True steering is an exact-job CAS. If older run metadata cannot identify
   // that job unambiguously, fall back to ordinary Send/Queue behavior rather
@@ -4706,6 +4707,37 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     [activeConversationRunAgentHandles, isAssistantTyping],
   );
 
+  // The agents a message still queued names: a new message to one of them
+  // waits behind it rather than going ahead (messageWaitsForBusyAgents). A
+  // failed entry holds no agent.
+  const queuedAgentHandles = useMemo(() => {
+    const handles = new Set<string>();
+    for (const item of combinedChatSendQueue) {
+      if (isServerQueuedChatSendItem(item) && item.status !== "queued") {
+        continue;
+      }
+      const targets =
+        item.targetAgentHandles.length > 0
+          ? item.targetAgentHandles
+          : resolvePromptAgentTargets(item.message, { useSticky: false }).targetHandles;
+      for (const handle of targets) {
+        handles.add(handle);
+      }
+    }
+    return handles;
+  }, [combinedChatSendQueue, resolvePromptAgentTargets]);
+
+  const targetsWaitForBusyAgents = useCallback(
+    (targetAgentHandles: string[]) =>
+      messageWaitsForBusyAgents({
+        isAssistantActive: isAssistantTyping,
+        targetAgentHandles,
+        activeAgentHandles: activeConversationRunAgentHandles,
+        queuedAgentHandles,
+      }),
+    [activeConversationRunAgentHandles, isAssistantTyping, queuedAgentHandles],
+  );
+
   const submitSendIntent = useCallback(
     async ({
       mode,
@@ -4870,6 +4902,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     skillSetupConversation,
     submitSendIntent,
     targetsOverlapActiveRuns,
+    targetsWaitForBusyAgents,
   });
   submitMessageRef.current = submitMessage;
 
