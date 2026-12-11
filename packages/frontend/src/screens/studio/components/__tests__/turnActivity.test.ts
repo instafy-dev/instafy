@@ -867,6 +867,27 @@ describe("a step its turn ended before", () => {
     expect(summarize([...turn, note("Retrying: stream disconnected")], "running").live).toBe("Thinking…");
   });
 
+  // The tip's Stop at the save: the row read "Stopped" at once, and its change
+  // came 45.8 s later, when the save that ran on landed. Until something says
+  // the save ended, the stopped turn says when its save began.
+  it("says a turn stopped at its save is still saving, until the save ends or its change comes", () => {
+    const edit = step("file_change", null, { paths: ["sites/tip/index.html"] });
+    const started = saveStatus("started");
+    const stopped = summarize([edit, started, saveStatus("applying")], "cancelled");
+    expect(stopped.summary).toBe("Stopped · edited a file");
+    expect(stopped.stopped).toBe(true);
+    expect(stopped.savingSince).toBe(started.timestamp);
+    // The save's own outcome, or the stopped turn's report of its change, ends it.
+    expect(summarize([edit, started, saveStatus("completed")], "cancelled").savingSince).toBeUndefined();
+    expect(summarize([edit, started, step("file_change", null, { paths: ["sites/tip/index.html"] })], "cancelled").savingSince).toBeUndefined();
+    // A turn stopped before its save, and one that saved and then went on, say nothing of it.
+    expect(summarize([edit], "cancelled").savingSince).toBeUndefined();
+    expect(summarize([edit, started, saveStatus("completed"), command(ADD_POINT)], "cancelled").savingSince).toBeUndefined();
+    // A turn that ended by itself has its reply after its save.
+    expect(summarize([edit, started], "completed").savingSince).toBeUndefined();
+    expect(summarize([edit, started], "running").savingSince).toBeUndefined();
+  });
+
   it("keeps saying Saving your changes through a stored save's own statuses", () => {
     // A map's build turn as the chat stored it, mapped as Studio maps it.
     const rows = (storedChats as unknown as Record<string, Array<Omit<ControllerConversationMessage, "conversationId" | "projectId" | "sessionId" | "promptId">>>).seville

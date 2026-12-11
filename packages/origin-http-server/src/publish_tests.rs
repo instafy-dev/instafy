@@ -4622,6 +4622,294 @@ async fn sync_route_reports_conflicts_refusals_and_refresh() {
     server.abort();
 }
 
+/// A single-tenant origin behind a stub controller, as a turn's runtime saves
+/// to it: `writer` is an fs.write token under one workspace lease, `other`
+/// one under another lease. `state` is the state its routes share.
+struct SaveOrigin {
+    controller: StubController,
+    base: String,
+    server: tokio::task::JoinHandle<()>,
+    state: crate::routes::AppState,
+    writer: String,
+    other: String,
+}
+
+impl SaveOrigin {
+    async fn start(sc: &Scenario) -> Self {
+        let lease_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let runtime_id = Uuid::new_v4();
+        let controller =
+            StubController::start(sc.config.project_id, lease_id, user_id, runtime_id).await;
+        let mut config = sc.config.clone();
+        config.skip_auth = false;
+        config.controller_base_url = Url::parse(&controller.base).unwrap();
+        config.jwks_url =
+            Url::parse(&format!("{}/.well-known/jwks.json", controller.base)).unwrap();
+        config.controller_internal_token = Some(MACHINE_TOKEN.to_string());
+        let writer = controller.origin_token(&config, lease_id, user_id, runtime_id);
+        let other = controller.origin_token(&config, Uuid::new_v4(), user_id, runtime_id);
+        let client = reqwest::Client::new();
+        let config = std::sync::Arc::new(config);
+        let validator = crate::auth::TokenValidator::new(client.clone(), config.jwks_url.clone());
+        let state = crate::routes::AppState::new(config, validator, client, sc.ws.clone(), None)
+            .expect("app state");
+        let app = crate::routes::router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        Self {
+            controller,
+            base,
+            server,
+            state,
+            writer,
+            other,
+        }
+    }
+
+    /// `POST /git/sync` with `body`, as `token`'s holder: its status and body.
+    async fn sync(
+        &self,
+        client: &reqwest::Client,
+        token: &str,
+        body: serde_json::Value,
+    ) -> (reqwest::StatusCode, serde_json::Value) {
+        let response = client
+            .post(format!("{}/git/sync", self.base))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        (
+            status,
+            response.json().await.unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    /// `/git/sync/status` for the save `save_id`, as `token`'s holder asks
+    /// it: its status and body.
+    async fn answer_again(
+        &self,
+        client: &reqwest::Client,
+        token: &str,
+        save_id: &str,
+    ) -> (reqwest::StatusCode, serde_json::Value) {
+        let response = client
+            .post(format!("{}/git/sync/status", self.base))
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "saveId": save_id }))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        (
+            status,
+            response.json().await.unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    fn stop(self) {
+        self.server.abort();
+        self.controller.server.abort();
+    }
+}
+
+/// A caller that stopped waiting for a save (a turn's runtime, under load)
+/// asks for its answer again: `/git/sync/status` answers as that save did, a
+/// save that kept nothing on `main` included, and gives another lease's
+/// caller nothing. Asking changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saves_answer_is_given_again_to_its_own_lease_only() {
+    let sc = Scenario::new(Options::default());
+    let origin = SaveOrigin::start(&sc).await;
+    let client = reqwest::Client::new();
+
+    let (status, body) = origin
+        .answer_again(&client, &origin.writer, "notes-save")
+        .await;
+    assert_eq!(status, reqwest::StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], crate::routes::NO_SYNC_ANSWER_CODE, "{body}");
+
+    sc.write("notes.md", b"saved\n");
+    let (status, saved) = origin
+        .sync(
+            &client,
+            &origin.writer,
+            serde_json::json!({
+                "paths": ["notes.md"],
+                "message": "Save the notes",
+                "saveId": "notes-save",
+            }),
+        )
+        .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{saved}");
+    assert_eq!(saved["gitSyncStatus"], "published", "{saved}");
+    let main = sc.main();
+    let (status, again) = origin
+        .answer_again(&client, &origin.writer, "notes-save")
+        .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{again}");
+    assert_eq!(again, saved);
+    assert_eq!(sc.main(), main, "asking published nothing");
+    let (status, body) = origin
+        .answer_again(&client, &origin.other, "notes-save")
+        .await;
+    assert_ne!(status, reqwest::StatusCode::OK, "{body}");
+    assert!(body.get("rev").is_none(), "{body}");
+
+    let hook = sc.remote.join("hooks").join("pre-receive");
+    install_script(&hook, "#!/bin/sh\necho 'closed' >&2\nexit 1\n");
+    sc.write("x.rs", b"fn x() {}\n");
+    let (status, refused) = origin
+        .sync(
+            &client,
+            &origin.writer,
+            serde_json::json!({ "paths": ["x.rs"], "saveId": "code-save" }),
+        )
+        .await;
+    assert_eq!(status, reqwest::StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["code"], "not_saved", "{refused}");
+    fs::remove_file(&hook).unwrap();
+    let (status, again) = origin
+        .answer_again(&client, &origin.writer, "code-save")
+        .await;
+    assert_eq!(status, reqwest::StatusCode::CONFLICT, "{again}");
+    assert_eq!(again, refused);
+    assert!(sc.remote_file("x.rs").is_none(), "asking published nothing");
+    // Each save keeps its own answer.
+    let (status, again) = origin
+        .answer_again(&client, &origin.writer, "notes-save")
+        .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{again}");
+    assert_eq!(again, saved);
+    origin.stop();
+}
+
+/// A save whose caller gave up before its publish began (here it waits for
+/// its git credential) published nothing, and asking for its answer says so:
+/// never what an earlier save or refresh under the same lease answered, which
+/// a job that saves again under a renewed lease would otherwise read as its
+/// own (saved, at another save's version).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_given_up_before_its_publish_has_no_answer_of_another() {
+    let sc = Scenario::new(Options::default());
+    let origin = SaveOrigin::start(&sc).await;
+    let client = reqwest::Client::new();
+
+    sc.write("notes.md", b"saved\n");
+    let (status, first) = origin
+        .sync(
+            &client,
+            &origin.writer,
+            serde_json::json!({ "paths": ["notes.md"], "saveId": "first-save" }),
+        )
+        .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{first}");
+    let (status, refreshed) = origin
+        .sync(
+            &client,
+            &origin.writer,
+            serde_json::json!({ "mode": "refresh" }),
+        )
+        .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{refreshed}");
+
+    *origin.controller.git_write_delay.lock().unwrap() = Some(Duration::from_secs(3));
+    sc.write("page.html", b"<p>later</p>\n");
+    let main = sc.main();
+    let gave_up = client
+        .post(format!("{}/git/sync", origin.base))
+        .bearer_auth(&origin.writer)
+        .json(&serde_json::json!({ "paths": ["page.html"], "saveId": "later-save" }))
+        .timeout(Duration::from_secs(1))
+        .send()
+        .await;
+    assert!(
+        gave_up.as_ref().is_err_and(reqwest::Error::is_timeout),
+        "{gave_up:?}"
+    );
+    // Past the credential's wait: a publish that still ran would be done.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+
+    let (status, body) = origin
+        .answer_again(&client, &origin.writer, "later-save")
+        .await;
+    assert_eq!(status, reqwest::StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], crate::routes::NO_SYNC_ANSWER_CODE, "{body}");
+    assert_eq!(
+        sc.main(),
+        main,
+        "the save that was given up published nothing"
+    );
+    assert!(sc.remote_file("page.html").is_none());
+    let (status, again) = origin
+        .answer_again(&client, &origin.writer, "first-save")
+        .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{again}");
+    assert_eq!(again, first);
+    origin.stop();
+}
+
+/// A save still publishing when its caller gave up is waited for, and its
+/// own answer comes as it ends. Once a save has answered, asking again
+/// answers at once, also while something else (another save, an apply)
+/// holds the workspace for longer than the asker waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saves_answer_waits_for_that_save_alone() {
+    let sc = Scenario::new(Options::default());
+    let origin = SaveOrigin::start(&sc).await;
+    let client = reqwest::Client::new();
+
+    let hook = sc.remote.join("hooks").join("pre-receive");
+    install_script(&hook, "#!/bin/sh\nsleep 3\nexit 0\n");
+    sc.write("notes.md", b"slow\n");
+    let gave_up = client
+        .post(format!("{}/git/sync", origin.base))
+        .bearer_auth(&origin.writer)
+        .json(&serde_json::json!({ "paths": ["notes.md"], "saveId": "slow-save" }))
+        .timeout(Duration::from_secs(1))
+        .send()
+        .await;
+    assert!(
+        gave_up.as_ref().is_err_and(reqwest::Error::is_timeout),
+        "{gave_up:?}"
+    );
+    let (status, answered) = origin
+        .answer_again(&client, &origin.writer, "slow-save")
+        .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{answered}");
+    assert_eq!(answered["gitSyncStatus"], "published", "{answered}");
+    assert_eq!(answered["rev"], sc.main(), "{answered}");
+    assert_eq!(sc.remote_file("notes.md").as_deref(), Some("slow\n"));
+    fs::remove_file(&hook).unwrap();
+
+    let held = crate::routes::project_apply_lock(&origin.state, sc.config.project_id).await;
+    let _held = held.lock_owned().await;
+    let asked = Instant::now();
+    let response = client
+        .post(format!("{}/git/sync/status", origin.base))
+        .bearer_auth(&origin.writer)
+        .json(&serde_json::json!({ "saveId": "slow-save" }))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .expect("an answer while another holds the workspace");
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let again: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(again, answered);
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        asked.elapsed()
+    );
+    origin.stop();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn revert_route_reverts_through_the_publish() {
     let sc = Scenario::new(Options::default());

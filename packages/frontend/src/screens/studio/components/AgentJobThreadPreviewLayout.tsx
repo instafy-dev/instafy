@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useMemo } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useState } from "react";
 import type { CSSProperties, ComponentType, MouseEvent, MutableRefObject } from "react";
 import {
   Activity,
@@ -342,6 +342,47 @@ export type AgentJobThreadPreviewLayoutProps = {
   MessageContent: ComponentType<MessageContentProps>;
   ChatFileChangeList: ComponentType<ChatFileChangeListProps>;
 };
+
+/**
+ * The most a stopped turn's change line reads "Saving…": longer than a save
+ * takes (its apply, its sync and the wait for the sync's answer), so a save
+ * whose machine went away never keeps it. It counts from the save's start,
+ * which comes before the Stop, and the controller takes the stopped turn's
+ * report for as long after the Stop, so the line never waits for a report
+ * that can no longer come.
+ */
+export const STOPPED_TURN_SAVING_MAX_MS = 5 * 60 * 1000;
+
+/**
+ * The change line of a turn stopped while it saved its change: the save runs
+ * on, and the line reads "Saving…" until its change comes, which takes this
+ * line's place. The line above it already reads "Stopped".
+ */
+function StoppedTurnSaving({ since }: { since: number }) {
+  const until = since + STOPPED_TURN_SAVING_MAX_MS;
+  const [shown, setShown] = useState(() => Date.now() < until);
+  useEffect(() => {
+    const wait = until - Date.now();
+    setShown(wait > 0);
+    if (wait <= 0) {
+      return;
+    }
+    const timer = window.setTimeout(() => setShown(false), wait);
+    return () => window.clearTimeout(timer);
+  }, [until]);
+  if (!shown) {
+    return null;
+  }
+  return (
+    <div className="relative pt-1" role="status" data-testid="turn-change-saving">
+      <Text as="p" variant="caption" tone="muted" className="flex h-5 min-w-0 items-center leading-5">
+        <span className="instafy-status-sweep min-w-0 truncate" data-sweep-text="Saving…">
+          Saving…
+        </span>
+      </Text>
+    </div>
+  );
+}
 
 export function AgentJobThreadPreviewLayout({
   message,
@@ -1075,6 +1116,8 @@ export function AgentJobThreadPreviewLayout({
               />
             </div>
           </div>
+        ) : isCompleted && activity.stopped && activity.savingSince !== undefined ? (
+          <StoppedTurnSaving since={activity.savingSince} />
         ) : null}
         {shownReplyNotes.length > 0 ? (
           // What the turn's runtime says about the turn itself, such as

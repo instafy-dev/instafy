@@ -285,6 +285,7 @@ import { useChatSendQueueActions } from "./useChatSendQueueActions";
 import { useChatSendQueuePresentation } from "./useChatSendQueuePresentation";
 import { useStalledWorkspaceStart } from "./useStalledWorkspaceStart";
 import { useStoppedTurnNotice } from "./useStoppedTurnNotice";
+import { useWaitingForAnotherChat } from "./useWaitingForAnotherChat";
 import {
   isServerQueuedChatSendItem,
   useChatServerSendQueue,
@@ -3651,6 +3652,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         runMetadata={activeConversationRun?.metadata ?? null}
       />
     ) : null;
+  // A turn queued for a few seconds while another chat's turn is at work says
+  // that it waits for it.
+  const waitingForAnotherChat = useWaitingForAnotherChat(activeConversationRun, runs);
   const waitingActivityCopy = resolveAgentWaitingActivityCopy({
     displayNames: hasMultipleTypingAgents
       ? typingAgents.map((agent) => agent.displayName)
@@ -3664,6 +3668,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       waitingRunIds: runtimeLimitRunIds,
     }),
     turnEngineStartingLine: typingTurnEngineStartingLine,
+    waitingForAnotherChat,
   });
   // The row before a turn's first step, which the turn's own line takes over
   // from: one "Starting…" from the send until then, however long it takes.

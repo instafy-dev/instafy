@@ -49,6 +49,8 @@ import { earlierTurnWaitingLine } from "../../../conversations/messageTurns";
 import { readTurnReplyDraft } from "../../../conversations/replyDrafts";
 import { useRunFailureRetry } from "./RunFailureNotice";
 import { isRecord } from "../../../utils/isRecord";
+import { WAITING_FOR_ANOTHER_CHAT_LINE } from "./runtimeAlertPresentation";
+import { useWaitingForAnotherChat } from "./useWaitingForAnotherChat";
 
 const CHAT_SPINE_GUTTER_PX = 26;
 // Steps are the activity line's and Details'; they are never update rows.
@@ -726,13 +728,21 @@ export function useAgentJobThreadPreviewState({
   const { workspaceStarting } = useContext(ChatRuntimeActivityContext);
   const owningConversationMessages = owningConversation?.messages;
   const turnEngineOwnerOf = useRunFailureRetry()?.turnEngineOwnerOf;
+  const turnRun = useMemo(
+    () =>
+      turnStarting && jobId
+        ? Object.values(runs ?? {}).find((candidate) => runMatchesThreadJobId(candidate, jobId)) ?? null
+        : null,
+    [jobId, runs, turnStarting],
+  );
+  // A turn queued for a few seconds while another chat's turn is at work, on
+  // a machine that needs no start, says that it waits for it.
+  const waitingForAnotherChat = useWaitingForAnotherChat(turnRun, runs) && !workspaceStarting;
   const startingLine = useMemo(() => {
     if (!turnStarting) {
       return null;
     }
-    const run = jobId
-      ? Object.values(runs ?? {}).find((candidate) => runMatchesThreadJobId(candidate, jobId)) ?? null
-      : null;
+    const run = turnRun;
     // A turn that waits for an earlier one, of an agent its message names
     // before it or of its own agent, says so, whatever AI it uses
     // (docs/Local-Engine-Turns.md 11.22).
@@ -747,22 +757,25 @@ export function useAgentJobThreadPreviewState({
           failureMessage: firstMessage,
         })
       : null;
-    return turnEngineStartingLine({
-      runMetadata: run?.metadata ?? null,
-      runStatus: run?.status ?? null,
-      promptMetadata: prompt?.metadata ?? null,
-      owner: firstMessage ? turnEngineOwnerOf?.(firstMessage) ?? null : null,
-      runtimes: runtimeStatuses,
-    });
+    return (
+      turnEngineStartingLine({
+        runMetadata: run?.metadata ?? null,
+        runStatus: run?.status ?? null,
+        promptMetadata: prompt?.metadata ?? null,
+        owner: firstMessage ? turnEngineOwnerOf?.(firstMessage) ?? null : null,
+        runtimes: runtimeStatuses,
+      }) ?? (waitingForAnotherChat ? WAITING_FOR_ANOTHER_CHAT_LINE : null)
+    );
   }, [
-    jobId,
     owningConversationMessages,
     runMessages,
     runs,
     runtimeStatuses,
     threadMessages,
     turnEngineOwnerOf,
+    turnRun,
     turnStarting,
+    waitingForAnotherChat,
   ]);
   const activity = useMemo(() => {
     const options = {

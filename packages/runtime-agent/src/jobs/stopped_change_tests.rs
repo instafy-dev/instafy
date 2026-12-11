@@ -393,6 +393,7 @@ fn saved(paths: &[&str]) -> CommitToOriginResult {
         git_sync_error: None,
         save: SaveReport::default(),
         paths: paths.iter().map(|path| path.to_string()).collect(),
+        unfinished: false,
     }
 }
 

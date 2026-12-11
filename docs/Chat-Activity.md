@@ -20,7 +20,7 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
 
 | Turn | Line |
 |---|---|
-| From the send until the turn's first step | `Thinking…`, however long that takes: the turn waiting behind another, the model reasoning before its first step, the runtime retrying its request, and a turn Instafy resent by itself all read the same. Only while the space's machine has to start first (it stopped after five idle minutes, a deploy replaced it, or it never ran) does the line say `Starting…`, until the model begins (`resolveWorkspaceStarting`, `ChatRuntimeActivityContext`). The page knows that from its own machine status, so the word is right from the send (a turn on Instafy AI waits for a hosted machine also while the person's own computer is up, which the page knows once the controller answers with the turn's run: `resolveTurnRuntimeReady`), and the typing row shows from the press of Send, before the controller answers it with the turn's run (`dispatchingSince`, `isAssistantDispatching`): a send that may start no agent (a group chat's message the controller decides, a silent skill-mode evaluation, a terminal command) shows none until a run does |
+| From the send until the turn's first step | `Thinking…`, however long that takes: the turn waiting for its lease, the model reasoning before its first step, the runtime retrying its request, and a turn Instafy resent by itself all read the same. A turn still queued five seconds after its send while another chat's turn is at work says what it waits for, `Waiting for another chat's reply to finish…`, until it starts (`anotherChatWaitStartsAt`); no run says which chat holds the machine, so the line names none. Only while the space's machine has to start first (it stopped after five idle minutes, a deploy replaced it, or it never ran) does the line say `Starting…`, until the model begins (`resolveWorkspaceStarting`, `ChatRuntimeActivityContext`). The page knows that from its own machine status, so the word is right from the send (a turn on Instafy AI waits for a hosted machine also while the person's own computer is up, which the page knows once the controller answers with the turn's run: `resolveTurnRuntimeReady`), and the typing row shows from the press of Send, before the controller answers it with the turn's run (`dispatchingSince`, `isAssistantDispatching`): a send that may start no agent (a group chat's message the controller decides, a silent skill-mode evaluation, a terminal command) shows none until a run does |
 | Running a labelled step | its running label, for example `Looking up places…` (the newest running step wins; in a chain, its first command that is not quiet) |
 | Running an unlabelled command or tool | `Working…`; a file edit says `Editing files…` |
 | A runtime status is the newest thing | `Saving your changes…`, `Trying again…` (the runtime sending the turn's request again), until anything newer arrives. A retry for evidence the answer lacked (a look the routing step asked for), or after a browser card that was refused before it was posted, reads `Working…`, since nothing failed that the person saw. A dropped stream that Codex sends again by itself leaves no message: the line keeps its step, then says `Thinking…` as after any pause. A step still running from before the turn's save never names the line again; after a retry, it does |
@@ -427,7 +427,8 @@ to say so, about a second, and then ends as one that lost its lease, with the sa
 change it kept and never saved. Any other failed save fails the turn, as before.
 
 The controller takes the report only from the runtime that held the job, with that runtime's
-current token, once, and within two minutes of the Stop; a marker among the job's artifacts says
+current token, once, and within five minutes of the Stop (long enough for a save whose sync gave
+no answer in time to ask its origin for it first); a marker among the job's artifacts says
 it was taken, whatever an earlier attempt of the job left there. It records the step in the
 turn's thread and nothing else: the job and its run stay cancelled, and the turn's charge stays
 what the Stop left (its reserve). The report carries no usage: an artifact other than the files
@@ -441,7 +442,11 @@ keeps one row for it) with the files attached. So the line reads `Stopped · rea
 file`, Details lists each edit once, and the files show under the line with Review changes and
 Undo. A turn that lost its lease never saved its changes: its files say Not saved ("Stopped before
 these changes were saved"), and a later turn saves only what it changes itself. A turn stopped
-while it saved shows what that save left, with its version.
+while it saved shows what that save left, with its version. Until the report comes, the stopped
+row's change line reads `Saving…` (its line already reads `Stopped`, with no Stop button and a
+ready composer): its save runs on, and the change takes that line's place once it lands. A row
+whose report never comes drops `Saving…` five minutes after its save began, so it never waits for
+a report the controller would no longer take.
 
 The step stays in the history later turns read, so a turn that goes on, or undoes it, knows what
 the stopped turn left. A turn whose save ran before the Stop reached it reloaded the views open on

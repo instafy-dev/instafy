@@ -25071,6 +25071,7 @@ pub(crate) mod tests {
             ),
             save: Default::default(),
             paths: vec!["tmp/example.txt".to_string()],
+            unfinished: false,
         };
 
         assert_eq!(
@@ -25099,6 +25100,7 @@ pub(crate) mod tests {
                 git_sync_error: git_sync_error.map(str::to_string),
                 save: Default::default(),
                 paths: vec!["notes.md".to_string()],
+                unfinished: false,
             }
         };
         let failed = workspace_commit_status(&result(
