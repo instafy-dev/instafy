@@ -533,7 +533,8 @@ Next to `platformLane`, both endpoints carry one more top-level field:
 Responses, Chat Completions, speech and transcription preserve upstream HTTP error statuses. A rejected request or
 credential (400/401/403) is terminal; rate limits (429, except an exhausted bucket that needs more
 than five minutes to refill, as described below), timeouts (504), and temporary upstream failures (5xx) remain retryable.
-Recognized `insufficient_quota` codes in an HTTP 429 body or a failed Responses stream return
+Gemini answers an API key that it refuses with a 400, which becomes the 401 that OpenAI, DeepSeek and
+z.ai send. Recognized `insufficient_quota` codes in an HTTP 429 body or a failed Responses stream return
 terminal 402. A ChatGPT plan limit (`usage_limit_reached` or
 `usage_not_included` in an HTTP 429 body or a failed Responses stream) stays 429 but is terminal
 and carries no `Retry-After`, because no wait within a turn lifts it: `usage_limit_reached` means
