@@ -116,8 +116,8 @@ const PRICE = /(?:€|\$|£)\s?\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s?(?:EUR|USD|GBP|
 
 /** A clock time, a duration or a numbered line: a fact a reply states that a page must back, or "not checked". */
 const STATED = [/\b\d{1,2}:\d{2}\b/, /\b\d+(?:[–-]\d+)?\s?(?:minutes?|mins?|hours?)\b/i, /\b(?:tram|bus|line|route|metro|train)\s+\d+[a-z]?\b/i];
-/** A fact a web search gave, said as one: "a web search on 26 Oct found: …" (no page was read for it). */
-const SEARCHED = /\bweb search on \d{1,2} [A-Z][a-z]{2}\b/i;
+/** A fact a web search gave, said as one: "<its site>, <its own date>, via a web search: …" (no page was read for it). */
+const SEARCHED = /\bvia a web search\b/i;
 const SEEN = /\bseen \d{1,2} [A-Z][a-z]{2}\b/;
 const CITED = new RegExp(`\\b(?:checked|seen)\\b|\\bnot read\\b|${SEARCHED.source}`, "i");
 

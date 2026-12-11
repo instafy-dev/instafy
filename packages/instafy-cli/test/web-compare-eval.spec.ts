@@ -419,7 +419,7 @@ describe("the shopping comparison eval (fixtures)", () => {
     for (const rule of [
       "search \"<name> price\" (Finding sources), or `--chain reference-search` for shops' official sites",
       "a shop restricted by workspace policy can use Guided mode.",
-      "each fact not read marked unknown with why.",
+      "a missing value \"Not found\" with its page read, else a note saying why it wasn't checked.",
       // a model only a search names is "not checked", said where the searches are
       "- An item only a result names is \"not checked\".",
       "and an item's name as its official page gives it",
@@ -427,7 +427,7 @@ describe("the shopping comparison eval (fixtures)", () => {
       "reviewers' homepages and links,",
       "An address that does not answer: once with `www.` added or removed, as its `tell` says.",
       "The key card (`instafy web search-key --json`) is only for a person who asks to set up search; never ask for a key in chat or wait for it.",
-      "A failed search or site never ends the turn without the page: every item stays on it, each fact not read marked unknown with why.",
+      "A failed search or site never ends the turn without the page: every item stays on it, a missing value \"Not found\" with its page read, else a note saying why it wasn't checked.",
     ]) {
       expect(research, rule).toContain(rule);
     }

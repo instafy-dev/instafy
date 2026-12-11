@@ -865,6 +865,11 @@ const LEGACY_WEB_RESEARCH_SHA256: &[&str] = &[
     // From before news or a score read its subject's own page first and searched only for what
     // that page doesn't show, not only before saying it doesn't show it.
     "f46a0a94d9372f25358976fd656a9835ada840f0a46062cd891c04611163f682", // v25
+    // From before a search's fact named its own result's site and date ("<its site>, <its own
+    // date or "no date given">, via a web search: …"), not the search's day, each news item
+    // linked its own article from the page's links, and a value a page lacks read "Not found"
+    // with its page read, else a note saying why it wasn't checked.
+    "04b3b785705d8c944e80f6bf8d8cf4169c0e3dd040484a1c94eb7350284913e3", // v26
 ];
 /// How Octo compares items, for every reader and browser: which items, each one's own page, its
 /// values and the reviews asked for, and what a value nobody found says. A topic of the browser,
