@@ -546,6 +546,12 @@ Runtimes can be provisioned with different runtime-agent container images (for e
   image. Its size, and so its Boost billing, is not carried. A requeue
   relaunch copies the metadata of the runtime's live lease or, without one,
   of its newest own launch; a tenant lease is never read.
+- A `/runtime/ensure` that names its runtime and no `runtimeFlavor` keeps the
+  webdev image and the browser settings of the runtime's newest own launch in
+  the same way, with its own settings (such as the size) on top. The Studio
+  sends such requests for Start in Machines, when a person types and before it
+  sends a message. If the runtime is up or starting by then, the request gets
+  that launch as it is.
 - Custom and self-hosted providers retain their explicit metadata. A
   self-hosted runtime is started outside Instafy, so no allocator reads its
   image. For a custom provider, the request's top-level

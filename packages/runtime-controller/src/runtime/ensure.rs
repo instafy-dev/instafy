@@ -8,7 +8,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
 use tokio::sync::Semaphore;
-use tokio_postgres::Transaction;
+use tokio_postgres::{GenericClient, Transaction};
 use tracing::{info, instrument, warn};
 use uuid::Uuid;
 
@@ -1307,6 +1307,15 @@ pub(crate) async fn runtime_ensure(
         .await?
     };
 
+    let (metadata, reused_lease_metadata) = match runtime_id {
+        Some(runtime_id) if scope != RuntimeLeaseScope::Tenant => named_runtime_metadata(
+            &runtime_provider,
+            load_newest_lease_metadata(&transaction, &project_id, &runtime_id).await?,
+            payload.metadata.clone(),
+        ),
+        _ => (payload.metadata.clone(), ReusedLeaseMetadata::Requested),
+    };
+
     transaction
         .commit()
         .await
@@ -1315,7 +1324,6 @@ pub(crate) async fn runtime_ensure(
 
     let idle_ttl_seconds = coerce_idle_ttl(payload.idle_ttl_seconds);
     let display_name = normalize_display_name_owned(payload.display_name.clone());
-    let metadata = payload.metadata.clone();
     let origin_options = OriginEnsureOptions::new(
         payload.origin_mode.clone(),
         payload.origin_protocols.clone(),
@@ -1345,7 +1353,7 @@ pub(crate) async fn runtime_ensure(
                 metadata.clone(),
                 RuntimeLeaseScope::Exclusive,
                 origin_options.clone(),
-                ReusedLeaseMetadata::Requested,
+                reused_lease_metadata,
                 stalled_launch,
             )
             .await?
@@ -1369,7 +1377,7 @@ pub(crate) async fn runtime_ensure(
                 metadata.clone(),
                 RuntimeLeaseScope::Shared,
                 origin_options.clone(),
-                ReusedLeaseMetadata::Requested,
+                reused_lease_metadata,
                 stalled_launch,
             )
             .await?
@@ -1602,7 +1610,14 @@ pub(crate) async fn ensure_runtime_for_dispatch_reconnect(
     // never refused over a flavor read from this one.
     let ended_lease = match live_lease {
         Some(_) => None,
-        None => load_newest_lease_metadata(state, runtime).await?,
+        None => {
+            let connection = state
+                .pool
+                .get()
+                .await
+                .map_err(|error| database_unavailable("Runtime lease", error))?;
+            load_newest_lease_metadata(&*connection, &runtime.project_id, &runtime.id).await?
+        }
     };
     let metadata = build_dispatch_reconnect_metadata(
         &runtime.provider,
@@ -1693,15 +1708,11 @@ async fn load_live_lease_metadata(
 /// metadata is stored as the attaching caller sent it, so an attestation in
 /// it proves nothing about how the controller launched this runtime.
 async fn load_newest_lease_metadata(
-    state: &AppState,
-    runtime: &RuntimeRecord,
+    client: &(impl GenericClient + Sync),
+    project_id: &Uuid,
+    runtime_id: &Uuid,
 ) -> Result<Option<(Uuid, Option<JsonValue>)>, (StatusCode, Json<ApiError>)> {
-    let conn = state
-        .pool
-        .get()
-        .await
-        .map_err(|error| database_unavailable("Runtime lease", error))?;
-    let row = conn
+    let row = client
         .query_opt(
             "select id, metadata
              from runtime_leases
@@ -1711,7 +1722,7 @@ async fn load_newest_lease_metadata(
                and parent_lease_id is null
              order by requested_at desc
              limit 1",
-            &[&runtime.id, &runtime.project_id],
+            &[runtime_id, project_id],
         )
         .await
         .map_err(|error| {
@@ -1720,6 +1731,53 @@ async fn load_newest_lease_metadata(
             ))
         })?;
     Ok(row.map(|row| (row.get("id"), row.get("metadata"))))
+}
+
+/// The metadata of a request that names its runtime, and what a live lease of
+/// that runtime takes of it.
+///
+/// A request that names no image gets the one the runtime was last launched
+/// with, and its Shared Browser settings, as a dispatch reconnect does (see
+/// [`ended_lease_launch_settings`]). The Studio names a runtime and no image
+/// when a person presses Start in Machines, types or sends a message, and a
+/// webdev runtime came back on the base image then, without its browser. The
+/// request's own settings, such as the size, go on top.
+///
+/// Such a request doesn't ask for another image than the runtime has, so it is
+/// not refused over the image of a lease that is live, which keeps all of its
+/// own settings.
+fn named_runtime_metadata(
+    provider: &str,
+    newest_lease: Option<(Uuid, Option<JsonValue>)>,
+    requested: Option<JsonValue>,
+) -> (Option<JsonValue>, ReusedLeaseMetadata) {
+    let names_an_image = requested.as_ref().is_some_and(|metadata| {
+        metadata
+            .get(super::managed::MANAGED_RUNTIME_FLAVOR_KEY)
+            .is_some()
+    });
+    let mut metadata = match newest_lease {
+        Some((lease_id, lease_metadata)) if !names_an_image => {
+            ended_lease_launch_settings(provider, lease_id, lease_metadata.as_ref())
+        }
+        _ => serde_json::Map::new(),
+    };
+    if metadata.is_empty() {
+        return (requested, ReusedLeaseMetadata::Requested);
+    }
+    if let Some(JsonValue::Object(mut requested)) = requested {
+        if let (Some(JsonValue::Object(browser_env)), Some(JsonValue::Object(env))) =
+            (metadata.get_mut("env"), requested.get_mut("env"))
+        {
+            browser_env.append(env);
+            requested.remove("env");
+        }
+        metadata.append(&mut requested);
+    }
+    (
+        Some(JsonValue::Object(metadata)),
+        ReusedLeaseMetadata::CarriedFrom(None),
+    )
 }
 
 /// The metadata a dispatch reconnect ensures its runtime with.
@@ -1989,9 +2047,9 @@ pub(super) enum ReusedLeaseMetadata {
     /// The request's own metadata, once its flavor matches the lease's
     /// launch. A caller that names settings gets them on the reused lease.
     Requested,
-    /// The request carries forward the settings of this lease generation
-    /// (`None`: there was no live lease), read before the allocation
-    /// transaction. Only that same lease takes them on reuse.
+    /// The request carries forward the settings of this lease generation,
+    /// read before the allocation transaction. Only that same lease takes them
+    /// on reuse. `None`: they are for a new launch only.
     CarriedFrom(Option<Uuid>),
 }
 
@@ -4321,6 +4379,61 @@ mod tests {
         );
         assert!(requested.get("runtimeFlavor").is_none(), "{requested}");
         assert!(requested.get("env").is_none(), "{requested}");
+    }
+
+    #[test]
+    fn a_request_that_names_its_runtime_keeps_the_image_of_its_last_launch() {
+        let lease_id = Uuid::new_v4();
+        let webdev = || Some((lease_id, Some(webdev_lease_metadata(lease_id))));
+        let typing = json!({
+            "source": "studio",
+            "sizeId": "standard",
+            "env": { "INSTAFY_BROWSER_VIEWPORT_ONLY": "1" },
+        });
+
+        for (requested, launched) in [
+            // Start in Machines sends no settings at all.
+            (
+                None,
+                json!({
+                    "runtimeFlavor": "webdev",
+                    "env": { "INSTAFY_ENABLE_BROWSER_SESSION": "1" },
+                }),
+            ),
+            (
+                Some(typing.clone()),
+                json!({
+                    "runtimeFlavor": "webdev",
+                    "source": "studio",
+                    "sizeId": "standard",
+                    "env": {
+                        "INSTAFY_ENABLE_BROWSER_SESSION": "1",
+                        "INSTAFY_BROWSER_VIEWPORT_ONLY": "1",
+                    },
+                }),
+            ),
+        ] {
+            assert_eq!(
+                named_runtime_metadata("instafy-cloud", webdev(), requested),
+                (Some(launched), ReusedLeaseMetadata::CarriedFrom(None))
+            );
+        }
+
+        // Everything else is as the request has it: a runtime that never had
+        // another image, or no launch yet, and a request that names an image.
+        let base = Some((lease_id, Some(json!({ "source": "studio" }))));
+        let browser = json!({ "runtimeFlavor": "webdev", "source": "browser-session" });
+        for (newest_lease, requested) in [
+            (base, Some(typing.clone())),
+            (None, Some(typing)),
+            (None, None),
+            (webdev(), Some(browser)),
+        ] {
+            assert_eq!(
+                named_runtime_metadata("instafy-cloud", newest_lease, requested.clone()),
+                (requested, ReusedLeaseMetadata::Requested)
+            );
+        }
     }
 
     #[test]
