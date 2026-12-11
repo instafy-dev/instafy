@@ -73,8 +73,9 @@ pub(crate) struct RunOpts<'b> {
     pub stdin: Option<&'b [u8]>,
     /// Treat every pathspec as a literal path.
     pub literal_pathspecs: bool,
-    /// Run once: no wait-and-retry when a lock is held. For best-effort
-    /// housekeeping that must never hold up its caller.
+    /// Run once: no wait-and-retry when a lock is held or git was killed. For
+    /// best-effort housekeeping that must never hold up its caller, and where
+    /// the caller has another way.
     pub single_attempt: bool,
     /// Stop the command at this time, local ones too, as a network
     /// deadline stops a fetch ([`WorkspaceGit::with_network_deadline`]).
@@ -234,17 +235,25 @@ impl<'a> WorkspaceGit<'a> {
 
     pub(crate) fn run_opts(&self, args: &[&str], opts: &RunOpts<'_>) -> Result<Output> {
         let network = is_network_git_command(args);
+        let (folder, index) = match (opts.index_file, self.layout) {
+            (Some(index), _) => (index.parent().unwrap_or(index), index.file_name()),
+            (None, Layout::Checkout { root }) => (root, Some(CHECKOUT_INDEX.as_ref())),
+            (None, Layout::Bare { git_dir }) => (git_dir, Some("index".as_ref())),
+        };
+        let index = index.unwrap_or_default().to_string_lossy();
         let mut attempts = 0usize;
         loop {
-            let output = self.spawn(args, opts, network)?;
+            let (output, killed) =
+                run_and_unlock(folder, &index, || self.spawn(args, opts, network))?;
             if output.status.success() || network || opts.single_attempt || attempts >= 4 {
                 return Ok(output);
             }
             // A git process the agent runs in the same checkout can hold the
-            // index or a ref lock for a moment. Never remove a lock file; wait
+            // index or a ref lock for a moment. Never remove its lock file; wait
             // and retry a bounded number of times instead.
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let busy = (stderr.contains(".lock") && stderr.contains("File exists"))
+            let busy = killed
+                || (stderr.contains(".lock") && stderr.contains("File exists"))
                 || stderr.contains("Another git process seems to be running")
                 || (stderr.contains("cannot lock ref") && stderr.contains("Unable to create"));
             if !busy {
@@ -1361,6 +1370,38 @@ fn move_object(from: &Path, to: &Path) -> Result<bool> {
 
 /// How long a command that ran out of time has to exit after SIGTERM.
 const TERMINATE_GRACE: Duration = Duration::from_secs(2);
+
+/// A checkout's own index, seen from its workspace.
+pub(crate) const CHECKOUT_INDEX: &str = ".instafy/.git/index";
+
+/// Runs a git command that may write `index`, a file in `folder`, and says
+/// whether it was killed. A git that is killed leaves its lock on the index
+/// behind, and each later command that needs the index fails. On Linux that
+/// happens when a program cuts a file short that git reads, as one does that
+/// writes it anew, or when memory runs out. So the lock goes, unless it was
+/// there before: then it is another process's.
+pub(crate) fn run_and_unlock(
+    folder: &Path,
+    index: &str,
+    run: impl FnOnce() -> Result<Output>,
+) -> Result<(Output, bool)> {
+    let lock = format!("{index}.lock");
+    let held = folder.join(&lock).symlink_metadata().is_ok();
+    let output = run()?;
+    #[cfg(unix)]
+    let killed = std::os::unix::process::ExitStatusExt::signal(&output.status).is_some();
+    #[cfg(not(unix))]
+    let killed = false;
+    if killed
+        && !held
+        && WorkspaceDir::open(folder)
+            .and_then(|folder| folder.remove_file(&lock))
+            .is_ok()
+    {
+        tracing::warn!(%lock, status = %output.status, "removed the lock that a killed git left");
+    }
+    Ok((output, killed))
+}
 
 /// Stop a command that ran out of time: SIGTERM first, so git removes the
 /// lock files it holds (a ref update killed outright leaves `*.lock` files
