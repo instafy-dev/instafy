@@ -145,6 +145,7 @@ function createOptions(overrides: Partial<HookOptions> = {}): HookOptions {
     shouldAutoScrollRef: { current: false },
     submitSendIntent: vi.fn(async () => true),
     targetsOverlapActiveRuns: vi.fn(() => false),
+    targetsWaitForBusyAgents: vi.fn(() => false),
     ...overrides,
   };
 }

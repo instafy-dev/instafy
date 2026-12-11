@@ -1203,6 +1203,17 @@ describe("CredentialsSettingsCard", () => {
     expect(container.querySelector(`[data-testid="credentials-connection-${button}-cred-old"]`)).not.toBeNull();
   });
 
+  it("says why any other Test failed in a chat's words", async () => {
+    mocks.testCredential.mockResolvedValue({ success: true, ok: false, output: "The upstream plan usage limit was reached." });
+    await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="credentials-connection-test-cred-old"]')!.click();
+      await flush();
+    });
+    const result = container.querySelector('[data-testid="credentials-connection-test-result-cred-old"]')!;
+    expect(result.textContent).toBe("FailedYour AI account has reached its limit.");
+  });
+
   it("reconnects browser-upload auth.json without deleting the old row first", async () => {
     mocks.createCodexCredential.mockResolvedValue({
       success: true,

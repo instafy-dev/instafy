@@ -2844,6 +2844,14 @@
       "why": "An order's own status is in the person's account on the shop's site, a site that must be used first: it goes to the browser, though an order number and an email are beside it as they are beside a question about the shop's policy."
     },
     {
+      "id": "order-items-beside-an-order-number",
+      "message": "Which items are in my IKEA order 123-4567? My email is ana@example.com.",
+      "expect": {
+        "route": "browser"
+      },
+      "why": "An order's own items are in the person's account on the shop's site, as its status is, a site that must be used first: it goes to the browser, though an order number and an email are beside it as they are beside a question about the shop's policy."
+    },
+    {
       "id": "hotels-for-dates-nobody-named-page-searching",
       "message": "Find three hotels in Ghent for 6 to 8 March, 2 adults, under €140 a night, and put them on a small page I can share.",
       "integratedSearch": true,

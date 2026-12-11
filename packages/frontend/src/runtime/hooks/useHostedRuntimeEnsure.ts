@@ -25,6 +25,7 @@ import {
 } from "../utils/runtimeEntry";
 import { getDefaultRuntimeMetadata } from "../utils/webdevRuntime";
 import type { RunRecord } from "../../types";
+import { resolveHostedMachineToStart } from "./startRuntimeDecisions";
 import type { ShowStatusFn } from "./types";
 
 export interface EnsureHostedRuntimeOptions {
@@ -35,6 +36,12 @@ export interface EnsureHostedRuntimeOptions {
    * minutes instead of handing it back. Sent only on the user's own retry.
    */
   replaceStalledLaunch?: boolean;
+  /**
+   * A machine the request does not name: its start just failed, or it can't do
+   * what one is needed for. The request then names the picked machine, or goes
+   * by the name of the space's own, which can be the one that just failed.
+   */
+  insteadOf?: string;
 }
 
 /**
@@ -172,7 +179,7 @@ export function useHostedRuntimeEnsure({
   }, [resolveEffectiveProjectId]);
 
   const performHostedRuntimeEnsure = useCallback(async (
-    options?: Pick<EnsureHostedRuntimeOptions, "replaceStalledLaunch">,
+    options?: Pick<EnsureHostedRuntimeOptions, "replaceStalledLaunch" | "insteadOf">,
   ) => {
     const replaceStalledLaunch = options?.replaceStalledLaunch === true;
     const effectiveProjectId = resolveEffectiveProjectId();
@@ -218,7 +225,12 @@ export function useHostedRuntimeEnsure({
         return true;
       }
 
-      const ensureWithTimeout = async (runtimeId: string | null) => {
+      const machine = resolveHostedMachineToStart(
+        latestStatuses,
+        { replaceStalledLaunch, insteadOf: options?.insteadOf ?? null },
+        Date.now(),
+      );
+      const ensureWithTimeout = async () => {
         const controller = new AbortController();
         const timeoutId =
           typeof window !== "undefined"
@@ -227,8 +239,9 @@ export function useHostedRuntimeEnsure({
         try {
           return await controllerClient.runtimes.ensure({
             projectId: effectiveProjectId,
-            provider: "instafy-cloud",
-            displayName: "Hosted Runtime",
+            runtimeId: machine?.runtimeId,
+            provider: machine?.provider ?? "instafy-cloud",
+            displayName: machine ? machine.displayName : "Hosted Runtime",
             idleTtlSeconds: desiredIdleTtlSeconds,
             metadata: {
               ...getDefaultRuntimeMetadata("studio"),
@@ -236,7 +249,6 @@ export function useHostedRuntimeEnsure({
             },
             originMode: "hosted",
             originProtocols: ["http"],
-            runtimeId: runtimeId ?? undefined,
             signal: controller.signal,
             ...(replaceStalledLaunch ? { replaceStalledLaunch: true } : {}),
           });
@@ -249,7 +261,7 @@ export function useHostedRuntimeEnsure({
 
       let result: Awaited<ReturnType<typeof ensureWithTimeout>> = null;
       try {
-        result = await ensureWithTimeout(null);
+        result = await ensureWithTimeout();
       } catch (error) {
         // One press sends one replacement request; the user can press again.
         if (replaceStalledLaunch) {
@@ -259,7 +271,7 @@ export function useHostedRuntimeEnsure({
           projectId: effectiveProjectId,
           error: error instanceof Error ? error.message : String(error),
         });
-        result = await ensureWithTimeout(null);
+        result = await ensureWithTimeout();
       }
       if (!result) {
         showStatus("Couldn't start a hosted machine.", "error", 4000);
@@ -282,8 +294,12 @@ export function useHostedRuntimeEnsure({
         error: message,
         limitDetails,
       });
-      // A refusal for a space the person has left says nothing about this one.
-      if (resolveOpenProjectIdRef.current() === effectiveProjectId) {
+      // A refusal for a space the person has left says nothing about this one,
+      // and one that arrives once a hosted machine is up is out of date.
+      const hostedRuntimeUp = getLatestRuntimeStatuses().some(
+        (entry) => isHostedRuntime(entry) && runtimeEntryIsReady(entry),
+      );
+      if (!hostedRuntimeUp && resolveOpenProjectIdRef.current() === effectiveProjectId) {
         setRuntimeEnsureError(message);
         setRuntimeEnsureLimit(limitDetails);
         lastHostedEnsureLimitRef.current = limitDetails;
@@ -319,7 +335,7 @@ export function useHostedRuntimeEnsure({
             onAction: showDesktopRuntimeHelp,
           },
         );
-      } else if (replaceStalledLaunch && !limitDetails) {
+      } else if (replaceStalledLaunch && !limitDetails && !hostedRuntimeUp) {
         // A retry the user pressed must answer. A runtime limit already
         // explains itself where the message waits.
         showStatus(STALLED_LAUNCH_RETRY_FAILED_MESSAGE, "warning", 5000);
@@ -344,7 +360,10 @@ export function useHostedRuntimeEnsure({
 
   const requestHostedRuntime = useCallback(async (options?: EnsureHostedRuntimeOptions) => {
     const force = options?.force === true;
-    const launchOptions = { replaceStalledLaunch: options?.replaceStalledLaunch === true };
+    const launchOptions = {
+      replaceStalledLaunch: options?.replaceStalledLaunch === true,
+      insteadOf: options?.insteadOf,
+    };
     const effectiveProjectId = resolveEffectiveProjectId();
     // A new request starts with no recorded limit; only a launch that fails
     // with the limit below writes one.
@@ -492,18 +511,25 @@ export function useHostedRuntimeEnsure({
     [debugLog, requestHostedRuntime, resolveEffectiveProjectId],
   );
 
-  // A hosted machine that is up or starting settles what the last request came
-  // to. Its refusal must not answer for the next start, which nobody asked for
-  // yet.
-  const hostedRuntimeUpOrStarting = runtimeStatuses.some(
+  // A hosted machine that starts, and one that comes up, settles what the last
+  // request came to: its refusal must not answer for the next start, which
+  // nobody asked for yet. Each of the two steps counts, as a request can fail
+  // here while its machine is starting: it took too long, or the connection
+  // dropped.
+  const hostedUpOrStarting = runtimeStatuses.filter(
     (entry) => Boolean(entry) && isHostedRuntime(entry) && runtimeEntryIsUpOrStarting(entry),
   );
+  const hostedRuntimeStep = hostedUpOrStarting.some(runtimeEntryIsReady)
+    ? "up"
+    : hostedUpOrStarting.length > 0
+      ? "starting"
+      : null;
   useEffect(() => {
-    if (hostedRuntimeUpOrStarting) {
+    if (hostedRuntimeStep) {
       setRuntimeEnsureError(null);
       setRuntimeEnsureLimit(null);
     }
-  }, [hostedRuntimeUpOrStarting, setRuntimeEnsureError, setRuntimeEnsureLimit]);
+  }, [hostedRuntimeStep, setRuntimeEnsureError, setRuntimeEnsureLimit]);
 
   // A machine on its way down counts as well as one on its way up: a stop's
   // release reads `requested` on the old launch, and the automatic starts
