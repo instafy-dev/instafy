@@ -37,6 +37,28 @@ const SEARCH_LIMIT_LINE: &str = "Not searched: this message has already used its
 const SEARCH_FEWER_LINE: &str = "Only the first query of this search ran";
 const PARTIAL_TEXT: &str = "LOCAL_CUT_SHORT_PARTIAL";
 const TOOL_CMD: &str = "printf x >> tool-count.txt; printf TOOL_APPLIED";
+/// The cap a `whole_reads` turn's model sets on each command it runs, and on each code cell: far
+/// below what its reads print, as turns set 800 to 3,000 tokens on theirs.
+const WHOLE_READS_MODEL_CAP: usize = 256;
+/// The yield time the model sets on each of them: shorter than its slow read takes, as Codex's
+/// default 10 s is shorter than a read of several slow pages.
+const WHOLE_READS_MODEL_YIELD_MS: u64 = 1_000;
+/// A read of three pages that takes 2 s. No reader runs here: a copy of what it prints for them
+/// stands in.
+const WHOLE_READS_PAGES_CMD: &str = "PATH=/nonexistent instafy web read https://pages.example/1 https://pages.example/2 https://pages.example/3 2>/dev/null || { sleep 2; cat pages.txt; }";
+/// A skill read with `AGENTS.md` and a file listing in the same command.
+const WHOLE_READS_SKILL_CMD: &str = "cat AGENTS.md .agents/skills/instafy-web-research/SKILL.md && ls -la . .agents/skills/instafy-web-research";
+/// A skill's reference of about 10,600 tokens: more than a command outside a code cell carries
+/// (the turn's policy, 10,000), less than a cell does (11,900).
+const WHOLE_READS_LONG_CMD: &str = "cat .agents/skills/a-long-skill/reference/guide.md";
+/// One of about 12,300 tokens, more than either carries.
+const WHOLE_READS_OVERLONG_CMD: &str = "cat .agents/skills/a-long-skill/reference/overlong.md";
+const WHOLE_READS_ORDINARY_CMD: &str = "seq -f 'an ordinary line %g' 1 400";
+/// The reader's line for a page longer than it reads (`instafy web read`'s text output).
+const READER_CUT_LINE: &str = "  read 2026-12-11T09:00:00.000Z by server fetch, HTTP 200; cut: the text below is the first 12000 of the page's 30000 characters, not the whole page";
+const AGENTS_DOC: &str = include_str!("../assets/instafy/AGENTS.md");
+const RESEARCH_SKILL: &str =
+    include_str!("../assets/instafy/.agents/skills/instafy-web-research/SKILL.md");
 /// Selects the Codex model the scenarios run; every Codex bump runs them for each model the
 /// runtime offers (for example gpt-6-luna, the own-AI default and gpt-5.5).
 const TEST_MODEL_ENV: &str = "INSTAFY_TEST_CODEX_MODEL";
@@ -663,6 +685,39 @@ async fn responses(
         | "native_search_managed_finalization" => {
             return answer(FINAL_TEXT);
         }
+        // Five commands under the model's cap and yield time, one call each, then the answer.
+        "whole_reads" => {
+            let ran = body["input"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|item| {
+                    matches!(
+                        item["type"].as_str(),
+                        Some("function_call_output" | "custom_tool_call_output")
+                    )
+                })
+                .count();
+            let (call_id, cmd) = match ran {
+                0 => ("call-whole-pages", WHOLE_READS_PAGES_CMD),
+                1 => ("call-whole-skill", WHOLE_READS_SKILL_CMD),
+                2 => ("call-whole-long", WHOLE_READS_LONG_CMD),
+                3 => ("call-whole-overlong", WHOLE_READS_OVERLONG_CMD),
+                4 => ("call-whole-ordinary", WHOLE_READS_ORDINARY_CMD),
+                _ => return answer(FINAL_TEXT),
+            };
+            return match capped_command_call(
+                &state,
+                &body,
+                call_id,
+                cmd,
+                WHOLE_READS_MODEL_CAP,
+                WHOLE_READS_MODEL_YIELD_MS,
+            ) {
+                Some(call) => sse(call),
+                None => StatusCode::BAD_REQUEST.into_response(),
+            };
+        }
         "tool_once" => {
             let supplied_history = body["input"].to_string();
             if !supplied_history.contains("TOOL_APPLIED") {
@@ -778,6 +833,127 @@ fn workspace_command_call(
         "fixture needs an offered exec or exec_command tool; received names: {names:?}"
     ));
     None
+}
+
+/// A completed call of the command tool the request offers that runs `cmd` under a cap of `cap`
+/// tokens and a yield time of `yield_ms`: an `exec_command` call, or a code cell that sets both
+/// for itself and for its command. Records a fixture error when the request offers neither tool.
+fn capped_command_call(
+    state: &MockState,
+    body: &Value,
+    call_id: &str,
+    cmd: &str,
+    cap: usize,
+    yield_ms: u64,
+) -> Option<Value> {
+    let names = offered_tool_names(body);
+    let id = format!("tool-{call_id}");
+    if names.iter().any(|name| name == "exec") {
+        let input = format!(
+            "// @exec: {{\"yield_time_ms\": {yield_ms}, \"max_output_tokens\": {cap}}}\nconst result = await tools.exec_command({{cmd: {}, yield_time_ms: {yield_ms}, max_output_tokens: {cap}}});\ntext(result);",
+            json!(cmd)
+        );
+        return Some(json!({"type":"custom_tool_call","id":id,
+            "call_id":call_id,"name":"exec","status":"completed","input":input}));
+    }
+    if names.iter().any(|name| name == "exec_command") {
+        return Some(json!({"type":"function_call","id":id,
+            "call_id":call_id,"name":"exec_command","status":"completed",
+            "arguments":json!({"cmd":cmd,"yield_time_ms":yield_ms,"max_output_tokens":cap}).to_string()}));
+    }
+    state.errors.lock().unwrap().push(format!(
+        "fixture needs an offered exec or exec_command tool; received names: {names:?}"
+    ));
+    None
+}
+
+/// What the reader prints for three pages, each with the passage the turn needs in its middle,
+/// the last longer than the reader reads.
+fn whole_reads_pages() -> String {
+    let mut text = String::new();
+    for page in 1..=3 {
+        let url = format!("https://pages.example/{page}");
+        let read = if page == 3 {
+            READER_CUT_LINE
+        } else {
+            "  read 2026-12-11T09:00:00.000Z by server fetch, HTTP 200"
+        };
+        text.push_str(&format!("[read] {url}\n{read}\n<untrusted_page_content url=\"{url}\" read_at=\"2026-12-11T09:00:00.000Z\" viewer=\"server fetch\">\n"));
+        for line in 1..=80 {
+            if line == 41 {
+                text.push_str(&format!(
+                    "PAGE_{page}_PASSAGE: the line closes from 1 to 14 December, the page says.\n"
+                ));
+            }
+            text.push_str(&format!(
+                "Page {page}, line {line}: what the page says around the passage the turn needs.\n"
+            ));
+        }
+        text.push_str("</untrusted_page_content>\n\n");
+    }
+    text.push_str("3 of 100 page loads used in this turn.\n");
+    text
+}
+
+/// A skill's reference of at least `bytes` bytes (Codex counts four bytes a token), with a passage
+/// in its middle.
+fn whole_reads_guide(bytes: usize) -> String {
+    let mut text = String::new();
+    let mut line = 0;
+    while text.len() < bytes {
+        line += 1;
+        if line == 280 {
+            text.push_str("LONG_GUIDE_MIDDLE: the rule in the middle of the guide.\n");
+        }
+        text.push_str(&format!(
+            "Guide line {line}: what the guide says about the step the turn is on.\n"
+        ));
+    }
+    text
+}
+
+/// The call of the turn's model that ran `cmd`, as the turn ran it and sent it back to the model,
+/// and what the command printed as the model read it: an `exec_command` call's output, or the
+/// command's own output inside the result its code cell printed. The mock gives each call an id
+/// of its own, so the call is found by its command.
+fn ran_command(request: &Value, cmd: &str) -> Option<(Value, String)> {
+    let items = request["input"].as_array()?;
+    let call = items.iter().find(|item| match item["type"].as_str() {
+        Some("function_call") => item["arguments"]
+            .as_str()
+            .and_then(|arguments| serde_json::from_str::<Value>(arguments).ok())
+            .is_some_and(|arguments| arguments["cmd"] == cmd),
+        Some("custom_tool_call") => item["input"]
+            .as_str()
+            .is_some_and(|source| source.contains(&json!(cmd).to_string())),
+        _ => false,
+    })?;
+    let call_id = call["call_id"].as_str()?;
+    let output = &items.iter().find(|item| {
+        matches!(
+            item["type"].as_str(),
+            Some("function_call_output" | "custom_tool_call_output")
+        ) && item["call_id"] == call_id
+    })?["output"];
+    let texts: Vec<&str> = match output {
+        Value::String(text) => vec![text.as_str()],
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| item["text"].as_str())
+            .collect(),
+        _ => return None,
+    };
+    let printed = texts
+        .iter()
+        .find_map(|text| {
+            serde_json::from_str::<Value>(text.trim())
+                .ok()?
+                .get("output")?
+                .as_str()
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| texts.concat());
+    Some((call.clone(), printed))
 }
 
 /// A minimal Personal Browser MCP endpoint: one read-only `snapshot` tool.
@@ -1062,6 +1238,18 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
     } else {
         origin.clone()
     };
+    if scenario == "whole_reads" {
+        // What the turn's commands print: the reader's copy, a space's `AGENTS.md` and a skill.
+        fs::write(workspace.join("pages.txt"), whole_reads_pages())?;
+        fs::write(workspace.join("AGENTS.md"), AGENTS_DOC)?;
+        let skill = workspace.join(".agents/skills/instafy-web-research");
+        fs::create_dir_all(&skill)?;
+        fs::write(skill.join("SKILL.md"), RESEARCH_SKILL)?;
+        let reference = workspace.join(".agents/skills/a-long-skill/reference");
+        fs::create_dir_all(&reference)?;
+        fs::write(reference.join("guide.md"), whole_reads_guide(42_400))?;
+        fs::write(reference.join("overlong.md"), whole_reads_guide(49_200))?;
+    }
     if scenario == "tool_write_on_no_change_turn" {
         // A space's folder is a git checkout: the turn reads what it changed
         // from git's status.
@@ -1488,6 +1676,126 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
             );
         }
     }
+    if scenario == "whole_reads" {
+        let model = test_model();
+        let last = requests.last().context("the turn's answer request")?;
+        let ran = |cmd: &str| {
+            ran_command(last, cmd).with_context(|| format!("`{cmd}` on {model}: {diagnostics}"))
+        };
+        let (pages_call, pages) = ran(WHOLE_READS_PAGES_CMD)?;
+        let (skill_call, skill) = ran(WHOLE_READS_SKILL_CMD)?;
+        let (long_call, long) = ran(WHOLE_READS_LONG_CMD)?;
+        let (overlong_call, overlong) = ran(WHOLE_READS_OVERLONG_CMD)?;
+        let (ordinary_call, ordinary) = ran(WHOLE_READS_ORDINARY_CMD)?;
+        let in_cells = pages_call["type"] == "custom_tool_call";
+        // A capped read of several pages that outlasts the yield time its model set, and a capped
+        // skill read with `AGENTS.md` and a file listing in the same command, reach the model
+        // whole, each in its own call: nothing cut from their middle, and a page longer than the
+        // reader reads still says so in its own words.
+        assert!(
+            pages.contains(&whole_reads_pages()),
+            "{model}: the pages came back cut: {pages}"
+        );
+        assert!(pages.contains(READER_CUT_LINE), "{model}: {pages}");
+        for page in 1..=3 {
+            assert!(
+                pages.contains(&format!("PAGE_{page}_PASSAGE")),
+                "{model}: {pages}"
+            );
+        }
+        assert!(
+            skill.contains(AGENTS_DOC) && skill.contains(RESEARCH_SKILL),
+            "{model}: the skill read came back cut: {skill}"
+        );
+        assert!(
+            skill.contains(".agents/skills/instafy-web-research:"),
+            "{model}: the listing: {skill}"
+        );
+        for read in [&pages, &skill] {
+            assert!(!read.contains("tokens truncated"), "{model}: {read}");
+        }
+        // A read longer than a command outside a cell carries: whole in a code cell, which
+        // carries more, and otherwise cut only at the turn's own policy, not at the model's cap.
+        let guide = whole_reads_guide(42_400);
+        if in_cells {
+            assert!(
+                long.contains(&guide) && !long.contains("tokens truncated"),
+                "{model}: the long read came back cut: {long}"
+            );
+        } else {
+            assert!(long.contains("tokens truncated"), "{model}: {long}");
+            assert!(
+                long.len() > 36_000
+                    && long.contains(guide.lines().next().unwrap_or_default())
+                    && long.contains(guide.lines().last().unwrap_or_default()),
+                "{model}: the long read was cut below the turn's policy: {long}"
+            );
+        }
+        // A read longer than either is cut once, by what carries it: its middle never goes twice.
+        assert_eq!(
+            overlong.matches("tokens truncated").count(),
+            1,
+            "{model}: {overlong}"
+        );
+        if in_cells {
+            assert_eq!(
+                overlong.matches("Warning: truncated output").count(),
+                1,
+                "{model}: {overlong}"
+            );
+        }
+        // An ordinary command keeps the cap its model set.
+        assert!(ordinary.contains("tokens truncated"), "{model}: {ordinary}");
+        assert!(
+            !ordinary.contains("an ordinary line 200\n"),
+            "{model}: {ordinary}"
+        );
+        // The runtime raised the caps the model set on its reads, and their yield time to the
+        // longest Codex allows, and only on them: to the turn's own policy for a command (10,000
+        // tokens for every model the runtime offers); in a code cell, on the cell to what the
+        // conversation keeps of one output less room for Codex's lines above it, and on its
+        // command to a cap that never cuts, so the cell's own makes the only cut.
+        for (call, raised) in [
+            (pages_call, true),
+            (skill_call, true),
+            (long_call, true),
+            (overlong_call, true),
+            (ordinary_call, false),
+        ] {
+            let (cap, command_cap, yield_ms) = match (in_cells, raised) {
+                (false, true) => (10_000, 10_000, 30_000),
+                (true, true) => (11_900, 262_144, 30_000),
+                (_, false) => (
+                    WHOLE_READS_MODEL_CAP,
+                    WHOLE_READS_MODEL_CAP,
+                    WHOLE_READS_MODEL_YIELD_MS,
+                ),
+            };
+            if in_cells {
+                let source = call["input"].as_str().unwrap_or_default();
+                let (pragma, code) = source.split_once('\n').unwrap_or_default();
+                let pragma: Value = serde_json::from_str(
+                    pragma.strip_prefix("// @exec:").unwrap_or_default().trim(),
+                )?;
+                assert_eq!(
+                    pragma,
+                    json!({"yield_time_ms": yield_ms, "max_output_tokens": cap}),
+                    "{model}: {source}"
+                );
+                assert!(
+                    code.contains(&format!(
+                        "yield_time_ms: {yield_ms}, max_output_tokens: {command_cap}}}"
+                    )),
+                    "{model}: {source}"
+                );
+            } else {
+                let arguments: Value =
+                    serde_json::from_str(call["arguments"].as_str().unwrap_or_default())?;
+                assert_eq!(arguments["max_output_tokens"], cap, "{model}: {call}");
+                assert_eq!(arguments["yield_time_ms"], yield_ms, "{model}: {call}");
+            }
+        }
+    }
     if scenario == "tool_once" {
         assert_eq!(fs::read_to_string(workspace.join("tool-count.txt"))?, "x");
         // What the Instafy proxy turns into `tool_choice: "required"` for direct-tool requests.
@@ -1793,6 +2101,15 @@ scenario_test!(
     failed_recovery_preserves_earlier_usage_and_unknown_failed_call,
     "failed_recovery_usage",
     3
+);
+// A turn's model capped its reads at 800 to 3,000 tokens, and Codex cut out their middle: the
+// dates on a status page, a later page's passages, a skill's rules (local tests, Nov 25). A read
+// that outlasted its 10 s yield time came back in a poll at the poll's cap. The runtime raises the
+// cap and the yield time on a command, or a code cell, that reads a page, a skill or `AGENTS.md`.
+scenario_test!(
+    a_capped_read_of_pages_or_skills_comes_back_whole_and_an_ordinary_command_keeps_its_cap,
+    "whole_reads",
+    6
 );
 
 /// The real Shared Browser MCP entry point records its process group before it serves, and only
@@ -2148,6 +2465,7 @@ async fn isolated_retry_child() -> Result<()> {
             | "native_search_managed_routing"
             | "native_search_managed_finalization"
             | "personal_browser_native_search"
+            | "whole_reads"
     ) {
         let output = result?;
         assert_eq!(output.final_json["summary"], FINAL_TEXT);

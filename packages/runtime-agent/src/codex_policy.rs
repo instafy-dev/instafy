@@ -49,8 +49,8 @@ const DESTRUCTIVE_ACTIONS_TITLE: &str = "Destructive Actions";
 /// - `# Using skills`: runtime-agent does not use Codex's native skill loading.
 ///   Its extension registry (`codex::codex_extension_registry`) holds only the
 ///   run's instructions and project preferences (World State sections), the native
-///   search extension, the turn-usage recorder and the required-execution gate. It never installs
-///   `codex_skills_extension`, which at rust-v0.166.0 is what renders the
+///   search extension, the turn-usage recorder, the required-execution gate and the whole-reads
+///   caps. It never installs `codex_skills_extension`, which at rust-v0.166.0 is what renders the
 ///   "## Skills" / "### Available skills" catalog this section refers to and
 ///   serves `skills.list` / `skills.read`. Instafy skills under `.agents/skills`
 ///   reach the model through the runtime's own prompt instead (workspace memory

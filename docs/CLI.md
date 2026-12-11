@@ -833,6 +833,14 @@ required change, a turn on a restored thread, a lookup of another chat) is given
 as it is given the file's "Replies": the space's own section, or the one Instafy ships now when the space's copy is
 one Instafy shipped, of any version, or one it edited that still says the rule word for word.
 
+In an Instafy turn, a command that runs `instafy web read`, or prints a skill's file or an `AGENTS.md`, whatever else
+it prints, gets an output cap no lower than the most the turn's AI keeps of one output (10,000 tokens for a command,
+and 11,900 for a code cell, whose commands then get a cap that cuts nothing, on Instafy's models), and waits up to 30
+seconds for the command before handing back what it printed so far, whatever the AI set for either; the runtime
+raises both before the command runs. A read up to that size that ends within that time reaches the AI whole. A longer
+one is still cut out of its middle, which is why a page's `--find` passages come first, and a slower one hands the
+rest to a later check on the command.
+
 ```bash
 instafy web read https://example.org/opening-hours --json
 instafy web read https://example.org/a https://example.org/b --find 'opening hours, "public holiday"' --json

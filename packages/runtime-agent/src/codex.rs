@@ -2567,6 +2567,7 @@ impl CodexClient {
                     options.project_id.map(|id| (id, self.workspace_dir())),
                     auth_manager.clone(),
                     options.managed_web_search.clone(),
+                    crate::whole_reads::WholeReads::new(model_info.truncation_policy.into()),
                 ),
                 Arc::new(EmptyUserInstructionsProvider),
                 None,
@@ -5465,7 +5466,9 @@ impl TurnLifecycleContributor for TurnStartTokenUsageRecorder {
 /// `required_execution` on the threads the run arms. Native search uses the same scoped proxy
 /// authentication; the run's search mode keeps it unavailable without controller authority.
 /// With `managed_web_search`, an Instafy AI message's allowance, its search tool keeps to that
-/// allowance and counts what each search cost (`managed_web_search::install`).
+/// allowance and counts what each search cost (`managed_web_search::install`). A command or a
+/// code cell that reads a page, a skill or an `AGENTS.md` gets `whole_reads`' caps and yield time
+/// over the ones its model set (`whole_reads`).
 fn codex_extension_registry(
     turn_start_token_usage: &TurnStartTokenUsage,
     required_execution: &RequiredExecutionGate,
@@ -5473,6 +5476,7 @@ fn codex_extension_registry(
     project_context: Option<(uuid::Uuid, &Path)>,
     auth_manager: Arc<AuthManager>,
     managed_web_search: Option<Arc<crate::managed_web_search::ManagedWebSearch>>,
+    whole_reads: crate::whole_reads::WholeReads,
 ) -> Arc<ExtensionRegistry<Config>> {
     let mut extensions = ExtensionRegistryBuilder::new();
     crate::managed_web_search::install(&mut extensions, auth_manager, managed_web_search);
@@ -5494,7 +5498,14 @@ fn codex_extension_registry(
     extensions.model_request_contributor(gate.clone());
     extensions.tool_lifecycle_contributor(gate.clone());
     extensions.turn_lifecycle_contributor(gate);
+    extensions.model_request_contributor(Arc::new(whole_reads));
     Arc::new(extensions.build())
+}
+
+/// The whole-reads caps of a turn on a model whose truncation policy is Codex's 10,000 tokens.
+#[cfg(test)]
+pub(crate) fn test_whole_reads() -> crate::whole_reads::WholeReads {
+    crate::whole_reads::WholeReads::new(codex_protocol::protocol::TruncationPolicy::Tokens(10_000))
 }
 
 /// Starts a turn the way Codex does: through the registry a run hands it, with the thread total
@@ -5525,6 +5536,7 @@ pub(crate) async fn start_test_turn(
         None,
         AuthManager::from_auth_for_testing(codex_login::CodexAuth::from_api_key("inert")),
         None,
+        test_whole_reads(),
     );
     for contributor in registry.turn_lifecycle_contributors() {
         contributor
@@ -9678,21 +9690,24 @@ mod tests {
             None,
             AuthManager::from_auth_for_testing(codex_login::CodexAuth::from_api_key("inert")),
             None,
+            test_whole_reads(),
         );
         gate.arm("thread-a");
         let mut metadata = None;
-        for contributor in registry.model_request_contributors() {
-            assert!(
-                contributor
-                    .request(ModelRequestInput {
-                        kind: ModelRequestKind::Generation,
-                        thread_id: "thread-a",
-                        client_metadata: &mut metadata,
-                        model: "gpt-5.5",
-                    })
-                    .is_none()
-            );
-        }
+        let interceptors = registry
+            .model_request_contributors()
+            .iter()
+            .filter_map(|contributor| {
+                contributor.request(ModelRequestInput {
+                    kind: ModelRequestKind::Generation,
+                    thread_id: "thread-a",
+                    client_metadata: &mut metadata,
+                    model: "gpt-5.5",
+                })
+            })
+            .count();
+        // The gate only marks the request; the whole-reads caps alone read its response.
+        assert_eq!(interceptors, 1);
         assert_eq!(
             metadata
                 .as_ref()
@@ -16030,6 +16045,7 @@ required = true
             None,
             AuthManager::from_auth_for_testing(codex_login::CodexAuth::from_api_key("inert")),
             None,
+            test_whole_reads(),
         );
         let thread_store = ExtensionData::new("thread-main");
         let contributors = registry.turn_lifecycle_contributors();
