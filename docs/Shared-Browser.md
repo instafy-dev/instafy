@@ -3550,12 +3550,15 @@ unless the policy is `"covered"`.
   cannot open, nothing reads them. Even then the 2.5 s cadence holds only while
   a run is active, someone else is in the browser or controls it, or the view
   is on screen and the person has used the tab in the last three minutes;
-  otherwise the pages are read every 15 s, and never while the tab is hidden.
+  otherwise the pages are read every 15 s, and never while the tab is hidden,
+  except while a card opens the browser by itself (see "Hands-free"): then
+  they are read every 2.5 s there too.
   A read that finds the tabs exactly as they were doubles the wait up to 5 s;
   any change brings back 2.5 s, and reads that fail or find the browser still
   starting keep it. A failed capability read is not asked again while the tab
-  is hidden. Capabilities stay, so the attach can go on
-  once the view opens again; a capability read that failed is not asked again
+  is hidden, except while such a card opens the browser. Capabilities stay, so
+  the attach can go on once the view opens again; a capability read that failed
+  is not asked again
   while the view is off, and is asked at once when it opens. While it opens it
   polls quietly, for at most
   120 s of unbroken `browser_host_not_ready` answers (token and gateway
@@ -3725,7 +3728,10 @@ unless the policy is `"covered"`.
   chat's own tab, or a blank one no chat uses, whether the chat's Browser view
   is on screen or not; the tabs are read every 2.5 seconds meanwhile, also
   while Studio's tab is hidden, as it may be for the person's own message
-  that the routing step sent straight to the browser) and a fresh
+  that the routing step sent straight to the browser: a start that began
+  with the tab hidden reads them at once and takes the chat's tab only from
+  a read made after it began, never from the list read before the tab was
+  hidden, whose blank tab may be someone's page by now) and a fresh
   `GET browser/host` read after the open says `ready` (and, while the Browser
   view is on screen, once its roster has connected). It waits for each of
   these within the two-minute bound, which also ends a read that has not

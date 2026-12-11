@@ -747,6 +747,60 @@ describe("Studio starting a request_browser card by itself", () => {
       expect(lastState?.cardStates.get("job:job-1")).toBeUndefined();
     });
 
+    // A resend repeats the words of the prompt it sends again, so that prompt
+    // decides: Studio's own resend of a site's Ask Octo after a failure, and
+    // Try again on one, still wait for the person to see this tab, while a
+    // resend of the person's own message goes on as that message does.
+    describe("a resend", () => {
+      const SITE_ASK = { siteIntent: { previewId: "preview-1", askId: "ask-1", intent: "check_settings", label: "Check settings" } };
+      /** A prompt this page sent, and the failure its run ended with. */
+      function failed(metadata: Record<string, unknown>, jobId: string): ChatMessage[] {
+        return [sendPrompt(metadata, jobId, TASK), { id: `failure-${jobId}`, role: "assistant", content: "Something went wrong.",
+          timestamp: Date.now(), metadata: { runFailed: true, jobId } }];
+      }
+      /** The resend's routed card lands after `earlier`. */
+      async function resendLands(earlier: ChatMessage[], resend: Record<string, unknown>) {
+        value.messages = [...earlier, sendPrompt(resend, "job-1", TASK), routedCard()];
+        await render(); await advance(10);
+      }
+      async function opened() {
+        await advance(10_000);
+        return vi.mocked(value.activate).mock.calls.length > 0;
+      }
+      // The tab is hidden from the moment the conversation opens.
+      beforeEach(async () => { visibility = "hidden"; await render(); await advance(5_000); });
+
+      it("of a site's Ask Octo by Studio itself waits for a hidden tab to be seen", async () => {
+        await resendLands(failed(SITE_ASK, "job-0"), { retryOfMessageId: "failure-job-0", retryAutomatic: true });
+        expect(await opened()).toBe(false);
+        expect(lastState?.cardStates.get("job:job-1")).toBeUndefined();
+        visibility = "visible";
+        await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+        expect(value.activate).toHaveBeenCalledExactlyOnceWith("personal", PERSONAL);
+      });
+
+      it("of a site's Ask Octo by Try again waits as well", async () => {
+        await resendLands(failed(SITE_ASK, "job-0"), { retryOfMessageId: "failure-job-0" });
+        expect(await opened()).toBe(false);
+      });
+
+      it("of a resend of a site's Ask Octo waits as well", async () => {
+        await resendLands([...failed(SITE_ASK, "job-0"), ...failed({ retryOfMessageId: "failure-job-0", retryAutomatic: true }, "job-a")],
+          { retryOfMessageId: "failure-job-a" });
+        expect(await opened()).toBe(false);
+      });
+
+      it("whose prompt the chat no longer holds waits for a hidden tab to be seen", async () => {
+        await resendLands([], { retryOfMessageId: "failure-job-0", retryAutomatic: true });
+        expect(await opened()).toBe(false);
+      });
+
+      it("of the person's own message opens with the tab hidden, as that message does", async () => {
+        await resendLands(failed({}, "job-0"), { retryOfMessageId: "failure-job-0", retryAutomatic: true });
+        expect(value.activate).toHaveBeenCalledExactlyOnceWith("personal", PERSONAL);
+      });
+    });
+
     it("reads as opening from the moment it lands, and opens once its run has ended", async () => {
       auto.activeRunIds = new Set(["run-job-1", "job-1"]);
       await routedCardLands();

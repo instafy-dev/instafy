@@ -1870,6 +1870,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     sharedBrowserCapabilitiesUnsupported,
     sharedBrowserChromePages,
     sharedBrowserChromeResolved,
+    sharedBrowserChromeReadAtMs,
+    refreshSharedBrowserPages,
     sharedBrowserHostNotReadySinceMs,
     sharedBrowserCommandPending,
     sharedBrowserCommandError,
@@ -5103,6 +5105,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     },
     sharedError: browserSessionOpen && browserTransport === "shared" ? sharedBrowserViewError : null,
     sharedNotReadySinceMs: sharedBrowserHostNotReadySinceMs,
+    // A card that opens by itself with this tab hidden takes the chat's tab
+    // only from the tabs as read after it began (useChatBrowserRequest).
+    sharedTabsReadAtMs: sharedBrowserChromeReadAtMs,
+    refreshSharedTabs: refreshSharedBrowserPages,
     agentName: typingAgentDisplayName.replace(/^@/, ""),
     activate: (transport, plan) => {
       // A turn that goes on in the browser open in this chat opens nothing,

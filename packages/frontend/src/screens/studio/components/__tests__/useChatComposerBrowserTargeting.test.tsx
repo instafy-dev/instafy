@@ -47,7 +47,11 @@ describe("useChatComposerBrowserTargeting", () => {
   const requestBrowserSessionExpand = vi.fn();
   const showStatus = vi.fn();
 
-  function Harness({ browserTransport, pagesActive }: { browserTransport: BrowserTransport; pagesActive?: boolean }) {
+  function Harness({ browserTransport, pagesActive, pollWhileHidden }: {
+    browserTransport: BrowserTransport;
+    pagesActive?: boolean;
+    pollWhileHidden?: boolean;
+  }) {
     latestResult = useChatComposerBrowserTargeting({
       activeConversationId: "conversation-1",
       activeProjectId: "project-1",
@@ -64,6 +68,7 @@ describe("useChatComposerBrowserTargeting", () => {
       resolvedBrowserRuntimeId: "runtime-1",
       showStatus,
       sharedBrowserPagesActive: pagesActive,
+      sharedBrowserPagesPollWhileHidden: pollWhileHidden,
     });
     return null;
   }
@@ -132,6 +137,32 @@ describe("useChatComposerBrowserTargeting", () => {
       root.render(<Harness browserTransport="shared" pagesActive={false} />);
     });
     expect(useBrowserSessionPagesMock).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: true, pollPages: false }));
+  });
+
+  // A card opening the browser by itself with Studio's tab hidden waits on the
+  // tabs (ChatPanel's `browserCardOpening`), and its turn takes the chat's tab
+  // only from tabs read after it began: when they were read, and a way to read
+  // them again.
+  it("reads the pages in a hidden tab only while a card opens the browser, and says when they were read", async () => {
+    const refresh = vi.fn(async () => true);
+    useBrowserSessionPagesMock.mockReturnValue({ pages: browserPages, resolved: true, readAtMs: 1_234, refresh, focusPage: focusPageMock });
+    await act(async () => {
+      root.render(<Harness browserTransport="shared" />);
+    });
+    expect(useBrowserSessionPagesMock).toHaveBeenLastCalledWith(expect.objectContaining({ pollWhileHidden: false }));
+    await act(async () => {
+      root.render(<Harness browserTransport="shared" pollWhileHidden />);
+    });
+    expect(useBrowserSessionPagesMock).toHaveBeenLastCalledWith(expect.objectContaining({ pollWhileHidden: true }));
+    expect(latestResult?.sharedBrowserChromeReadAtMs).toBe(1_234);
+    await act(async () => { await latestResult?.refreshSharedBrowserPages(); });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    // A view that is off reads nothing, also when asked.
+    await act(async () => {
+      root.render(<Harness browserTransport="shared" pagesActive={false} pollWhileHidden />);
+    });
+    await act(async () => { await latestResult?.refreshSharedBrowserPages(); });
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 
   it("clears and blocks Shared page targeting after switching to Personal", async () => {

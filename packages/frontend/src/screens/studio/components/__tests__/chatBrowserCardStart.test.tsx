@@ -77,6 +77,9 @@ type Sent = { tab: BrowserSessionPageTarget | null; extras: { metadata: Record<s
 type HarnessProps = {
   messages: ChatMessage[];
   pages: BrowserSessionPage[];
+  /** When `pages` were read; `readPages` reads them again. */
+  pagesReadAtMs: number;
+  readPages: () => Promise<unknown>;
   open: boolean;
   auto: BrowserAutoStartOptions;
   openPage: () => Promise<string | null>;
@@ -96,6 +99,8 @@ function Harness(props: HarnessProps) {
     busy: false, personalAvailable: false, personalReady: false,
     sharedReady: chatBrowserCardReady({ runtimeId: HOST, target }),
     sharedRuntimeId: HOST, sharedUnavailable: false,
+    sharedTabsReadAtMs: props.pagesReadAtMs,
+    refreshSharedTabs: props.readPages,
     activate: props.activate,
     continueTask: async (_transport, _message, extras) => {
       props.sent.push({ tab: await chatTab.resolveForTurn(), extras });
@@ -183,6 +188,9 @@ describe("a browser card in a chat whose Browser view is never opened", () => {
     };
     props = {
       messages: [], pages: [LAPTOPS], open: false, auto,
+      // The browser's tabs, as read when the chat opened, and read again on asking.
+      pagesReadAtMs: Date.now(),
+      readPages: vi.fn(async () => { props.pagesReadAtMs = Date.now(); }),
       openPage: vi.fn(async () => "PAGE-PORTO"),
       // Studio's own start opens the browser and leaves the person in Chat.
       activate: vi.fn(() => { props.open = true; }),
@@ -247,6 +255,9 @@ describe("a browser card in a chat whose Browser view is never opened", () => {
     cardArrives({ routed: true });
     await render();
     expect(await runUntilSent()).toBeLessThanOrEqual(5_000);
+    // It read the browser's tabs once it began: the list from before the tab
+    // was hidden may be out of date.
+    expect(props.readPages).toHaveBeenCalled();
     expect(props.activate).toHaveBeenCalledExactlyOnceWith("shared", { kind: "attach", runtimeId: HOST });
     expect(props.sent).toHaveLength(1);
     expect(props.sent[0]!.extras.metadata).toMatchObject({ browserRequestOf: "job:job-1", browserAutoStarted: true });

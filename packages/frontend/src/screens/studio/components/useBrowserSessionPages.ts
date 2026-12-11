@@ -158,6 +158,8 @@ export function useBrowserSessionPages(params: {
     scopeKey: string;
     pages: LiveBrowserSessionPage[];
     resolved: boolean;
+    /** When the read these tabs came from began; absent while none answered. */
+    readAtMs?: number;
   }>({ scopeKey, pages: [], resolved: false });
   const [capabilityState, setCapabilityState] = useState<{
     scopeKey: string;
@@ -199,6 +201,7 @@ export function useBrowserSessionPages(params: {
 
   const pages = pageState.scopeKey === scopeKey ? pageState.pages : [];
   const resolved = pageState.scopeKey === scopeKey ? pageState.resolved : false;
+  const readAtMs = resolved ? pageState.readAtMs ?? null : null;
   const capabilities =
     capabilityState.scopeKey === scopeKey ? capabilityState.capabilities : null;
   const capabilitiesResolved =
@@ -275,6 +278,7 @@ export function useBrowserSessionPages(params: {
     const focusAtStart = focusGenerationRef.current;
     const focusPendingAtStart = focusPendingRef.current !== null &&
       Date.now() - focusPendingRef.current < BROWSER_SESSION_FOCUS_ANSWER_WAIT_MS;
+    const readStartedAtMs = Date.now();
     const request = (async (): Promise<boolean> => {
       let livePages: RuntimeBrowserSessionPage[] | null;
       const abort = new AbortController();
@@ -365,6 +369,7 @@ export function useBrowserSessionPages(params: {
           activePageId: resolvedActivePageId,
         }),
         resolved: true,
+        readAtMs: readStartedAtMs,
       }));
       return true;
     })();
@@ -591,6 +596,7 @@ export function useBrowserSessionPages(params: {
           isActive: page.id === trimmedPageId,
         })),
         resolved: current.scopeKey === requestScope ? current.resolved : false,
+        readAtMs: current.scopeKey === requestScope ? current.readAtMs : undefined,
       }));
 
       let focused = false;
@@ -814,6 +820,12 @@ export function useBrowserSessionPages(params: {
   return {
     pages,
     resolved,
+    /**
+     * When the read that `pages` came from began; null while they are not
+     * read. A list read before Studio's tab was hidden can be old: nothing
+     * reads it there unless a card opens the browser.
+     */
+    readAtMs,
     /**
      * Since when the open browser has kept answering that Instafy's browser
      * is not running; null once a page read succeeds.

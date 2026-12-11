@@ -75,9 +75,14 @@ starts a card by itself only:
   conversation in ten minutes, and never after the person closed, paused or stopped the
   browser there. The person's own message that the routing step sent straight to the
   browser does not wait for the tab to be visible: they just sent it from that tab, and,
-  as with any reply, its browser part goes on while they look elsewhere (a site's Ask
-  Octo still waits). A card that continues in Instafy's browser while it is already open on
-  the conversation's machine opens nothing, so the ten-minute window does not hold it;
+  as with any reply, its browser part goes on while they look elsewhere. A site's Ask
+  Octo still waits, and so does a resend of one (Try again, or Studio's own after a
+  failure), since a resend repeats the words of the message it sends again. Started with
+  the tab hidden, the turn takes the chat's tab only from the browser's tabs as read
+  after it began, never from the list read before the person looked away, which may show
+  a blank tab that is someone's page by now. A card that continues in Instafy's browser
+  while it is already open on the conversation's machine opens nothing, so the ten-minute
+  window does not hold it;
   every other check, and every check before the task goes out, still applies;
 - when no one else is using the browser and the composer holds no draft. The layout
   never holds a card: in a narrow pane, on a phone, or with side-by-side view off, the
