@@ -109,6 +109,53 @@ export function resolveLocalSupabaseDbUrl(options = {}) {
   ]);
 }
 
+/** The addresses a shell may hold because it has loaded a hosted project's settings. */
+const SHELL_DATABASE_KEYS = [
+  "DATABASE_URL",
+  "SUPABASE_DB_URL",
+  "SUPABASE_LOCAL_DB_URL",
+  "DB_URL",
+  "POSTGRES_URL",
+  "POSTGRES_CONNECTION_STRING",
+];
+
+/** Whether a Postgres address is on this computer: loopback, a socket, or a container's name for it. */
+export function isDatabaseOnThisComputer(dbUrl) {
+  let hosts;
+  try {
+    const url = new URL(normalize(dbUrl));
+    // Postgres clients take a host in the query over the one before it.
+    hosts = [
+      decodeURIComponent(url.hostname),
+      ...url.searchParams.getAll("host"),
+      ...url.searchParams.getAll("hostaddr"),
+    ];
+  } catch {
+    return false;
+  }
+  const here = /^(?:|\/.*|localhost|127(?:\.\d{1,3}){3}|\[?::1\]?|0\.0\.0\.0|host\.docker\.internal)$/i;
+  return hosts.every((host) => here.test(host));
+}
+
+/** The names of the shell's database addresses that are not on this computer. */
+export function databasesElsewhere(env = process.env) {
+  return SHELL_DATABASE_KEYS.filter(
+    (key) => normalize(env[key]) && !isDatabaseOnThisComputer(env[key]),
+  );
+}
+
+/**
+ * The database for a command that only ever works on a local one. Whoever sets
+ * `TEST_DATABASE_URL` means these commands, so it is used as given. Any other
+ * address in the shell counts only when it is on this computer.
+ */
+export function resolveLocalOnlyDbUrl(options = {}) {
+  const { env = process.env, statusEnv = null } = options;
+  const local = { ...env };
+  for (const key of databasesElsewhere(env)) delete local[key];
+  return resolveLocalSupabaseDbUrl({ env: local, statusEnv });
+}
+
 export function resolveLocalSupabaseApiUrl(options = {}) {
   const { env = process.env, statusEnv = null } = options;
   return firstNonEmpty([

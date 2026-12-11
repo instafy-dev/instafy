@@ -14,8 +14,9 @@
  * (global fetch) so it needs no workspace deps.
  *
  * Preconditions: `pnpm supabase:up` (starts Postgres/auth/Inbucket + applies
- * migrations and the templates from supabase/supabase/config.toml). Env is read
- * from `supabase status` when not already primed.
+ * migrations and the templates from supabase/supabase/config.toml). The address
+ * and key come from `supabase status`, never from the shell, which may hold a
+ * hosted project's: this signs a new user up.
  *
  * Usage: node scripts/auth-email-smoke.mjs
  */
@@ -45,19 +46,14 @@ function trimSlash(url) {
 }
 
 function resolveConfig() {
-  // Prefer already-primed env (CI), fall back to `supabase status`.
-  let apiUrl = resolveLocalSupabaseApiUrl({ env: process.env });
-  let anonKey = resolveLocalSupabaseAnonKey({ env: process.env });
-  if (!apiUrl || !anonKey) {
-    const statusEnv = readLocalSupabaseStatusEnv({ required: false });
-    if (!statusEnv) {
-      fail(
-        "Local Supabase is not running. Start it first with `pnpm supabase:up`.",
-      );
-    }
-    apiUrl = apiUrl || resolveLocalSupabaseApiUrl({ statusEnv });
-    anonKey = anonKey || resolveLocalSupabaseAnonKey({ statusEnv });
+  const statusEnv = readLocalSupabaseStatusEnv({ required: false });
+  if (!statusEnv) {
+    fail(
+      "Local Supabase is not running. Start it first with `pnpm supabase:up`.",
+    );
   }
+  const apiUrl = resolveLocalSupabaseApiUrl({ env: {}, statusEnv });
+  const anonKey = resolveLocalSupabaseAnonKey({ env: {}, statusEnv });
   if (!apiUrl || !anonKey) {
     fail("Could not resolve local Supabase API url / anon key.");
   }

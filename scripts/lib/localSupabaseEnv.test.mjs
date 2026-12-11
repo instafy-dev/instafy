@@ -1,15 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import {
+  databasesElsewhere,
+  isDatabaseOnThisComputer,
   parseShellEnv,
   primeProcessEnvFromLocalSupabase,
   readLocalSupabaseStatusEnv,
+  resolveLocalOnlyDbUrl,
   resolveLocalSupabaseAnonKey,
   resolveLocalSupabaseApiUrl,
   resolveLocalSupabaseDbUrl,
@@ -213,8 +218,8 @@ exit 99`,
     },
   ));
 
-const readScript = (name) =>
-  fs.readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
+const scriptPath = (name) => fileURLToPath(new URL(`../${name}`, import.meta.url));
+const readScript = (name) => fs.readFileSync(scriptPath(name), "utf8");
 
 function migrationFolders(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-migration-copy-"));
@@ -343,20 +348,175 @@ test("sync:supabase-local saves only what the local stack reports, whatever the 
   }
 });
 
+const hostedDb = "postgresql://postgres:hosted-password@db.example.com:5432/postgres";
+const localDb = "postgresql://postgres:local-password@127.0.0.1:54322/postgres";
+
+test("a database address is on this computer only when every host in it is", () => {
+  for (const here of [
+    localDb,
+    "postgres://postgres@localhost/postgres",
+    "postgresql://postgres@LOCALHOST:5432/postgres",
+    "postgresql://postgres@127.0.1.1/postgres",
+    "postgresql://postgres@[::1]:54322/postgres",
+    "postgresql://postgres@host.docker.internal:54322/postgres",
+    "postgresql:///postgres",
+    "postgresql:///postgres?host=/var/run/postgresql",
+    "postgresql://%2Fvar%2Frun%2Fpostgresql/postgres",
+  ]) {
+    assert.equal(isDatabaseOnThisComputer(here), true, here);
+  }
+  for (const elsewhere of [
+    hostedDb,
+    "postgresql://postgres@localhost.example.com/postgres",
+    "postgresql://localhost@db.example.com/postgres",
+    "postgresql://postgres@127.0.0.1/postgres?host=db.example.com",
+    "postgresql://postgres@127.0.0.1/postgres?hostaddr=203.0.113.7",
+    "postgresql://postgres@127.0.0.1,db.example.com/postgres",
+    "postgresql://postgres@%zz/postgres",
+    // Not an address this can read.
+    "host=127.0.0.1 dbname=postgres",
+    "",
+  ]) {
+    assert.equal(isDatabaseOnThisComputer(elsewhere), false, elsewhere);
+  }
+});
+
+test("local commands take a shell's database only when it is on this computer", () => {
+  const statusEnv = { DB_URL: localDb };
+  for (const key of [
+    "DATABASE_URL",
+    "SUPABASE_DB_URL",
+    "SUPABASE_LOCAL_DB_URL",
+    "DB_URL",
+    "POSTGRES_URL",
+    "POSTGRES_CONNECTION_STRING",
+  ]) {
+    assert.deepEqual(databasesElsewhere({ [key]: hostedDb }), [key]);
+    assert.equal(resolveLocalOnlyDbUrl({ env: { [key]: hostedDb }, statusEnv }), localDb, key);
+    assert.equal(resolveLocalOnlyDbUrl({ env: { [key]: hostedDb } }), "", key);
+    const own = "postgresql://postgres@127.0.0.1:55432/own";
+    assert.equal(resolveLocalOnlyDbUrl({ env: { [key]: own }, statusEnv }), own, key);
+  }
+  // Whoever sets this one means these commands.
+  assert.equal(
+    resolveLocalOnlyDbUrl({ env: { TEST_DATABASE_URL: hostedDb, DATABASE_URL: localDb }, statusEnv }),
+    hostedDb,
+  );
+  assert.deepEqual(databasesElsewhere({ TEST_DATABASE_URL: hostedDb, DATABASE_URL: " " }), []);
+});
+
+/**
+ * Runs one of the scripts in a shell that holds `env` and nothing else. Every command it starts is
+ * a stand-in: `pnpm` answers as a running local stack, and each one's call is kept in `calls`.
+ */
+function runWithStandIns(t, script, args, env) {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-local-commands-"));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  const log = path.join(bin, "calls");
+  for (const name of ["pnpm", "cargo", "docker", "psql", "node", "lsof", "ps", "pgrep"]) {
+    const answer = name === "pnpm" ? `\necho 'DB_URL=${localDb}'` : "";
+    fs.writeFileSync(
+      path.join(bin, name),
+      `#!/bin/sh\necho "${name} $* tests=$TEST_DATABASE_URL database=$DATABASE_URL" >> '${log}'${answer}\n`,
+      { mode: 0o755 },
+    );
+  }
+  const run = spawnSync(process.execPath, [scriptPath(script), ...args], {
+    encoding: "utf8",
+    env: { PATH: bin, HOME: bin, ...env },
+  });
+  const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n") : [];
+  return { status: run.status, output: run.stdout + run.stderr, calls };
+}
+
+test("controller tests run on the local stack in a shell that holds a hosted database", (t) => {
+  const run = runWithStandIns(t, "test-controller.mjs", ["some_test"], { DATABASE_URL: hostedDb });
+  assert.equal(run.status, 0, run.output);
+  assert.match(run.output, /^\[test-controller\] Not used, .* on another computer: DATABASE_URL\. /m);
+  assert.match(run.output, /^\[test-controller\] Database: 127\.0\.0\.1:54322\/postgres$/m);
+  assert.doesNotMatch(run.output, /hosted-password/);
+  const tests = run.calls.filter((call) => call.startsWith("cargo "));
+  assert.equal(tests.length, 1);
+  assert.ok(tests[0].endsWith(` tests=${localDb} database=${localDb}`), tests[0]);
+});
+
+test("controller tests run on the database TEST_DATABASE_URL names, and don't print its password", (t) => {
+  const run = runWithStandIns(t, "test-controller.mjs", [], {
+    DATABASE_URL: "postgresql://postgres@another.example.com/postgres",
+    TEST_DATABASE_URL: hostedDb,
+  });
+  assert.equal(run.status, 0, run.output);
+  assert.equal(run.output.trim(), "[test-controller] Database: db.example.com:5432/postgres");
+  assert.equal(run.calls.length, 1, run.calls.join("\n"));
+  assert.ok(run.calls[0].endsWith(` tests=${hostedDb} database=${hostedDb}`), run.calls[0]);
+});
+
+test("a local stack's providers are never seeded into a hosted database", (t) => {
+  const seeded = (args, env) =>
+    runWithStandIns(t, "providers-seed.mjs", args, env)
+      .calls.filter((call) => call.startsWith("psql -d "))
+      .map((call) => call.split(" ")[2]);
+  assert.deepEqual(seeded(["default"], { DATABASE_URL: hostedDb, POSTGRES_URL: hostedDb }), [localDb]);
+  // An operator's command, for the database its address names.
+  assert.deepEqual(seeded(["hetzner"], { DATABASE_URL: hostedDb }), [hostedDb]);
+});
+
+test("the dev launcher starts nothing in a shell that holds a hosted database", (t) => {
+  for (const command of ["up", "controller:start"]) {
+    const run = runWithStandIns(t, "run-e2e-dev.mjs", [command], { DATABASE_URL: hostedDb });
+    assert.equal(run.status, 1, command);
+    assert.match(run.output, /^\[runtime-dev\] DATABASE_URL in this shell names a database on another computer/);
+    assert.doesNotMatch(run.output, /password/);
+    assert.deepEqual(run.calls, [], command);
+  }
+});
+
+test("the auth email check signs its user up on the local stack only", async (t) => {
+  const standIn = async (name) => {
+    const asked = [];
+    const server = http.createServer((request, response) => {
+      asked.push(`${request.method} ${request.url}`);
+      response.statusCode = request.url === "/auth/v1/health" ? 200 : 500;
+      response.end(name);
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    return { asked, url: `http://127.0.0.1:${server.address().port}` };
+  };
+  const [local, hosted] = [await standIn("local"), await standIn("hosted")];
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-auth-email-"));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  fs.writeFileSync(
+    path.join(bin, "pnpm"),
+    `#!/bin/sh\nprintf 'API_URL=${local.url}\\nANON_KEY=status-anon\\n'\n`,
+    { mode: 0o755 },
+  );
+  const check = spawn(process.execPath, [scriptPath("auth-email-smoke.mjs")], {
+    env: { PATH: bin, SUPABASE_URL: hosted.url, SUPABASE_ANON_KEY: "hosted-anon" },
+    stdio: "ignore",
+  });
+  const [status] = await once(check, "exit");
+  assert.equal(status, 1);
+  assert.deepEqual(local.asked, ["GET /auth/v1/health", "POST /auth/v1/otp"]);
+  assert.deepEqual(hosted.asked, []);
+});
+
 test("a failed provider seed does not print the database URL it used", (t) => {
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-provider-seed-"));
   t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
   const fake = (name, body) =>
     fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-  fake("pnpm", "echo DB_URL=status-db");
+  fake("pnpm", `echo 'DB_URL=${localDb}'`);
   fake("psql", '[ "$1" = --version ]');
-  const script = fileURLToPath(new URL("../providers-seed.mjs", import.meta.url));
-  const seed = spawnSync(process.execPath, [script, "default"], {
-    encoding: "utf8",
-    env: { PATH: bin, DATABASE_URL: "postgresql://postgres:hosted-password@hosted/postgres" },
-  });
-  assert.equal(seed.status, 1);
-  assert.equal(seed.stdout + seed.stderr, "[providers-seed] psql failed with exit code 1\n");
+  for (const command of ["default", "hetzner"]) {
+    const seed = spawnSync(process.execPath, [scriptPath("providers-seed.mjs"), command], {
+      encoding: "utf8",
+      env: { PATH: bin, DATABASE_URL: hostedDb },
+    });
+    assert.equal(seed.status, 1);
+    assert.equal(seed.stdout + seed.stderr, "[providers-seed] psql failed with exit code 1\n");
+  }
 });
 
 // Runs test-e2e-supabase.mjs in `hostedShell` with inert commands: `codes` gives the exit code of

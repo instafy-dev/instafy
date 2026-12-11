@@ -3,6 +3,7 @@
 import { spawnSync } from "node:child_process";
 import {
   readLocalSupabaseStatusEnv,
+  resolveLocalOnlyDbUrl,
   resolveLocalSupabaseDbUrl,
 } from "./lib/localSupabaseEnv.mjs";
 
@@ -25,8 +26,8 @@ function escapeSqlLiteral(value) {
   return value.replace(/'/g, "''");
 }
 
-function resolveDbUrl() {
-  const dbUrl = resolveLocalSupabaseDbUrl({
+function resolveDbUrl(resolve) {
+  const dbUrl = resolve({
     env: process.env,
     statusEnv: readLocalSupabaseStatusEnv({ required: true }),
   });
@@ -123,13 +124,14 @@ async function main() {
     return;
   }
 
-  const dbUrl = resolveDbUrl();
   if (command === "default") {
-    runSql(dbUrl, buildDefaultProviderSql());
+    // Providers of a local stack, which replace the ones a database has: never on a hosted one,
+    // whatever address the shell holds.
+    runSql(resolveDbUrl(resolveLocalOnlyDbUrl), buildDefaultProviderSql());
     return;
   }
   if (command === "hetzner") {
-    runSql(dbUrl, buildHetznerProviderSql());
+    runSql(resolveDbUrl(resolveLocalSupabaseDbUrl), buildHetznerProviderSql());
     return;
   }
 

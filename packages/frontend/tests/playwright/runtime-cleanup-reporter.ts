@@ -15,7 +15,7 @@ import {
   runtimeCleanupDisabled,
   runtimeComposeNames,
 } from "./utils/runtimeCleanupScope.js";
-import { resolveLocalSupabaseDbUrl } from "../../../../scripts/lib/localSupabaseEnv.mjs";
+import { resolveLocalOnlyDbUrl } from "../../../../scripts/lib/localSupabaseEnv.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -159,7 +159,7 @@ function playwrightOwnedProjectIds(): string[] | null {
   try {
     return readPlaywrightOwnedProjectIds({
       dbUrl:
-        resolveLocalSupabaseDbUrl({ env: process.env }) ||
+        resolveLocalOnlyDbUrl({ env: process.env }) ||
         "postgresql://postgres:postgres@127.0.0.1:54322/postgres",
       cwd: repoRoot,
       env: process.env,

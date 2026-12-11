@@ -49,6 +49,7 @@ import { buildBeforeLaunch, resolveRustBinaryLaunch } from "./lib/prebuiltRustBi
 import { ensureLocalAuthorPseudonymKeys } from "./lib/localAuthorPseudonymKeys.mjs";
 import { ensureLocalUserTokenSecret } from "./lib/localUserTokenSecret.mjs";
 import { ensureLocalSecret } from "./lib/localSecret.mjs";
+import { databasesElsewhere } from "./lib/localSupabaseEnv.mjs";
 import {
   controllerHoldsHookSecret,
   controllerReuseDecision,
@@ -811,29 +812,6 @@ async function ensureSupabase() {
   ensureTmpDir();
   fs.writeFileSync(supabaseFlag, String(Date.now()));
   return { running: true, started: true };
-}
-function configureSupabaseSecrets(supabaseEnv = {}) {
-  const supabaseToken =
-    process.env.SUPABASE_ACCESS_TOKEN || process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!supabaseToken) {
-    console.log(
-      "[runtime-dev] Skipping Supabase secrets set (no SUPABASE_ACCESS_TOKEN; local defaults will be used)",
-    );
-    return;
-  }
-  const serviceRoleKey =
-    supabaseEnv.SERVICE_ROLE_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
-  const secrets = ["AGENT_LOGIN_KEY=dev-agent-key"];
-  if (serviceRoleKey) secrets.push(`JWT_SECRET=${serviceRoleKey}`);
-  for (const entry of secrets) {
-    const key = entry.split("=", 1)[0];
-    try {
-      console.log(`[runtime-dev] Setting Supabase secret ${key}...`);
-      runSupabase(["secrets", "set", entry]);
-    } catch (error) {
-      console.warn(`[runtime-dev] Unable to set ${key}: ${error.message}`);
-    }
-  }
 }
 function ensureEdgeEnvSupabase(projectUrl) {
   if (!projectUrl) {
@@ -3492,9 +3470,6 @@ async function buildRuntimeContext(options = {}) {
     }
   }
 
-  if (shouldEnsureSupabase) {
-    configureSupabaseSecrets(supabaseEnv);
-  }
   const supabaseProjectUrl =
     process.env.SUPABASE_PROJECT_URL ||
     process.env.SUPABASE_URL ||
@@ -4147,7 +4122,17 @@ async function runtimeComposeStatus() {
 }
 
 // ───────────────────────── up / down / status / test ─────────────────────────
+/** The local controller seeds its database and cleans it up, so it never starts on a hosted one. */
+function requireLocalDatabase() {
+  if (!databasesElsewhere(process.env).includes("DATABASE_URL")) return;
+  throw new Error(
+    "DATABASE_URL in this shell names a database on another computer, and the local controller would write to it, so nothing was started. " +
+      "Unset it to use the local stack's database. To run a controller on that one on purpose, start it yourself as packages/runtime-controller/README.md says."
+  );
+}
+
 async function up() {
+  requireLocalDatabase();
   // Before anything starts: the provider hands its environment to docker
   // compose, which gives each space's proxy these secrets.
   ensureDevProxySecrets(process.env);
@@ -4391,6 +4376,7 @@ async function main(argv = []) {
       await testCmd(args);
       break;
     case "controller:start": {
+      requireLocalDatabase();
       if ((process.env.GIT_CANONICAL || "").trim() === "") {
         process.env.GIT_CANONICAL = "1";
         console.log(

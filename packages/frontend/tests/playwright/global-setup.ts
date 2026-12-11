@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import {
   readLocalSupabaseStatusEnv,
-  resolveLocalSupabaseDbUrl,
+  resolveLocalOnlyDbUrl,
   resolveLocalSupabaseServiceRoleKey,
 } from "../../../../scripts/lib/localSupabaseEnv.mjs";
 import {
@@ -873,7 +873,7 @@ function normalizeRuntimeComposeEnv(): void {
 
 function resolveSupabaseDbUrl(): string | null {
   return (
-    resolveLocalSupabaseDbUrl({
+    resolveLocalOnlyDbUrl({
       env: process.env,
       statusEnv: readCachedLocalSupabaseStatusEnv() ?? undefined,
     }) || "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
