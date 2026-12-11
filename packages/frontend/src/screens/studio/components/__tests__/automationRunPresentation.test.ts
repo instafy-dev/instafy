@@ -9,6 +9,7 @@ import {
   getAutomationsRefreshDelay,
   getAutomationUnfinishedJobs,
   isAutomationLaunching,
+  isOneTimeRunAhead,
   isOneTimeScheduleOver,
 } from "../automationRunPresentation";
 
@@ -85,6 +86,16 @@ describe("automation schedule and turn presentation", () => {
     expect(isOneTimeScheduleOver(automation, now - 1)).toBe(false);
     expect(isOneTimeScheduleOver({ ...automation, scheduleKind: "hourly" }, now)).toBe(false);
     expect(isOneTimeScheduleOver({ ...automation, runAt: null }, now)).toBe(false);
+  });
+
+  it("calls a one-time run ahead while its schedule is on and its time hasn't come", () => {
+    const now = Date.parse("2026-09-08T10:00:00Z");
+    const planned: ControllerAutomation = { ...automation, status: "active", nextRunAt: "2026-09-08T10:00:01Z" };
+    expect(isOneTimeRunAhead(planned, now)).toBe(true);
+    expect(isOneTimeRunAhead(planned, now + 1_000)).toBe(false);
+    expect(isOneTimeRunAhead({ ...planned, status: "paused" }, now)).toBe(false);
+    expect(isOneTimeRunAhead({ ...planned, scheduleKind: "hourly" }, now)).toBe(false);
+    expect(isOneTimeRunAhead({ ...planned, nextRunAt: null }, now)).toBe(false);
   });
 });
 

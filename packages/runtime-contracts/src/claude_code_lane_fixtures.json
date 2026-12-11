@@ -41,6 +41,7 @@
   "runtimeFailureCodes": [
     "not_signed_in",
     "plan_limit",
+    "subscription_unusable",
     "binary_missing",
     "binary_unsafe",
     "unsupported_version",
