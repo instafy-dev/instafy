@@ -41,8 +41,11 @@ use super::*;
 
 /// How long after its Stop a cancelled job's report is taken: its runtime
 /// learns of the Stop within a second or two, shuts the turn down and saves
-/// its folder (`rolling_saves`), well within this.
-const REPORT_WINDOW_SECONDS: f64 = 120.0;
+/// its folder (`rolling_saves`), well within this. A save whose sync gives no
+/// answer within a minute asks its origin for that answer, which can take
+/// most of another minute, and only then does the report go: a Stop during
+/// such a save still has its change shown.
+const REPORT_WINDOW_SECONDS: f64 = 300.0;
 
 /// The most files one report lists, as the runtime bounds a payload's lists.
 const MAX_REPORTED_FILES: usize = 80;

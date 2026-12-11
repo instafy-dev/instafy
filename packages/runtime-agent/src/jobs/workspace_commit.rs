@@ -41,9 +41,10 @@ pub(crate) struct CommitToOriginResult {
     pub(crate) save: SaveReport,
     pub(crate) paths: Vec<String>,
     /// The save's `/git/sync` gave no answer in time, and the origin, asked
-    /// again ([`settle_git_sync`]), did not say the work reached the saved
-    /// history: the reply says so in one plain line
-    /// ([`super::save_report::unfinished_save_line`]), with no paths.
+    /// again ([`settle_git_sync`]), neither said the work reached the saved
+    /// history nor that it refused it for good: the reply says so in one
+    /// plain line ([`super::save_report::unfinished_save_line`]), with no
+    /// paths.
     pub(crate) unfinished: bool,
 }
 
@@ -197,6 +198,10 @@ struct OriginGitSyncRequest {
     /// already on the local branch and move the checkout to `main`.
     #[serde(skip_serializing_if = "Option::is_none")]
     mode: Option<String>,
+    /// This save's own id, to ask the origin for its answer again
+    /// ([`git_sync_answer`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    save_id: Option<String>,
 }
 
 const ORIGIN_APPLY_MAX_ATTEMPTS: usize = 3;
@@ -2120,10 +2125,12 @@ async fn try_git_sync(
     origin_token: &str,
     title: &str,
     paths: &[String],
+    save_id: &str,
 ) -> Result<OriginSaveResponse> {
     let body = OriginGitSyncRequest {
         message: Some(title.to_string()),
         paths: Some(paths.to_vec()),
+        save_id: Some(save_id.to_string()),
         ..Default::default()
     };
     let url = format!("{}/git/sync", endpoint.trim_end_matches('/'));
@@ -2164,15 +2171,16 @@ async fn try_git_sync(
     Ok(parsed)
 }
 
-/// A save's `/git/sync`, settled into `result`. The origin runs a save to its
-/// end whether or not anyone still waits, and keeps its answer: under load a
-/// turn's save reached `main` after the runtime gave up waiting, and its
-/// reply said "Not saved: … send /sync to try again" of a map History held.
-/// So a sync that gives no answer in time ([`GIT_SYNC_TIMEOUT`]) says nothing
-/// until the origin is asked for that answer again ([`git_sync_answer`]): a
-/// save that reached `main` reads as if it had answered in time, and one that
-/// did not, or that the origin can't tell of, is
-/// [`CommitToOriginResult::unfinished`].
+/// A save's `/git/sync`, settled into `result`. The origin runs a save whose
+/// publish has begun to its end whether or not anyone still waits, and keeps
+/// its answer under the save's own id: under load a turn's save reached
+/// `main` after the runtime gave up waiting, and its reply said "Not saved: …
+/// send /sync to try again" of a map History held. So a sync that gives no
+/// answer in time ([`GIT_SYNC_TIMEOUT`]) says nothing until the origin is
+/// asked for that save's answer again ([`git_sync_answer`]): a save that
+/// reached `main`, or that the saved history refused for good, reads as if it
+/// had answered in time; one that did not finish, or that the origin can't
+/// tell of, is [`CommitToOriginResult::unfinished`].
 async fn settle_git_sync(
     result: &mut CommitToOriginResult,
     client: &reqwest::Client,
@@ -2181,11 +2189,16 @@ async fn settle_git_sync(
     title: &str,
     paths: &[String],
 ) {
-    let mut sync = try_git_sync(client, endpoint, origin_token, title, paths).await;
+    let save_id = Uuid::new_v4().to_string();
+    let mut sync = try_git_sync(client, endpoint, origin_token, title, paths, &save_id).await;
     if sync.as_ref().is_err_and(gave_no_answer_in_time) {
-        match git_sync_answer(client, endpoint, origin_token).await {
+        match git_sync_answer(client, endpoint, origin_token, &save_id).await {
             Some(answer) => {
-                result.unfinished = answer.is_not_saved();
+                // A refusal a later try may get past (the saved history could
+                // not be reached, say) did not finish; one for good (the
+                // saved history refused this work) reads as it does in time,
+                // since the next change would be refused the same way.
+                result.unfinished = answer.is_not_saved() && answer.is_retryable();
                 sync = Ok(answer);
             }
             None => result.unfinished = true,
@@ -2229,21 +2242,23 @@ fn gave_no_answer_in_time(error: &anyhow::Error) -> bool {
     })
 }
 
-/// What the origin answered the latest save under this workspace lease, asked
-/// for again after its `/git/sync` gave no answer in time (the origin's
-/// `/git/sync/status`, which waits while that save still runs). `None` when
-/// it has none to give: the save never reached it or failed there, it still
-/// runs past the origin's wait, or the origin predates the route.
+/// What the origin answered the save `save_id`, asked for again after its
+/// `/git/sync` gave no answer in time (the origin's `/git/sync/status`, which
+/// waits while that save still runs). `None` when it has none to give: the
+/// save never reached it, was dropped before its publish began or failed
+/// there, it still runs past the origin's wait, its lease has ended, or the
+/// origin predates the route.
 async fn git_sync_answer(
     client: &reqwest::Client,
     endpoint: &str,
     origin_token: &str,
+    save_id: &str,
 ) -> Option<OriginSaveResponse> {
     let url = format!("{}/git/sync/status", endpoint.trim_end_matches('/'));
     let response = match client
         .post(url)
         .bearer_auth(origin_token)
-        .json(&json!({}))
+        .json(&json!({ "saveId": save_id }))
         .timeout(GIT_SYNC_ANSWER_TIMEOUT)
         .send()
         .await
@@ -4997,35 +5012,133 @@ mod tests {
         Ok(())
     }
 
-    /// A save whose sync gave no answer in time and that did not reach the
-    /// saved history (canonical refused `main` after its wait): one plain line
-    /// under the reply, with no paths, references or commands. Studio's note
-    /// for a save that failed still has the artifact it reads.
+    /// A save whose sync gave no answer in time and that the saved history
+    /// refused for good (canonical refused `main` after its wait) reads as it
+    /// would have in time: the next change would be refused the same way, so
+    /// the line that promises it a save is not given. Studio's note for a save
+    /// that failed still has the artifact it reads.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_save_missing_after_its_sync_gave_up_says_so_in_one_plain_line() -> Result<()> {
+    async fn a_save_refused_for_good_after_its_sync_gave_up_reads_as_in_time() -> Result<()> {
         let mut origin = real_origin_with_hook(SLOW_MAIN_REFUSED).await?;
         let (took, artifacts, not_saved, _) = save_a_page(&origin).await?;
         origin.server.stop().await?;
 
-        ensure!(
-            not_saved
-                == vec![
-                    "Your page is ready; saving it to History didn't finish, and it will be saved with your next change."
-                ],
-            "{not_saved:?}"
-        );
         let metadata = &artifacts[0]["metadata"];
         ensure!(metadata["gitSyncStatus"] == "failed", "{metadata}");
+        let reference = metadata["recoveryRef"].as_str().unwrap_or_default();
+        ensure!(reference.contains("-unpublished-"), "{metadata}");
         ensure!(
-            metadata["recoveryRef"]
-                .as_str()
-                .is_some_and(|reference| reference.contains("-unpublished-")),
-            "{metadata}"
+            not_saved
+                == vec![format!(
+                    "Not saved: sites/tip/index.html (kept at {reference})"
+                )],
+            "{not_saved:?}"
         );
         let tree = git(&origin.remote, &["ls-tree", "-r", "--name-only", "main"]);
         ensure!(!tree.contains("sites/tip"), "{tree}");
         ensure!(took >= SLOW_MAIN, "{took:?}");
+        Ok(())
+    }
+
+    /// A save through an origin whose `/git/sync` gives no answer in time and
+    /// whose `/git/sync/status` gives `answer` for the id that sync named, and
+    /// 404 for any other: the save's artifacts and the lines under its reply.
+    async fn save_through_a_slow_origin(
+        answer: (AxumStatusCode, &'static str),
+    ) -> Result<(Vec<serde_json::Value>, Vec<String>)> {
+        use axum::Json;
+
+        let temp = tempfile::tempdir()?;
+        std::fs::write(temp.path().join("notes.md"), "hello\n")?;
+        let named = Arc::new(std::sync::Mutex::new(None::<String>));
+        let named_by_sync = named.clone();
+        let app = Router::new()
+            .route(
+                "/apply",
+                post(|| async { (AxumStatusCode::OK, r#"{"rev":"applyrev"}"#) }),
+            )
+            .route(
+                "/git/sync",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let named = named_by_sync.clone();
+                    async move {
+                        *named.lock().unwrap() = body["saveId"].as_str().map(str::to_string);
+                        tokio::time::sleep(SLOW_MAIN).await;
+                        (
+                            AxumStatusCode::OK,
+                            r#"{"rev":"late","gitSyncStatus":"published"}"#,
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/git/sync/status",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let named = named.clone();
+                    async move {
+                        let asked = body["saveId"].as_str().map(str::to_string);
+                        let known = named.lock().unwrap().clone();
+                        if asked.is_some() && asked == known {
+                            answer
+                        } else {
+                            (AxumStatusCode::NOT_FOUND, r#"{"code":"no_answer"}"#)
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let origin_address = listener.local_addr()?;
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let (controller_address, _) =
+            spawn_stub_controller(Uuid::new_v4(), format!("http://{origin_address}")).await;
+        let controller = reqwest::Url::parse(&format!("http://{controller_address}/"))?;
+        Ok(checkpoint_lane_files_with_report(
+            lane_checkpoint(&controller, Some("workspace-token"), temp.path()),
+            &[changed_file_descriptor("notes.md")],
+        )
+        .await)
+    }
+
+    /// The runtime asks for the answer of the save it sent, by that save's own
+    /// id: never another save's under the same lease.
+    #[tokio::test]
+    async fn a_save_asks_for_its_own_answer_by_its_own_id() -> Result<()> {
+        let (artifacts, not_saved) = save_through_a_slow_origin((
+            AxumStatusCode::OK,
+            r#"{"rev":"gitrev","baseRev":"baserev","gitSyncStatus":"published"}"#,
+        ))
+        .await?;
+        ensure!(not_saved.is_empty(), "{not_saved:?}");
+        let metadata = &artifacts[0]["metadata"];
+        ensure!(metadata["gitSyncStatus"] == "synced", "{metadata}");
+        ensure!(metadata["gitRev"] == "gitrev", "{metadata}");
+        Ok(())
+    }
+
+    /// A save the origin could not finish yet (a refusal a later try may get
+    /// past: the saved history could not be reached) is told in the one plain
+    /// line, with no paths, references or commands.
+    #[tokio::test]
+    async fn a_save_that_may_still_go_through_is_told_in_one_plain_line() -> Result<()> {
+        let (artifacts, not_saved) = save_through_a_slow_origin((
+            AxumStatusCode::SERVICE_UNAVAILABLE,
+            r#"{"gitSyncStatus":"unpublished","code":"not_saved","retryable":true,"recoveryRef":"refs/instafy/recovery/x-unpublished-1","error":"Not saved: could not reach the saved history (kept at refs/instafy/recovery/x-unpublished-1)"}"#,
+        ))
+        .await?;
+        ensure!(
+            not_saved
+                == vec![
+                    "Your changes are ready; saving them to History didn't finish, and they will be saved with your next change."
+                ],
+            "{not_saved:?}"
+        );
+        ensure!(
+            artifacts[0]["metadata"]["gitSyncStatus"] == "failed",
+            "{artifacts:?}"
+        );
         Ok(())
     }
 

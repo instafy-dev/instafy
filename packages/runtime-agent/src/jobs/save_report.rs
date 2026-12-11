@@ -52,6 +52,10 @@ pub(crate) struct OriginSaveResponse {
     pub(crate) error: Option<String>,
     #[serde(default, deserialize_with = "lenient_string")]
     pub(crate) code: Option<String>,
+    /// A later try of the same save can succeed without anyone changing
+    /// anything (the origin's report says so only when it can).
+    #[serde(default, deserialize_with = "lenient_bool")]
+    pub(crate) retryable: Option<bool>,
 }
 
 impl OriginSaveResponse {
@@ -69,6 +73,12 @@ impl OriginSaveResponse {
     /// report says where the work is kept.
     pub(crate) fn is_not_saved(&self) -> bool {
         self.code.as_deref() == Some("not_saved")
+    }
+
+    /// A later try of this save can succeed as it is: what kept it from the
+    /// saved history passes (it could not be reached, or kept changing).
+    pub(crate) fn is_retryable(&self) -> bool {
+        self.retryable == Some(true)
     }
 
     /// The origin refused the save because its workspace is stopping (the

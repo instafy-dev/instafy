@@ -346,7 +346,10 @@ export type AgentJobThreadPreviewLayoutProps = {
 /**
  * The most a stopped turn's change line reads "Saving…": longer than a save
  * takes (its apply, its sync and the wait for the sync's answer), so a save
- * whose machine went away never keeps it.
+ * whose machine went away never keeps it. It counts from the save's start,
+ * which comes before the Stop, and the controller takes the stopped turn's
+ * report for as long after the Stop, so the line never waits for a report
+ * that can no longer come.
  */
 export const STOPPED_TURN_SAVING_MAX_MS = 5 * 60 * 1000;
 

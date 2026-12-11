@@ -68,8 +68,8 @@ pub struct AppState {
     pub commit_receipt_url: Option<reqwest::Url>,
     pub apply_locks: Arc<Mutex<std::collections::HashMap<Uuid, Arc<Mutex<()>>>>>,
     pub git_last_sync: Arc<Mutex<std::collections::HashMap<Uuid, Instant>>>,
-    /// What the latest saves answered, for callers that stopped waiting
-    /// first (`/git/sync/status`).
+    /// What each recent save answered, or that it still runs, for callers
+    /// that stopped waiting first (`/git/sync/status`).
     pub sync_answers: SyncAnswers,
     pub apply_slots: Arc<Semaphore>,
     /// A pre-stop flush kept this workspace's work on recovery refs: a
@@ -114,50 +114,105 @@ pub struct FilesReverted {
 /// See [`AppState::files_reverted`].
 pub type FilesRevertedHook = Arc<dyn Fn(FilesReverted) + Send + Sync>;
 
-/// How many saves' answers [`SyncAnswers`] keeps.
+/// How many saves [`SyncAnswers`] keeps.
 const KEPT_SYNC_ANSWERS: usize = 16;
 
-/// What the latest saves (`/git/sync`) answered, by the workspace lease each
-/// ran under. A save runs on after its caller stops waiting for it: under
-/// load a turn's save reached `main` while the runtime had already given up
-/// on its answer and told the person it was not saved. Such a caller asks
-/// for the answer again (`/git/sync/status`). Only a save that ran to its
-/// report is kept, never its credential or its files, in this process
-/// alone.
+/// The longest save id a caller may name (a UUID has 36 characters).
+const MAX_SAVE_ID_CHARS: usize = 64;
+
+/// What each recent save (a `/git/sync` that names its own `saveId`) answered,
+/// or that it still runs, by that id and the workspace lease it ran under. A
+/// save runs on after its caller stops waiting for it once its publish has
+/// begun: under load a turn's save reached `main` while the runtime had
+/// already given up on its answer and told the person it was not saved. Such a
+/// caller asks for that save's answer again (`/git/sync/status`). Each save
+/// answers for itself alone, never for another save or refresh under the same
+/// lease (a job saves again under a lease the controller renewed). Only a save
+/// that ran to its report has an answer, never its credential or its files, in
+/// this process alone.
 #[derive(Clone, Default)]
-pub struct SyncAnswers(Arc<std::sync::Mutex<std::collections::VecDeque<SyncAnswer>>>);
+pub struct SyncAnswers(Arc<std::sync::Mutex<std::collections::VecDeque<KeptSave>>>);
+
+struct KeptSave {
+    lease_id: String,
+    save_id: String,
+    state: tokio::sync::watch::Receiver<SaveState>,
+}
 
 #[derive(Clone)]
-struct SyncAnswer {
-    lease_id: String,
-    refresh: bool,
-    report: PublishReport,
+enum SaveState {
+    /// The save came in and has not answered.
+    Running,
+    /// The save ran to its report.
+    Answered {
+        report: PublishReport,
+        refresh: bool,
+    },
+}
+
+/// A save's place in [`SyncAnswers`] while it runs. Dropped before
+/// [`Self::answer`] (its request was dropped or refused before its publish
+/// began, or the publish failed), the save has no answer.
+struct SaveSlot(tokio::sync::watch::Sender<SaveState>);
+
+impl SaveSlot {
+    fn answer(self, report: &PublishReport, refresh: bool) {
+        self.0.send_replace(SaveState::Answered {
+            report: report.clone(),
+            refresh,
+        });
+    }
 }
 
 impl SyncAnswers {
-    fn record(&self, lease_id: &str, refresh: bool, report: &PublishReport) {
-        let mut answers = self
+    /// Keep the save `save_id` under `lease_id`, running until its slot
+    /// answers or is dropped.
+    fn start(&self, lease_id: &str, save_id: &str) -> SaveSlot {
+        let (sender, state) = tokio::sync::watch::channel(SaveState::Running);
+        let mut saves = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        answers.retain(|answer| answer.lease_id != lease_id);
-        answers.push_back(SyncAnswer {
+        saves.retain(|save| !(save.lease_id == lease_id && save.save_id == save_id));
+        saves.push_back(KeptSave {
             lease_id: lease_id.to_string(),
-            refresh,
-            report: report.clone(),
+            save_id: save_id.to_string(),
+            state,
         });
-        while answers.len() > KEPT_SYNC_ANSWERS {
-            answers.pop_front();
+        while saves.len() > KEPT_SYNC_ANSWERS {
+            saves.pop_front();
         }
+        SaveSlot(sender)
     }
 
-    fn answer(&self, lease_id: &str) -> Option<SyncAnswer> {
+    /// The save `save_id` under `lease_id`, if this process kept it.
+    fn watch(
+        &self,
+        lease_id: &str,
+        save_id: &str,
+    ) -> Option<tokio::sync::watch::Receiver<SaveState>> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .find(|answer| answer.lease_id == lease_id)
-            .cloned()
+            .find(|save| save.lease_id == lease_id && save.save_id == save_id)
+            .map(|save| save.state.clone())
+    }
+}
+
+/// A save id as a caller names it: up to [`MAX_SAVE_ID_CHARS`] letters,
+/// digits and dashes.
+fn checked_save_id(save_id: &str) -> Result<&str, OriginError> {
+    let save_id = save_id.trim();
+    let valid = !save_id.is_empty()
+        && save_id.len() <= MAX_SAVE_ID_CHARS
+        && save_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+    if valid {
+        Ok(save_id)
+    } else {
+        Err(OriginError::bad_request("invalid saveId"))
     }
 }
 
@@ -2432,6 +2487,16 @@ struct GitSyncRequest {
     /// `"refresh"`: publish nothing new; push parked work, publish commits
     /// already on the local branch and move the checkout to `main`.
     mode: Option<String>,
+    /// The caller's own id for this save, to ask for its answer again
+    /// (`/git/sync/status`) if it stops waiting first.
+    save_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GitSyncStatusRequest {
+    /// The id the save named (`GitSyncRequest::save_id`).
+    save_id: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -2940,6 +3005,17 @@ async fn handle_git_sync(
 ) -> Result<Json<serde_json::Value>, OriginError> {
     let project_id = project_id_for_request(&state, &claims)?;
     let origin_id = state.config.origin_id;
+    // Kept from the moment the save comes in: one that waits for the
+    // workspace still runs, and one dropped or refused before its publish
+    // has no answer.
+    let save_slot = match (payload.save_id.as_deref(), claims_lease_id(&claims)) {
+        (Some(save_id), Some(lease_id)) => Some(
+            state
+                .sync_answers
+                .start(lease_id, checked_save_id(save_id)?),
+        ),
+        _ => None,
+    };
     let apply_lock = project_apply_lock(&state, project_id).await;
     let apply_guard = apply_lock.lock_owned().await;
 
@@ -2975,6 +3051,7 @@ async fn handle_git_sync(
         paths,
         expected_rev,
         mode,
+        save_id: _,
     } = payload;
     // Saves are committed by the origin's identity: the caller's text never
     // carries a trailer the origin or the gateway trusts (see
@@ -3054,8 +3131,6 @@ async fn handle_git_sync(
         // that has no pseudonym, by the origin's own identity. User ids
         // never enter permanent history.
         let author: Option<GitIdentity> = claims.user_author();
-        let answers = state.sync_answers.clone();
-        let lease_id = claims_lease_id(&claims).map(str::to_string);
         let report = tokio::task::spawn_blocking(move || {
             let _apply_guard = apply_guard;
             let _workspace_apply_guard = workspace_apply_guard;
@@ -3079,10 +3154,10 @@ async fn handle_git_sync(
                     },
                 )
             };
-            // Kept before the workspace is let go, whether or not the caller
-            // still waits: `/git/sync/status` waits for that.
-            if let (Ok(report), Some(lease_id)) = (&report, lease_id.as_deref()) {
-                answers.record(lease_id, refresh, report);
+            // The save's answer, whether or not its caller still waits: a
+            // publish, once begun, runs to its end.
+            if let (Ok(report), Some(slot)) = (&report, save_slot) {
+                slot.answer(report, refresh);
             }
             report
         })
@@ -3499,42 +3574,65 @@ fn publish_answer(
     Ok(Json(body))
 }
 
-/// How long `/git/sync/status` waits while a save still holds the
-/// workspace: below the runtime's own wait for its answer.
+/// How long `/git/sync/status` waits for a save that still runs: below the
+/// runtime's own wait for its answer.
 const SYNC_STATUS_WAIT: Duration = Duration::from_secs(45);
 
 /// The code of a `/git/sync/status` that has no save's answer to give.
 pub const NO_SYNC_ANSWER_CODE: &str = "no_answer";
 
-/// `POST /git/sync/status`: what the latest save (`/git/sync`) under the
-/// caller's workspace lease answered, as it answered it, for a caller that
-/// stopped waiting before the answer came (see [`SyncAnswers`]). While a
-/// save still holds the workspace this waits for it, up to
-/// [`SYNC_STATUS_WAIT`], then answers 503 `save_running`. 404
-/// [`NO_SYNC_ANSWER_CODE`] when no save under that lease ran to its report
-/// here: it never reached this origin, it failed, or this process started
+/// `POST /git/sync/status {saveId}`: what the save that named `saveId` under
+/// the caller's workspace lease answered, as it answered it, for a caller that
+/// stopped waiting before the answer came (see [`SyncAnswers`]). While that
+/// save still runs this waits for it alone, up to [`SYNC_STATUS_WAIT`], then
+/// answers 503 `save_running`. 404 [`NO_SYNC_ANSWER_CODE`] when that save has
+/// no answer here: it never reached this origin, it was dropped or refused
+/// before its publish began, its publish failed, or this process started
 /// since. It changes nothing and publishes nothing.
 async fn handle_git_sync_status(
     State(state): State<AppState>,
     Extension(claims): Extension<OriginClaims>,
+    Json(payload): Json<GitSyncStatusRequest>,
 ) -> Result<Json<serde_json::Value>, OriginError> {
-    let project_id = project_id_for_request(&state, &claims)?;
+    project_id_for_request(&state, &claims)?;
     let no_answer = || {
         OriginError::with_report(
             axum::http::StatusCode::NOT_FOUND,
             NO_SYNC_ANSWER_CODE,
-            "no save under this lease has answered here",
+            "this save has no answer here",
             serde_json::json!({}),
         )
     };
+    let save_id = checked_save_id(
+        payload
+            .save_id
+            .as_deref()
+            .ok_or_else(|| OriginError::bad_request("saveId is required"))?,
+    )?;
     let lease_id = claims_lease_id(&claims).ok_or_else(no_answer)?;
-    let apply_lock = project_apply_lock(&state, project_id).await;
-    // A save keeps its answer before it lets the workspace go.
-    let _guard = tokio::time::timeout(SYNC_STATUS_WAIT, apply_lock.lock_owned())
-        .await
-        .map_err(|_| OriginError::retry_later("save_running", "the save is still running", 5))?;
-    let answer = state.sync_answers.answer(lease_id).ok_or_else(no_answer)?;
-    publish_answer(&answer.report, answer.refresh)
+    let mut save = state
+        .sync_answers
+        .watch(lease_id, save_id)
+        .ok_or_else(no_answer)?;
+    let deadline = tokio::time::Instant::now() + SYNC_STATUS_WAIT;
+    loop {
+        let current = save.borrow_and_update().clone();
+        if let SaveState::Answered { report, refresh } = current {
+            return publish_answer(&report, refresh);
+        }
+        match tokio::time::timeout_at(deadline, save.changed()).await {
+            Ok(Ok(())) => {}
+            // The save let go of its slot without an answer.
+            Ok(Err(_)) => return Err(no_answer()),
+            Err(_) => {
+                return Err(OriginError::retry_later(
+                    "save_running",
+                    "the save is still running",
+                    5,
+                ))
+            }
+        }
+    }
 }
 
 /// Before the controller stops a workspace runtime: publish finished local
