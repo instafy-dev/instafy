@@ -124,8 +124,9 @@ fn no_folder_of_its_own(
 }
 
 /// Waits for this process's origin's own writes of the space's folder, when it runs here, before a
-/// turn folder's other changes go in (`turn_folder::bring_back`).
-async fn queue_behind_origin(
+/// turn folder's other changes go in (`turn_folder::bring_back`), or the bundled files' saved
+/// versions.
+pub(super) async fn queue_behind_origin(
     hold: Option<origin_http_server::server::TurnFolders>,
 ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
     match hold {

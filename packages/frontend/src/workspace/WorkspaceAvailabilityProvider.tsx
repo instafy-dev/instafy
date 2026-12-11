@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { probeWorkspaceAvailability } from "../services/runtimeController/workspaceAvailabilityProbe";
 
-export type WorkspaceAvailabilityIssue = { kind: "connection" | "unavailable" | "access" };
+export type WorkspaceAvailabilityIssue = { kind: "connection" | "unavailable" | "access"; message?: string };
 export interface WorkspaceAvailabilityScope {
   projectId: string | null;
   originId?: string | null;
@@ -56,7 +56,7 @@ export function WorkspaceAvailabilityProvider({ scope, children }: { scope: Work
           return { key, issue: null, checking: false, recoveryVersion: current.recoveryVersion + (current.issue ? 1 : 0) };
         }
         // A feature-specific/unknown failure cannot prove that a prior outage recovered.
-        return { ...current, checking: false, issue: result.kind === "unknown" ? current.issue : { kind: result.kind } };
+        return { ...current, checking: false, issue: result.kind === "unknown" ? current.issue : { kind: result.kind, message: result.message } };
       });
     } catch {
       // Unexpected client errors are not evidence that the whole workspace is offline.

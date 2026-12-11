@@ -21,7 +21,7 @@ use crate::errors::{
     unauthorized, ApiError,
 };
 use crate::origins::{
-    acquire_fresh_lease, release_lease,
+    acquire_fresh_lease, ensure_origin_contact_allowed, release_lease,
     resolve_accessible_origin_for_protocol_with_hosted_fallback, LeaseAcquireOutcome,
 };
 use crate::project_memory_origin::{
@@ -6014,6 +6014,7 @@ async fn bootstrap_project_memory_scaffold(
     };
 
     let origin = resolved.origin;
+    ensure_origin_contact_allowed(state, &origin, None).await?;
     let endpoint = origin.endpoint.trim_end_matches('/').to_string();
     let token_subject = origin_subject.to_string();
 
@@ -6022,7 +6023,7 @@ async fn bootstrap_project_memory_scaffold(
     let paths = project_memory_bootstrap_paths();
     let Some(first) = read_origin_snapshot(
         &OriginBootstrapTarget {
-            http: &state.http_client,
+            http: &state.origin_proxy_client,
             endpoint: &endpoint,
             origin_id: origin.id,
             project_id: *project_id,
@@ -6123,7 +6124,7 @@ async fn bootstrap_project_memory_scaffold(
                 let title = project_memory_version_title(&first);
                 let outcome = bootstrap_write_via_origin(
                     &OriginBootstrapTarget {
-                        http: &task_state.http_client,
+                        http: &task_state.origin_proxy_client,
                         endpoint: &endpoint,
                         origin_id: task_origin_id,
                         project_id: task_project_id,

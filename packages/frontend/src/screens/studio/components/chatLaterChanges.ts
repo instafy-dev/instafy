@@ -22,10 +22,14 @@ import { extractAgentJobId } from "./chatMessagePresentation";
  * person asked to go on with it. Its reply says which (`readSavedLater`), so
  * the row no longer reads Not saved once every file it still shows is among
  * them. Null when no save took any of it.
+ *
+ * `ranOn` is the machine that ran the turn that wrote `messageId`, as the
+ * message says. Null when it does not.
  */
 export type ChatLaterChanges = ((messageId: string, paths: readonly string[]) => boolean) & {
   undone?: (messageId: string) => ReadonlySet<string> | null;
   savedLater?: (messageId: string) => ReadonlySet<string> | null;
+  ranOn?: (messageId: string) => string | null;
 };
 
 /** The `kind` of the hidden line an Undo leaves in the chat (runtime-controller `change_undone.rs`). */
@@ -116,6 +120,13 @@ export function threadMessagesOf(message: ChatMessage): readonly ChatMessage[] {
   return Array.isArray(threadMessages) ? (threadMessages as ChatMessage[]) : [];
 }
 
+/** The machine that ran the message's turn, from the lease the controller records on it. */
+function readRanOn(message: ChatMessage): string | null {
+  const lease = message.metadata?.leaseMetrics;
+  const runtimeId = lease && typeof lease === "object" ? (lease as Record<string, unknown>).leasedByRuntimeId : null;
+  return typeof runtimeId === "string" ? runtimeId : null;
+}
+
 type FilesOfTurn = { turn: string; at: number; paths: ReadonlySet<string> };
 
 /**
@@ -125,8 +136,10 @@ type FilesOfTurn = { turn: string; at: number; paths: ReadonlySet<string> };
 export function conversationLaterChanges(messages: readonly ChatMessage[]): ChatLaterChanges {
   const changes: FilesOfTurn[] = [];
   const turnOfMessage = new Map<string, { turn: string; at: number }>();
+  const ranOn = new Map<string, string | null>();
   const visit = (message: ChatMessage, turn: string) => {
     turnOfMessage.set(message.id, { turn, at: message.timestamp });
+    ranOn.set(message.id, readRanOn(message));
     if (!Array.isArray(message.files) || message.files.length === 0 || !Number.isFinite(message.timestamp)) return;
     const paths = new Set(
       message.files
@@ -173,5 +186,6 @@ export function conversationLaterChanges(messages: readonly ChatMessage[]): Chat
   };
   later.undone = (messageId) => undone.get(messageId) ?? null;
   later.savedLater = (messageId) => savedLater.get(messageId) ?? null;
+  later.ranOn = (messageId) => ranOn.get(messageId) ?? null;
   return later;
 }

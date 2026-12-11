@@ -102,6 +102,13 @@ describe("workspace availability probe", () => {
     expect(await probeWorkspaceAvailability(params)).toEqual({ kind });
   });
 
+  it("keeps the controller's sentence when a person's own machine needs its tunnel", async () => {
+    const message = "This machine isn't using its tunnel.";
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(grant())
+      .mockResolvedValueOnce(json(503, { message, code: "origin_needs_tunnel" })));
+    expect(await probeWorkspaceAvailability(params)).toEqual({ kind: "connection", message });
+  });
+
   it("does not send an unauthenticated request when the session is absent", async () => {
     mocks.context.mockResolvedValue({ ...context, accessToken: null });
     const fetchMock = vi.fn();

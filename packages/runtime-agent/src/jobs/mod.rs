@@ -117,6 +117,7 @@ pub(crate) mod user_input_request;
 mod web_research_routing_tests;
 mod workspace_change_detection;
 mod workspace_commit;
+pub(crate) use workspace_commit::git_sync_enabled;
 mod workspace_memory_io;
 #[cfg(test)]
 mod workspace_memory_tests;
@@ -7572,7 +7573,9 @@ impl JobProcessor {
 
     /// Before a turn, bring this runtime's checkout up to date with
     /// canonical `main` (see [`workspace_commit::refresh_before_turn`]). A
-    /// failure is recorded on the turn and never fails it.
+    /// failure is recorded on the turn and never fails it. The scaffold must
+    /// run after it: it writes back the copies of the bundled files that
+    /// [`Self::put_saved_bundled_files_back`] took out of the way.
     async fn refresh_workspace_before_turn(
         &self,
         registration: &Registration,
@@ -7586,7 +7589,7 @@ impl JobProcessor {
             .as_ref()
             .and_then(|origin| origin.git_remote_url.as_deref())
             .is_some_and(|url| !url.trim().is_empty());
-        let outcome = workspace_commit::refresh_before_turn(workspace_commit::PreTurnRefresh {
+        let refresh = workspace_commit::PreTurnRefresh {
             controller_base_url: &self.config.controller_base_url,
             workspace_token,
             project_id,
@@ -7595,8 +7598,20 @@ impl JobProcessor {
             run_id: job.run_id,
             local_origin: self.local_origin_sync(),
             has_git_remote,
-        })
-        .await;
+        };
+        let mut outcome = workspace_commit::refresh_before_turn(refresh.clone()).await;
+        if let Some(main) = outcome.held_back_from()
+            && self.scaffold_scope() == learn::ScaffoldScope::Local
+            && self.put_saved_bundled_files_back(&project_id, main).await
+        {
+            // No lease this time: nothing is left to publish.
+            let again = workspace_commit::refresh_before_turn(workspace_commit::PreTurnRefresh {
+                workspace_token: None,
+                ..refresh
+            })
+            .await;
+            outcome.moved_by(again);
+        }
         match outcome.mode {
             "failed" => warn!(
                 job_id = %job.id,
@@ -7616,6 +7631,39 @@ impl JobProcessor {
             ),
         }
         outcome
+    }
+
+    /// Takes this runtime's own copies of the bundled Instafy files out of the
+    /// way of `main`, and says whether there was any: each one that changed in
+    /// `main` gets its saved version back. No turn saves those copies, and git
+    /// moves a folder only when no unsaved change is in the way, so one of
+    /// them can keep the whole folder on its version. A bundled file somebody
+    /// edited stays as it is, but for those the scaffold writes over at every
+    /// turn.
+    async fn put_saved_bundled_files_back(&self, project_id: &Uuid, main: &str) -> bool {
+        let folder = self.config.project_workspace_dir(project_id);
+        let _queued = claude_code_turn::queue_behind_origin(self.turn_folders()).await;
+        let Ok(Some(_lock)) = origin_http_server::acquire_workspace_apply_lock_within(
+            &folder,
+            std::time::Duration::ZERO,
+        ) else {
+            return false;
+        };
+        // An earlier runtime's copy becomes this one's first, as in any turn.
+        learn::ensure_project_memory_scaffold_in(&folder, learn::ScaffoldScope::Local);
+        let args = ["diff-tree", "-r", "-z", "--name-only", "HEAD", main];
+        let Ok(changed) = workspace_git_command(&folder, &args).output().await else {
+            return false;
+        };
+        let changed = String::from_utf8_lossy(&changed.stdout);
+        let own = learn::own_bundled_copies(&folder, changed.split_terminator('\0'));
+        match origin_http_server::git::revert_paths(&folder, &own) {
+            Ok(_) => !own.is_empty(),
+            Err(error) => {
+                warn!(%error, "could not put the saved versions of the bundled files back");
+                false
+            }
+        }
     }
 
     fn codex_for_project(&self, project_id: &Uuid, workspace: &Path) -> Result<CodexClient> {
@@ -24382,7 +24430,7 @@ fn should_surface_agent_text(text: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
@@ -26706,7 +26754,7 @@ mod tests {
         assert!(files.is_empty());
     }
 
-    pub(super) fn test_origin_settings(
+    pub(crate) fn test_origin_settings(
         git_remote_url: Option<&str>,
     ) -> crate::config::OriginSettings {
         crate::config::OriginSettings {
@@ -26911,6 +26959,79 @@ mod tests {
                 assert!(workspace.join(learn::INSTAFY_FILENAME).exists());
                 assert!(workspace.join(learn::BOUND_SITES_RELATIVE_PATH).exists());
             }
+        }
+    }
+
+    /// No turn saves this runtime's own copies of the bundled files. When
+    /// `main` changes one of them, they don't keep a Desktop folder from what
+    /// else was saved. A bundled file somebody edited there does.
+    #[tokio::test]
+    async fn own_copies_of_bundled_files_do_not_keep_a_desktop_folder_behind() {
+        for edited in [false, true] {
+            let tmp = tempdir().expect("temp dir");
+            let base = test_job_processor(tmp.path());
+            let mut config = (*base.config).clone();
+            let mut origin = test_origin_settings(Some("http://127.0.0.1:9/project.git"));
+            origin.mode = "desktop".to_string();
+            config.origin = Some(origin);
+            let processor = JobProcessor::new(Arc::new(config.clone()));
+            let job = test_lease_job(None, json!({ "prompt_text": "hello" }));
+            let project_id = job.project_id.unwrap();
+            let workspace = config.project_workspace_dir(&project_id);
+            let read = |path: &str| fs::read_to_string(workspace.join(path)).unwrap();
+            let changed = learn::COLLABORATION_RELATIVE_PATH;
+            let added = learn::AUTOMATIONS_RELATIVE_PATH;
+
+            // `main` is one version ahead of the folder, in the notes too.
+            for (version, paths) in [
+                ("first", vec!["notes.md", changed]),
+                ("second", vec!["notes.md", changed, added]),
+            ] {
+                let files: Vec<_> = paths.into_iter().map(|path| (path, version)).collect();
+                learn::commit_test_checkout(&workspace, version, "someone@example.com", &files);
+            }
+            for args in [&["branch", "saved"][..], &["reset", "--hard", "HEAD~1"][..]] {
+                let output = workspace_git_command(&workspace, args).output().await;
+                assert!(output.unwrap().status.success(), "git {args:?}");
+            }
+            // An earlier turn left the runtime's copies there.
+            learn::ensure_project_memory_scaffold(&workspace);
+            if edited {
+                fs::write(workspace.join(added), "edited").unwrap();
+            }
+
+            let folder = workspace.clone();
+            processor.set_local_origin_sync(Some(LocalOriginSync {
+                origin_id: Uuid::new_v4(),
+                endpoint: "http://127.0.0.1:9".to_string(),
+                read_only_refresh: Some(crate::origin::ReadOnlyRefresh::new(move || {
+                    let folder = folder.clone();
+                    async move {
+                        let reset = workspace_git_command(&folder, &["reset", "--keep", "saved"])
+                            .output()
+                            .await?;
+                        Ok(json!({ "rev": "saved", "checkoutMoved": reset.status.success() }))
+                    }
+                })),
+                working_state: None,
+            }));
+            let outcome = processor
+                .refresh_workspace_before_turn(
+                    &test_registration_with_proxy(),
+                    &job,
+                    project_id,
+                    None,
+                )
+                .await;
+
+            let moved = outcome
+                .response
+                .and_then(|response| response.checkout_moved);
+            assert_eq!(moved, Some(!edited));
+            let version = if edited { "first" } else { "second" };
+            assert_eq!(read("notes.md"), version);
+            assert_eq!(read(changed), version);
+            assert_eq!(read(added), if edited { "edited" } else { version });
         }
     }
 
