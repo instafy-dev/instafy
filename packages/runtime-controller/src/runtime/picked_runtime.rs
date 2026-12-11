@@ -39,10 +39,10 @@ pub(crate) fn runtime_starts_on_request(
 /// database does not show yet. Read those before the statement runs: a message
 /// lets go of its runtime only once the start is in the database.
 ///
-/// A message also holds its runtime while the provider cleans up after a start
-/// that failed, which can take minutes. That start is over: its lease never
-/// came up (`launched_at`), unlike that of a runtime which is released to be
-/// started again.
+/// A message goes on holding its runtime while a generation that had come up
+/// (`launched_at`) is released to be started again, which can take minutes. The
+/// release of one that never came up holds nothing: that start had failed, or
+/// was stopped before it was through.
 ///
 /// The machine list tells the apps the same (`isUpOrStarting`), so that they go
 /// by the runtime that gets the space's work, but leaves out a start that a
@@ -107,7 +107,7 @@ impl RunsInstead {
     pub(crate) fn notice(self) -> &'static str {
         match self {
             Self::OnTheirComputer { .. } => {
-                "The hosted machine couldn't start, so this runs on the sender's computer."
+                "The hosted machine couldn't start, so the sender's computer runs this while it's on."
             }
             Self::OnAnotherRuntime => {
                 "The hosted machine couldn't start, so this runs on another machine."

@@ -1,5 +1,5 @@
 import type { ControllerRuntimeStatusEntry, StartRuntimeParams } from "../../sdk/instafy";
-import { resolveStalledHostedLaunch } from "../utils/runtimeEntry";
+import { isHostedRuntime, resolveStalledHostedLaunch } from "../utils/runtimeEntry";
 
 /**
  * The request behind Machines' Start for a listed hosted runtime.
@@ -22,4 +22,28 @@ export function resolveStartRuntimeParams(
     originMetadata: entry.origin?.metadata ?? undefined,
     ...(resolveStalledHostedLaunch(entry, nowMs) ? { replaceStalledLaunch: true } : {}),
   };
+}
+
+/**
+ * The machine that a request for a hosted one names: the one picked for the
+ * space, or on a person's retry the one whose start hangs. Null when there is
+ * none to name: the request then goes by the name of the space's own machine.
+ */
+export function resolveHostedMachineToStart(
+  entries: readonly ControllerRuntimeStatusEntry[],
+  options: {
+    replaceStalledLaunch: boolean;
+    /** A machine not to name (EnsureHostedRuntimeOptions.insteadOf). */
+    insteadOf: string | null;
+  },
+  nowMs: number,
+): ControllerRuntimeStatusEntry | null {
+  const hosted = entries.filter(
+    (entry) => Boolean(entry) && isHostedRuntime(entry) && entry.runtimeId !== options.insteadOf,
+  );
+  const picked = hosted.find((entry) => entry.isPreferred) ?? null;
+  if (!options.replaceStalledLaunch || resolveStalledHostedLaunch(picked, nowMs)) {
+    return picked;
+  }
+  return hosted.find((entry) => resolveStalledHostedLaunch(entry, nowMs)) ?? picked;
 }

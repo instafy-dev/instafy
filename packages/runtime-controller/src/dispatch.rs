@@ -4125,46 +4125,24 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     .as_ref()
                     .and_then(|entry| entry.runtime_id)
                     == runtime_id;
+            let is_starting = reason == "runtime_not_ready"
+                && detail_message.is_some_and(|detail| {
+                    detail.contains("status=requested") && detail.contains("lastSeen=unknown")
+                });
+            // An automation has its runtime started before it sends, and its
+            // jobs wait for that one unless it cannot start (below).
+            let waits_for_the_start = is_starting
+                && starts_on_request
+                && request.runtime_source.as_deref() == Some(AUTOMATION_RUNTIME_SOURCE);
             if let Some(target_runtime_id) = runtime_id {
-                for job_id in &job_ids {
-                    match connection
-                        .query_opt(
-                            "update agent_jobs
-                             set target_runtime_id = null,
-                                 updated_at = now()
-                             where id = $1
-                               and project_id = $2
-                               and status = 'queued'
-                               and target_runtime_id = $3
-                               and engine is null
-                             returning id",
-                            &[job_id, &project.id, &target_runtime_id],
-                        )
-                        .await
-                    {
-                        Ok(Some(row)) => retargeted_job_ids.push(row.get::<_, Uuid>("id")),
-                        Ok(None) => {}
-                        Err(error) => {
-                            warn!(
-                                project_id = %project.id,
-                                run_id = %primary_run_id,
-                                job_id = %job_id,
-                                runtime_id = %target_runtime_id,
-                                %error,
-                                "dispatch prompt failed to unpin queued job runtime target"
-                            );
-                        }
-                    }
+                if !waits_for_the_start {
+                    retargeted_job_ids.extend(
+                        unpin_queued_jobs(&*connection, &project.id, &target_runtime_id, &job_ids)
+                            .await,
+                    );
                 }
 
-                let should_clear_preference = reason == "runtime_unavailable"
-                    || (reason == "runtime_not_ready"
-                        && detail_message
-                            .map(|detail| {
-                                detail.contains("status=requested")
-                                    && detail.contains("lastSeen=unknown")
-                            })
-                            .unwrap_or(false));
+                let should_clear_preference = reason == "runtime_unavailable" || is_starting;
                 // A runtime that a person picked and a message can start stays
                 // picked: while it is off it keeps no other runtime from the
                 // space's jobs, and the next message asks for it again.
@@ -4235,6 +4213,12 @@ pub(crate) async fn process_dispatch_prompt_timed(
                             live_lease.as_ref(),
                             Utc::now(),
                         );
+                        if reconnect["status"] == "failed" && waits_for_the_start {
+                            retargeted_job_ids.extend(
+                                unpin_queued_jobs(&*connection, &project.id, &record.id, &job_ids)
+                                    .await,
+                            );
+                        }
                         if reconnect["status"] == "failed"
                             && !runtime::runtime_is_private_self_hosted(
                                 state,
@@ -5816,6 +5800,47 @@ fn should_retarget_unavailable_runtime(
         && strict_browser_runtime_id.is_none()
 }
 
+/// Leave the jobs among `job_ids` that are queued for `runtime_id`, which
+/// cannot run them, to any runtime that can. Returns them.
+async fn unpin_queued_jobs(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    project_id: &Uuid,
+    runtime_id: &Uuid,
+    job_ids: &[Uuid],
+) -> Vec<Uuid> {
+    let mut unpinned = Vec::new();
+    for job_id in job_ids {
+        match client
+            .query_opt(
+                "update agent_jobs
+                 set target_runtime_id = null,
+                     updated_at = now()
+                 where id = $1
+                   and project_id = $2
+                   and status = 'queued'
+                   and target_runtime_id = $3
+                   and engine is null
+                 returning id",
+                &[job_id, project_id, runtime_id],
+            )
+            .await
+        {
+            Ok(Some(row)) => unpinned.push(row.get("id")),
+            Ok(None) => {}
+            Err(error) => {
+                warn!(
+                    %project_id,
+                    %job_id,
+                    %runtime_id,
+                    %error,
+                    "dispatch prompt failed to unpin queued job runtime target"
+                );
+            }
+        }
+    }
+    unpinned
+}
+
 /// End the selection of a runtime that cannot run the space's jobs, or
 /// `user_id`'s own selection of one, and tell the apps.
 async fn clear_unavailable_runtime_preference(
@@ -5897,7 +5922,8 @@ pub(crate) fn runtime_not_dispatch_ready_detail(
 /// it committed pinned and unpinned only by the alert after the commit, a
 /// restart, a failed runtime read or a heartbeat in between would leave it
 /// pinned to a runtime that never leases it. Every other job keeps its
-/// target, and the alert still unpins it as before.
+/// target until the alert unpins it, an automation's only when the runtime
+/// cannot start.
 fn queued_job_runtime_id(
     target_runtime_id: Option<Uuid>,
     credential_id: Option<Uuid>,
@@ -6036,14 +6062,15 @@ async fn load_live_runtime_lease(
 /// The reconnect can also lose to another start of the same runtime. The
 /// studio's own ensure, for example, holds the runtime row through its
 /// provider call, and this duplicate attempt then errors while that launch
-/// is still in flight. The queued job has already been unpinned, so it runs
-/// once that start registers. While the runtime's live lease is such a start
-/// (see [`LiveRuntimeLease::is_live_start`]), the refusal is recorded as a
-/// start in progress, so no terminal "Workspace startup failed" message is
-/// written, whatever the error's status or code. The record names that lease
-/// so a later failure of the start can be matched to this prompt. The error
-/// and its code stay in the metadata. A failed lease is not starting
-/// anything, and it stays terminal like a runtime with no live lease.
+/// is still in flight. The queued job is unpinned by now, or an automation's
+/// and pinned to this runtime, so it runs once that start registers. While
+/// the runtime's live lease is such a start (see
+/// [`LiveRuntimeLease::is_live_start`]), the refusal is recorded as a start in
+/// progress, so no terminal "Workspace startup failed" message is written,
+/// whatever the error's status or code. The record names that lease so a
+/// later failure of the start can be matched to this prompt. The error and
+/// its code stay in the metadata. A failed lease is not starting anything,
+/// and it stays terminal like a runtime with no live lease.
 ///
 /// A reconnect that arrives while another stop, such as the idle sweep, is
 /// releasing the runtime usually does not end up here. Its stale-generation
@@ -8152,7 +8179,7 @@ mod tests {
             for (runs_instead, message, runs_on) in [
                 (
                     ON_THEIR_COMPUTER,
-                    "The hosted machine couldn't start, so this runs on the sender's computer.",
+                    "The hosted machine couldn't start, so the sender's computer runs this while it's on.",
                     json!({ "kind": "computer", "ownerUserId": Uuid::nil() }),
                 ),
                 (
