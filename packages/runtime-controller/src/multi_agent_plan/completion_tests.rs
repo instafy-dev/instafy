@@ -3,6 +3,7 @@ use crate::tests::{
     build_app_config, build_test_state, ensure_test_user, eventually, require_origin_test_pool,
     test_origin_private_key, test_origin_public_key, with_shared_db_fixture, SharedDbFixture,
 };
+use crate::tests_lock_order::{beside_a_send, ensure_on_the_ledger, for_each_case};
 use crate::tests_managed_ai_refund::{
     credit_balance, daily_prompts_used, ledger_rows, run_row, seed_reserved_managed_ai_prompt,
     ReservedManagedAiPrompt,
@@ -297,6 +298,35 @@ async fn a_hand_back_whose_team_plan_is_refused_costs_nothing() -> anyhow::Resul
         cleanup?;
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn a_refused_plan_finishes_beside_a_send_in_its_chat() -> anyhow::Result<()> {
+    for_each_case([()], async |fixture, thread, chat, ()| {
+        let refusal = async {
+            finish_parent_plan_job(
+                &fixture.state,
+                fixture.project_id,
+                thread,
+                None,
+                fixture.job_id,
+                Some(fixture.run_id),
+                "Two scouts will read the pages.",
+                ParentPlanOutcome::Refused {
+                    group_id: Uuid::new_v4(),
+                    reason: "No eligible worker runtime",
+                    code: "test_plan_refused",
+                },
+                None,
+                None,
+            )
+            .await
+            .map_err(api_error)
+        };
+        beside_a_send(fixture, chat, refusal).await?;
+        ensure_on_the_ledger(fixture, "managed-ai-refund").await
+    })
+    .await
 }
 
 #[tokio::test]

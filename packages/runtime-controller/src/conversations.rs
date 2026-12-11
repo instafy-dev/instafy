@@ -1914,7 +1914,7 @@ pub(crate) async fn interrupt_conversation_runs(
                      or payload->>'conversation_id' = $3
                    )
                and status in ('queued','leased')
-             order by id for update",
+             order by id for no key update",
             &[
                 &conversation.project_id,
                 &conversation.id,
@@ -2047,6 +2047,45 @@ pub(crate) async fn cancel_jobs_within_transaction(
     .await
 }
 
+/// Locks the conversations a transaction is about to write into, and their
+/// roots, which a message bumps too. A transaction that also moves a team's
+/// credits locks in this order, or it can deadlock with a send in the chat:
+///
+/// 1. its jobs, with their questions, inputs and requests;
+/// 2. the conversations, threads before roots, each in id order;
+/// 3. the team's credit balance.
+///
+/// The runs and prompts it rewrites, and the jobs a Stop locks, are locked
+/// `for no key update`. A message or a worker that only names one takes a
+/// key-share lock on it while it holds the conversation or waits for it, so
+/// neither may wait for the other.
+///
+/// Not in this order yet: a person's answer to a sum Octo is working on locks
+/// Octo's job after the conversation (`group_participation.rs`), the sweeps
+/// that expire turns and the deletion of a space take the balance before the
+/// conversations, and the stop of a device locks its conversations one by one.
+pub(crate) async fn lock_conversations_for_writes(
+    transaction: &tokio_postgres::Transaction<'_>,
+    conversation_ids: &[Uuid],
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    if conversation_ids.is_empty() {
+        return Ok(());
+    }
+    transaction
+        .query_typed(
+            "select c.id from conversations c
+             where c.id = any($1 || array(
+                 select root_conversation_id from conversations where id = any($1)
+             ))
+             order by c.id = coalesce(c.root_conversation_id, c.id), c.id
+             for no key update of c",
+            typed![&conversation_ids],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to lock the conversations: {error}")))?;
+    Ok(())
+}
+
 /// Cancels `jobs` of `conversation_id` ([`cancel_jobs_and_runs`]) and records
 /// the stop in the conversation, with `notice` or one built from `reason`.
 ///
@@ -2084,7 +2123,13 @@ pub(crate) async fn cancel_jobs_with_notice(
         job_input_state_updates,
         provider_requests: job_requests,
         refunded_org_ids,
-    } = cancel_jobs_and_runs(transaction, jobs, reason).await?;
+    } = cancel_jobs_and_runs(
+        transaction,
+        jobs,
+        reason,
+        std::slice::from_ref(conversation_id),
+    )
+    .await?;
     provider_requests.extend(job_requests);
 
     let plain_notice = build_interruption_notice(reason, &job_ids, &run_ids);
@@ -2139,10 +2184,14 @@ pub(crate) struct CanceledJobs {
 /// inputs the jobs never acknowledged, and cancel their open provider
 /// requests, without writing a notice. The update has no status guard: pass
 /// only jobs the caller locked while they were still queued or leased.
+///
+/// `writes_into` are the conversations the caller writes into afterwards,
+/// locked here before any reserve goes back ([`lock_conversations_for_writes`]).
 pub(crate) async fn cancel_jobs_and_runs(
     transaction: &tokio_postgres::Transaction<'_>,
     jobs: &[(Uuid, Option<Uuid>)],
     reason: &str,
+    writes_into: &[Uuid],
 ) -> Result<CanceledJobs, (StatusCode, Json<ApiError>)> {
     let mut job_ids: Vec<Uuid> = Vec::new();
     let mut run_ids: Vec<Uuid> = Vec::new();
@@ -2199,6 +2248,7 @@ pub(crate) async fn cancel_jobs_and_runs(
         false,
     )
     .await?;
+    lock_conversations_for_writes(transaction, writes_into).await?;
 
     if !run_ids.is_empty() {
         transaction
@@ -2416,7 +2466,7 @@ pub(crate) async fn cancel_agent_job(
             "select id, project_id, run_id, status, conversation_id, payload, plan_group_id
              from agent_jobs
              where id = $1
-             for update",
+             for no key update",
             &[&job_id],
         )
         .await
@@ -2684,7 +2734,7 @@ pub(crate) async fn cancel_plan_group_jobs(
         .query(
             "select id, run_id from agent_jobs
          where id = any($1) and project_id = $2 and status in ('queued','leased')
-         order by id for update",
+         order by id for no key update",
             &[&ids, &conversation.project_id],
         )
         .await
@@ -2807,7 +2857,7 @@ pub(crate) async fn persist_canceled_run_metadata(
     for run_id in run_ids {
         let row = transaction
             .query_opt(
-                "select metadata from runs where id = $1 for update",
+                "select metadata from runs where id = $1 for no key update",
                 &[run_id],
             )
             .await

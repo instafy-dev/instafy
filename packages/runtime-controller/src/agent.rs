@@ -2519,6 +2519,7 @@ pub(crate) async fn agent_message(
                 &job_payload,
                 run_id,
                 prompt_id,
+                conversation_id,
                 leased_by_runtime_id,
             )
             .await?;
@@ -2897,6 +2898,8 @@ async fn restore_agent_evaluation_after_decline(
 /// so completion-time usage reconciliation keeps working unchanged.
 /// Returns the org id when this call wrote the burn's ledger row, so the
 /// caller can publish `credits.updated` once its transaction commits.
+/// `conversation_id` is the one the caller writes the message into, locked
+/// before the burn ([`crate::conversations::lock_conversations_for_writes`]).
 #[allow(clippy::too_many_arguments)]
 async fn apply_deferred_managed_ai_billing_on_first_visible_message(
     state: &AppState,
@@ -2906,6 +2909,7 @@ async fn apply_deferred_managed_ai_billing_on_first_visible_message(
     job_payload: &JsonValue,
     run_id: Option<Uuid>,
     prompt_id: Option<Uuid>,
+    conversation_id: Option<Uuid>,
     leased_runtime_id: Option<Uuid>,
 ) -> Result<Option<Uuid>, (StatusCode, Json<ApiError>)> {
     // Only ambient skill-mode evaluations are eligible for deferred managed
@@ -2935,6 +2939,8 @@ async fn apply_deferred_managed_ai_billing_on_first_visible_message(
     let Some(org_id) = project.org_id else {
         return Ok(None);
     };
+    crate::conversations::lock_conversations_for_writes(transaction, conversation_id.as_slice())
+        .await?;
 
     let mut burn_metadata = json!({
         "source": "managed_ai",
@@ -3152,7 +3158,9 @@ fn usage_receipt_shows_a_model_answered(artifacts: &JsonValue) -> bool {
 /// message, no tool updates other than the routing pre-observation the
 /// runtime ran before the model, and an error that the request was refused before any model answered
 /// (`managed_ai_failure_refund_reason`). Returns the org id when this call
-/// wrote the refund, for a post-commit `credits.updated`.
+/// wrote the refund, for a post-commit `credits.updated`. `conversation_id`
+/// is the one the completion writes into, locked before the refund
+/// ([`crate::conversations::lock_conversations_for_writes`]).
 #[allow(clippy::too_many_arguments)]
 async fn refund_managed_ai_reserve_on_failed_completion(
     transaction: &mut tokio_postgres::Transaction<'_>,
@@ -3161,6 +3169,7 @@ async fn refund_managed_ai_reserve_on_failed_completion(
     job_payload: &JsonValue,
     run_id: Option<Uuid>,
     prompt_id: Option<Uuid>,
+    conversation_id: Option<Uuid>,
     leased_runtime_id: Option<Uuid>,
     error_message: Option<&str>,
     artifacts_value: &JsonValue,
@@ -3197,6 +3206,8 @@ async fn refund_managed_ai_reserve_on_failed_completion(
     let Some(org_id) = project.org_id else {
         return Ok(None);
     };
+    crate::conversations::lock_conversations_for_writes(transaction, conversation_id.as_slice())
+        .await?;
 
     // The refund runs inside a savepoint: a ledger failure must never block
     // the completion that persists the run's terminal state.
@@ -3742,6 +3753,7 @@ pub(crate) async fn agent_complete(
             &job_payload,
             run_id,
             run_prompt_id,
+            run_conversation_id,
             leased_runtime_id,
             error_message.as_deref(),
             &artifacts_value,
@@ -3779,6 +3791,7 @@ pub(crate) async fn agent_complete(
             &job_payload,
             run_id,
             run_prompt_id.or(job_prompt_id),
+            run_conversation_id,
             leased_runtime_id,
         )
         .await?;
@@ -3827,6 +3840,11 @@ pub(crate) async fn agent_complete(
     )
     .await?;
     if let Some(reason) = costs_nothing {
+        crate::conversations::lock_conversations_for_writes(
+            &transaction,
+            run_conversation_id.as_slice(),
+        )
+        .await?;
         if let Some(org_id) = crate::system_turns::give_back_reserve(
             &transaction,
             &project_id,
@@ -6466,7 +6484,7 @@ pub(crate) async fn persist_run_completion_metadata(
 
     let row = transaction
         .query_opt(
-            "select metadata from runs where id = $1 for update",
+            "select metadata from runs where id = $1 for no key update",
             &[run_id],
         )
         .await?;

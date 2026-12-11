@@ -2907,16 +2907,13 @@ pub(crate) async fn record_failed_browser_turn_in(
     // before the run's row and the org's credit balance, as a dispatch into
     // the chat takes it before the balance. Only `for key share`, the lock
     // that notification takes, since this write never changes the
-    // conversation: it still waits for a dispatch's `for update`, but a turn
-    // in the chat that settles its credits and then writes into the chat (a
-    // failing completion, an evaluation's first message) never waits on it,
-    // so the two never deadlock over the balance. (A goal-bound completion
-    // then also locks the chat `for update`, which waits on this lock, so that
-    // one still can, as it can with a dispatch.) A second writer takes the
-    // same lock, then waits for the run's row until the first has committed,
-    // and finds the run ended. A conversation deleted since the stop is not
-    // there to lock, and took the turn's run and job with it, so nothing below
-    // matches: the write ends nothing, and fails nothing.
+    // conversation: it still waits for a dispatch's `for update`, but a
+    // sweep that settles a turn's credits and then writes into the chat never
+    // waits on it, so the two never deadlock over the balance. A second writer
+    // takes the same lock, then waits for the run's row until the first has
+    // committed, and finds the run ended. A conversation deleted since the
+    // stop is not there to lock, and took the turn's run and job with it, so
+    // nothing below matches: the write ends nothing, and fails nothing.
     if let Some(conversation_id) = turn.conversation_id {
         transaction
             .query_opt(

@@ -521,6 +521,9 @@ async fn finish_parent_plan_job(
     // late receipt bills no tokens either (agent::planning_receipts).
     let refunded_org_id = match (refusal, completed_row.as_ref()) {
         (Some(_), Some(row)) => {
+            // The refusal's message below goes into the conversation.
+            crate::conversations::lock_conversations_for_writes(&transaction, &[conversation_id])
+                .await?;
             crate::system_turns::give_back_reserve_without_reply(
                 &transaction,
                 &project_id,

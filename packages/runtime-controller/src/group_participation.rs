@@ -802,7 +802,9 @@ pub(crate) async fn cancel_covered_default_octo_job(
     .await?;
     // A turn Instafy started by itself that a human answer covers ends
     // without Octo's reply, so it costs nothing unless it left the person
-    // something else (crate::system_turns).
+    // something else (crate::system_turns). The dispatch holds the
+    // conversation, not yet its root, which the human's message bumps next.
+    crate::conversations::lock_conversations_for_writes(transaction, &[*conversation_id]).await?;
     let refunded_org_id = crate::system_turns::give_back_reserve_without_reply(
         transaction,
         project_id,
