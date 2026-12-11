@@ -6,6 +6,7 @@
  * Usage:
  *   pnpm supabase:up      # launches Supabase, applies migrations, prints env hints
  *   pnpm supabase:migrate # applies pending migrations to the already-running local stack
+ *   pnpm supabase:reset   # rebuilds the running local database from supabase/migrations (deletes its data)
  *   pnpm supabase:down    # stops Supabase
  */
 
@@ -68,10 +69,8 @@ function ensureTmpDir() {
   if (!fileExists(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
 }
 
+// The Supabase CLI reads migrations only from this copy, so a stale one builds an old schema.
 function syncSupabaseMigrationsDir() {
-  if (!fileExists(supabaseMigrationsDir)) {
-    return;
-  }
   try {
     fs.mkdirSync(supabaseProjectDir, { recursive: true });
     fs.rmSync(supabaseProjectMigrationsDir, { recursive: true, force: true });
@@ -82,9 +81,10 @@ function syncSupabaseMigrationsDir() {
       recursive: true,
     });
   } catch (error) {
-    console.warn(
+    console.error(
       `[supabase-stack] Unable to copy migrations into ${supabaseProjectMigrationsDir}: ${error.message}`
     );
+    process.exit(3); // Its own code, so that test-e2e-supabase.mjs leaves the stack as it is.
   }
 }
 
@@ -92,6 +92,12 @@ function applySupabaseMigrations() {
   syncSupabaseMigrationsDir();
   console.log("[supabase-stack] Applying Supabase migrations...");
   runSupabase(["migration", "up", "--local"]);
+}
+
+function resetSupabase() {
+  syncSupabaseMigrationsDir();
+  console.log("[supabase-stack] Rebuilding the local database from supabase/migrations...");
+  runSupabase(["db", "reset", "--local", "--yes"]);
 }
 
 function readSupabaseEnv() {
@@ -184,10 +190,12 @@ function stopSupabase() {
 }
 
 function printEnvHints(env) {
-  const dbUrl = resolveLocalSupabaseDbUrl({ statusEnv: env });
-  const projectUrl =
-    resolveLocalSupabaseApiUrl({ statusEnv: env }) || "http://127.0.0.1:54321";
-  const serviceRoleKey = resolveLocalSupabaseServiceRoleKey({ statusEnv: env });
+  // Only what this stack reports: the resolvers otherwise read the shell first, and it may hold
+  // a hosted project's database URL and service-role key.
+  const local = { env: {}, statusEnv: env };
+  const dbUrl = resolveLocalSupabaseDbUrl(local);
+  const projectUrl = resolveLocalSupabaseApiUrl(local);
+  const serviceRoleKey = resolveLocalSupabaseServiceRoleKey(local);
 
   console.log("\n[supabase-stack] Supabase is ready.");
   if (dbUrl) {
@@ -202,7 +210,9 @@ function printEnvHints(env) {
   if (serviceRoleKey) {
     console.log(`  SERVICE_ROLE_KEY:   ${serviceRoleKey}`);
   }
-  console.log(`  SUPABASE_PROJECT_URL: ${projectUrl}`);
+  if (projectUrl) {
+    console.log(`  SUPABASE_PROJECT_URL: ${projectUrl}`);
+  }
 
   console.log("\nTo run controller integration tests:");
   console.log("  pnpm test:controller");
@@ -216,14 +226,15 @@ try {
     stopSupabase();
     process.exit(0);
   }
-  if (action === "migrate") {
-    // Only ever the local stack: `migration up --local` cannot reach another
-    // database, and a stack that is not running is a setup problem to report,
-    // not a reason to start one behind the caller's back.
+  if (action === "migrate" || action === "reset") {
+    // Only ever the local stack: both commands pass `--local`, which cannot reach
+    // another database, and a stack that is not running is a setup problem to
+    // report, not a reason to start one behind the caller's back.
     if (!readSupabaseEnv()) {
       throw new Error("local Supabase is not running; start it with 'pnpm supabase:up'");
     }
-    applySupabaseMigrations();
+    if (action === "reset") resetSupabase();
+    else applySupabaseMigrations();
     process.exit(0);
   }
 

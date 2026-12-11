@@ -11,7 +11,8 @@ function run(command, args, options = {}) {
   const code = result.status ?? result.code ?? 1;
   if (code !== 0) {
     const detail = result.error ? ` (${result.error.message})` : "";
-    throw new Error(`${command} ${args.join(" ")} failed with exit code ${code}${detail}`);
+    // Not the arguments: they hold the database URL with its password.
+    throw new Error(`${command} failed with exit code ${code}${detail}`);
   }
 }
 

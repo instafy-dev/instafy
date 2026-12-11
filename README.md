@@ -164,6 +164,7 @@ Studio can import GitHub repositories into the current space through the project
 ## Repo Scripts
 - `pnpm dev` — launch the Vite frontend.
 - `pnpm supabase:up` / `pnpm supabase:down` — start/stop the local Supabase stack + Postgres (applies migrations and prints connection info for `DATABASE_URL` / `TEST_DATABASE_URL`).
+- `pnpm supabase:reset` — rebuild the running local Supabase database from `supabase/migrations` (deletes its data).
 - `pnpm test:controller` — run `cargo test -p runtime-controller` with `TEST_DATABASE_URL` auto-populated from the running Supabase stack. If Supabase is not running yet, the wrapper starts it for you. Pass a focused test name the same way you would to `cargo test`, for example: `pnpm test:controller conversation_message_routes_preserve_inline_reference_content -- --nocapture`.
 - `pnpm stack:check` — verify Supabase, the controller, and the runtime container are all running
   (returns non-zero otherwise).
@@ -176,7 +177,7 @@ Studio can import GitHub repositories into the current space through the project
 - Set `WORKSPACE_ROOT` for the controller to point at the shared workspace mount (local directory or EFS access
   point). If read-only compatibility routes are enabled, the controller restricts `/fs/*` access to
   `<WORKSPACE_ROOT>/<project_id>` so project data stays isolated.
-- `pnpm sync:supabase-local` — sync `.env` values into the local Supabase stack.
+- `pnpm sync:supabase-local` — write the running local Supabase stack's URL and keys to `.env.supabase.local`, and its URL and anon key to `packages/frontend/.env.local`.
 - `pnpm dev:supabase:release` — apply SQL migrations to an isolated, non-production linked
   project. The current public tree contains no Supabase Edge Functions.
 
