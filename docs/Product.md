@@ -799,9 +799,11 @@ Your message is kept.", with a primary **Connect AI** that opens the Add AI conn
 while Instafy AI is available, **Use Instafy AI** ("Use Instafy AI (20 a day)" when there is a daily
 cap), never "free", as on the card. "Just chatting with
 teammates? Turn the assistant off." appears as a quiet caption below only when the space has
-more than one member. The draft stays in the composer. Switching the assistant on with no AI
-connected, or an expired connection, shows the same hand-off in the chat: no provider list is
-drawn there, **Connect AI** opens the modal.
+more than one member. The draft stays in the composer. A press on an answer to Octo's question has
+no draft to keep, so there the sentence is "Connect AI to send your answer, then pick it again.",
+without that caption ([A question with buttons](Chat-Activity.md#a-question-with-buttons)).
+Switching the assistant on with no AI connected, or an expired connection, shows the same hand-off
+in the chat: no provider list is drawn there, **Connect AI** opens the modal.
 
 The workspace step is four lines: the AI status line, the heading **Start with a tool you
 already use**, one wrapping row of the tools that can be picked today, and the closing line

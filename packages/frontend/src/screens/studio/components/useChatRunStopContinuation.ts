@@ -1,4 +1,5 @@
 import { useCallback, useRef } from "react";
+import { carriedChoiceAnswer } from "../../../conversations/choiceAnswer";
 import { didSendFailForPromptSentFromThisPage } from "../../../conversations/sentPromptRegistry";
 import type { ChatMessage } from "../types";
 import { isBrowserNoticePrompt, readBrowserHandBackOf } from "./browserHandBack";
@@ -281,7 +282,11 @@ export function useChatRunStopContinuation(options: Options) {
     const notice = readChatRunStopNotice(message);
     const carried = stoppedRequestOf(state.messages, message, { handBackSendable: Boolean(state.resendHandBack) });
     if (!carried) return false;
-    const metadata = { [CONTINUED_STOP_METADATA_KEY]: message.id, continuedRunIds: notice.runIds };
+    const metadata = {
+      [CONTINUED_STOP_METADATA_KEY]: message.id,
+      continuedRunIds: notice.runIds,
+      ...carriedChoiceAnswer(carried.request?.metadata),
+    };
     submitted.current.add(key);
     let accepted = false;
     try {

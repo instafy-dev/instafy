@@ -304,6 +304,7 @@ export function ChatPostTranscriptAuxiliaryRows({
   workspaceGitSyncConflictDetails,
   workspaceGitSyncConflictDetectedAt,
   credentialGateStateForBubble,
+  credentialGateForAnswer,
   aiOnboardingOpen,
   credentialGateDetail,
   credentialsBusy,
@@ -331,6 +332,8 @@ export function ChatPostTranscriptAuxiliaryRows({
   workspaceGitSyncConflictDetails: Record<string, unknown> | null;
   workspaceGitSyncConflictDetectedAt: number | null;
   credentialGateStateForBubble: AiCredentialsGateState | null;
+  /** A press on an answer to a question met the gate, not a message. */
+  credentialGateForAnswer: boolean;
   aiOnboardingOpen: boolean;
   credentialGateDetail: string | null;
   credentialsBusy: boolean;
@@ -451,6 +454,7 @@ export function ChatPostTranscriptAuxiliaryRows({
             onChatWithoutAi={onChatWithoutAi}
             onConnectAi={onConnectAi}
             hasTeammates={hasTeammates}
+            forAnswer={credentialGateForAnswer}
             onClose={onCloseAiOnboarding}
             onRetry={() => void onRetryCredentials()}
           />

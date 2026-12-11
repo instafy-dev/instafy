@@ -53,6 +53,11 @@ interface AiCredentialsStatusBubbleProps {
    * off" is a real option. Alone in a space there is nobody else to chat with.
    */
   hasTeammates?: boolean;
+  /**
+   * Gate only: the person pressed an answer to the assistant's question. The
+   * answer is kept nowhere but on its button, and it is for the assistant.
+   */
+  forAnswer?: boolean;
   onClose?: () => void;
 }
 
@@ -77,6 +82,7 @@ export function AiCredentialsStatusBubble({
   onChatWithoutAi,
   onConnectAi,
   hasTeammates = false,
+  forAnswer = false,
   onClose,
 }: AiCredentialsStatusBubbleProps) {
   const effectiveState: AiCredentialsGateState =
@@ -115,13 +121,19 @@ export function AiCredentialsStatusBubble({
       case "error":
         return "I couldn't load your AI setup.";
       default:
-        return managedAiUsedUp && managedAi
-          ? `You've used today's ${managedAi.label} messages. Your message is kept.`
+        if (managedAiUsedUp && managedAi) {
+          return `You've used today's ${managedAi.label} messages. ${
+            forAnswer ? "Your answer wasn't sent." : "Your message is kept."
+          }`;
+        }
+        return forAnswer
+          ? "Connect AI to send your answer, then pick it again."
           : "Connect AI to send this. Your message is kept.";
     }
   }, [
     connectedCredentials.length,
     effectiveState,
+    forAnswer,
     intent,
     managedAi,
     managedAiUsedUp,
@@ -295,7 +307,7 @@ export function AiCredentialsStatusBubble({
             </Button>
           ) : null}
         </div>
-        {intent === "gate" && hasTeammates && onChatWithoutAi ? (
+        {intent === "gate" && hasTeammates && !forAnswer && onChatWithoutAi ? (
           <Button
             onPress={() => {
               if (!isBusy) {

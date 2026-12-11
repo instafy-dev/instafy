@@ -2,6 +2,7 @@ import {
   type ResolvedPromptAgentSelection,
   startsWithAssistantMention,
 } from "../../../conversations/assistantMentions";
+import { isChoiceAnswer, readChoiceAnswerAgentHandle } from "../../../conversations/choiceAnswer";
 import type { SubmitConversationRuntimeOverride } from "../../../conversations/useConversation";
 import { parseTerminalCommandRequest } from "../../../conversations/terminalCommand";
 import type { ChatMessage } from "../types";
@@ -45,6 +46,7 @@ type BuildChatSubmitPlanOptions = {
     options?: {
       useSticky?: boolean;
       updateSticky?: boolean;
+      answersAgentHandle?: string | null;
     },
   ) => ResolvedPromptAgentSelection;
 };
@@ -102,6 +104,7 @@ export function buildChatSubmitPlan({
   const resolvedAgentSelection = resolvePromptAgentTargets(messageToSend, {
     useSticky: true,
     updateSticky: true,
+    answersAgentHandle: readChoiceAnswerAgentHandle(override?.metadata),
   });
   const overrideTargetAgentHandles = override?.targetAgentHandles
     ?.map((handle) => handle.trim().replace(/^@+/, "").toLowerCase())
@@ -112,11 +115,15 @@ export function buildChatSubmitPlan({
   const hasMentionedAgent = agentSelection.explicitMentionedHandles.length > 0;
   const hasAgentTarget = agentSelection.targetHandles.length > 0;
   const terminalRequest = parseTerminalCommandRequest(messageToSend);
-  const localBuiltInCapabilityHandle = resolveChatLocalCapabilityHandle({
-    activeConversationMessages,
-    targetHandles: agentSelection.targetHandles,
-    prompt: messageToSend,
-  });
+  // A press on a question's button only answers the question: whatever its
+  // words look like, it starts nothing by itself.
+  const localBuiltInCapabilityHandle = isChoiceAnswer(override?.metadata)
+    ? null
+    : resolveChatLocalCapabilityHandle({
+        activeConversationMessages,
+        targetHandles: agentSelection.targetHandles,
+        prompt: messageToSend,
+      });
   const shouldDispatchLocalCapability = Boolean(localBuiltInCapabilityHandle);
   const messageRequiresRuntime =
     imageAttachmentCount > 0 ||

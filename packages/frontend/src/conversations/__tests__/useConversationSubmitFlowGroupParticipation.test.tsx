@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { conversationsReducer, createInitialConversation, type ConversationsState, type ConversationState } from "../conversationState";
+import { choiceAnswerMetadata } from "../choiceAnswer";
 import { createConversationGoal, type ConversationGoal } from "../conversationGoals";
 import {
   didSendFailForPromptSentFromThisPage,
@@ -549,6 +550,28 @@ describe("useConversationSubmitFlow", () => {
     expect(resolveParticipationMock).not.toHaveBeenCalled();
     expect(sendPromptToControllerMock).toHaveBeenCalledTimes(1);
     expect(queueAutoTitleConversationMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a press on a question's button to the agent that asked, and starts nothing on this device", async () => {
+    resolveLocalCapabilityHandleMock.mockReturnValue("octo");
+    flow!.stickyMentionedAgentByConversationRef.current.set("conversation-local", "maria");
+
+    await act(async () => {
+      await flow!.handleSubmit("conversation-local", "Take a photo of this device.", {
+        agentHandles: ["maria"],
+        metadata: choiceAnswerMetadata("octo"),
+      });
+    });
+
+    expect(resolveParticipationMock).not.toHaveBeenCalled();
+    expect(runLocalCapabilityConversationFlowMock).not.toHaveBeenCalled();
+    expect(sendPromptToControllerMock).toHaveBeenCalledTimes(1);
+    expect(sendPromptToControllerMock.mock.calls[0][1]).toBe("Take a photo of this device.");
+    expect(sendPromptToControllerMock.mock.calls[0][2]).toMatchObject({
+      agentSelection: { mentions: ["octo"] },
+      choiceAnswer: { agentHandle: "octo" },
+    });
+    expect(flow!.stickyMentionedAgentByConversationRef.current.get("conversation-local")).toBe("maria");
   });
 
   it("hands the auto title the message it opens a chat with, before the list holds it", async () => {

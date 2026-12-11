@@ -154,6 +154,7 @@ import {
 import { runIdsEndedByStop } from "./controllerConversationNotice";
 import { ChatRunStopNoticeProvider } from "./ChatRunStopNotice";
 import { useChatRunStopContinuation } from "./useChatRunStopContinuation";
+import { ChoiceQuestionHostContext, useChoiceQuestionHost } from "./choiceQuestionHost";
 import {
   AssistantMessageEntry,
   extractChatAttachments,
@@ -1792,6 +1793,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       options?: {
         useSticky?: boolean;
         updateSticky?: boolean;
+        answersAgentHandle?: string | null;
       },
     ) => {
       const conversationKey = activeConversationId ?? "";
@@ -1805,6 +1807,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         extraAgentHandles,
         configuredAgentHandles: mentionableAgentHandles,
         stickyMentionedAgent,
+        answersAgentHandle: options?.answersAgentHandle,
       });
       if (options?.updateSticky && conversationKey) {
         if (selection.nextStickyMentionedAgent) {
@@ -4126,6 +4129,23 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     ],
   );
 
+  const { host: choiceQuestionHost, answerNeedsAi } = useChoiceQuestionHost({
+    messages,
+    canAnswer: !projectWriteDisabled && !(messageTargetActive && messageContext.hasNewer),
+    queuedSends: combinedChatSendQueue,
+    submitMessage: invokeSubmitMessage,
+    // The app sends a press, but it is the person's own message: the chat
+    // stays open and follows it as it does one they type. A chat opened at a
+    // found message goes to its newest ones, which are the ones that grow.
+    onAnswer: () => {
+      keepComposerTabOpen();
+      if (messageTargetActive) returnToLatestMessages();
+      shouldAutoScrollRef.current = true;
+      scrollToBottom();
+    },
+    focusComposer: focusInput,
+  });
+
   const inputRequiresAi = useMemo(() => {
     return resolveChatInputRequiresAi({
       activeConversationMessages: messages,
@@ -4233,7 +4253,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     aiConnectWizardStorageKey,
     currentUserId,
     hasUser: Boolean(user),
-    inputRequiresAi,
+    // A press on a question's button that found no AI leaves the message box
+    // as it is, and the person still has to read why nothing was sent.
+    inputRequiresAi: inputRequiresAi || answerNeedsAi,
     messages,
     pinAiOnboardingToBottom,
     refreshAvailableAgents,
@@ -6804,6 +6826,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               workspaceGitSyncConflictDetails={workspaceGitSyncConflictDetails}
               workspaceGitSyncConflictDetectedAt={workspaceGitSyncConflict?.detectedAt ?? null}
               credentialGateStateForBubble={presentedCredentialGateStateForBubble}
+              credentialGateForAnswer={answerNeedsAi}
               aiOnboardingOpen={aiOnboardingOpen}
               credentialGateDetail={credentialGateDetail}
               credentialsBusy={credentialsBusy}
@@ -7040,6 +7063,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     <BrowserRequestHostContext.Provider value={browserRequestHost}>
     <TurnBrowserApprovalContext.Provider value={turnBrowserApproval.value}>
     <TurnBrowserApprovalStateContext.Provider value={chatBrowserApproval.approval}>
+    <ChoiceQuestionHostContext.Provider value={choiceQuestionHost}>
     <div
       ref={rootRef}
       className="relative flex h-full min-h-0 flex-col overflow-hidden"
@@ -7381,6 +7405,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         </StudioDialogModal>
       ) : null}
         </div>
+    </ChoiceQuestionHostContext.Provider>
     </TurnBrowserApprovalStateContext.Provider>
     </TurnBrowserApprovalContext.Provider>
     </BrowserRequestHostContext.Provider>

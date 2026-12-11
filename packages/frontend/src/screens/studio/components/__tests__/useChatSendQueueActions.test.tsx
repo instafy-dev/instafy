@@ -584,6 +584,27 @@ describe("useChatSendQueueActions", () => {
     expect(options.showStatus).toHaveBeenCalledWith(expect.stringContaining("try Cancel again"), "error", 5000);
   });
 
+  it("sends a press the person rewrote as their own message, and an unchanged one as the press it is", async () => {
+    const item = createLocalItem({ message: "Every hour", metadata: { choiceAnswer: { agentHandle: "octo" }, runId: "run-1" } });
+    const editing: EditingQueuedChatItem = { item, targetAgentHandles: ["octo"] };
+    for (const [inputValue, metadata] of [
+      ["@maria can you do this instead?", { runId: "run-1" }],
+      ["Every hour ", { choiceAnswer: { agentHandle: "octo" }, runId: "run-1" }],
+    ] as const) {
+      const options = createOptions({ editingQueuedItem: editing, inputValue, latestInputValueRef: { current: inputValue } });
+      const result = await renderHook(options);
+      await act(async () => result.current?.handleSendEditedMessageNow());
+      expect(vi.mocked(options.submitMessage).mock.calls[0]?.[0]).toMatchObject({ message: inputValue.trim(), metadata });
+      expect(vi.mocked(options.submitMessage).mock.calls[0]?.[0]?.metadata).toEqual(metadata);
+
+      await act(async () => { await result.current?.handleRequeueEditedMessage(); });
+      const restore = vi.mocked(options.setChatSendQueue).mock.calls.at(-1)?.[0];
+      const [saved] = typeof restore === "function" ? restore([]) : [];
+      expect(saved).toMatchObject({ message: inputValue.trim() });
+      expect(saved?.metadata).toEqual(metadata);
+    }
+  });
+
   it("keeps the local resend path for localStorage fallback entries", async () => {
     const runtimeOverride = {
       runtimeId: "shared-runtime-1",

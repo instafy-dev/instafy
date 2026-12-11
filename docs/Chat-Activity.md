@@ -373,15 +373,21 @@ their own.
   say, or with an answer that is longer than 60 characters, runs a command or names somebody.
 - A press sends the words on the button as the person's own message, which everyone in the chat
   sees, and does nothing else. It goes to the agent that asked, and leaves the draft in the message
-  box as it is. The message also says that it is a press (`choiceAnswer`).
+  box as it is. The message also says that it is a press (`choiceAnswer`). With no AI to read it,
+  nothing is sent, the question stays open, and the chat says why ("Connect AI to send your answer,
+  then pick it again.").
 - The person picked those words but did not write them. So a press uses no device grant
   ([Agent Job Trigger](Architecture.md#agent-job-trigger)), and no browser turn reads it as the
-  person's own words (`reads_as_persons_own`, `jobs/conversation_context.rs`).
+  person's own words (`reads_as_persons_own`, `jobs/conversation_context.rs`). That holds while it
+  waits in the send queue, also for **Send now** there. Once the person rewrites it, it is their
+  own message.
 - The next message anyone writes answers the question, pressed or typed, and switches its buttons
   off. A newer question does too. The answer that was picked is the filled one from then on, and the
-  others dim. A prompt the controller writes in a person's name, for a scheduled run or a goal's
-  next turn, answers nothing, and neither of them waits for an answer. A press that could not be
-  sent switches the buttons on again. They are off for someone who can only read the space.
+  others dim. These answer nothing: a prompt the controller writes in a person's name, for a
+  scheduled run or a goal's next turn, neither of which waits for an answer; one that Studio sends
+  for a browser card or a hand-back; and a message that could not be sent and is left in the queue.
+  A press that could not be sent switches the buttons on again. They are off for someone who can
+  only read the space.
 - Tab reaches the buttons and Enter picks one. "Recommended" is written on its button. In a browser
   and on Desktop the cursor is back in the message box after a press, except under a finger, which
   would get the keyboard over the chat. Where the card is narrow, as on a phone, the buttons are

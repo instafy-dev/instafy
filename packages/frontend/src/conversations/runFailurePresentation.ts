@@ -880,7 +880,7 @@ export function parseRunFailureRetryAfterMs(rawText: string): number | null {
  * level while it is a local optimistic message (and for record-only sends),
  * and `prompt_metadata` once the controller stored a dispatched prompt.
  */
-function promptMetadataRecords(metadata: unknown): Record<string, unknown>[] {
+export function promptMetadataRecords(metadata: unknown): Record<string, unknown>[] {
   if (!isRecord(metadata)) {
     return [];
   }

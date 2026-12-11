@@ -6,6 +6,7 @@ import { generateUUID } from "../utils/uuid";
 import { LOCAL_CAPABILITY_DEFINITIONS } from "../capabilities/localCapabilityCatalog";
 import { resolveSingleLocalCapabilityHandleForPrompt } from "../capabilities/localCapabilityRuntime";
 import { getChatClientSessionId } from "./chatClientIdentity";
+import { isChoiceAnswer, readChoiceAnswerAgentHandle } from "./choiceAnswer";
 import { getOpeningUserMessage, shouldAutoTitleConversation } from "./conversationAutoTitle";
 import {
   resolvePromptAgentSelection,
@@ -694,6 +695,7 @@ export function useConversationSubmitFlow({
         extraAgentHandles: targetConversation.extraAgentHandles ?? [],
         configuredAgentHandles,
         stickyMentionedAgent,
+        answersAgentHandle: readChoiceAnswerAgentHandle(submittedMetadata),
       });
       const explicitTopLevelAgentHandles =
         sourceConversation.threadKind === "agent"
@@ -921,7 +923,8 @@ export function useConversationSubmitFlow({
       }
 
       const localBuiltInCapabilityHandle =
-        !terminalRequest && !deferGroupParticipationToController && !requiredBrowserDispatch
+        !terminalRequest && !deferGroupParticipationToController && !requiredBrowserDispatch &&
+        !isChoiceAnswer(submittedMetadata)
           ? resolveSingleLocalCapabilityHandleForPrompt({
             targetHandles: effectiveAgentSelection.targetHandles,
             prompt: trimmed,

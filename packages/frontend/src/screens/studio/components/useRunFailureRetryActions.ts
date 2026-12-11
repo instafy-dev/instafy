@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
+import { carriedChoiceAnswer } from "../../../conversations/choiceAnswer";
 import {
   buildRunFailureRetryMetadata,
   isRunFailureRetryQueued,
@@ -121,6 +122,8 @@ export function useRunFailureRetryActions({
 }): RunFailureRetryContextValue {
   const [pendingRetryKey, setPendingRetryKey] = useState<string | null>(null);
   const retryInFlightRef = useRef(false);
+  const latestMessagesRef = useRef(messages);
+  latestMessagesRef.current = messages;
   const [retriedFailureIds, setRetriedFailureIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -166,11 +169,18 @@ export function useRunFailureRetryActions({
       { automatic = false }: { automatic?: boolean } = {},
     ) => {
       let queued = false;
+      const promptMessage = resolveRunFailureRetrySource({
+        conversationMessages: latestMessagesRef.current,
+        failureMessage,
+      });
       const submitted = await submit(
         {
           message: promptText,
           editorState: null,
-          metadata: buildRunFailureRetryMetadata(failureMessage, { automatic }),
+          metadata: {
+            ...buildRunFailureRetryMetadata(failureMessage, { automatic }),
+            ...carriedChoiceAnswer(promptMessage?.metadata),
+          },
         },
         {
           automatic,
