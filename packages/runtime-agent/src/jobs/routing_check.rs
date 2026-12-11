@@ -1523,7 +1523,7 @@ mod tests {
         const SHARED_START_SHA256: &str =
             "41f96a93fdcd8de383f5b3e6e94de9725083abaff0483235e9dd9962169f9a05";
         const CASE_PROMPTS_SHA256: &str =
-            "3318e04f2894060dcdce906bba2819c99e4efd4a5a5f757bab7b00914f2f6328";
+            "a9f74dd9e01a43525317c0f995c8a1c84f879ba55010dbecdd7e999a7670bad5";
         const COUNTS_LINE: &str = "History projection metadata (counts only):\n";
         let digest = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
         let without_counts = |prompt: &str| match prompt.split_once(COUNTS_LINE) {
