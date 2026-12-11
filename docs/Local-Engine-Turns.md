@@ -2142,6 +2142,7 @@ The agents were made in Studio: @claudy and @clara on Claude Code, @codey on the
   - An "and" that links two parts, as in "@alpha create a.txt and @beta create b.txt", is neither's.
 - **Try again on one agent's failure ran every agent again.** Try again resends the message's words, and dispatch splits them again. So Try again on @clara's failed turn also started a second turn of @claudy, whose turn had finished; it found its file and said so.
   - Now a resend that names the failure it retries (`retryOfMessageId`) runs only the agents whose turns of that message neither completed nor still run (`message_turns::agents_a_retry_runs`).
+  - When that resend fails too, the next Try again looks back through the earlier tries, and each agent counts by the latest one that ran it.
   - After such an agent, an agent whose part follows on from the earlier ones' (D58) runs again too, since its turn ran on what the failed one left. An agent still at work never gets a second turn beside it.
   - When several of them failed, one Try again reruns them all, and each of their cards reads Retried.
 - **Enter offered Steer into a Claude Code turn.** Steer is refused for a lane turn (2.8). Yet while one ran, the composer's Enter was "Steer current reply", which ended in "This Claude Code turn can't take more words while it runs. Queue your message instead." The composer now offers no Steer for such a turn (2.8).
