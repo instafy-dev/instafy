@@ -87,7 +87,8 @@ const NOT_READY: &str =
 const NOT_SHOWN: &str = "The page doesn't show the ferry times.";
 /// A turn that may decline (a group's turn the controller leaves to Octo), which changes the
 /// day-trip page, whose check fails, and declines.
-const QUIET: &str = "Refresh the ferry times on the day-trip page, and say nothing if none changed.";
+const QUIET: &str =
+    "Refresh the ferry times on the day-trip page, and say nothing if none changed.";
 const QUIET_TITLE: &str = "A day in Aveiro, refreshed";
 const RETRIED_BORROWS: &str = "Make a page of the Porto bakeries, like the laptop comparison.";
 const RETRIED_BORROWS_PAGE: &str = "sites/porto-bakeries";
@@ -880,8 +881,7 @@ printf '{{"posted":true,"title":"%s","command":"instafy preview open","answer":{
     });
     let quiet = run(job, None).await.context("the quiet turn failed")?;
     assert!(
-        fs::read_to_string(workspace.join(EARLIER_PAGE).join("index.html"))?
-            .contains(QUIET_TITLE),
+        fs::read_to_string(workspace.join(EARLIER_PAGE).join("index.html"))?.contains(QUIET_TITLE),
         "the quiet turn changed the day-trip page"
     );
     assert_eq!(quiet.summary, "NO_RESPONSE");
