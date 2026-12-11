@@ -68,13 +68,16 @@ The caption stays compact on wide screens; long captions truncate within a reada
 and expose the full status on hover. The rail and captions contain no cancellation controls.
 
 A writable chat has one square Stop icon in the composer while jobs are live, including thinking
-before any command runs. With an empty draft it replaces the primary send/voice action; with text
-or attachments it sits beside Send. Active voice recording keeps its own controls. The icon has an
-accessible label and tooltip, with the same touch target as the other composer controls. With
-multiple agents it opens an agent choice and **Stop both** (or **Stop all**).
+before any command runs, in every view of the chat that keeps its composer: Chat, the chat's
+Browser view, a page (a map too) or a file in front. With an empty draft it replaces
+the primary send/voice action; with text or attachments it sits beside Send. Active voice
+recording keeps its own controls. The icon has an accessible label and tooltip, with the same
+touch target as the other composer controls. With multiple agents it opens an agent choice and
+**Stop both** (or **Stop all**).
 Escape stops the current set only when no dialog, menu, preview, or other interface owns the key.
-Stopping a turn owned by someone else, or whose owner is unknown, asks for confirmation. Read-only
-viewers and historical/lingering previews have no Stop action.
+The Browser view keeps Escape for the browser, so there Stop's tooltip and spoken status don't
+offer it. Stopping a turn owned by someone else, or whose owner is unknown, asks for
+confirmation. Read-only viewers and historical/lingering previews have no Stop action.
 
 Stop targets the captured job IDs, never the whole conversation as a fallback. Its request goes
 out before the chat redraws for it, which then shows a pending indicator, then a disabled Stop icon
@@ -513,12 +516,23 @@ existing workspace draft store when switching resources or conversations. These 
 do not store copies of files, pages, cookies or browser credentials.
 
 Resource tabs use the workspace tab icon, dirty marker and close control, with a quieter
-underline to distinguish them from the outer workspace tabs. Reopening a file keeps its place;
+underline to distinguish them from the outer workspace tabs. With a mouse, a view's close control
+shows on the selected tab, and on another tab while it is hovered or holds keyboard focus; on a
+touch screen, which has no hover, it always shows. Reopening a file keeps its place;
 closing the selected file selects the next neighbor, then the previous one. Closing a background
 file keeps the current selection. Arrow keys, Home and End select views; Delete closes a focused
 file view and restores focus to the selected view. Duplicate filenames include their parent path,
 and overflow arrows reveal additional views. Divider movement previews live, saving the width
 when the drag ends; keyboard adjustments save immediately.
+
+The Browser view tab has the same close control, and Delete closes it too. Closing it closes only
+the chat's view: the browser, its pages and any turn Octo is running in it go on, and the machine
+it runs on stays the chat's for the next open. Chat comes forward when Browser was in front and
+the next view takes its place beside Chat; focus moves to the selected view, or to the chat itself
+when no other view remains. The chat keeps the view closed, after a reload or in a new window too,
+until the browser is opened there again: **Open browser** in the composer's "+" menu, a turn's or
+a card's browser button, or Octo pausing on the person's own fields brings it back. While it stays
+closed, Octo opens no browser there by itself; its browser cards wait for a press.
 
 An explicitly shared native browser tab keeps sharing when its resource pane is hidden. A new
 share still starts from the visible browser; stopping it, releasing its owner, switching account
@@ -814,6 +828,11 @@ with `+` and the primary microphone/send action at the right. The surface has 28
 14px side insets, increasing up to 18px when a bottom safe area is present; it retains the
 existing keyboard-aware bottom safe area. The editor stays
 mounted as its draft and primary action change, and longer drafts still grow upward normally.
+
+**Connect an AI** in the composer `+` menu, after **Connect a tool**, opens the Add AI
+connection dialog that Your AI opens: a ChatGPT sign-in or an API key, each of which
+gets an agent of its own. Like **Connect a tool**, it is hidden while the space is
+read-only.
 
 **Connect a tool** in the composer `+` menu, next to **Import GitHub repo**, lists the
 featured tools that can be selected today (Notion, GitHub and FreeFinance, until the Slack and Discord

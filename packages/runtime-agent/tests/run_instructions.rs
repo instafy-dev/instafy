@@ -1081,7 +1081,7 @@ async fn run_chains() -> Result<()> {
     fs::create_dir_all(&workspace)?;
     // Give the workspace its own repository so Codex's project-doc search stops there, as it
     // does in a real space.
-    let init = std::process::Command::new("git")
+    let init = runtime_agent::git_env::git_command()
         .args(["init", "-q"])
         .current_dir(&workspace)
         .output()?;
@@ -1715,8 +1715,10 @@ fn written_now() -> Value {
 /// browser part resumes it and sends 75k tokens there before the person stops it; the Continue
 /// (J14) has its browser part (J15) resume that thread, which ran the stopped part's turn. The
 /// controller lists each chat as Studio left it, each entry with when it was written: the
-/// comparison, its card, its browser part's request and the note its findings moved into, then
-/// the next message, its card and its browser part's request.
+/// comparison, its browser part's request and the note its findings moved into, then the next
+/// message and its browser part's request. It lists no card, as it lists no other progress row:
+/// each browser part's stamp says what its card answers, a new message, or a Continue with when
+/// the request it sends again first went out.
 async fn run_messages_after_a_long_browser_thread(harness: &mut Harness) {
     let mut chats = Vec::new();
     for (labels, page, latest, fill_in_script) in [
@@ -1773,10 +1775,6 @@ async fn run_messages_after_a_long_browser_thread(harness: &mut Harness) {
             .join("\n");
         let comparison = vec![
             json!({"role": "user", "content": format!("[[{}]] {J_COMPARE}", labels[0]), "runId": first_run, "createdAt": compare_sent}),
-            json!({"role": "assistant", "content": "", "runId": first_run, "createdAt": part_sent, "metadata": {
-                "jobId": card, "messageType": "action_request",
-                "details": {"browserRequest": {"task": task, "routed": true, "continueBuilding": true}},
-            }}),
             json!({"role": "user", "content": format!("[[{}]] {task}", labels[1]), "runId": browser_run, "lane": "browser",
                    "createdAt": part_sent, "metadata": {"prompt_metadata": metadata}}),
             json!({"role": "assistant", "content": note, "runId": browser_run, "lane": "browser", "createdAt": written_now(), "metadata": {
@@ -1784,7 +1782,7 @@ async fn run_messages_after_a_long_browser_thread(harness: &mut Harness) {
                 "details": {"kind": "agent_message", "browserFindings": {"pages": 2, "pagesRead": 2}},
             }}),
         ];
-        let (history, part) = run_routed_message(
+        let (history, part, fill_in_sent) = run_routed_message(
             harness,
             chat,
             page,
@@ -1792,11 +1790,11 @@ async fn run_messages_after_a_long_browser_thread(harness: &mut Harness) {
             comparison.clone(),
             [labels[2], labels[3]],
             J_FILL_IN,
-            (true, json!({})),
+            (true, json!({}), None),
             fill_in_script,
         )
         .await;
-        chats.push((chat, page, state, comparison, part, history));
+        chats.push((chat, page, state, comparison, part, history, fill_in_sent));
     }
 
     // J9 to J11: the question for the browser alone, its part, which fails, and its Try again,
@@ -1804,7 +1802,7 @@ async fn run_messages_after_a_long_browser_thread(harness: &mut Harness) {
     // card's first browser turn. Try again is handed the state the failed job reported, or the
     // one saved before when it reported none.
     let (chat, page, state, comparison, ..) = chats[0].clone();
-    let (history, part) = run_routed_message(
+    let (history, part, _) = run_routed_message(
         harness,
         chat,
         page,
@@ -1812,7 +1810,7 @@ async fn run_messages_after_a_long_browser_thread(harness: &mut Harness) {
         comparison,
         ["J9", "J10"],
         J_ASK,
-        (false, json!({})),
+        (false, json!({}), None),
         Vec::new(),
     )
     .await;
@@ -1834,8 +1832,9 @@ async fn run_messages_after_a_long_browser_thread(harness: &mut Harness) {
 
     // J12 to J15: the person stopped each chat's fill-in part instead, and Continue under the
     // Stop sends the fill-in again. The stopped part saved no thread: its Continue's browser part
-    // is handed the state its chat's comparison part saved.
-    for ((chat, page, state, _, part, mut history), labels) in
+    // is handed the state its chat's comparison part saved. The fill-in first went out when it
+    // was sent.
+    for ((chat, page, state, _, part, mut history, fill_in_sent), labels) in
         chats.into_iter().zip([["J12", "J13"], ["J14", "J15"]])
     {
         let stopped = harness.turn(part).run_id;
@@ -1852,7 +1851,11 @@ async fn run_messages_after_a_long_browser_thread(harness: &mut Harness) {
             history,
             labels,
             J_FILL_IN,
-            (true, json!({"continuedRunIds": [stopped]})),
+            (
+                true,
+                json!({"continuedRunIds": [stopped]}),
+                Some(fill_in_sent),
+            ),
             Vec::new(),
         )
         .await;
@@ -1861,8 +1864,10 @@ async fn run_messages_after_a_long_browser_thread(harness: &mut Harness) {
 
 /// A message of chain J the routing step sends to the browser (`labels[0]`), with a build after
 /// it or not and the metadata Studio sends it with, then its card's browser part (`labels[1]`)
-/// with `script`, both on `state`. Returns the chat's history with the message, its card and its
-/// part's request, and the part's label.
+/// with `script`, both on `state`. A Continue under a Stop (`request_sent`: when the request it
+/// sends again first went out) has its part's stamp say so, as the controller's does. Returns the
+/// chat's history with the message and its part's request, the part's label and when the message
+/// was sent.
 #[allow(clippy::too_many_arguments)]
 async fn run_routed_message(
     harness: &mut Harness,
@@ -1872,9 +1877,9 @@ async fn run_routed_message(
     mut history: Vec<Value>,
     labels: [&'static str; 2],
     message: &'static str,
-    (continue_building, metadata): (bool, Value),
+    (continue_building, metadata, request_sent): (bool, Value, Option<Value>),
     script: Vec<Step>,
-) -> (Vec<Value>, &'static str) {
+) -> (Vec<Value>, &'static str, Value) {
     let sent = written_now();
     harness
         .run(
@@ -1895,13 +1900,13 @@ async fn run_routed_message(
         "createdAt": sent, "metadata": {"prompt_metadata": metadata}}),
     );
     let part_sent = written_now();
-    history.push(json!({"role": "assistant", "content": "", "runId": run, "createdAt": part_sent, "metadata": {
-        "jobId": card, "messageType": "action_request",
-        "details": {"browserRequest": {"task": task, "routed": true, "continueBuilding": continue_building}},
-    }}));
     let mut metadata = routed_card_turn(card);
     if continue_building {
         metadata["browserHandsBack"] = json!(true);
+    }
+    if let Some(request_sent) = request_sent {
+        metadata["browserCardTurn"]["answers"] = json!("continue");
+        metadata["browserCardTurn"]["requestSentAt"] = request_sent;
     }
     let mut part = Spec::new(chat, Lane::Shared(page), state)
         .asking(task)
@@ -1914,7 +1919,7 @@ async fn run_routed_message(
         "runId": harness.turn(labels[1]).run_id, "lane": "browser", "createdAt": part_sent,
         "metadata": {"prompt_metadata": metadata}}),
     );
-    (history, labels[1])
+    (history, labels[1], sent)
 }
 
 /// The task of the card a message's routing step posted, which its browser part asks.
@@ -2126,12 +2131,12 @@ fn check_follow_ups_from_the_chat(harness: &Harness) -> Result<()> {
                 "browser work goes on whether or not it found its answer",
             ),
             (
-                "So is a bare \"keep going\" when a page here marks something not checked or not confirmed, or a page asked for here isn't made yet: it carries that on. So is a change that needs what a web page says.\n- Stay `direct` (`required`) for a map,",
+                "So is a bare \"keep going\" when a page here marks something not checked or not confirmed, or a page asked for here isn't made yet: it carries that on. So is a change that needs what a web page says.\n- Stay `direct` (`required`) for a map (its research too),",
                 "a bare \"keep going\" carries on what a page here left open, and a change that needs a web page browses first",
             ),
             (
-                "So is research that ends in a page (a comparison, prices, a route), from the first message.",
-                "research ending in a page goes to the browser from the first message",
+                "So is research that ends in a page (a comparison, prices, a route; not a map), unless it searches first (in Octo's own turn: the browser can't).",
+                "research ending in a page goes to the browser first unless it searches first",
             ),
             (
                 "or that ends in a page when it searches first, stays `direct`",
@@ -2142,7 +2147,7 @@ fn check_follow_ups_from_the_chat(harness: &Harness) -> Result<()> {
                 "a page, or a change to one, asked for with values the chat's replies didn't confirm goes to the browser first",
             ),
             (
-                "- Stay `direct` (`required`) for a map, for a change in the person's own words to a page or map here (a note, a name, a color), and for a page or change made only from what this chat found and confirmed; (`none`) for a change to another chat's page.",
+                "- Stay `direct` (`required`) for a map (its research too), for a change in the person's own words to a page or map here (a note, a name, a color), and for a page or change made only from what this chat found and confirmed; (`none`) for a change to another chat's page.",
                 "a map, a change in the person's own words and a page or change made only from what the chat found and confirmed stay direct",
             ),
         ] {
@@ -2154,9 +2159,12 @@ fn check_follow_ups_from_the_chat(harness: &Harness) -> Result<()> {
         // These jobs' grants let no turn search the web, so the routing call reads nothing of
         // it: research that ends in a page goes to the browser first, as it did.
         ensure!(
-            !routing.contains("Octo can search the web for this message.")
+            !routing.contains("Octo can search the web for this message")
                 && !routing
-                    .contains("Research that ends in a page searches first for this message."),
+                    .contains("Research that ends in a page searches first for this message.")
+                && !routing.contains(
+                    "Research that ends in a page doesn't search first for this message."
+                ),
             "{label}'s routing call read that Octo can search the web, though its job can't"
         );
     }
@@ -2219,11 +2227,13 @@ const NO_PAGE_LINE: &str =
 
 /// The metadata of the Shared Browser turn that carries on the routed card the turn `card` posted:
 /// Studio's continuation, and the controller's check that it asks the card's task, the person's own
-/// words (`browserCardTurn.routed`).
+/// words (`browserCardTurn.routed`), with what the card answers: a new message
+/// (runtime-controller `system_turns::verify_browser_card_turn`).
 fn routed_card_turn(card: Uuid) -> Value {
     let mut metadata = card_continuation(card, false);
-    metadata["browserCardTurn"] =
-        json!({"version": 1, "cardJobId": card.to_string(), "routed": true});
+    metadata["browserCardTurn"] = json!({
+        "version": 1, "cardJobId": card.to_string(), "routed": true, "answers": "message",
+    });
     metadata["writeScope"] = json!({"mode": "read_only", "ownedPaths": []});
     metadata
 }
@@ -2329,7 +2339,7 @@ fn check_a_fill_in_after_a_reply(harness: &Harness) -> Result<()> {
     ensure!(r1.routed, "L1 was not sent straight to the browser");
     ensure!(
         input_text(first_sampling_request(r1)).contains(
-            "and your `summary`: name the items, place or site this chat names (by name; a page a reply here linked, by address) and what to find."
+            "and your `summary`: name the items, place or site this chat names (by name; a page a reply here linked, by address, whatever they call it) and what to find."
         ),
         "L1's routing call was never told what its summary names"
     );
@@ -3541,7 +3551,7 @@ fn check_browser_turns_go_on_past_a_page(harness: &Harness) -> Result<()> {
             // it a third way.
             let input = input_text(request);
             ensure!(
-                input.contains("A page that ends without what you need (it has no page, fails, is refused or covered, or keeps changing) ends that page, not the task."),
+                input.contains("A page that ends without what you need (it has no page, fails, is refused or covered, reads as only its menu or keeps changing) ends that page, not the task."),
                 "{label}#{index} never read what comes after a failed page"
             );
             ensure!(

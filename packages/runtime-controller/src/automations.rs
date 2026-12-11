@@ -305,16 +305,20 @@ fn normalize_schedule_kind(raw: &str) -> Result<String, (StatusCode, Json<ApiErr
     }
 }
 
-/// An automation's prompt metadata, as create and update store it. It never
-/// carries a claim to run on its person's own Claude Code: an automation is
-/// not a message its person typed (crate::claude_code_lane), and its runs
-/// would only be refused.
+/// An automation's prompt metadata, as create and update store it.
+/// The controller's mark on an automation an agent's job made
+/// ([`MADE_BY_AN_AGENTS_JOB_KEY`]): its prompt is that agent's words, which
+/// could be a teammate's, so it never runs on Claude Code
+/// (crate::claude_code_lane, docs/Local-Engine-Turns.md 11.5). Only the
+/// controller writes it: a person who saves the automation's metadata makes
+/// its words their own, and no client copy is kept.
+const MADE_BY_AN_AGENTS_JOB_KEY: &str = "madeByAnAgentsJob";
+
 fn normalize_metadata(raw: Option<JsonValue>) -> Result<JsonValue, (StatusCode, Json<ApiError>)> {
     match raw {
-        Some(JsonValue::Object(map)) => {
-            let metadata = JsonValue::Object(map);
-            crate::claude_code_lane::refuse_claim_outside_a_send(Some(&metadata), "automation")?;
-            Ok(metadata)
+        Some(JsonValue::Object(mut map)) => {
+            map.remove(MADE_BY_AN_AGENTS_JOB_KEY);
+            Ok(JsonValue::Object(map))
         }
         Some(_) => Err(bad_request("metadata must be a JSON object")),
         None => Ok(json!({})),
@@ -767,51 +771,132 @@ async fn execute_automation_once(
 
     let runtime_mode = record.runtime_mode.trim().to_ascii_lowercase();
 
-    let runtime_id = match runtime_mode.as_str() {
-        "hosted" => {
-            let runtime_provider = record
-                .runtime_provider
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToOwned::to_owned)
-                .unwrap_or_else(|| state.provider_registry.default_provider_id());
-            let provider_is_self_hosted =
-                crate::runtime::provider_is_private_self_hosted_or_quarantined(
-                    state,
-                    &runtime_provider,
-                );
-            if !hosted_automation_provider_is_managed(&runtime_provider, provider_is_self_hosted) {
-                finalize_automation_attempt(
-                    state,
-                    record,
-                    now,
-                    next_run_at,
-                    status_override,
-                    Some(AutomationLaunchFailure::minted(
-                        "Hosted automations require a controller-managed runtime provider",
-                        CODE_HOSTED_PROVIDER_UNSUPPORTED,
-                    )),
-                )
-                .await?;
+    // An automation an agent's job made never runs on Claude Code: its prompt
+    // is that agent's words (crate::claude_code_lane). Its owner saves it
+    // themselves to make them theirs.
+    if metadata
+        .get(MADE_BY_AN_AGENTS_JOB_KEY)
+        .is_some_and(|value| value == &JsonValue::Bool(true))
+        && crate::claude_code_lane::selects_a_claude_code_agent(
+            &*state.pool.get().await?,
+            record.user_id,
+            &metadata,
+        )
+        .await
+        .map_err(|(_, Json(error))| anyhow::anyhow!(error.message))?
+    {
+        finalize_automation_attempt(
+            state,
+            record,
+            now,
+            next_run_at,
+            status_override,
+            Some(AutomationLaunchFailure::minted(
+                "An agent made this automation, so it doesn't run on Claude Code. Open it in \
+                 Automations and save it yourself to run it there.",
+                CODE_CLAUDE_CODE_AGENT_MADE,
+            )),
+        )
+        .await?;
+        return Ok(());
+    }
+
+    // A run whose every agent is a Claude Code agent needs no runtime of the
+    // space's: it waits for its person's own computer, so no runtime is picked
+    // or launched for it. While its last run still waits, a due run is
+    // skipped rather than piled up behind it (crate::claude_code_lane,
+    // docs/Local-Engine-Turns.md 11.7): whenever one of its agents may run on
+    // Claude Code, as a Claude Code agent or through a Claude Code login
+    // among its backups, which takes its turns once its first AI reaches its
+    // plan's limit (crate::sign_in_room, 11.20).
+    let runs_on_claude_code = crate::dispatch::selects_only_claude_code_agents(
+        &*state.pool.get().await?,
+        record.user_id,
+        &metadata,
+    )
+    .await?;
+    let may_wait_for_a_computer = runs_on_claude_code
+        || crate::claude_code_lane::selects_a_claude_code_agent(
+            &*state.pool.get().await?,
+            record.user_id,
+            &metadata,
+        )
+        .await
+        .map_err(|(_, Json(error))| anyhow::anyhow!(error.message))?;
+    if may_wait_for_a_computer {
+        if let Some(conversation_id) = record.conversation_id {
+            if crate::claude_code_lane::a_turn_waits_in(state, &conversation_id, &record.user_id)
+                .await?
+            {
+                finalize_automation_attempt(state, record, now, next_run_at, status_override, None)
+                    .await?;
                 return Ok(());
             }
-            let response = crate::runtime::ensure_runtime_for_automation(
-                state,
-                record.project_id,
-                Some(runtime_provider),
-                None,
-                None,
-                None,
-                Some(json!({
-                    "source": "automation",
-                    "automation_id": record.id.to_string(),
-                })),
-            )
-            .await;
-            match response {
-                Ok(response) => match Uuid::from_str(&response.runtime_id) {
+        }
+    }
+
+    let requested_provider = record
+        .runtime_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let runtime_id = if runs_on_claude_code {
+        None
+    } else {
+        match runtime_mode.as_str() {
+            "hosted" => {
+                let runtime_provider = requested_provider
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| state.provider_registry.default_provider_id());
+                let provider_is_self_hosted =
+                    crate::runtime::provider_is_private_self_hosted_or_quarantined(
+                        state,
+                        &runtime_provider,
+                    );
+                if !hosted_automation_provider_is_managed(
+                    &runtime_provider,
+                    provider_is_self_hosted,
+                ) {
+                    finalize_automation_attempt(
+                        state,
+                        record,
+                        now,
+                        next_run_at,
+                        status_override,
+                        Some(AutomationLaunchFailure::minted(
+                            "Hosted automations require a controller-managed runtime provider",
+                            CODE_HOSTED_PROVIDER_UNSUPPORTED,
+                        )),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                match launch_automation_runtime(state, record, Some(runtime_provider)).await {
                     Ok(runtime_id) => Some(runtime_id),
+                    Err(failure) => {
+                        finalize_automation_attempt(
+                            state,
+                            record,
+                            now,
+                            next_run_at,
+                            status_override,
+                            Some(failure),
+                        )
+                        .await?;
+                        return Ok(());
+                    }
+                }
+            }
+            "auto" => {
+                let viable_runtime_id = match select_viable_runtime_id(
+                    state,
+                    record.project_id,
+                    record.user_id,
+                    record.runtime_provider.as_deref(),
+                )
+                .await
+                {
+                    Ok(runtime_id) => runtime_id,
                     Err(error) => {
                         finalize_automation_attempt(
                             state,
@@ -819,126 +904,63 @@ async fn execute_automation_once(
                             now,
                             next_run_at,
                             status_override,
-                            Some(unusable_runtime_id_failure(&response.runtime_id, &error)),
+                            Some(machines_unknown_failure(&error)),
                         )
                         .await?;
                         return Ok(());
                     }
-                },
-                Err((status, Json(api_error))) => {
-                    finalize_automation_attempt(
-                        state,
-                        record,
-                        now,
-                        next_run_at,
-                        status_override,
-                        Some(AutomationLaunchFailure::from_api_error(status, api_error)),
-                    )
-                    .await?;
-                    return Ok(());
-                }
-            }
-        }
-        "auto" => {
-            let viable_runtime_id = match select_viable_runtime_id(
-                state,
-                record.project_id,
-                record.user_id,
-                record.runtime_provider.as_deref(),
-            )
-            .await
-            {
-                Ok(runtime_id) => runtime_id,
-                Err(error) => {
-                    finalize_automation_attempt(
-                        state,
-                        record,
-                        now,
-                        next_run_at,
-                        status_override,
-                        Some(AutomationLaunchFailure::minted(
-                            format!(
-                                "the controller could not check which machines are available: {error}"
-                            ),
-                            CODE_CONTROLLER_UNAVAILABLE,
-                        )),
-                    )
-                    .await?;
-                    return Ok(());
-                }
-            };
-            if let Some(runtime_id) = viable_runtime_id {
-                Some(runtime_id)
-            } else {
-                let requested_provider = record
-                    .runtime_provider
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty());
-                let provider_is_self_hosted = requested_provider.is_some_and(|provider| {
-                    crate::runtime::provider_is_private_self_hosted_or_quarantined(state, provider)
-                });
-                if let Some(message) = no_live_self_hosted_runtime_error(provider_is_self_hosted) {
-                    finalize_automation_attempt(
-                        state,
-                        record,
-                        now,
-                        next_run_at,
-                        status_override,
-                        Some(AutomationLaunchFailure::minted(
-                            message,
-                            CODE_SELF_HOSTED_RUNTIME_OFFLINE,
-                        )),
-                    )
-                    .await?;
-                    return Ok(());
-                }
-                let response = crate::runtime::ensure_runtime_for_automation(
-                    state,
-                    record.project_id,
-                    record.runtime_provider.clone(),
-                    None,
-                    None,
-                    None,
-                    Some(json!({
-                        "source": "automation",
-                        "automation_id": record.id.to_string(),
-                    })),
-                )
-                .await;
-                match response {
-                    Ok(response) => match Uuid::from_str(&response.runtime_id) {
-                        Ok(runtime_id) => Some(runtime_id),
-                        Err(error) => {
-                            finalize_automation_attempt(
-                                state,
-                                record,
-                                now,
-                                next_run_at,
-                                status_override,
-                                Some(unusable_runtime_id_failure(&response.runtime_id, &error)),
-                            )
-                            .await?;
-                            return Ok(());
-                        }
-                    },
-                    Err((status, Json(api_error))) => {
+                };
+                if let Some(runtime_id) = viable_runtime_id {
+                    Some(runtime_id)
+                } else {
+                    let provider_is_self_hosted = requested_provider.is_some_and(|provider| {
+                        crate::runtime::provider_is_private_self_hosted_or_quarantined(
+                            state, provider,
+                        )
+                    });
+                    if let Some(message) =
+                        no_live_self_hosted_runtime_error(provider_is_self_hosted)
+                    {
                         finalize_automation_attempt(
                             state,
                             record,
                             now,
                             next_run_at,
                             status_override,
-                            Some(AutomationLaunchFailure::from_api_error(status, api_error)),
+                            Some(AutomationLaunchFailure::minted(
+                                message,
+                                CODE_SELF_HOSTED_RUNTIME_OFFLINE,
+                            )),
                         )
                         .await?;
                         return Ok(());
                     }
+                    match launch_automation_runtime(state, record, record.runtime_provider.clone())
+                        .await
+                    {
+                        Ok(runtime_id) => Some(runtime_id),
+                        Err(failure) => {
+                            finalize_automation_attempt(
+                                state,
+                                record,
+                                now,
+                                next_run_at,
+                                status_override,
+                                Some(failure),
+                            )
+                            .await?;
+                            return Ok(());
+                        }
+                    }
                 }
             }
+            _ => None,
         }
-        _ => None,
     };
+
+    if !outlived_a_machine_start(state, record).await? {
+        return Ok(());
+    }
 
     let mut request_metadata = metadata;
     if !matches!(request_metadata, JsonValue::Object(_)) {
@@ -971,63 +993,94 @@ async fn execute_automation_once(
         request_metadata["spaceReview"] =
             json!({"automationId":record.id,"enforcedBy":"runtime-controller"});
     }
-    let response = crate::dispatch::process_dispatch_prompt(
-        state,
-        &RequestContext {
-            user_id: Some(record.user_id),
-            is_service_role: false,
-            scoped_claims: None,
+    let context = RequestContext {
+        user_id: Some(record.user_id),
+        is_service_role: false,
+        scoped_claims: None,
+    };
+    let mut request = crate::dispatch::DispatchPromptNormalized {
+        project_id: record.project_id,
+        session_id: None,
+        session_raw: None,
+        conversation_id: record.conversation_id,
+        conversation_raw: record.conversation_id.map(|value| value.to_string()),
+        conversation_metadata: Some(build_automation_conversation_metadata(
+            record.user_id,
+            record.id,
+            record.name.as_str(),
+            conversation_visibility_for_result_visibility(&record.result_visibility),
+        )),
+        parent_conversation_id: None,
+        thread_kind: Some("automation".to_string()),
+        conversation_is_new: false,
+        prompt_text: if record.mode == MODE_SPACE_REVIEW {
+            SPACE_REVIEW_PROMPT.to_string()
+        } else {
+            record.prompt_text.clone()
         },
-        crate::dispatch::DispatchPromptNormalized {
-            project_id: record.project_id,
-            session_id: None,
-            session_raw: None,
-            conversation_id: record.conversation_id,
-            conversation_raw: record.conversation_id.map(|value| value.to_string()),
-            conversation_metadata: Some(build_automation_conversation_metadata(
-                record.user_id,
-                record.id,
-                record.name.as_str(),
-                conversation_visibility_for_result_visibility(&record.result_visibility),
-            )),
-            parent_conversation_id: None,
-            thread_kind: Some("automation".to_string()),
-            conversation_is_new: false,
-            prompt_text: if record.mode == MODE_SPACE_REVIEW {
-                SPACE_REVIEW_PROMPT.to_string()
-            } else {
-                record.prompt_text.clone()
-            },
-            intent: "feature".to_string(),
-            plan_seed: None,
-            metadata: request_metadata,
-            tool_limits: None,
-            repo: None,
-            requested_preview: None,
-            priority: 100,
-            runtime_type: None,
-            idle_ttl_seconds: None,
-            project_type_hint: None,
-            execution_mode,
-            workspace_mode,
-            runtime_id,
-            runtime_source: runtime_id.map(|_| "automation".to_string()),
-            runtime_updated_at: runtime_id.map(|_| now),
-            runtime_display_name: None,
-            prefer_runtime: runtime_id.is_some(),
-            expected_lane_idle: record.mode == MODE_SPACE_REVIEW,
-            dispatch_queue_entry_id: None,
-            goal_wakeup: None,
-            goal_parent_job_id: None,
-            delegating_job_id: None,
-            allow_silent_automation_decline: record.silent_when_nothing_to_report,
-            allow_internal_review: record.mode == MODE_SPACE_REVIEW,
-            trigger: None,
-            grant_ids: Vec::new(),
-            claude_code_lane: None,
-        },
-    )
-    .await;
+        intent: "feature".to_string(),
+        plan_seed: None,
+        metadata: request_metadata,
+        tool_limits: None,
+        repo: None,
+        requested_preview: None,
+        priority: 100,
+        runtime_type: None,
+        idle_ttl_seconds: None,
+        project_type_hint: None,
+        execution_mode,
+        workspace_mode,
+        runtime_id,
+        runtime_source: runtime_id.map(|_| crate::dispatch::AUTOMATION_RUNTIME_SOURCE.to_string()),
+        runtime_updated_at: runtime_id.map(|_| now),
+        runtime_display_name: None,
+        prefer_runtime: runtime_id.is_some(),
+        expected_lane_idle: record.mode == MODE_SPACE_REVIEW,
+        dispatch_queue_entry_id: None,
+        goal_wakeup: None,
+        goal_parent_job_id: None,
+        delegating_job_id: None,
+        allow_silent_automation_decline: record.silent_when_nothing_to_report,
+        allow_internal_review: record.mode == MODE_SPACE_REVIEW,
+        trigger: None,
+        grant_ids: Vec::new(),
+        claude_code_lane: None,
+    };
+    let mut response =
+        crate::dispatch::process_dispatch_prompt(state, &context, request.clone()).await;
+
+    // "Any machine" took the owner's own computer, and the run's AI is Instafy
+    // AI, which never runs there. Nobody chose that computer, so the run goes
+    // to a hosted machine. Only dispatch knows which AI a run gets and whether
+    // Instafy AI would take it now, and it keeps nothing of the try that says so.
+    let took_any_machine = runtime_mode == "auto" && requested_provider.is_none();
+    if took_any_machine
+        && response
+            .as_ref()
+            .is_err_and(crate::dispatch::a_hosted_runtime_would_take)
+    {
+        match hosted_runtime_for_run(state, record).await {
+            Ok(hosted_runtime_id) => {
+                if !outlived_a_machine_start(state, record).await? {
+                    return Ok(());
+                }
+                request.runtime_id = Some(hosted_runtime_id);
+                response = crate::dispatch::process_dispatch_prompt(state, &context, request).await;
+            }
+            Err(failure) => {
+                finalize_automation_attempt(
+                    state,
+                    record,
+                    now,
+                    next_run_at,
+                    status_override,
+                    Some(failure),
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+    }
 
     match response {
         Ok(result) => {
@@ -1281,6 +1334,70 @@ async fn finalize_automation_attempt(
     Ok(())
 }
 
+/// Whether the automation is still there. Starting a machine can take a
+/// minute, and its owner may have deleted the automation meanwhile. Nothing
+/// starts for it then.
+async fn outlived_a_machine_start(
+    state: &AppState,
+    record: &AutomationRecord,
+) -> anyhow::Result<bool> {
+    let connection = state.pool.get().await?;
+    let found = connection
+        .query_opt("select 1 from automations where id = $1", &[&record.id])
+        .await?;
+    Ok(found.is_some())
+}
+
+/// Start the machine a run waits for on `provider`, the default provider when
+/// `None`, or find it already up.
+async fn launch_automation_runtime(
+    state: &AppState,
+    record: &AutomationRecord,
+    provider: Option<String>,
+) -> Result<Uuid, AutomationLaunchFailure> {
+    let response = crate::runtime::ensure_runtime_for_automation(
+        state,
+        record.project_id,
+        provider,
+        None,
+        None,
+        None,
+        Some(json!({
+            "source": "automation",
+            "automation_id": record.id.to_string(),
+        })),
+    )
+    .await
+    .map_err(|(status, Json(api_error))| {
+        AutomationLaunchFailure::from_api_error(status, api_error)
+    })?;
+    Uuid::from_str(&response.runtime_id)
+        .map_err(|error| unusable_runtime_id_failure(&response.runtime_id, &error))
+}
+
+/// The hosted machine of a run that cannot use its owner's own computer: the
+/// space's newest one that is up, else one started for it. One whose heartbeat
+/// stopped is not up, whatever its status says: a start replaces it, and fails
+/// here when it cannot.
+async fn hosted_runtime_for_run(
+    state: &AppState,
+    record: &AutomationRecord,
+) -> Result<Uuid, AutomationLaunchFailure> {
+    let up = async {
+        let connection = state.pool.get().await?;
+        anyhow::Ok(
+            crate::dispatch::ready_hosted_runtime_id(state, &*connection, &record.project_id)
+                .await?,
+        )
+    }
+    .await
+    .map_err(|error| machines_unknown_failure(&error))?;
+    match up {
+        Some(runtime_id) => Ok(runtime_id),
+        None => launch_automation_runtime(state, record, None).await,
+    }
+}
+
 async fn select_viable_runtime_id(
     state: &AppState,
     project_id: Uuid,
@@ -1371,6 +1488,9 @@ pub(crate) const CODE_SELF_HOSTED_RUNTIME_OFFLINE: &str = "self_hosted_runtime_o
 pub(crate) const CODE_HOSTED_PROVIDER_UNSUPPORTED: &str = "hosted_provider_unsupported";
 pub(crate) const CODE_AUTOMATION_ACCESS_DENIED: &str = "automation_access_denied";
 pub(crate) const CODE_CONTROLLER_UNAVAILABLE: &str = "controller_unavailable";
+/// An automation an agent's job made, of a Claude Code agent's: it never runs
+/// on Claude Code ([`MADE_BY_AN_AGENTS_JOB_KEY`]).
+pub(crate) const CODE_CLAUDE_CODE_AGENT_MADE: &str = "claude_code_agent_made";
 
 /// The prose plus, where we know it, a machine-readable cause. Before this the
 /// choke point took `Option<String>`, which forced every call site to flatten a
@@ -1437,6 +1557,13 @@ fn unusable_runtime_id_failure(raw: &str, error: &uuid::Error) -> AutomationLaun
     )
 }
 
+fn machines_unknown_failure(error: &anyhow::Error) -> AutomationLaunchFailure {
+    AutomationLaunchFailure::minted(
+        format!("the controller could not check which machines are available: {error}"),
+        CODE_CONTROLLER_UNAVAILABLE,
+    )
+}
+
 fn fallback_code_for_status(status: StatusCode) -> Option<&'static str> {
     match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
@@ -1450,8 +1577,7 @@ fn fallback_code_for_status(status: StatusCode) -> Option<&'static str> {
 fn no_live_self_hosted_runtime_error(provider_is_self_hosted: bool) -> Option<&'static str> {
     provider_is_self_hosted.then_some(
         "no self-hosted runtime was online for this space; this schedule is pinned to a \
-         self-hosted machine, so start Instafy on that machine and the next scheduled run \
-         will pick it up",
+         self-hosted machine, so start Instafy on that machine before the next run",
     )
 }
 
@@ -1793,6 +1919,22 @@ async fn create_project_automation(
 
     let project = crate::load_project_record(&transaction, &project_id).await?;
     crate::ensure_project_write_access(&transaction, &project, &access_context, None).await?;
+    // An agent's job never makes an automation of a Claude Code agent's, whose
+    // prompt would be its words (crate::claude_code_lane::not_from_an_agents_job),
+    // and one it makes is marked so that it never runs on Claude Code later,
+    // should its agent move there. A job's token can change no automation's
+    // prompt or agents, only its schedule or status.
+    let mut metadata = metadata;
+    if active_job.is_some() {
+        if crate::claude_code_lane::selects_a_claude_code_agent(&transaction, user_id, &metadata)
+            .await?
+        {
+            return Err(crate::claude_code_lane::not_from_an_agents_job());
+        }
+        if let Some(map) = metadata.as_object_mut() {
+            map.insert(MADE_BY_AN_AGENTS_JOB_KEY.to_string(), JsonValue::Bool(true));
+        }
+    }
 
     let automation_id = Uuid::new_v4();
     let conversation_id = if is_review {
@@ -2211,10 +2353,18 @@ async fn update_automation(
         None => existing_record.prompt_text.clone(),
     };
 
-    let metadata = match body.metadata {
+    let mut metadata = match body.metadata {
         Some(value) => normalize_metadata(Some(value))?,
         None => existing_record.metadata.clone(),
     };
+    // Its owner saving it themselves makes an agent's words theirs: the mark
+    // that keeps an automation an agent's job made off Claude Code goes, on
+    // any save of theirs, as Studio's editor makes it (crate::claude_code_lane).
+    if active_job.is_none() {
+        if let Some(map) = metadata.as_object_mut() {
+            map.remove(MADE_BY_AN_AGENTS_JOB_KEY);
+        }
+    }
 
     let schedule_kind = match body.schedule_kind.as_deref() {
         Some(raw) => normalize_schedule_kind(raw)?,
@@ -2628,7 +2778,6 @@ async fn run_automation_now(
 
     let project = crate::load_project_record(&transaction, &record.project_id).await?;
     crate::ensure_project_write_access(&transaction, &project, &access_context, None).await?;
-
     if record.mode == MODE_SPACE_REVIEW {
         let pending: bool = transaction.query_one("select exists(select 1 from agent_jobs where conversation_id=$1 and status in ('queued','leased'))", &[&record.conversation_id]).await
             .map_err(|e| internal_error(format!("failed to check pending review: {e}")))?.get(0);
@@ -2646,7 +2795,7 @@ async fn run_automation_now(
             "update automations
              set next_run_at = $2,
                  locked_until = $3,
-                 status = 'active',
+                 status = case when schedule_kind = 'once' then 'active' else status end,
                  updated_at = now()
              where id = $1
              returning *",
@@ -2655,7 +2804,9 @@ async fn run_automation_now(
         .await
         .map_err(|error| internal_error(format!("failed to schedule automation: {error}")))?;
     // Finalization compares against the claim snapshot. A manual run changes
-    // next_run_at and may resume a paused schedule, so dispatch that new snapshot.
+    // next_run_at, so dispatch that new snapshot. A paused repeating schedule
+    // stays paused: one run asked for by hand is no wish to repeat it. A
+    // one-time schedule is active until its run was launched, which ends it.
     let record = row_to_record(&scheduled);
 
     transaction.commit().await.map_err(|error| {
@@ -2900,8 +3051,7 @@ mod tests {
             no_live_self_hosted_runtime_error(true),
             Some(
                 "no self-hosted runtime was online for this space; this schedule is pinned to a \
-                 self-hosted machine, so start Instafy on that machine and the next scheduled run \
-                 will pick it up"
+                 self-hosted machine, so start Instafy on that machine before the next run"
             )
         );
         // The frontend keys its "How to start it" action off this substring;

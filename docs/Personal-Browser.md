@@ -106,7 +106,7 @@ or a new infrastructure service.
 
 ## Local identity and persistence
 
-Electron creates a persistent session partition named from a SHA-256-derived form of a server-attested local profile key. On every open, Electron main reads the top-level Studio frame's current Supabase session, checks that the JWT subject and visible user agree, and sends that bearer directly to the pinned controller `GET /me/session` endpoint. The caller must supply the matching `controllerAccessToken`; main independently resolves the visible session and rejects a missing or mismatched token. It re-reads the visible session after the round trip and derives the partition key only from the controller's authenticated `userId`; the renderer's UI identity scope cannot select a different authenticated profile or controller authority. A missing, changed, mismatched, or unverifiable session destroys the mounted view and revokes its runtime while retaining the correct user's on-disk profile for a later authenticated reopen. Raw user identity is never used as the partition name. Each hook/open also receives a fresh opaque owner binding. Electron serializes ownership-changing operations and conditionally ignores stale owners, so a late completion from an unmounted renderer cannot close, navigate, resume, or reuse a newer binding. Studio pauses/rebinds the view and rotates the runtime capability when the account, project, or renderer owner changes.
+Electron creates a persistent session partition named from a SHA-256-derived form of a server-attested local profile key. On every open, Electron main reads the top-level Studio frame's current Supabase session, checks that the JWT subject and visible user agree, and sends that bearer directly to the pinned controller `GET /me/session` endpoint. The controller answers only for an interactive sign-in, a Supabase user session or a controller session token; scoped runtime, origin, Git and job tokens and service credentials get 401 even when their subject is a user id. The caller must supply the matching `controllerAccessToken`; main independently resolves the visible session and rejects a missing or mismatched token. It re-reads the visible session after the round trip and derives the partition key only from the controller's authenticated `userId`; the renderer's UI identity scope cannot select a different authenticated profile or controller authority. A missing, changed, mismatched, or unverifiable session destroys the mounted view and revokes its runtime while retaining the correct user's on-disk profile for a later authenticated reopen. Raw user identity is never used as the partition name. Each hook/open also receives a fresh opaque owner binding. Electron serializes ownership-changing operations and conditionally ignores stale owners, so a late completion from an unmounted renderer cannot close, navigate, resume, or reuse a newer binding. Studio pauses/rebinds the view and rotates the runtime capability when the account, project, or renderer owner changes.
 
 A transient Studio renderer remount uses a separate owner-scoped **release** operation instead of destructive Close. Release synchronously revokes the broker generation, clears the runtime ID and owner, hides the view, and suspends the local runtime. The exact in-memory `WebContentsView` may then be reclaimed by the same user/project identity for up to ten seconds, preserving its URL, history, and live DOM without reloading or persisting a token-bearing URL separately. A different identity closes it immediately; an unreclaimed release expires destructively. Main-renderer navigation or failure uses the same revocation boundary, and queued mutations carry the originating main-frame generation, so neither an in-flight nor a queued request from a reloaded renderer can regain control. Page loads are bounded and cancelled on release; runtime shutdown is also bounded and escalates from `SIGINT` to `SIGTERM` and `SIGKILL` so cleanup cannot wedge future browser work.
 
@@ -404,7 +404,10 @@ values only; the canary key is assembled by script at run time.
 Agent typing into the following classes of fields is rejected, even after origin approval:
 
 - passwords, passcodes, PINs, and password-manager fields;
-- one-time codes, OTP, 2FA/MFA, and verification/security codes;
+- one-time codes, OTP, 2FA/MFA, and verification/security codes (a field marked
+  `autocomplete="one-time-code"` with a sign of a code, or the only field of its
+  form, as the Shared Browser judges it: the mark alone is put on a planner's
+  stops too, and those are typed into);
 - card numbers, CVV/CVC, expiration values, cardholder fields, and payment-like fields.
 
 Detection checks input type, autocomplete tokens, accessible labels, names, placeholders, IDs, and related descriptors before and after focus. The user may Pause (or press Escape) and complete these steps manually in the visible browser; the agent cannot type them through the RPC.
@@ -526,7 +529,9 @@ screen, and never for the suggestion a field's list highlights as a person
 types). A text area is never named by what it holds. The list holds the
 controls in view; `omittedControls` counts those drawn above or below it,
 which scrolling reaches, and any past 500, never one in view that no click
-reaches or one off to a side scrolling never shows.
+reaches or one off to a side scrolling never shows. `leftOut` says how many
+there are for each reason, as the Shared Browser's reading does for its own:
+`outsideView` and `listFull`.
 
 ### Agent tabs
 

@@ -83,6 +83,9 @@ vi.mock("../chat-input/ChatInput", () => ({
         data-expanded={String(_props.expanded === true)}
         data-read-only={String(_props.readOnly === true)}
         data-testid="chat-input"
+        onKeyDown={() => {
+          if (_props.readOnly) (_props.onReadOnlyKeyDown as (() => void) | undefined)?.();
+        }}
       >
         Ask for something…
       </div>
@@ -277,7 +280,7 @@ function createBlockedGoalProps(): Partial<ComponentProps<typeof ChatComposerSur
 function createRunStopController(overrides: Partial<ChatRunStopController> = {}): ChatRunStopController {
   const target = { jobId: "job-1", runId: "run-1", agentHandle: "octo", agentDisplayName: "Octo", initiatingUserId: "viewer" };
   return {
-    visible: true, phase: "idle", feedbackId: "stop-feedback", targets: [target],
+    visible: true, phase: "idle", feedbackId: "stop-feedback", escapeStops: true, targets: [target],
     groups: [{ handle: "octo", label: "Octo", targets: [target] }],
     error: null, confirmationTargets: null,
     requestStop: vi.fn(), confirmStop: vi.fn(), dismissConfirmation: vi.fn(), retry: vi.fn(),
@@ -382,6 +385,18 @@ describe("ChatComposerSurface", () => {
     expect(container.querySelector('[data-testid="chat-input"]')).toBe(input);
     expect(container.querySelector('[data-testid="chat-send-button"]')).not.toBeNull();
     expect(container.querySelectorAll('[data-testid="chat-run-stop-button"]')).toHaveLength(1);
+  });
+
+  // The chat's Browser view keeps Escape for the browser (useChatRunStop's `escapeStops`).
+  it("leaves Escape out of Stop's words where Escape stops nothing", async () => {
+    const status = () => container.querySelector('[data-testid="chat-primary-action-status"]')?.textContent;
+    const stop = () => container.querySelector<HTMLButtonElement>('[data-testid="chat-run-stop-button"]')!;
+    await act(async () => root.render(<ChatComposerSurface {...createProps({ composerRunStopController: createRunStopController({ escapeStops: false }) })} />));
+    expect(status()).toBe("A reply is in progress. Stop is available.");
+    expect(stop().title).toBe("Stop");
+    await act(async () => root.render(<ChatComposerSurface {...createProps({ composerRunStopController: createRunStopController() })} />));
+    expect(status()).toBe("A reply is in progress. Stop is available, or press Escape.");
+    expect(stop().title).toBe("Stop (Esc)");
   });
 
   it("keeps Send beside Stop for an attachment-only draft even while Send is disabled", async () => {
@@ -529,41 +544,6 @@ describe("ChatComposerSurface", () => {
     expect(onSubmit).not.toHaveBeenCalled();
     await act(async () => root.render(<ChatComposerSurface {...props} pendingNewTab={null} />));
     expect(container.querySelector('[data-testid="composer-new-tab-token"]')).toBeNull();
-  });
-
-  it("names an engine chosen for the next message as one removable token in the same row", async () => {
-    const onCancel = vi.fn();
-    const onSubmit = vi.fn((event) => event.preventDefault());
-    const props = createProps({ onSubmit });
-    const pendingTurnEngine = {
-      icon: <svg data-testid="turn-engine-icon" />,
-      label: "Claude Code · next message",
-      cancelLabel: "Don't use Claude Code",
-      testId: "composer-claude-code",
-      onCancel,
-    };
-    await act(async () => root.render(<ChatComposerSurface {...props} pendingTurnEngine={pendingTurnEngine} />));
-    const token = container.querySelector<HTMLElement>('[data-testid="composer-claude-code-token"]')!;
-    expect(token).not.toBeNull();
-    expect(token.textContent).toBe("Claude Code · next message");
-    expect(token.querySelector('[data-testid="turn-engine-icon"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="chat-composer-joined-toolbar"]')!.contains(token)).toBe(true);
-    const cancel = container.querySelector<HTMLButtonElement>('[data-testid="composer-claude-code-cancel"]')!;
-    expect(cancel.getAttribute("aria-label")).toBe("Don't use Claude Code");
-    expect(cancel.type).toBe("button");
-    await act(async () => cancel.click());
-    expect(onCancel).toHaveBeenCalledOnce();
-    expect(onSubmit).not.toHaveBeenCalled();
-    // Both tokens show when a new tab is also pending.
-    await act(async () =>
-      root.render(
-        <ChatComposerSurface {...props} pendingNewTab={{ onCancel: vi.fn() }} pendingTurnEngine={pendingTurnEngine} />,
-      ),
-    );
-    expect(container.querySelector('[data-testid="composer-new-tab-token"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="composer-claude-code-token"]')).not.toBeNull();
-    await act(async () => root.render(<ChatComposerSurface {...props} pendingTurnEngine={null} />));
-    expect(container.querySelector('[data-testid="composer-claude-code-token"]')).toBeNull();
   });
 
   it("hides a wide composer with the class alone, without an inline transform", async () => {
@@ -1278,6 +1258,43 @@ describe("ChatComposerSurface", () => {
     expect(container.querySelector('[data-testid="chat-input"]')?.getAttribute("data-read-only")).toBe(
       "true",
     );
+  });
+
+  it("keeps a slow access check announced without changing the blocked draft", async () => {
+    vi.useFakeTimers();
+    await act(async () => root.render(<ChatComposerSurface {...createProps({ accessChecking: true })} />));
+    const notice = container.querySelector('[data-testid="project-access-checking-notice"]');
+    const input = container.querySelector('[data-testid="chat-input"]');
+    expect(notice?.getAttribute("role")).toBe("status");
+    expect(notice?.getAttribute("aria-live")).toBe("polite");
+    expect(notice?.querySelector(".instafy-status-sweep")?.textContent).toBe("Checking your access…");
+
+    await act(async () => { vi.advanceTimersByTime(10_000); });
+    expect(notice?.textContent).toBe("Still checking your access. The workspace may be slow to respond.");
+    expect(container.querySelector('[data-testid="chat-input"]')).toBe(input);
+    expect(input?.getAttribute("data-read-only")).toBe("true");
+
+    await act(async () => root.render(<ChatComposerSurface {...createProps({ accessChecking: false })} />));
+    expect(container.querySelector('[data-testid="project-access-checking-notice"]')).toBeNull();
+    expect(container.querySelector('[data-testid="chat-input"]')).toBe(input);
+    expect(input?.getAttribute("data-read-only")).toBe("false");
+  });
+
+  it.each(["checking", "read-only"] as const)("briefly highlights the %s notice when input is blocked", async (state) => {
+    vi.useFakeTimers();
+    await act(async () => root.render(<ChatComposerSurface {...createProps({
+      accessChecking: state === "checking",
+      mutationDisabled: state === "read-only",
+      accessNotice: state === "read-only" ? "Read-only access — ask an admin for edit access." : null,
+    })} />));
+    const notice = container.querySelector(`[data-testid="project-${state === "checking" ? "access-checking" : "read-only"}-notice"]`);
+    const input = container.querySelector('[data-testid="chat-input"]');
+    expect(notice?.classList.contains("ring-2")).toBe(false);
+    await act(async () => { input?.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true })); });
+    expect(notice?.classList.contains("ring-2")).toBe(true);
+    await act(async () => { vi.advanceTimersByTime(650); });
+    expect(notice?.classList.contains("ring-2")).toBe(false);
+    expect(input?.getAttribute("data-read-only")).toBe("true");
   });
 
   it.each(["tap", "continuous"] as const)("keeps the integrated active %s voice strip", async (voiceInteractionMode) => {

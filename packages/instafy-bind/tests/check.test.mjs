@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { UNAVAILABLE_KEYS, checkSite, checkValues, htmlLines, htmlText, jsonStrings, names, parseExpect, servedPath, uncheckedRepeats, uncitedRows, unsortedNumbers } from "../src/check.mjs";
+import { TYPED_READ, UNAVAILABLE_KEYS, cardWaits, checkSite, checkValues, htmlLines, htmlText, jsonStrings, names, parseExpect, servedPath, shownLine, typedReads, typedWords, uncheckedRepeats, uncitedRows, unsaidReaders, unsortedNumbers } from "../src/check.mjs";
 import { readScript } from "../src/script-text.mjs";
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "instafy-bind.mjs");
@@ -192,7 +192,7 @@ test("check fails a source line written by hand that links no page, and names it
     const out = run("check", dir, "--expect", "Livraria Lello, Opening hours");
     assert.equal(out.status, 1, out.stdout + out.stderr);
     assert.match(out.stdout, /^UNLINKED: 2 source line\(s\) link no page: "Source: Livraria Lello · checked November 8, 2026" \(app\.js\), "Source: Metro do Porto journey planner ·" \(app\.js\)\.$/m);
-    assert.match(out.stdout, /^Draw each fact with site\.trust\(\{"v", "src", "url", "date"\}\), which links the page it was read on/m);
+    assert.match(out.stdout, /^Draw each fact with site\.trust\(\{"v", "src", "url", "date", "viewer"\}\), which links the page it was read on/m);
     assert.match(out.stdout, /2 of 2 expected item\(s\) shown/);
     const json = JSON.parse(run("check", dir, "--expect", "Livraria Lello", "--json").stdout);
     assert.equal(json.ok, false);
@@ -208,7 +208,7 @@ test("check fails a source line written by hand that links no page, and names it
     document.getElementById("list").replaceChildren(
       h("p", {}, "Opening hours"),
       site.trust({ v: "Daily, 9:00 AM–7:30 PM", src: "Livraria Lello", url: "https://bookshop.example/en/", date: "2026-11-08" }),
-      h("p", { class: "trust" }, ["Source: ", h("a", { href: "https://bookshop.example/en/" }, "Livraria Lello"), " · checked 8 Nov"]),
+      h("p", { class: "trust" }, ["Source: ", h("a", { href: "https://bookshop.example/en/" }, "Livraria Lello"), " · open daily"]),
       h("p", { class: "trust" }, "Planner: ", site.link("https://transit.example/planner", "Metro do Porto"), " · 8 Nov"),
       h("p", { class: "trust" }, "Route ", site.cite({ src: "Metro", url: "https://transit.example/planner", date: "2026-11-08" })),
       h("p", { class: "trust" }, "Walk from Aliados, not checked"),
@@ -321,6 +321,443 @@ test("check names a source line only when it can tell it links no page", () => {
   } });
 })();
 `), ["Daily 9:00-19:30 · Livraria Lello", "Lapa · Metro do Porto"]);
+});
+
+// A page to share captioned a journey planner whose form was never sent "<planner> · checked 20 Nov 2026; no connection
+// result", typed as a link's words, and the hours' page "checked 20 Nov 2026 on <site>" the same way: each line links a
+// page, so the check passed them. "checked <date>" and "seen <date>" are the words site.trust and site.cite write, from
+// how a fact's page was read ("viewer"): the check names each line that types them, linked or not, and the page fails.
+test("check fails a typed \"checked <date>\" or \"seen <date>\", linked or not, and passes what site.trust and site.cite draw", () => {
+  const typed = `(function () {
+  "use strict";
+  var museum = "https://museum.example/visit";
+  var planner = "https://transit.example/planner";
+  site.start({ data: null, render: function () {
+    site.head({ title: "A visit to the museum", lede: "Opening hours and how to get there." });
+    document.getElementById("list").replaceChildren(
+      site.h("section", { "class": "card" },
+        site.h("h2", { text: "Opening hours" }),
+        site.h("p", { text: "Monday–Sunday · 09:00–17:00" }),
+        site.h("p", { "class": "trust" }, site.link(museum, "checked 20 Nov 2026 on museum.example"))),
+      site.h("section", { "class": "card" },
+        site.h("h2", { text: "From the main station" }),
+        site.h("p", { "class": "trust" }, site.link(planner, "Journey planner · checked 20 Nov 2026; no connection result")),
+        site.h("p", { "class": "cap" }, site.link(museum, "museum"), " · seen ", "20 Nov"))
+    );
+  } });
+})();
+`;
+  const lines = ["checked 20 Nov 2026 on museum.example", "Journey planner · checked 20 Nov 2026; no connection result", "museum · seen 20 Nov"];
+  const dir = blankSite(typed);
+  try {
+    const out = run("check", dir, "--expect", "Opening hours");
+    assert.equal(out.status, 1, out.stdout + out.stderr);
+    assert.ok(out.stdout.startsWith(`TYPED: 3 line(s) say "checked <date>" or "seen <date>" in typed words. Delete those words from each:
+- app.js: delete "checked 20 Nov 2026 on museum.example", the whole line.
+- app.js: delete "checked 20 Nov 2026", from "Journey planner · checked 20 Nov 2026; no connection result".
+- app.js: delete "seen 20 Nov", from "museum · seen 20 Nov".
+Only site.trust(fact) and site.cite(fact) write those words, from a fact that says how its page was read (`), out.stdout);
+    // each line links its page: it is the typed words that fail it
+    assert.doesNotMatch(out.stdout, /UNLINKED/);
+    assert.match(out.stdout, /1 of 1 expected item\(s\) shown/);
+    const json = JSON.parse(run("check", dir, "--expect", "Opening hours", "--json").stdout);
+    assert.deepEqual([json.ok, json.unlinked, json.typed], [false, [], lines.map((line) => ({ file: "app.js", line, words: typedWords(line) }))]);
+    // with nothing named to check, the lines are still named
+    const bare = run("check", dir);
+    assert.equal(bare.status, 1, bare.stdout);
+    assert.match(bare.stdout, /^TYPED: 3 line\(s\)/m);
+
+    // the same page with each fact drawn by site.trust or site.cite, the planner linked by its name alone, and a line
+    // that says a thing was not checked
+    fs.writeFileSync(path.join(dir, "app.js"), `(function () {
+  "use strict";
+  var museum = "https://museum.example/visit";
+  var planner = "https://transit.example/planner";
+  var hours = { v: "Monday–Sunday · 09:00–17:00", src: "Museum", url: "https://museum.example/visit", date: "2026-11-20", viewer: "shared browser" };
+  site.start({ data: null, render: function () {
+    site.head({ title: "A visit to the museum", lede: "Opening hours and how to get there." });
+    document.getElementById("list").replaceChildren(
+      site.h("section", { "class": "card" },
+        site.h("h2", { text: "Opening hours" }),
+        site.h("p", null, site.trust(hours))),
+      site.h("section", { "class": "card" },
+        site.h("h2", { text: "From the main station" }),
+        site.h("p", { "class": "trust" }, "Getting there: ", site.cite({ src: "Museum", url: museum, date: "2026-11-20", viewer: "shared browser" })),
+        site.h("p", { "class": "trust" }, site.link(planner, "Journey planner")),
+        site.h("p", { "class": "trust" }, "A route from the main station: not checked 20 Nov, the planner's form was not sent"),
+        site.h("p", { "class": "cap" }, "Read " + when + ", checked " + site.date(hours.date)))
+    );
+  } });
+})();
+`);
+    const drawn = run("check", dir, "--expect", "Opening hours");
+    assert.equal(drawn.status, 0, drawn.stdout + drawn.stderr);
+    assert.doesNotMatch(drawn.stdout, /TYPED|UNLINKED/);
+    assert.deepEqual(checkSite(dir).typed, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // a line drawn by hand that links nothing and types the words is named for both
+  const both = blankSite(`(function () {
+  site.start({ data: null, render: function () {
+    document.getElementById("list").replaceChildren(site.h("p", { class: "trust" }, "Source: Livraria Lello · checked November 8, 2026"));
+  } });
+})();
+`);
+  try {
+    const result = checkSite(both);
+    assert.deepEqual([result.unlinked, result.typed], [[{ file: "app.js", line: "Source: Livraria Lello · checked November 8, 2026" }],
+      [{ file: "app.js", line: "Source: Livraria Lello · checked November 8, 2026", words: ["checked November 8, 2026"] }]]);
+  } finally {
+    fs.rmSync(both, { recursive: true, force: true });
+  }
+});
+
+// The words are read wherever the build types them: a page's own HTML, its scripts (a string the check cannot place
+// too) and data.json. A file a command writes (a check's records, a map's layers) may quote a page's own words, and a
+// caption a starter draws is never in its files: every starter's own page passes.
+test("typed \"checked <date>\" is read from a page's HTML, its scripts and data.json, never from a file a command writes", () => {
+  for (const said of ["checked 20 Nov 2026", "Checked on November 8, 2026", "seen 5 Aug", "Seen Sept. 4", "checked 3rd March", "checked 2026-11-20",
+    "checked 20.11.2026", "Not found · checked 16 Oct on maker.example", "€549 at Shop · seen 17 Oct"]) assert.match(said, TYPED_READ, said);
+  for (const unsaid of ["Walk from Aliados, not checked", "not checked 20 Nov", "Price not checked · the shop blocks price checks", "unchecked 5 May",
+    "checked 4 min ago", "I checked 3 hotels", "seen 12 times", "checked ", "Planner: Metro do Porto · 8 Nov", "Check in 20 Nov"]) assert.doesNotMatch(unsaid, TYPED_READ, unsaid);
+  assert.deepEqual(typedReads(["Hours:\n  checked 8 Nov", "Hours: checked 8 Nov", "Open daily", `Prices seen 5 Aug ${"x".repeat(200)}`]),
+    ["Hours: checked 8 Nov", `Prices seen 5 Aug ${"x".repeat(141)}…`]);
+
+  const html = fs.mkdtempSync(path.join(os.tmpdir(), "bind-check-typed-"));
+  try {
+    fs.writeFileSync(path.join(html, "index.html"), `<!doctype html><title>Visit</title><main><h1>Visit</h1>
+<p class="note">Prices seen 5 Aug on <a href="https://shop.example/">shop.example</a></p><p>Not found yet: Night bus · checked 8 Nov</p>
+<!-- checked 1 Jan --><script>var caption = "Hours checked 8 Nov 2026"; document.querySelector("h1").title = caption;</script></main>`);
+    assert.deepEqual(checkSite(html).typed, ["Prices seen 5 Aug on shop.example", "Not found yet: Night bus · checked 8 Nov", "Hours checked 8 Nov 2026"]
+      .map((line) => ({ file: "index.html", line, words: typedWords(line) })));
+    assert.equal(run("check", html).status, 1);
+  } finally {
+    fs.rmSync(html, { recursive: true, force: true });
+  }
+
+  const dir = compareSite(["Brooks Ghost 16", "Hoka Arahi 7"]);
+  try {
+    assert.deepEqual(checkSite(dir).typed, []);
+    // what a check's handler wrote, and a map's layer, are not the build's words
+    fs.mkdirSync(path.join(dir, "data", "records"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "data", "records", "shoes.json"), JSON.stringify({ records: [{ ref: "shoes:item-0", type: "claim", attr: "price", quote: "Last checked 12 Nov 2026" }] }));
+    fs.writeFileSync(path.join(dir, "data", "places.geojson"), JSON.stringify({ type: "FeatureCollection", features: [{ type: "Feature", properties: { name: "Shop", note: "seen 5 Aug" } }] }));
+    assert.deepEqual(checkSite(dir).typed, []);
+    const data = JSON.parse(fs.readFileSync(path.join(dir, "data.json"), "utf8"));
+    data.unchecked = ["Review searches: checked 19 Nov on reviews.example.net (no exact match)"];
+    data.expect = ["Brooks Ghost 16, seen 5 Aug"];
+    fs.writeFileSync(path.join(dir, "data.json"), JSON.stringify(data));
+    assert.deepEqual(checkSite(dir).typed, [{ file: "data.json", line: "Review searches: checked 19 Nov on reviews.example.net (no exact match)", words: ["checked 19 Nov on reviews.example.net"] }]);
+    const out = run("check", dir, "--expect", "Brooks Ghost 16");
+    assert.equal(out.status, 1, out.stdout + out.stderr);
+    assert.match(out.stdout, /^TYPED: 1 line\(s\) say "checked <date>" or "seen <date>" in typed words\. Delete those words from each:\n- data\.json: delete "checked 19 Nov on reviews\.example\.net", from "Review searches: checked 19 Nov on reviews\.example\.net \(no exact match\)"\.$/m);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  for (const starter of ["compare", "ranked", "timeline", "checklist", "blank"]) {
+    const own = fs.mkdtempSync(path.join(os.tmpdir(), "bind-check-starter-"));
+    try {
+      execFileSync(process.execPath, [BIN, "init", own, "--starter", starter], { env: cleanEnv });
+      assert.deepEqual(checkSite(own).typed, [], starter);
+    } finally {
+      fs.rmSync(own, { recursive: true, force: true });
+    }
+  }
+});
+
+// A page drew each fact with site.trust or site.cite, as the check asks, and still failed it: an inline fact's "date"
+// sits after its value in the script, so a value that ends "… must be checked" read as a typed "checked 2026-11-20", and
+// the advice ("draw the fact with site.trust") was what the page already did. A fact's own fields are no words of the
+// line around them: each is read on its own, so a fact whose value itself types the caption is still named.
+test("a fact site.trust or site.cite draws is never a typed \"checked <date>\", whatever its value ends with", () => {
+  const app = (children) => `(function () {
+  "use strict";
+  var museum = "https://museum.example/visit";
+  var cite = site.cite;
+  site.start({ data: null, render: function () {
+    site.head({ title: "A visit to the museum", lede: "Opening hours and what to bring." });
+    document.getElementById("list").replaceChildren(
+      site.h("h2", { text: "Opening hours" }),
+${children}
+    );
+  } });
+})();
+`;
+  const drawn = app(`      site.h("p", null, site.trust({ v: "Backpacks and large bags must be checked", src: "Museum", url: museum, date: "2026-11-20", viewer: "shared browser" })),
+      site.h("p", null, window.site.trust({ v: "The comet over the tower, last seen", src: "Museum", url: museum, asof: "2026-11-20", viewer: "shared browser" }, { label: "Sighting" })),
+      site.h("p", { "class": "trust" }, "Bags are checked ", cite({ src: "Museum", url: museum, date: "2026-11-20", viewer: "shared browser" }), " at the door")`);
+  const dir = blankSite(drawn);
+  try {
+    const out = run("check", dir, "--expect", "Opening hours,Backpacks and large bags must be checked");
+    assert.equal(out.status, 0, out.stdout + out.stderr);
+    assert.doesNotMatch(out.stdout, /TYPED|UNLINKED/);
+    assert.match(out.stdout, /2 of 2 expected item\(s\) shown/);
+    assert.deepEqual(checkSite(dir).typed, []);
+    // the fact's value is still a line of the page, with its date, for the items the check looks for
+    assert.ok(readScript(drawn).lines.includes("Backpacks and large bags must be checked 2026-11-20 shared browser"));
+    assert.deepEqual(readScript(drawn, { apart: true }).lines.slice(3), ["Backpacks and large bags must be checked", "2026-11-20", "shared browser",
+      "The comet over the tower, last seen", "2026-11-20", "shared browser", "Sighting", "Bags are checked", "2026-11-20", "shared browser", "at the door"]);
+
+    // words typed around a fact, and a fact whose own value types them, are still named
+    fs.writeFileSync(path.join(dir, "app.js"), app(`      site.h("p", null, site.trust({ v: "Open daily · checked 20 Nov 2026", src: "Museum", url: museum, date: "2026-11-20", viewer: "shared browser" })),
+      site.h("p", { "class": "trust" }, cite({ src: "Museum", url: museum, date: "2026-11-20" }), " · seen ", "20 Nov")`));
+    assert.deepEqual(checkSite(dir).typed, ["Open daily · checked 20 Nov 2026", "· seen 20 Nov"].map((line) => ({ file: "app.js", line, words: typedWords(line) })));
+    assert.equal(run("check", dir, "--expect", "Opening hours").status, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The check named sentences written for a visitor ("The special exhibition can be seen 3 Oct 2026 to 15 Jan 2027.")
+// and lines that say the opposite in other words ("The planner was never checked 20 Nov."), and told the build to
+// draw a source caption for them. It passed the same caption typed with a colon or a weekday ("Last checked: 20 Nov
+// 2026"). And the line it quoted from a long paragraph was the paragraph's start, without the words it had found.
+test("the typed words are a caption's: not a sentence for a visitor or one that says the opposite; a colon or a weekday changes nothing; the line named holds them", () => {
+  for (const said of ["Last checked: 20 Nov 2026", "Checked: 2026-11-20", "checked Thu 20 Nov", "seen on Thursday, 20 November", "checked on the 20th of November",
+    "checked 20-Nov-2026", "Prices were checked 20 Nov", "Museum · checked 20 Nov 2026 – no result", "Journey planner · checked 20 Nov 2026; no connection result",
+    "Hours double-checked 20 Nov", "not found · seen 5 Aug"]) assert.match(said, TYPED_READ, said);
+  for (const unsaid of ["The special exhibition can be seen 3 Oct 2026 to 15 Jan 2027.", "The parade can be seen on 12 June from the bridge.",
+    "The comet is best seen 12 Aug after midnight.", "First seen 3 Sep 2026 at the trade fair", "Bags are checked 24 Dec to 6 Jan at the door.", "Coats are checked 24 Dec – 6 Jan", "Tickets are checked 2026-12-24 until 2027-01-06",
+    "The planner was never checked 20 Nov.", "Route: couldn't be checked 20 Nov, the form was not sent", "The route wasn't checked 20 Nov", "Prices not yet checked 20 Nov",
+    "The price hasn't been checked 20 Nov", "Large bags must be checked 20 Nov and after", "checked 20/11", "checked 2/3 of the rooms", "Checked: 3 of 5 rooms", "seen Sunday morning"]) {
+    assert.doesNotMatch(unsaid, TYPED_READ, unsaid);
+  }
+
+  const long = `The museum sits on an island in the river, a short walk from the old town, and opens every day of the week; its main hall, the mining level and the planetarium each take about an hour, and the tower closes in high wind, so ask at the desk before you climb it (hours checked 20 Nov 2026 on museum.example), and the café on the top floor stays open an hour longer than the halls on Fridays and Saturdays`;
+  const [named] = typedReads([long]);
+  assert.equal(named, "…in high wind, so ask at the desk before you climb it (hours checked 20 Nov 2026 on museum.example), and the café on the top floor stays open an hour longer th…");
+  assert.equal(named.length, 160);
+  // the words near a long line's start, or its end, are named with the cut on the other side only
+  assert.equal(typedReads([`Prices seen 5 Aug ${"x".repeat(200)}`])[0], `Prices seen 5 Aug ${"x".repeat(141)}…`);
+  assert.equal(typedReads([`${"x ".repeat(100)}hours checked 20 Nov 2026 on museum.example`])[0], `…${"x ".repeat(27)}hours checked 20 Nov 2026 on museum.example`);
+
+  const html = fs.mkdtempSync(path.join(os.tmpdir(), "bind-check-typed-"));
+  try {
+    fs.writeFileSync(path.join(html, "index.html"), `<!doctype html><title>Visit</title><main><h1>Visit</h1>
+<p>The special exhibition can be seen 3 Oct 2026 to 15 Jan 2027.</p><p>Route: couldn't be checked 20 Nov, the form was not sent</p>
+<p>${long}</p><p><a href="https://museum.example/">Museum</a> · checked: 20 Nov 2026</p></main>`);
+    assert.deepEqual(checkSite(html).typed, [{ file: "index.html", line: named, words: ["checked 20 Nov 2026 on museum.example"] },
+      { file: "index.html", line: "Museum · checked: 20 Nov 2026", words: ["checked: 20 Nov 2026"] }]);
+    const out = run("check", html);
+    assert.equal(out.status, 1, out.stdout);
+    assert.match(out.stdout, /^TYPED: 2 line\(s\) say "checked <date>" or "seen <date>" in typed words\. Delete those words from each:\n- index\.html: delete "checked 20 Nov 2026 on museum\.example", from "…in high wind, .* \(hours checked 20 Nov 2026 on museum\.example\), .*…"\.\n- index\.html: delete "checked: 20 Nov 2026", from "Museum · checked: 20 Nov 2026"\.$/m);
+  } finally {
+    fs.rmSync(html, { recursive: true, force: true });
+  }
+});
+
+// A page to share went out saying a journey planner nobody ran was "checked 20 Nov 2026". Its check had named that
+// line twice, each time quoting what site.trust draws ("checked 8 Nov on maker.com ↗") as its example: the turn's
+// first answer was to reword the caption ("… checked 20 Nov 2026 in Instafy's browser"), and its last to run the
+// check and the card's command joined by ";". The fix for typed words is always to delete them, so the check says
+// which words, on each line, and quotes nothing the helpers draw, and it says that rewording never passes, the second
+// time as the first. A fact that says how its page was read gets "checked" from site.trust or site.cite, and a planner
+// nobody ran keeps its name and link.
+test("the check says which words to delete on each typed line, quotes nothing the helpers draw, and that rewording never passes", () => {
+  for (const [line, words] of [["Hours and distance · Museum on city.example · checked 20 Nov 2026", "checked 20 Nov 2026"],
+    ["Tip: go on Thursday. Museum · checked 20 Nov 2026 on museum.example", "checked 20 Nov 2026 on museum.example"],
+    ["Last checked: Thu 20 Nov", "checked: Thu 20 Nov"], ["Checked on November 8, 2026, by phone", "Checked on November 8, 2026"],
+    ["€549 at Shop · seen 17 Oct", "seen 17 Oct"], ["checked 20-Nov-2026 on shop.example.net.", "checked 20-Nov-2026 on shop.example.net"],
+    ["Prices checked 2026-11-20 on the shop's page", "checked 2026-11-20"], ["Open daily", ""]]) assert.deepEqual(typedWords(line), words ? [words] : [], line);
+  // a line that has them twice names both, so deleting what the check names passes
+  assert.deepEqual(typedWords("Hours checked 20 Nov 2026 on museum.example · €12 · seen 20 Nov"), ["checked 20 Nov 2026 on museum.example", "seen 20 Nov"]);
+  const twice = blankSite(`(function () {
+  "use strict";
+  site.start({ data: null, render: function () {
+    site.head({ title: "Tickets" });
+    document.getElementById("list").replaceChildren(site.h("p", {}, "Hours checked 20 Nov 2026 · Prices seen 20 Nov"));
+  } });
+})();
+`);
+  try {
+    assert.match(run("check", twice).stdout, /^- app\.js: delete "checked 20 Nov 2026" and "seen 20 Nov", from "Hours checked 20 Nov 2026 · Prices seen 20 Nov"\.$/m);
+  } finally {
+    fs.rmSync(twice, { recursive: true, force: true });
+  }
+
+  const page = (hours, planner) => `(function () {
+  "use strict";
+  var museum = "https://museum.example/visit";
+  var planner = "https://transit.example/planner?from=Main%20station&to=Museum";
+  site.start({ data: null, render: function () {
+    site.head({ title: "A visit to the museum", lede: "Opening hours and how to get there." });
+    document.getElementById("list").replaceChildren(
+      site.h("article", { "class": "card" },
+        site.h("h2", { text: "Opening hours" }),
+        site.h("p", { text: "Thursday: 10 am–8 pm" })),
+      site.h("footer", { "class": "notes" },
+        ${hours},
+        ${planner})
+    );
+  } });
+})();
+`;
+  const typedHours = 'site.h("p", {}, "Hours · ", site.link(museum, "Museum on museum.example"), " · checked 20 Nov 2026")';
+  const typedPlanner = (said) => `site.h("p", {}, "Route planner · ", site.link(planner, "City timetable"), " · ${said}; route details not confirmed")`;
+  const rewording = "Rewording a line around those words never passes: only deleting them does.";
+  const dir = blankSite(page(typedHours, typedPlanner("checked 20 Nov 2026")));
+  try {
+    const first = run("check", dir, "--expect", "Opening hours");
+    assert.equal(first.status, 1, first.stdout + first.stderr);
+    assert.equal(first.stdout, `TYPED: 2 line(s) say "checked <date>" or "seen <date>" in typed words. Delete those words from each:
+- app.js: delete "checked 20 Nov 2026", from "Hours · Museum on museum.example · checked 20 Nov 2026".
+- app.js: delete "checked 20 Nov 2026", from "Route planner · City timetable · checked 20 Nov 2026; route details not confirmed".
+Only site.trust(fact) and site.cite(fact) write those words, from a fact that says how its page was read ({"v", "src", "url", "date", "viewer"}): where a line is about such a fact, that call goes in the words' place. A tool or a form nobody ran has no such fact: its line keeps its name and its link and says "not run", with no day. A day that is the page's own content, not when a source was read, goes in a cell or field of its own.
+Rewording a line around those words never passes: only deleting them does.
+1 of 1 expected item(s) shown: Opening hours.
+Read 2 file(s): the HTML text, the data files, and the text the page's scripts pass to site.h and site.head or hold in their lists and objects.
+`);
+    // nothing a helper draws is quoted: the arrow of a drawn link, a day beside a site's name
+    assert.doesNotMatch(first.stdout, /↗|maker\.com|\d on [a-z]+\.com/);
+
+    // the caption reworded, as that turn did: the same lines, and the check says again that rewording never passes
+    fs.writeFileSync(path.join(dir, "app.js"), page(typedHours.replace("checked 20 Nov 2026", "checked 20 Nov 2026 in the browser"), typedPlanner("checked 20 Nov 2026 in the browser")));
+    const reworded = run("check", dir, "--expect", "Opening hours");
+    assert.equal(reworded.status, 1, reworded.stdout);
+    assert.match(reworded.stdout, /^- app\.js: delete "checked 20 Nov 2026", from "Route planner · City timetable · checked 20 Nov 2026 in the browser; route details not confirmed"\.$/m);
+    assert.ok(reworded.stdout.includes(`goes in a cell or field of its own.\n${rewording}\n1 of 1 expected item(s) shown`), reworded.stdout);
+
+    // the words deleted: the hours' page drawn as the fact it is, the planner linked by its name, "not run", no day
+    fs.writeFileSync(path.join(dir, "app.js"), page('site.h("p", {}, "Hours · ", site.cite({ src: "Museum", url: museum, date: "2026-11-20", viewer: "shared browser" }))',
+      'site.h("p", {}, "Route planner · ", site.link(planner, "City timetable"), " · not run")'));
+    const passed = run("check", dir, "--expect", "Opening hours");
+    assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+    assert.doesNotMatch(passed.stdout, /TYPED|Rewording/);
+    // the check keeps nothing of itself in the site's folder
+    assert.equal(fs.existsSync(path.join(dir, ".bind", "check.json")), false);
+    assert.deepEqual(checkSite(dir).files, ["app.js", "index.html"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // A page that logs someone's own checks is still named where a line says "<thing> checked <day>": those are a
+  // caption's words too ("Hours checked 8 Nov"), and nothing in them tells the two apart. With each day in a cell of
+  // its own, as the check says of a day that is the page's own content, nothing is typed.
+  const log = fs.mkdtempSync(path.join(os.tmpdir(), "bind-check-log-"));
+  try {
+    const page = (rows) => `<!doctype html><title>Car log</title><main><h1>Car log</h1>${rows}</main>`;
+    fs.writeFileSync(path.join(log, "index.html"), page("<ul><li>Tyres checked 3 Nov</li><li>Oil checked 12 Oct</li></ul>"));
+    assert.deepEqual(checkSite(log).typed.map((t) => t.line), ["Tyres checked 3 Nov", "Oil checked 12 Oct"]);
+    assert.match(run("check", log).stdout, /A day that is the page's own content, not when a source was read, goes in a cell or field of its own\.$/m);
+    fs.writeFileSync(path.join(log, "index.html"), page("<table><tr><th>Part</th><th>Checked</th></tr><tr><td>Tyres</td><td>3 Nov</td></tr><tr><td>Oil</td><td>12 Oct</td></tr></table>"));
+    assert.deepEqual(checkSite(log).typed, []);
+  } finally {
+    fs.rmSync(log, { recursive: true, force: true });
+  }
+
+  // typed inside a fact that says how its page was read: the helper draws that fact's caption already
+  const options = compareSite(["Brooks Ghost 16", "Hoka Arahi 7"]);
+  try {
+    const data = JSON.parse(fs.readFileSync(path.join(options, "data.json"), "utf8"));
+    data.items[0].facts = { weight: { v: "9.5 oz, checked 19 Nov 2026", src: "Brooks", url: "https://brooks.example/ghost-16", date: "2026-11-19", viewer: "server fetch" } };
+    data.items[1].facts = { weight: { v: "9.9 oz, seen 19 Nov", src: "A search", url: "https://hoka.example/arahi-7", date: "2026-11-19", viewer: "search result" } };
+    fs.writeFileSync(path.join(options, "data.json"), JSON.stringify(data));
+    assert.deepEqual(checkSite(options).typed, [{ file: "data.json", line: "9.5 oz, checked 19 Nov 2026", words: ["checked 19 Nov 2026"], fact: true },
+      { file: "data.json", line: "9.9 oz, seen 19 Nov", words: ["seen 19 Nov"] }]);
+    const out = run("check", options, "--expect", "Brooks Ghost 16");
+    assert.equal(out.status, 1, out.stdout + out.stderr);
+    assert.match(out.stdout, /^- data\.json: delete "checked 19 Nov 2026", from "9\.5 oz, checked 19 Nov 2026"\. Its fact says how its page was read, so site\.trust\(fact\) or site\.cite\(fact\) writes them from its "date" and "viewer"\.$/m);
+    assert.match(out.stdout, /^- data\.json: delete "seen 19 Nov", from "9\.9 oz, seen 19 Nov"\.$/m);
+  } finally {
+    fs.rmSync(options, { recursive: true, force: true });
+  }
+});
+
+// A line longer than the check quotes was cut to 160 characters before the words to delete were read from it: past
+// the cut, a second "seen 20 Nov" went unnamed, and a caption at the cut was named only in part ("checked 20 Nov"),
+// so deleting what the check named left "2026 on museum.example" on a page whose next check passed. The words come
+// from the whole line, and only the quote of it is cut. A check that found typed words also said "the check before
+// this one named typed words here too" after the card's own command, after a check that named other lines, and in a
+// copied folder: no check keeps anything of itself, and each says what rewording does.
+test("the words to delete come from the whole line, however long, and every check says rewording never passes", () => {
+  const lead = "The museum is open daily from ten in the morning and has a garden, a shop, two galleries, a library, a cafe and a hall.";
+  const first = "Hours checked 20 Nov 2026 on museum.example. The museum is open daily from ten in the morning, has a garden, a shop, two galleries, a library and a cafe. Prices seen 20 Nov";
+  const second = `${lead} Hours checked 20 Nov 2026 on museum.example.`;
+  assert.ok(first.length > 160 && second.length > 160);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bind-check-long-"));
+  const page = (lines) => `<!doctype html><title>The museum</title><main><h1>The museum</h1>${lines.map((line) => `<p>${line}</p>`).join("\n")}</main>`;
+  try {
+    fs.writeFileSync(path.join(dir, "index.html"), page([first, second]));
+    assert.deepEqual(checkSite(dir).typed.map((t) => t.words), [["checked 20 Nov 2026 on museum.example", "seen 20 Nov"], ["checked 20 Nov 2026 on museum.example"]]);
+    const out = run("check", dir, "--expect", "The museum");
+    assert.equal(out.status, 1, out.stdout + out.stderr);
+    assert.match(out.stdout, /^- index\.html: delete "checked 20 Nov 2026 on museum\.example" and "seen 20 Nov", from "Hours checked 20 Nov 2026 on museum\.example\. The museum .*…"\.$/m);
+    assert.match(out.stdout, /^- index\.html: delete "checked 20 Nov 2026 on museum\.example", from "The museum is open daily .*…"\.$/m);
+    assert.match(out.stdout, /^Rewording a line around those words never passes: only deleting them does\.$/m);
+    assert.doesNotMatch(out.stdout, /check before this one/);
+    assert.equal(JSON.parse(run("check", dir, "--expect", "The museum", "--json").stdout).typedAgain, undefined);
+
+    // deleting exactly the words named leaves nothing typed, and no stray year or site
+    let html = page([first, second]);
+    for (const words of ["checked 20 Nov 2026 on museum.example", "seen 20 Nov"]) html = html.replaceAll(words, "");
+    fs.writeFileSync(path.join(dir, "index.html"), html);
+    const passed = run("check", dir, "--expect", "The museum");
+    assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+    assert.doesNotMatch(passed.stdout, /TYPED|Rewording/);
+    assert.doesNotMatch(fs.readFileSync(path.join(dir, "index.html"), "utf8"), /2026|museum\.example/);
+
+    // a later page with another typed line reads as a first check, and the check writes nothing in the site's folder
+    fs.writeFileSync(path.join(dir, "index.html"), page(["Tickets €12 · seen 21 Nov"]));
+    const later = run("check", dir, "--expect", "Tickets");
+    assert.match(later.stdout, /^- index\.html: delete "seen 21 Nov", from "Tickets €12 · seen 21 Nov"\.$/m);
+    assert.doesNotMatch(later.stdout, /check before this one/);
+    assert.equal(fs.existsSync(path.join(dir, ".bind", "check.json")), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The value check told a turn to say how a value was read in "viewer", and quoted a drawn caption as its example
+// ("checked 27 Oct on maker.com"): written that way, the typed-words scan held the card for words the page never shows,
+// and its answer, to delete them, deleted the reader site.trust needs. A fact's "viewer" names its reader: it is never
+// drawn, so it is no typed line, and the value check names readers as its example.
+test("a fact's \"viewer\" is never a typed line, and the value check's example for it is a reader", () => {
+  const dir = optionsSite("compare", (data) => {
+    data.items[2].facts.rating = { v: "4.4 of 5", src: "Maker" };
+    return data;
+  });
+  try {
+    const [problem] = checkValues(dir).problems;
+    assert.match(problem, /^Option C · Rating: "4\.4 of 5" has no "url" \(the page\) or "date" \(the day\): add the page that gives this value and the day you read it, and its reader in "viewer" \("server fetch", "shared browser" or "personal browser"\)\. /);
+    assert.doesNotMatch(problem, /checked \d|seen \d/);
+    const file = path.join(dir, "data.json");
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    data.items[2].facts.rating = { v: "4.4 of 5", src: "Maker", url: "https://maker.example/c", date: "2026-10-27", viewer: "checked 27 Oct on maker.example" };
+    fs.writeFileSync(file, JSON.stringify(data, null, 2));
+    assert.deepEqual(checkSite(dir).typed, []);
+    assert.doesNotMatch(run("check", dir, "--expect", "Option C").stdout, /TYPED/);
+    // the fact's own value still is one
+    data.items[2].facts.rating.v = "4.4 of 5, checked 27 Oct";
+    fs.writeFileSync(file, JSON.stringify(data, null, 2));
+    assert.deepEqual(checkSite(dir).typed.map((t) => t.line), ["4.4 of 5, checked 27 Oct"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A card shows a line under its title: the command's --summary, else the page's own <meta name="description">. Neither
+// was read for typed words, so "checked <date>" could reach the card of a page that passed its check.
+test("a page's description is read for typed words, and the card's own command reads its --summary too", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bind-check-summary-"));
+  const page = (description) => `<!doctype html><html><head><title>Museum hours</title><meta name="description" content="${description}"></head><body><main><h1>Museum hours</h1><p>Thursday: 10 am–8 pm</p></main></body></html>`;
+  try {
+    fs.writeFileSync(path.join(dir, "index.html"), page("Opening hours &amp; prices · checked 20 Nov 2026"));
+    assert.deepEqual(checkSite(dir).typed, [{ file: "index.html", line: "Opening hours & prices · checked 20 Nov 2026", words: ["checked 20 Nov 2026"] }]);
+    assert.equal(run("check", dir, "--expect", "Museum hours").status, 1);
+    assert.match(cardWaits(dir).lines.join("\n"), /^- index\.html: delete "checked 20 Nov 2026", from "Opening hours & prices · checked 20 Nov 2026"\.$/m);
+
+    fs.writeFileSync(path.join(dir, "index.html"), page("Opening hours and prices"));
+    assert.equal(cardWaits(dir), null);
+    assert.equal(cardWaits(dir, { summary: "3 museums · 2 days" }), null);
+    const waits = cardWaits(dir, { summary: "3 museums · prices seen 20 Nov" });
+    assert.deepEqual(waits.typed, [{ file: "--summary", line: "3 museums · prices seen 20 Nov", words: ["seen 20 Nov"] }]);
+    assert.match(waits.lines.join("\n"), /^- --summary: delete "seen 20 Nov", from "3 museums · prices seen 20 Nov"\.$/m);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("site.js helpers' text is read from the source, through any name the script gives them, never by running it", () => {
@@ -622,6 +1059,77 @@ test("the starters pass their own value check, with a stated limit too", () => {
   }
 });
 
+// A comparison captioned what a web search's excerpts said "checked 19 Nov on <site>" (a local test, Nov 19): its data
+// gave each value a source and a day and never said how it was read ("viewer"), and the check passed it. A page now
+// shows such a value's page alone (site.readThere), and the check names each one, so the build can say how it read the
+// ones it read on their pages. A note, never a failure: the page says nothing untrue without it.
+test("check names each value that gives a day and not how it was read, and never fails it", () => {
+  const DAY = "2026-11-19";
+  const dir = optionsSite("compare", (data) => {
+    data.columns = [{ key: "price", label: "Price", type: "price" }, { key: "review", label: "Independent review", type: "text" },
+      { key: "weight", label: "Weight", type: "text" }];
+    data.sort = [{ key: "price", label: "Price, low to high", dir: "asc" }];
+    data.items = [
+      { ref: "option:a", name: "Option A", facts: {
+        price: { v: "€349", src: "Shop One · search listing", url: "https://shop-one.example/a", date: DAY },
+        review: { v: "A five-star all-rounder", src: "Review One · search result, review not read", url: "https://review-one.example/a", date: DAY },
+        weight: { v: "250 g", src: "Maker", url: "https://maker.example/a", date: DAY, viewer: "server fetch" } } },
+      { ref: "option:b", name: "Option B", facts: {
+        price: { v: "€379", src: "Shop Two", url: "https://shop-two.example/b", date: DAY, viewer: "provider search" },
+        review: { v: "Comfortable", src: "Review Two", url: "https://review-two.example/b", date: DAY, viewer: "shared browser" },
+        weight: { src: "Maker", url: "https://maker.example/b", date: DAY } } },
+      { ref: "option:c", name: "Option C", facts: {
+        price: { note: "no shop's page gave a price" },
+        review: { v: "Bass-heavy", src: "Review Three", url: "https://review-three.example/c", asof: "2026-10-02" },
+        weight: { v: "about 260 g", est: true, url: "https://maker.example/c" } } },
+    ];
+    return data;
+  });
+  try {
+    const data = JSON.parse(fs.readFileSync(path.join(dir, "data.json"), "utf8"));
+    assert.deepEqual(unsaidReaders(data), ["Option A · price", "Option A · review", "Option B · weight", "Option C · review"]);
+    const values = checkValues(dir);
+    assert.deepEqual(values.problems, []);
+    const note = values.notes.find((n) => n.includes('"viewer"'));
+    assert.equal(note, '4 value(s) give a day but not how they were read ("viewer"), so the page shows each one\'s page alone, never "checked" or "seen": Option A · price, Option A · review, Option B · weight and Option C · review. For each one read on its page, add the reader that read it: "viewer": "server fetch" (instafy web read), "shared browser" or "personal browser" (Instafy\'s browser), or a skill\'s own command. A value only a web search gave gets "provider search".');
+    const out = run("check", dir, "--expect", "Option A, Option B, Option C");
+    assert.equal(out.status, 0, out.stdout + out.stderr);
+    assert.match(out.stdout, /^NOTE: 4 value\(s\) give a day but not how they were read \("viewer"\)/m);
+    // each one read on its page says so: nothing is named
+    data.items[0].facts.price.viewer = "server fetch";
+    data.items[0].facts.review.viewer = "server fetch";
+    data.items[1].facts.weight.viewer = "server fetch";
+    data.items[2].facts.review.viewer = "uw cite";
+    fs.writeFileSync(path.join(dir, "data.json"), JSON.stringify(data, null, 2));
+    assert.deepEqual(unsaidReaders(data), []);
+    assert.equal(checkValues(dir).notes.some((n) => n.includes('"viewer"')), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  // every page, not only a page of options: by what each value is about and its key
+  const plan = { title: "A day", days: [{ n: 1, date: DAY, stops: [{ ref: "stop:museum", name: "Museum", time: { v: "10:00", src: "Museum", url: "https://museum.example/hours", date: DAY } },
+    { ref: "stop:walk", name: "Walk", time: { v: "11:00", est: true } }] }] };
+  assert.deepEqual(unsaidReaders(plan), ["Museum · time"]);
+  const list = { title: "Pack", groups: [{ id: "g", title: "Bags", items: [{ ref: "item:plug", text: "A plug adapter", fact: { v: "Type G", src: "Travel advice", url: "https://travel.example/plugs", date: DAY } }] }] };
+  assert.deepEqual(unsaidReaders(list), ["A plug adapter · fact"]);
+  const ranked = { title: "Top", items: [{ ref: "option:a", rank: 1, name: "Option A", details: [{ label: "Review score", fact: { v: "4.6", src: "Reviews", url: "https://reviews.example/a", date: DAY } }] }] };
+  assert.deepEqual(unsaidReaders(ranked), ["Option A · Review score"]);
+  // a page from what Octo knows cites nothing, and the check fails anything it cites
+  assert.deepEqual(unsaidReaders({ ...list, from: "memory" }), []);
+  const timeline = optionsSite("timeline", (data) => {
+    data.days[0].stops[1].time = { v: "14:00", src: "Venue booking", url: "https://example.com/booking", date: DAY };
+    return data;
+  });
+  try {
+    const values = checkValues(timeline);
+    assert.equal(values.checked, false);
+    assert.deepEqual(values.problems, []);
+    assert.match(values.notes[0], /^1 value\(s\) give a day but not how they were read \("viewer"\), so the page shows each one's page alone, never "checked" or "seen": Sound check · time\./);
+  } finally {
+    fs.rmSync(timeline, { recursive: true, force: true });
+  }
+});
+
 test("check fails for a value that only says nothing and for a value without its page and day", () => {
   const dir = optionsSite("compare", (data) => {
     data.items[0].facts.weight = { v: "—", src: "Maker", url: "https://example.com/a", date: "2026-10-27" };
@@ -638,7 +1146,7 @@ test("check fails for a value that only says nothing and for a value without its
     assert.match(problems[1], /^Option B · Rating: "n\/a" says nothing/);
     // the page to add is one that gives the value: a count of what was found, with none found ("0 of 2 reviews
     // found"), cites no page and is a note instead, never the one page that was read
-    assert.match(problems[2], /^Option C · Rating: "4\.4 of 5" has no "src", "url" \(the page\) or "date" \(the day\): add the page that gives this value and the day you read it \("checked 27 Oct on maker\.com"\)\. When no page gives it \(such as a count of what you found, with none found\), leave out "v" and say why in "note"\. Without a source the page shows it as not checked\.$/);
+    assert.match(problems[2], /^Option C · Rating: "4\.4 of 5" has no "src", "url" \(the page\) or "date" \(the day\): add the page that gives this value and the day you read it, and its reader in "viewer" \("server fetch", "shared browser" or "personal browser"\)\. When no page gives it \(such as a count of what you found, with none found\), leave out "v" and say why in "note"\. Without a source the page shows it as not checked\.$/);
     assert.match(problems[3], /^Option C · Warranty: "2 years" has no "url" \(the page\): add the page that gives this value and the day you read it/);
     const out = run("check", dir, "--expect", "Option A, Option B, Option C");
     assert.equal(out.status, 1, "every item is shown, and the values still fail the check");
@@ -700,24 +1208,122 @@ test("a price a check read counts for the filter; a check that found the shop bl
   }
 });
 
-// A price only a web search gave ("viewer": "provider search") is shown with its label, and the page lists its row
-// apart, never as within the limit (site.within), nor names it the lowest under the title: the note says so, for the
-// reply to say it too, and the sort check reads it as the page does.
+// A comparison of three hotels showed one of the nine values the request asked for (a location), and its reply opened
+// "The comparison page covers location, reviewer comments and date-specific prices for all three hotels" (a local
+// test, Nov 23; the page's data as it was saved is tests/fixtures/hotel-comparison/data.json). Its check had passed,
+// counting the hotels it named, never their values. A comparison's check ends with one line for the reply, which the
+// reply's first line follows: how many of its values the page shows, in all and per column, in the page's order.
+test("a comparison's check ends with how many of its values the page shows, for the reply", () => {
+  const saved = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "hotel-comparison", "data.json"), "utf8"));
+  const expect = ["--expect", saved.items.map((item) => item.name).join(",")];
+  const last = (text) => text.trimEnd().split("\n").at(-1);
+  const saw = (dir) => {
+    const out = run("check", dir, ...expect);
+    assert.equal(out.status, 0, out.stdout + out.stderr);
+    const json = JSON.parse(run("check", dir, ...expect, "--json").stdout);
+    assert.equal(Object.keys(json).at(-1), "for_the_reply");
+    assert.equal(json.for_the_reply, last(out.stdout));
+    return last(out.stdout);
+  };
+  const dir = optionsSite("compare", () => saved);
+  try {
+    assert.equal(saw(dir), "The page shows 1 of 9 values: Location 1 of 3, What reviewers say 0 of 3, Price for 12–14 February 0 of 3.");
+    // every value read on its page: all nine
+    const read = { src: "The hotel's own page", url: "https://hotel.example/stay", date: "2026-11-23", viewer: "shared browser" };
+    const all = structuredClone(saved);
+    for (const item of all.items) for (const key of Object.keys(item.facts)) item.facts[key] = { v: `${key} of ${item.name}`, ...read };
+    fs.writeFileSync(path.join(dir, "data.json"), JSON.stringify(all, null, 2));
+    assert.equal(saw(dir), "The page shows 9 of 9 values: Location 3 of 3, What reviewers say 3 of 3, Price for 12–14 February 3 of 3.");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The count is of what the compare starter draws (app.js and site.trust): a value with its page or an estimate, and in
+// the price column a price a check read, unless that check found the store blocked (the seed is drawn then). A value
+// with no page, a page read without the value and "—" draw none: each of their cells reads "Unknown". On a page
+// from what Octo knows every value is drawn, "<value>, not checked", and the line says none is checked. A sixth column
+// is never drawn, and a page with no columns (ranked, timeline, blank) or no rows has no such line.
+test("the line for the reply counts the values the page draws, as the compare starter draws them", () => {
+  const read = { src: "Maker", url: "https://maker.example/a", date: "2026-11-23", viewer: "server fetch" };
+  const dir = optionsSite("compare", (data, d) => {
+    fs.mkdirSync(path.join(d, "data/records"), { recursive: true });
+    const at = new Date().toISOString();
+    fs.writeFileSync(path.join(d, "data/records/read_offer.json"), JSON.stringify({ schema: "instafy.records@1", records: [
+      { type: "offer", ref: "option:option-c", price: { amount: 120, currency: "USD" }, prov: { observed_at: at } },
+      { type: "claim", ref: "option:option-b", attr: "price", value: null, status: "uncertain", note: "blocked", prov: { observed_at: at } },
+    ] }));
+    return {
+      ...data,
+      columns: [...data.columns, { key: "colour", label: "Colour", type: "text" }, { key: "size", label: "Size", type: "text" }],
+      items: data.items.map((item, i) => ({ ...item, facts: {
+        price: i === 1 ? { v: "$129", ...read } : { note: "no price on the shop's page today" },
+        weight: [{ v: "about 9 oz", est: true, url: "https://maker.example/how" }, { v: "9.1 oz" }, { ...read }][i],
+        rating: [{ v: "4.6 of 5", ...read }, { v: "—", ...read }, { note: "no rating found" }][i],
+        warranty: { v: "2 years", ...read },
+        colour: { v: "Grey", ...read },
+        size: { v: "Large", ...read },
+      } })),
+    };
+  });
+  try {
+    // Option C's price a check read, Option B's seed kept by the blocked check; Option A's weight an estimate, B's
+    // without a page and C's read without the value; a dash says nothing; the sixth column isn't drawn
+    assert.equal(shownLine(dir), "The page shows 10 of 15 values: Price 2 of 3, Weight 1 of 3, Rating 1 of 3, Warranty 3 of 3, Colour 3 of 3.");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  const memory = optionsSite("compare", (data) => ({ title: "Two e-readers", from: "memory",
+    columns: [{ key: "screen", label: "Display", type: "text" }, { key: "price", label: "Price", type: "price" }],
+    items: [{ ref: "reader:a", name: "Reader A", facts: { screen: { v: "6 in" }, price: { v: "$130" } } },
+      { ref: "reader:b", name: "Reader B", facts: { screen: { v: "7 in" }, price: { note: "not known" } } }] }));
+  try {
+    assert.equal(shownLine(memory), "The page shows 3 of 4 values, from what Octo knows and none checked: Display 2 of 2, Price 1 of 2.");
+  } finally {
+    fs.rmSync(memory, { recursive: true, force: true });
+  }
+  for (const starter of ["ranked", "timeline"]) {
+    const other = optionsSite(starter);
+    try {
+      assert.equal(shownLine(other), null, starter);
+      assert.doesNotMatch(run("check", other, "--expect", "Option A").stdout, /^The page shows/m, starter);
+    } finally {
+      fs.rmSync(other, { recursive: true, force: true });
+    }
+  }
+  const blank = blankSite(null);
+  try {
+    assert.equal(shownLine(blank), null);
+  } finally {
+    fs.rmSync(blank, { recursive: true, force: true });
+  }
+  const empty = optionsSite("compare", (data) => ({ ...data, items: [] }));
+  try {
+    assert.equal(shownLine(empty), null);
+  } finally {
+    fs.rmSync(empty, { recursive: true, force: true });
+  }
+});
+
+// A price only a web search gave ("viewer": "provider search", or any viewer that names a search, such as the "search
+// result" `instafy web search` gives its answers) is shown with its label, and the page lists its row apart, never as
+// within the limit (site.within), nor names it the lowest under the title: the note says so, for the reply to say it
+// too, and the sort check reads it as the page does.
 test("a price only a web search gave is noted as listed apart, as the page lists it", () => {
-  for (const starter of ["compare", "ranked"]) {
+  for (const [starter, viewer] of [["compare", "provider search"], ["ranked", "provider search"], ["compare", "search result"], ["ranked", "web search"]]) {
     const dir = optionsSite(starter, (data) => {
       const b = data.items[1];
-      if (starter === "compare") b.facts.price = { ...b.facts.price, viewer: "provider search" };
-      else b.price = { ...b.price, viewer: "provider search" };
+      if (starter === "compare") b.facts.price = { ...b.facts.price, viewer };
+      else b.price = { ...b.price, viewer };
       return { ...data, filter: { key: "price", max: 140, label: "Under $140" } };
     });
     try {
       const { notes, problems } = checkValues(dir);
-      assert.deepEqual(problems, [], starter);
-      assert.equal(notes.length, 2, `${starter}: ${notes.join("\n")}`);
-      assert.match(notes[0], /^1 item\(s\) have no price the page can show: Option C\./, starter);
+      assert.deepEqual(problems, [], `${starter}, ${viewer}`);
+      assert.equal(notes.length, 2, `${starter}, ${viewer}: ${notes.join("\n")}`);
+      assert.match(notes[0], /^1 item\(s\) have no price the page can show: Option C\./, `${starter}, ${viewer}`);
       const say = starter === "compare" ? "the reply" : "the lede and the reply";
-      assert.equal(notes[1], `1 item(s) have a price only a web search gave: Option B. The page lists them apart ("Price unknown"), never as "Under $140"; say so in ${say}.`, starter);
+      assert.equal(notes[1], `1 item(s) have a price only a web search gave: Option B. The page lists them apart ("Price unknown"), never as "Under $140"; say so in ${say}.`, `${starter}, ${viewer}`);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -730,7 +1336,11 @@ test("a price only a web search gave is noted as listed apart, as the page lists
     items: [{ ref: "option:a", name: "A", facts: { price: priced("€449") } }, { ref: "option:b", name: "B", facts: { price: priced("€399", { viewer: "provider search" }) } }],
   };
   assert.deepEqual(unsortedNumbers(data), []);
+  data.items[1].facts.price = priced("€399", { viewer: "search result" });
+  assert.deepEqual(unsortedNumbers(data), []);
   data.items[1].facts.price = priced("€399");
+  assert.deepEqual(unsortedNumbers(data), [{ key: "price", label: "Price" }]);
+  data.items[1].facts.price = priced("€399", { viewer: "server fetch" });
   assert.deepEqual(unsortedNumbers(data), [{ key: "price", label: "Price" }]);
 });
 
@@ -815,7 +1425,7 @@ test("check notes an \"unchecked\" entry that names what the page already names 
   const reader = (ref, name) => ({
     ref: `reader:${ref}`, name,
     facts: {
-      screen: { v: "6 in", src: "Maker", url: `https://maker.example/${ref}`, date: DAY },
+      screen: { v: "6 in", src: "Maker", url: `https://maker.example/${ref}`, date: DAY, viewer: "server fetch" },
       weight: { note: "I didn't find weight" },
       price: { note: "I didn't find price" },
       reviews: { note: `I didn't find two independent reviews for ${name}` },
@@ -843,7 +1453,7 @@ test("check notes an \"unchecked\" entry that names what the page already names 
   assert.deepEqual(uncheckedRepeats({ ...readers(), unchecked: ["Prices for each model"] }).map((r) => r.labels), [["Price"]]);
   // a column one row has a value for: the entry may say more than the missing ones
   const somePrice = readers();
-  somePrice.items[0].facts.price = { v: "€149", src: "Shop", url: "https://shop.example/a", date: DAY };
+  somePrice.items[0].facts.price = { v: "€149", src: "Shop", url: "https://shop.example/a", date: DAY, viewer: "server fetch" };
   assert.deepEqual(uncheckedRepeats(somePrice).map((r) => r.labels), [["Weight (g)", "Independent reviews"]]);
   // a price every store can still check is on its row
   const stores = readers();

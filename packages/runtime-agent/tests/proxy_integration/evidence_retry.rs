@@ -2,14 +2,19 @@
 //! provider: the first attempt runs a shell command and answers, and the retry
 //! answers with an empty code block. Which answer the job returns depends on
 //! whether the first attempt ran a program or only printed its claimed output.
+//! A retry that runs an accepted command gives its own answer, and the chat shows
+//! only that one while it is written: never the first, which the runtime did not accept.
 
 use super::*;
 use std::sync::Mutex as StdMutex;
+
+use runtime_agent::jobs::ReplyDraft;
 
 const CHILD: &str = "INSTAFY_EVIDENCE_RETRY_TEST_CHILD";
 const PROVIDER_KEY: &str = "inert-evidence-retry-provider-key";
 const WITNESS: &str = "EVIDENCE_RETRY_WITNESS_LINE";
 const EMPTY_ANSWER: &str = "```\n```";
+const RETRY_ANSWER: &str = "Tails, this time.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
@@ -17,6 +22,9 @@ enum Case {
     UnsupportedRead,
     /// Only literal output of the answer it then gives.
     EchoOnly,
+    /// A script in a shape the recognizer does not credit; the retry reads a file and says
+    /// something else.
+    CoinFlip,
 }
 
 impl Case {
@@ -28,6 +36,9 @@ impl Case {
             Self::EchoOnly => {
                 "evidence_retry::an_empty_evidence_retry_replaces_an_answer_that_only_echoed_via_proxy"
             }
+            Self::CoinFlip => {
+                "evidence_retry::an_answer_the_evidence_retry_changes_never_shows_via_proxy"
+            }
         }
     }
 
@@ -37,6 +48,9 @@ impl Case {
             // observation receipt and the retry runs.
             Self::UnsupportedRead => "cat reference.txt | awk '{print}'".to_string(),
             Self::EchoOnly => format!("echo {WITNESS}"),
+            Self::CoinFlip => {
+                format!("if [ -f reference.txt ]; then echo {WITNESS}; else echo Tails; fi")
+            }
         }
     }
 
@@ -53,6 +67,11 @@ fn an_empty_evidence_retry_keeps_the_answer_of_a_command_that_ran_via_proxy() ->
 #[test]
 fn an_empty_evidence_retry_replaces_an_answer_that_only_echoed_via_proxy() -> Result<()> {
     run_isolated(Case::EchoOnly)
+}
+
+#[test]
+fn an_answer_the_evidence_retry_changes_never_shows_via_proxy() -> Result<()> {
+    run_isolated(Case::CoinFlip)
 }
 
 fn run_isolated(case: Case) -> Result<()> {
@@ -79,6 +98,10 @@ fn run_isolated(case: Case) -> Result<()> {
 struct Provider {
     case: Case,
     requests: StdMutex<Vec<Value>>,
+    /// The reply being written, as the person's chat shows it, and what it showed as each
+    /// request reached the model.
+    draft: tokio::sync::watch::Receiver<ReplyDraft>,
+    drafts_as_asked: StdMutex<Vec<ReplyDraft>>,
 }
 
 fn response(item: Value) -> axum::response::Response {
@@ -116,15 +139,22 @@ async fn provider_request(
         requests.push(body);
         requests.len() - 1
     };
-    match index {
-        0 => response(json!({
-            "id":"tool_first_attempt","type":"function_call","name":"exec_command",
-            "call_id":"call_first_attempt","status":"completed",
-            "arguments":json!({"cmd":state.case.command(),"max_output_tokens":64}).to_string()
-        })),
-        1 => response(final_answer(&Case::first_answer())),
+    let shown = state.draft.borrow().clone();
+    state.drafts_as_asked.lock().unwrap().push(shown);
+    let run = |id: &str, command: &str| {
+        response(json!({
+            "id":format!("tool_{id}"),"type":"function_call","name":"exec_command",
+            "call_id":format!("call_{id}"),"status":"completed",
+            "arguments":json!({"cmd":command,"max_output_tokens":64}).to_string()
+        }))
+    };
+    match (state.case, index) {
+        (case, 0) => run("first_attempt", &case.command()),
+        (_, 1) => response(final_answer(&Case::first_answer())),
+        (Case::CoinFlip, 2) => run("retry", "cat reference.txt"),
+        (Case::CoinFlip, 3) => response(final_answer(RETRY_ANSWER)),
         // The evidence retry answers with an empty block and runs nothing.
-        2 => response(final_answer(EMPTY_ANSWER)),
+        (_, 2) => response(final_answer(EMPTY_ANSWER)),
         _ => panic!("unexpected extra provider request {index}"),
     }
 }
@@ -167,9 +197,12 @@ async fn run_case(case: Case) -> Result<()> {
         auth_path.to_string_lossy(),
     ));
 
+    let (draft_sender, draft) = tokio::sync::watch::channel(ReplyDraft::default());
     let state = Arc::new(Provider {
         case,
         requests: StdMutex::new(Vec::new()),
+        draft,
+        drafts_as_asked: StdMutex::new(Vec::new()),
     });
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let upstream = listener.local_addr()?;
@@ -262,6 +295,7 @@ async fn run_case(case: Case) -> Result<()> {
         grants: Vec::new(),
         grant_token: None,
         engine: None,
+        claude_code_login_id: None,
     };
     let (sender, mut messages) = tokio::sync::mpsc::unbounded_channel();
     let execution = tokio::time::timeout(
@@ -273,7 +307,7 @@ async fn run_case(case: Case) -> Result<()> {
             Some(JobProgress {
                 sender,
                 status: Arc::new(AtomicBool::new(true)),
-                reply_draft: None,
+                reply_draft: Some(draft_sender),
             }),
             None,
             None,
@@ -303,7 +337,15 @@ async fn run_case(case: Case) -> Result<()> {
         vec![(json!("runtime/evidence-retry"), json!("Working"))]
     );
     let requests = state.requests.lock().unwrap().clone();
-    assert_eq!(requests.len(), 3, "command, first answer, retry answer");
+    if case == Case::CoinFlip {
+        assert_eq!(requests.len(), 4, "a command and an answer, twice");
+    } else {
+        assert_eq!(requests.len(), 3, "command, first answer, retry answer");
+    }
+    // The first answer was written before the retry's first request, and the chat never showed
+    // it: the runtime had not accepted what it rests on.
+    let shown = state.drafts_as_asked.lock().unwrap().clone();
+    assert_eq!(shown, vec![ReplyDraft::default(); requests.len()]);
     // The command really ran: its output went back to the model.
     let tool_output = requests[1]["input"]
         .as_array()
@@ -333,9 +375,23 @@ async fn run_case(case: Case) -> Result<()> {
             );
             assert!(!artifact("codex/final-message-kept-from-attempt"));
         }
+        Case::CoinFlip => {
+            assert_eq!(execution.summary, RETRY_ANSWER);
+            // Its words are the first the chat shows, as they are written.
+            assert_eq!(
+                *state.draft.borrow(),
+                ReplyDraft {
+                    segment: 1,
+                    text: RETRY_ANSWER.to_string(),
+                }
+            );
+        }
     }
-    // The retry still ran without accepted evidence either way.
-    assert!(artifact("codex/command-observation-missing-after-retry"));
+    // An empty retry ran without accepted evidence either way.
+    assert_eq!(
+        artifact("codex/command-observation-missing-after-retry"),
+        case != Case::CoinFlip
+    );
 
     drop(settings);
     drop(proxy_guard);
@@ -344,3 +400,8 @@ async fn run_case(case: Case) -> Result<()> {
     stub_task.await??;
     Ok(())
 }
+
+/// The retry after a browser card refused for what its task says, whose line reads as this
+/// retry's does ("Working…").
+#[path = "refused_card.rs"]
+mod refused_card;

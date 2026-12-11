@@ -193,6 +193,15 @@ fn proxy_stream_rate_limit_after(seconds: u64) -> Response {
     sse_events(vec![failed])
 }
 
+/// A stream the upstream drops before it answers, which codex asks for again by itself.
+fn proxy_dropped_stream() -> Response {
+    sse_events(vec![
+        json!({"type":"response.failed","response":{"status":"failed","error":{
+        "code":"upstream_error",
+        "message":"502 Bad Gateway: The upstream request failed."}}}),
+    ])
+}
+
 /// The events of one proxy stream, which it ends with `[DONE]`.
 fn sse_events(events: Vec<Value>) -> Response {
     let body = events
@@ -327,6 +336,9 @@ async fn responses(
                 _ => answer(FINAL_TEXT),
             };
         }
+        // The runtime's cap ends the first attempt at its second dropped stream.
+        "browser_run_starts_over" if ordinal > 2 => return answer(FINAL_TEXT),
+        "browser_run_starts_over" => return proxy_dropped_stream(),
         // The upstream stopped the answer after a finished reasoning item. A re-send would send
         // the same input again under the same cap or filter, so the proxy completes the response
         // with the text that arrived and a notice, and codex ends the turn normally.
@@ -624,13 +636,10 @@ async fn responses(
         // So does an ordinary turn whose config asks for web search.
         "native_search_authorized" | "native_search_custom_provider" | "native_search_managed" => {
             if ordinal == 1 && offers_standalone_web_search(&body) {
-                // A managed run's search goes through the proxy's search bridge, which sends no
-                // query that looks like a key: the AI asks for one, and the room never names it.
-                let commands = if state.scenario == "native_search_managed" {
-                    json!({"search_query":[{"q":"local fixture source"},{"q":"password: hunter2"}]})
-                } else {
-                    json!({"search_query":[{"q":"local fixture source"}]})
-                };
+                // The AI asks for a query that looks like a key too. A managed run's search goes
+                // through the proxy's search bridge, which never sends it; a person's own login
+                // searches it as it is. Either way the room never names it.
+                let commands = json!({"search_query":[{"q":"local fixture source"},{"q":"password: hunter2"}]});
                 return sse(if offers_namespaced_tool(&body, "web", "run") {
                     json!({"type":"function_call", "call_id":"local-search",
                         "namespace":"web", "name":"run", "arguments":commands.to_string()})
@@ -1056,7 +1065,7 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
     if scenario == "tool_write_on_no_change_turn" {
         // A space's folder is a git checkout: the turn reads what it changed
         // from git's status.
-        let initialized = Command::new("git")
+        let initialized = runtime_agent::git_env::git_command()
             .args(["init", "--quiet"])
             .arg(&workspace)
             .output()?;
@@ -1108,7 +1117,7 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
         // error per sampling request, so counting across the whole turn aborts on the second.
         .env(
             "CODEX_MAX_STREAM_RETRIES",
-            if scenario.starts_with("browser_step_429s") {
+            if scenario.starts_with("browser_step_429s") || scenario == "browser_run_starts_over" {
                 "1"
             } else {
                 "5"
@@ -1260,10 +1269,17 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
         );
     }
     // Each search the proxy answered is one search step in the room, with the words searched for
-    // and the page the search returned, and a turn that did not search has none.
+    // and the page the search returned, and a turn that did not search has none. A person's own
+    // login searched the key-like words too, and the page may answer them, so its step names only
+    // the words the query rules pass and lists no page.
     if has_native_search_grant(scenario) || scenario == "web_search_requested" {
         let steps: Vec<Value> =
             serde_json::from_slice(&fs::read(workspace.join(SEARCH_STEPS_FILE))?)?;
+        let pages = if managed_native_search_grant(scenario) {
+            json!([{"url": "https://example.invalid/source"}])
+        } else {
+            json!([])
+        };
         let expected: Vec<Value> = search_requests
             .iter()
             .map(|search| {
@@ -1275,7 +1291,7 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
                 json!({
                     "id": "local-search", "type": "web_search",
                     "query": query, "queries": [query],
-                    "pages": [{"url": "https://example.invalid/source"}],
+                    "pages": pages,
                     "status": "completed",
                 })
             })
@@ -1373,11 +1389,12 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
         let retry = requests[2]["input"].to_string();
         assert!(retry.contains("hello"), "{retry}");
         assert!(retry.contains("Do not answer `NO_RESPONSE`."), "{retry}");
-        assert!(
-            !requests[1]["input"]
-                .to_string()
-                .contains("Do not answer `NO_RESPONSE`.")
-        );
+        // The first main request is a one-on-one turn's: its workspace memory names no
+        // group-participation policy and no decline word.
+        let main = requests[1]["input"].to_string();
+        assert!(main.contains("Persistent contexts index"), "{main}");
+        assert!(!main.contains("NO_RESPONSE"), "{main}");
+        assert!(!main.contains("instafy-group-participation"), "{main}");
     }
     if scenario == "ambient_decline" {
         assert!(
@@ -1538,6 +1555,12 @@ scenario_test!(
     browser_turn_recovered_streamed_429s_do_not_accumulate_across_steps,
     "browser_step_429s_sse",
     4
+);
+// A browser-mode run is not under the bounded proxy policy: one that failed is run again.
+scenario_test!(
+    a_run_that_starts_over_tells_its_caller,
+    "browser_run_starts_over",
+    3
 );
 // The shapes the proxy streams for a response the upstream stopped early.
 scenario_test!(
@@ -1963,6 +1986,9 @@ async fn isolated_retry_child() -> Result<()> {
     if scenario == "resume_waits_for_writer" {
         return run_resume_after_writer_release(&client).await;
     }
+    if scenario == "browser_run_starts_over" {
+        return run_that_starts_over(&client).await;
+    }
     let personal_browser = scenario.starts_with("personal_browser_");
     let native_grant = if has_native_search_grant(&scenario) {
         Some(native_search_job_auth(managed_native_search_grant(
@@ -2230,6 +2256,48 @@ async fn isolated_retry_child() -> Result<()> {
             tokio::time::sleep(Duration::from_millis(1200)).await;
         }
     }
+    Ok(())
+}
+
+/// A run whose first attempt's stream keeps dropping starts over, and its caller reads so before
+/// anything of the next attempt: the dropped one ends with its retry notices alone, with no error
+/// of its own to tell them apart by.
+async fn run_that_starts_over(client: &CodexClient) -> Result<()> {
+    let mut read = Vec::new();
+    let mut on_event = |event: &Value| -> Result<()> {
+        read.push(event["type"].as_str().unwrap_or_default().to_string());
+        Ok(())
+    };
+    let output = client
+        .execute_with_options(
+            "Run the supplied local diagnostic and finish with its result.",
+            Some(&mut on_event),
+            CodexRunOptions {
+                expect_browser_session: true,
+                disable_final_output_json_schema: true,
+                allow_plain_text_final_fallback: true,
+                suppress_contextual_instructions: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(output.final_json["summary"], FINAL_TEXT);
+    let attempts = read
+        .split(|kind| kind == "runtime.run_starts_over")
+        .collect::<Vec<_>>();
+    assert_eq!(attempts.len(), 2, "{read:?}");
+    assert_eq!(attempts[0], ["stream.retry", "stream.retry"], "{read:?}");
+    assert!(
+        attempts[1].iter().any(|kind| kind == "item.completed"),
+        "{read:?}"
+    );
+    // The run's own events are the last attempt's alone.
+    let kept = output
+        .events
+        .iter()
+        .map(|event| event["type"].as_str().unwrap_or_default())
+        .collect::<Vec<_>>();
+    assert_eq!(kept, attempts[1], "{read:?}");
     Ok(())
 }
 

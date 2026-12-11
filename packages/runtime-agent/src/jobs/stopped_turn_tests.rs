@@ -13,7 +13,7 @@ use crate::config::Config;
 use crate::jobs::tests::{test_job_processor, test_lease_job};
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = StdCommand::new("git")
+    let status = crate::git_env::git_command()
         .args(args)
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -228,7 +228,6 @@ async fn only_a_turn_that_lost_its_lease_after_changing_files_carries_changes() 
             suggested_replies: Vec::new(),
             provider: "test".to_string(),
             artifacts: Vec::new(),
-            credit_snapshot: None,
             provider_conversation_state: None,
             messages: Vec::new(),
             messages_streamed: false,
@@ -302,7 +301,6 @@ fn finished_execution(artifacts: Vec<JsonValue>) -> JobExecution {
         suggested_replies: Vec::new(),
         provider: "codex-embedded".to_string(),
         artifacts,
-        credit_snapshot: None,
         provider_conversation_state: None,
         messages: Vec::new(),
         messages_streamed: true,
@@ -624,6 +622,30 @@ exit 1
         assert_eq!(reloads().len(), 1, "{:?}", reloads());
     });
     drop(runtime);
+}
+
+/// A Claude Code turn that has the space's folder to itself keeps it until its report has read what
+/// it changed there: a turn that waits for the folder writes its own files there once it is free.
+#[tokio::test]
+async fn a_turn_alone_in_the_spaces_folder_keeps_it_until_its_report_is_read() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    checkout(temp.path());
+    let before = crate::jobs::collect_git_status_porcelain(temp.path())
+        .await
+        .expect("git status before the turn");
+    let turns = Arc::new(tokio::sync::RwLock::new(()));
+    let start = TurnStart::default();
+    start.keep_the_space_folder(turns.clone().write_owned().await);
+    start.record_local_engine_turn(temp.path(), &before);
+    fs::write(temp.path().join("made-by-the-turn.md"), "new\n").expect("the turn's file");
+    let error = start
+        .attach_to_lost_lease(Err(anyhow!("job lease lost while Claude Code ran")))
+        .await
+        .expect_err("the lease is lost");
+    assert_eq!(changed_paths(&error).len(), 1, "{error:#}");
+    assert!(turns.try_read().is_err(), "kept while the report was read");
+    drop(start);
+    assert!(turns.try_read().is_ok(), "free once the turn is over");
 }
 
 /// A stopped local-engine turn (docs/Local-Engine-Turns.md 3.6, step 5): its report leaves out

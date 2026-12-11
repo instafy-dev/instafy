@@ -1,8 +1,9 @@
 ## Pin the Rust image to keep CI build caches warm (avoid nightly churn).
 ARG RUST_TOOLCHAIN=1.95.0
 ARG RUST_IMAGE=rust:${RUST_TOOLCHAIN}-slim-bookworm@sha256:d7482085ff5b415f84dba5647ae71606650bdef00db7aeb69f4b3d170c3e4082
-ARG GO_VERSION=1.26.10
-ARG GO_IMAGE=golang:${GO_VERSION}-bookworm@sha256:fe3da92a5cb2881e4aa75e625cb0b7c50571632fb4cf340cbe53e6ccdcffdd51
+# Go 1.26.11 or newer: 1.26.10's net/http has CVE-2026-97054, which the publishers' Trivy gate rejects.
+ARG GO_VERSION=1.26.11
+ARG GO_IMAGE=golang:${GO_VERSION}-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0
 ARG NODE_IMAGE=node:24-bookworm-slim@sha256:6f7b03f7c2c8e2e784dcf9295400527b9b1270fd37b7e9a7285cf83b6951452d
 ARG CLI_NODE_IMAGE=node:22-bookworm-slim@sha256:6c74791e557ce11fc957704f6d4fe134a7bc8d6f5ca4403205b2966bd488f6b3
 ARG PLAYWRIGHT_VERSION=1.61.1
@@ -40,6 +41,10 @@ ARG PCRE2_MIN_VERSION=10.46-1~deb13u2
 ARG SQLITE3_MIN_VERSION=3.46.1-7+deb13u2
 # Trixie ships apt 3.0.3; 3.0.4 fixes CVE-2026-109518.
 ARG APT_MIN_VERSION=3.0.4
+# Trixie ships libzstd1 1.5.7+dfsg-1; 1.5.7+dfsg-1+deb13u1 fixes CVE-2026-124851.
+ARG ZSTD_MIN_VERSION=1.5.7+dfsg-1+deb13u1
+# The pinned trixie base has libc6 2.41-12+deb13u3; 2.41-12+deb13u6 fixes CVE-2026-136270.
+ARG GLIBC_MIN_VERSION=2.41-12+deb13u6
 ARG WEBDEV_BASE=mcr.microsoft.com/playwright:v1.61.1-noble@sha256:5b8f294aff9041b7191c34a4bab3ac270157a28774d4b0660e9743297b697e48
 # The pinned Playwright base ships OpenSSL 3.0.13-0ubuntu3.11; 3.0.13-0ubuntu3.16 fixes CVE-2026-84782.
 ARG WEBDEV_OPENSSL_MIN_VERSION=3.0.13-0ubuntu3.16
@@ -47,6 +52,10 @@ ARG WEBDEV_OPENSSL_MIN_VERSION=3.0.13-0ubuntu3.16
 ARG WEBDEV_BROTLI_MIN_VERSION=1.1.0-2ubuntu0.1
 # The pinned Playwright base ships apt 2.8.3; 2.8.4ubuntu0.1 fixes CVE-2026-109518.
 ARG WEBDEV_APT_MIN_VERSION=2.8.4ubuntu0.1
+# The pinned Playwright base ships glibc 2.39-0ubuntu8.7; 2.39-0ubuntu8.13 fixes CVE-2026-136270.
+ARG WEBDEV_GLIBC_MIN_VERSION=2.39-0ubuntu8.13
+# The pinned Playwright base ships dbus 1.14.10-4ubuntu4.1; 1.14.10-4ubuntu4.2 fixes CVE-2026-143951.
+ARG WEBDEV_DBUS_MIN_VERSION=1.14.10-4ubuntu4.2
 
 ########################
 # Runtime Node distribution
@@ -353,6 +362,8 @@ ARG GZIP_MIN_VERSION
 ARG PCRE2_MIN_VERSION
 ARG SQLITE3_MIN_VERSION
 ARG APT_MIN_VERSION
+ARG ZSTD_MIN_VERSION
+ARG GLIBC_MIN_VERSION
 ARG RATHOLE_VERSION=0.5.0
 ARG RATHOLE_SHA256_AMD64
 ARG RATHOLE_SHA256_ARM64
@@ -383,8 +394,11 @@ RUN test -n "${CHROMIUM_MIN_VERSION}" && \
       gzip \
       less \
       libapt-pkg7.0 \
+      libc-bin \
+      libc6 \
       libpcre2-8-0 \
       libsqlite3-0 \
+      libzstd1 \
       login \
       mount \
       procps \
@@ -404,12 +418,16 @@ RUN test -n "${CHROMIUM_MIN_VERSION}" && \
     && dpkg --compare-versions \
       "$(dpkg-query -W -f='${Version}' chromium)" ge "${CHROMIUM_MIN_VERSION}" \
     && test -n "${GZIP_MIN_VERSION}" && test -n "${PCRE2_MIN_VERSION}" && test -n "${SQLITE3_MIN_VERSION}" \
-    && test -n "${APT_MIN_VERSION}" \
+    && test -n "${APT_MIN_VERSION}" && test -n "${ZSTD_MIN_VERSION}" \
+    && test -n "${GLIBC_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' gzip)" ge "${GZIP_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpcre2-8-0)" ge "${PCRE2_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libsqlite3-0)" ge "${SQLITE3_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' apt)" ge "${APT_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libapt-pkg7.0)" ge "${APT_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge "${ZSTD_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc-bin)" ge "${GLIBC_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge "${GLIBC_MIN_VERSION}" \
     && rm -rf /var/lib/apt/lists/*
 
 RUN npm install -g "npm@${NPM_VERSION}" && \
@@ -598,10 +616,14 @@ ARG UNDICI_SHA256
 ARG WEBDEV_OPENSSL_MIN_VERSION
 ARG WEBDEV_BROTLI_MIN_VERSION
 ARG WEBDEV_APT_MIN_VERSION
+ARG WEBDEV_GLIBC_MIN_VERSION
+ARG WEBDEV_DBUS_MIN_VERSION
 
 RUN test -n "${WEBDEV_OPENSSL_MIN_VERSION}" && \
     test -n "${WEBDEV_BROTLI_MIN_VERSION}" && \
     test -n "${WEBDEV_APT_MIN_VERSION}" && \
+    test -n "${WEBDEV_GLIBC_MIN_VERSION}" && \
+    test -n "${WEBDEV_DBUS_MIN_VERSION}" && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
       bash \
@@ -630,11 +652,29 @@ RUN test -n "${WEBDEV_OPENSSL_MIN_VERSION}" && \
       libbrotli1 \
       apt \
       libapt-pkg6.0t64 \
+      libc6 \
+      libc-bin \
+      dbus \
+      dbus-bin \
+      dbus-daemon \
+      dbus-session-bus-common \
+      dbus-system-bus-common \
+      dbus-user-session \
+      libdbus-1-3 \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libssl3t64)" ge "${WEBDEV_OPENSSL_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' openssl)" ge "${WEBDEV_OPENSSL_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libbrotli1)" ge "${WEBDEV_BROTLI_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' apt)" ge "${WEBDEV_APT_MIN_VERSION}" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libapt-pkg6.0t64)" ge "${WEBDEV_APT_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge "${WEBDEV_GLIBC_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc-bin)" ge "${WEBDEV_GLIBC_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' dbus)" ge "${WEBDEV_DBUS_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' dbus-bin)" ge "${WEBDEV_DBUS_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' dbus-daemon)" ge "${WEBDEV_DBUS_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' dbus-session-bus-common)" ge "${WEBDEV_DBUS_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' dbus-system-bus-common)" ge "${WEBDEV_DBUS_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' dbus-user-session)" ge "${WEBDEV_DBUS_MIN_VERSION}" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libdbus-1-3)" ge "${WEBDEV_DBUS_MIN_VERSION}" \
     && rm -rf /var/lib/apt/lists/*
 
 RUN npm install -g "npm@${NPM_VERSION}" && \

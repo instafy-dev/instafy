@@ -4,7 +4,7 @@ import { useStudioGuardedNavigation } from "../../../navigation/StudioDraftNavig
 import { AgentAvatar } from "../../../components/AgentAvatar";
 import { uploadIdentityImage } from "../../../lib/identityImages";
 import { PROFILE_BIO_MAX_LENGTH } from "@instafy/sdk/human-profiles";
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { Brain, CheckCircle, Cpu, EditPencil, MoreHoriz, Trash, Upload, WarningTriangle, Xmark } from "iconoir-react";
 import { MenuTrigger } from "react-aria-components";
 import { Badge } from "../../../components/Badge";
@@ -35,7 +35,13 @@ import {
 } from "../../../utils/agentAvatar";
 import { defaultAgentFace, hatchlingSeed, resolveAiFace, type Hatchling } from "../../../utils/aiFace";
 import { normalizeCustomAgentHandle } from "../../../assistants/localBuiltInAssistantCatalog";
-import { formatCredentialKind, resolveCredentialLabel } from "../../../utils/credentialFormatting";
+import {
+  formatCredentialKind,
+  isChatGptDeviceSignIn,
+  resolveCredentialAccountHint,
+  resolveCredentialLabel,
+} from "../../../utils/credentialFormatting";
+import { checkCredentialLabel, savableCredentialLabel } from "../../../utils/credentialLabelRules";
 import {
   AI_PROVIDER_OPTIONS,
   modelOptionsForProvider,
@@ -61,14 +67,103 @@ import {
 } from "./StudioListSection";
 import { CredentialsConnectionChoices } from "./CredentialsConnectionChoices";
 import { useCredentialsConnectFlow } from "./useCredentialsConnectFlow";
+import { CredentialNameField } from "./CredentialNameField";
 import { isExpiredCredentialProxyError } from "./proxyError";
 import { canChooseManagedAi, describeManagedAiUnavailable } from "./managedAiAllowance";
 import { APPLICATION_FRONTEND_FEATURES } from "../../../features/applicationFrontendFeatureComposition";
+import {
+  turnEngineAgentAiRequestFields,
+  type FrontendTurnEngineAgentAi,
+  type TurnEngineAgentAiRequestFields,
+} from "../../../features/frontendFeatureModule";
+import { useOptionalActiveProjectId } from "../../../projects/ProjectStateProvider";
 import type { FetchRuntimeStatusParams } from "../../../services/runtimeController/runtimes";
+import type { AgentBackupAi } from "@instafy/sdk/agents";
+import { setViewerConnections, signInKeyOf } from "../../../conversations/aiSignIns";
+import {
+  backupChoices,
+  backupCountLabel,
+  backupRows,
+  backupsToSave,
+  describeBackupSaveRefusal,
+  resolveAgentOwnAi,
+  sameBackupList,
+  useAgentEditorEngineSignIns,
+} from "./agentBackupAis";
 
 function fetchTurnEngineRuntimeStatus(params: FetchRuntimeStatusParams) {
   return controllerClient.runtimes.fetchStatus(params);
 }
+
+/**
+ * A turn engine an agent's AI can be, beside Instafy AI and the person's own
+ * connections (docs/Local-Engine-Turns.md 11.3), as its feature module names
+ * it. The editor offers one only where its module says so; an agent that
+ * already uses one keeps showing it.
+ */
+type AgentAiEngine = { id: string; agentAi: FrontendTurnEngineAgentAi };
+
+const AGENT_AI_ENGINES: readonly AgentAiEngine[] = APPLICATION_FRONTEND_FEATURES.turnEngines.flatMap((engine) =>
+  engine.agentAi ? [{ id: engine.id, agentAi: engine.agentAi }] : [],
+);
+
+const NO_AGENT_AI_ENGINE_IDS: ReadonlySet<string> = new Set();
+
+/** The turn engines whose own sign-ins can be an agent's backups (docs/Local-Engine-Turns.md 11.20). */
+const SIGN_IN_ENGINES = APPLICATION_FRONTEND_FEATURES.turnEngines.filter((engine) => engine.signIns);
+
+const NO_BACKUPS: readonly AgentBackupAi[] = Object.freeze([]);
+
+/** The turn engine an agent's `provider` names, with all it contributes, or null. */
+function turnEngineContributionOf(engineId: string | null) {
+  return engineId ? APPLICATION_FRONTEND_FEATURES.turnEngines.find((engine) => engine.id === engineId) ?? null : null;
+}
+
+/** The engine an agent's `provider` names as its AI, or null for a provider of a connection. */
+function agentAiEngineOf(provider: string | null | undefined): AgentAiEngine | null {
+  const normalized = (provider ?? "").trim().toLowerCase();
+  return normalized ? AGENT_AI_ENGINES.find((engine) => engine.id === normalized) ?? null : null;
+}
+
+/**
+ * How a list of agents names an agent's AI when it is an engine: the engine's
+ * own words for that agent when it has some, else the engine's name; null for
+ * a connection or Instafy AI.
+ */
+function agentAiEngineLabel(agent: ControllerAgentProfile): ReactNode {
+  const engine = agentAiEngineOf(agent.provider);
+  if (!engine) {
+    return null;
+  }
+  const { AgentLabel } = engine.agentAi;
+  return AgentLabel ? <AgentLabel agent={agent} /> : engine.agentAi.label;
+}
+
+/** An engine's sentence for a save of an agent's AI the controller refused, or null. */
+function describeAgentAiSaveRefusal(result: { code?: string | null; details?: unknown }): string | null {
+  const code = result.code?.trim() ?? "";
+  if (!code) {
+    return null;
+  }
+  const backupRefusal = describeBackupSaveRefusal(code);
+  if (backupRefusal) {
+    return backupRefusal;
+  }
+  for (const engine of AGENT_AI_ENGINES) {
+    const sentence = engine.agentAi.describeSaveRefusal({ code, details: result.details ?? null });
+    if (sentence) {
+      return sentence;
+    }
+  }
+  return null;
+}
+
+/**
+ * The agent editor's choice of no connection while it also offers an engine:
+ * Instafy AI, the AI of an agent with no credential, for a person who has no
+ * connection to choose instead.
+ */
+const INSTAFY_AI_CHOICE = "instafy-ai";
 
 async function resolveTurnEngineControllerUrl(): Promise<string | null> {
   const requestContext = await controllerClient.core.resolveRequestContext(null);
@@ -86,10 +181,36 @@ const {
   createCodex: createCodexCredential,
   getRequirements: getCredentialRequirements,
   list: listMyCredentials,
+  rename: renameMyCredential,
   revoke: revokeMyCredential,
   setDefault: setDefaultCredential,
   test: testMyCredential,
 } = controllerClient.credentials;
+
+/**
+ * A refused rename in plain words, for under the name field. The controller's
+ * own sentence for a name it refuses already is; anything else is put simply.
+ */
+function describeRenameRefusal(result: { error?: string; code?: string | null; status?: number }): string {
+  if (result.code === "credential_label_invalid" || result.code === "credential_label_has_email") {
+    return result.error?.trim() || "Use a name of 1 to 60 characters on one line.";
+  }
+  if (result.status === 404) {
+    return "This connection was removed, so it can't be renamed.";
+  }
+  return "The name couldn't be saved. Try again.";
+}
+
+/** A connection whose name is a text field, for Rename. */
+type CredentialRename = {
+  credentialId: string;
+  draft: string;
+  /** Why the last save was refused, or null. */
+  error: string | null;
+  pending: boolean;
+  /** Where focus goes when the field closes: the row's Rename button, or its menu on a narrow screen. */
+  returnFocusTo: "button" | "menu";
+};
 
 function normalizeAgentHandle(raw: string): string | null {
   return normalizeCustomAgentHandle(raw);
@@ -121,20 +242,6 @@ function resolveCredentialProviderId(
     return "gemini";
   }
   return "openai";
-}
-
-function resolveCredentialAccountHint(
-  credential: Pick<ControllerCredentialListItem, "kind" | "id" | "metadata">,
-): string | null {
-  const metadata = credential.metadata as Record<string, unknown> | null | undefined;
-  const accountId = typeof metadata?.account_id === "string" ? metadata.account_id.trim() : "";
-  if (credential.kind === "codex_auth_json" && accountId) {
-    return `acct …${accountId.slice(-6)}`;
-  }
-  if (credential.kind === "codex_auth_json") {
-    return `id …${credential.id.slice(0, 6)}`;
-  }
-  return null;
 }
 
 const CREDENTIAL_TEST_FAILURE_MAX_CHARS = 220;
@@ -358,12 +465,23 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   const [agentDescriptionDraft, setAgentDescriptionDraft] = useState("");
   const [agentCredentialDraft, setAgentCredentialDraft] = useState<string | null>(null);
   const [agentProviderDraft, setAgentProviderDraft] = useState<AiProviderId>("openai");
+  /** The turn engine chosen as the agent's AI, or null for Instafy AI or a connection. */
+  const [agentEngineDraft, setAgentEngineDraft] = useState<string | null>(null);
+  /** What that engine's own fields set since it was chosen or the editor opened, or null for nothing. */
+  const [agentEngineFields, setAgentEngineFields] = useState<TurnEngineAgentAiRequestFields | null>(null);
   const [agentModelDraft, setAgentModelDraft] = useState<string | null>(null);
+  /** The Backups list as the editor changed it, or null while it shows what the agent saved. */
+  const [agentBackupsDraft, setAgentBackupsDraft] = useState<readonly AgentBackupAi[] | null>(null);
   const [agentCredentialDirty, setAgentCredentialDirty] = useState(false);
   const [agentModelDirty, setAgentModelDirty] = useState(false);
   const [credentialTestPendingId, setCredentialTestPendingId] = useState<string | null>(null);
   const [credentialTestFeedback, setCredentialTestFeedback] = useState<Record<string, CredentialTestFeedback>>({});
   const [mobileCredentialMenuId, setMobileCredentialMenuId] = useState<string | null>(null);
+  const [credentialRename, setCredentialRename] = useState<CredentialRename | null>(null);
+  // The field open now, for a save that ends after the person moved on.
+  const credentialRenameRef = useRef(credentialRename);
+  credentialRenameRef.current = credentialRename;
+  const renameFocusReturnRef = useRef<Pick<CredentialRename, "credentialId" | "returnFocusTo"> | null>(null);
   const reconnectFileInputRef = useRef<HTMLInputElement | null>(null);
   const reconnectCredentialIdRef = useRef<string | null>(null);
 
@@ -389,6 +507,11 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     }
     return { octoAgent: octo, botAgents: bots };
   }, [agents]);
+  // @octo's AI when it is not a connection, such as Claude Code
+  // (docs/Local-Engine-Turns.md 11.3): the list names it as it names a bot's.
+  const octoAiLabel = octoAgent ? agentAiEngineLabel(octoAgent) : null;
+  // And how many backups it lists after its AI (11.20).
+  const octoBackupsLabel = octoAgent ? backupCountLabel(octoAgent.backupAis) : null;
   // A new bot's face, and the one a bot gets back when its picture is
   // removed: the hatchling the owner's picture-less bots wear least, counting
   // down from 8 (docs/Brand.md, "Octo's hatchlings").
@@ -404,6 +527,11 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     }
     return lookup;
   }, [credentials]);
+  // Octo's row names the connection it pins only beside its backups, which
+  // back that connection up; its engine, as for any agent, always.
+  const octoPinnedCredential = octoAgent?.credentialId ? credentialsById.get(octoAgent.credentialId) ?? null : null;
+  const octoListedAiLabel =
+    octoAiLabel ?? (octoBackupsLabel && octoPinnedCredential ? resolveCredentialLabel(octoPinnedCredential) : null);
 
   const loadCredentials = useCallback(
     async (options?: { silent?: boolean }) => {
@@ -445,6 +573,8 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
       ]);
       if (result.success) {
         setCredentials(result.credentials);
+        // The chat names the viewer's own connection a turn ran on from it (11.20).
+        setViewerConnections(user.id, result.credentials);
       } else if (!options?.silent) {
         showStatus(result.error ?? "Unable to load credentials.", "error", 4500);
       }
@@ -637,6 +767,90 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     [actionPendingId, credentialsById, loadCredentials, notifyAiConfigChanged, showStatus]
   );
 
+  const beginRename = useCallback(
+    (credentialId: string, returnFocusTo: CredentialRename["returnFocusTo"]) => {
+      const credential = credentialsById.get(credentialId) ?? null;
+      if (!credential || credential.revokedAt) {
+        return;
+      }
+      setCredentialRename({
+        credentialId,
+        draft: resolveCredentialLabel(credential),
+        error: null,
+        pending: false,
+        returnFocusTo,
+      });
+    },
+    [credentialsById],
+  );
+
+  // Closes the field only while it is still this connection's: a save that
+  // ends after the person opened another row's field leaves that one open.
+  const closeRename = useCallback((rename: CredentialRename) => {
+    if (credentialRenameRef.current?.credentialId !== rename.credentialId) {
+      return;
+    }
+    renameFocusReturnRef.current = { credentialId: rename.credentialId, returnFocusTo: rename.returnFocusTo };
+    setCredentialRename(null);
+  }, []);
+
+  // Back to what opened the field once it is gone and the row's actions show again.
+  useEffect(() => {
+    const target = renameFocusReturnRef.current;
+    if (credentialRename || !target) {
+      return;
+    }
+    renameFocusReturnRef.current = null;
+    const control = target.returnFocusTo === "button" ? "rename" : "menu";
+    document
+      .querySelector<HTMLElement>(`[data-testid="credentials-connection-${control}-${target.credentialId}"]`)
+      ?.focus();
+  }, [credentialRename]);
+
+  const handleSaveRename = useCallback(async () => {
+    const rename = credentialRename;
+    if (!rename || rename.pending) {
+      return;
+    }
+    const credential = credentialsById.get(rename.credentialId) ?? null;
+    const check = checkCredentialLabel(rename.draft);
+    const name = check.ok ? check.label : rename.draft.trim();
+    // Nothing to save when the name reads as it did.
+    if (!credential || name === resolveCredentialLabel(credential)) {
+      closeRename(rename);
+      return;
+    }
+    // A name the controller would refuse is not sent; its sentence shows here.
+    if (!check.ok) {
+      setCredentialRename({ ...rename, error: check.message });
+      return;
+    }
+    setCredentialRename({ ...rename, pending: true, error: null });
+    const result = await renameMyCredential(rename.credentialId, name).catch((error: unknown) => ({
+      success: false as const,
+      error: error instanceof Error ? error.message : String(error),
+      code: null,
+      status: undefined,
+      credential: undefined,
+    }));
+    if (!mounted.current) {
+      return;
+    }
+    if (!result.success || !result.credential) {
+      const error = describeRenameRefusal(result);
+      setCredentialRename((current) =>
+        current?.credentialId === rename.credentialId ? { ...current, pending: false, error } : current,
+      );
+      return;
+    }
+    const renamed = result.credential;
+    setCredentials((current) => current.map((entry) => (entry.id === renamed.id ? renamed : entry)));
+    closeRename(rename);
+    // Agents still named after the connection took the new name too.
+    await loadCredentials({ silent: true });
+    notifyAiConfigChanged("credential_renamed");
+  }, [closeRename, credentialRename, credentialsById, loadCredentials, notifyAiConfigChanged]);
+
   const handleTriggerReconnectCredential = useCallback(
     (credentialId: string) => {
       if (actionPendingId || credentialTestPendingId) {
@@ -676,7 +890,9 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         const authJson = await readCredentialJsonFile(file);
         const result = await createCodexCredential({
           authJson,
-          label: resolveCredentialLabel(credential) || "Browser upload",
+          // Its own name when the controller would save it again, so an
+          // older name that breaks the rules does not stop the reconnect.
+          label: savableCredentialLabel(credential.label) ?? "Browser upload",
           makeDefault: credential.isDefault,
         });
         if (!result.success || !result.credentialId) {
@@ -727,7 +943,10 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     setAgentBioDraft("");
     setAgentCredentialDraft(null);
     setAgentProviderDraft("openai");
+    setAgentEngineDraft(null);
+    setAgentEngineFields(null);
     setAgentModelDraft(null);
+    setAgentBackupsDraft(null);
     setAgentCredentialDirty(false);
     setAgentModelDirty(false);
   }, []);
@@ -803,6 +1022,9 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     setAgentBioDraft("");
     setAgentCredentialDraft(credentialId);
     setAgentProviderDraft(provider);
+    setAgentEngineDraft(null);
+    setAgentEngineFields(null);
+    setAgentBackupsDraft(null);
     setAgentModelDraft(credential ? modelOptionsForProvider(provider)[0]?.id ?? null : null);
     setAgentCredentialDirty(false);
     setAgentModelDirty(false);
@@ -852,6 +1074,9 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     const credential = resolvedCredentialId ? credentialsById.get(resolvedCredentialId) ?? null : null;
     const provider = credential ? resolveCredentialProviderId(credential) : normalizeAiProviderId(agent.provider);
     setAgentProviderDraft(provider);
+    setAgentEngineDraft(agentAiEngineOf(agent.provider)?.id ?? null);
+    setAgentEngineFields(null);
+    setAgentBackupsDraft(null);
     setAgentModelDraft(() => {
       const options = modelOptionsForProvider(provider);
       const fallback = options[0]?.id ?? null;
@@ -881,6 +1106,9 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     const credential = resolvedCredentialId ? credentialsById.get(resolvedCredentialId) ?? null : null;
     const provider = credential ? resolveCredentialProviderId(credential) : normalizeAiProviderId(agent.provider);
     setAgentProviderDraft(provider);
+    setAgentEngineDraft(agentAiEngineOf(agent.provider)?.id ?? null);
+    setAgentEngineFields(null);
+    setAgentBackupsDraft(null);
     setAgentModelDraft(() => {
       const options = modelOptionsForProvider(provider);
       const fallback = options[0]?.id ?? null;
@@ -952,7 +1180,9 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     };
 
     if (agentProfileModal.mode === "create") {
-      const credentialId = (agentCredentialDraft ?? "").trim();
+      // A turn engine as the agent's AI takes no connection (docs/Local-Engine-Turns.md 11.3).
+      const engineId = agentEngineDraft;
+      const credentialId = engineId ? "" : (agentCredentialDraft ?? "").trim();
       const handleDraftTrimmed = agentHandleDraft.trim();
       const handleNormalized =
         handleDraftTrimmed.length > 0 ? normalizeAgentHandle(handleDraftTrimmed) : null;
@@ -972,19 +1202,43 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         const picture = await resolvePicture();
         if (!mounted.current) return;
         const avatarSeed = picture ?? (agentFaceDraft ? hatchlingSeed(agentFaceDraft) : undefined);
-        const result = await createMyAgent({
-          credentialId: credentialId || null,
-          ...(!credentialId ? { provider: agentProviderDraft } : {}),
+        const profile = {
           handle: handleForRequest,
           displayName: trimmedName.length > 0 ? trimmedName : undefined,
           avatarSeed,
           description: trimmedDescription.length > 0 ? trimmedDescription : undefined,
           bio: trimmedBio || undefined,
-          model: agentModelDraft,
-        });
+        };
+        // Its backups after its first AI (docs/Local-Engine-Turns.md 11.20),
+        // the whole list in order; none for Instafy AI or the default.
+        const backupAis = backupsToSave(
+          agentBackupsDraft ?? NO_BACKUPS,
+          resolveAgentOwnAi({
+            mode: "create",
+            engine: turnEngineContributionOf(engineId),
+            agent: null,
+            engineFields: agentEngineFields,
+            engineChanged: false,
+            credentialDraft: credentialId,
+            credentialDirty: agentCredentialDirty,
+            hasConnections: codexCredentials.length > 0,
+          }),
+        );
+        const backups = backupAis.length > 0 ? { backupAis } : {};
+        const result = await createMyAgent(
+          engineId
+            ? { ...turnEngineAgentAiRequestFields(agentEngineFields), ...profile, provider: engineId, ...backups }
+            : {
+                ...profile,
+                credentialId: credentialId || null,
+                ...(!credentialId ? { provider: agentProviderDraft } : {}),
+                model: agentModelDraft,
+                ...backups,
+              },
+        );
         if (!mounted.current) return;
         if (!result.success || !result.agent) {
-          showStatus(result.error ?? "Unable to create bot.", "error", 4500);
+          showStatus(describeAgentAiSaveRefusal(result) ?? result.error ?? "Unable to create bot.", "error", 4500);
           return;
         }
         // A bot created without a handle is named after its connection and
@@ -1029,11 +1283,53 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     const handleForRequest = normalizedHandle ?? undefined;
 
     const credentialId = (agentCredentialDraft ?? "").trim();
-    const credentialSelectionRequired = agentCredentialDirty && codexCredentials.length > 0;
+    // The agent's AI (docs/Local-Engine-Turns.md 11.3): a turn engine by its
+    // provider, a connection by its credential, or Instafy AI by none. Leaving
+    // an engine always sends what replaces it, which the controller then
+    // stores in the engine's place, also when the pickers show their defaults.
+    const savedEngineId = agentAiEngineOf(existingAgent?.provider)?.id ?? null;
+    const engineChanged = agentEngineDraft !== savedEngineId;
+    const hasConnections = codexCredentials.length > 0;
+    const credentialSelectionRequired =
+      agentEngineDraft === null && hasConnections && (agentCredentialDirty || engineChanged);
     if (credentialSelectionRequired && !credentialId) {
       showStatus("Select a credential to power this agent.", "error", 4500);
       return;
     }
+    const aiPatch =
+      agentEngineDraft !== null
+        ? {
+            // The engine's own fields go with it, never in place of what the editor sends.
+            ...turnEngineAgentAiRequestFields(agentEngineFields),
+            ...(engineChanged ? { provider: agentEngineDraft } : {}),
+          }
+        : engineChanged
+          ? hasConnections
+            ? { credentialId, ...(agentModelDirty ? { model: agentModelDraft } : {}) }
+            : { credentialId: null }
+          : {
+              // The picker displays effective defaults for inherited/unknown values.
+              // Saving profile text must not turn those display defaults into pins.
+              ...(agentCredentialDirty ? { credentialId: credentialId || null } : {}),
+              ...(agentModelDirty ? { model: agentModelDraft } : {}),
+            };
+    // Its backups (docs/Local-Engine-Turns.md 11.20), the whole list in order,
+    // only when they changed: none of the agent's own first AI, and nothing
+    // for Instafy AI or the default, which the controller clears itself.
+    const savedBackups = existingAgent?.backupAis ?? NO_BACKUPS;
+    const agentOwnAiAfterSave = resolveAgentOwnAi({
+      mode: agentProfileModal.mode,
+      engine: turnEngineContributionOf(agentEngineDraft),
+      agent: existingAgent,
+      engineFields: agentEngineFields,
+      engineChanged,
+      credentialDraft: credentialId,
+      credentialDirty: agentCredentialDirty,
+      hasConnections,
+    });
+    const backupAis = backupsToSave(agentBackupsDraft ?? savedBackups, agentOwnAiAfterSave);
+    const backupsPatch =
+      agentOwnAiAfterSave && !sameBackupList(backupAis, savedBackups) ? { backupAis } : {};
 
     agentSaveLock.current = true;
     setAgentActionPendingId(agentId);
@@ -1057,14 +1353,12 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         avatarSeed: nextAvatarSeed,
         description: trimmedDescription.length > 0 ? trimmedDescription : null,
         bio: trimmedBio || null,
-        // The picker displays effective defaults for inherited/unknown values.
-        // Saving profile text must not turn those display defaults into pins.
-        ...(agentCredentialDirty ? { credentialId: credentialId || null } : {}),
-        ...(agentModelDirty ? { model: agentModelDraft } : {}),
+        ...aiPatch,
+        ...backupsPatch,
       });
       if (!mounted.current) return;
       if (!result.success || !result.agent) {
-        showStatus(result.error ?? "Unable to update bot.", "error", 4500);
+        showStatus(describeAgentAiSaveRefusal(result) ?? result.error ?? "Unable to update bot.", "error", 4500);
         return;
       }
       showStatus(`Updated @${result.agent.handle}.`, "success", 2500);
@@ -1087,6 +1381,9 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     user,
     agentCredentialDraft,
     agentCredentialDirty,
+    agentEngineDraft,
+    agentEngineFields,
+    agentBackupsDraft,
     agentProviderDraft,
     codexCredentials.length,
     agents,
@@ -1139,6 +1436,29 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
 
   const editingAgent = agents.find(agent => agent.id === agentProfileModal?.agentId);
   const editingAgentFace = editingAgent ? savedAgentHatchling(editingAgent) : null;
+  // The engine the agent being edited uses as its AI now, and the one chosen.
+  const savedAgentEngineId = agentAiEngineOf(editingAgent?.provider)?.id ?? null;
+  const chosenAgentAiEngine = agentEngineDraft
+    ? AGENT_AI_ENGINES.find((engine) => engine.id === agentEngineDraft) ?? null
+    : null;
+  // The agent's Backups (docs/Local-Engine-Turns.md 11.20): shown while its AI
+  // after a save is one of the person's own sign-ins, and never that one.
+  const savedAgentBackups =
+    agentProfileModal?.mode === "create" ? NO_BACKUPS : editingAgent?.backupAis ?? NO_BACKUPS;
+  const agentOwnAi = agentProfileModal
+    ? resolveAgentOwnAi({
+        mode: agentProfileModal.mode,
+        engine: turnEngineContributionOf(agentEngineDraft),
+        agent: editingAgent ?? null,
+        engineFields: agentEngineFields,
+        engineChanged: agentEngineDraft !== savedAgentEngineId,
+        credentialDraft: agentCredentialDraft,
+        credentialDirty: agentCredentialDirty,
+        hasConnections: codexCredentials.length > 0,
+      })
+    : null;
+  const shownAgentBackups = backupsToSave(agentBackupsDraft ?? savedAgentBackups, agentOwnAi);
+  const agentBackupsChanged = agentOwnAi !== null && !sameBackupList(shownAgentBackups, savedAgentBackups);
   const agentProfileDirty = agentProfileModal?.mode === "create" || Boolean(agentAvatarFileDraft) ||
     agentNameDraft.trim() !== (editingAgent?.displayName ?? (agentProfileModal?.mode === "octo" ? "Octo" : "")) ||
     agentAvatarUrlDraft.trim() !== resolveAgentAvatarUrlDraftFromSeed(editingAgent?.avatarSeed ?? "") ||
@@ -1146,11 +1466,13 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     agentBioDraft.trim() !== (editingAgent?.bio ?? "") ||
     agentDescriptionDraft.trim() !== (editingAgent?.description ?? "") ||
     (agentProfileModal?.mode === "edit" && normalizeAgentHandle(agentHandleDraft) !== editingAgent?.handle) ||
-    agentCredentialDirty || agentModelDirty;
+    agentCredentialDirty || agentModelDirty || agentEngineDraft !== savedAgentEngineId || agentEngineFields !== null ||
+    agentBackupsChanged;
 
   const agentEditorDirty = agentProfileModal?.mode === "create"
     ? Boolean(agentNameDraft || agentHandleDraft || agentAvatarUrlDraft || agentAvatarFileDraft ||
-        agentBioDraft || agentDescriptionDraft || agentCredentialDirty || agentModelDirty) ||
+        agentBioDraft || agentDescriptionDraft || agentCredentialDirty || agentModelDirty || agentEngineDraft ||
+        agentEngineFields || shownAgentBackups.length > 0) ||
       agentFaceDraft !== defaultBotFace
     : agentProfileDirty;
   const dismissAgentProfileModal = useStudioEditorDismissal({
@@ -1175,14 +1497,18 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
       ? (() => {
           const credentialId = (agentCredentialDraft ?? "").trim();
           const credential = credentialId ? credentialsById.get(credentialId) ?? null : null;
-          const label = credential ? resolveCredentialLabel(credential) : null;
+          const label = chosenAgentAiEngine
+            ? chosenAgentAiEngine.agentAi.label
+            : credential ? resolveCredentialLabel(credential) : null;
           return label ? `Powered by ${label}.` : "Choose a name, handle and instructions. You can connect AI later.";
         })()
       : agentProfileModalMode === "octo"
         ? (() => {
             const credentialId = (agentCredentialDraft ?? "").trim();
             const credential = credentialId ? credentialsById.get(credentialId) ?? null : null;
-            const label = credential ? resolveCredentialLabel(credential) : null;
+            const label = chosenAgentAiEngine
+              ? chosenAgentAiEngine.agentAi.label
+              : credential ? resolveCredentialLabel(credential) : null;
             return label
               ? `Powered by ${label}.`
               : "Your agent’s public profile and response preferences.";
@@ -1253,6 +1579,128 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     [agentProviderDraft, credentialsByProvider]
   );
 
+  // The turn engines the open space's runtime status says the editor may
+  // offer this person (docs/Local-Engine-Turns.md 11.3), read each time the
+  // editor opens: a person the controller's switch doesn't cover sees none.
+  const activeProjectId = useOptionalActiveProjectId();
+  const agentEditorOpen = agentProfileModal !== null;
+  const [offeredAgentAiEngineIds, setOfferedAgentAiEngineIds] =
+    useState<ReadonlySet<string>>(NO_AGENT_AI_ENGINE_IDS);
+  useEffect(() => {
+    const projectId = activeProjectId?.trim() ?? "";
+    if (!agentEditorOpen || !projectId || AGENT_AI_ENGINES.length === 0 || !runtimeControllerEnabled) {
+      setOfferedAgentAiEngineIds(NO_AGENT_AI_ENGINE_IDS);
+      return undefined;
+    }
+    let cancelled = false;
+    void fetchTurnEngineRuntimeStatus({ projectId, quietOnAbort: true })
+      .catch(() => null)
+      .then((status) => {
+        if (cancelled) {
+          return;
+        }
+        setOfferedAgentAiEngineIds(
+          status
+            ? new Set(AGENT_AI_ENGINES.filter((engine) => engine.agentAi.offeredBy(status)).map((engine) => engine.id))
+            : NO_AGENT_AI_ENGINE_IDS,
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProjectId, agentEditorOpen]);
+
+  // The engines this editor shows: the offered ones, and the one the agent
+  // already uses, so its AI always shows as what it is.
+  const agentAiEngineChoices = useMemo(
+    () =>
+      AGENT_AI_ENGINES.filter(
+        (engine) => offeredAgentAiEngineIds.has(engine.id) || engine.id === savedAgentEngineId,
+      ),
+    [offeredAgentAiEngineIds, savedAgentEngineId],
+  );
+  const hasAgentAiConnections = codexCredentials.length > 0;
+  // Without an engine to offer, the AI choice is the connections' provider
+  // alone, as it always was. With one, it sits beside them, and beside
+  // Instafy AI for a person who has no connection to go back to.
+  const agentAiOptions = useMemo(() => {
+    if (agentAiEngineChoices.length === 0) {
+      return creatingWithoutConnection ? [] : agentProviderOptions;
+    }
+    const withoutEngine = hasAgentAiConnections
+      ? agentProviderOptions
+      : [{
+          id: INSTAFY_AI_CHOICE,
+          label: managedAiEnabled ? managedAi?.label?.trim() || "Instafy AI" : "No AI connected",
+          icon: <OctoMark className="h-4 w-4" />,
+        }];
+    return [
+      ...withoutEngine,
+      ...agentAiEngineChoices.map((engine) => ({
+        id: engine.id,
+        label: engine.agentAi.label,
+        icon: engine.agentAi.icon,
+      })),
+    ];
+  }, [
+    agentAiEngineChoices,
+    agentProviderOptions,
+    creatingWithoutConnection,
+    hasAgentAiConnections,
+    managedAi?.label,
+    managedAiEnabled,
+  ]);
+  const agentAiChoice = agentEngineDraft ??
+    (agentAiEngineChoices.length > 0 && !hasAgentAiConnections ? INSTAFY_AI_CHOICE : agentProviderDraft);
+  const handleAgentAiChange = useCallback(
+    (choice: string) => {
+      // Another AI starts without the fields an engine set.
+      if (choice !== agentEngineDraft) {
+        setAgentEngineFields(null);
+      }
+      if (AGENT_AI_ENGINES.some((engine) => engine.id === choice)) {
+        setAgentEngineDraft(choice);
+        return;
+      }
+      setAgentEngineDraft(null);
+      if (choice !== INSTAFY_AI_CHOICE) {
+        handleAgentProviderChange(normalizeAiProviderId(choice));
+      } else {
+        // Instafy AI is no sign-in of the person's: it has no backups (11.20).
+        setAgentBackupsDraft(NO_BACKUPS);
+      }
+    },
+    [agentEngineDraft, handleAgentProviderChange],
+  );
+
+  // The engines whose sign-ins Backups offers, those the editor offers as an
+  // agent's AI (or the agent uses), and names, those and any a listed backup
+  // is one of. No other engine is asked for its list.
+  const backupEngines = useMemo(() => {
+    const listedKeys = new Set(
+      [...savedAgentBackups, ...(agentBackupsDraft ?? NO_BACKUPS)].map((entry) => signInKeyOf(entry).key),
+    );
+    return SIGN_IN_ENGINES.filter(
+      (engine) =>
+        agentAiEngineChoices.some((choice) => choice.id === engine.id) || listedKeys.has(engine.signIns?.refKey ?? ""),
+    );
+  }, [agentAiEngineChoices, agentBackupsDraft, savedAgentBackups]);
+  const backupEngineSignIns = useAgentEditorEngineSignIns(backupEngines, agentEditorOpen);
+  const agentBackupsField = agentOwnAi
+    ? {
+        rows: backupRows(shownAgentBackups, { credentialsById, engines: backupEngineSignIns }),
+        choices: backupChoices({
+          connections: codexCredentials,
+          engines: backupEngineSignIns.filter((entry) =>
+            agentAiEngineChoices.some((choice) => choice.id === entry.engine.id),
+          ),
+          ownAi: agentOwnAi,
+          listed: shownAgentBackups,
+        }),
+        onChange: (next: AgentBackupAi[]) => setAgentBackupsDraft(next),
+      }
+    : null;
+
   const handleCreateBotFromManager = useCallback(() => {
     openCreateBotModal(defaultCredentialId);
   }, [defaultCredentialId, openCreateBotModal]);
@@ -1284,15 +1732,37 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         subtitle={agentProfileModalSubtitle}
         pending={Boolean(agentActionPendingId)}
         credentialId={agentCredentialDraft}
-        credentials={agentCredentialOptions}
+        // A turn engine as the agent's AI takes no connection, model or
+        // effort: it runs on the person's own defaults (11.3).
+        credentials={chosenAgentAiEngine ? [] : agentCredentialOptions}
         onCredentialChange={handleAgentCredentialChange}
         onConnectCredential={handleConnectCredentialFromModal}
-        providerId={agentProviderDraft}
-        providerOptions={creatingWithoutConnection ? [] : agentProviderOptions}
-        onProviderChange={handleAgentProviderChange}
+        providerId={agentAiChoice}
+        providerOptions={agentAiOptions}
+        onProviderChange={handleAgentAiChange}
+        aiNote={chosenAgentAiEngine ? (
+          <>
+            <Text as="p" variant="caption" tone="muted" data-testid="agent-profile-ai-description">
+              {chosenAgentAiEngine.agentAi.description}
+            </Text>
+            {chosenAgentAiEngine.agentAi.Note ? (
+              <chosenAgentAiEngine.agentAi.Note resolveControllerUrl={resolveTurnEngineControllerUrl} />
+            ) : null}
+          </>
+        ) : null}
+        aiFields={chosenAgentAiEngine?.agentAi.Fields ? (
+          <chosenAgentAiEngine.agentAi.Fields
+            agent={editingAgent ?? null}
+            fields={agentEngineFields}
+            onFieldsChange={setAgentEngineFields}
+            disabled={Boolean(agentActionPendingId)}
+            resolveControllerUrl={resolveTurnEngineControllerUrl}
+          />
+        ) : null}
+        backups={agentBackupsField}
         modelId={agentModelDraft}
-        modelOptions={creatingWithoutConnection ? [] : agentModelOptions}
-        connectionHint={creatingWithoutConnection
+        modelOptions={creatingWithoutConnection || chosenAgentAiEngine ? [] : agentModelOptions}
+        connectionHint={creatingWithoutConnection && !chosenAgentAiEngine
           ? !credentialRequirements?.success
             ? "Uses your account's default AI when available. You can save this profile now."
             : managedAiSelected
@@ -1305,11 +1775,13 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         handle={agentHandleDraft}
         onHandleChange={setAgentHandleDraft}
         handleDisabled={agentProfileModalMode === "octo"}
-        handleRequired={agentProfileModalMode === "create" && !agentCredentialDraft}
-        handlePlaceholder={agentProfileModalMode === "create" && agentCredentialDraft ? "@bot (optional)" : "@reviewer"}
+        handleRequired={agentProfileModalMode === "create" && (!agentCredentialDraft || chosenAgentAiEngine !== null)}
+        handlePlaceholder={
+          agentProfileModalMode === "create" && agentCredentialDraft && !chosenAgentAiEngine ? "@bot (optional)" : "@reviewer"
+        }
         handleHelpText={
           agentProfileModalMode === "create"
-            ? agentCredentialDraft
+            ? agentCredentialDraft && !chosenAgentAiEngine
               ? "Leave empty to auto-generate a handle from the connection label."
               : "Required. Use this handle to mention your agent in chats."
             : undefined
@@ -1491,9 +1963,20 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
                         ? `Last test failed: ${testFeedbackEntry.detail}`
                         : "Last test failed";
                   const replaceCredential = () => openConnectModalToReplace(
-                    { id: credential.id, label: label || "this connection" },
+                    { id: credential.id, label: label || "this connection", savedLabel: credential.label },
                     connectStepForCredential(credential),
                   );
+                  // Only a live saved connection: Instafy AI's row is drawn apart, and the
+                  // controller refuses a revoked one.
+                  const canRename = !credential.revokedAt;
+                  // A ChatGPT sign-in made with a device code is made again the same
+                  // way, replacing this one; an uploaded auth.json reconnects in place.
+                  const canSignInAgain = !credential.revokedAt && isChatGptDeviceSignIn(credential);
+                  const signInAgain = () => openConnectModalToReplace(
+                    { id: credential.id, label: label || "this connection", savedLabel: credential.label },
+                    "codex",
+                  );
+                  const renaming = credentialRename?.credentialId === credential.id ? credentialRename : null;
                   return (
                     <li key={credential.id} data-testid={`credentials-connection-row-${credential.id}`}>
                       <EntityRow
@@ -1511,9 +1994,30 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
                             {icon}
                           </span>
                         }
-                        title={label}
+                        title={
+                          renaming ? (
+                            <CredentialNameField
+                              name={label}
+                              draft={renaming.draft}
+                              error={renaming.error}
+                              pending={renaming.pending}
+                              onDraftChange={(draft) =>
+                                setCredentialRename((current) =>
+                                  current?.credentialId === credential.id ? { ...current, draft, error: null } : current,
+                                )
+                              }
+                              onSave={() => void handleSaveRename()}
+                              onCancel={() => closeRename(renaming)}
+                              data-testid={`credentials-connection-name-field-${credential.id}`}
+                            />
+                          ) : (
+                            label
+                          )
+                        }
+                        // The field and its focus ring are not cut off like a long name.
+                        titleClassName={renaming ? "!overflow-visible !whitespace-normal" : undefined}
                         titleEnd={
-                          testFeedbackState === "needs_reconnect" || credential.isDefault ? (
+                          !renaming && (testFeedbackState === "needs_reconnect" || credential.isDefault) ? (
                             <span className="inline-flex min-w-0 items-center justify-end gap-1">
                               {testFeedbackState === "needs_reconnect" ? (
                                 <Badge tone="warning" size="xs">
@@ -1566,7 +2070,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
                         className="items-start"
                         startClassName="pt-0.5"
                         detailClassName="min-w-0"
-                        end={
+                        end={renaming ? null : (
                           <div className="flex items-center gap-2">
                             <div className="hidden md:flex items-center gap-2">
                               {credential.isDefault ? (
@@ -1610,6 +2114,20 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
                                   Replace
                                 </Button>
                               ) : null}
+                              {canSignInAgain ? (
+                                <Button
+                                  onPress={signInAgain}
+                                  isDisabled={pending || testPending}
+                                  variant={testFeedbackState === "needs_reconnect" ? "outline" : "ghost"}
+                                  tone={testFeedbackState === "needs_reconnect" ? "accent" : "neutral"}
+                                  elevation="none"
+                                  size="xs"
+                                  radius="full"
+                                  data-testid={`credentials-connection-sign-in-again-${credential.id}`}
+                                >
+                                  Sign in again
+                                </Button>
+                              ) : null}
                               {canReconnectAuthJson ? (
                                 <Button
                                   onPress={() => handleTriggerReconnectCredential(credential.id)}
@@ -1624,6 +2142,20 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
                                   {pending ? <Spinner aria-hidden="true" size="xs" tone="primary" /> : null}
                                   {pending ? "Reconnecting…" : "Reconnect"}
                                 </Button>
+                              ) : null}
+
+                              {canRename ? (
+                                <IconButton
+                                  onPress={() => beginRename(credential.id, "button")}
+                                  isDisabled={pending || testPending}
+                                  variant="ghost"
+                                  radius="full"
+                                  size="xs"
+                                  aria-label={`Rename ${label}`}
+                                  data-testid={`credentials-connection-rename-${credential.id}`}
+                                >
+                                  <EditPencil className="h-4 w-4" aria-hidden="true" />
+                                </IconButton>
                               ) : null}
 
                               <IconButton
@@ -1671,6 +2203,10 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
                                         void handleMakeDefault(credential.id);
                                       } else if (action === "test") {
                                         void handleTestCredential(credential.id);
+                                      } else if (action === "rename") {
+                                        beginRename(credential.id, "menu");
+                                      } else if (action === "sign-in-again") {
+                                        signInAgain();
                                       } else if (action === "reconnect") {
                                         handleTriggerReconnectCredential(credential.id);
                                       } else if (action === "replace") {
@@ -1689,6 +2225,18 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
                                     <StudioMenuItem id="test" isDisabled={testPending}>
                                       <MenuItemContent>Test</MenuItemContent>
                                     </StudioMenuItem>
+                                    {canRename ? (
+                                      <StudioMenuItem id="rename" isDisabled={testPending}>
+                                        <MenuItemContent start={<EditPencil aria-hidden="true" />}>
+                                          Rename…
+                                        </MenuItemContent>
+                                      </StudioMenuItem>
+                                    ) : null}
+                                    {canSignInAgain ? (
+                                      <StudioMenuItem id="sign-in-again" isDisabled={testPending}>
+                                        <MenuItemContent>Sign in again…</MenuItemContent>
+                                      </StudioMenuItem>
+                                    ) : null}
                                     {canReplace ? (
                                       <StudioMenuItem id="replace" isDisabled={testPending}>
                                         <MenuItemContent>Replace…</MenuItemContent>
@@ -1715,7 +2263,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
                               </MenuTrigger>
                             </div>
                           </div>
-                        }
+                        )}
                         endClassName="self-center"
                       />
                     </li>
@@ -1790,7 +2338,13 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
                     <EntityRow
                       surface="outlined"
                       title="@octo"
-                      subtitle={octoAgent.displayName ? octoAgent.displayName : "Octo"}
+                      subtitle={
+                        <>
+                          {octoAgent.displayName ? octoAgent.displayName : "Octo"}
+                          {octoListedAiLabel ? <> · {octoListedAiLabel}</> : null}
+                          {octoBackupsLabel ? <> · {octoBackupsLabel}</> : null}
+                        </>
+                      }
                       start={<AgentAvatar agent={octoAgent} />}
                       density="compact"
                       isDisabled={agentActionPendingId === octoAgent.id}
@@ -1816,7 +2370,12 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
 
                 {botAgents.map((agent) => {
                   const connectedCredential = agent.credentialId ? credentialsById.get(agent.credentialId) : null;
-                  const connectedLabel = connectedCredential ? resolveCredentialLabel(connectedCredential) : null;
+                  // Its AI: an engine such as Claude Code by name (11.3), else the connection it pins.
+                  const connectedLabel =
+                    agentAiEngineLabel(agent) ??
+                    (connectedCredential ? resolveCredentialLabel(connectedCredential) : null);
+                  // Then how many backups it lists after it (11.20): "Reviewer · ChatGPT · 2 backups".
+                  const backupsLabel = backupCountLabel(agent.backupAis);
                   const pending = agentActionPendingId === agent.id;
                   return (
                     <li key={agent.id}>
@@ -1826,7 +2385,8 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
                         subtitle={
                           <>
                             {agent.displayName ? agent.displayName : "Bot"}
-                            {connectedLabel ? ` · ${connectedLabel}` : ""}
+                            {connectedLabel ? <> · {connectedLabel}</> : null}
+                            {backupsLabel ? <> · {backupsLabel}</> : null}
                           </>
                         }
                         start={<AgentAvatar agent={agent} />}

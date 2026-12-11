@@ -59,8 +59,10 @@ export const MANUAL_CI_BASELINES = {
   // setup, research settings and local tunnel suites. Every Rust lane but
   // runtime-agent's denies dead code and unused imports, with --all-targets in
   // its check lanes, and runtime-agent's check lane denies them with clippy,
-  // which it installs (check-rust-ci binds that too).
-  "build.yml": { sha256: "0703b4f841d85465742e6f51c436715b24986090d92b84f889abde3ce7e0731c" },
+  // which it installs (check-rust-ci binds that too). The contracts lane checks a pull
+  // request's or merge group's added migrations against its base, which its checkout
+  // keeps by fetching two commits deep.
+  "build.yml": { sha256: "eae8909d1dc93eb76bf28d4940f0190f524c468d4f80853f4170a02d82d4ac51" },
   "browser-e2e.yml": { sha256: "5a227820568dfe71f344bd816f77fe41c4d1d8980041937792de09ab956c121b" },
   // The reviewed Auth and Controller DB baselines additionally trigger on the
   // GHCR image-mirror helper (and its lock/test for Auth, the serial-pull helper

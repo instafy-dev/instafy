@@ -38,7 +38,11 @@ import { fixtureEnvironment, policyScriptNames } from "./shared-browser-cobrowsi
 //    changes the page's snapshot id and nothing its reading lists, both
 //    stations are still chosen with the snapshot each step returned, a list
 //    that changed itself is refused by its name, and the planner's button,
-//    which asks, asks once with a snapshot from before a turn.
+//    which asks, asks once with a snapshot from before a turn. A planner
+//    whose stops have no name its form posts them by: the prompt of its
+//    button, and of Enter in a stop, names the fields typed into on the page
+//    first, by their labels, then the rest, and never a field typed into in
+//    another form.
 // 5. Other lists: inside their own labels, with a word of a payment detail
 //    among their options, holding several options, long, posting to another
 //    site after an Allow or from Octo's own tab, signing in with another
@@ -145,6 +149,8 @@ const SEARCH_CHECKS = `<h1>Searches</h1>
 <form action="/search"><input type="search" name="q" aria-label="Search with a hidden number"><input type="hidden" name="code" value="482910"><button>Search</button></form>
 <form action="/search"><input type="search" name="q" aria-label="Search with a shadowed list"><input type="hidden" name="elements" value="1"><input type="hidden" name="k" value="{key}"><button>Search</button></form>
 <form action="/search"><input type="search" aria-label="Search, unnamed"><button>Search</button></form>
+<form action="/search"><input type="search" aria-label="Search, unnamed, with a key"><input type="hidden" name="k" value="{key}"><button>Search</button></form>
+<form action="/search"><input type="search" aria-label="Search, unnamed, as a table"><input type="hidden" name="format" value="csv"><button>Search</button></form>
 <form action="/search" method="get"><input type="search" name="q" aria-label="Search, then posted" id="flip"><button>Search</button></form>
 <form action="/journey" method="get"><label>From <input name="from" value="Central"></label> <label>To <input name="to" value="Airport"></label><button>Plan a journey</button></form>
 <form action="/journey" method="get"><label>Destination <input name="to" value="Airport"></label><button>Plan a trip</button></form>
@@ -218,6 +224,18 @@ window.live = {
   },
 };
 </script>`;
+// A planner whose stops are fields its own script reads, with no name its
+// form posts them by, beside a day and a time the form posts, and a site
+// search in a form of its own.
+const TYPED_PLANNER = `<h1>Journey Planner</h1>
+<form action="/route" method="post">
+<label for="from">From</label><input id="from" role="combobox" autocomplete="off">
+<label for="to">To</label><input id="to" role="combobox" autocomplete="off">
+<label for="day">Day</label><input id="day" type="date" name="day" value="2026-10-31">
+<label for="time">Time</label><input id="time" type="time" name="time" value="09:00">
+<button>Find connections</button>
+</form>
+<form action="/search" method="get"><label for="site-search">Search the site</label><input id="site-search" name="q"></form>`;
 // Other lists a person meets: lists inside their own labels, a list of cars
 // with a "Swift" among them, one that holds several options at once, a long
 // list, and a bulk-actions list the page posts to another site when it
@@ -346,6 +364,8 @@ export async function runSharedBrowserFormSubmissionFixture() {
         response.end(page("Searches", fill(SEARCH_CHECKS)));
       } else if (url.pathname === "/scenario/planner") {
         response.end(page("Journey Planner", fill(PLANNER)));
+      } else if (url.pathname === "/scenario/typed-planner") {
+        response.end(page("Journey Planner", fill(TYPED_PLANNER)));
       } else if (url.pathname === "/scenario/carousel-planner") {
         response.end(page("Metro", fill(CAROUSEL_PLANNER)));
       } else if (url.pathname === "/scenario/lists") {
@@ -794,6 +814,10 @@ export async function runSharedBrowserFormSubmissionFixture() {
       // A field with no name sends nothing typed, so the box is the page
       // script's, like a search box with no form.
       ["Search, unnamed", sites().mall],
+      // The rest of such a box's form is read all the same: a hidden key, or
+      // a hidden file format, which its form sends.
+      ["Search, unnamed, with a key", sites().mall],
+      ["Search, unnamed, as a table", sites().mall],
     ];
     for (const [label, destination] of asks) {
       await runPage.goto(checksPage);
@@ -803,6 +827,14 @@ export async function runSharedBrowserFormSubmissionFixture() {
       requests.length = 0;
       await refused(/approval_denied|denied/i, "POST", "/v1/type", { index: box.index, snapshotId: snapshot.snapshotId, text: "tower", submit: true }, ["deny"]);
       assert.deepEqual(promptsSince(start), [["action", "form-submit", destination]], `${label}: asks`);
+      // A search box whose field has no name, which the page's own script
+      // sends, asks as a search of the site ("Octo wants to search …") when
+      // the rest of its form is a plain search; every other box asks as the
+      // form it is, by its own name: the box with no form too, which only its
+      // own type says is a search.
+      const shown = prompts.at(-1).display.label;
+      if (label === "Search, unnamed") assert.equal(shown, "Search this site", label);
+      else assert.ok(!shown.startsWith("Search this site") && shown.includes(label), `${label}: ${shown}`);
       await delay(200);
       assert.deepEqual(requests, [], `${label}: nothing was sent`);
     }
@@ -984,7 +1016,30 @@ export async function runSharedBrowserFormSubmissionFixture() {
     assert.equal(routes[0].end, "Trindade");
     assert.match(plannedUnderCarousel.visibleText, /From São Bento to Trindade: take Line D/u);
 
-    // e. Ask mode, in the person's next run: each choice asks, naming the
+    // e. A planner whose stops are fields its own script reads, with no
+    // name its form posts them by. The prompt of its button, and of Enter in
+    // a stop, names the fields typed into on the page first, by their
+    // labels, then the rest of what the form sends, and never a field typed
+    // into in another form: a planner's prompt named only its day and time
+    // fields while its script sent the stops. Typing asks nothing, and
+    // nothing is sent when the person says no.
+    await runPage.goto(`${sites().transit}/scenario/typed-planner`);
+    snapshot = await ok("GET", "/v1/snapshot");
+    start = prompts.length;
+    requests.length = 0;
+    let typedStops = await ok("POST", "/v1/type", { index: control(snapshot, "To").index, snapshotId: snapshot.snapshotId, text: "Trindade" });
+    typedStops = await ok("POST", "/v1/type", { index: control(typedStops, "From").index, snapshotId: typedStops.snapshotId, text: "São Bento" });
+    typedStops = await ok("POST", "/v1/type", { index: control(typedStops, "Search the site").index, snapshotId: typedStops.snapshotId, text: "timetables" });
+    assert.deepEqual(promptsSince(start), [], "Typing asked");
+    await refused(/approval_denied|denied/i, "POST", "/v1/click", { index: control(typedStops, "Find connections").index, snapshotId: typedStops.snapshotId }, ["deny"]);
+    assert.deepEqual(promptsSince(start), [["action", "click", sites().transit]]);
+    assert.equal(prompts.at(-1).display.label, "Change something: Find connections \u00b7 Sends: From, To, Day, Time");
+    await refused(/approval_denied|denied/i, "POST", "/v1/press", { index: control(typedStops, "To").index, snapshotId: typedStops.snapshotId, key: "Enter" }, ["deny"]);
+    assert.equal(prompts.at(-1).operation, "press-enter");
+    assert.match(prompts.at(-1).display.label, /: To \u00b7 Sends: From, To, Day, Time$/u);
+    assert.deepEqual(requests, [], "A step the person said no to sent the planner's form");
+
+    // f. Ask mode, in the person's next run: each choice asks, naming the
     // option and the list by its own label, and a click on a list names the
     // list, never its options. Nothing is chosen when the person says no.
     for (const name of fs.readdirSync(approvalDirectory)) fs.rmSync(path.join(approvalDirectory, name));
@@ -1167,10 +1222,11 @@ export async function runSharedBrowserFormSubmissionFixture() {
         "under routine browsing a GET search of the page's own origin goes without a prompt, sends exactly the form's GET and says approval free, in the run's page and in Octo's own tab",
         "under routine browsing a click on a site's own search button, the one Enter in its box clicks, goes without a prompt by the same test and sends exactly the form's GET; the buttons of every box that asks still ask, and so do a journey planner's GET button, whose form has two fields or no search box, and the button of a search box for a PIN or a one-time code",
         "typing into a site's own search box without submit sends nothing and says nothing was searched yet and to press Enter, with no prompt; typing into a journey planner's field or a search that posts says nothing was sent yet, and into a search of another site that nothing was searched yet, never to press Enter",
-        "a key-like typed value, a default button that posts, another site, another subdomain, no form, a sign-out address, a hidden key-like value (also behind a control named elements), a hidden one-time code, a hidden file format and an unnamed field still ask; a new window, a field inside a submit button and a link-only destination are refused before any prompt",
+        "a key-like typed value, a default button that posts, another site, another subdomain, no form, a sign-out address, a hidden key-like value (also behind a control named elements), a hidden one-time code, a hidden file format and an unnamed field still ask, the unnamed field's as a search of the site, every other by its own name, the box with no form and an unnamed field beside a hidden key or file format too; a new window, a field inside a submit button and a link-only destination are refused before any prompt",
         "a page script that turns a free search into a post to its own site is stopped by the step's guard",
         "under routine browsing a journey planner's start and end stations are chosen by label with no prompt and nothing sent, its own button asks once naming the fields it sends, and the route is read; a choose says what it chose and in which list, and in a form that was not sent that nothing was sent yet, naming the form's button with the words about a prompt only where a press of it needs none; the option a list already holds says only that, on the page a sent form came back with too, chooses nothing and asks nothing",
         "beside a carousel that turns by itself between every snapshot and the step after it, which changes the page's snapshot id and nothing its reading lists, both stations are chosen with the snapshot each step returned, a list that changed itself is refused by its name and counted, and the planner's button asks once with a snapshot from before a turn and the route is read",
+        "a planner's button, and Enter in one of its stops, whose stops have no name its form posts them by, name the fields typed into on the page first by their labels, then the rest the form sends, never a field typed into in another form",
         "a list is named by its own label or the option it holds, never its options, and a snapshot says which option it holds",
         "an option a list does not have chooses nothing and the answer lists the options; a control that is no list is refused",
         "a list the page posts when it changes may post to its own site, and a post elsewhere is stopped by the step's guard",

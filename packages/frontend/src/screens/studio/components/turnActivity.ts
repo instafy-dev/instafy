@@ -17,6 +17,7 @@ import { displayActivityHost } from "./activityHost";
 import { BROWSER_BUILD_REQUEST_NOTE_KEY } from "./browserHandBack";
 import { isEmptyCommandExecution } from "./chatContentHelpers";
 import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
+import { isRecord } from "../../../utils/isRecord";
 
 export type ActivityRole = "content" | "outcome" | "quiet";
 export type ActivityDone = string | { one: string; other?: string; some?: string };
@@ -53,10 +54,6 @@ const ROLES: readonly string[] = ["content", "outcome", "quiet"];
 const APPROVALS: readonly string[] = ["once", "routine", "free", "denied", "expired"];
 const ENTRY_KEYS = new Set(["key", "role", "live", "done", "count", "when", "result", "host", "pageKey", "step", "approval"]);
 const ALPHABETIC = /^\p{Alphabetic}$/u;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** Plain words: letters, ASCII digits, single spaces and a little punctuation, no address. */
 export function isPlainLabelText(text: string): boolean {
@@ -347,9 +344,10 @@ export type BrowserApprovalOutcome = "allowed" | "denied" | "expired";
 
 /**
  * A browser prompt of this turn's run that was answered (or left to expire)
- * while this tab watched, from the approval lane. Only the operation and the
- * sites the runtime's request names; never the prompt's label, which may
- * carry the page's own words.
+ * while this tab watched, from the approval lane. Only the operation, the
+ * sites the runtime's request names and whether the runtime marked it a
+ * site's own search; never the prompt's label, which may carry the page's
+ * own words.
  */
 export type SessionBrowserApproval = {
   approvalId: string;
@@ -359,6 +357,8 @@ export type SessionBrowserApproval = {
   host: string | null;
   /** Where a navigation goes. */
   destinationHost: string | null;
+  /** The runtime asked it as a site's own search (`isSiteSearchPrompt`): "you allowed a search". */
+  search?: true;
 };
 
 export type TurnActivityPhase = "starting" | "running" | "completed" | "failed" | "cancelled" | "stale";
@@ -413,6 +413,49 @@ function stepKey(message: ChatMessage, kind: StepKind): string {
   const details = extractMessageDetails(isRecord(message.metadata) ? message.metadata : null);
   const itemId = typeof details?.itemId === "string" ? details.itemId.trim() : "";
   return itemId ? `${kind}:${itemId}` : `message:${message.id}`;
+}
+
+// The runtime's label of every web search (activity_labels.rs): the AI's own
+// search and `instafy web search`.
+const WEB_SEARCH_KEY = "instafy/web-search";
+
+/**
+ * The web searches that ended having searched nothing, by their step's key.
+ * The runtime posts a search's step as it starts, so the line reads
+ * "Searching the web…" while it runs, and ends it `declined`, with no words,
+ * when the call searched nothing: it only opened or looked in a page, or
+ * every query it asked for was refused. A command that is only a web search
+ * (`instafy web search`) ends `declined` the same way when it sent nothing
+ * (no search key in the space, or a call the command refused) or was itself
+ * refused. That is no step, as before it started: Details has no row for it,
+ * and the line neither counts it nor says it was tried. A step is as its
+ * newest message has it.
+ */
+function searchesThatSearchedNothing(
+  messages: readonly ChatMessage[],
+  jobId: string | readonly string[] | null,
+): Set<string> {
+  const nothing = new Set<string>();
+  for (const message of messages) {
+    const kind = stepKindOf(message);
+    if (kind !== "search" && kind !== "command") {
+      continue;
+    }
+    const key = stepKey(message, kind);
+    const details = extractMessageDetails(isRecord(message.metadata) ? message.metadata : null);
+    const status = typeof details?.status === "string" ? details.status.trim().toLowerCase() : "";
+    if (status === "declined" && (kind === "search" || isOnlyAWebSearch(readStepActivity(message, jobId)))) {
+      nothing.add(key);
+    } else {
+      nothing.delete(key);
+    }
+  }
+  return nothing;
+}
+
+/** A command the runtime names as a web search and as nothing else. */
+function isOnlyAWebSearch(activity: StepActivity | null): boolean {
+  return activity?.key === WEB_SEARCH_KEY && activity.also.length === 0;
 }
 
 function stepPaths(message: ChatMessage): string[] {
@@ -530,7 +573,7 @@ function plural(count: number, one: string, many: string): string {
 /**
  * A step the person said no to, or left to run out: it did not happen, also
  * when it ended without an error, and its answer names it ("you said no to
- * opening google.com", "skipped opening httpbin.org: no answer in time").
+ * opening google.com", "skipped opening httpbin.org: no answer from you").
  */
 function isDeclined(step: TurnStep): boolean {
   return step.activity?.approval === "denied" || step.activity?.approval === "expired";
@@ -692,8 +735,8 @@ function summarizeGroups(steps: TurnStep[]): { phrases: string[]; firstHost: str
       }
       const entry: ActivityEntry = ranEntry.result === "unknown" ? { ...ranEntry, count: null } : ranEntry;
       // A step the person said no to, or left, did not happen, also when it
-      // ended without an error ("skipped opening httpbin.org: no answer in
-      // time" never also says "Opened httpbin.org").
+      // ended without an error ("skipped opening httpbin.org: no answer from
+      // you" never also says "Opened httpbin.org").
       if (step.state === "failed" || declined) {
         if (!tried && !declined && entry.role !== "quiet" && entry.live) {
           tried = entry;
@@ -913,6 +956,8 @@ function stepAnsweredApproval(activity: StepActivity | null): AnsweredApproval |
 function sessionAnsweredApproval(approval: SessionBrowserApproval): AnsweredApproval {
   const host = isActivityHost(approval.host) ? approval.host : null;
   const step = (words: string): AnsweredApproval => ({ outcome: approval.outcome, noun: { kind: "step", words }, host });
+  // What the step's own activity says once it ends ("search").
+  if (approval.search === true) return step("a search");
   switch (approval.operation) {
     case "approve-origin":
       return { outcome: approval.outcome, noun: { kind: "site" }, host };
@@ -941,8 +986,10 @@ function sessionAnsweredApproval(approval: SessionBrowserApproval): AnsweredAppr
 
 /**
  * "you allowed a search on visitlisboa.com", "you said no to opening
- * carris.pt", "skipped a click on carris.pt: no answer in time". The host is
- * left out when it is the site the line already names first.
+ * carris.pt", "skipped a click on carris.pt: no answer from you". The host is
+ * left out when it is the site the line already names first. A prompt left to
+ * run out is the person's step, said so: "no answer in time" read as the
+ * site's.
  */
 function approvalWords(approval: AnsweredApproval, namedHost: string | null): string {
   const host = approval.host && approval.host !== namedHost ? displayActivityHost(approval.host) : null;
@@ -960,7 +1007,7 @@ function approvalWords(approval: AnsweredApproval, namedHost: string | null): st
     case "denied":
       return `you said no to ${noun}`;
     default:
-      return `skipped ${noun}: no answer in time`;
+      return `skipped ${noun}: no answer from you`;
   }
 }
 
@@ -980,7 +1027,7 @@ function approvalsClause(answered: readonly AnsweredApproval[], namedHost: strin
     case "denied":
       return `you said no to ${same} steps`;
     default:
-      return `skipped ${same} steps: no answer in time`;
+      return `skipped ${same} steps: no answer from you`;
   }
 }
 
@@ -1405,6 +1452,7 @@ export function summarizeTurnActivity(
   // the turn moved past: a step still running from before it never names the
   // line again. A retry is not: the turn goes on after it.
   let newestSaveIndex = -1;
+  const searchedNothing = searchesThatSearchedNothing(threadMessages, stepJobIds);
 
   threadMessages.forEach((message, index) => {
     const type = (getMessageType(message) ?? "").trim().toLowerCase();
@@ -1417,6 +1465,9 @@ export function summarizeTurnActivity(
     if (kind) {
       newestOtherIndex = index;
       const key = stepKey(message, kind);
+      if (searchedNothing.has(key)) {
+        return;
+      }
       const step = turnStepFromMessage(message, stepJobIds) as TurnStep;
       const existing = stepIndexByKey.get(key);
       if (existing !== undefined) {

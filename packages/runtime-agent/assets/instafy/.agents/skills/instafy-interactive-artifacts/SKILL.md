@@ -10,6 +10,9 @@ routing_keywords: interactive, map, maps, tap through, as a page, on a page, int
 
 The page holds the detail; chat holds a short reply. One site per request.
 
+A message that asks for a page gets this chat's own page, in its own folder, also when another chat has made one on
+the subject: build it. "Made in another chat" (the space's pages) answers only a request to change that page.
+
 ## 1. Pick the builder
 
 Read the Skills index first. Installed skills, including skill packs that ship with the runtime, can build their
@@ -39,7 +42,10 @@ own kind of page.
   size), the main one first, never for a number in a name (a chip, a model, a version): under 5 options no row moves,
   the page names the option each puts first under its title ("Lowest price: Option B"), and a phone shows the first
   one's value on each row. Facts carry their trust: `checked 17 Oct on maker.com`, `€549 at Shop · seen 17 Oct`,
-  `checked 4 min ago`, `Estimate`, `Unknown`. A tip no page gave is plain text, never styled like a source line.
+  `checked 4 min ago`, `Estimate`, `Unknown`, each drawn by the starter's `site.trust` or `site.cite` from the fact's
+  `"viewer"` (how it was read), never typed. A tip no page gave is plain text, never styled like a source line.
+  A tool or step nobody ran (a planner whose form was never sent) gets a caption that links it by its name and says
+  "not run", with no day. A page says what it shows, never "I".
 - Options side by side: each value names the page it was read on and the day; one nobody found reads `Unknown` and
   why, as `instafy-comparing` says, never a blank or a dash. A note on the page never names the tools, searches or
   services you used. A value cites only a page that gives it: a count of
@@ -49,7 +55,9 @@ own kind of page.
   candidate nothing could be read for is still a row, with `Unknown` in each cell: a page of options is never empty
   ("No options yet") while a page you read named what to compare. An item whose own page wasn't opened is "not
   checked (its own page wasn't opened)" in the reply, and each of its unknown values has `"note": "its own page wasn't
-  opened"`.
+  opened"`. A value whose page you couldn't read is not checked: only its `"url"` (where to check) and
+  `"note": "its page couldn't be read"`, never a sentence about how that page is built. A value says only what its
+  page or search result says: what nobody read is "not checked", never "not stated in the page read".
 - Options asked for from what you already know, with nothing looked up: the compare starter with `"from": "memory"`,
   each value only its `"v"`, from your own knowledge, never from the space's other pages. No `src`, `url`, `date`,
   store or filter (`instafy bind check` fails them): the starter reads each value "<value>, not checked" and says
@@ -59,8 +67,10 @@ own kind of page.
   missing and why. Check with `instafy bind check <dir> --expect "<item>,<item>"` (it also lists blank values, values
   without their page or date, a source line with no link, and a filter applied without `site.byFilter`) and fix what
   it lists; a check that passes posts the card. A failing check never holds the card back: it names the card's
-  command. A site with no binder, such as a map a builder skill hosts: post the card first (step 3), then run that
-  skill's own check.
+  command. Only two findings hold it until they are fixed: files loaded from outside the page's folder, and a typed
+  "checked <date>" or "seen <date>": delete those words, never reword them (a day that is the page's own content
+  goes in a cell of its own). Until then the card's own command posts no card either. A site with no binder, such
+  as a map a builder skill hosts: post the card first (step 3), then run that skill's own check.
 - Facts come from pages you opened this turn, never from memory unless asked (above): the builder skill's source or
   fetch command when it has one, else `instafy-web-research` (`instafy-comparing` for prices and reviews per item)
   or Instafy's browser (`instafy-browser-automation`). Keep each fact's link and date.
@@ -78,13 +88,16 @@ own kind of page.
    the phone screenshot.
 3. Never post preview, tunnel or localhost URLs. A public link only when the user asks for one:
    `instafy-frontend-previews`.
-4. After an edit no new card is needed: once your change is saved, every open view of the page loads it again by
-   itself. If the server stopped, rerun the same `instafy preview open`.
+4. After any edit, check again. No new card is needed: once your change is saved, every open view of the page loads
+   it again by itself. If the server stopped, rerun the same `instafy preview open`.
 
 ## 4. Reply
 
-2-5 lines in the user's terms: the verdict, what the page lets them do and what is unverified. An `Assumed:` line only
-for a default you chose that the person didn't give (dates, a currency, which models), and none when there is none. A
-page they want to share says in one line who can open it (people in this space) and how to get a link anyone can open
-(ask for a public link), not as an assumption. The card speaks for itself: never point them to it or say it opened. No
-file paths, commands, "validation passed", "the provided read" or "updated for viewers".
+2-5 lines in the user's terms: the verdict, what the page lets them do and what is unverified. The first line says what
+the page has, on a comparison as `instafy bind check`'s last line counts it ("The page shows 1 of 9 values: …"), never
+something it lacks (prices, reviews, a route it doesn't show). Values whose page couldn't be read are named once, as not
+checked, with an offer to look in Instafy's browser. An `Assumed:` line only for a default you chose that the person
+didn't give (dates, a currency, which models), and none when there is none. A page they want to share says in one line
+who can open it (people in this space) and how to get a link anyone can open (ask for a public link), not as an
+assumption. The card speaks for itself: never point them to it or say it opened. No file paths, commands, "validation
+passed", "the provided read" or "updated for viewers".

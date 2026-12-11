@@ -1,6 +1,7 @@
-import { Fragment, useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import {
   Bookmark,
+  Cpu,
   Expand,
   Github,
   Group,
@@ -10,7 +11,6 @@ import {
   NavArrowLeft,
   NavArrowRight,
   OpenNewWindow,
-  Play,
   PlugTypeC,
   Plus,
   Safari,
@@ -33,27 +33,7 @@ import { AVAILABLE_FEATURED_CONNECTORS, type ProductConnector } from "./connecto
 
 type ComposerActionMenuView = "main" | "commands" | "connect";
 
-/**
- * An engine the next message can run on instead of the runtime's own, as its
- * feature module offers it (FrontendTurnEngineComposerOffer). The menu knows
- * nothing about the engine beyond what the row says.
- */
-export type ComposerTurnEngineRow = {
-  id: string;
-  icon: ReactNode;
-  title: string;
-  description: string;
-  hint: string | null;
-  testId: string;
-  /** Chosen for the next message. */
-  pending: boolean;
-  /** Why it cannot be chosen now; null when it can. */
-  disabledReason: string | null;
-  action: { label: string; testId: string; onPress: () => void } | null;
-};
-
 const NO_INSTALLED_SKILLS: ReadonlySet<string> = new Set();
-const NO_TURN_ENGINE_ROWS: readonly ComposerTurnEngineRow[] = [];
 
 function commandTestId(command: string): string {
   const normalized = command.replace(/^\//, "").replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "");
@@ -69,11 +49,10 @@ function ActionRow({
   testId,
   disabled = false,
   hoverTitle,
-  wrapTitle = false,
 }: {
   icon: ReactNode;
   title: string;
-  description?: ReactNode;
+  description?: string;
   onPress: () => void;
   end?: ReactNode;
   testId?: string;
@@ -83,8 +62,6 @@ function ActionRow({
    * even when the action itself is disabled.
    */
   hoverTitle?: string;
-  /** Wrap a long title rather than cutting it to one line. */
-  wrapTitle?: boolean;
 }) {
   const row = (
     <StudioMenuAction
@@ -93,7 +70,7 @@ function ActionRow({
       isDisabled={disabled}
       data-testid={testId}
     >
-      <MenuItemContent start={icon} end={end} description={description} wrapTitle={wrapTitle}>
+      <MenuItemContent start={icon} end={end} description={description}>
         {title}
       </MenuItemContent>
     </StudioMenuAction>
@@ -113,6 +90,7 @@ export function ComposerActionMenu({
   onImportGithubRepo,
   onSelectConnector,
   onBrowseConnectors,
+  onConnectAi,
   installedSkillNames = NO_INSTALLED_SKILLS,
   onInsertCommand,
   onQueueMessage,
@@ -133,8 +111,6 @@ export function ComposerActionMenu({
   triggerIconClassName,
   mutationDisabled = false,
   inviteActionLabel = "Invite teammates",
-  turnEngineRows = NO_TURN_ENGINE_ROWS,
-  onChooseTurnEngine,
 }: {
   disabled?: boolean;
   showBrowserAction?: boolean;
@@ -153,6 +129,10 @@ export function ComposerActionMenu({
   // prefills.
   onSelectConnector?: (connector: ProductConnector) => void;
   onBrowseConnectors?: () => void;
+  // "Connect an AI" closes the menu and opens the Add AI connection dialog, the
+  // one Your AI opens: a ChatGPT sign-in or an API key, each of which gets an
+  // agent of its own.
+  onConnectAi?: () => void;
   installedSkillNames?: ReadonlySet<string>;
   onInsertCommand: (command: string) => void;
   onQueueMessage?: () => void;
@@ -178,9 +158,6 @@ export function ComposerActionMenu({
   triggerIconClassName: string;
   mutationDisabled?: boolean;
   inviteActionLabel?: string;
-  /** Engines the next message can run on, beside "Ask AI for a new tab". */
-  turnEngineRows?: readonly ComposerTurnEngineRow[];
-  onChooseTurnEngine?: (engineId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<ComposerActionMenuView>("main");
@@ -421,6 +398,17 @@ export function ComposerActionMenu({
                 testId="composer-action-menu-connect"
               />
             ) : null}
+            {!mutationDisabled && onConnectAi ? (
+              <ActionRow
+                icon={<Cpu className="h-4 w-4" aria-hidden="true" />}
+                title="Connect an AI"
+                onPress={() => {
+                  closeMenu();
+                  onConnectAi();
+                }}
+                testId="composer-action-menu-add-ai"
+              />
+            ) : null}
             {!mutationDisabled && showBrowserAction ? (
               <ActionRow
                 icon={<Safari className="h-4 w-4" aria-hidden="true" />}
@@ -451,53 +439,6 @@ export function ComposerActionMenu({
                 testId="composer-action-menu-open-new-browser"
               />
             ) : null}
-            {!mutationDisabled && onChooseTurnEngine
-              ? turnEngineRows.map((row) => (
-                  <Fragment key={row.id}>
-                    <ActionRow
-                      icon={row.icon}
-                      title={row.title}
-                      description={
-                        row.disabledReason ? (
-                          row.disabledReason
-                        ) : (
-                          <>
-                            <span className="block">{row.description}</span>
-                            {row.hint ? <span className="mt-0.5 block">{row.hint}</span> : null}
-                          </>
-                        )
-                      }
-                      onPress={() => {
-                        closeMenu();
-                        onChooseTurnEngine(row.id);
-                      }}
-                      end={
-                        row.pending ? (
-                          <Badge tone="info" size="xs">
-                            Next
-                          </Badge>
-                        ) : null
-                      }
-                      disabled={Boolean(row.disabledReason)}
-                      hoverTitle={row.disabledReason ?? undefined}
-                      testId={row.testId}
-                      // "Claude Code for the next message" is cut short at the menu's width.
-                      wrapTitle
-                    />
-                    {row.disabledReason && row.action ? (
-                      <ActionRow
-                        icon={<Play className="h-4 w-4" aria-hidden="true" />}
-                        title={row.action.label}
-                        onPress={() => {
-                          closeMenu();
-                          row.action?.onPress();
-                        }}
-                        testId={row.action.testId}
-                      />
-                    ) : null}
-                  </Fragment>
-                ))
-              : null}
             {showInviteAction ? (
               <ActionRow
                 icon={<Group className="h-4 w-4" aria-hidden="true" />}

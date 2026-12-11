@@ -996,6 +996,165 @@ describe("an edit the runtime put back", () => {
   });
 });
 
+// A local test, Nov 17: the line read "Thinking…" through every search the AI
+// ran, since a search's step came only once it ended. The runtime now posts
+// the step as the search starts, with no words yet, and its end fills them in.
+describe("a web search", () => {
+  const started = (itemId: string) =>
+    step("web_search", WEB_SEARCH, { kind: "codex_web_search", itemId, status: "in_progress" });
+
+  it("reads Searching the web while it runs, never Thinking", () => {
+    const start = started("ws_1");
+    const running = summarize([command(WEB_READ), start], "running");
+    expect(running.live).toBe("Searching the web…");
+    const row = running.details.at(-1);
+    expect(row?.kind === "step" && [row.step.state, row.step.label]).toEqual(["running", "Searching the web"]);
+    // Its end fills the same step in.
+    const end = step("web_search", { ...WEB_SEARCH, count: 2 }, {
+      kind: "codex_web_search",
+      itemId: "ws_1",
+      query: "city museum hours · city museum tickets",
+    });
+    expect(summarize([command(WEB_READ), start, end], "running").live).toBe("Thinking…");
+    const done = summarize([start, end]);
+    expect(done.summary).toBe("Searched the web 2 times");
+    expect(done.details).toHaveLength(1);
+  });
+
+  // A call of the search tool that only opened or looked in a page, or whose
+  // every query was refused: the runtime ends the step it started `declined`,
+  // with no words and no label.
+  it("that searched nothing is no step", () => {
+    const start = started("ws_1");
+    const nothing = step("web_search", null, { kind: "codex_web_search", itemId: "ws_1", status: "declined" });
+    const after = summarize([start, nothing], "running");
+    expect(after.live).toBe("Thinking…");
+    expect(after.stepCount).toBe(0);
+    expect(summarize([start, nothing]).summary).toBeNull();
+    expect(summarize([start, nothing]).details).toEqual([]);
+    expect(summarize([start, nothing], "cancelled").summary).toBe("Stopped");
+    expect(summarize([command(WEB_READ), start, nothing]).summary).toBe("Read 6 pages");
+    // After a reload too, as the controller stores the turn's steps with its reply.
+    const reply: ChatMessage = {
+      id: "reply",
+      role: "assistant",
+      content: "The museum is open on Sunday.",
+      timestamp: 99,
+      metadata: {
+        source: "agent",
+        jobId: JOB,
+        outcome: "succeeded",
+        turnSteps: {
+          v: 1,
+          activities: [WEB_READ],
+          steps: [
+            { type: "command_execution", status: "completed", exitCode: 0, activity: 0 },
+            { type: "web_search", status: "declined" },
+          ],
+        },
+      },
+    };
+    const stored = summarize(readTurnStepsRecord(reply, JOB)!);
+    expect(stored.summary).toBe("Read 6 pages");
+    expect(stored.details).toHaveLength(1);
+  });
+
+  // Its request failed, which the runtime ends at once while the turn goes
+  // on, or its turn ended before it answered.
+  it("that never answered was tried", () => {
+    const start = started("ws_1");
+    const failed = step("web_search", WEB_SEARCH, { kind: "codex_web_search", itemId: "ws_1", status: "failed" });
+    expect(summarize([start, failed], "running").live).toBe("Thinking…");
+    expect(summarize([start, failed, command(WEB_READ)], "running").live).toBe("Thinking…");
+    expect(summarize([start, failed]).summary).toBe("Tried searching the web");
+    expect(summarize([start, failed, command(WEB_READ)]).summary).toBe("Read 6 pages");
+  });
+
+  // `instafy web search` that was sent and found nothing, or that no provider
+  // answered, exits 2: it was tried. A reference search after it that found
+  // results exits 0.
+  it("on the command line that found nothing is never one that searched", () => {
+    const nothing = command(WEB_SEARCH, { exitCode: 2, command: "bash -lc 'instafy web search \"city museum hours\" --json'" });
+    const reference = command(WEB_SEARCH, {
+      command: "bash -lc 'instafy web search \"city museum\" --chain reference-search --json'",
+    });
+    expect(summarize([nothing]).summary).toBe("Tried searching the web");
+    expect(summarize([nothing, reference]).summary).toBe("Searched the web");
+  });
+
+  // A local test, Nov 20: with no search key in the space, `instafy web
+  // search` sent nothing, and the turn read "Searching the web…" and then
+  // "Tried searching the web" for a search there was nothing to send to. The
+  // runtime now ends such a command `declined`, as it ends the AI's own search
+  // that searched nothing, and so does a command that was refused.
+  describe("on the command line that sent nothing", () => {
+    const searchCommand = "bash -lc 'instafy web search \"city museum hours\" --json'";
+    const call = (itemId: string, status: string, exitCode: number | null, activity: unknown = WEB_SEARCH) =>
+      step("command_execution", activity, { kind: "codex_command_execution", itemId, status, exitCode, command: searchCommand });
+
+    it("is no step", () => {
+      const start = call("call_1", "in_progress", null);
+      expect(summarize([start], "running").live).toBe("Searching the web…");
+      for (const exitCode of [3, 64, -1]) {
+        const nothing = call("call_1", "declined", exitCode);
+        const after = summarize([start, nothing], "running");
+        expect(after.live).toBe("Thinking…");
+        expect(after.stepCount).toBe(0);
+        expect(summarize([start, nothing]).summary).toBeNull();
+        expect(summarize([start, nothing]).details).toEqual([]);
+        expect(summarize([start, nothing], "cancelled").summary).toBe("Stopped");
+        expect(summarize([command(WEB_READ), start, nothing]).summary).toBe("Read 6 pages");
+      }
+      // A search after it that searched is the one the line counts, once.
+      const nothing = call("call_1", "declined", 3);
+      const own = step("web_search", WEB_SEARCH, { kind: "codex_web_search", itemId: "ws_1", query: "city museum hours" });
+      const both = summarize([start, nothing, own]);
+      expect(both.summary).toBe("Searched the web");
+      expect(both.details).toHaveLength(1);
+    });
+
+    it("is no step after a reload either", () => {
+      const reply: ChatMessage = {
+        id: "reply",
+        role: "assistant",
+        content: "I couldn't check today's hours.",
+        timestamp: 99,
+        metadata: {
+          source: "agent",
+          jobId: JOB,
+          outcome: "succeeded",
+          turnSteps: {
+            v: 1,
+            activities: [WEB_SEARCH, WEB_READ],
+            steps: [
+              { type: "command_execution", status: "declined", exitCode: 3, activity: 0 },
+              { type: "command_execution", status: "completed", exitCode: 0, activity: 1 },
+            ],
+          },
+        },
+      };
+      const stored = summarize(readTurnStepsRecord(reply, JOB)!);
+      expect(stored.summary).toBe("Read 6 pages");
+      expect(stored.details).toHaveLength(1);
+    });
+
+    it("stays a step when it names anything else, or is no search", () => {
+      // It also read a page: the step was tried, as before.
+      const alsoRead = { ...WEB_SEARCH, also: [entryOf(WEB_READ)] };
+      expect(summarize([call("call_2", "declined", 3, alsoRead)]).summary).toBe("Tried searching the web");
+      // Any other command that was refused reads as tried.
+      expect(summarize([call("call_3", "declined", -1, ADD_POINT)]).summary).toBe("Tried looking up places");
+      expect(summarize([call("call_4", "declined", -1, null)]).summary).toBe("Tried running a command");
+      // A label another job's message carries is no label of this turn's.
+      const foreign = call("call_5", "declined", 3);
+      (foreign.metadata as Record<string, unknown>).jobId = "another-job";
+      expect(summarize([foreign]).details).toHaveLength(1);
+      // An older runtime ends it with the command's own exit: tried, as it read.
+      expect(summarize([call("call_6", "failed", 3)]).summary).toBe("Tried searching the web");
+    });
+  });
+});
+
 // A turn whose only commands looked around the workspace (`pwd`, `rg --files`),
 // as the runtime marks them. A local test: two turns that only posted a browser
 // card read "Ran a command".
@@ -1765,7 +1924,7 @@ describe("answered browser prompts", () => {
     expect(summarize([opened, refusedSearch]).summary).toBe("Opened carris.pt · you said no to a search on visitlisboa.com");
     const expired = browserStep(BROWSER_BROWSE, { host: "visitlisboa.com", step: "click", approval: "expired" }, "failed");
     expect(summarize([opened, expired]).summary).toBe(
-      "Opened carris.pt · skipped a click on visitlisboa.com: no answer in time",
+      "Opened carris.pt · skipped a click on visitlisboa.com: no answer from you",
     );
     const site = browserStep(BROWSER_READ, { host: "carris.pt", pageKey: PAGE_B, step: "snapshot", approval: "once" });
     expect(summarize([opened, site]).summary).toBe("Opened 2 pages on carris.pt · you allowed the site");
@@ -1774,15 +1933,15 @@ describe("answered browser prompts", () => {
   });
 
   // A local test, Nov 8: an open whose prompt ran out read "Opened httpbin.org
-  // · skipped opening httpbin.org: no answer in time": the browser said so as
+  // · skipped opening httpbin.org: no answer from you": the browser said so as
   // its answer, so the step ended without an error.
   it("never count a step the person said no to, or left, also when it ended without an error", () => {
     const unanswered = browserStep(BROWSER_OPEN, { host: "httpbin.org", step: "navigate", approval: "expired" });
-    expect(summarize([unanswered]).summary).toBe("Skipped opening httpbin.org: no answer in time");
+    expect(summarize([unanswered]).summary).toBe("Skipped opening httpbin.org: no answer from you");
     const refused = browserStep(BROWSER_OPEN, { host: "httpbin.org", step: "navigate", approval: "denied" });
     expect(summarize([refused]).summary).toBe("You said no to opening httpbin.org");
     const opened = browserStep(BROWSER_OPEN, { host: "carris.pt", pageKey: PAGE_A, step: "navigate" });
-    expect(summarize([opened, unanswered]).summary).toBe("Opened carris.pt · skipped opening httpbin.org: no answer in time");
+    expect(summarize([opened, unanswered]).summary).toBe("Opened carris.pt · skipped opening httpbin.org: no answer from you");
     // Allowed, it counts as any open does.
     const allowed = browserStep(BROWSER_OPEN, { host: "httpbin.org", pageKey: PAGE_B, step: "navigate", approval: "once" });
     expect(summarize([allowed]).summary).toBe("Opened httpbin.org · you allowed opening httpbin.org");
@@ -1796,7 +1955,7 @@ describe("answered browser prompts", () => {
     expect(summarize([opened, google]).summary).toBe("Opened carris.pt · you said no to opening google.com");
     const unanswered = browserStep(BROWSER_SEARCH, { host: "visitlisboa.com", step: "search", approval: "expired" }, "failed");
     expect(summarize([opened, unanswered]).summary).toBe(
-      "Opened carris.pt · skipped a search on visitlisboa.com: no answer in time",
+      "Opened carris.pt · skipped a search on visitlisboa.com: no answer from you",
     );
     // A page that failed to load was not read either.
     const failedRead = browserStep(BROWSER_READ, { host: "carris.pt", pageKey: PAGE_B, step: "snapshot" }, "failed");
@@ -1865,6 +2024,22 @@ describe("answered browser prompts", () => {
       }],
     });
     expect(withStep.summary).toBe("Opened carris.pt, searched visitlisboa.com · you allowed a search on visitlisboa.com");
+  });
+
+  it("say a site's own search the person answered in this tab was a search before its step says so", () => {
+    const opened = browserStep(BROWSER_OPEN, { host: "carris.pt", pageKey: PAGE_A, step: "navigate" });
+    const activity = summarizeTurnActivity([opened], {
+      jobId: JOB,
+      phase: "completed",
+      approvals: [{
+        approvalId: "approval-1", outcome: "allowed", operation: "form-submit",
+        host: "visitlisboa.com", destinationHost: "visitlisboa.com", search: true,
+      }],
+    });
+    expect(activity.summary).toBe("Opened carris.pt · you allowed a search on visitlisboa.com");
+    expect(activity.details.at(-1)).toEqual({
+      kind: "approval", id: "approval:approval-1", text: "You allowed a search on visitlisboa.com",
+    });
   });
 });
 

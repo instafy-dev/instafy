@@ -168,11 +168,14 @@ pub(crate) struct FailedClaudeCodeTurn {
     pub(crate) prompt_id: Option<Uuid>,
     /// The job's payload: whose @octo ran the turn, and for whom.
     pub(crate) payload: JsonValue,
+    /// The Claude Code login the turn's lease took, which its failure
+    /// message names (docs/Local-Engine-Turns.md 11.19).
+    pub(crate) claude_code_login_id: Option<Uuid>,
 }
 
 impl FailedClaudeCodeTurn {
     /// The turn of a failed job's row, which carries `id, project_id, run_id,
-    /// conversation_id, session_id, prompt_id, payload`.
+    /// conversation_id, session_id, prompt_id, payload, claude_code_login_id`.
     pub(super) fn from_job_row(row: &tokio_postgres::Row) -> Self {
         Self {
             job_id: row.get("id"),
@@ -184,6 +187,7 @@ impl FailedClaudeCodeTurn {
             payload: row
                 .get::<_, tokio_postgres::types::Json<JsonValue>>("payload")
                 .0,
+            claude_code_login_id: row.get("claude_code_login_id"),
         }
     }
 }
@@ -1164,6 +1168,31 @@ fn is_a_persons_stop(options: &StopOptions) -> bool {
             .contains(&options.reason.as_deref().unwrap_or(options.source))
 }
 
+/// Whether a `/runtime/stop` rotates the runtime's token generation
+/// ([`super::revocation`]), so its agent cannot simply register it ready
+/// again: a person stopped their own private self-hosted runtime with their
+/// own sign-in, and it is stopped now or already was. The owner starts it
+/// again with a fresh mint. Not the agent's own stop, which a restart on the
+/// same token follows, not the service role's cleanup, and not a skipped
+/// stop. The reason is not consulted: any caller can send any reason.
+fn a_persons_stop_ends_its_tokens(
+    state: &AppState,
+    auth: &StopAuth,
+    runtime: &RuntimeDetails,
+    outcome: &StopOutcome,
+) -> bool {
+    matches!(auth, StopAuth::User(context) if crate::auth::require_user_session(context).is_ok())
+        && super::access::runtime_is_private_self_hosted(
+            state,
+            &runtime.provider,
+            &runtime.capabilities,
+        )
+        && matches!(
+            outcome.skip_reason.as_deref(),
+            None | Some("already_stopped")
+        )
+}
+
 /// What `/runtime/stop` and `/runtime/remove` tell open tabs once their stop
 /// has committed, before any provider release, which can take a minute. A
 /// person's stop ([`is_a_persons_stop`]) that stopped the runtime publishes
@@ -1627,6 +1656,10 @@ pub(crate) async fn runtime_stop(
         } else {
             let outcome =
                 perform_runtime_stop(&transaction, &runtime, stop_options.clone()).await?;
+            if a_persons_stop_ends_its_tokens(&state, &auth_context, &runtime, &outcome) {
+                super::revocation::rotate_runtime_token_generation(&transaction, &runtime.id)
+                    .await?;
+            }
             transaction.commit().await.map_err(|error| {
                 internal_error(format!("failed to commit runtime stop: {error}"))
             })?;
@@ -2329,6 +2362,15 @@ pub(crate) async fn runtime_remove(
             )
             .await
             .map_err(|error| internal_error(format!("failed to mark runtime removed: {error}")))?;
+        // A removed private runtime keeps no working token, whoever removed
+        // it: its agent cannot register it again, only a fresh mint can.
+        if super::access::runtime_is_private_self_hosted(
+            &state,
+            &runtime.provider,
+            &runtime.capabilities,
+        ) {
+            super::revocation::rotate_runtime_token_generation(&transaction, &runtime.id).await?;
+        }
 
         // Clear preference if it points to this runtime.
         state
@@ -2641,6 +2683,7 @@ pub(crate) async fn record_failed_claude_code_turn(
                 crate::claude_code_lane::stamp_failure(
                     map,
                     crate::claude_code_lane::MACHINE_STOPPED,
+                    turn.claude_code_login_id,
                 );
             }
             Some(
@@ -2670,10 +2713,13 @@ pub(crate) async fn record_failed_claude_code_turn(
     })
 }
 
-/// Fails the local-engine turns (crate::claude_code_lane) leased by or
-/// queued for `runtime` as `claude_code_machine_stopped`: such a turn runs
-/// once, on its person's own computer, so a stop never requeues or moves it.
-/// Only its job is failed here, in the stop's transaction, which holds the
+/// Fails the local-engine turns (crate::claude_code_lane) `runtime` leased, as
+/// many as it ran at once (11.23), as `claude_code_machine_stopped`: such a
+/// turn runs once, on its person's own
+/// computer, so a stop never requeues or moves it. Waiting ones have no pin
+/// and keep waiting for a computer of their person's (11.7); one still pinned
+/// to the stopped runtime, which version 2 never queues, is failed too. Only
+/// the job is failed here, in the stop's transaction, which holds the
 /// runtime's row; the rest is written once the stop has committed
 /// ([`FailedClaudeCodeTurn`]).
 async fn fail_claude_code_jobs_for_unavailable_runtime(
@@ -2703,7 +2749,7 @@ async fn fail_claude_code_jobs_for_unavailable_runtime(
                )
                and engine is not null
              returning id, project_id, run_id, conversation_id, session_id, prompt_id,
-                       payload",
+                       payload, claude_code_login_id",
             &[&runtime.id, &runtime.project_id, &message],
         )
         .await
@@ -3032,10 +3078,21 @@ pub(super) async fn resolve_jobs_for_unavailable_runtime(
                      active_input_ready_turn_id = null,
                      heartbeat_at = null,
                      target_runtime_id = null,
-                     payload = payload || jsonb_build_object(
-                         'requeuedAt', to_jsonb(now()),
-                         'requeuedReason', $3::text
-                     ),
+                     -- A turn that never started and still waits for an
+                     -- earlier agent's turn of its message was not
+                     -- interrupted (`message_turns`): it keeps waiting,
+                     -- unpinned and without a stamp of its own. The requeue
+                     -- expiry fails it only with a turn it waits for.
+                     payload = case
+                         when status = 'queued'
+                              and lease_attempts = 0
+                              and {waits_for_an_earlier_turn}
+                         then payload
+                         else payload || jsonb_build_object(
+                             'requeuedAt', to_jsonb(now()),
+                             'requeuedReason', $3::text
+                         )
+                     end,
                      updated_at = now()
                  where project_id = $2
                    and (
@@ -3044,7 +3101,9 @@ pub(super) async fn resolve_jobs_for_unavailable_runtime(
                    )
                    and {BROWSER_TRANSPORT_SQL} not in ('desktop-personal', 'shared')
                    and engine is null
-                 returning id"
+                 returning id",
+                waits_for_an_earlier_turn =
+                    crate::message_turns::waits_for_an_earlier_turn!("agent_jobs"),
             ),
             &[&runtime.id, &runtime.project_id, &requeue_reason],
         )

@@ -23,7 +23,7 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
 | From the send until the turn's first step | `Thinking…`, however long that takes: the turn waiting behind another, the model reasoning before its first step, the runtime retrying its request, and a turn Instafy resent by itself all read the same. Only while the space's machine has to start first (it stopped after five idle minutes, a deploy replaced it, or it never ran) does the line say `Starting…`, until the model begins (`resolveWorkspaceStarting`, `ChatRuntimeActivityContext`). The page knows that from its own machine status, so the word is right from the send, and the typing row shows from the press of Send, before the controller answers it with the turn's run (`dispatchingSince`, `isAssistantDispatching`): a send that may start no agent (a group chat's message the controller decides, a silent skill-mode evaluation, a terminal command) shows none until a run does |
 | Running a labelled step | its running label, for example `Looking up places…` (the newest running step wins; in a chain, its first command that is not quiet) |
 | Running an unlabelled command or tool | `Working…`; a file edit says `Editing files…` |
-| A runtime status is the newest thing | `Saving your changes…`, `Trying again…` (the runtime sending the turn's request again), until anything newer arrives. A retry for evidence the answer lacked (a look the routing step asked for) reads `Working…`, since nothing failed that the person saw. A dropped stream that Codex sends again by itself leaves no message: the line keeps its step, then says `Thinking…` as after any pause. A step still running from before the turn's save never names the line again; after a retry, it does |
+| A runtime status is the newest thing | `Saving your changes…`, `Trying again…` (the runtime sending the turn's request again), until anything newer arrives. A retry for evidence the answer lacked (a look the routing step asked for), or after a browser card that was refused before it was posted, reads `Working…`, since nothing failed that the person saw. A dropped stream that Codex sends again by itself leaves no message: the line keeps its step, then says `Thinking…` as after any pause. A step still running from before the turn's save never names the line again; after a retry, it does |
 | The model is working with no step running, after the turn's first step | `Thinking…` (never its reasoning titles or notes), once there has been no step for 3 seconds; until then the line keeps the step before it |
 | A request in the turn waits on the person viewing | `Waiting for you`, only for the person who can answer: a Shared Browser prompt of the turn's run ([Browser prompts](#browser-prompts)) |
 | Done | what it made leads (the latest outcome), then the two "what it did" groups that did most (pages, places, files; the later one when they tie): `Built the map, read 6 pages, looked up 14 places`. Pages opened and read read as one phrase, counted across their sites, so the line counts every site Details lists: a comparison's research that opened pages on frame.work, pcworld.com, phoronix.com and tomshardware.com and read two on pcmag.com reads `Opened 19 pages on 5 sites`, and one that opened two pages on frame.work and a review on phoronix.com reads `Opened 3 pages on 2 sites`, never some of the sites and nothing of the others. One site's opens and reads are one phrase too: `Opened 3 pages on frame.work`, never `read a page on frame.work, opened 2 pages`. A page read is a page the browser had open, so the phrase says opened when the turn opened any page, and pages only read say so: `Read 5 pages on 3 sites` (only words that end with the site, such as `opened {n} pages on {host}`, can say how many sites instead). When one other group did as much as the second one named, and the first place is clear, the line names both, in the order they ran: `Searched phoronix.com, searched pcworld.com, opened 4 pages on frame.work`; with more groups tied, the later one keeps the place. When the step that answered (the last group) is one of the two, it leads; otherwise the bigger leads. On one site the two read in the order they ran (`Searched visitlisboa.com, read 2 pages`); on another site the step that answered leads: `Searched carris.pt, opened 2 pages on metrolisboa.pt`. Only a step that ended counts: one still running when the turn ended found nothing yet, whatever its label's `when` says. Of a step's commands, only those its exit status is about count (its last command, and those joined to it with `&&`; see "Matching a command"): a step that read two sources before its last command worked never adds "read 2 sources". In a step that worked, a command of what the step did that ran in a loop, or beside a run of the same command its result is about, counts without a number: a map turn whose six places were pinned in one loop reads `Built the map, looked up places`, never as if it pinned one, and a step of two add-points is `Looked up places` in Details. The steps are read in the order they last changed (a step that started before another and ended after it is the later one), as the chat's thread holds them and as the controller stores them with the reply, so the line reads the same when the reply lands. Then, after ` · `, what the person answered to the turn's browser prompts. A turn that opened or stopped a preview names the later of the two, and a site stopped and opened again reads `Opened a preview`. The preview card already says a preview opened, so `Opened a preview` shows only when no other step of the turn finished; no card says a site stopped, so a turn that made nothing else leads with it: `Stopped the preview, edited a file`. A step that failed never counts; when nothing else is left to say, the line says what was tried: `Tried searching the web`. A look at the page a browser turn started on, before its first step that took the tab elsewhere, never leads: the tram follow-up reads `Opened metrolisboa.pt`, not `Read a page on visitlisboa.com, opened metrolisboa.pt`; only a turn that did nothing else names it |
@@ -109,49 +109,52 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   raw text behind Details keeps them all (`runFailurePresentation.ts`), except the proxy's own
   address that Codex adds to its diagnostic (", url: http://proxy:…"): an AI that didn't answer
   keeps its status and what the service said.
-- A local-engine turn ([Local-engine turns](Local-Engine-Turns.md)), one message its sender had
-  their own Claude Code carry out on their own computer, follows the same rule. Its words name
-  Claude Code in plain text as the program that ran the turn, never as something Instafy offers.
-  Its failure block has no "Manage AI" and no "Try again", a stopped one offers no Continue, and
-  Instafy never sends such a turn again by itself: only its sender gets "Send again with Claude
-  Code", in Instafy Desktop, which puts the message back in the composer with Claude Code chosen.
-  The sender's Details keep the raw text; everyone else's keep the steps but not the raw text,
-  which can name the sender's own Claude sign-in or plan. A failure block in these words needs the
-  controller's own mark on the message: a message a member records with the same `aiAccessMode`
-  reads as an ordinary failure, still with no "Try again". Notes the turn writes itself are never
-  lines added to its reply: once the turn is done they show as plain lines under the reply and its
-  files, whether Details is open or not, and they never show in Details or count toward the line.
-  - Until its first step, the line, and the typing row before it, read "Starting Claude Code on
-    this computer…" for its sender, "Starting Claude Code on {Name}'s computer…" for everyone
-    else, and "Starting Claude Code…" when the chat can't tell who sent it.
-  - Under Octo's name on the reply, its sender reads "Ran on your own Claude Code, on your
+- A local-engine turn ([Local-engine turns](Local-Engine-Turns.md)), a turn of an agent whose AI
+  its owner set to Claude Code, which their own Claude Code carries out on their own computer,
+  follows the same rule. Its words name Claude Code in plain text as the program that ran the
+  turn, never as something Instafy offers. Its failure block has no "Manage AI", offers "Try
+  again" as any failure does (the resend goes to the same agent, so to Claude Code again), and a
+  stopped one offers Continue as any stopped turn does; Instafy never sends such a turn again by
+  itself. Its person's Details keep the raw text; everyone else's keep the steps but not the raw
+  text, which can name that person's own Claude sign-in or plan. A failure block in these words
+  needs the controller's own mark on the message: a message a member records with the same
+  `aiAccessMode` reads as an ordinary failure. Notes the turn writes itself are never lines added
+  to its reply: once the turn is done they show as plain lines under the reply and its files,
+  whether Details is open or not, and they never show in Details or count toward the line.
+  - While no computer has taken it, the line, and the typing row before it, read "Waiting for
+    your computer…" for the turn's person, "Waiting for {Name}'s computer…" for everyone else,
+    and "Waiting for the sender's computer…" when the chat can't tell whose turn it is. While the
+    person's Claude plan's limit holds their turns, they read "Waiting for your Claude plan's
+    limit to reset at {time}…", in the reader's own clock. Under the person's own typing row, what
+    makes it run: in Instafy Desktop "Start this space on this computer to run it." with a Start
+    button, or "Set up Claude Code on this computer in Your AI to run it here."; anywhere else
+    "It runs when Instafy Desktop runs this space on your computer."
+  - Once a computer took it, until its first step, they read "Starting Claude Code on this
+    computer…" for its person, "Starting Claude Code on {Name}'s computer…" for everyone else,
+    and "Starting Claude Code…" when the chat can't tell whose turn it is.
+  - Under the agent's name on the reply, its person reads "Ran on your own Claude Code, on your
     computer", and everyone else reads "Ran on {Name}'s own Claude Code, on their computer".
     That line shows even when the reply's header is hidden, and never on a failed turn.
-  - A send the controller refuses writes no message, so only its sender reads why, in place of
-    the error row, and the text goes back in the composer with Claude Code still chosen:
-    - `claude_code_turn_not_allowed`: "Claude Code turns aren't on for your account yet."
-    - `claude_code_turn_not_person`: "Claude Code takes only a message you send yourself."
-    - `claude_code_turn_not_plain`: "Claude Code takes only a plain message to Octo, of at most
-      100,000 characters, without attachments or a command."
-    - `claude_code_conversation_granted`: "In this chat, Octo takes turns only from the person who
-      started the chat, so Claude Code can't run your message here."
-    - `claude_code_turn_active`: "You already have a Claude Code turn running. Send this when it
-      ends.", or, when the earlier turn's start window has passed, "Your last Claude Code turn
-      didn't start in time. Send this again in a few seconds."
-    - `claude_code_machine_busy`: "Your computer is busy with another turn. Send this when it's
-      done."
-    - `claude_code_runtime_not_ready`, by the refusal's reason: when the computer is connected but
-      its Claude Code can't take a turn (`capability_missing`, `capability_not_ready`), "Claude
-      Code on this computer isn't ready to take turns. Check it in Your AI, then send your message
-      again."; for any other reason, "Your computer isn't connected to this space. Open this space
-      in Instafy Desktop, then send your message again."
-    - `dispatch_lane_busy`, for a send that chose Claude Code: "Octo is still working on another
-      message in this chat. Send this when it's done."
-    - any other `claude_code_*` code: "Claude Code couldn't take this message."
+  - A send the controller refuses because a turn it would start runs on Claude Code writes no
+    message, so only its sender reads why, in place of the error row, and the text goes back in
+    the composer:
+    - `claude_code_turn_not_allowed`: "Claude Code turns aren't on for your account. Choose
+      another AI for this agent in Your AI."
+    - `claude_code_turn_unsupported`, by its reason: `browser`, "Claude Code can't use Instafy's
+      browser. Ask an agent that uses another AI."; `team_plan`, "Claude Code agents can't take
+      part in a team plan yet."; `attachments`, "Claude Code can't take attachments yet. Send
+      your message without them."; `command`, "Claude Code reads a message that starts with / as
+      its own command, so it wasn't sent. Start your message another way."; `empty`, "There's
+      nothing to send."; `too_long`, "Claude Code takes messages of at most 100,000
+      characters."; `execution_mode`, "Claude Code can't take a turn that waits for your
+      approval."; `write_scope`, "Claude Code can't be held to part of the space's files while
+      other agents write, so it can't take this turn. Send it the message on its own."
+    - any other reason, or any other `claude_code_*` code: "Claude Code couldn't take this
+      message."
   - A Steer into the running turn (`claude_code_turn_takes_no_input`) tells whoever tried it:
     "This Claude Code turn can't take more words while it runs. Queue your message instead."
   - A failed turn reads "Claude Code couldn't finish this turn on {Name}'s computer." for everyone
-    but its sender, who reads the sentence for its code:
+    but its person, who reads the sentence for its code:
     - `not_signed_in`: "Claude Code isn't signed in on this computer. Open a terminal, run claude
       and sign in, then send your message again." On a Claude Code newer than the versions
       Instafy has checked, it adds "If you're signed in, this newer Claude Code may no longer let
@@ -180,9 +183,6 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
     - `crashed`: "Claude Code stopped unexpectedly, so this turn ended."
     - `unexpected_configuration`: "Claude Code started with settings Instafy didn't ask for, so
       Instafy stopped this turn."
-    - `project_config`: "This space's folder on this computer holds Claude Code files, so Claude
-      Code turns from Instafy can't run here. Move the files that Details names out of the
-      folder, then send your message again."
     - `unsafe_import`: "A CLAUDE.md, CLAUDE.local.md or AGENTS.md file in this space's folder
       brings in files that aren't part of the space, so Claude Code turns from Instafy can't run
       here."
@@ -192,15 +192,13 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
       "Instafy couldn't check this space's folder on this computer, so Claude Code didn't start."
     - `claude_code_machine_stopped`: "Instafy Desktop stopped on your computer while Claude Code
       was working, so the turn ended. Send it again to run it."
-    - `start_by_passed`: "This Claude Code turn didn't start in time, so it won't run. Send it
-      again."
     - `run_once_interrupted`: "This Claude Code turn stopped because Instafy on your computer
       stopped, and it won't run again. Send it again to start over."
     - anything else: "Claude Code stopped with an error.", with the failure's own first line after
       it only when that line passes the rule above.
 
     Copy message and Copy conversation carry the sentence the row shows whoever copies it: a
-    teammate's copy says only that it couldn't finish, never the sender's own sentence.
+    teammate's copy says only that it couldn't finish, never its person's own sentence.
   - Its notes, which everyone in the chat reads under the reply once the turn is done:
     - "Claude Code skipped N steps that need your OK, since nobody can give it here. You can allow
       them in your own Claude Code settings." The turn still succeeds.
@@ -297,22 +295,34 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
 - Cards (secrets, connections, action and preview cards, team plans) stay in the turn's default
   view, under the reply: what the turn says comes first, then what it made or asks for, also for a
   card the turn posted before it was done with its site. While the reply is written, its draft
-  grows in the reply's place, above the cards, in the turn's own row. A turn whose browser step
+  grows in the reply's place, above the cards, in the turn's own row. When the runtime asks for
+  the answer again (a retry), the answer shown stays until the retry's first words replace it
+  there; it is not taken away first. Only an answer the runtime found untrue goes as its retry
+  begins: words written for a browser card it refused, or a list of files that were never
+  written. And a first answer written before a command or a lookup its turn must run is not
+  drafted at all, so no retry changes it in front of the person. A turn whose browser step
   ended its run on the approval lane (a step the person said no to or left, or a page waiting for
-  their input) shows no draft: the runtime replies with its own sentence ("You said no, so that
-  step didn't happen, and nothing from it was sent. Tell Octo what to try instead."), never the
-  model's words before it. The file
+  their input) shows no draft until its reply lands: the runtime settles that reply, with its
+  own sentence for a prompt left to run out ("Your OK didn't come in time, so I didn't do that
+  step. Send a message when you're ready and I'll ask again."), or, after a no in a turn with
+  no build after it, the turn's own words alone, which say once that nothing was sent and ask
+  what to try instead, as the step asked them to. The file
   changes stay under the reply and its cards. Run traces keep their full view.
 - Octo is not asked for replies the person could send next, and none is shown or sent for them:
   Enter in an empty composer sends nothing, and the composer's own completion, when the person
   turned it on, is its only ghost text. A thread started before this still holds the instruction
   to end a plain-text reply with them on its own line (2-3 quoted replies joined by ` · `), so that
   line leaves the reply and is kept nowhere (`without_offered_replies_line`, `jobs/mod.rs`).
-- A turn whose only action is a browser card posts the card and no reply of its own
-  (`post_only_the_card`, `jobs/mod.rs`): the card says where the browser goes, and the browser turn
-  says what it found. An empty reply shows nothing and notifies nobody. The browser rule tells Octo
-  so, and that a reply that does show beside a card never says a page opened before a browser tool
-  saw it, or what the browser will submit, send or buy.
+- A turn whose only action is a browser card that Studio opens by itself (every address it opens
+  is one the person's messages or Octo's earlier replies show) posts the card and no reply of its
+  own (`post_only_the_card`, `jobs/mod.rs`): the card says where the browser goes, and the browser
+  turn says what it found. An empty reply shows nothing and notifies nobody. A card that waits for
+  the person, such as one for a page Octo found itself, keeps the turn's reply above it: what it
+  found, what it didn't, and what the card opens. The runtime reads a card's hosts as Studio does,
+  a page's file name (`…/connections.html`) and a query's value included, from one list of cases
+  both are tested against (`card_hosts_fixtures.json`). The browser rule tells Octo which, and that a
+  reply that does show beside a card never says a page opened before a browser tool saw it, or what
+  the browser will submit, send or buy.
 - A command on its own in the conversation is one row: its label (or "Ran a command"), its
   state and a chevron that shows the command and its output.
 - The typing row that shows before the turn's own line, or under a newer message while a turn
@@ -391,6 +401,41 @@ failed save, and a turn whose Stop came after its model was done, keep the Undo 
 agent, as does a file the space's history leaves out (tmp, dependencies), which stays as it is.
 "Ask the agent to undo it" sends a message in the person's name that names the change by its time,
 never by an id.
+
+The chat's next turn does not save such a change with its own. A save takes whole files, so a turn
+that changed a file still holding a stopped turn's unsaved change used to save both, and nothing
+said so. Now a turn that may save first puts back each unsaved change of a turn the person stopped
+and has not asked for again, before it changes anything and as that change's own Undo would
+(`jobs/stopped_change.rs`): through the origin in its own process, under the same locks, only while
+each file still holds what the stopped turn left, and never a change whose files that turn found
+already changed. What the files held is kept on an `undone` recovery ref, so History lists it under
+Unsaved work, and the machine reloads and pictures those files' sites. The turn's runtime then
+tells the controller (`POST /agent/stopped/put-back`), which takes it only from the runtime that
+holds that turn's job and records the line an Undo leaves, in other words: "The change from “…”
+was stopped before it was saved, so it was taken back before the next change". So the stopped row
+reads Undone in every Studio, with no Undo left to press, and this turn and later ones read that
+the files no longer hold the change. This happens after the turn's routing step, which reads the
+message as it was sent. A browser turn, a read-only turn and a turn on the person's own Claude Code
+put nothing back.
+
+A change that can't be put back stays in the folder: the person changed one of its files since, the
+stopped turn found one already changed, or the person asked to go on with it (Continue under the
+Stop). When the turn's save then takes a file that still held it, the turn's reply carries a
+`stopped-turn/saved-later` artifact that names the stopped row and those files. Once a save has
+taken every file that row still shows, it reads "Saved later" in place of "Not saved" ("Stopped
+before these changes were saved. A later change saved what was left of them with its own."), its
+Review changes stays, and its Undo says a later turn changed the file and offers to ask the agent.
+Unless the person asked to go on with the change, the reply also ends with one sentence: "This also
+saved what was left of the change that was stopped earlier (“…”)." The quote is the person's own
+words, without the lines the controller adds for what they attached. A save takes the file as the
+turn left it, and the turn may have changed or removed part of the stopped change, so both promise
+only what was left of it.
+
+A turn the person asked to undo that very change (the row's "Ask the agent to undo it", whose
+message names the row) says in its own reply what became of it: its save adds no sentence, and its
+artifact marks the change `undoAsked`, which the row does not read. Either way the artifact is the
+last word about those files: nothing of the stopped change in them is unsaved any more, so later
+turns put nothing of it back and say nothing of it, whatever changes those files next.
 
 Undo under a saved change saves a new version that reverses it, on the space's own origin. Once
 that version is saved, the card says so and the chat's history gets its line (below); then the
@@ -617,11 +662,13 @@ in it counts.
 
 A search the AI runs with its own web search (OpenAI's, which Codex calls with its search tool: a
 person's own ChatGPT login, or Instafy AI where the proxy searches for it) is one search step,
-which shows once the search ends: "searched the web" on the turn's line, or "searched the web 3
+which shows as the search starts, so the line reads "Searching the web…" while it runs, never
+"Thinking…". Once it ends it says "searched the web" on the turn's line, or "searched the web 3
 times" for a step that searched three queries at once. It shares its label with `instafy web
 search`, so a turn that used both says so once, counted. Codex names a search's words only when it
-ends, so no step shows while a search runs, and the line reads "Thinking…". runtime-agent makes the
-step from Codex's search event (`codex.rs`, `web_search_step`): a `web_search` item with the words
+ends: the step's start names only its call, and its end fills in the words and the pages.
+runtime-agent makes the step from Codex's search events (`codex.rs`, `web_search_step`, and
+`extract_codex_messages`): at the end, a `web_search` item with the words
 searched for (`query`, the queries joined with ` · `, and each of them in `queries`), and `pages`,
 the pages the search returned, each an http(s) address of a public site and its title on one line.
 An address with a user name, a port of its own, an IP address or a machine on a local network is
@@ -629,19 +676,58 @@ left out, and so is everything else of the search: what it wrote, snippets, and 
 tool. Details shows the words on the step's row and the pages behind its chevron, linked to each
 page.
 
-Only a search is a step. Opening a page or finding text in one with the search tool, and its
-other commands, end with no words and no pages, so no step shows for them: the proxy runs only
-searches for Instafy AI, so such a call may have run nothing. A search's start names only its
-call, for the run log's timings, and a search the provider refused never ends, so no step shows
-for it either.
+Only a search is a step. A call's start does not say what it does, so every call of the search
+tool reads "Searching the web…" while it runs. Opening a page or finding text in one with the
+search tool, and its other commands, end with no words and no pages: the proxy runs only searches
+for Instafy AI, so such a call may have run nothing. The runtime ends the step of a call that
+searched nothing `declined`, with no words and no label, and Studio shows no step for it: no row in
+Details, nothing on the line, never "tried".
 
-Whose words the step shows depends on who searched. A person's own ChatGPT login searches the words
-the AI wrote, as they are, so those are the step's. For Instafy AI the proxy's search bridge says
+A search whose request failed (the provider or the proxy answered with an error, or the request
+never reached them) gets no end from Codex: its tool returns the error, which a release build of
+Codex only logs, answering the call "aborted" for the model, and the turn goes on (a debug build
+stops the turn instead). So the runtime's wrapper of the search tool (`managed_web_search.rs`,
+`EndedSearch`, on every run, a person's own login too) ends the step that call's start posted, with
+no words, before it returns the error: as a search that was tried ("Tried searching the web") when
+the call asked to search, else as a call that searched nothing. A search still open when its turn
+ends (an error, an abort, or the turn's end) ends as one that was tried too, so it never reads
+"Searching the web…" on through a retry's run, nor "Didn't finish searching the web" after a turn
+that ended.
+
+`instafy web search` exits 0 only when it found results. A search that was sent and found nothing,
+or that no provider answered, exits 2: that step was tried, so the line never says "searched the
+web" for it, and a search after it that found results is the one the line counts.
+
+A call of the command that sent nothing is no step, as a call of the AI's own search that searched
+nothing is none. With no search key in the space (`no_provider`), or with the turn's searches used
+up, the command exits 3, and a call it refused (bad options, a refused query, a link-only site)
+exits 64. The runtime ends such a step `declined` when the one thing it names in the step is one
+`instafy web search` and that command is the last thing the step runs, alone, so the step's exit
+status is its own (`activity_labels.rs`, `search_command_sent_nothing`: from the step's argv and its
+exit code, never its output). A command Codex itself refused arrives `declined` already. Studio
+shows no step for a `declined` command whose only label is the web search: the line reads
+"Searching the web…" while the call runs, as for any call of the command, and then nothing of it,
+never "Tried searching the web" for a search there was nothing to send to. A step that also names
+something else (a page read in the same script), or whose exit may be another command's, reads as
+before: a command after the search (`instafy web search … > r.json && jq … r.json` exits 3 when jq
+can't read its filter), or one beside it in a pipeline.
+
+Whose words the step shows depends on who searched. For Instafy AI the proxy's search bridge says
 which queries it searched, as it sent them (`searched_queries` in the answer's `results`, which
 Codex never gives the model; see the proxy README), and the step shows those and counts them: it
-takes e-mail addresses and long numbers out of a query, does not send one that looks like a key, a
-repeat or more than 4, and runs no image or other command. A query it did not search, or whose
-search failed, is not shown, and a call it searched nothing for is no step.
+takes e-mail addresses, account numbers and long numbers out of a query, does not send one that
+looks like a key, a repeat or more than 4, and runs no image or other command. A query it did not
+search, or whose search failed, is not shown, and a call it searched nothing for is no step.
+
+A person's own ChatGPT login searches the words the AI wrote, as they are, on the person's own
+plan, and nothing on the way says which it searched. Those words can carry what the AI took from
+the conversation or the workspace, so the step shows them only as the bridge's query rules would
+have sent them (runtime-agent `search_query.rs`, held against the same cases as the proxy's): an
+e-mail address, an account number or a number of 9 or more digits is taken out, and words that
+look like a key or a password, are longer than 200 characters or have nothing left are not shown.
+The pages answered the words as they were searched, and a page found by an e-mail address can name
+its owner, so when the rules took anything out of a search's words or held any of them back, its
+step lists no pages. A search none of whose words pass is no step.
 
 An Instafy AI message runs at most 2 searches in all, or 8 when the person asks for deeper
 research, whichever of its jobs runs them: a team plan's lead and workers, and the build after the
@@ -686,7 +772,12 @@ runs, then "Searched visitlisboa.com, read 2 pages" in the turn's line.
   the step then sends one update that names the site ("Opening {host}"). A path on the tab's
   own site names the site of the page the tab is on. A refused address
   never reads "Opening {host}" while its step runs; the step's end names the site as before,
-  so Details still read "Tried opening {host}". The browser on the person's device says
+  so Details still read "Tried opening {host}". Typing with submit, or Enter, reads as browsing
+  when it starts, since only the browser knows whether it sends the site's own search: as the
+  step acts (after the person's yes, when it asked) the controller marks its action in the log
+  `"step": "search"` when its prompt asked as a search, or when it went without a prompt as the
+  site's own search, and the step then sends one update that reads "Searching {host}" on its
+  own site. The browser on the person's device says
   nothing before its answer, so there the step takes the host from the address Octo asked for
   when it starts. Any other step, and a step
   whose result names no page, uses the last host the turn's browser steps named. A step the
@@ -721,7 +812,8 @@ runs, then "Searched visitlisboa.com, read 2 pages" in the turn's line.
   |---|---|---|---|
   | `navigate`, `open_tab` | Opening {host} | opened {host} / opened {n} pages on {host} / opened pages on {host} | content |
   | `snapshot` | Reading {host} | read a page on {host} / read {n} pages on {host} / read pages on {host} | content |
-  | `search` (typing with submit, or Enter, in a search field) | Searching {host} | searched {host} / searched {host} {n} times / searched {host} | content |
+  | `search` (typing with submit, or Enter, in a search field; while it runs, from the browser's mark in its action log) | Searching {host} | searched {host} / searched {host} {n} times / searched {host} | content |
+  | `type` into the site's own search box, not sent yet (the reading it targets lists the field as a `search` field, the `searchbox` role, or a field in the page's search area) | Searching {host} | typed a search on {host} (Details only) | quiet |
   | `type`, `choose` (and a click that checks a box or a radio button) | Filling in a form on {host} | filled in a form on {host} (Details only) | quiet |
   | `submit`, `click`, `press`, `scroll`, `tabs`, `status` | Browsing {host} | browsed {host} (Details only) | quiet |
   | a step refused as the person's: `consent`, `sign_in`, `upload`, `reveal_secret`, `sensitive` | Accepting cookies on {host}, Signing in on {host}, Choosing a file on {host}, Showing a password or key on {host}, Entering private details on {host} | none: it never happens (Details: "Tried accepting cookies on {host}") | quiet |
@@ -782,12 +874,24 @@ activity line, to the person who started the run only, and the line says `Waitin
 - **The row** (`BrowserApprovalRow.tsx`) names the step in one sentence: `Octo wants to use
   {host}.` (or `to open {page}.` when the site prompt names the page it loads), `to open {page}.`,
   `to click “{label}” on {host}.`, `to type into “{label}” on {host}.`, `to send the form
-  “{label}” on {host}.`, `to press Enter on “{label}” on {host}.` and `to press {key} on {host}.`,
+  “{label}” on {host}.`, `to press Enter on “{label}” on {host}.`, `to press {key} on {host}.`
+  and `to search {host}.`,
   plus `It goes to {site}.` when the step sends a form to another site (a form, or a step whose
   sentence lists what it sends), and `It may go to {site}.` for any other step bound to another
   site: a link, or a choice in a form (Space on a toggle, a click on a box), which the runtime binds
   to the form's address though only the page's own script would send it. A step that stays on the
-  site says nothing of where it goes. The browser view's sheet asks in this same sentence. `{label}` is the runtime's
+  site says nothing of where it goes. `to search {host}.` is a site's own search: typing with
+  submit, or Enter, in a field the browser's policy puts in its search category, whose form makes
+  it a search by its structure (a GET of the page's own origin that the browser sends on Enter,
+  everything else it sends read in full, none of it key-like, and no export or sign-out address),
+  whose label the runtime leads with `Search this site` in place of a category. It names no
+  field, and a form that sends anything else of the person's (another field, a ticked box) still
+  says what it sends. A box with no form, a form that cannot be read in full, one that sends a
+  key-like value or makes an export or sign-out address, and a form that posts or goes to another
+  site, whatever its words say ("Find…"), ask as before, by their own names. The runtime leads a
+  form step's label of the page's own words that would show as that title, however they are
+  spaced, with `Change something`. Only the words change: such a search asks exactly when it
+  did. The browser view's sheet asks in this same sentence. `{label}` is the runtime's
   already-masked name of the control, cut at 40 characters: the page's own words appear only
   here, where the person needs them to decide, never in the line. The runtime leads its label
   with the step's category (`Delete, cancel or sign out: Delete account`); the row quotes only
@@ -819,14 +923,18 @@ activity line, to the person who started the run only, and the line says `Waitin
   |---|---|
   | allowed | `you allowed a search on visitlisboa.com` |
   | said no | `you said no to a search on visitlisboa.com` |
-  | no answer | `skipped a search on visitlisboa.com: no answer in time` |
+  | no answer | `skipped a search on visitlisboa.com: no answer from you` |
 
   The noun comes from the step's own `activity` (`step` and `approval`), so it reads the same
   after a reload: `a search`, `a form`, `a click`, `typing`, `choosing an option`, `a key press`,
   `opening {host}`, or
   the site itself (`the site` when the line already names it). The host is left out when the line
   already names it first: `Searched visitlisboa.com, read 2 pages · you allowed a search`.
-  Several answers read as the latest one counted: `you allowed 2 steps`. When no step carries an
+  Several answers read as the latest one counted: `you allowed 2 steps`. Only the step whose
+  prompt the person answered carries their answer: a no, or a prompt left to run out, ends the
+  browser for the turn, and the calls the turn makes after it are marked as ended at an earlier
+  call (`terminalConsent.endedEarlier`), fail, and carry none, so one Deny reads `you said no to
+  a search`, never `you said no to 3 steps`. When no step carries an
   answer (an older runtime), the prompts answered in this tab stand in, named by their
   operation.
 

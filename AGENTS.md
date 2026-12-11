@@ -17,14 +17,14 @@ release signing and deployment configuration do not belong here.
   Runtimes and browser clients should receive only the minimum scoped data they need.
 - All model traffic goes through the configured Instafy proxy. Do not call model providers
   directly from the browser or runtime agent. The one exception is a local-engine turn
-  ([docs/Local-Engine-Turns.md](docs/Local-Engine-Turns.md)): for one turn that a person starts
-  from their own message and chooses Claude Code for, runtime-agent on that person's own
-  computer starts their own signed-in, unmodified `claude`, and only that program's own
-  traffic leaves, under the sign-in the person made in it, for Anthropic or for the cloud
-  provider or gateway that sign-in uses. Instafy never reads, stores, refreshes, forwards or
-  proxies that sign-in, sets no `ANTHROPIC_*` or `CLAUDE_*` variable for it but the person's
-  own `CLAUDE_CONFIG_DIR`, gives it no Instafy token or project secret, sends it nothing but the
-  person's own message, and sends no other model traffic around the proxy. Claude Code's own
+  ([docs/Local-Engine-Turns.md](docs/Local-Engine-Turns.md)): a turn of an agent whose owner
+  chose Claude Code as its AI, which runtime-agent on that owner's own computer carries out by
+  starting their own signed-in, unmodified `claude`, and only that program's own traffic
+  leaves, under the sign-in the person made in it, for Anthropic or for the cloud provider or
+  gateway that sign-in uses. Instafy never reads, stores, refreshes, forwards or proxies that
+  sign-in, sets no `ANTHROPIC_*` or `CLAUDE_*` variable for it but the person's own
+  `CLAUDE_CONFIG_DIR`, gives it no Instafy token or project secret, sends it nothing but the
+  turn's own text, and sends no other model traffic around the proxy. Claude Code's own
   permission settings, not runtime-agent's folder containment, bound what its tools do. Do not
   widen this exception.
 
@@ -41,10 +41,10 @@ release signing and deployment configuration do not belong here.
 - Never accept, store, refresh, forward or deliver a Claude sign-in. The controller refuses
   Claude sign-in material in credentials and project secrets (`claude_material.rs`): `sk-ant-`
   values other than Claude API and Admin API keys, `claudeAiOauth` bodies and the secret name
-  `CLAUDE_CODE_OAUTH_TOKEN`; do not add a path around that refusal. A local-engine turn
-  starts only from its person's own message to their own computer, runs once in the
-  foreground, and never from an automation, plan, resend, queue, goal wake-up or hand-back:
-  keep every dispatch path behind `claude_code_lane::check_sender` and `claude_code_lane::admit`.
+  `CLAUDE_CODE_OAUTH_TOKEN`; do not add a path around that refusal. A local-engine turn runs
+  only for its agent's owner, on a computer that owner runs and set up, never for anyone else:
+  keep every dispatch path's Claude Code targets behind `claude_code_lane::check_target` and the
+  lease's owner clause.
 - Constrain filesystem operations to the active project root, reject traversal and symlink
   escapes, and preserve the existing permission checks.
 - Treat public pull requests as untrusted. Public CI must use hosted runners and must not
@@ -177,6 +177,11 @@ its credentials, decide production rollout policy or bypass the exact-commit man
   application state.
 - Keep integrations optional and capability-driven rather than embedding a single deployment
   pipeline into core conversation or workspace APIs.
+- `packages/frontend/src/mobile/ota/` (tests included) and `packages/ota-contracts/` are the mobile
+  updater, together with the lines in `packages/frontend/src/main.tsx` and `src/router.tsx` that
+  reference it. A web-only OTA bundle must carry the same updater source as the native build it is
+  sent to, so change them only when the change is meant to ship with a new native build, and never
+  as part of a refactor. See [OTA packaging boundary](docs/Capacitor.md#ota-packaging-boundary).
 
 ## Before submitting
 

@@ -3,10 +3,12 @@
 //!
 //! The process starts with no shell, one argv element per item, in the space's folder, with the
 //! prompt on stdin followed by EOF (3.5) and nothing in argv but flags. Its environment is built
-//! from scratch: the launch snapshot's allowlist, the values Desktop granted, a `PATH` built from
-//! values captured at startup, and `ENABLE_CLAUDEAI_MCP_SERVERS=false`. Nothing else crosses,
-//! however the process environment looks by then: granted secrets of other jobs, the proxy key,
-//! `CONTROLLER_ACCESS_TOKEN`, a changed `HOME`, or anything `$CODEX_HOME/.env` loaded.
+//! from scratch for one of the person's Claude Code logins (11.19): the launch snapshot's
+//! allowlist, that login's folder as `CLAUDE_CONFIG_DIR` (none for Claude Code's usual folder),
+//! the values Desktop granted every login, a `PATH` built from values captured at startup, and
+//! `ENABLE_CLAUDEAI_MCP_SERVERS=false`. Nothing else crosses, however the process environment
+//! looks by then: granted secrets of other jobs, the proxy key, `CONTROLLER_ACCESS_TOKEN`, a
+//! changed `HOME`, another `CLAUDE_CONFIG_DIR`, or anything `$CODEX_HOME/.env` loaded.
 
 use std::ffi::OsString;
 use std::io;
@@ -17,7 +19,9 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::{ChildStdin, Command};
 use uuid::Uuid;
 
-use super::{CheckedLaunch, LaunchGrant, ReadyLane};
+use super::events::LaneFailure;
+use super::job::not_ready_failure;
+use super::{CONFIG_DIR_KEY, CheckedLaunch, CheckedLogin, ExecutionMode, LaunchGrant, ReadyLane};
 
 /// The one value Instafy sets (3.4). Documented by Claude Code: it only stops claude.ai
 /// connectors from loading, and does not depend on `--strict-mcp-config`.
@@ -26,18 +30,25 @@ pub const ENABLE_CLAUDEAI_MCP_SERVERS: &str = "ENABLE_CLAUDEAI_MCP_SERVERS";
 /// The strict MCP configuration: no server (3.3, D7).
 pub const EMPTY_MCP_CONFIG: &str = r#"{"mcpServers":{}}"#;
 
-/// The argv after the program (3.3). `--no-bare` only when `--help` lists it, `--resume` only
-/// with a session id the lane loader returned. Never `--bare`, `--dangerously-skip-permissions`,
-/// another permission mode, a system prompt, tool lists, `--add-dir`, `--settings`, `--model`,
-/// `--max-turns`, `--continue`, `--fork-session` or a prompt.
-pub fn lane_argv(no_bare: bool, mcp_config: &Path, resume: Option<Uuid>) -> Vec<OsString> {
+/// The argv after the program (3.3). The permission mode is the turn's
+/// ([`ExecutionMode::permission_mode`]): `acceptEdits` to apply, `plan` to plan only (11.12).
+/// `--no-bare` only when `--help` lists it, `--resume` only with a session id the lane loader
+/// returned. Never `--bare`, `--dangerously-skip-permissions`, another permission mode, a system
+/// prompt, tool lists, `--add-dir`, `--settings`, `--model`, `--max-turns`, `--continue`,
+/// `--fork-session` or a prompt.
+pub fn lane_argv(
+    no_bare: bool,
+    mcp_config: &Path,
+    mode: ExecutionMode,
+    resume: Option<Uuid>,
+) -> Vec<OsString> {
     let mut argv: Vec<OsString> = [
         "--print",
         "--output-format",
         "stream-json",
         "--verbose",
         "--permission-mode",
-        "acceptEdits",
+        mode.permission_mode(),
         "--permission-prompts",
         "none",
         "--setting-sources",
@@ -60,18 +71,33 @@ pub fn lane_argv(no_bare: bool, mcp_config: &Path, resume: Option<Uuid>) -> Vec<
     argv
 }
 
-/// Every variable the child gets, in a fixed order (3.4): the snapshot's allowlisted values,
-/// the granted D26 values that passed their checks, `PATH` and
-/// `ENABLE_CLAUDEAI_MCP_SERVERS=false`. `CLAUDE_CONFIG_DIR` is the only `CLAUDE_*` name it can
-/// hold, and only with the person's granted value.
-pub fn lane_environment(grant: &LaunchGrant, launch: &CheckedLaunch) -> Vec<(OsString, OsString)> {
+/// Every variable the child of a turn or probe on `login` gets, in a fixed order (3.4, 11.19):
+/// the snapshot's allowlisted values, the login's folder as `CLAUDE_CONFIG_DIR` (nothing for
+/// Claude Code's usual folder), the granted D26 values every login shares that passed their
+/// checks, `PATH` and `ENABLE_CLAUDEAI_MCP_SERVERS=false`. Logins differ in `CLAUDE_CONFIG_DIR`
+/// alone. It is the only `CLAUDE_*` name the child can hold, and only with the person's granted
+/// folder: never one from `INSTAFY_CLAUDE_CODE_ENV_JSON`, the process environment or another
+/// login.
+pub fn lane_environment(
+    grant: &LaunchGrant,
+    launch: &CheckedLaunch,
+    login: &CheckedLogin,
+) -> Vec<(OsString, OsString)> {
     let mut environment: Vec<(OsString, OsString)> = grant
         .snapshot()
         .values()
         .iter()
-        .chain(launch.granted_env())
         .map(|(name, value)| (OsString::from(name), value.clone()))
         .collect();
+    if let Some(folder) = login.config_dir() {
+        environment.push((CONFIG_DIR_KEY.into(), folder.as_os_str().to_owned()));
+    }
+    environment.extend(
+        launch
+            .granted_env()
+            .iter()
+            .map(|(name, value)| (OsString::from(name), value.clone())),
+    );
     environment.push(("PATH".into(), lane_path(grant, launch)));
     environment.push((ENABLE_CLAUDEAI_MCP_SERVERS.into(), "false".into()));
     environment
@@ -131,13 +157,15 @@ impl McpConfigFile {
 }
 
 /// The turn's `claude` process, unspawned (3.3, 3.6): the checked target the probe ran, the
-/// exact argv, a cleared environment holding only [`lane_environment`], the space's folder as
-/// working directory, piped stdio and `kill_on_drop`. It stays in runtime-agent's own process
-/// group, which Desktop signals and proves gone as a unit, so there is no `process_group(0)`.
+/// exact argv for the turn's mode, a cleared environment holding only [`lane_environment`] of the
+/// login the probe checked, the space's folder as working directory, piped stdio and
+/// `kill_on_drop`. It stays in runtime-agent's own process group, which Desktop signals and
+/// proves gone as a unit, so there is no `process_group(0)`.
 pub fn turn_command(
     grant: &LaunchGrant,
     ready: &ReadyLane,
     mcp_config: &McpConfigFile,
+    mode: ExecutionMode,
     resume: Option<Uuid>,
     folder: &Path,
 ) -> Command {
@@ -146,16 +174,58 @@ pub fn turn_command(
         .args(lane_argv(
             ready.help().lists_no_bare(),
             mcp_config.path(),
+            mode,
             resume,
         ))
         .env_clear()
-        .envs(lane_environment(grant, ready.launch()))
+        .envs(lane_environment(grant, ready.launch(), ready.login()))
         .current_dir(folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     command
+}
+
+/// A turn's second start (11.9): when `claude`, started with `--resume`, reported its session
+/// missing before its first `init`, the same command without `--resume` starts the turn again,
+/// in a new session, but only once the grant's checks, and its login's folder's, pass again, as
+/// before every spawn (3.2, 11.19).
+pub struct StartAgain<'a> {
+    pub grant: &'a LaunchGrant,
+    /// The turn's probe, whose checked binary and login the first start ran.
+    pub ready: &'a ReadyLane,
+    pub mcp_config: &'a McpConfigFile,
+    pub mode: ExecutionMode,
+    pub folder: &'a Path,
+}
+
+impl StartAgain<'_> {
+    /// The second start's command, the first one's without `--resume`, once the grant's checks
+    /// pass again on the binary the turn's probe vetted, and the login's folder passes its own.
+    /// Otherwise why it may not start: the checks' reason, as a turn's probe gives it, or a binary
+    /// that changed since the probe, which no probe vetted.
+    pub fn command(&self) -> Result<Command, LaneFailure> {
+        let checked = self.grant.check().map_err(not_ready_failure)?;
+        self.grant
+            .recheck_login(self.ready.login())
+            .map_err(not_ready_failure)?;
+        if checked.identity() != self.ready.launch().identity() {
+            return Err(LaneFailure {
+                code: None,
+                message: "Claude Code changed on this computer as this turn started, so it didn't start again in a new session.".to_string(),
+                resets_at: None,
+            });
+        }
+        Ok(turn_command(
+            self.grant,
+            self.ready,
+            self.mcp_config,
+            self.mode,
+            None,
+            self.folder,
+        ))
+    }
 }
 
 /// Writes the prompt, exactly the UTF-8 bytes of the person's recorded message, then closes
@@ -208,42 +278,51 @@ mod tests {
             .collect()
     }
 
+    /// The argv of each mode (3.3, 11.12): the same flags, but for the permission mode, which is
+    /// `acceptEdits` to apply and Claude Code's own `plan` to plan only.
     #[test]
-    fn the_argv_is_exactly_that_of_3_3() {
+    fn the_argv_is_exactly_that_of_3_3_in_either_mode() {
         let mcp_config = Path::new("/private/tmp/instafy-claude-code-mcp-x/mcp.json");
-        assert_eq!(
-            strings(&lane_argv(false, mcp_config, None)),
-            [
-                "--print",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--permission-mode",
-                "acceptEdits",
-                "--permission-prompts",
-                "none",
-                "--setting-sources",
-                "user",
-                "--strict-mcp-config",
-                "--mcp-config",
-                "/private/tmp/instafy-claude-code-mcp-x/mcp.json",
-                "--include-partial-messages",
-            ]
-        );
-        let session = Uuid::new_v4();
-        let resumed = strings(&lane_argv(true, mcp_config, Some(session)));
-        assert_eq!(
-            resumed[14..],
-            [
-                "--no-bare".to_string(),
-                "--resume".to_string(),
-                session.to_string()
-            ]
-        );
-        assert_eq!(
-            strings(&lane_argv(true, mcp_config, None))[14..],
-            ["--no-bare"]
-        );
+        for (mode, permission_mode) in [
+            (ExecutionMode::Apply, "acceptEdits"),
+            (ExecutionMode::PlanOnly, "plan"),
+        ] {
+            assert_eq!(
+                strings(&lane_argv(false, mcp_config, mode, None)),
+                [
+                    "--print",
+                    "--output-format",
+                    "stream-json",
+                    "--verbose",
+                    "--permission-mode",
+                    permission_mode,
+                    "--permission-prompts",
+                    "none",
+                    "--setting-sources",
+                    "user",
+                    "--strict-mcp-config",
+                    "--mcp-config",
+                    "/private/tmp/instafy-claude-code-mcp-x/mcp.json",
+                    "--include-partial-messages",
+                ],
+                "{mode:?}"
+            );
+            let session = Uuid::new_v4();
+            let resumed = strings(&lane_argv(true, mcp_config, mode, Some(session)));
+            assert_eq!(resumed[5], permission_mode);
+            assert_eq!(
+                resumed[14..],
+                [
+                    "--no-bare".to_string(),
+                    "--resume".to_string(),
+                    session.to_string()
+                ]
+            );
+            assert_eq!(
+                strings(&lane_argv(true, mcp_config, mode, None))[14..],
+                ["--no-bare"]
+            );
+        }
     }
 
     #[test]
@@ -269,28 +348,34 @@ mod tests {
         ];
         let mcp_config = Path::new("/private/tmp/instafy-claude-code-mcp-x/mcp.json");
         for no_bare in [false, true] {
-            for resume in [None, Some(Uuid::new_v4())] {
-                let argv = strings(&lane_argv(no_bare, mcp_config, resume));
-                let mut args = argv.iter();
-                while let Some(arg) = args.next() {
-                    assert!(arg.starts_with("--"), "{arg} is not a flag in {argv:?}");
-                    assert!(
-                        !FORBIDDEN.contains(&arg.as_str())
-                            && !arg.contains("system-prompt")
-                            && !arg.starts_with("--permission-mode="),
-                        "{arg} is never passed"
-                    );
-                    if FLAGS_WITH_VALUES.contains(&arg.as_str()) {
-                        let value = args.next().expect("a flag value");
-                        assert!(!FORBIDDEN.contains(&value.as_str()), "{value}");
+            for mode in [ExecutionMode::Apply, ExecutionMode::PlanOnly] {
+                for resume in [None, Some(Uuid::new_v4())] {
+                    let argv = strings(&lane_argv(no_bare, mcp_config, mode, resume));
+                    let mut args = argv.iter();
+                    while let Some(arg) = args.next() {
+                        assert!(arg.starts_with("--"), "{arg} is not a flag in {argv:?}");
+                        assert!(
+                            !FORBIDDEN.contains(&arg.as_str())
+                                && !arg.contains("system-prompt")
+                                && !arg.starts_with("--permission-mode="),
+                            "{arg} is never passed"
+                        );
+                        if FLAGS_WITH_VALUES.contains(&arg.as_str()) {
+                            let value = args.next().expect("a flag value");
+                            assert!(!FORBIDDEN.contains(&value.as_str()), "{value}");
+                            if arg == "--permission-mode" {
+                                // Only the two modes a lane turn runs in (11.12).
+                                assert!(["acceptEdits", "plan"].contains(&value.as_str()));
+                            }
+                        }
                     }
+                    assert_eq!(
+                        argv.iter()
+                            .filter(|arg| *arg == "--permission-mode")
+                            .count(),
+                        1
+                    );
                 }
-                assert_eq!(
-                    argv.iter()
-                        .filter(|arg| *arg == "--permission-mode")
-                        .count(),
-                    1
-                );
             }
         }
     }
@@ -303,9 +388,13 @@ mod tests {
         path.to_path_buf()
     }
 
+    /// Each login's child gets the same environment but for `CLAUDE_CONFIG_DIR` (3.4, 11.19):
+    /// its own folder, or none at all for Claude Code's usual folder, and never the one
+    /// `INSTAFY_CLAUDE_CODE_ENV_JSON` names.
     #[cfg(unix)]
     #[test]
-    fn the_environment_is_the_allowlist_the_granted_values_path_and_one_constant() {
+    fn the_environment_is_the_allowlist_the_logins_folder_the_granted_values_path_and_one_constant()
+    {
         let temp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(temp.path()).unwrap();
         let bin = folder(&root.join("bin"), 0o755);
@@ -313,6 +402,8 @@ mod tests {
         let in_workspace = folder(&workspace.join("space/node_modules/.bin"), 0o755);
         let writable = folder(&root.join("writable"), 0o777);
         let tmp = folder(&root.join("tmp"), 0o700);
+        let work_folder = folder(&root.join("home/.claude-work"), 0o700);
+        let (work, usual) = (Uuid::new_v4(), Uuid::new_v4());
         let snapshot = LaunchEnvSnapshot::from_lookup(|key| {
             let value = match key {
                 "HOME" => "/home/person".to_string(),
@@ -340,8 +431,16 @@ mod tests {
             ),
             user_id: Some(Uuid::new_v4().to_string().into()),
             env_json: Some(
-                r#"{"HTTPS_PROXY": "http://proxy.example:3128", "NO_PROXY": "localhost", "ANTHROPIC_BASE_URL": "http://gateway.example"}"#
+                r#"{"HTTPS_PROXY": "http://proxy.example:3128", "NO_PROXY": "localhost", "ANTHROPIC_BASE_URL": "http://gateway.example", "CLAUDE_CONFIG_DIR": "/elsewhere/.claude"}"#
                     .into(),
+            ),
+            logins_json: Some(
+                serde_json::json!([
+                    { "id": work, "configDir": work_folder },
+                    { "id": usual, "configDir": null },
+                ])
+                .to_string()
+                .into(),
             ),
         };
         let grant = LaunchGrant::parse(
@@ -363,20 +462,31 @@ mod tests {
             granted_env: grant.granted_env().to_vec(),
         };
         let expected_path = format!("{}:/usr/bin:/bin", bin.display());
-        let expected: Vec<(OsString, OsString)> = [
-            ("HOME", "/home/person"),
-            ("USER", "person"),
-            ("LANG", "en_US.UTF-8"),
-            ("TMPDIR", tmp.to_str().unwrap()),
-            ("HTTPS_PROXY", "http://proxy.example:3128"),
-            ("NO_PROXY", "localhost"),
-            ("PATH", expected_path.as_str()),
-            ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
-        ]
-        .into_iter()
-        .map(|(name, value)| (name.into(), value.into()))
-        .collect();
-        assert_eq!(lane_environment(&grant, &launch), expected);
+        let expected = |config_dir: Option<&str>| -> Vec<(OsString, OsString)> {
+            [
+                ("HOME", Some("/home/person")),
+                ("USER", Some("person")),
+                ("LANG", Some("en_US.UTF-8")),
+                ("TMPDIR", tmp.to_str()),
+                ("CLAUDE_CONFIG_DIR", config_dir),
+                ("HTTPS_PROXY", Some("http://proxy.example:3128")),
+                ("NO_PROXY", Some("localhost")),
+                ("PATH", Some(expected_path.as_str())),
+                ("ENABLE_CLAUDEAI_MCP_SERVERS", Some("false")),
+            ]
+            .into_iter()
+            .filter_map(|(name, value)| Some((name.into(), value?.into())))
+            .collect()
+        };
+        let checked = |login: Uuid| grant.check_login(grant.login(login).unwrap()).unwrap();
+        assert_eq!(
+            lane_environment(&grant, &launch, &checked(work)),
+            expected(work_folder.to_str())
+        );
+        assert_eq!(
+            lane_environment(&grant, &launch, &checked(usual)),
+            expected(None)
+        );
     }
 
     #[cfg(unix)]
@@ -392,6 +502,9 @@ mod tests {
                 RawLaunchGrant {
                     bin: Some("/usr/local/bin/claude".into()),
                     user_id: Some(Uuid::new_v4().to_string().into()),
+                    logins_json: Some(
+                        format!(r#"[{{"id": "{}", "configDir": null}}]"#, Uuid::new_v4()).into(),
+                    ),
                     ..RawLaunchGrant::default()
                 },
                 LaunchEnvSnapshot::from_lookup(|key| {

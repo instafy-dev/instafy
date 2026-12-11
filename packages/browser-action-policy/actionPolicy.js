@@ -39,17 +39,19 @@
  *
  * unnamedControlName(hints) names a control the page left unnamed from its
  * own hints (tooltip attribute, image text, icon name, the short text right
- * beside it, position), so a prompt never reads "button 5". Hosts mask it
- * like any other control name.
+ * beside it, the first words of its row or card, position), so a prompt never
+ * reads "button 5", and the alike controls of a list read apart ("+ beside
+ * “Adult”"). Hosts mask it like any other control name.
  *
  * controlNameRulesInPage() runs inside the page (a host sends its source):
  * the text a control shows, without what never draws (scripts, styles, an
  * svg's metadata, title or defs, hidden parts), and for a list (a select or
  * a listbox) its chosen option, never all of them; and the short text right
- * beside an unnamed control. stepLabels names a list by its own label, or by
- * that chosen option when it has none. isPlaceholderName(text) is true for text that
- * names nothing, such as a bare media type ("image/svg+xml") a page or an
- * svg's metadata leaves where a name would be.
+ * beside an unnamed control and the first words of its row or card.
+ * stepLabels names a list by its own label, or by that chosen option when it
+ * has none. isPlaceholderName(text) is true for text that names nothing, such
+ * as a bare media type ("image/svg+xml") a page or an svg's metadata leaves
+ * where a name would be.
  *
  * isFreeSiteSearch(target, pageUrl, submittedEntries) is the stricter test a
  * host applies before it lets Enter in a site's own search box go without a
@@ -74,7 +76,7 @@
     root.__instafyBrowserActionPolicy = api;
   }
 })(typeof globalThis === "object" ? globalThis : null, function browserActionPolicyFactory(redaction) {
-  if (!redaction || typeof redaction.CREDENTIAL_CONTEXT_SOURCE !== "string") {
+  if (!redaction || typeof redaction.CREDENTIAL_CONTEXT_SOURCE !== "string" || typeof redaction.CODE_WORD_SOURCE !== "string") {
     throw new Error("The browser action policy needs the redaction module.");
   }
 
@@ -411,6 +413,21 @@
   ]);
   const VALUE_INPUT_TYPES = new Set(["range", "number", "radio", "checkbox", "date", "time", "datetime-local", "month", "week", "color"]);
   const NAVIGATION_AREAS = ["nav", "menu", "menubar", "tree", "tablist"];
+  // The words at the end of a name that only say where it opens: "in a new
+  // tab" or "(opens in a new window)", in English and German. Their "new" and
+  // "neuen" are no commit words (withoutNewTabWords). They read a name whose
+  // spaces cleanText made single, with no run of repeated characters for a
+  // match to retry from, and what they leave is trimmed one character at a
+  // time (withoutSeparators).
+  const OPENS_NEW_TAB = new RegExp(
+    `(?<![\\p{L}\\p{N}])\\(?(?:${[
+      "(?:opens?\\s)?in\\s(?:a\\s)?new\\s(?:tab|window)",
+      "(?:öffnet\\s(?:sich\\s)?)?in\\s(?:einem\\s)?neuen\\s(?:tab|fenster)(?:\\söffnen)?",
+      "(?:öffnet\\s(?:sich\\s)?)?in\\sneuem\\s(?:tab|fenster)(?:\\söffnen)?",
+    ].join("|")})\\)?[.!]?$`,
+    "iu",
+  );
+  const SEPARATORS = new Set([" ", ",", ":", ";", "\u2013", "\u2014", "-"]);
 
   // Risky addresses are judged by the address only.
   const RISKY_SIGN_OUT = /^(?:log-?out|sign-?out|sign_out|log_out|abmelden|unsubscribe|abbestellen|austragen|newsletter-abmelden)$/i;
@@ -725,6 +742,32 @@
     return !label && TOGGLE_ICON.test(cleanText(target.iconHint));
   }
 
+  // The name without the words at its end that only say where it opens:
+  // "Open Winter Market in a new tab" is "Open Winter Market", and "Programme
+  // (opens in a new window)" is "Programme".
+  function withoutNewTabWords(name) {
+    const text = cleanText(name);
+    return OPENS_NEW_TAB.test(text) ? withoutSeparators(text.replace(OPENS_NEW_TAB, "")) : text;
+  }
+
+  // The text without the spaces, commas, colons and dashes at its ends, one
+  // character at a time.
+  function withoutSeparators(text) {
+    let start = 0;
+    let end = text.length;
+    while (start < end && SEPARATORS.has(text[start])) start += 1;
+    while (end > start && SEPARATORS.has(text[end - 1])) end -= 1;
+    return text.slice(start, end);
+  }
+
+  // Whether the control sits in a form, by any of the facts a host gives of
+  // one: its form's owner, name or address, its submit labels or fields.
+  function inForm(target) {
+    return Boolean(cleanText(target.formOwnerIdentity) || cleanText(target.formActionText) ||
+      cleanText(target.formActionUrl) || cleanText(target.formSubmitLabels) || target.formSubmits === true ||
+      Number(target.formFieldCount || 0) > 0);
+  }
+
   function controlKind(hints) {
     const tag = lower(hints.tag);
     const role = lower(hints.role);
@@ -744,8 +787,16 @@
    * A short name for a control the page left unnamed, built from the page's
    * own hints: a tooltip attribute or described-by text, an image's alt text
    * or an svg title, a generic noun for its icon, and where it sits ("top
-   * right"). Never field values or nearby page text. An image text that is
-   * an address or an email address is replaced by the icon noun.
+   * right"), or, in a row or a card, the first words of that row or card
+   * ("button beside “Adult”"), so the alike controls of a list are told
+   * apart. A control whose own name is only marks (`marks`: "+", "−", "×")
+   * is named by them, told apart the same way ("+ beside “Adult”"). With
+   * no row's words, the heading of the card it sits in (`card`) tells it
+   * apart instead ("button in “Entree museum”"). Never field values. An
+   * image text that is an address or an email address is replaced by the
+   * icon noun, and words beside it or in its row that are one, hold a value
+   * the redaction rules mask or are longer than 40 characters are not used,
+   * nor a card's heading longer than 60.
    */
   function unnamedControlName(hints) {
     const source = hints && typeof hints === "object" ? hints : {};
@@ -755,19 +806,39 @@
     const placed = (base) => (where ? `${base} ${where}` : base);
     const tooltip = short(source.tooltip) || short(source.describedBy);
     if (tooltip) return tooltip;
+    // Words of the page around it, quoted as where it sits, never as its own
+    // name: the short text right beside it ("button next to “Idioma”"), and
+    // the first words of its row or card. Whole or not at all: a key's first
+    // 40 characters are no value the redaction rules know. Never words that
+    // are an address, or that hold a value the redaction rules mask (a key, a
+    // code): the page's text masks one by the words around it ("Deploy
+    // key"), which a name quoting it does not carry.
+    const words = (value, max = 40) => {
+      const text = nameText(value);
+      return text && Array.from(text).length <= max && /\p{L}/u.test(text) &&
+        !/@|:\/\/|^www\./i.test(text) && !looksKeyLike(text) ? text : "";
+    };
+    const nearby = words(source.nearby);
+    const row = words(source.row);
+    const card = row ? "" : words(source.card, 60);
+    const marks = short(source.marks, 8);
+    if (marks && !/[\p{L}\p{N}]/u.test(marks)) {
+      if (nearby) return `${marks} next to \u201c${nearby}\u201d`;
+      if (row) return `${marks} beside \u201c${row}\u201d`;
+      return card ? `${marks} in \u201c${card}\u201d` : marks;
+    }
+    const beside = (base) => (row
+      ? `${base} beside \u201c${row}\u201d`
+      : card ? `${base} in \u201c${card}\u201d` : placed(base));
     const image = short(source.image);
-    if (image && !/@|:\/\/|^www\./i.test(image)) return placed(`${image} ${kind}`);
+    if (image && !/@|:\/\/|^www\./i.test(image)) return beside(`${image} ${kind}`);
     const hint = cleanText(source.iconHint);
     const noun = hint ? (ICON_NOUNS.find(([, pattern]) => pattern.test(hint)) || [null])[0] : null;
     if (noun === "profile") return placed(`${source.hasImage === true ? "profile picture" : "account"} ${kind}`);
-    if (noun) return placed(`${noun} ${kind}`);
-    // The short text right beside it, quoted as what it sits next to, never
-    // as its own name ("button next to “Idioma”").
-    const nearby = short(source.nearby, 40);
-    if (nearby && /\p{L}/u.test(nearby) && !/@|:\/\/|^www\./i.test(nearby)) {
-      return placed(`${kind} next to \u201c${nearby}\u201d`);
-    }
-    return placed(`unnamed ${kind}`);
+    if (noun) return beside(`${noun} ${kind}`);
+    if (nearby) return placed(`${kind} next to \u201c${nearby}\u201d`);
+    if (row) return `${kind} beside \u201c${row}\u201d`;
+    return card ? `${kind} in \u201c${card}\u201d` : placed(`unnamed ${kind}`);
   }
 
   // Runs inside the page: it uses nothing from this file's scope, so a host
@@ -858,7 +929,180 @@
       own = clean(own, 200);
       return fits(own) ? own : "";
     };
-    return { shownTextOf, nearbyTextOf };
+    // The first words of the row or card an unnamed control sits in, so the
+    // alike controls of a list are told apart (a ticket shop's "+" beside
+    // "Adult" and beside "Child"): in the nearest element around it that
+    // shows words outside any control, the first of them in reading order,
+    // when that element is small (a row or a card, not the page). Never a
+    // control's own words, nor a field's value. At most `max` characters,
+    // cut between words, never inside one: empty when there are none, or
+    // when the first is longer (a key whose first 40 characters were read
+    // as a row's words, while the page's text masked the key).
+    const ROW_MAX_CHARS = 400;
+    const rowTextOf = (element, max = 40) => {
+      if (!isElement(element)) return "";
+      const firstWords = (container) => {
+        let found = "";
+        let visited = 0;
+        const walk = (node) => {
+          if (found || visited > MAX_NODES) return;
+          visited += 1;
+          if (node.nodeType === 3) {
+            const text = clean(node.nodeValue || "", 200);
+            if (/\p{L}/u.test(text)) found = text;
+            return;
+          }
+          if (!isElement(node) || node === element) return;
+          if (node.namespaceURI === SVG) {
+            if (!SVG_TEXT.has(node.localName)) return;
+          } else if (NEVER_DRAWN.has(String(node.tagName).toUpperCase())) {
+            return;
+          }
+          // A field's words are its value, whatever draws it.
+          const editable = node.isContentEditable === true ||
+            String(node.getAttribute("contenteditable") ?? "false").trim().toLowerCase() !== "false";
+          if (hidden(node) || node.matches(CONTROL) || editable) return;
+          for (const child of node.childNodes) walk(child);
+        };
+        for (const child of container.childNodes) walk(child);
+        return found;
+      };
+      const doc = element.ownerDocument;
+      for (let node = element.parentElement, depth = 0; node && depth < 8; node = node.parentElement, depth += 1) {
+        if (node === doc.body || node === doc.documentElement) return "";
+        if (shownTextOf(node, ROW_MAX_CHARS + 1).length > ROW_MAX_CHARS) return "";
+        const words = firstWords(node);
+        if (!words) continue;
+        if (words.length <= max) return words;
+        const end = words.slice(0, max + 1).lastIndexOf(" ");
+        return end > 0 ? words.slice(0, end) : "";
+      }
+      return "";
+    };
+    // The heading of the card an unnamed control sits in ("Entree museum"),
+    // for a card whose first words name nothing the reading can use: one
+    // larger than a row, one whose words sit across a shadow root (a card
+    // drawn by a web component, or a button inside one), or one whose first
+    // words are no words at all. It is the one heading (h2 to h6, or a
+    // heading role below level one) of the nearest element around the
+    // control, in the tree as it is drawn (through slots and open shadow
+    // roots), that holds any: none when that element holds more than one (a
+    // list of cards) or is as big as a page part. Never a heading inside the
+    // control, a hidden one, or the page's own title. At most `max`
+    // characters, cut between words.
+    const CARD_MAX_CHARS = 2_000;
+    const MAX_CARD_NODES = 2_000;
+    const flatParentOf = (node) => {
+      if (!node) return null;
+      if (node.assignedSlot) return node.assignedSlot;
+      if (node.parentElement) return node.parentElement;
+      const root = node.parentNode;
+      return root && root.nodeType === 11 && isElement(root.host) ? root.host : null;
+    };
+    const isHeading = (node) => {
+      if (/^H[2-6]$/.test(String(node.tagName).toUpperCase())) return true;
+      const role = String(node.getAttribute("role") || "").trim().toLowerCase().split(/\s+/)[0];
+      return role === "heading" && String(node.getAttribute("aria-level") || "").trim() !== "1";
+    };
+    // The shown headings in `container`, as drawn, outside `element`: at
+    // most two, enough to tell one from many.
+    const headingsIn = (container, element) => {
+      const found = [];
+      let visited = 0;
+      const walk = (node) => {
+        if (found.length > 1 || visited > MAX_CARD_NODES || !isElement(node) || node === element) return;
+        visited += 1;
+        if (node.namespaceURI === SVG || NEVER_DRAWN.has(String(node.tagName).toUpperCase()) || hidden(node)) return;
+        if (isHeading(node)) {
+          found.push(node);
+          return;
+        }
+        if (node.shadowRoot) for (const child of node.shadowRoot.children) walk(child);
+        for (const child of node.children) walk(child);
+      };
+      if (container.shadowRoot) for (const child of container.shadowRoot.children) walk(child);
+      for (const child of container.children) walk(child);
+      return found;
+    };
+    // A heading's words, read as drawn: slotted words too, and of an icon
+    // inside it only the text an svg draws, never its metadata, title or
+    // description ("image/svg+xml").
+    const headingWordsOf = (heading, max) => {
+      let text = "";
+      let visited = 0;
+      const walk = (node) => {
+        if (visited > MAX_NODES || text.length > max * 4) return;
+        visited += 1;
+        if (node.nodeType === 3) {
+          text += node.nodeValue || "";
+          return;
+        }
+        if (!isElement(node)) return;
+        if (node.namespaceURI === SVG) {
+          if (!SVG_TEXT.has(node.localName)) return;
+        } else if (NEVER_DRAWN.has(String(node.tagName).toUpperCase())) {
+          return;
+        }
+        if (hidden(node)) return;
+        if (String(node.localName).toLowerCase() === "slot" && typeof node.assignedNodes === "function") {
+          const assigned = node.assignedNodes({ flatten: true });
+          if (assigned.length) {
+            for (const child of assigned) walk(child);
+            return;
+          }
+        }
+        const children = node.shadowRoot ? node.shadowRoot.childNodes : node.childNodes;
+        for (const child of children) walk(child);
+      };
+      walk(heading);
+      return clean(text, max * 4);
+    };
+    // `pass`, when given, is a Map that one pass over a page shares between
+    // the controls it names (a reading, made in one go while the page stands
+    // still): what each element around them answers, too big for a card or
+    // the headings it holds, is worked out once. A seat map's hundreds of
+    // unnamed seats each walked the same parts of the page again, and its
+    // reading took twice as long.
+    const cardHeadingOf = (element, max = 60, pass = null) => {
+      if (!isElement(element)) return "";
+      const doc = element.ownerDocument;
+      const shared = pass && typeof pass.get === "function" && typeof pass.set === "function" ? pass : null;
+      const partOf = (node) => {
+        let part = shared.get(node);
+        if (part === undefined) {
+          const big = shownTextOf(node, CARD_MAX_CHARS + 1).length > CARD_MAX_CHARS;
+          part = { big, headings: big ? [] : headingsIn(node, null) };
+          shared.set(node, part);
+        }
+        return part;
+      };
+      // A heading inside the control is never its card's: a part's shared
+      // headings are used only when none of them is.
+      const inControl = (heading) => {
+        for (let node = heading, depth = 0; isElement(node) && depth < 64; node = flatParentOf(node), depth += 1) {
+          if (node === element) return true;
+        }
+        return false;
+      };
+      for (let node = flatParentOf(element), depth = 0; isElement(node) && depth < 12; node = flatParentOf(node), depth += 1) {
+        if (node === doc.body || node === doc.documentElement) return "";
+        const role = String(node.getAttribute("role") || "").trim().toLowerCase();
+        if (String(node.tagName).toUpperCase() === "MAIN" || role === "main") return "";
+        if (String(node.localName).toLowerCase() === "slot") continue;
+        const part = shared ? partOf(node) : null;
+        if (part ? part.big : shownTextOf(node, CARD_MAX_CHARS + 1).length > CARD_MAX_CHARS) return "";
+        const headings = part && !part.headings.some(inControl) ? part.headings : headingsIn(node, element);
+        if (headings.length > 1) return "";
+        if (headings.length === 0) continue;
+        const words = headingWordsOf(headings[0], max);
+        if (!words || !/\p{L}/u.test(words)) return "";
+        if (words.length <= max) return words;
+        const end = words.slice(0, max + 1).lastIndexOf(" ");
+        return end > 0 ? words.slice(0, end) : "";
+      }
+      return "";
+    };
+    return { shownTextOf, nearbyTextOf, rowTextOf, cardHeadingOf };
   }
 
   function idLike(segment) {
@@ -1196,7 +1440,22 @@
       tag === "summary" ||
       target.menuOpener === true ||
       areas.some((area) => NAVIGATION_AREAS.includes(area));
-    if (!structural && (isCommitLabel(label, names) || COMMIT_NOUN.test(label) || iconCategory === "commit")) {
+    // The words at the end of a name that only say where it opens ("in a new
+    // tab", "(opens in a new window)") commit nothing: an events page's
+    // cards, buttons named "Open Winter Market on the Old Square in a new
+    // tab", each asked as a commit button, by the "new" of "a new tab". The
+    // commit words are read in the name without them, for a control with no
+    // address outside a form, a dialog, a row, a credential context and a
+    // consent notice; anywhere else the name is read whole, as before. The
+    // click still asks as a change, and a risk word anywhere in the name
+    // asks as it did. A name that says it opens something never makes a
+    // script's button navigation: "Open …" and "View …" also name a trade, a
+    // door and a code.
+    const readsWhole = inDialog || inForm(target) || rowTarget || Boolean(href) || target.download === true ||
+      target.consentContext === true || credentialish(target, label);
+    const commitNames = readsWhole ? names : names.map(withoutNewTabWords);
+    const commitLabel = readsWhole ? label : commitNames.join(" ");
+    if (!structural && (isCommitLabel(commitLabel, commitNames) || COMMIT_NOUN.test(label) || iconCategory === "commit")) {
       return { ...ask("change", "control"), commit: true };
     }
     return ask("change", "control");
@@ -1258,16 +1517,87 @@
   }
 
   // A field the person fills to sign in, which the agent never types into: a
-  // password or one-time code field, or the account identifier the typing
-  // rules above refuse (a form's field right before its password, an email
-  // field in a form with a password, an email-first username field). A host
-  // names these so the agent pauses on them for the person.
+  // password or one-time code field (isOneTimeCodeField), or the account
+  // identifier the typing rules above refuse (a form's field right before its
+  // password, an email field in a form with a password, an email-first
+  // username field). A host names these so the agent pauses on them for the
+  // person.
   function isSignInField(target) {
     const safeTarget = target && typeof target === "object" ? target : {};
     if (lower(safeTarget.tag) !== "input" || !TEXT_INPUT_TYPES.has(lower(safeTarget.type))) return false;
     if (lower(safeTarget.type) === "password") return true;
-    if (/(?:^|\s)(?:current-password|one-time-code)(?:\s|$)/.test(lower(safeTarget.autocomplete))) return true;
+    if (/(?:^|\s)current-password(?:\s|$)/.test(lower(safeTarget.autocomplete))) return true;
+    if (isOneTimeCodeField(safeTarget)) return true;
     return classifyTyping(safeTarget, {}).code === REFUSALS.sign_in.code;
+  }
+
+  // Whether a field `autocomplete="one-time-code"` marks holds a one-time
+  // code. The mark alone is no sign of one: sites also put it on plain fields
+  // (a journey planner's stops) to keep the browser's autofill out of them.
+  // With the mark, a field holds a code when it shows a sign of one of its
+  // own: its names (its label, name, id, placeholder or title, a camel-cased
+  // name read as its words) name a code (the redaction module's code words:
+  // "code", "PIN", "TAN", "Bestätigungscode", never "Postcode"), a credential
+  // (its credential words: "token", "Einmalpasswort") or a password or a
+  // code's step ("verify", "two-factor"); it sits under a heading, dialog or
+  // row that names a credential; it takes digits (input mode numeric, decimal
+  // or tel, a tel or number field, or a pattern of digits alone); it holds at
+  // most 10 characters (maxlength or size); or its form holds a password or
+  // sign-in field. A field with none of these that opens a list as a person
+  // types (a combobox, aria-autocomplete list or both, a datalist, or a list
+  // it names) holds no code, whatever is typed: a code's field offers no
+  // list. Any other holds one when it is the only field a person types into
+  // in its form (or, in no form, on the page): a code's step asks for nothing
+  // else, in whatever language it is labelled, while a planner asks for two
+  // stops; or when the text a step types into it (`ctx.typed`) reads as a
+  // code: digits alone, or one word that mixes letters and digits. A host
+  // that reports no shape for the field (`fieldShape`), or a rule made
+  // without its words, keeps the mark as the sign, as it was.
+  // Passwords, card fields and a secret's words stay the hosts' own rules.
+  // Runs inside the page too (a host sends its source with the words), so it
+  // uses nothing from this file's scope.
+  function oneTimeCodeRulesInPage(codeWordSource, credentialWordSource) {
+    const known = [codeWordSource, credentialWordSource].every((source) => typeof source === "string" && source !== "");
+    const CODE_WORD = new RegExp(known ? codeWordSource : "(?!)", "iu");
+    const CREDENTIAL_WORD = new RegExp(known ? credentialWordSource : "(?!)", "iu");
+    const STEP_WORD = /(?<![\p{L}\p{N}])(?:passw(?:ord|ort)s?|kennw(?:ort|örter)|totp|one[\s_-]*time|verif\p{L}*|authenticat\p{L}*|two[\s_-]*factor|2[\s_-]*step)(?![\p{L}\p{N}])/iu;
+    const text = (value) => (typeof value === "string" ? value : "");
+    const lowered = (value) => text(value).trim().toLowerCase();
+    const short = (value) => Number.isSafeInteger(value) && value > 0 && value <= 10;
+    return {
+      isOneTimeCodeField(target, ctx) {
+        const field = target && typeof target === "object" ? target : {};
+        if (!lowered(field.autocomplete).split(/\s+/).includes("one-time-code")) return false;
+        const shape = field.fieldShape;
+        if (!known || !shape || typeof shape !== "object" || Array.isArray(shape)) return true;
+        // "otpCode" reads as "otp Code", as "otp_code" and "otp-code" do.
+        const names = [field.ariaLabel, field.name, field.id, field.placeholder, field.title].map(text).join(" ")
+          .replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, "$1 $2");
+        if (CODE_WORD.test(names) || CREDENTIAL_WORD.test(names) || STEP_WORD.test(names) || field.credentialContext === true) {
+          return true;
+        }
+        const type = lowered(field.type);
+        if (type === "tel" || type === "number" || ["numeric", "decimal", "tel"].includes(lowered(field.inputMode))) {
+          return true;
+        }
+        // A pattern of digits alone: \d or [0-9], each with a count, anchored or not.
+        if (/^\^?(?:(?:\\d|\[0-9\]|\[\\d\])(?:[*+?]|\{\d+(?:,\d*)?\})?)+\$?$/.test(text(shape.pattern).trim())) return true;
+        if (short(shape.maxLength) || short(shape.size)) return true;
+        if (field.formHasPassword === true || shape.formSignIn === true) return true;
+        if (shape.opensList === true) return false;
+        if (shape.alone !== false) return true;
+        // Digits alone, in groups too ("482 910"), or one word of four or
+        // more characters that mixes letters and digits ("K7X2QP", "a1b2-c3d4").
+        const typed = ctx && typeof ctx.typed === "string" ? ctx.typed.trim() : "";
+        if (/^\p{Nd}+$/u.test(typed.replace(/[\s-]+/g, ""))) return true;
+        const word = typed.replace(/-/g, "");
+        return /^[\p{L}\p{Nd}]{4,}$/u.test(word) && /\p{L}/u.test(word) && /\p{Nd}/u.test(word);
+      },
+    };
+  }
+  const oneTimeCodeRules = oneTimeCodeRulesInPage(redaction.CODE_WORD_SOURCE, redaction.CREDENTIAL_CONTEXT_SOURCE);
+  function isOneTimeCodeField(target, ctx) {
+    return oneTimeCodeRules.isOneTimeCodeField(target, ctx);
   }
 
   // A link or button that only opens a site's sign-in page: named exactly
@@ -1365,6 +1695,8 @@
     isEditable,
     isSearchField,
     isSignInField,
+    isOneTimeCodeField,
+    oneTimeCodeRulesInPage,
     isSignInOpener,
     isFreeSiteSearch,
     isPublicHost,

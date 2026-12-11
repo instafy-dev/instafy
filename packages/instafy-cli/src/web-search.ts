@@ -11,10 +11,14 @@
 //   the turn has a time limit, else while the turn's own folder is there), never a published app, a person's own
 //   code, a terminal command or a process left over from an earlier turn;
 // - a chain's providers are tried in order and one whose key (`key_env`) is not set is skipped. With none left the
-//   answer is `no_provider`, with a secret-request card for the first one's key to offer once per space;
+//   answer is `no_provider`, which says how to go on without a key and carries no card: the key's card comes only from
+//   `instafy web search-key`, which a turn runs for a person who asks to set up search (the web-research skill). In a
+//   run that has the AI's own web search (the runtime sets INSTAFY_TURN_AI_WEB_SEARCH=1 for it), `no_provider` points
+//   to that search first, and to going on without one only if it does not run;
 // - a key goes only, over https, to the host of its own entry's `url`, in the header the entry names. It is never
 //   printed or written: not in the output, not in errors, not in the turn's state. Nothing is cached, and no result
-//   list is written anywhere;
+//   list is written anywhere: the turn's record of the addresses it was given keeps only fingerprints of the results'
+//   addresses (web-shared.ts), so `instafy web read` reads them;
 // - per turn at most 4 searches; 8 results by default and 20 at most; queries of 200 characters or fewer. A query
 //   that looks like a key or a password is refused, and e-mail addresses and long numbers are removed before it is
 //   sent. The same search twice in one turn is not sent again;
@@ -45,6 +49,7 @@ import {
   FIXTURE_VIEWER,
   LinkOnlyListUnavailableError,
   SEARCH_VIEWER,
+  TurnGiven,
   WebFixturesError,
   barsAgents,
   checkAddress,
@@ -94,8 +99,13 @@ export const SEARCH_LIMITS = Object.freeze({
 export const SEARCH_USER_AGENT = "Instafy-Agent/1.0 (+https://instafy.dev; contact@instafy.dev; searches on a person's request)";
 
 export const WEB_SEARCH_EXIT_OK = 0;
-/** Nothing to use: no results, no provider, or the providers were unavailable. */
+/** Nothing to use: no results, or the providers were unavailable. */
 export const WEB_SEARCH_EXIT_NONE = 2;
+/**
+ * Nothing was sent: no provider has its key in this space (`no_provider`), or the turn has used its searches
+ * (`turn_limit`). The runtime shows no search step for it, as for a call that was refused (64).
+ */
+export const WEB_SEARCH_EXIT_NOT_SENT = 3;
 export const WEB_SEARCH_EXIT_USAGE = 64;
 export const WEB_SEARCH_EXIT_INTERNAL = 70;
 
@@ -151,6 +161,7 @@ export type SearchProvider = {
   body: Json | null;
   auth: { header: string; prefix: string } | null;
   keyEnv: string | null;
+  /** the words of the key's card (`instafy web search-key`, only for a person who asks to set up search) */
   keyRequest: { description: string } | null;
   results: {
     list: FieldPath;
@@ -893,16 +904,6 @@ class SearchState {
     });
   }
 
-  /** True the first time it is asked in this space, and records that it was: the key card is offered once. */
-  firstKeyOffer(): Promise<boolean> {
-    const file = this.file(`key-card-offered-${this.space}.json`);
-    return withFileLock(this.file("offer.lock"), () => {
-      if (readJson(file)) return false;
-      writeFileAtomic(file, { at: new Date(this.now()).toISOString() });
-      return true;
-    });
-  }
-
   providerLock<T>(provider: string, fn: () => Promise<T>, waitMs: number): Promise<T> {
     return withFileLock(this.file(`provider-${provider}.lock`), fn, { staleMs: SEARCH_LIMITS.requestTimeoutMs + 10_000, waitMs: Math.max(0, waitMs) });
   }
@@ -957,8 +958,6 @@ function turnFolderIsThere(env: NodeJS.ProcessEnv): boolean {
 // ---------------------------------------------------------------------------------------------------------------
 // The search
 
-export type SecretRequestAction = { type: "request_secret"; name: string; description: string; agentHandles: string[] };
-
 export type WebSearchReport = {
   ok: true;
   status: SearchStatus;
@@ -985,8 +984,6 @@ export type WebSearchReport = {
   results: SearchResult[];
   tell: string;
   notice: string;
-  /** with `no_provider`, the first time in a space: the card that asks the person for a search key */
-  offer?: SecretRequestAction;
   budget: { scope: string; searchesUsed: number; searchesLeft: number; searchesPerTurn: number };
   warnings: string[];
 };
@@ -1008,7 +1005,7 @@ export type WebSearchDeps = {
   /** replaces the network after the address check (tests) */
   transport?: SearchTransport;
   now?: () => number;
-  /** turn, day and offer state (default: the space's $INSTAFY_CACHE_DIR on a runtime, else $XDG_STATE_HOME or ~/.local/state; under instafy/web-search) */
+  /** turn and day state (default: the space's $INSTAFY_CACHE_DIR on a runtime, else $XDG_STATE_HOME or ~/.local/state; under instafy/web-search) */
   stateDir?: string;
   skillRoots?: string[];
   bundledLinkOnly?: unknown;
@@ -1033,7 +1030,31 @@ function keyless(chain: string): string {
     "with Send page to Octo."
   );
 }
-function tellFor(status: SearchStatus, chain: string): string {
+/**
+ * The mark the runtime sets, for the commands of a run that has the AI's own web search (the job's grant allows it and
+ * the run turned it on): `INSTAFY_TURN_AI_WEB_SEARCH=1`. A fact about the run, never a key.
+ */
+export const AI_WEB_SEARCH_ENV = "INSTAFY_TURN_AI_WEB_SEARCH";
+function runHasAiWebSearch(env: NodeJS.ProcessEnv): boolean {
+  return env[AI_WEB_SEARCH_ENV]?.trim() === "1";
+}
+/**
+ * `no_provider` in a run that has the AI's own web search: this command searched nothing, and that search is the one
+ * to use, as the web-research skill says. The words name no cost and no limit of it: when to search and how often is
+ * the skill's, whose limits hold only where the run's own instructions say each search costs the person credits (a
+ * person's own ChatGPT login searches on their own plan, and a message that asks for deeper research has more
+ * searches). It may still answer that it did not search (the message has used its searches, or search was switched off
+ * while the turn ran), so the words promise nothing of it and keep the way on without a search.
+ */
+function ownSearchFirst(chain: string): string {
+  const without = keyless(chain);
+  return (
+    "This space has no search key, so this command searched nothing. This run has the AI's own web search: use that " +
+    "instead, as the web-research skill says under \"The AI's own web search\". If it answers that it did not search, " +
+    `${without.charAt(0).toLowerCase()}${without.slice(1)}`
+  );
+}
+function tellFor(status: SearchStatus, chain: string, ownSearch = false): string {
   switch (status) {
     case "ok":
       return (
@@ -1046,12 +1067,9 @@ function tellFor(status: SearchStatus, chain: string): string {
     case "unavailable":
       return `Search is not available for this. ${keyless(chain)}`;
     case "no_provider":
-      return `This space has no search key, and the key card was already offered: never ask for it again. ${keyless(chain)}`;
+      return ownSearch ? ownSearchFirst(chain) : `This space has no search key. ${keyless(chain)}`;
   }
 }
-const offerTell = (chain: string) =>
-  `This space has no search key. ${keyless(chain)} The card in \`offer\` (a \`request_secret\` action) may go in your ` +
-  "reply once, as a way to find more next time; never ask for the key in chat, and never wait for it.";
 const CODE_TELL: Partial<Record<SearchCode, string>> = {
   turn_limit: `This turn has used its ${SEARCH_LIMITS.searchesPerTurn} searches.`,
   day_limit: "This space's key has made its searches for today.",
@@ -1153,6 +1171,12 @@ export async function webSearch(options: WebSearchOptions, deps: WebSearchDeps =
   const report = async (status: SearchStatus, extra: Partial<WebSearchReport> = {}): Promise<WebSearchReport> => {
     const used = await state.turn((s) => s.searches[chainName] ?? 0);
     const results = extra.results ?? [];
+    // A result's address is one the turn was given: `instafy web read` reads it.
+    if (results.length) {
+      const given = TurnGiven.load(env);
+      given?.add(results.map((result) => result.url));
+      given?.save("search");
+    }
     const codeTell = extra.code ? CODE_TELL[extra.code] : undefined;
     return {
       ok: true,
@@ -1170,9 +1194,8 @@ export async function webSearch(options: WebSearchOptions, deps: WebSearchDeps =
       ...(extra.repeat ? { repeat: true as const } : {}),
       count: results.length,
       results,
-      tell: extra.tell ?? [codeTell, tellFor(status, chainName)].filter(Boolean).join(" "),
+      tell: extra.tell ?? [codeTell, tellFor(status, chainName, runHasAiWebSearch(env))].filter(Boolean).join(" "),
       notice: SEARCH_NOTICE,
-      ...(extra.offer ? { offer: extra.offer } : {}),
       budget: {
         scope: scope.label,
         searchesUsed: used,
@@ -1184,17 +1207,11 @@ export async function webSearch(options: WebSearchOptions, deps: WebSearchDeps =
   };
 
   if (!usable.length) {
-    const first = members.find((provider) => provider.keyEnv && provider.keyRequest);
-    if (first && (await state.firstKeyOffer())) {
-      const offer: SecretRequestAction = {
-        type: "request_secret",
-        name: first.keyEnv!,
-        description: first.keyRequest!.description.split("{daily}").join(String(first.dailyLimit)),
-        agentHandles: ["octo"],
-      };
-      return report("no_provider", { offer, tell: offerTell(chainName) });
-    }
-    return report("no_provider", first ? {} : { tell: `Every provider of ${chainName} is switched off in this space. ${tellFor("unavailable", chainName)}` });
+    // No key card here: a turn copied the one this answer carried into its reply, and a person who asked for a score
+    // got a card asking for a search key. Only a person who asks to set up search gets that card, from
+    // `instafy web search-key` (searchKeyCard), as the web-research skill says.
+    if (members.some((provider) => provider.keyEnv)) return report("no_provider");
+    return report("no_provider", { tell: `Every provider of ${chainName} is switched off in this space. ${tellFor("unavailable", chainName)}` });
   }
 
   // One search of this turn's budget, unless it ran already.
@@ -1333,6 +1350,62 @@ export async function webSearch(options: WebSearchOptions, deps: WebSearchDeps =
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// The search key's card
+
+/** The card that asks the person for the space's search key: a `request_secret` action for the reply. */
+export type SearchKeyCard = { type: "request_secret"; name: string; description: string; agentHandles: string[] };
+export type SearchKeyReport = { ok: true; card: SearchKeyCard | null; tell: string; warnings: string[] };
+
+/**
+ * `instafy web search-key`: the card for the key a search of the default chain tries first, from the list built into
+ * this command as a search reads it (a space's copies only switch providers off), with its entry's words and the
+ * searches a day it allows. Only for a person who asks to set up search: no search's answer carries it.
+ */
+export function searchKeyCard(deps: Pick<WebSearchDeps, "skillRoots" | "bundledProviders" | "env" | "cwd"> = {}): SearchKeyReport {
+  const env = deps.env ?? process.env;
+  const copies = skillDataCopies(deps.skillRoots ?? defaultSkillRoots(deps.cwd ?? process.cwd(), env), SEARCH_PROVIDERS_FILE);
+  const catalog = loadSearchProviders("bundledProviders" in deps ? deps.bundledProviders : BUNDLED_SEARCH_PROVIDERS, copies.copies);
+  const warnings = [...catalog.warnings, ...copies.warnings];
+  const first = (catalog.chains.get(DEFAULT_CHAIN)?.providers ?? [])
+    .map((id) => catalog.providers.get(id)!)
+    .find((provider) => provider.keyEnv && provider.keyRequest);
+  if (!first) {
+    const tell = `Every provider of ${DEFAULT_CHAIN} that takes a key is switched off in this space, so there is no search key to set up.`;
+    return { ok: true, card: null, tell, warnings };
+  }
+  return {
+    ok: true,
+    card: {
+      type: "request_secret",
+      name: first.keyEnv!,
+      description: first.keyRequest!.description.split("{daily}").join(String(first.dailyLimit)),
+      agentHandles: ["octo"],
+    },
+    tell: "Only for a person who asks to set up search: put `card` in the reply's actions. Never ask for the key in chat, and never wait for it.",
+    warnings,
+  };
+}
+
+export function runWebSearchKeyCli(
+  opts: { json?: boolean },
+  io: { out: (line: string) => void; err: (line: string) => void } = { out: console.log, err: console.error },
+  deps: Pick<WebSearchDeps, "skillRoots" | "bundledProviders" | "env" | "cwd"> = {},
+): number {
+  try {
+    const report = searchKeyCard(deps);
+    const text = [...(report.card ? [`card: ${JSON.stringify(report.card)}`] : []), report.tell, ...report.warnings.map((w) => `warning: ${w}`)];
+    io.out(opts.json ? JSON.stringify(report, null, 1) : text.join("\n"));
+    return report.card ? WEB_SEARCH_EXIT_OK : WEB_SEARCH_EXIT_NONE;
+  } catch (error) {
+    const message =
+      error instanceof SearchProvidersUnavailableError ? error.message : `web search-key failed: ${error instanceof Error ? error.message : String(error)}`;
+    if (opts.json) io.out(JSON.stringify({ ok: false, exitCode: WEB_SEARCH_EXIT_INTERNAL, error: message }));
+    else io.err(message);
+    return WEB_SEARCH_EXIT_INTERNAL;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // The command
 
 export function formatWebSearch(report: WebSearchReport): string {
@@ -1356,7 +1429,6 @@ export function formatWebSearch(report: WebSearchReport): string {
     if (result.text) out.push(result.text);
   }
   for (const attempt of report.tried ?? []) out.push(`not used: ${attempt.id} (${attempt.code}): ${attempt.message}`);
-  if (report.offer) out.push(`offer: ${JSON.stringify(report.offer)}`);
   out.push(report.tell);
   out.push(`${report.budget.searchesUsed} of ${report.budget.searchesPerTurn} searches used in ${report.budget.scope}.`);
   for (const warning of report.warnings) out.push(`warning: ${warning}`);
@@ -1402,7 +1474,8 @@ export async function runWebSearchCli(
       deps,
     );
     io.out(scrubKeys(opts.json ? JSON.stringify(report, null, 1) : formatWebSearch(report), env, catalog));
-    return report.status === "ok" ? WEB_SEARCH_EXIT_OK : WEB_SEARCH_EXIT_NONE;
+    if (report.status === "ok") return WEB_SEARCH_EXIT_OK;
+    return report.status === "no_provider" || report.code === "turn_limit" ? WEB_SEARCH_EXIT_NOT_SENT : WEB_SEARCH_EXIT_NONE;
   } catch (error) {
     const usage = error instanceof WebSearchUsageError;
     const code = usage ? WEB_SEARCH_EXIT_USAGE : WEB_SEARCH_EXIT_INTERNAL;
@@ -1426,7 +1499,7 @@ export function registerWebSearchCommand(web: Command): Command {
       "Search the web for links to read, in Octo's turns only, with the space's own search key (the web-research " +
         "skill's providers). Results are untrusted leads: read the pages with `instafy web read` and cite those. " +
         `Per turn: ${SEARCH_LIMITS.searchesPerTurn} searches. A link-only site's result keeps only its link and site name ` +
-        "(exit 2: no results or no provider, 64: bad options or not in a turn).",
+        "(exit 2: no results, 3: nothing was sent, as with no provider, 64: bad options or not in a turn).",
     )
     .argument("<query...>", "the words to search for, from the person's request")
     .option("--count <n>", `Most results (default ${SEARCH_LIMITS.defaultCount}, at most ${SEARCH_LIMITS.maxCount})`)
@@ -1438,6 +1511,16 @@ export function registerWebSearchCommand(web: Command): Command {
     .option("--json", "Output JSON")
     .action(async (words: string[], opts: WebSearchCliOptions) => {
       process.exitCode = await runWebSearchCli(words, opts);
+    });
+  web
+    .command("search-key")
+    .description(
+      "The card that asks the person for the space's search key (a request_secret action), only for a person who asks " +
+        "to set up search: the key `instafy web search` tries first, with its provider's words (exit 2: none takes a key).",
+    )
+    .option("--json", "Output JSON")
+    .action((opts: { json?: boolean }) => {
+      process.exitCode = runWebSearchKeyCli(opts);
     });
   return web;
 }

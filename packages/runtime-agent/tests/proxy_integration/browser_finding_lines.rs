@@ -434,6 +434,7 @@ fn browser_job(project_id: Uuid, transport: &str, hands_back: bool) -> LeaseJob 
         grants: Vec::new(),
         grant_token: None,
         engine: None,
+        claude_code_login_id: None,
     }
 }
 
@@ -443,7 +444,6 @@ fn execution(summary: String) -> runtime_agent::jobs::JobExecution {
         suggested_replies: Vec::new(),
         provider: "codex-embedded".to_string(),
         artifacts: Vec::new(),
-        credit_snapshot: None,
         provider_conversation_state: None,
         messages: Vec::new(),
         messages_streamed: false,

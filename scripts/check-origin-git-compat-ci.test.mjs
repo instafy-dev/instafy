@@ -103,13 +103,16 @@ test("Node comes from the pinned setup-node action, for the page reader tests on
   assert.match(tests, /Command::new\("node"\)/u);
 });
 
-// The one test skipped on git 2.34: the import baseline commit
-// (commit_apply_locally) predates publish-by-merge and loops on git 2.34's
-// status in a checkout whose git dir is `.instafy/.git`. Nothing else may be
-// filtered out.
+// The two tests skipped here. The import baseline commit (commit_apply_locally)
+// predates publish-by-merge and loops on git 2.34's status in a checkout whose
+// git dir is `.instafy/.git`. The nested `.git` test needs a folder its user
+// cannot write to, and this job runs as root, whom no folder stops; it runs no
+// git, and "Rust test origin server" runs it as a normal user. Nothing else
+// may be filtered out.
 const knownGit234Skip = "git::tests::commit_apply_locally_commits_only_applied_and_deleted_paths";
+const needsNonRootUser = "git::tests::a_nested_git_dir_is_put_back_when_another_cannot_be_hidden";
 
-test("the whole origin suite runs, with only the one known legacy test skipped", () => {
+test("the whole origin suite runs, with only the two known tests skipped", () => {
   const run = step("Test the origin server against git 2.34.1");
   const commands = run
     .split("        run: |\n")[1]
@@ -120,10 +123,12 @@ test("the whole origin suite runs, with only the one known legacy test skipped",
     "set -euo pipefail",
     'test "$(git --version)" = "git version 2.34.1"',
     'ulimit -n "$(ulimit -Hn)"',
-    `cargo test --locked --manifest-path packages/origin-http-server/Cargo.toml -- --skip ${knownGit234Skip} --exact`,
+    `cargo test --locked --manifest-path packages/origin-http-server/Cargo.toml -- --skip ${knownGit234Skip} --skip ${needsNonRootUser} --exact`,
   ]);
   const git = fs.readFileSync(path.join(root, "packages/origin-http-server/src/git.rs"), "utf8");
-  assert.match(git, new RegExp(`\\n    fn ${knownGit234Skip.split("::").at(-1)}\\(\\)`, "u"));
+  for (const name of [knownGit234Skip, needsNonRootUser]) {
+    assert.match(git, new RegExp(`\\n    fn ${name.split("::").at(-1)}\\(\\)`, "u"), name);
+  }
   // The static checks this job exists for live in that suite.
   const tests = fs.readFileSync(path.join(root, "packages/origin-http-server/src/publish_tests.rs"), "utf8");
   for (const name of [

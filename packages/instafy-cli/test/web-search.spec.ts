@@ -11,10 +11,12 @@ import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import {
+  AI_WEB_SEARCH_ENV,
   BUNDLED_SEARCH_PROVIDERS,
   SEARCH_LIMITS,
   WEB_SEARCH_EXIT_INTERNAL,
   WEB_SEARCH_EXIT_NONE,
+  WEB_SEARCH_EXIT_NOT_SENT,
   WEB_SEARCH_EXIT_OK,
   WEB_SEARCH_EXIT_USAGE,
   liveTurn,
@@ -22,12 +24,14 @@ import {
   prepareQuery,
   registerWebSearchCommand,
   runWebSearchCli,
+  runWebSearchKeyCli,
   webSearch,
   type SearchRequest,
   type SearchTransport,
   type WebSearchDeps,
   type WebSearchReport,
 } from "../src/web-search.js";
+import { TURN_GIVEN_SEED, TurnGiven } from "../src/web-shared.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const TEST_POLICY = JSON.parse(fs.readFileSync(path.resolve(here, "../../browser-action-policy/test/link-only-policy.json"), "utf8"));
@@ -197,6 +201,26 @@ describe("searching with the space's own key (fixtures)", () => {
     expect(report.budget).toMatchObject({ scope: "this turn", searchesUsed: 1, searchesLeft: 3, searchesPerTurn: 4 });
   });
 
+  it("gives the turn its results' addresses, as fingerprints only, so `instafy web read` reads them and nothing beside them", async () => {
+    const dir = path.join(base, "given");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, TURN_GIVEN_SEED), JSON.stringify({ version: 1, addresses: [] }));
+    const env = turnEnv(caseNo, { BRAVE_SEARCH_API_KEY: BRAVE_KEY, INSTAFY_TURN_GIVEN_DIR: dir });
+    const before = TurnGiven.load(env)!;
+    expect(before.has(new URL("https://blog.example.org/ramen"))).toBe(false);
+    const report = await search("ramen shinjuku", env);
+    expect(report.results.length).toBeGreaterThan(0);
+    const given = TurnGiven.load(env)!;
+    for (const result of report.results) expect(given.has(new URL(result.url)), result.url).toBe(true);
+    expect(given.has(new URL("https://blog.example.org/ramen/made-up"))).toBe(false);
+    const written = fs.readdirSync(dir).filter((name) => name !== TURN_GIVEN_SEED);
+    expect(written).toEqual([expect.stringMatching(/^search-[0-9a-f-]+\.json$/)]);
+    expect(fs.readFileSync(path.join(dir, written[0]!), "utf8")).not.toMatch(/ramen|blog|booking|tabelog/);
+    // The same search again sends nothing and adds nothing.
+    expect((await search("ramen shinjuku", env)).repeat).toBe(true);
+    expect(fs.readdirSync(dir)).toHaveLength(2);
+  });
+
   it("maps Kagi's fields from a POST with a Bearer key, and only its web results", async () => {
     const report = await search("ramen shinjuku", turnEnv(caseNo, { KAGI_API_KEY: KAGI_KEY }));
     expect(report.status).toBe("ok");
@@ -293,6 +317,10 @@ describe("searching with the space's own key (fixtures)", () => {
     const fifth = await webSearch({ query: "five" }, transportDeps(env, transport));
     expect(fifth).toMatchObject({ status: "unavailable", code: "turn_limit", budget: { searchesUsed: 4, searchesLeft: 0 } });
     expect(fifth.tell).toMatch(/^This turn has used its 4 searches\. .*Send page to Octo/);
+    expect(requests).toHaveLength(4);
+    // Nothing was sent, which the command's exit says: the runtime shows no search step for it.
+    const io = { out: () => {}, err: () => {} };
+    expect(await runWebSearchCli(["six"], { json: true }, io, transportDeps(env, transport))).toBe(WEB_SEARCH_EXIT_NOT_SENT);
     expect(requests).toHaveLength(4);
     // A new turn has its own four.
     expect((await webSearch({ query: "five" }, transportDeps(turnEnv(caseNo + 1, { BRAVE_SEARCH_API_KEY: BRAVE_KEY }), transport))).status).toBe("ok");
@@ -583,39 +611,150 @@ describe("the person's own key (secret-request card)", () => {
     expect(report).toMatchObject({ status: "ok", provider: { id: "brave-own-key" } });
   });
 
-  it("without a key answers no_provider, with the card for BRAVE_SEARCH_API_KEY once per space", async () => {
+  // A score question with no key got a card asking for a search key and no score: the turn copied the card this answer
+  // carried into its reply, beside a sentence saying the card was only for a person who asks to set up search (a
+  // local test, Nov 20). The answer carries no card and no word of one, in every turn; a person who asks to set up
+  // search gets the card from `instafy web search-key` (below), which the web-research skill names for that only.
+  it("without a key answers no_provider with how to go on, and no key card or word of one", async () => {
     const out: string[] = [];
     const io = { out: (line: string) => out.push(line), err: (line: string) => out.push(line) };
     const { requests, transport } = recorder(() => ({ status: 200, body: {} }));
     const code = await runWebSearchCli(["ramen"], { json: true }, io, transportDeps(turnEnv(caseNo), transport));
-    expect(code).toBe(WEB_SEARCH_EXIT_NONE);
-    const first = JSON.parse(out.pop()!) as WebSearchReport;
+    // Its own exit, apart from a search that found nothing: nothing was sent, so the runtime shows no search step.
+    expect(code).toBe(WEB_SEARCH_EXIT_NOT_SENT);
+    expect(WEB_SEARCH_EXIT_NOT_SENT).not.toBe(WEB_SEARCH_EXIT_NONE);
+    const json = out.pop()!;
+    const first = JSON.parse(json) as WebSearchReport;
     expect(first.status).toBe("no_provider");
-    expect(first.offer).toEqual({
+    expect(Object.keys(first)).not.toContain("offer");
+    // No key never ends the task: the open routes first, then a page or answer with what was read.
+    const tell =
+      "This space has no search key. Go on without it: find official sites with `instafy web search \"<name>\" --chain reference-search` (no key) and read them, " +
+      "and for reviews a reviewer's home page and the pages it links, with `instafy web read`. Then answer or build the page with what you read, each missing fact " +
+      "marked unknown with why. The person may send more pages with Send page to Octo.";
+    expect(first.tell).toBe(tell);
+    for (const card of ["request_secret", "BRAVE_SEARCH_API_KEY", "KAGI_API_KEY", "offer", "card", "set up search"]) {
+      expect(json, card).not.toContain(card);
+    }
+    // The text answer too, in a later turn of the same space.
+    await runWebSearchCli(["noodles"], {}, io, transportDeps(turnEnv(caseNo + 1), transport));
+    const text = out.pop()!;
+    expect(text.split("\n")).toContain(tell);
+    for (const card of ["request_secret", "BRAVE_SEARCH_API_KEY", "offer", "card", "set up search"]) {
+      expect(text, card).not.toContain(card);
+    }
+    expect(requests).toHaveLength(0);
+  });
+
+  // Turns whose AI had its own web search ran this command first, read "This space has no search key. Go on without
+  // it: …", and never used their own search: one found no price and said "search returned no results" where no web
+  // search had run (a local test, Nov 20). The runtime marks the commands of a run that has the AI's own search, and
+  // there the answer points to that search, as the web-research skill says. It names no cost or limit of it: those are
+  // the skill's, and hold only where the run's own instructions say each search costs the person credits (a person's
+  // own ChatGPT login searches on their own plan, and deeper research has more searches). It promises nothing of it:
+  // the message may have used its searches, or search may have been switched off while the turn ran, and then the way
+  // on without a search is the same as before. Everywhere else the words are as they were, byte for byte.
+  it("without a key, in a run that has the AI's own web search, points to that search and keeps the way on without one", async () => {
+    const { requests, transport } = recorder(() => ({ status: 200, body: {} }));
+    const without =
+      "find official sites with `instafy web search \"<name>\" --chain reference-search` (no key) and read them, " +
+      "and for reviews a reviewer's home page and the pages it links, with `instafy web read`. Then answer or build the page with what you read, each missing fact " +
+      "marked unknown with why. The person may send more pages with Send page to Octo.";
+    const asToday = `This space has no search key. Go on without it: ${without}`;
+    const marked = await webSearch({ query: "vacuum price today" }, transportDeps(turnEnv(caseNo, { [AI_WEB_SEARCH_ENV]: "1" }), transport));
+    expect(marked.status).toBe("no_provider");
+    expect(marked.tell).toBe(
+      "This space has no search key, so this command searched nothing. This run has the AI's own web search: use that instead, as the web-research skill " +
+        `says under "The AI's own web search". If it answers that it did not search, go on without it: ${without}`,
+    );
+    expect(marked.tell).not.toContain("no search key. Go on without it");
+    // When to search and how often is the skill's: the command's words state no cost and no limit, which would be
+    // untrue for a person's own ChatGPT login or for deeper research.
+    for (const word of ["credit", "cost", "fresh", "at most", "a message"]) {
+      expect(marked.tell, word).not.toContain(word);
+    }
+    for (const card of ["request_secret", "BRAVE_SEARCH_API_KEY", "offer", "card", "set up search"]) {
+      expect(JSON.stringify(marked), card).not.toContain(card);
+    }
+    // The text answer carries the same words, and the command's exit is the same with the mark.
+    const out: string[] = [];
+    const io = { out: (line: string) => out.push(line), err: (line: string) => out.push(line) };
+    expect(await runWebSearchCli(["vacuum", "review"], {}, io, transportDeps(turnEnv(caseNo + 1, { [AI_WEB_SEARCH_ENV]: "1" }), transport))).toBe(
+      WEB_SEARCH_EXIT_NOT_SENT,
+    );
+    expect(out.pop()!.split("\n")).toContain(marked.tell);
+    // Only the runtime's own mark counts: no mark, an empty one or another value reads as it did.
+    for (const [turn, value] of [undefined, "", " ", "0", "true", "yes"].entries()) {
+      const env = turnEnv(caseNo + 2 + turn, value === undefined ? {} : { [AI_WEB_SEARCH_ENV]: value });
+      expect((await webSearch({ query: "vacuum price today" }, transportDeps(env, transport))).tell, String(value)).toBe(asToday);
+    }
+    // The mark changes no other answer: a search that found nothing reads the same with it.
+    const found = recorder(() => ({ status: 200, body: braveAnswer([]) }));
+    const nothing = await Promise.all(
+      [{}, { [AI_WEB_SEARCH_ENV]: "1" }].map((mark, turn) =>
+        webSearch({ query: "zzzz nothing" }, transportDeps(turnEnv(caseNo + 10 + turn, { BRAVE_SEARCH_API_KEY: BRAVE_KEY, ...mark }), found.transport)),
+      ),
+    );
+    expect(nothing.map((report) => report.status)).toEqual(["not_found", "not_found"]);
+    expect(nothing[1]!.tell).toBe(nothing[0]!.tell);
+    expect(requests).toHaveLength(0);
+  });
+
+  // A person who asks to set up search gets the key's card from `instafy web search-key`, which builds it from the list
+  // built into the CLI the way a search reads it: the first provider of the chain this space hasn't switched off that
+  // takes a key, with its entry's words and the searches a day it allows. A space's own copy of the list can't be the
+  // card's source: the runtime doesn't write one in a folder it keeps itself, a space's copy may only switch providers
+  // off, and an edited copy keeps its old words.
+  it("gives the key card only through `instafy web search-key`, from the built-in list and the space's off switches", () => {
+    const out: string[] = [];
+    const io = { out: (line: string) => out.push(line), err: (line: string) => out.push(line) };
+    const card = (name: string, maker: string) => ({
       type: "request_secret",
-      name: "BRAVE_SEARCH_API_KEY",
-      description:
-        "Brave Search API key for Octo's web searches. Everyone in this space can search with this key, up to 100 searches a day. Brave bills the key's owner.",
+      name,
+      description: `${maker} Search API key for Octo's web searches. Everyone in this space can search with this key, up to 100 searches a day. ${maker} bills the key's owner.`,
       agentHandles: ["octo"],
     });
-    // No key never ends the task: the open routes first, a page with what was read, the card at most once and optional.
-    expect(first.tell).toBe(
-      "This space has no search key. Go on without it: find official sites with `instafy web search \"<name>\" --chain reference-search` (no key) and read them, " +
-        "and for reviews a reviewer's home page and the pages it links, with `instafy web read`. Then answer or build the page with what you read, each missing fact " +
-        "marked unknown with why. The person may send more pages with Send page to Octo. The card in `offer` (a `request_secret` action) may go in " +
-        "your reply once, as a way to find more next time; never ask for the key in chat, and never wait for it.",
+    const tell = "Only for a person who asks to set up search: put `card` in the reply's actions. Never ask for the key in chat, and never wait for it.";
+    // No copy of the list in the space, and no turn: the card is the same.
+    const bare = { env: {}, cwd: tmp, skillRoots: [] };
+    expect(runWebSearchKeyCli({ json: true }, io, bare)).toBe(WEB_SEARCH_EXIT_OK);
+    expect(JSON.parse(out.pop()!)).toEqual({ ok: true, card: card("BRAVE_SEARCH_API_KEY", "Brave"), tell, warnings: [] });
+    expect(runWebSearchKeyCli({}, io, bare)).toBe(WEB_SEARCH_EXIT_OK);
+    expect(out.pop()!.split("\n")).toEqual([`card: ${JSON.stringify(card("BRAVE_SEARCH_API_KEY", "Brave"))}`, tell]);
+
+    // A space that switched Brave off, with an off-only copy where the skill keeps the list: searches use Kagi, so the
+    // card asks for Kagi's key.
+    const skills = path.join(base, "space", ".agents", "skills");
+    const copy = path.join(skills, "instafy-web-research", "references", "search-providers.json");
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.writeFileSync(copy, JSON.stringify({ schema: "instafy.search-providers@1", off: ["brave-own-key"] }));
+    const space = { env: {}, cwd: path.join(base, "space"), skillRoots: [skills] };
+    expect(runWebSearchKeyCli({ json: true }, io, space)).toBe(WEB_SEARCH_EXIT_OK);
+    expect(JSON.parse(out.pop()!)).toMatchObject({ card: card("KAGI_API_KEY", "Kagi") });
+    // A whole copy edited before, with Brave switched off in its entry and its words still to be filled in: its words
+    // are not read.
+    const edited = JSON.parse(fs.readFileSync(PROVIDERS_PATH, "utf8")) as { providers: Record<string, Record<string, unknown>> };
+    edited.providers["brave-own-key"]!.off = true;
+    edited.providers["kagi-own-key"]!.key_request = { description: "Kagi key, up to {daily} searches a day." };
+    fs.writeFileSync(copy, JSON.stringify(edited));
+    expect(runWebSearchKeyCli({ json: true }, io, space)).toBe(WEB_SEARCH_EXIT_OK);
+    expect(JSON.parse(out.pop()!)).toMatchObject({ card: card("KAGI_API_KEY", "Kagi") });
+    // Every provider that takes a key switched off: no card.
+    fs.writeFileSync(copy, JSON.stringify({ schema: "instafy.search-providers@1", off: ["brave-own-key", "kagi-own-key"] }));
+    expect(runWebSearchKeyCli({ json: true }, io, space)).toBe(WEB_SEARCH_EXIT_NONE);
+    expect(JSON.parse(out.pop()!)).toEqual({
+      ok: true,
+      card: null,
+      tell: "Every provider of web-search that takes a key is switched off in this space, so there is no search key to set up.",
+      warnings: [],
+    });
+
+    // The research skill sends a person who asks to set up search to this command, and to no file of the space's.
+    const skill = fs.readFileSync(path.resolve(PROVIDERS_PATH, "..", "..", "SKILL.md"), "utf8").split(/\s+/).join(" ");
+    expect(skill).toContain(
+      "The key card (`instafy web search-key --json`) is only for a person who asks to set up search; never ask for a key in chat or wait for it.",
     );
-    // A later turn in the same space: no card again, the person searches.
-    await runWebSearchCli(["noodles"], { json: true }, io, transportDeps(turnEnv(caseNo + 1), transport));
-    const later = JSON.parse(out.pop()!) as WebSearchReport;
-    expect(later.status).toBe("no_provider");
-    expect(later.offer).toBeUndefined();
-    expect(later.tell).toMatch(/^This space has no search key, and the key card was already offered: never ask for it again\. Go on without it: find official sites with `instafy web search "<name>" --chain reference-search` \(no key\)/);
-    expect(later.tell).not.toMatch(/Ask the person to search/);
-    // Another space gets its own offer.
-    await runWebSearchCli(["noodles"], { json: true }, io, transportDeps(turnEnv(caseNo + 2, { INSTAFY_PROJECT_ID: "project-2" }), transport));
-    expect((JSON.parse(out.pop()!) as WebSearchReport).offer?.name).toBe("BRAVE_SEARCH_API_KEY");
-    expect(requests).toHaveLength(0);
+    expect(skill).not.toContain("references/search-providers.json");
   });
 
   it("refuses the 101st search of the day on a space's key", async () => {
@@ -663,6 +802,9 @@ describe("what the room keeps, and the command", () => {
     registerWebSearchCommand(web);
     const search = web.commands.find((c) => c.name() === "search")!;
     expect(search.options.map((o) => o.long)).toEqual(["--count", "--site", "--lang", "--country", "--chain", "--provider", "--json"]);
+    const key = web.commands.find((c) => c.name() === "search-key")!;
+    expect(key.options.map((o) => o.long)).toEqual(["--json"]);
+    expect(key.registeredArguments).toEqual([]);
   });
 
   it("carries the skill's provider list in the built CLI and refuses outside a turn there too", () => {
@@ -678,5 +820,25 @@ describe("what the room keeps, and the command", () => {
     });
     expect(run.status, run.stderr).toBe(WEB_SEARCH_EXIT_USAGE);
     expect(JSON.parse(run.stdout).error).toMatch(/runs only in Octo's turns/);
+    // The key's card comes from the built CLI's own list, in a folder with no copy of it.
+    const key = spawnSync(process.execPath, [cliBin, "web", "search-key", "--json"], {
+      cwd: home,
+      env: { ...process.env, HOME: home, INSTAFY_SKILL_PACKS_DIR: "" },
+      encoding: "utf8",
+    });
+    expect(key.status, key.stderr).toBe(WEB_SEARCH_EXIT_OK);
+    expect(JSON.parse(key.stdout).card).toMatchObject({ type: "request_secret", name: "BRAVE_SEARCH_API_KEY", agentHandles: ["octo"] });
+    expect(JSON.parse(key.stdout).card.description).toContain("up to 100 searches a day");
+    // And it finds the folder's own copy as a search does: with the first provider switched off there, the next one's key.
+    const copy = path.join(home, ".agents", "skills", "instafy-web-research", "references", "search-providers.json");
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.writeFileSync(copy, JSON.stringify({ schema: "instafy.search-providers@1", off: ["brave-own-key"] }));
+    const next = spawnSync(process.execPath, [cliBin, "web", "search-key", "--json"], {
+      cwd: home,
+      env: { ...process.env, HOME: home, INSTAFY_SKILL_PACKS_DIR: "" },
+      encoding: "utf8",
+    });
+    expect(next.status, next.stderr).toBe(WEB_SEARCH_EXIT_OK);
+    expect(JSON.parse(next.stdout).card).toMatchObject({ type: "request_secret", name: "KAGI_API_KEY" });
   });
 });

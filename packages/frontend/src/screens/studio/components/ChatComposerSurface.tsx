@@ -93,17 +93,6 @@ type ChatComposerSurfaceProps = {
    * that cancels the request. Null when no new tab is pending.
    */
   pendingNewTab?: { onCancel: () => void } | null;
-  /**
-   * An engine chosen for the next message (FrontendTurnEngineToken): a token
-   * in the same row, whose cancel action drops the choice. Null when none is.
-   */
-  pendingTurnEngine?: {
-    icon: ReactNode;
-    label: string;
-    cancelLabel: string;
-    testId: string;
-    onCancel: () => void;
-  } | null;
   /** Compact conversation views stay in the measured overlay above the input. */
   viewNavigation?: ReactNode;
   /**
@@ -180,6 +169,12 @@ type ChatComposerSurfaceProps = {
   composerRunStopController?: ChatRunStopController | null;
 };
 
+// These notices occupy the same strip above the field. Their tone and type
+// come from the shared components; only placement and attempted-input feedback
+// belong to the composer.
+const ACCESS_NOTICE_LAYOUT = "mx-1 px-3 py-2 transition-shadow sm:mx-2";
+const ACCESS_NOTICE_ATTENTION = "ring-2 ring-current/30";
+
 // The access check is a pending state, not a warning: neutral, quiet, with the
 // product's standard working shimmer instead of an amber slab. If it runs long
 // the copy escalates honestly rather than spinning forever.
@@ -193,9 +188,12 @@ function AccessCheckingNotice({ flash }: { flash: boolean }) {
     ? "Still checking your access. The workspace may be slow to respond."
     : "Checking your access…";
   return (
-    <div
-      className={`mx-2 rounded-lg px-1.5 py-1 text-xs text-slate-500 transition-shadow dark:text-slate-400 ${
-        flash ? "ring-2 ring-slate-400/50 dark:ring-slate-500/50" : ""
+    <Text
+      as="div"
+      variant="caption"
+      tone="muted"
+      className={`${ACCESS_NOTICE_LAYOUT} rounded-xl ${
+        flash ? ACCESS_NOTICE_ATTENTION : ""
       }`}
       data-testid="project-access-checking-notice"
       role="status"
@@ -204,7 +202,7 @@ function AccessCheckingNotice({ flash }: { flash: boolean }) {
       <span className="instafy-status-sweep" data-sweep-text={text}>
         {text}
       </span>
-    </div>
+    </Text>
   );
 }
 
@@ -271,13 +269,11 @@ function resolveGoalStatusPillTone(tone: ConversationGoalHealth["tone"]): Status
 export const COMPOSER_EDITOR_WRAPPER_CLASS = `flex ${CHAT_INPUT_CONTROL_HEIGHT_CLASS} min-w-0 flex-1 flex-col justify-center`;
 
 /**
- * Where or how the next message goes, as one removable token in the
- * composer's context row, like a reply recipient: a new browser tab, or an
- * engine chosen for that message. The browser pane's own tab picker chooses
- * every other tab a message refers to.
+ * Where the next message goes, as one removable token in the composer's
+ * context row, like a reply recipient: a new browser tab. The browser pane's
+ * own tab picker chooses every other tab a message refers to.
  */
-function ComposerContextToken({ icon, label, cancelLabel, onCancel, testId }: {
-  icon: ReactNode;
+function ComposerContextToken({ label, cancelLabel, onCancel, testId }: {
   label: string;
   cancelLabel: string;
   onCancel: () => void;
@@ -286,7 +282,7 @@ function ComposerContextToken({ icon, label, cancelLabel, onCancel, testId }: {
   return (
     <div className="flex min-w-0 max-w-full" data-testid={`${testId}-token`}>
       <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full bg-slate-100 py-0.5 pl-2.5 pr-0.5 text-slate-700 dark:bg-[var(--color-studio-dark-active)] dark:text-slate-300">
-        <span className="flex flex-none [&>svg]:h-3.5 [&>svg]:w-3.5">{icon}</span>
+        <Globe className="h-3.5 w-3.5 flex-none" aria-hidden="true" />
         <Text as="span" variant="caption" tone="inherit" className="truncate">{label}</Text>
         <IconButton
           type="button"
@@ -313,7 +309,6 @@ export function ChatComposerSurface({
   aboveComposer,
   replyContext,
   pendingNewTab = null,
-  pendingTurnEngine = null,
   viewNavigation,
   touchLikeInput = false,
   compactBrowserViewport,
@@ -488,7 +483,9 @@ export function ChatComposerSurface({
       ? "Stop requested."
       : composerRunStopController?.phase === "error"
         ? "Stop was not confirmed. Retry is available."
-        : "A reply is in progress. Stop is available, or press Escape.";
+        : composerRunStopController?.escapeStops
+          ? "A reply is in progress. Stop is available, or press Escape."
+          : "A reply is in progress. Stop is available.";
   const modifierPreviewBaseAvailable =
     !showVoicePrimaryAction &&
     !editingQueueMessage &&
@@ -1147,29 +1144,13 @@ export function ChatComposerSurface({
   // Where the next message goes, when that is not this chat as usual: in the
   // composer's own row, beside the view switch, so it never floats above the
   // composer over the newest message.
-  const newTabToken = pendingNewTab ? (
+  const contextToken = pendingNewTab ? (
     <ComposerContextToken
-      icon={<Globe className="h-3.5 w-3.5" aria-hidden="true" />}
       label="New tab for the next message"
       cancelLabel="Cancel new tab"
       onCancel={pendingNewTab.onCancel}
       testId="composer-new-tab"
     />
-  ) : null;
-  const turnEngineToken = pendingTurnEngine ? (
-    <ComposerContextToken
-      icon={pendingTurnEngine.icon}
-      label={pendingTurnEngine.label}
-      cancelLabel={pendingTurnEngine.cancelLabel}
-      onCancel={pendingTurnEngine.onCancel}
-      testId={pendingTurnEngine.testId}
-    />
-  ) : null;
-  const contextToken = newTabToken || turnEngineToken ? (
-    <>
-      {newTabToken}
-      {turnEngineToken}
-    </>
   ) : null;
 
   return (
@@ -1399,16 +1380,21 @@ export function ChatComposerSurface({
               </Surface>
             ) : null}
             {accessNotice ? (
-              <div
-                className={`mx-1 flex items-center gap-2 rounded-xl border border-secondary-300/70 bg-secondary-50/90 px-3 py-2 text-xs font-medium text-secondary-900 shadow-sm transition-shadow dark:border-secondary-400/30 dark:bg-secondary-400/10 dark:text-secondary-100 sm:mx-2 ${
-                  blockedInputFlash ? "ring-2 ring-secondary-400/70 dark:ring-secondary-300/50" : ""
+              <Surface
+                tone="warning"
+                radius="xl"
+                shadow="none"
+                className={`${ACCESS_NOTICE_LAYOUT} ${
+                  blockedInputFlash ? ACCESS_NOTICE_ATTENTION : ""
                 }`}
                 data-testid="project-read-only-notice"
                 role="status"
               >
-                <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{accessNotice}</span>
-              </div>
+                <Text as="div" variant="caption" tone="warning" className="flex items-start gap-2">
+                  <Lock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{accessNotice}</span>
+                </Text>
+              </Surface>
             ) : accessChecking ? (
               <AccessCheckingNotice flash={blockedInputFlash} />
             ) : null}

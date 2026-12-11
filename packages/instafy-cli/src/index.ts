@@ -1815,7 +1815,10 @@ addAccessTokenOptions(runtimeTokenCommand, "Instafy access token (required)");
 
 runtimeTokenCommand
   .option("--runtime-id <uuid>", "Runtime ID to bind token to")
-  .option("--scope <scope...>", "Override scopes (default agent.* + origin.*)")
+  .option(
+    "--scope <scope...>",
+    "Mint only these scopes, which renewal keeps (default agent.*, origin.*, git.*, telemetry.write, workspace.lease.read)",
+  )
   .option("--json", "Output token as JSON")
   .action(async (opts) => {
     try {
@@ -2287,7 +2290,7 @@ webSettingsCommand
 const previewOpenCommand = previewCommand
   .command("open")
   .description(
-    "Open a private preview of a local port (exit 2: nothing listening, or a page that answers 404, which gets no card; 3: port not allowed or another site's; 5: previews not available)",
+    "Open a private preview of a local port (exit 1: a page `instafy bind serve` serves that says \"checked <date>\" or \"seen <date>\" in typed words, or a --summary that does, which gets its check's lines and no card; 2: nothing listening, or a page that answers 404, which gets no card; 3: port not allowed or another site's; 5: previews not available)",
   )
   .option("--port <port>", "Local port the site listens on (1024-65535); with --start, leave it out and a free one is picked")
   .requiredOption("--title <title>", "Card title (at most 120 characters)")

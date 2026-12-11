@@ -49,6 +49,7 @@ use crate::tokens::{
     decode_scoped_token, mint_scoped_token, mint_scoped_token_expires_no_later_than,
     mint_scoped_token_with_browser_actor, ScopedTokenRequest,
 };
+use crate::typed_sql::typed;
 use runtime_contracts::{
     AccessTokenClaims, GIT_DELETE_SCOPE, GIT_DELETE_TOKEN_SUBJECT, GIT_DELETE_TOKEN_TTL_SECONDS,
 };
@@ -416,8 +417,9 @@ struct ScopedGitMintContext {
 fn runtime_token_has_capability(claims: &AccessTokenClaims, capability: &str) -> bool {
     claims.scopes.iter().any(|scope| scope == capability)
         // Tokens minted before the dedicated machine capabilities shipped
-        // carried the complete compatibility baseline. Keep those live
-        // runtimes working until their short-lived tokens rotate.
+        // carried the complete compatibility baseline, and registration renews
+        // a token with the scopes it holds, so a runtime started on one keeps
+        // it: a token with the whole baseline holds every machine capability.
         || claims_have_scopes(claims, RUNTIME_TOKEN_DEFAULT_SCOPES)
 }
 
@@ -571,6 +573,24 @@ async fn authorize_runtime_capability_on(
         lease_released_at,
     ) {
         return Err(forbidden("runtime is not active"));
+    }
+    // The person a private machine acts for must still be able to write the
+    // space. After the deleted-space refusal, so a deleted space stays gone.
+    if !provider_managed {
+        if let Some(owner) = crate::runtime::self_hosted_person_owner(
+            state,
+            crate::runtime::self_hosted_owner_user_id(&capabilities),
+        ) {
+            let project = load_project_record(connection, project_id).await?;
+            if project
+                ._status
+                .as_deref()
+                .is_some_and(|status| status.eq_ignore_ascii_case("deleted"))
+            {
+                return Err(space_deleted(StatusCode::GONE));
+            }
+            crate::runtime::ensure_self_hosted_owner_may_write(connection, &project, owner).await?;
+        }
     }
 
     Ok(RuntimeCapabilityContext {
@@ -809,7 +829,7 @@ async fn authorize_job_capability(
         .await
         .map_err(|error| internal_error(format!("failed to validate active job: {error}")))?;
     let job = transaction
-        .query_opt(
+        .query_typed_opt(
             "select j.id, j.payload, j.plan_group_id, r.provider, r.capabilities,
                     r.active_lease_id,
                     rl.project_id as runtime_lease_project_id,
@@ -826,7 +846,7 @@ async fn authorize_job_capability(
                and r.status in ('ready', 'running', 'draining')
              order by j.leased_at desc nulls last
              limit 1",
-            &[
+            typed![
                 project_id,
                 &run_id,
                 &runtime_id,
@@ -2061,12 +2081,12 @@ async fn runtime_provider_for_project(
         .context("failed to acquire connection for runtime project validation")?;
 
     let row = connection
-        .query_opt(
+        .query_typed_opt(
             "select provider, capabilities
              from runtimes
              where id = $1
                and project_id = $2",
-            &[runtime_id, project_id],
+            typed![runtime_id, project_id],
         )
         .await
         .context("failed to validate preferred runtime project")?;
@@ -2898,15 +2918,15 @@ async fn acquire_lease_with_policy(
     // two devices to both observe an empty set and become writers. The project
     // row serializes that empty-set transition as well as renew/takeover.
     transaction
-        .query_one(
+        .query_typed_one(
             "select id from projects where id = $1 for update",
-            &[project_id],
+            typed![project_id],
         )
         .await
         .context("failed to lock project for workspace lease acquisition")?;
 
     let existing_row = transaction
-        .query_opt(
+        .query_typed_opt(
             "select *
              from workspace_leases
              where project_id = $1
@@ -2914,7 +2934,7 @@ async fn acquire_lease_with_policy(
                and expires_at > now()
              order by expires_at desc
              for update",
-            &[project_id],
+            typed![project_id],
         )
         .await
         .context("failed to load active workspace lease")?;
@@ -3010,11 +3030,11 @@ async fn insert_granted_lease(
     metadata: &Option<JsonValue>,
 ) -> Result<LeaseAcquireOutcome> {
     let inserted_row = transaction
-        .query_one(
+        .query_typed_one(
             "insert into workspace_leases (project_id, user_id, runtime_id, status, acquired_at, expires_at, metadata)
              values ($1, $2, $3, 'active', now(), $4, $5)
              returning *",
-            &[project_id, &user_id, &runtime_id, expires_at, metadata],
+            typed![project_id, &user_id, &runtime_id, expires_at, metadata],
         )
         .await
         .context("failed to insert new workspace lease")?;
@@ -3175,13 +3195,13 @@ pub(crate) async fn load_active_lease_by_id(
         .context("failed to acquire connection for load_active_lease_by_id")?;
 
     let row = connection
-        .query_opt(
+        .query_typed_opt(
             "select *
              from workspace_leases
              where id = $1
                and status = 'active'
                and expires_at > now()",
-            &[lease_id],
+            typed![lease_id],
         )
         .await
         .context("failed to query workspace lease by id")?;
@@ -3266,7 +3286,7 @@ pub(crate) async fn release_lease(
         .context("failed to acquire connection for release_lease")?;
 
     let row = connection
-        .query_opt(
+        .query_typed_opt(
             "update workspace_leases
              set status = $1,
                  released_at = now(),
@@ -3276,7 +3296,7 @@ pub(crate) async fn release_lease(
                and ($4::uuid is null or coalesce(user_id, $4::uuid) = $4)
                and ($5::uuid is null or coalesce(runtime_id, $5::uuid) = $5)
              returning *",
-            &[&status, lease_id, project_id, &user_id, &runtime_id],
+            typed![&status, lease_id, project_id, &user_id, &runtime_id],
         )
         .await
         .context("failed to release workspace lease")?;
@@ -3904,6 +3924,9 @@ fn classify_canonical_origin_proxy_request(
                 || is_exact_browser_page_action(normalized, "capture")
                 // Keep tab: one of Octo's tabs stays open when its turn ends.
                 || is_exact_browser_page_action(normalized, "keep")
+                // A Stop ended the turn that paused on the person's fields:
+                // the outlines that pause drew come off the page.
+                || is_exact_browser_page_action(normalized, "end-pause")
             {
                 Ok(ORIGIN_PROXY_BROWSER_CONTROL_SCOPES)
             } else {
@@ -5933,6 +5956,13 @@ MCowBQYDK2VwAyEAFQAEX0aYqix3VQUBg05FFISGxhx2Ry93VE51GzM5iXA=
                 .expect("keeping one of Octo's tabs should be proxyable");
         assert_eq!(keep_scopes, ORIGIN_PROXY_BROWSER_CONTROL_SCOPES);
         assert!(classify_origin_proxy_request(&Method::GET, "/browser/pages/ABC123/keep").is_err());
+        let end_pause_scopes =
+            classify_origin_proxy_request(&Method::POST, "/browser/pages/ABC123/end-pause")
+                .expect("ending a stopped pause should be proxyable");
+        assert_eq!(end_pause_scopes, ORIGIN_PROXY_BROWSER_CONTROL_SCOPES);
+        assert!(
+            classify_origin_proxy_request(&Method::GET, "/browser/pages/ABC123/end-pause").is_err()
+        );
         // A chat's own tab: opening a blank one needs control, and only POST.
         let new_page_scopes = classify_origin_proxy_request(&Method::POST, "/browser/pages/new")
             .expect("opening a chat's tab should be proxyable");
@@ -5950,6 +5980,9 @@ MCowBQYDK2VwAyEAFQAEX0aYqix3VQUBg05FFISGxhx2Ry93VE51GzM5iXA=
             "/browser/pages/ABC123/keep/",
             "/browser/pages/ABC123/kept",
             "/browser/pages/ABC123/nested/keep",
+            "/browser/pages/ABC123/end-pause/",
+            "/browser/pages/ABC123/end-pauses",
+            "/browser/pages/ABC123/nested/end-pause",
             "/browser/pages/new/",
             "/browser/pages/newer",
             "/browser/pages/new/tab",

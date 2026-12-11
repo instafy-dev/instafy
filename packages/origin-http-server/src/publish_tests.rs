@@ -823,7 +823,7 @@ fn n03_three_hundred_local_commits_publish_with_one_merge() {
         let index_file = sc.ws.join(".instafy/.git/n03-index");
         let env_index = index_file.to_string_lossy().to_string();
         let run = |args: &[&str], stdin: Option<&[u8]>| {
-            let mut command = std::process::Command::new("git");
+            let mut command = crate::test_support::plain_git();
             command
                 .current_dir(&sc.ws)
                 .env("GIT_INDEX_FILE", &env_index)
@@ -1572,6 +1572,85 @@ fn ignored_selected_paths_are_reported_and_the_rest_published() {
         .any(|entry| entry.path == "debug.log" && entry.reason == RejectReason::Ignored));
     assert_eq!(sc.remote_file("src/a.rs").as_deref(), Some("fn a() {}\n"));
     assert!(sc.remote_file("debug.log").is_none());
+}
+
+/// Files that a selection names in a nested repository are published as any
+/// other: git lists only its folder while nothing of it is saved, and one
+/// inside it makes no difference. What the selection does not name stays
+/// out, an ignored file is reported, and each `.git` stays where it is.
+#[test]
+fn selected_files_of_a_nested_repository_never_saved_are_published() {
+    let sc = Scenario::new(Options::default());
+    for folder in ["web", "web/deps/inner"] {
+        let nested = sc.ws.join(folder);
+        fs::create_dir_all(&nested).unwrap();
+        git_in(&nested, &["init", "-q", "-b", "main"]);
+    }
+    sc.write("web/.gitignore", b"*.log\n");
+    for path in [
+        "web/page.tsx",
+        "web/other.ts",
+        "web/debug.log",
+        "web/deps/inner/lib.ts",
+    ] {
+        sc.write(path, b"one\n");
+    }
+    // A selection that names none of them leaves the repository alone.
+    sc.write("notes.md", b"one\n");
+    let report = sc.publish_paths(&["notes.md"]);
+    assert_eq!(report.git_sync_status, SyncStatus::Published, "{report:?}");
+    let published = git_in(&sc.remote, &["ls-tree", "-r", "--name-only", "main"]);
+    assert!(published.contains("notes.md") && !published.contains("web"));
+    assert_eq!(sc.status(), "?? web/");
+
+    let report = sc.publish_paths(&[
+        "web/page.tsx",
+        "web/debug.log",
+        "web/deps/inner/lib.ts",
+        "web/gone.ts",
+    ]);
+    assert_eq!(report.git_sync_status, SyncStatus::Partial, "{report:?}");
+    assert!(report
+        .rejected_paths
+        .iter()
+        .any(|entry| entry.path == "web/debug.log" && entry.reason == RejectReason::Ignored));
+    let published = git_in(&sc.remote, &["ls-tree", "-r", "--name-only", "main", "web"]);
+    assert_eq!(published, "web/deps/inner/lib.ts\nweb/page.tsx");
+    for folder in ["web", "web/deps/inner"] {
+        assert!(sc.ws.join(folder).join(".git/HEAD").is_file(), "{folder}");
+    }
+    assert_eq!(sc.status(), "?? web/.gitignore\n?? web/other.ts");
+}
+
+/// The kept copy of a file in a nested repository holds it, though nothing of
+/// that repository is saved, and holds nothing else of it. That of a submodule
+/// holds its commit, as ever.
+#[test]
+fn a_kept_copy_of_a_nested_repositorys_file_holds_it() {
+    let sc = Scenario::new(Options::default());
+    for folder in ["web", "lib"] {
+        let nested = sc.ws.join(folder);
+        fs::create_dir_all(&nested).unwrap();
+        git_in(&nested, &["init", "-q", "-b", "main"]);
+        git_in(&nested, &["config", "user.name", "Fixture"]);
+        git_in(&nested, &["config", "user.email", "fixture@instafy.dev"]);
+    }
+    let lib = sc.ws.join("lib");
+    git_in(&lib, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    ig(&sc.ws, &["add", "lib"]);
+    ig(&sc.ws, &["commit", "-q", "-m", "a submodule"]);
+    git_in(&lib, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    sc.write("web/page.tsx", b"one\n");
+    sc.write("web/other.ts", b"one\n");
+    let paths = ["web/page.tsx", "lib"].map(str::to_string);
+    let kept = crate::git::keep_worktree_copies(&sc.config, &sc.ws, &paths)
+        .unwrap()
+        .expect("a kept copy");
+    let listed = ig(
+        &sc.ws,
+        &["diff-tree", "-r", "--name-only", "HEAD", &kept.rev],
+    );
+    assert_eq!(listed, "lib\nweb/page.tsx");
 }
 
 /// The publish commit never takes along what the agent staged for other
@@ -2564,6 +2643,248 @@ async fn a_revert_puts_back_only_what_the_turn_left() {
         Some("one\nBEFORE YOU GO\ntwo\n")
     );
     server.abort();
+}
+
+/// The chat's next turn puts a stopped turn's unsaved change back before it
+/// changes anything, through the process hosting the origin and without a
+/// request: what the change's own Undo does. The files that still hold what
+/// the turn left go back as `HEAD` has them, what they held is kept on an
+/// `undone` recovery ref, and the process is told which files changed. A
+/// file the person changed since refuses the whole of it, and nothing moves;
+/// a file a save never keeps is left as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hosting_process_puts_a_stopped_turns_unsaved_change_back() {
+    let sc = Scenario::new(Options::default());
+    let told = std::sync::Arc::new(std::sync::Mutex::new(
+        Vec::<crate::routes::FilesReverted>::new(),
+    ));
+    let client = reqwest::Client::new();
+    let config = std::sync::Arc::new(sc.config.clone());
+    let validator = crate::auth::TokenValidator::new(client.clone(), config.jwks_url.clone());
+    let mut state = crate::routes::AppState::new(config, validator, client, sc.ws.clone(), None)
+        .expect("app state");
+    let sink = told.clone();
+    state.files_reverted = Some(std::sync::Arc::new(move |reverted| {
+        sink.lock().unwrap().push(reverted);
+    }));
+    let blob = crate::workspace_git::blob_oid;
+    let turn_readme = b"one\nBEFORE YOU GO\ntwo\n".as_slice();
+    let turn_plan = b"made by the stopped turn\n".as_slice();
+    let left = std::collections::BTreeMap::from([
+        ("README.md".to_string(), Some(blob(turn_readme))),
+        ("notes/plan.md".to_string(), Some(blob(turn_plan))),
+        // A secret file the turn wrote: no save keeps it, so it stays.
+        (
+            "site/.env".to_string(),
+            Some(blob(b"TOKEN=from-the-turn\n")),
+        ),
+    ]);
+    sc.write("notes/plan.md", turn_plan);
+    sc.write("site/.env", b"TOKEN=from-the-turn\n");
+
+    // The person changed README.md after the Stop: nothing moves.
+    sc.write("README.md", b"one\nBEFORE YOU GO\ntwo\nMY OWN LINE\n");
+    let refused = crate::routes::put_back_unsaved(&state, left.clone())
+        .await
+        .expect_err("a file changed since the turn left it");
+    assert!(
+        matches!(
+            &refused,
+            crate::error::OriginError::ConflictPaths { code: "head_moved", paths, .. }
+                if paths == &["README.md".to_string()]
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        sc.disk("README.md").as_deref(),
+        Some("one\nBEFORE YOU GO\ntwo\nMY OWN LINE\n")
+    );
+    assert_eq!(
+        sc.disk("notes/plan.md").as_deref(),
+        Some("made by the stopped turn\n")
+    );
+    assert_eq!(sc.local_refs(&format!("{LOCAL_RECOVERY_ROOT}/")).len(), 0);
+    assert!(told.lock().unwrap().is_empty());
+
+    // As the turn left them: both go back, and what they held is kept.
+    sc.write("README.md", turn_readme);
+    let summary = crate::routes::put_back_unsaved(&state, left.clone())
+        .await
+        .expect("put back");
+    assert_eq!(summary.reverted, ["README.md"]);
+    assert_eq!(summary.removed, ["notes/plan.md"]);
+    assert_eq!(sc.disk("README.md").as_deref(), Some(README));
+    assert_eq!(sc.disk("notes/plan.md"), None);
+    assert_eq!(
+        sc.disk("site/.env").as_deref(),
+        Some("TOKEN=from-the-turn\n")
+    );
+    let kept = sc.local_refs(&format!("{LOCAL_RECOVERY_ROOT}/"));
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0].0.contains("-undone-"), "{kept:?}");
+    assert_eq!(
+        ig(&sc.ws, &["show", &format!("{}:README.md", kept[0].0)]),
+        "one\nBEFORE YOU GO\ntwo"
+    );
+    assert_eq!(
+        ig(&sc.ws, &["show", &format!("{}:notes/plan.md", kept[0].0)]),
+        "made by the stopped turn"
+    );
+    assert_eq!(
+        *told.lock().unwrap(),
+        vec![crate::routes::FilesReverted {
+            project_id: sc.config.project_id,
+            workspace_root: sc.ws.clone(),
+            paths: vec!["README.md".to_string(), "notes/plan.md".to_string()],
+        }]
+    );
+
+    // The next turn's save holds only its own change, and pushes what was
+    // kept to where History lists it.
+    sc.write("README.md", b"one\ntwo\nthree\nfour\nfive\nTHE NEXT TURN\n");
+    sc.publish_paths(&["README.md"]);
+    assert_eq!(
+        sc.remote_file("README.md").as_deref(),
+        Some("one\ntwo\nthree\nfour\nfive\nTHE NEXT TURN\n")
+    );
+    let pushed = sc.remote_refs("refs/instafy/recovery/");
+    assert_eq!(pushed.len(), 1, "{pushed:?}");
+    assert_eq!(
+        sc.recovery_file(&pushed[0].0, "README.md").as_deref(),
+        Some("one\nBEFORE YOU GO\ntwo\n")
+    );
+
+    // Asked again, no file holds the change any more: nothing moves.
+    let summary = crate::routes::put_back_unsaved(&state, left)
+        .await
+        .expect("nothing left to put back");
+    assert!(summary.reverted.is_empty() && summary.removed.is_empty());
+    assert_eq!(told.lock().unwrap().len(), 1);
+    assert_eq!(
+        sc.disk("README.md").as_deref(),
+        Some("one\ntwo\nthree\nfour\nfive\nTHE NEXT TURN\n")
+    );
+}
+
+/// A Claude Code turn that worked in a folder of its own
+/// (docs/Local-Engine-Turns.md 11.23). The process hosting the origin keeps
+/// the turn's copies of files the working folder changed meanwhile on a
+/// `conflict` recovery ref, from the turn's folder, leaving the working
+/// folder as it is; and it puts a turn's changes into the working folder
+/// unsaved, each only while the folder still holds what the turn began from.
+/// The origin's own `.instafy/` and a secret file never reach either.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hosting_process_keeps_and_puts_a_turn_folders_changes() {
+    let sc = Scenario::new(Options::default());
+    let client = reqwest::Client::new();
+    let config = std::sync::Arc::new(sc.config.clone());
+    let validator = crate::auth::TokenValidator::new(client.clone(), config.jwks_url.clone());
+    let state = crate::routes::AppState::new(config, validator, client, sc.ws.clone(), None)
+        .expect("app state");
+    let blob = crate::workspace_git::blob_oid;
+    let turn = tempfile::tempdir().expect("turn folder");
+    write(turn.path(), "README.md", b"one\nTHE TURN'S\nthree\n");
+    write(turn.path(), "notes/new.md", b"made by the turn\n");
+    write(turn.path(), "site/.env", b"TOKEN=from-the-turn\n");
+
+    // Kept from the turn's folder: the working folder stays as it is.
+    let kept = crate::routes::keep_turn_folder_copies(
+        &state,
+        turn.path().to_path_buf(),
+        vec![
+            "README.md".to_string(),
+            "notes/new.md".to_string(),
+            ".instafy/agent/x".to_string(),
+            "site/.env".to_string(),
+        ],
+    )
+    .await
+    .expect("keep")
+    .expect("something to keep");
+    assert_eq!(kept.kind, crate::recovery::RecoveryKind::Conflict);
+    assert!(kept.reference.contains("-conflict-"), "{kept:?}");
+    assert_eq!(sc.disk("README.md").as_deref(), Some(README));
+    assert_eq!(sc.disk("notes/new.md"), None);
+    assert_eq!(
+        ig(&sc.ws, &["show", &format!("{}:README.md", kept.reference)]),
+        "one\nTHE TURN'S\nthree"
+    );
+    assert_eq!(
+        ig(
+            &sc.ws,
+            &["show", &format!("{}:notes/new.md", kept.reference)]
+        ),
+        "made by the turn"
+    );
+    let kept_paths = ig(&sc.ws, &["ls-tree", "-r", "--name-only", &kept.reference]);
+    assert!(kept_paths.contains("notes/new.md"), "{kept_paths}");
+    assert!(
+        !kept_paths.contains("site/.env"),
+        "a secret file is never kept: {kept_paths}"
+    );
+    assert!(!kept_paths.contains(".instafy"), "{kept_paths}");
+    // Tracked files and HEAD stay as they were; older git also lists the untracked `.instafy/`.
+    assert_eq!(
+        ig(&sc.ws, &["status", "--porcelain", "--untracked-files=no"]),
+        "",
+        "nothing moved"
+    );
+
+    // Put in unsaved, while the folder holds what the turn began from.
+    let put = crate::routes::put_turn_changes_unsaved(
+        &state,
+        vec![
+            (
+                "README.md".to_string(),
+                Some(b"one\nTHE TURN'S\nthree\n".to_vec()),
+            ),
+            (
+                "notes/new.md".to_string(),
+                Some(b"made by the turn\n".to_vec()),
+            ),
+            (".instafy/agent/x".to_string(), Some(b"no\n".to_vec())),
+        ],
+        std::collections::BTreeMap::from([
+            ("README.md".to_string(), Some(blob(README.as_bytes()))),
+            ("notes/new.md".to_string(), None),
+        ]),
+    )
+    .await
+    .expect("put");
+    assert_eq!(put.put, ["README.md", "notes/new.md"]);
+    assert!(put.changed.is_empty(), "{put:?}");
+    assert_eq!(
+        sc.disk("README.md").as_deref(),
+        Some("one\nTHE TURN'S\nthree\n")
+    );
+    assert_eq!(
+        sc.disk("notes/new.md").as_deref(),
+        Some("made by the turn\n")
+    );
+    assert_eq!(sc.disk(".instafy/agent/x"), None);
+
+    // A file the folder changed since is left alone; a removal goes in.
+    sc.write("README.md", b"the person's own\n");
+    let put = crate::routes::put_turn_changes_unsaved(
+        &state,
+        vec![
+            ("README.md".to_string(), Some(b"again\n".to_vec())),
+            ("notes/new.md".to_string(), None),
+        ],
+        std::collections::BTreeMap::from([
+            ("README.md".to_string(), Some(blob(README.as_bytes()))),
+            (
+                "notes/new.md".to_string(),
+                Some(blob(b"made by the turn\n")),
+            ),
+        ]),
+    )
+    .await
+    .expect("put");
+    assert_eq!(put.put, ["notes/new.md"]);
+    assert_eq!(put.changed, ["README.md"]);
+    assert_eq!(sc.disk("README.md").as_deref(), Some("the person's own\n"));
+    assert_eq!(sc.disk("notes/new.md"), None);
 }
 
 /// Undo of a saved change: the saved revert lands on canonical `main` from
@@ -7723,7 +8044,6 @@ fn a_revert_never_brings_back_a_name_main_holds_in_another_case() {
 /// compare-and-swap, and the checkout's index given the same entry without
 /// stat data.
 fn site_backend_commit(sc: &Scenario, path: &str, bytes: &[u8]) -> String {
-    use std::process::Command;
     sc.write(path, bytes);
     let head = sc.head();
     let blob = git_output(
@@ -7745,7 +8065,7 @@ fn site_backend_commit(sc: &Scenario, path: &str, bytes: &[u8]) -> String {
     let index = tmp.path().join("index");
     let git = |args: &[&str], stdin: Option<&[u8]>| -> String {
         use std::io::Write as _;
-        let mut command = Command::new("git");
+        let mut command = crate::test_support::plain_git();
         command
             .current_dir(&sc.ws)
             .args(["--git-dir", ".instafy/.git", "--work-tree", "."])

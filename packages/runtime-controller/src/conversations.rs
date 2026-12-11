@@ -344,6 +344,7 @@ fn strip_client_internal_metadata(metadata: &mut JsonValue) {
         map.remove("internalPurpose");
         map.remove("spaceReview");
         map.remove("_goalController");
+        map.remove(crate::conversation_goals::state::GOAL_WORDS_KEY);
     }
 }
 
@@ -351,6 +352,7 @@ pub(crate) fn public_conversation_metadata(metadata: Option<JsonValue>) -> JsonV
     let mut metadata = metadata.unwrap_or_else(|| json!({}));
     if let Some(map) = metadata.as_object_mut() {
         map.remove("_goalController");
+        map.remove(crate::conversation_goals::state::GOAL_WORDS_KEY);
     }
     metadata
 }
@@ -847,6 +849,12 @@ pub(crate) async fn create_blank_project_conversation(
     };
     strip_client_internal_metadata(&mut metadata_value);
     crate::conversation_goals::state::prepare_client_metadata(&mut metadata_value);
+    // From the caller's own credential, never `access_context`: a job token
+    // acts as its subject there, but its words are no one's own.
+    crate::conversation_goals::state::record_goal_words(
+        &mut metadata_value,
+        crate::conversation_goals::state::own_words_of(&context),
+    );
     let thread_parent_id = match body.parent_conversation_id.as_ref() {
         Some(raw) if !raw.trim().is_empty() => Some(
             Uuid::from_str(raw.trim())
@@ -1120,6 +1128,10 @@ pub(crate) async fn update_conversation_metadata(
         &mut metadata_value,
         existing.metadata.as_ref(),
     );
+    crate::conversation_goals::state::record_goal_words(
+        &mut metadata_value,
+        crate::conversation_goals::state::own_words_of(&context),
+    );
 
     if let Some(map) = metadata_value.as_object() {
         if let Some(raw) = map.get("visibility").and_then(|value| value.as_str()) {
@@ -1313,9 +1325,8 @@ pub(crate) fn sanitize_client_recorded_message_metadata(
     // Only a runtime's step carries an activity label (crate::chat_activity).
     crate::chat_activity::strip_activity_claims(&mut metadata);
     // Only dispatch stamps a turn as run on its person's own Claude Code, and
-    // only the controller writes its failure code; a recorded message never
-    // carries the claim either (crate::claude_code_lane). Not even the
-    // service role records them.
+    // only the controller writes its failure code and skip marker
+    // (crate::claude_code_lane). Not even the service role records them.
     crate::claude_code_lane::strip_client_marks(&mut metadata);
     if trusted_service_role {
         return metadata;
@@ -2350,7 +2361,6 @@ where
                 "errorMessage": null,
                 "artifactsCount": null,
                 "provider": null,
-                "creditSnapshot": null,
                 "run": run_payload,
             }),
         );
@@ -2845,7 +2855,6 @@ fn merge_canceled_run_metadata(existing: Option<&JsonValue>, reason: &str) -> Js
             "errorMessage": JsonValue::Null,
             "artifactsCount": JsonValue::Null,
             "provider": JsonValue::Null,
-            "creditSnapshot": JsonValue::Null,
         }),
     );
 
@@ -2929,11 +2938,7 @@ pub(crate) async fn post_conversation_message(
     }
 
     let expected_lane_idle = body.expected_lane_idle.unwrap_or(false);
-    // Read here, since dispatch takes the claim: a send that claims its
-    // person's own Claude Code is never queued behind a busy chat
-    // (crate::claude_code_lane).
-    let claimed = crate::claude_code_lane::carries_claim(body.metadata.as_ref());
-    let queued_message = if expected_lane_idle && !claimed {
+    let queued_message = if expected_lane_idle {
         Some(serde_json::to_value(&body).map_err(|error| {
             internal_error(format!(
                 "failed to preserve interactive message for lane admission: {error}"
@@ -2978,7 +2983,6 @@ pub(crate) async fn post_conversation_message(
             Ok(response) => response,
             Err((StatusCode::CONFLICT, Json(api_error)))
                 if expected_lane_idle
-                    && !claimed
                     && api_error.code.as_deref() == Some("dispatch_lane_busy") =>
             {
                 // The composer observed an idle lane, but another linearized
@@ -3286,6 +3290,11 @@ pub(crate) async fn ensure_conversation_record(
         .await
         .map_err(|error| internal_error(format!("failed to load conversation: {error}")))?;
 
+    // A send an agent's job makes with its token comes here as the job's
+    // person (`subject_context`), with the job it is from: what it writes of
+    // the goal is no one's own words (crate::conversation_goals::state).
+    let saver = crate::conversation_goals::state::own_words_of(context)
+        .filter(|_| request.delegating_job_id.is_none());
     if let Some(metadata) = request.conversation_metadata.as_mut() {
         // Explicit goal commands save their goal before dispatch. Their inline
         // snapshot cannot overwrite a newer edit while loading the conversation.
@@ -3309,6 +3318,7 @@ pub(crate) async fn ensure_conversation_record(
                 row.get::<_, Option<JsonValue>>("metadata").as_ref(),
             );
         }
+        crate::conversation_goals::state::record_goal_words(metadata, saver);
     }
     let metadata_param = request.conversation_metadata.as_ref().map(PgJson);
 
@@ -4411,10 +4421,11 @@ fn build_conversation_message_metadata(request: &DispatchPromptNormalized) -> Js
     }
     map.insert("prompt_metadata".to_string(), prompt_metadata);
     crate::job_trigger::stamp_message(&mut map, request.trigger.as_ref());
-    // A turn its person's own Claude Code runs: the controller's stamps, where
-    // clients read a message's AI access (crate::claude_code_lane).
-    if request.claude_code_lane.is_some() {
-        crate::claude_code_lane::stamp(&mut map);
+    // A send whose every target is a Claude Code agent: the controller's
+    // stamps, where clients read a message's AI access, with the first
+    // Claude Code login its targets share (crate::claude_code_lane).
+    if let Some(lane) = request.claude_code_lane {
+        crate::claude_code_lane::stamp(&mut map, lane.login_id);
     }
     // Prompt metadata is otherwise nested for the runtime. Persist the validated
     // human identities at the same canonical message key as record-only sends.

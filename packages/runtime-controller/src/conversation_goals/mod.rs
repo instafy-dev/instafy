@@ -5,6 +5,8 @@ mod request;
 use request::{continuation_metadata, source_requires_explicit_resume};
 pub(crate) mod state;
 #[cfg(test)]
+mod teammate_tests;
+#[cfg(test)]
 mod tests;
 
 use axum::{http::StatusCode, Json};
@@ -177,7 +179,10 @@ async fn ensure_idle(
     conversation_id: Uuid,
     source_job_id: Uuid,
 ) -> Result<(), Error> {
-    let row=tx.query_one("select exists(select 1 from agent_jobs where conversation_id=$1 and status in ('queued','leased')) or exists(select 1 from agent_user_input_requests where conversation_id=$1 and status in ('pending','answered')) or exists(select 1 from conversation_send_queue where conversation_id=$1 and (status='queued' or (status='dispatched' and dispatched_run_id is null and dispatched_at>=now()-interval '10 minutes'))) as busy", &[&conversation_id])
+    // A teammate's local-engine turn that still waits for their own computer,
+    // possibly for days, holds up no one else's goal (crate::claude_code_lane):
+    // only a waiting turn of the goal's own person does.
+    let row=tx.query_one("select exists(select 1 from agent_jobs j where j.conversation_id=$1 and j.status in ('queued','leased') and not (j.engine is not null and j.status='queued' and j.lease_attempts=0 and (j.payload->>'user_id') is distinct from (select s.payload->>'user_id' from agent_jobs s where s.id=$2))) or exists(select 1 from agent_user_input_requests where conversation_id=$1 and status in ('pending','answered')) or exists(select 1 from conversation_send_queue where conversation_id=$1 and ((status='queued' and not (user_id::text is distinct from (select s.payload->>'user_id' from agent_jobs s where s.id=$2) and exists(select 1 from agent_jobs waiting where waiting.conversation_id=conversation_send_queue.conversation_id and waiting.engine is not null and waiting.status='queued' and waiting.lease_attempts=0 and (waiting.payload->>'user_id')=conversation_send_queue.user_id::text))) or (status='dispatched' and dispatched_run_id is null and dispatched_at>=now()-interval '10 minutes'))) as busy", &[&conversation_id, &source_job_id])
         .await.map_err(|e| internal_error(format!("check goal conversation availability: {e}")))?;
     if row.get::<_, bool>("busy") {
         return Err(conflict("The conversation has work or user input waiting."));
@@ -218,6 +223,88 @@ pub(crate) struct Wakeup {
     pub(crate) owner_user_id: Uuid,
     pub(crate) attempts: i32,
     pub(crate) claim_token: Uuid,
+}
+
+/// Whether a goal's next step after `source_job_id`, in `conversation_id`,
+/// may run on its owner `owner`'s Claude Code (docs/Local-Engine-Turns.md
+/// 11.5, 11.20). Its prompt carries the goal's objective and checkpoint and
+/// the replies of the goal's last runs ([`policy::quoted_runs`]), so it may
+/// only when all of those are `owner`'s own: the turn it continues ran on
+/// their Claude Code, a lane job of theirs; the goal holds their own words,
+/// their own save wrote it last, not a teammate's or an agent's job's, and a
+/// goal no save of theirs is recorded for holds none
+/// (`state::holds_owners_words`); and every run the prompt quotes was a lane
+/// job of theirs too. An agent's job reads what teammates wrote in the chat,
+/// and a teammate's words are theirs, so neither reaches Claude Code this way,
+/// as an agent's job's never does through an automation it made. Otherwise
+/// dispatch passes over Claude Code for the step
+/// (crate::sign_in_room::LoginUse::forbidden).
+pub(crate) async fn step_may_run_on_claude_code(
+    tx: &Transaction<'_>,
+    conversation_id: Uuid,
+    source_job_id: Uuid,
+    owner: Uuid,
+) -> Result<bool, Error> {
+    let row = tx
+        .query_typed_one(
+            "select coalesce(
+                        (select j.engine = 'claude-code' from agent_jobs j
+                          where j.id = $2 and j.conversation_id = $1),
+                        false
+                    ) as source_on_claude_code,
+                    (select coalesce(c.metadata, '{}'::jsonb) from conversations c
+                      where c.id = $1) as metadata",
+            typed![&conversation_id, &source_job_id],
+        )
+        .await
+        .map_err(|e| internal_error(format!("check where a goal's step may run: {e}")))?;
+    let metadata = row
+        .get::<_, Option<PgJson<Value>>>("metadata")
+        .map(|metadata| metadata.0)
+        .unwrap_or(Value::Null);
+    if !row.get::<_, bool>("source_on_claude_code") || !state::holds_owners_words(&metadata, owner)
+    {
+        return Ok(false);
+    }
+    let (Some(goal), Some(revision)) = (goal(&metadata), revision(&metadata)) else {
+        return Ok(false);
+    };
+    let recent = goal_evidence(tx, conversation_id, &goal.id, revision, owner).await?;
+    Ok(policy::quoted_runs(&recent)
+        .iter()
+        .all(|run| run.on_owners_claude_code))
+}
+
+/// The completed runs of the goal `goal_id`, or bound to its `revision`, in
+/// `conversation_id`, oldest first, at most the last 101, as its next step
+/// reads them: each one's reply, whether it showed tool or file activity, its
+/// step's turn number, and whether it was a lane job of `owner`'s, the
+/// person whose message started it.
+async fn goal_evidence(
+    tx: &Transaction<'_>,
+    conversation_id: Uuid,
+    goal_id: &str,
+    revision: Uuid,
+    owner: Uuid,
+) -> Result<Vec<RunEvidence>, Error> {
+    let rows=tx.query("select j.payload,j.run_id,(select m.content from conversation_messages m where m.run_id=j.run_id and m.role='assistant' and coalesce(m.metadata->>'messageType','') not in ('goal_update','token_usage','reasoning','status','command_execution','mcp_tool_call','error','runtime_alert') order by m.created_at desc limit 1) as reply, exists(select 1 from conversation_messages m where m.run_id=j.run_id and (m.metadata->>'messageType' in ('command_execution','mcp_tool_call','file_change') or m.metadata->>'kind' in ('command_execution','mcp_tool_call','file_change'))) as activity, coalesce(j.engine='claude-code' and (select p.user_id from prompts p where p.id=j.prompt_id)=$4, false) as on_owners_claude_code from agent_jobs j where j.conversation_id=$1 and (j.payload#>>'{metadata,goal,id}'=$2 or j.payload#>>'{metadata,_controllerGoal,revision}'=$3) and j.status='completed' and j.planning_receipt_state is null order by j.created_at desc,j.id desc limit 101", &[&conversation_id,&goal_id,&revision.to_string(),&owner])
+        .await.map_err(|e|internal_error(format!("load goal evidence: {e}")))?;
+    Ok(rows
+        .iter()
+        .rev()
+        .map(|r| {
+            let p = r.get::<_, PgJson<Value>>("payload").0;
+            RunEvidence {
+                assistant_text: r.get("reply"),
+                has_activity: r.get("activity"),
+                turn: p
+                    .pointer("/metadata/goalContinuation/turn")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| v.try_into().ok()),
+                on_owners_claude_code: r.get("on_owners_claude_code"),
+            }
+        })
+        .collect())
 }
 
 /// The queued job and the wakeup result commit together. Losing the HTTP result
@@ -329,6 +416,7 @@ async fn sweep(app: &AppState) -> Result<(), Error> {
             &row.get::<_, PgJson<Value>>("payload").0,
             row.get("conversation_id"),
             outcome.as_deref().unwrap_or(fallback),
+            false,
         )
         .await?
         {
@@ -528,23 +616,14 @@ async fn prepare_request(app: &AppState, wake: &Wakeup) -> Result<Option<Value>,
             .map_err(|e| internal_error(format!("commit deferred goal: {e}")))?;
         return Ok(None);
     }
-    let rows=tx.query("select j.payload,j.run_id,(select m.content from conversation_messages m where m.run_id=j.run_id and m.role='assistant' and coalesce(m.metadata->>'messageType','') not in ('goal_update','token_usage','reasoning','status','command_execution','mcp_tool_call','error','runtime_alert') order by m.created_at desc limit 1) as reply, exists(select 1 from conversation_messages m where m.run_id=j.run_id and (m.metadata->>'messageType' in ('command_execution','mcp_tool_call','file_change') or m.metadata->>'kind' in ('command_execution','mcp_tool_call','file_change'))) as activity from agent_jobs j where j.conversation_id=$1 and (j.payload#>>'{metadata,goal,id}'=$2 or j.payload#>>'{metadata,_controllerGoal,revision}'=$3) and j.status='completed' and j.planning_receipt_state is null order by j.created_at desc,j.id desc limit 101", &[&wake.conversation_id,&goal.id,&wake.goal_revision.to_string()])
-        .await.map_err(|e|internal_error(format!("load goal evidence: {e}")))?;
-    let recent: Vec<_> = rows
-        .iter()
-        .rev()
-        .map(|r| {
-            let p = r.get::<_, PgJson<Value>>("payload").0;
-            RunEvidence {
-                assistant_text: r.get("reply"),
-                has_activity: r.get("activity"),
-                turn: p
-                    .pointer("/metadata/goalContinuation/turn")
-                    .and_then(Value::as_u64)
-                    .and_then(|v| v.try_into().ok()),
-            }
-        })
-        .collect();
+    let recent = goal_evidence(
+        &tx,
+        wake.conversation_id,
+        &goal.id,
+        wake.goal_revision,
+        wake.owner_user_id,
+    )
+    .await?;
     let count=tx.query_one("select coalesce(max(case when jsonb_typeof(j.payload#>'{metadata,goalContinuation,turn}')='number' then greatest(0,least(100,(j.payload#>>'{metadata,goalContinuation,turn}')::numeric))::bigint else 0 end),0)::bigint as count from agent_jobs j where j.conversation_id=$1 and (j.payload#>>'{metadata,goal,id}'=$2 or j.payload#>>'{metadata,_controllerGoal,revision}'=$3::text)", &[&wake.conversation_id,&goal.id,&wake.goal_revision.to_string()])
         .await.map_err(|e|internal_error(format!("count goal turns: {e}")))?.get::<_,i64>("count").max(0) as u32;
     let (next_turn, warning) = match policy::decide_continuation(&goal, count, &recent) {

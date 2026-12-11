@@ -905,7 +905,7 @@ const PARKED_FILE_CONTENT: &str = "# Parked\n";
 
 /// Runs git in `dir` without the operator's own git configuration.
 fn git_in(dir: &Path, args: &[&str]) -> Result<()> {
-    let status = std::process::Command::new("git")
+    let status = runtime_agent::git_env::git_command()
         .args(args)
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -1171,6 +1171,7 @@ async fn read_reference_proxy_case(case: ReadReferenceCase) -> Result<()> {
         grants: Vec::new(),
         grant_token: None,
         engine: None,
+        claude_code_login_id: None,
     };
     let registration = registration_for_live(Uuid::new_v4());
     // Where a write turn records how its folder began, until its job ends.
@@ -1529,6 +1530,7 @@ async fn codex_embedded_via_proxy_creates_file_inner() -> Result<()> {
         grants: Vec::new(),
         grant_token: None,
         engine: None,
+        claude_code_login_id: None,
     };
 
     let execution = tokio::time::timeout(
@@ -1788,6 +1790,7 @@ async fn codex_embedded_retries_after_stream_error_inner() -> Result<()> {
         grants: Vec::new(),
         grant_token: None,
         engine: None,
+        claude_code_login_id: None,
     };
 
     let execution = tokio::time::timeout(
@@ -2019,6 +2022,7 @@ async fn codex_proxy_live_creates_file_inner() -> Result<()> {
         grants: Vec::new(),
         grant_token: None,
         engine: None,
+        claude_code_login_id: None,
     };
 
     let execution = tokio::time::timeout(
@@ -2265,6 +2269,7 @@ async fn codex_proxy_live_browser_prompt_simulation_inner() -> Result<()> {
         grants: Vec::new(),
         grant_token: None,
         engine: None,
+        claude_code_login_id: None,
     };
 
     let execution = tokio::time::timeout(
@@ -3164,5 +3169,42 @@ fn registration_for_live(runtime_id: Uuid) -> Registration {
         agent_token_issued_at: Some("2024-01-01T00:00:00Z".into()),
         agent_token_expires_at: Some("2024-01-01T01:00:00Z".into()),
         agent_token_ttl: Some(3600),
+    }
+}
+
+/// The grant the controller signs for every model job, which the job loop
+/// refuses to run one without. Signed with an inert secret: the proxies these
+/// tests start have no controller, so they never check it, and the runtime
+/// checks only that its scope matches the lease. `proxy_origin` is the proxy
+/// without `/v1`, which the runtime adds, as the controller's grants name it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn job_grant(
+    job: &LeaseJob,
+    registration: &Registration,
+    proxy_origin: &str,
+) -> runtime_contracts::ProxyEnvelopePayload {
+    let project_id = job.project_id.expect("a model job belongs to a space");
+    let expires_at = chrono::Utc::now() + chrono::Duration::minutes(30);
+    let token = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &json!({
+            "aud": "proxy",
+            "iss": "runtime-controller",
+            "sub": format!("proxy:{project_id}:{}", registration.runtime_id),
+            "project_id": project_id,
+            "runtime_id": registration.runtime_id,
+            "job_id": job.id,
+            "lease_attempt": job.lease_attempts,
+            "run_id": job.run_id,
+            "credential_id": job.credential_id,
+            "exp": expires_at.timestamp(),
+        }),
+        &jsonwebtoken::EncodingKey::from_secret(b"inert-integration-signer"),
+    )
+    .expect("sign an inert grant");
+    runtime_contracts::ProxyEnvelopePayload {
+        url: proxy_origin.to_string(),
+        token,
+        expires_at: Some(expires_at.to_rfc3339()),
     }
 }

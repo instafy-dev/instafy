@@ -36,7 +36,7 @@ import {
   siteUrlFor,
 } from "../src/site-check.js";
 import { reservedPreviewPorts } from "../src/local-site.js";
-import { ipv6LoopbackAvailable, listenOnIpv6LoopbackOnly, unusedLoopbackPort } from "./loopback-servers.mjs";
+import { ipv6LoopbackAvailable, listenAvoiding, listenOnIpv6LoopbackOnly, unusedLoopbackPort } from "./loopback-servers.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-site-check-"));
 const servers: http.Server[] = [];
@@ -57,10 +57,10 @@ async function serve(routes: Record<string, Route>): Promise<number> {
     res.writeHead(route.status ?? 200, { "content-type": route.type ?? "text/html; charset=utf-8", ...(route.headers ?? {}) });
     res.end(route.body);
   });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
+  // Never on a port the check refuses (exit 3), which the operating system can pick.
+  const port = await listenAvoiding(server, reservedPreviewPorts());
   servers.push(server);
-  return (server.address() as { port: number }).port;
+  return port;
 }
 
 const GOOD = `<!doctype html><html><head><title>Coffee walk</title><meta name="viewport" content="width=device-width"></head>
@@ -336,9 +336,7 @@ describe("preview check: exits", () => {
     const hung = net.createServer((socket) => {
       setTimeout(() => socket.destroy(), 2_000);
     });
-    hung.listen(0, "127.0.0.1");
-    await once(hung, "listening");
-    const port = (hung.address() as { port: number }).port;
+    const port = await listenAvoiding(hung, reservedPreviewPorts());
     try {
       // the probe waits as long as the page load may (--timeout), not a fixed 5 s
       const started = Date.now();

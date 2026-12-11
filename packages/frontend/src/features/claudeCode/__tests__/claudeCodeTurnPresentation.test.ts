@@ -1,22 +1,29 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { TurnEngineFailureInput } from "../../../conversations/runFailurePresentation";
-import type { ControllerRuntimeStatusEntry } from "../../../services/runtimeController/runtimes";
+import type {
+  ControllerRuntimeClaudeCodeLogin,
+  ControllerRuntimeStatusEntry,
+} from "../../../services/runtimeController/runtimes";
 import {
   CLAUDE_CODE_FAILURE_SENTENCES,
-  CLAUDE_CODE_RESEND_LABEL,
   CLAUDE_CODE_SEND_REFUSAL_SENTENCES,
   CLAUDE_CODE_STEER_REFUSED,
   CLAUDE_CODE_TURN_PRESENTATION,
+  CLAUDE_CODE_UNSUPPORTED_SENTENCES,
+  claudeCodePlanLimitResetsAt,
   claudeCodeSpeakerLine,
   claudeCodeTeammateFailureSentence,
+  claudeCodeWaitingLine,
   describeClaudeCodeSendRefusal,
   describeClaudeCodeTurnFailure,
   isClaudeCodeControllerStamped,
+  readClaudeCodeStampLoginId,
   type ClaudeCodeFailureCode,
 } from "../claudeCodeTurnPresentation";
+import { setClaudeCodeLogins, setClaudeCodeLoginsLoaderForTests } from "../claudeCodeLoginsStore";
 import { bannedWordIn } from "./claudeCodeBannedWords";
 
 // The codes a failed turn carries are runtime-contracts' lists: the same file
@@ -48,8 +55,31 @@ function failure(
   };
 }
 
-function runtimeEntry(claudeCode: ControllerRuntimeStatusEntry["claudeCode"]): ControllerRuntimeStatusEntry {
-  return { runtimeId: "runtime-1", claudeCode } as ControllerRuntimeStatusEntry;
+const WORK = "6f1c2a43-7b7e-4c51-9a0e-2d4b1f6a8c01";
+const PERSONAL = "0b8e5d27-91a4-4f6c-b3d2-5e7a9c1f4e02";
+
+function runtimeEntry(
+  claudeCode: Omit<NonNullable<ControllerRuntimeStatusEntry["claudeCode"]>, "logins"> & {
+    logins?: Record<string, ControllerRuntimeClaudeCodeLogin>;
+  },
+  runtimeId = "runtime-1",
+): ControllerRuntimeStatusEntry {
+  return { runtimeId, claudeCode: { logins: {}, ...claudeCode } } as ControllerRuntimeStatusEntry;
+}
+
+/** A login as a runtime attests it: ready and signed in, unless said otherwise. */
+function login(overrides: Partial<ControllerRuntimeClaudeCodeLogin> = {}): ControllerRuntimeClaudeCodeLogin {
+  return { ready: true, reason: null, resetsAt: null, planSignIn: true, signedIn: true, ...overrides };
+}
+
+/** A login held until its plan's limit resets at `resetsAt` (11.11). */
+function heldLogin(resetsAt: string): ControllerRuntimeClaudeCodeLogin {
+  return login({ ready: false, reason: "plan_limit", resetsAt });
+}
+
+/** A runtime of the person's with these logins, its program ready. */
+function computer(logins: Record<string, ControllerRuntimeClaudeCodeLogin>, runtimeId = "runtime-1") {
+  return runtimeEntry({ ready: true, reason: null, cli: "2.1.325", verified: true, logins }, runtimeId);
 }
 
 // docs/Local-Engine-Turns.md 5.5, one row per code.
@@ -70,23 +100,18 @@ const EXPECTED: Record<ClaudeCodeFailureCode, string> = {
     "This version of Claude Code can't take turns from Instafy. Update Claude Code, then send your message again.",
   bare_default:
     "This version of Claude Code no longer lets other apps use your sign-in for a turn, so Instafy can't use it yet.",
-  session_unavailable:
-    "Claude Code couldn't continue its earlier session on this computer. Send your message again to start a new one.",
   turn_timeout:
     "Claude Code worked past its time limit for one turn, so it was stopped. Its changes stay on this computer and weren't saved to the space.",
   stalled: "Claude Code stopped responding, so this turn was stopped.",
   crashed: "Claude Code stopped unexpectedly, so this turn ended.",
   unexpected_configuration:
     "Claude Code started with settings Instafy didn't ask for, so Instafy stopped this turn.",
-  project_config:
-    "This space's folder on this computer holds Claude Code files, so Claude Code turns from Instafy can't run here. Move the files that Details names out of the folder, then send your message again.",
   unsafe_import:
     "A CLAUDE.md, CLAUDE.local.md or AGENTS.md file in this space's folder brings in files that aren't part of the space, so Claude Code turns from Instafy can't run here.",
   unsafe_link: "This space links to a file outside it, so Claude Code turns from Instafy can't run here.",
   preflight_failed: "Instafy couldn't check this space's folder on this computer, so Claude Code didn't start.",
   claude_code_machine_stopped:
     "Instafy Desktop stopped on your computer while Claude Code was working, so the turn ended. Send it again to run it.",
-  start_by_passed: "This Claude Code turn didn't start in time, so it won't run. Send it again.",
   run_once_interrupted:
     "This Claude Code turn stopped because Instafy on your computer stopped, and it won't run again. Send it again to start over.",
 };
@@ -96,7 +121,7 @@ function everyTurnSentence(): string[] {
   const sentences = Object.keys(EXPECTED).map((code) => describeClaudeCodeTurnFailure(failure(code)));
   sentences.push(
     describeClaudeCodeTurnFailure(
-      failure("not_signed_in", { runtime: runtimeEntry({ ready: true, reason: null, cli: "2.1.400", verified: false, planSignIn: true }) }),
+      failure("not_signed_in", { runtime: runtimeEntry({ ready: true, reason: null, cli: "2.1.400", verified: false }) }),
     ),
     describeClaudeCodeTurnFailure(failure("plan_limit", { rawText: "5-hour limit reached ∙ resets 2pm" })),
     describeClaudeCodeTurnFailure(failure(null)),
@@ -106,12 +131,20 @@ function everyTurnSentence(): string[] {
     ...Object.keys(CLAUDE_CODE_SEND_REFUSAL_SENTENCES).map(
       (code) => describeClaudeCodeSendRefusal({ code, details: null }) ?? "",
     ),
-    describeClaudeCodeSendRefusal({ code: "claude_code_turn_active", details: { reason: "start_window_passed" } }) ?? "",
-    describeClaudeCodeSendRefusal({ code: "claude_code_runtime_not_ready", details: { reason: "capability_not_ready" } }) ?? "",
+    ...Object.keys(CLAUDE_CODE_UNSUPPORTED_SENTENCES).map(
+      (reason) => describeClaudeCodeSendRefusal({ code: "claude_code_turn_unsupported", details: { reason } }) ?? "",
+    ),
     describeClaudeCodeSendRefusal({ code: "claude_code_turn_engine_unknown", details: null }) ?? "",
     CLAUDE_CODE_STEER_REFUSED,
-    CLAUDE_CODE_RESEND_LABEL,
+    claudeCodeWaitingLine({ isViewer: true, name: null }),
+    claudeCodeWaitingLine({ isViewer: false, name: "Sam" }),
+    claudeCodeWaitingLine(null),
+    claudeCodeWaitingLine({ isViewer: true, name: null }, [computer({ [WORK]: heldLogin("2099-01-01T10:00:00Z") })]),
     claudeCodeSpeakerLine({ isViewer: true, name: null }),
+    claudeCodeSpeakerLine({ isViewer: true, name: null }, { claudeCode: { version: 1, loginId: WORK } }, [
+      { id: WORK, label: "Work", createdAt: "" },
+      { id: PERSONAL, label: "Personal", createdAt: "" },
+    ]),
     claudeCodeSpeakerLine({ isViewer: false, name: "Sam" }),
     claudeCodeSpeakerLine(null),
   );
@@ -140,14 +173,14 @@ describe("Claude Code turn wording", () => {
   });
 
   it("adds the newer-version sentence to not_signed_in only when the runtime says the version is not verified", () => {
-    const unverified = runtimeEntry({ ready: true, reason: null, cli: "2.1.400", verified: false, planSignIn: true });
+    const unverified = runtimeEntry({ ready: true, reason: null, cli: "2.1.400", verified: false });
     expect(describeClaudeCodeTurnFailure(failure("not_signed_in", { runtime: unverified }))).toBe(
       `${EXPECTED.not_signed_in} If you're signed in, this newer Claude Code may no longer let other apps use your sign-in.`,
     );
-    const verified = runtimeEntry({ ready: true, reason: null, cli: "2.1.314", verified: true, planSignIn: true });
+    const verified = runtimeEntry({ ready: true, reason: null, cli: "2.1.314", verified: true });
     expect(describeClaudeCodeTurnFailure(failure("not_signed_in", { runtime: verified }))).toBe(EXPECTED.not_signed_in);
     // Unknown is not unverified.
-    const unknown = runtimeEntry({ ready: true, reason: null, cli: null, verified: null, planSignIn: false });
+    const unknown = runtimeEntry({ ready: true, reason: null, cli: null, verified: null });
     expect(describeClaudeCodeTurnFailure(failure("not_signed_in", { runtime: unknown }))).toBe(EXPECTED.not_signed_in);
     // The flag belongs to not_signed_in alone.
     expect(describeClaudeCodeTurnFailure(failure("crashed", { runtime: unverified }))).toBe(EXPECTED.crashed);
@@ -192,67 +225,70 @@ describe("Claude Code turn wording", () => {
     );
   });
 
-  it("words every send refusal by its code, and the busy chat's when the send claimed Claude Code", () => {
+  // docs/Local-Engine-Turns.md 11.4, 11.6: the refusals a send to a Claude
+  // Code agent can get, before anything is recorded.
+  it("words every send refusal by its code, and a turn Claude Code can't take by its reason", () => {
     const refusal = (code: string, details: unknown = null) => describeClaudeCodeSendRefusal({ code, details });
-    expect(refusal("claude_code_turn_not_allowed")).toBe("Claude Code turns aren't on for your account yet.");
-    expect(refusal("claude_code_turn_not_person")).toBe("Claude Code takes only a message you send yourself.");
-    expect(refusal("claude_code_turn_not_plain")).toBe(
-      "Claude Code takes only a plain message to Octo, of at most 100,000 characters, without attachments or a command.",
+    expect(refusal("claude_code_turn_not_allowed")).toBe(
+      "Claude Code turns aren't on for your account. Choose another AI for this agent in Your AI.",
     );
-    expect(refusal("claude_code_conversation_granted")).toBe(
-      "In this chat, Octo takes turns only from the person who started the chat, so Claude Code can't run your message here.",
+    const unsupported = (reason: unknown) => refusal("claude_code_turn_unsupported", { reason });
+    expect(unsupported("browser")).toBe("Claude Code can't use Instafy's browser. Ask an agent that uses another AI.");
+    expect(unsupported("team_plan")).toBe("Claude Code agents can't take part in a team plan yet.");
+    expect(unsupported("attachments")).toBe("Claude Code can't take attachments yet. Send your message without them.");
+    expect(unsupported("command")).toBe(
+      "Claude Code reads a message that starts with / as its own command, so it wasn't sent. Start your message another way.",
     );
-    expect(refusal("claude_code_turn_active", { reason: "turn_active" })).toBe(
-      "You already have a Claude Code turn running. Send this when it ends.",
+    expect(unsupported("empty")).toBe("There's nothing to send.");
+    expect(unsupported("too_long")).toBe("Claude Code takes messages of at most 100,000 characters.");
+    expect(unsupported("execution_mode")).toBe("Claude Code can't take a turn that waits for your approval.");
+    expect(unsupported("write_scope")).toBe(
+      "Claude Code can't be held to part of the space's files while other agents write, so it can't take this turn. Send it the message on its own.",
     );
-    expect(refusal("claude_code_turn_active", { reason: "start_window_passed" })).toBe(
-      "Your last Claude Code turn didn't start in time. Send this again in a few seconds.",
+    expect(unsupported("instafy_feature")).toBe("Claude Code can't do this: it needs one of Instafy's own tools.");
+    expect(unsupported("delegated")).toBe(
+      "Claude Code takes turns only from its own person, never from another agent's job.",
     );
-    expect(refusal("claude_code_machine_busy", { reason: "machine_busy" })).toBe(
-      "Your computer is busy with another turn. Send this when it's done.",
+    // A reason this client does not know yet, or none, never shows the
+    // controller's raw text.
+    expect(unsupported("something_new")).toBe("Claude Code couldn't take this message.");
+    expect(unsupported(null)).toBe("Claude Code couldn't take this message.");
+    expect(refusal("claude_code_turn_unsupported")).toBe("Claude Code couldn't take this message.");
+    expect(Object.keys(CLAUDE_CODE_UNSUPPORTED_SENTENCES).sort()).toEqual(
+      [
+        "attachments",
+        "browser",
+        "command",
+        "delegated",
+        "empty",
+        "execution_mode",
+        "instafy_feature",
+        "team_plan",
+        "too_long",
+        "write_scope",
+      ],
     );
-    expect(refusal("claude_code_runtime_not_ready", { reason: "not_attested" })).toBe(
-      "Your computer isn't connected to this space. Open this space in Instafy Desktop, then send your message again.",
-    );
-    expect(refusal("dispatch_lane_busy")).toBe(
-      "Octo is still working on another message in this chat. Send this when it's done.",
-    );
-    // A Claude Code refusal this client does not know yet never shows the
-    // controller's raw text; any other code is not Claude Code's to word.
-    expect(refusal("claude_code_turn_engine_unknown")).toBe("Claude Code couldn't take this message.");
-    expect(refusal("project_not_found")).toBeNull();
   });
 
-  // The test drive of Nov 13: a send refused because Claude Code itself
-  // wasn't ready (too old, signed out, not found) said the computer wasn't
-  // connected. G6's `details.reason` says which it is.
-  it("says Claude Code on this computer isn't ready when that is the reason, and that the computer isn't connected otherwise", () => {
-    const refusal = (reason: unknown) =>
-      describeClaudeCodeSendRefusal({ code: "claude_code_runtime_not_ready", details: { reason } });
-    const notReady =
-      "Claude Code on this computer isn't ready to take turns. Check it in Your AI, then send your message again.";
-    const notConnected =
-      "Your computer isn't connected to this space. Open this space in Instafy Desktop, then send your message again.";
-    expect(refusal("capability_not_ready")).toBe(notReady);
-    expect(refusal("capability_missing")).toBe(notReady);
-    for (const reason of [
-      "no_runtime",
-      "runtime_missing",
-      "not_private",
-      "not_owner",
-      "personal_browser",
-      "not_dispatch_ready",
-      "something_new",
-      null,
-      42,
+  // Version 1's refusals are gone (11.14): any other Claude Code code reads
+  // the one plain sentence, and a code that is not Claude Code's is not its
+  // to word.
+  it("words any other Claude Code refusal plainly, and no other code", () => {
+    const refusal = (code: string) => describeClaudeCodeSendRefusal({ code, details: { reason: "turn_active" } });
+    for (const code of [
+      "claude_code_turn_not_person",
+      "claude_code_turn_not_plain",
+      "claude_code_conversation_granted",
+      "claude_code_turn_active",
+      "claude_code_machine_busy",
+      "claude_code_runtime_not_ready",
+      "claude_code_turn_engine_unknown",
     ]) {
-      expect(refusal(reason), String(reason)).toBe(notConnected);
+      expect(refusal(code), code).toBe("Claude Code couldn't take this message.");
     }
-    expect(describeClaudeCodeSendRefusal({ code: "claude_code_runtime_not_ready", details: null })).toBe(notConnected);
-    // The reason belongs to this code alone.
-    expect(describeClaudeCodeSendRefusal({ code: "claude_code_machine_busy", details: { reason: "capability_not_ready" } })).toBe(
-      "Your computer is busy with another turn. Send this when it's done.",
-    );
+    expect(Object.keys(CLAUDE_CODE_SEND_REFUSAL_SENTENCES)).toEqual(["claude_code_turn_not_allowed"]);
+    expect(refusal("dispatch_lane_busy")).toBeNull();
+    expect(refusal("project_not_found")).toBeNull();
   });
 
   it("words a refused Steer, and only Claude Code's own refusal", () => {
@@ -262,12 +298,166 @@ describe("Claude Code turn wording", () => {
     expect(CLAUDE_CODE_TURN_PRESENTATION.describeSteerRefusal("no_active_job")).toBeNull();
   });
 
+  // 11.14: while no computer has taken it, by viewer.
+  it("waits for its person's computer, or their Claude plan's limit while one of their computers holds it", () => {
+    const now = Date.UTC(2026, 10, 19, 12, 0);
+    const holding = (resetsAt: string, runtimeId = "runtime-1") => computer({ [WORK]: heldLogin(resetsAt) }, runtimeId);
+    expect(claudeCodeWaitingLine({ isViewer: true, name: "Sam" }, [], now)).toBe("Waiting for your computer…");
+    expect(claudeCodeWaitingLine({ isViewer: false, name: "Sam" }, [], now)).toBe("Waiting for Sam's computer…");
+    expect(claudeCodeWaitingLine({ isViewer: false, name: null }, [], now)).toBe("Waiting for the sender's computer…");
+    expect(claudeCodeWaitingLine(null, [], now)).toBe("Waiting for the sender's computer…");
+
+    const at = Date.UTC(2026, 10, 19, 14, 30);
+    const local = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(at));
+    expect(claudeCodeWaitingLine({ isViewer: true, name: null }, [holding("2026-11-19T14:30:00Z")], now)).toBe(
+      `Waiting for your Claude plan's limit to reset at ${local}…`,
+    );
+    // The earliest reset of the person's computers here, never a past one.
+    expect(
+      claudeCodePlanLimitResetsAt([holding("2026-11-19T16:00:00Z", "a"), holding("2026-11-19T14:30:00Z", "b")], now),
+    ).toBe(at);
+    expect(claudeCodePlanLimitResetsAt([holding("2026-11-19T11:00:00Z")], now)).toBeNull();
+    // A ready computer of theirs takes the turn: it waits for nothing else.
+    const ready = computer({ [WORK]: login() }, "c");
+    expect(claudeCodePlanLimitResetsAt([holding("2026-11-19T14:30:00Z"), ready], now)).toBeNull();
+    expect(claudeCodeWaitingLine({ isViewer: true, name: null }, [holding("2026-11-19T14:30:00Z"), ready], now)).toBe(
+      "Waiting for your computer…",
+    );
+    // Only the person's own computers say anything about their plan: a teammate reads whose computer it waits for.
+    expect(claudeCodeWaitingLine({ isViewer: false, name: "Sam" }, [holding("2026-11-19T14:30:00Z")], now)).toBe(
+      "Waiting for Sam's computer…",
+    );
+  });
+
+  // 11.19: the plan-limit line reads by the turn's login, from the run's stamp.
+  it("waits for the limit of the login the run's stamp names, and only on the computers that attest it", () => {
+    const now = Date.UTC(2026, 10, 19, 12, 0);
+    const workAt = Date.UTC(2026, 10, 19, 14, 30);
+    const personalAt = Date.UTC(2026, 10, 19, 13, 0);
+    const local = (at: number) => new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(at));
+    const laptop = computer({ [WORK]: heldLogin("2026-11-19T14:30:00Z"), [PERSONAL]: heldLogin("2026-11-19T13:00:00Z") }, "laptop");
+
+    // Each login's own reset, not the earliest of all.
+    expect(claudeCodePlanLimitResetsAt([laptop], now, WORK)).toBe(workAt);
+    expect(claudeCodePlanLimitResetsAt([laptop], now, PERSONAL)).toBe(personalAt);
+    expect(claudeCodeWaitingLine({ isViewer: true, name: null }, [laptop], now, WORK)).toBe(
+      `Waiting for your Claude plan's limit to reset at ${local(workAt)}…`,
+    );
+    // Without a login in the stamp: the earliest reset over all of them.
+    expect(claudeCodePlanLimitResetsAt([laptop], now)).toBe(personalAt);
+
+    // Another login ready does not take this turn, whose login is held.
+    const workHeldPersonalReady = computer({ [WORK]: heldLogin("2026-11-19T14:30:00Z"), [PERSONAL]: login() });
+    expect(claudeCodePlanLimitResetsAt([workHeldPersonalReady], now, WORK)).toBe(workAt);
+    // Without a login, any ready one means the turn waits only for its lease.
+    expect(claudeCodePlanLimitResetsAt([workHeldPersonalReady], now)).toBeNull();
+
+    // The turn's login ready on another computer of theirs takes it.
+    const desktop = computer({ [WORK]: login() }, "desktop");
+    expect(claudeCodePlanLimitResetsAt([laptop, desktop], now, WORK)).toBeNull();
+    // A computer that attests no such login says nothing of it.
+    const elsewhere = computer({ [PERSONAL]: heldLogin("2026-11-19T13:00:00Z") }, "elsewhere");
+    expect(claudeCodePlanLimitResetsAt([elsewhere], now, WORK)).toBeNull();
+    expect(claudeCodeWaitingLine({ isViewer: true, name: null }, [elsewhere], now, WORK)).toBe("Waiting for your computer…");
+    // A login not ready for another reason holds nothing until a reset.
+    const unsafe = computer({ [WORK]: login({ ready: false, reason: "binary_unsafe" }) });
+    expect(claudeCodePlanLimitResetsAt([unsafe], now, WORK)).toBeNull();
+  });
+
+  it("reads the stamp's login through the presentation, only as a UUID", () => {
+    const later = new Date(Date.now() + 2 * 60 * 60_000);
+    const laptop = computer({ [WORK]: heldLogin(later.toISOString()), [PERSONAL]: login() });
+    const owner = { isViewer: true, name: null };
+    const stamped = (loginId: unknown) => ({ aiAccessMode: "claude-code", claudeCode: { version: 1, loginId } });
+    expect(CLAUDE_CODE_TURN_PRESENTATION.describeWaiting(owner, [laptop], stamped(WORK))).toContain(
+      "Waiting for your Claude plan's limit to reset at",
+    );
+    expect(CLAUDE_CODE_TURN_PRESENTATION.describeWaiting(owner, [laptop], stamped(WORK.toUpperCase()))).toContain(
+      "Waiting for your Claude plan's limit to reset at",
+    );
+    // The stamp names another login, or none: Personal is ready, so the turn waits for its lease.
+    expect(CLAUDE_CODE_TURN_PRESENTATION.describeWaiting(owner, [laptop], stamped(PERSONAL))).toBe("Waiting for your computer…");
+    expect(CLAUDE_CODE_TURN_PRESENTATION.describeWaiting(owner, [laptop], stamped("work"))).toBe("Waiting for your computer…");
+    expect(CLAUDE_CODE_TURN_PRESENTATION.describeWaiting(owner, [laptop], null)).toBe("Waiting for your computer…");
+
+    expect(readClaudeCodeStampLoginId(stamped(WORK.toUpperCase()))).toBe(WORK);
+    for (const loginId of ["work", 42, null, `${WORK} `, `{${WORK}}`]) {
+      expect(readClaudeCodeStampLoginId(stamped(loginId)), String(loginId)).toBeNull();
+    }
+    expect(readClaudeCodeStampLoginId({ claudeCode: "loginId" })).toBeNull();
+    expect(readClaudeCodeStampLoginId(null)).toBeNull();
+  });
+
   it("says whose own Claude Code ran a reply, in plain words", () => {
     expect(claudeCodeSpeakerLine({ isViewer: false, name: "Sam" })).toBe(
       "Ran on Sam's own Claude Code, on their computer",
     );
     expect(claudeCodeSpeakerLine({ isViewer: true, name: "Sam" })).toBe("Ran on your own Claude Code, on your computer");
     expect(claudeCodeSpeakerLine(null)).toBe("Ran on the sender's own Claude Code, on their computer");
+  });
+
+  describe("naming the login that ran a reply (11.19)", () => {
+    afterEach(() => {
+      setClaudeCodeLoginsLoaderForTests(null);
+    });
+
+    const stamp = (loginId: string) => ({ aiAccessMode: "claude-code", claudeCode: { version: 1, loginId } });
+    const TWO = [
+      { id: PERSONAL, label: "Personal", createdAt: "2026-11-01T00:00:00Z" },
+      { id: WORK, label: "Work", createdAt: "2026-11-02T00:00:00Z" },
+    ];
+
+    it("names it for the turn's own person once they have more than one login", () => {
+      expect(claudeCodeSpeakerLine({ isViewer: true, name: "Sam" }, stamp(WORK), TWO)).toBe(
+        "Ran on your own Claude Code (Work), on your computer",
+      );
+      // One login, a login that is not theirs, or none stamped: today's line.
+      expect(claudeCodeSpeakerLine({ isViewer: true, name: "Sam" }, stamp(WORK), TWO.slice(1))).toBe(
+        "Ran on your own Claude Code, on your computer",
+      );
+      expect(claudeCodeSpeakerLine({ isViewer: true, name: "Sam" }, stamp("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"), TWO)).toBe(
+        "Ran on your own Claude Code, on your computer",
+      );
+      expect(claudeCodeSpeakerLine({ isViewer: true, name: "Sam" }, { claudeCode: { version: 1 } }, TWO)).toBe(
+        "Ran on your own Claude Code, on your computer",
+      );
+      // Before the list has loaded.
+      expect(claudeCodeSpeakerLine({ isViewer: true, name: "Sam" }, stamp(WORK), null)).toBe(
+        "Ran on your own Claude Code, on your computer",
+      );
+    });
+
+    it("never names a login for anyone else", () => {
+      expect(claudeCodeSpeakerLine({ isViewer: false, name: "Sam" }, stamp(WORK), TWO)).toBe(
+        "Ran on Sam's own Claude Code, on their computer",
+      );
+      expect(claudeCodeSpeakerLine(null, stamp(WORK), TWO)).toBe("Ran on the sender's own Claude Code, on their computer");
+    });
+
+    it("reads the viewer's logins as last listed, and tells its subscribers when they load", async () => {
+      let listed: (value: { success: true; logins: typeof TWO }) => void = () => {};
+      setClaudeCodeLoginsLoaderForTests(() => new Promise((resolve) => { listed = resolve; }));
+      const owner = { isViewer: true, name: null };
+      expect(CLAUDE_CODE_TURN_PRESENTATION.describeSpeaker(owner, stamp(WORK))).toBe(
+        "Ran on your own Claude Code, on your computer",
+      );
+      let changes = 0;
+      const stop = CLAUDE_CODE_TURN_PRESENTATION.subscribe?.(() => {
+        changes += 1;
+      });
+      listed({ success: true, logins: TWO });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(changes).toBeGreaterThan(0);
+      expect(CLAUDE_CODE_TURN_PRESENTATION.describeSpeaker(owner, stamp(WORK))).toBe(
+        "Ran on your own Claude Code (Work), on your computer",
+      );
+      stop?.();
+      // A list the row writes after a rename reads at once.
+      setClaudeCodeLogins([TWO[0]!, { ...TWO[1]!, label: "Day job" }]);
+      expect(CLAUDE_CODE_TURN_PRESENTATION.describeSpeaker(owner, stamp(WORK))).toBe(
+        "Ran on your own Claude Code (Day job), on your computer",
+      );
+    });
   });
 
   it("counts only the controller's own stamp as a Claude Code turn's", () => {

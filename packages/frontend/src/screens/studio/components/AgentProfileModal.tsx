@@ -19,11 +19,12 @@ import { useBreakpoint } from "../../../hooks/useBreakpoint";
 import type { ControllerCredentialListItem } from "../../../sdk/instafy";
 import { normalizeCustomAgentAvatarSrc } from "../../../utils/agentAvatar";
 import { hatchlingSeed, type Hatchling } from "../../../utils/aiFace";
-import type { AiModelOption, AiProviderId } from "../../../utils/aiProviderModels";
+import type { AiModelOption } from "../../../utils/aiProviderModels";
+import { AgentBackupAisField, type AgentBackupAisFieldProps } from "./AgentBackupAisField";
 import { AgentFacePicker } from "./AgentFacePicker";
 import { CredentialMenuSelect } from "./CredentialMenuSelect";
 import { ModelMenuSelect } from "./ModelMenuSelect";
-import { ProviderMenuSelect } from "./ProviderMenuSelect";
+import { ProviderMenuSelect, type ProviderMenuOption } from "./ProviderMenuSelect";
 
 export type AgentProfileModalMode = "create" | "edit" | "octo";
 
@@ -43,9 +44,23 @@ type AgentProfileModalProps = {
   credentials?: ControllerCredentialListItem[];
   onCredentialChange?: (credentialId: string) => void;
   onConnectCredential?: () => void;
-  providerId?: AiProviderId;
-  providerOptions?: Array<{ id: AiProviderId; label: string; disabled?: boolean }>;
-  onProviderChange?: (providerId: AiProviderId) => void;
+  /** The agent's AI: an AI provider's id, or another AI it can use, such as a turn engine's. */
+  providerId?: string;
+  providerOptions?: ProviderMenuOption[];
+  onProviderChange?: (providerId: string) => void;
+  /**
+   * Under the AI choice: what the chosen AI is, for one that is not a
+   * connection, such as a turn engine (docs/Local-Engine-Turns.md 11.3).
+   */
+  aiNote?: ReactNode;
+  /** After that note: more of the chosen AI to choose, such as a turn engine's own fields. */
+  aiFields?: ReactNode;
+  /**
+   * Under the AI choice: the agent's Backups (docs/Settings-UI.md, Bot
+   * profiles), for an agent whose AI is one of the person's own sign-ins;
+   * null hides them, as for Instafy AI and the person's default.
+   */
+  backups?: AgentBackupAisFieldProps | null;
   modelId?: string | null;
   modelOptions?: AiModelOption[];
   onModelChange?: (modelId: string | null) => void;
@@ -92,6 +107,9 @@ export function AgentProfileModal({
   providerId,
   providerOptions,
   onProviderChange,
+  aiNote = null,
+  aiFields = null,
+  backups = null,
   modelId = null,
   modelOptions,
   onModelChange,
@@ -253,6 +271,12 @@ export function AgentProfileModal({
                 />
               </Field>
             ) : null}
+            {aiNote ? (
+              <div className="space-y-1" data-testid="agent-profile-ai-note">
+                {aiNote}
+              </div>
+            ) : null}
+            {aiFields}
 
             {showCredentialPicker ? (
               <Field label="Credential" labelId="agent-profile-credential-label" htmlFor="agent-profile-credential">
@@ -278,6 +302,8 @@ export function AgentProfileModal({
                 />
               </Field>
             ) : null}
+
+            {backups ? <AgentBackupAisField {...backups} disabled={pending || backups.disabled} /> : null}
 
             {showModelPicker ? (
               <Field label="Model" labelId="agent-profile-model-label" htmlFor={isDesktop ? "agent-profile-model" : undefined}>

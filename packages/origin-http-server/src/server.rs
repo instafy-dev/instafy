@@ -195,6 +195,78 @@ impl WorkingStateReader {
     }
 }
 
+/// Lets the process hosting a single-tenant origin put a stopped turn's
+/// unsaved change back in its folder before the chat's next turn changes
+/// anything, as a person's Undo of it does (see
+/// [`routes::put_back_unsaved`]).
+#[derive(Clone)]
+pub struct UnsavedPutBack {
+    state: AppState,
+}
+
+impl UnsavedPutBack {
+    /// `expected` names what the turn left in each file. Resolves to the
+    /// files put back and the files removed; none when no file holds the
+    /// change any more.
+    pub async fn put_back(
+        &self,
+        expected: std::collections::BTreeMap<String, Option<String>>,
+    ) -> Result<crate::git::GitRevertSummary, crate::error::OriginError> {
+        routes::put_back_unsaved(&self.state, expected).await
+    }
+}
+
+/// Lets the process hosting a single-tenant origin bring a Claude Code
+/// turn's folder of its own into its working folder
+/// (docs/Local-Engine-Turns.md 11.23): keep the turn's copies of files the
+/// working folder changed meanwhile on a recovery ref, and put a stopped
+/// turn's changes into the working folder unsaved (see
+/// [`routes::keep_turn_folder_copies`], [`routes::put_turn_changes_unsaved`]).
+#[derive(Clone)]
+pub struct TurnFolders {
+    state: AppState,
+}
+
+impl TurnFolders {
+    /// The copies of `paths` in `turn_folder`, an absolute path, kept on a
+    /// `conflict` recovery ref; `None` when there was nothing to keep, as when
+    /// HEAD holds them all, and an error when the repository has no commit yet.
+    pub async fn keep(
+        &self,
+        turn_folder: std::path::PathBuf,
+        paths: Vec<String>,
+    ) -> Result<Option<crate::recovery::RecoveryRefReport>, crate::error::OriginError> {
+        routes::keep_turn_folder_copies(&self.state, turn_folder, paths).await
+    }
+
+    /// `files` (bytes, or `None` to remove) put into the working folder
+    /// unsaved, each only while it still holds `expected` there.
+    pub async fn put_unsaved(
+        &self,
+        files: Vec<(String, Option<Vec<u8>>)>,
+        expected: std::collections::BTreeMap<String, Option<String>>,
+    ) -> Result<routes::TurnChangesPut, crate::error::OriginError> {
+        routes::put_turn_changes_unsaved(&self.state, files, expected).await
+    }
+
+    /// The largest archive this origin's `/apply` takes.
+    pub fn max_archive_bytes(&self) -> u64 {
+        self.state.config.max_archive_bytes
+    }
+
+    /// Waits for this process's own applies, publishes and refreshes of the
+    /// working folder, as [`Self::put_unsaved`] and [`Self::keep`] do. Hold
+    /// what it gives while taking the folder's apply lock and writing, so a
+    /// turn folder's other changes queue behind them instead of racing them
+    /// for that lock.
+    pub async fn queue(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        routes::project_apply_lock(&self.state, self.state.config.project_id)
+            .await
+            .lock_owned()
+            .await
+    }
+}
+
 impl OriginHttpServer {
     /// An origin for `config`. A multi-tenant gateway gets the default
     /// gateway settings; use [`Self::new_hosted`] to choose them.
@@ -255,6 +327,26 @@ impl OriginHttpServer {
             return None;
         }
         self.state.clone().map(|state| CheckoutRefresher { state })
+    }
+
+    /// The in-process [`UnsavedPutBack`] of a single-tenant origin, once it
+    /// has started. `None` for the multi-tenant gateway, which hosts no
+    /// working folder.
+    pub fn unsaved_put_back(&self) -> Option<UnsavedPutBack> {
+        if self.config.multi_tenant {
+            return None;
+        }
+        self.state.clone().map(|state| UnsavedPutBack { state })
+    }
+
+    /// The in-process [`TurnFolders`] of a single-tenant origin, once it has
+    /// started. `None` for the multi-tenant gateway, which hosts no working
+    /// folder.
+    pub fn turn_folders(&self) -> Option<TurnFolders> {
+        if self.config.multi_tenant {
+            return None;
+        }
+        self.state.clone().map(|state| TurnFolders { state })
     }
 
     /// The in-process [`WorkingStateReader`] of a hosted checkout with a

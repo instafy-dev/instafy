@@ -88,8 +88,8 @@ use crate::shared_browser::{
     APPROVAL_DIR_ENV as SHARED_BROWSER_APPROVAL_DIR_ENV,
     APPROVAL_TIMEOUT_MS_ENV as SHARED_BROWSER_APPROVAL_TIMEOUT_MS_ENV,
     BROWSER_SESSION_ENV as SHARED_BROWSER_SESSION_ENV, CDP_PORT_ENV as SHARED_BROWSER_CDP_PORT_ENV,
-    CDP_URL_ENV as SHARED_BROWSER_CDP_URL_ENV, MCP_COMMAND as SHARED_BROWSER_MCP_COMMAND,
-    PAGE_ID_ENV as SHARED_BROWSER_PAGE_ID_ENV,
+    CDP_URL_ENV as SHARED_BROWSER_CDP_URL_ENV, HANDS_BACK_ENV as SHARED_BROWSER_HANDS_BACK_ENV,
+    MCP_COMMAND as SHARED_BROWSER_MCP_COMMAND, PAGE_ID_ENV as SHARED_BROWSER_PAGE_ID_ENV,
     PLAYWRIGHT_MODULE_PATH_ENV as SHARED_BROWSER_PLAYWRIGHT_MODULE_PATH_ENV,
     SPACE_LINK_ONLY_FILE_ENV as SHARED_BROWSER_SPACE_LINK_ONLY_FILE_ENV,
     TRUSTED_NODE_MODULES_ROOT_ENV as SHARED_BROWSER_TRUSTED_NODE_MODULES_ROOT_ENV,
@@ -122,6 +122,14 @@ const SHARED_BROWSER_CONFIRMED_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(
 const SHARED_BROWSER_EXECUTION_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_COMMAND_OUTPUT_EVENT_CHARS: usize = 4096;
 const MAX_COMMAND_OUTPUT_BUFFER_CHARS: usize = 8192;
+/// How a command's output in the turn's events starts when the room kept only its end: a reader
+/// of those events, such as which pages a turn's reader didn't read
+/// (`jobs::browser_request::sites_its_reader_did_not_read`), knows the start is gone.
+pub(crate) const COMMAND_OUTPUT_KEPT_TAIL: &str = "[command output truncated; keeping tail]\n";
+/// What a run's event callback reads as the run starts again from nothing, after an attempt that
+/// failed (`max_run_replays`): nothing that attempt did counts for what follows. The runtime's
+/// own, not Codex's, and not among the run's events, which are the last attempt's alone.
+pub(crate) const RUN_STARTS_OVER_EVENT: &str = "runtime.run_starts_over";
 const BROWSER_MODE_DEVELOPER_INSTRUCTIONS: &str = r#"Browser/UI execution run:
 - Use project memory, pinned skills, and loaded learned blocks as the source of task behavior. This prompt only defines run-level invariants.
 - Use the dedicated browser tools configured for this turn when browser execution was requested. Every site and action approval the browser asks for still applies, and ask before a purchase, transfer, record-changing submit, message, permission or credential change, private-data download or destructive step unless the user's current message named it.
@@ -147,7 +155,7 @@ macro_rules! shared_browser_developer_instructions {
             r#"- Snapshots, status, results and errors mask values that look like keys, tokens or codes as `[redacted secret]` or `REDACTED`. Never try to recover a masked value. When a snapshot has `secretScreen: true`, the page text is withheld until a new page loads: stop, do not click anything on that page to reveal or copy the value, and tell the user in words which control on that page shows it, using the control names the snapshot still lists.
 - An error ending in `[step_refused_secret]`, `[step_refused_sign_in]` or `[step_refused_upload]` is final in every approval mode: do not retry it or look for another control that does the same. Revealing or copying a credential, signing in and choosing files are the user's steps: tell the user which step is theirs, and for a sign-in use `request_human_input` on its fields.
 - Downloads are blocked in this browser. Do not try to download or export files through it.
-- A denial, an approval that ran out of time, or a replayed approval is final for that attempted action. Do not retry it automatically; say in plain words which step did not go through and wait for a new user instruction. A step that ran out of its own time (`stepTimedOut: true`) is not one of these: it answered with the page as it is, so take a snapshot to see what it did and go on from there.
+- A denial, an approval that ran out of time, or a replayed approval is final for that attempted action. Do not retry it automatically; wait for a new user instruction. A step that ran out of its own time (`stepTimedOut: true`) is not one of these: it answered with the page as it is, so take a snapshot to see what it did and go on from there.
 - A page the network did not deliver fails with a plain reason, such as "Instafy's browser couldn't reach that site", and the browser's code, which is for diagnosis, only in `error.details`. It ends that page, not the task: go on to the next source in this turn, as "Finding a page" says.
 - Approval is never a model-visible tool. Do not search for, inspect, edit, or simulate runtime approval files."#
         )
@@ -335,6 +343,15 @@ pub(crate) enum CodexFallbackSummaryKind {
     /// decline (`jobs::declined_a_turn_that_needs_an_answer`). Its summary is the model's own, so
     /// `classify_internal_codex_fallback_summary` never returns it.
     DeclinedATurnThatNeedsAnAnswer,
+    /// The answer asked for the browser only with a `request_browser` card refused for what its
+    /// task says: it named no page it opens, or it held an e-mail address
+    /// (`jobs::refused_browser_card`). Its summary is the model's own, so
+    /// `classify_internal_codex_fallback_summary` never returns it.
+    RefusedBrowserCard,
+    /// The answer links a page the turn's own reader was refused and posts no `request_browser`
+    /// card (`jobs::no_card_for_a_page_it_couldnt_read`). Its summary is the model's own, so
+    /// `classify_internal_codex_fallback_summary` never returns it.
+    NoCardForAPageItCouldntRead,
 }
 
 pub(crate) fn classify_internal_codex_fallback_summary(
@@ -974,6 +991,10 @@ pub struct BrowserTried {
     stepped: bool,
     /// Whether a step of another browser answered, which says its stops in words of its own.
     stops_not_known: bool,
+    /// The page of the step a person's answer to its prompt ended
+    /// (`shared_browser_activity::ANSWER_CODES`): the address an open asked for, else the link
+    /// a press pressed and the page its tab was on. That step stopped no page there.
+    answered: Vec<String>,
 }
 
 impl BrowserTried {
@@ -1026,7 +1047,24 @@ impl BrowserTried {
         }
         all.stepped |= other.stepped;
         all.stops_not_known |= other.stops_not_known;
+        all.keep_answered(other.answered.clone());
         all
+    }
+
+    /// The page of the step a person's answer to its prompt ended, as its addresses: none when no
+    /// answer ended a step. No finding of the turn says a page stopped it there
+    /// (`jobs::browser_hand_back::leave_out_addresses_never_opened`).
+    pub fn answered(&self) -> &[String] {
+        &self.answered
+    }
+
+    /// The addresses of the step a person's answer to its prompt ended ([`Self::answered`]).
+    pub(crate) fn keep_answered(&mut self, addresses: Vec<String>) {
+        for address in addresses {
+            if !self.answered.contains(&address) {
+                self.answered.push(address);
+            }
+        }
     }
 
     fn keep(&mut self, address: String) {
@@ -1118,6 +1156,11 @@ pub struct CodexRunOptions {
     /// never reach the chat as steps, such as the pass that only recovers a turn's missing answer
     /// (`finalization_codex_run_options`), so no search runs that the chat would not show.
     pub disable_native_web_search: bool,
+    /// A run that never reads a page with the owner-local browser (`instafy_local_browser`), on a
+    /// runtime that offers it: the retry that only fixes a refused card after its turn's searches
+    /// and reads (`jobs::refused_card_retry_options`), which has no shell and no web search
+    /// either, so it adds no read.
+    pub disable_local_browser: bool,
     /// An Instafy AI message's allowance of web searches, which its turn's runs and native helpers
     /// share (`managed_web_search`): the search tool keeps to it and counts what its searches
     /// cost, which the job's completion reports. None on any other lane: a person's own ChatGPT
@@ -1132,6 +1175,12 @@ pub struct CodexRunOptions {
     pub personal_browser: bool,
     pub shared_browser: bool,
     pub shared_browser_page_id: Option<String>,
+    /// The Shared Browser turn's findings go back to the building turn
+    /// (`jobs::browser_hand_back::hands_back`): its browser's answer to a step the person said no
+    /// to tells it to say neither that the step didn't happen nor what to try, since the build's
+    /// reply ends in the runtime's line for it; any other turn's reply says so itself
+    /// (`crate::shared_browser::HANDS_BACK_ENV`).
+    pub shared_browser_hands_back: bool,
     /// A run of another chat held the Shared Browser page last: this turn
     /// starts on that chat's page (see
     /// `crate::shared_browser::page_left_by_another_conversation`). The turn
@@ -1163,6 +1212,11 @@ pub struct CodexRunOptions {
     /// left is not taken for this one's. A run that has one is not retried here when it times out:
     /// the controller continues it in a new turn instead.
     pub turn_continue_note: Option<PathBuf>,
+    /// The folder of the turn's record of the addresses it was given
+    /// (`shared_browser::TURN_GIVEN_ENV`): the pages each of the AI's own web searches found go
+    /// into it as the search ends, so the turn reads them with `instafy web read`; a search that
+    /// lists none of its pages leaves it taking any address. None for a turn without one.
+    pub turn_given_dir: Option<PathBuf>,
     /// An explicit task limit. With none, only an operator-configured overall limit applies;
     /// model inactivity, cancellation and lease loss remain independently bounded.
     pub run_timeout: Option<Duration>,
@@ -1688,6 +1742,11 @@ impl CodexClient {
         let mut attempt: usize = 0;
         loop {
             options.start_attempt();
+            if attempt > 0
+                && let Some(callback) = on_event.as_deref_mut()
+            {
+                callback(&json!({ "type": RUN_STARTS_OVER_EVENT }))?;
+            }
             let mut attempt_options = if attempt == 0 {
                 options.clone()
             } else {
@@ -1941,6 +2000,7 @@ impl CodexClient {
         let local_browser_config = if options.personal_browser
             || options.shared_browser
             || granted_mode
+            || options.disable_local_browser
         {
             None
         } else {
@@ -2276,6 +2336,7 @@ impl CodexClient {
                 options.personal_browser,
                 shared_browser_mode,
                 options.shared_browser_page_id.as_deref(),
+                options.shared_browser_hands_back,
                 local_browser_config.as_ref(),
                 self.workspace_dir(),
             )?;
@@ -2838,10 +2899,10 @@ impl CodexClient {
             .turn_wrap_up
             .clone()
             .map(|wrap_up| (tokio::time::Instant::from_std(turn_started) + wrap_up.after, wrap_up.message));
-        // Where the Shared Browser's action log stood when the open now waiting began.
+        // Where the Shared Browser's action log stood when the step now waiting on it began.
         let mut browser_log_read = 0u64;
         loop {
-            let open_waiting = aggregator.browser_open_waiting();
+            let log_awaited = aggregator.browser_log_awaited();
             let event = if let Some(receiver) = active_turn_input.as_ref() {
                 tokio::select! {
                     command = receiver.recv() => {
@@ -2866,8 +2927,8 @@ impl CodexClient {
                         }
                         continue;
                     }
-                    _ = browser_open_poll_due(open_waiting) => {
-                        name_the_sites_the_browser_went_to(
+                    _ = browser_open_poll_due(log_awaited) => {
+                        name_what_the_browser_logged(
                             &mut aggregator,
                             &mut browser_log_read,
                             &mut events,
@@ -2892,8 +2953,8 @@ impl CodexClient {
                         }
                         continue;
                     }
-                    _ = browser_open_poll_due(open_waiting) => {
-                        name_the_sites_the_browser_went_to(
+                    _ = browser_open_poll_due(log_awaited) => {
+                        name_what_the_browser_logged(
                             &mut aggregator,
                             &mut browser_log_read,
                             &mut events,
@@ -2926,7 +2987,12 @@ impl CodexClient {
             }
 
             collect_events(&mut aggregator, &event, &mut events, on_event, turn_started)?;
-            if !open_waiting && aggregator.browser_open_waiting() {
+            if let (EventMsg::WebSearchEnd(search), Some(dir)) =
+                (&event.msg, options.turn_given_dir.as_deref())
+            {
+                crate::shared_browser::keep_what_a_search_ended_with(dir, search);
+            }
+            if !log_awaited && aggregator.browser_log_awaited() {
                 browser_log_read = crate::shared_browser::action_log_len();
             }
             // The process supervisor must retain exact counts even if this child later
@@ -3281,11 +3347,12 @@ async fn turn_wrap_up_due(wrap_up: &Option<(tokio::time::Instant, String)>) {
     }
 }
 
-/// How often a running Shared Browser open looks for its browser going to the address.
+/// How often a running Shared Browser step looks at its browser's action log: an open for its
+/// browser going to the address, a step that may search for its browser sending the search.
 const BROWSER_OPEN_POLL: Duration = Duration::from_millis(200);
 
-/// Resolves a moment later while a Shared Browser open waits for its browser to go to the
-/// address; never while none waits.
+/// Resolves a moment later while a Shared Browser step waits on its browser's action log
+/// (`CodexEventStreamAdapter::browser_log_awaited`); never while none waits.
 async fn browser_open_poll_due(waiting: bool) {
     if waiting {
         tokio::time::sleep(BROWSER_OPEN_POLL).await
@@ -3294,17 +3361,21 @@ async fn browser_open_poll_due(waiting: bool) {
     }
 }
 
-/// The addresses the Shared Browser went to since `read` name their site on the opens still
-/// waiting for it (`CodexEventStreamAdapter::browser_went_to`).
-fn name_the_sites_the_browser_went_to(
+/// What the Shared Browser logged since `read` updates the steps still waiting on it: the
+/// addresses it went to name their site on the opens (`CodexEventStreamAdapter::browser_went_to`),
+/// and a search it sent makes a step that may search read as one
+/// (`CodexEventStreamAdapter::browser_searched`).
+fn name_what_the_browser_logged(
     aggregator: &mut CodexEventStreamAdapter,
     read: &mut u64,
     out: &mut Vec<JsonValue>,
     on_event: &mut Option<&mut (dyn FnMut(&JsonValue) -> Result<()> + Send)>,
 ) -> Result<()> {
-    let (addresses, next) = crate::shared_browser::action_log_navigations(*read);
+    let (logged, next) = crate::shared_browser::action_log_steps(*read);
     *read = next;
-    for value in aggregator.browser_went_to(&addresses) {
+    let mut updates = aggregator.browser_went_to(&logged.went_to);
+    updates.extend(aggregator.browser_searched(&logged.searched_on));
+    for value in updates {
         if let Some(handler) = on_event.as_mut() {
             handler(&value)?;
         }
@@ -4398,17 +4469,22 @@ fn scope_configured_mcp_server_environment(servers: &mut HashMap<String, McpServ
     }
 }
 
-/// The Shared Browser MCP relay's explicit environment: the page, the
-/// runtime's browser settings (a lazy host's CDP port, private Playwright and
-/// Node among them) and the session flag the relay checks.
+/// The Shared Browser MCP relay's explicit environment: the page, whether the
+/// turn's findings go back to the building turn (`hands_back`), the runtime's
+/// browser settings (a lazy host's CDP port, private Playwright and Node among
+/// them) and the session flag the relay checks.
 fn shared_browser_mcp_environment(
     page_id: String,
     workspace: &Path,
+    hands_back: bool,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<HashMap<String, String>> {
     let mut environment =
         HashMap::from([(SHARED_BROWSER_SESSION_ENV.to_string(), "1".to_string())]);
     environment.insert(SHARED_BROWSER_PAGE_ID_ENV.to_string(), page_id);
+    if hands_back {
+        environment.insert(SHARED_BROWSER_HANDS_BACK_ENV.to_string(), "1".to_string());
+    }
     // The space's copy of the web-research skill's link-only list: the
     // controller adds what it lists to the bundled list (it never removes).
     environment.insert(
@@ -4455,6 +4531,7 @@ fn install_browser_mcp_servers(
     personal_enabled: bool,
     shared_enabled: bool,
     shared_page_id: Option<&str>,
+    shared_hands_back: bool,
     local_browser: Option<&crate::local_browser::LocalBrowserConfig>,
     workspace: &Path,
 ) -> Result<Option<crate::mcp_process_groups::McpProcessGroupRegistry>> {
@@ -4518,7 +4595,8 @@ fn install_browser_mcp_servers(
             .parent()
             .context("runtime-agent executable has no trusted parent directory")?
             .to_path_buf();
-        let mut environment = shared_browser_mcp_environment(page_id, workspace, optional_env)?;
+        let mut environment =
+            shared_browser_mcp_environment(page_id, workspace, shared_hands_back, optional_env)?;
         let process_groups = crate::mcp_process_groups::McpProcessGroupRegistry::create()?;
         environment.insert(
             crate::mcp_process_groups::REGISTRY_ENV.to_string(),
@@ -5272,6 +5350,25 @@ fn escape_json_control_chars_in_strings(input: &str) -> Option<String> {
 struct CommandExecutionState {
     command: String,
     aggregated_output: String,
+    /// The whole output so far of a read by the turn's own reader (`instafy web read`), for the
+    /// pages it reported (`jobs::browser_request::pages_the_reader_reported`), however little of
+    /// it the room keeps. None for any other command, and for a read whose output outgrew
+    /// [`MAX_READER_OUTPUT_BYTES`].
+    reader_output: Option<Vec<u8>>,
+}
+
+/// The most of a read's output kept whole for the pages its reader reported
+/// (`CommandExecutionState::reader_output`): a read of its most pages prints far less.
+const MAX_READER_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+
+fn keep_the_whole_read(whole: &mut Option<Vec<u8>>, chunk: &[u8]) {
+    if let Some(kept) = whole.as_mut() {
+        if kept.len() + chunk.len() > MAX_READER_OUTPUT_BYTES {
+            *whole = None;
+        } else {
+            kept.extend_from_slice(chunk);
+        }
+    }
 }
 
 /// Codex's thread token total at the start of each turn, keyed by turn id.
@@ -5485,6 +5582,10 @@ pub(crate) struct CodexEventStreamAdapter {
     /// The Shared Browser's opens still running that its browser has not been seen to go to:
     /// each step's id, server, tool and arguments (`browser_went_to`). Never projected.
     browser_opens_waiting: Vec<(String, String, String, Option<JsonValue>)>,
+    /// The Shared Browser's steps still running that may send the site's own search (typing
+    /// with submit, Enter) and that its browser has not been seen to send one: each step's id,
+    /// server, tool and the site it named as it began (`browser_searched`). Never projected.
+    browser_searches_waiting: Vec<(String, String, String, String)>,
     /// The pages the run's browser steps opened (`CodexRunOutput::browser_pages`); never
     /// projected.
     browser_pages: Vec<String>,
@@ -5536,6 +5637,7 @@ impl CodexEventStreamAdapter {
             job_id: None,
             last_browser_host: None,
             browser_opens_waiting: Vec::new(),
+            browser_searches_waiting: Vec::new(),
             browser_pages: Vec::new(),
             browser_secret_screen: false,
             browser_not_given: Vec::new(),
@@ -5625,6 +5727,36 @@ impl CodexEventStreamAdapter {
         }
     }
 
+    /// Keeps the page of a step a person's answer to its prompt ended (`BrowserTried::answered`):
+    /// the address an open asked for, else the link it pressed and the page its tab was on, before
+    /// a later step's answer moves that page on. The step never reached its page, so no finding
+    /// says a page stopped it there: after a Deny, a tip's part wrote `blocked` for the planner
+    /// page it had just read, and parts whose prompt ran out wrote `timed-out`, which the build
+    /// reads as the page's own stop (a local test, Nov 19).
+    fn keep_an_answered_step(&mut self, tool: &str, arguments: Option<&JsonValue>) {
+        use crate::shared_browser_activity::{PressedLink, pressed_link, step_tried_addresses};
+        let mut addresses = step_tried_addresses(tool, arguments, None);
+        if addresses.is_empty() {
+            if let PressedLink::Address(link) =
+                pressed_link(tool, arguments, self.browser_links.as_ref())
+            {
+                addresses.push(link);
+            }
+            addresses.extend(self.browser_page.clone());
+        }
+        self.browser_tried.keep_answered(addresses);
+    }
+
+    /// Marks the facts of a step that types into a site's own search box of the reading the run
+    /// was last given (`shared_browser_activity::types_into_a_search_box`), while it runs and
+    /// once it ends: its line reads as the search it is.
+    fn mark_a_search_box(&self, tool: &str, arguments: Option<&JsonValue>, step: &mut JsonValue) {
+        use crate::shared_browser_activity::{SEARCH_BOX_FACT, types_into_a_search_box};
+        if types_into_a_search_box(tool, arguments, self.browser_links.as_ref()) {
+            step[SEARCH_BOX_FACT] = JsonValue::Bool(true);
+        }
+    }
+
     /// A step that presses a link tries the link's own address, wherever its tab then ends
     /// (`shared_browser_activity::pressed_link`). One that presses a control of a reading the
     /// run was not given may try an address the run cannot name.
@@ -5642,7 +5774,44 @@ impl CodexEventStreamAdapter {
         !self.browser_opens_waiting.is_empty()
     }
 
-    /// The Shared Browser went to these addresses (`shared_browser::action_log_navigations`):
+    /// Whether a running Shared Browser step waits on its browser's action log: an open
+    /// (`browser_went_to`), or a step that may send the site's own search (`browser_searched`).
+    pub(crate) fn browser_log_awaited(&self) -> bool {
+        self.browser_open_waiting() || !self.browser_searches_waiting.is_empty()
+    }
+
+    /// The Shared Browser sent the site's own search from these pages
+    /// (`shared_browser::LoggedSteps::searched_on`): a running step that may send one (typing
+    /// with submit, Enter), on the site of one of them, reads as the search it is from here on
+    /// ("Searching visitlisboa.com", not "Browsing visitlisboa.com"), as an update of its step,
+    /// and its end names it either way. A search its browser asked about read "Browsing" while
+    /// it ran, after the person's yes (a local test, Nov 20).
+    pub(crate) fn browser_searched(&mut self, pages: &[String]) -> Vec<JsonValue> {
+        use crate::shared_browser_activity::address_host;
+        let hosts: Vec<String> = pages.iter().filter_map(|page| address_host(page)).collect();
+        let mut updates = Vec::new();
+        self.browser_searches_waiting
+            .retain(|(id, server, tool, host)| {
+                if !hosts.contains(host) {
+                    return true;
+                }
+                updates.push(json!({
+                    "type": "item.updated",
+                    "item": {
+                        "id": id,
+                        "type": "mcp_tool_call",
+                        "server": server,
+                        "tool": tool,
+                        "status": "in_progress",
+                        "browserStep": {"step": "search", "host": host},
+                    },
+                }));
+                false
+            });
+        updates
+    }
+
+    /// The Shared Browser went to these addresses (`shared_browser::LoggedSteps::went_to`):
     /// a running open that asked for the site of one of them names it from here on, as an
     /// update of its step. Until then its step names no site, and one the browser refuses
     /// never names it while it runs.
@@ -5829,11 +5998,16 @@ impl CodexEventStreamAdapter {
             })],
             EventMsg::ExecCommandBegin(command) => {
                 let command_text = shell_join(&command.command);
+                let reads_pages = crate::jobs::browser_request::runs_the_reader(
+                    Some(&json!(command.command)),
+                    &command_text,
+                );
                 self.command_states.insert(
                     command.call_id.clone(),
                     CommandExecutionState {
                         command: command_text.clone(),
                         aggregated_output: String::new(),
+                        reader_output: reads_pages.then(Vec::new),
                     },
                 );
                 let mut started = json!({
@@ -5858,6 +6032,7 @@ impl CodexEventStreamAdapter {
                     return Vec::new();
                 };
                 append_capped_command_output(&mut state.aggregated_output, &delta.chunk);
+                keep_the_whole_read(&mut state.reader_output, &delta.chunk);
                 Vec::new()
             }
             EventMsg::ExecCommandEnd(command) => {
@@ -5875,6 +6050,22 @@ impl CodexEventStreamAdapter {
                 // A web search's result list is for Octo only: the room keeps the query and the count.
                 let aggregated_output = web_search_activity_output(&command_text, output_text)
                     .unwrap_or_else(|| compact_command_output_for_event(output_text));
+                // A read by the turn's own reader: the pages it reported, from the whole of its
+                // output, of which the room may keep only the end.
+                let reader_pages = state
+                    .as_ref()
+                    .and_then(|state| state.reader_output.as_deref())
+                    .and_then(|whole| {
+                        if whole.is_empty() {
+                            crate::jobs::browser_request::pages_the_reader_reported(
+                                &command.aggregated_output,
+                            )
+                        } else {
+                            crate::jobs::browser_request::pages_the_reader_reported(
+                                &String::from_utf8_lossy(whole),
+                            )
+                        }
+                    });
                 let status = match command.status {
                     codex_protocol::protocol::ExecCommandStatus::Completed => "completed",
                     codex_protocol::protocol::ExecCommandStatus::Failed => "failed",
@@ -5894,6 +6085,9 @@ impl CodexEventStreamAdapter {
                 });
                 if let Some(folder) = self.command_folder(&command.cwd.to_path_buf()) {
                     completed["item"]["cwd"] = folder;
+                }
+                if let Some(pages) = reader_pages {
+                    completed["item"][crate::jobs::browser_request::READER_PAGES_KEY] = pages;
                 }
                 vec![completed]
             }
@@ -5933,7 +6127,31 @@ impl CodexEventStreamAdapter {
                             &mut self.last_browser_host,
                         )
                     };
-                    if let Some(step) = step {
+                    if let Some(mut step) = step {
+                        self.mark_a_search_box(
+                            &tool_call.invocation.tool,
+                            tool_call.invocation.arguments.as_ref(),
+                            &mut step,
+                        );
+                        // A step that may send the site's own search reads as one once its
+                        // browser says it sent it (`browser_searched`).
+                        if let Some(host) = step.get("host").and_then(JsonValue::as_str)
+                            && tool_call
+                                .invocation
+                                .server
+                                .eq_ignore_ascii_case(SHARED_BROWSER_MCP_SERVER_NAME)
+                            && crate::shared_browser_activity::may_send_a_search(
+                                &tool_call.invocation.tool,
+                                tool_call.invocation.arguments.as_ref(),
+                            )
+                        {
+                            self.browser_searches_waiting.push((
+                                tool_call.call_id.clone(),
+                                tool_call.invocation.server.clone(),
+                                tool_call.invocation.tool.clone(),
+                                host.to_string(),
+                            ));
+                        }
                         item["browserStep"] = step;
                     }
                     if waits {
@@ -5999,24 +6217,50 @@ impl CodexEventStreamAdapter {
                 if is_browser_step_server(&tool_call.invocation.server) {
                     self.browser_opens_waiting
                         .retain(|(id, ..)| *id != tool_call.call_id);
+                    self.browser_searches_waiting
+                        .retain(|(id, ..)| *id != tool_call.call_id);
                     let terminal_code = terminal_consent
                         .as_ref()
                         .and_then(|signal| signal.get("code"))
                         .and_then(JsonValue::as_str);
-                    // With a terminal code, only the step's kind is read from it.
+                    // With a terminal code, only the step's kind is read from it. Only the call
+                    // that ended the run carries the person's answer: a later one asked them
+                    // nothing (`shared_browser::ENDED_EARLIER_KEY`).
+                    let answered_code = terminal_code.filter(|_| {
+                        terminal_consent
+                            .as_ref()
+                            .and_then(|signal| signal.get(crate::shared_browser::ENDED_EARLIER_KEY))
+                            .and_then(JsonValue::as_bool)
+                            != Some(true)
+                    });
                     let payload = tool_call
                         .result
                         .as_ref()
                         .ok()
                         .and_then(|result| result.structured_content.as_ref());
-                    if let Some(step) = crate::shared_browser_activity::browser_step_facts(
+                    if let Some(mut step) = crate::shared_browser_activity::browser_step_facts(
                         &tool_call.invocation.tool,
                         tool_call.invocation.arguments.as_ref(),
                         payload,
-                        terminal_code,
+                        answered_code,
                         &mut self.last_browser_host,
                     ) {
+                        self.mark_a_search_box(
+                            &tool_call.invocation.tool,
+                            tool_call.invocation.arguments.as_ref(),
+                            &mut step,
+                        );
                         item["browserStep"] = step;
+                    }
+                    // The page of the step a person's answer to its prompt ended: it stopped no
+                    // page there.
+                    if answered_code.is_some_and(|code| {
+                        crate::shared_browser_activity::ANSWER_CODES.contains(&code)
+                    }) {
+                        self.keep_an_answered_step(
+                            &tool_call.invocation.tool,
+                            tool_call.invocation.arguments.as_ref(),
+                        );
                     }
                     // A step the browser answered that took a tab to a page.
                     if tool_call.is_success()
@@ -6601,7 +6845,7 @@ fn append_capped_command_output(buffer: &mut String, chunk: &[u8]) {
 
     let tail = tail_chars(buffer, MAX_COMMAND_OUTPUT_BUFFER_CHARS);
     buffer.clear();
-    buffer.push_str("[command output truncated; keeping tail]\n");
+    buffer.push_str(COMMAND_OUTPUT_KEPT_TAIL);
     buffer.push_str(&tail);
 }
 
@@ -6613,7 +6857,7 @@ fn compact_command_output_for_event(output: &str) -> String {
         return output.to_string();
     }
     format!(
-        "[command output truncated; keeping tail]\n{}",
+        "{COMMAND_OUTPUT_KEPT_TAIL}{}",
         tail_chars(output, MAX_COMMAND_OUTPUT_EVENT_CHARS)
     )
 }
@@ -6641,34 +6885,52 @@ const SEARCHED_QUERIES: &str = "searched_queries";
 /// repeat or one past its limit, an image query or any other command, none of which it runs, nor
 /// one whose search failed. A call it searched nothing for is no step. A person's own ChatGPT
 /// login searches the AI's words as they are, so without that report the step names the words of
-/// a search, and opening or finding in a page, and the tool's other commands, show no step.
-/// Nothing else of the search is kept: not what it wrote, a snippet, or the tool's name.
+/// a search as the bridge's query rules pass them ([`own_login_search_words`]), and opening or
+/// finding in a page, and the tool's other commands, show no step. Nothing else of the search is
+/// kept: not what it wrote, a snippet, or the tool's name. A search whose request failed, which
+/// the run's search tool ends with no words (`managed_web_search::SEARCH_FAILED`), is one that
+/// was tried.
 fn web_search_step(search: &codex_protocol::protocol::WebSearchEndEvent) -> JsonValue {
-    let ended = json!({ "id": search.call_id, "type": "web_search", "status": "completed" });
     let results = search.results.as_deref().unwrap_or_default();
+    if results.iter().any(|result| {
+        result.get("type").and_then(JsonValue::as_str)
+            == Some(crate::managed_web_search::SEARCH_FAILED)
+    }) {
+        return json!({ "id": search.call_id, "type": "web_search", "status": "failed" });
+    }
+    let ended = json!({ "id": search.call_id, "type": "web_search", "status": "completed" });
     let report = results
         .iter()
         .find(|result| result.get("type").and_then(JsonValue::as_str) == Some(SEARCHED_QUERIES));
-    let searched: Vec<&str> = match (report, &search.action) {
-        (Some(report), _) => report
-            .get("queries")
-            .and_then(JsonValue::as_array)
-            .map(|queries| queries.iter().filter_map(JsonValue::as_str).collect())
-            .unwrap_or_default(),
+    let (searched, withheld): (Vec<String>, bool) = match (report, &search.action) {
+        (Some(report), _) => (
+            report
+                .get("queries")
+                .and_then(JsonValue::as_array)
+                .map(|queries| {
+                    queries
+                        .iter()
+                        .filter_map(JsonValue::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            false,
+        ),
         (
             None,
             codex_protocol::models::WebSearchAction::Search {
                 queries: Some(queries),
                 ..
             },
-        ) if !queries.is_empty() => queries.iter().map(String::as_str).collect(),
+        ) if !queries.is_empty() => own_login_search_words(queries.iter().map(String::as_str)),
         (None, codex_protocol::models::WebSearchAction::Search { query, .. }) => {
-            query.iter().map(String::as_str).collect()
+            own_login_search_words(query.iter().map(String::as_str))
         }
         (None, _) => return ended,
     };
     let mut words: Vec<String> = Vec::new();
-    for searched in searched {
+    for searched in &searched {
         let line = plain_line(searched, MAX_WEB_SEARCH_QUERY_CHARS);
         if !line.is_empty() && !words.contains(&line) && words.len() < MAX_WEB_SEARCH_QUERIES {
             words.push(line);
@@ -6679,7 +6941,7 @@ fn web_search_step(search: &codex_protocol::protocol::WebSearchEndEvent) -> Json
     }
     let mut pages: Vec<JsonValue> = Vec::new();
     for result in results {
-        if pages.len() >= MAX_WEB_SEARCH_PAGES {
+        if withheld || pages.len() >= MAX_WEB_SEARCH_PAGES {
             break;
         }
         let Some(url) = result
@@ -6713,10 +6975,36 @@ fn web_search_step(search: &codex_protocol::protocol::WebSearchEndEvent) -> Json
     })
 }
 
+/// The words of a search a person's own ChatGPT login ran, as the room may name them, and whether
+/// the rules held any of them back. The login searched the AI's words as they are, which may carry
+/// what the AI took from the conversation or the workspace, so each query passes the rules the
+/// proxy's search bridge sends a managed query by ([`crate::search_query`]) first: an e-mail
+/// address, an account number or a long number is taken out, and words that look like a key or a
+/// password, or are longer than a query may be, are not named. The pages answered the words as
+/// they were searched, and a page found by an e-mail address can name its owner, so when the rules
+/// held anything back the step lists none of the search's pages, as a managed step lists only the
+/// pages of the words it names.
+fn own_login_search_words<'a>(asked: impl Iterator<Item = &'a str>) -> (Vec<String>, bool) {
+    let mut words = Vec::new();
+    let mut withheld = false;
+    for asked in asked {
+        match crate::search_query::prepare_query(asked) {
+            Ok(prepared) => {
+                withheld |= !prepared.removed.is_empty();
+                words.push(prepared.query);
+            }
+            // Empty words searched for nothing, and hold nothing back.
+            Err(crate::search_query::QueryRefusal::Empty) => {}
+            Err(_) => withheld = true,
+        }
+    }
+    (words, withheld)
+}
+
 /// A page a search returned that the room may link to: an http(s) address of a public site, on its
 /// default port, without a user name or password, written out the way a browser would (without
 /// its `#` part). An address of a machine on a local network, or an IP address, is left out, as
-/// the proxy leaves them out of the pages a managed search cites.
+/// the proxy leaves them out of the pages a managed search cites, by the same host names.
 fn public_page_address(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty() || raw.len() > MAX_WEB_SEARCH_PAGE_URL_CHARS {
@@ -6733,6 +7021,8 @@ fn public_page_address(raw: &str) -> Option<String> {
             ".internal",
             ".lan",
             ".home",
+            ".intranet",
+            ".localdomain",
             ".arpa",
         ]
         .iter()
@@ -6750,22 +7040,15 @@ fn public_page_address(raw: &str) -> Option<String> {
     (address.len() <= MAX_WEB_SEARCH_PAGE_URL_CHARS).then_some(address)
 }
 
-/// One line of text the room shows of what a search named: characters nobody sees taken out,
-/// control characters and runs of white space one space, at most `max_chars` characters.
+/// One line of text the room shows of what a search named: characters nobody sees taken out (the
+/// ones the query rules take out before they look for an address or a number, so a line never
+/// joins what they saw apart), control characters and runs of white space one space, at most
+/// `max_chars` characters.
 fn plain_line(raw: &str, max_chars: usize) -> String {
     let mut line = String::new();
     let mut gap = false;
     for character in raw.chars() {
-        if matches!(
-            character,
-            '\u{00ad}'
-                | '\u{180e}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{feff}'
-        ) {
+        if crate::search_query::invisible(character) {
             continue;
         }
         if character.is_whitespace() || character.is_control() {
@@ -7555,6 +7838,17 @@ fn repair_codex_config_file(workspace_dir: &Path) -> Result<bool> {
 }
 
 fn sanitize_codex_config_runtime(existing: &str) -> String {
+    // Strip stale `[mcp_servers.playwright]` blocks so the runtime does not advertise
+    // browser tools that are unavailable in this execution path.
+    sanitize_codex_config(existing, |server_name| {
+        !server_name.eq_ignore_ascii_case("playwright")
+    })
+}
+
+/// A Codex `config.toml` with one `experimental_use_rmcp_client` line and one
+/// `[mcp_servers.<name>]` block per name, the first of each, and only the
+/// blocks `keep` says to keep.
+pub(crate) fn sanitize_codex_config(existing: &str, keep: impl Fn(&str) -> bool) -> String {
     let lines: Vec<&str> = existing.lines().collect();
     let mut retained_lines: Vec<String> = Vec::with_capacity(lines.len());
     let mut index = 0usize;
@@ -7586,9 +7880,7 @@ fn sanitize_codex_config_runtime(existing: &str) -> String {
                 }
                 index += 1;
             }
-            // Strip stale `[mcp_servers.playwright]` blocks so the runtime does not advertise
-            // browser tools that are unavailable in this execution path.
-            if server_name.eq_ignore_ascii_case("playwright") {
+            if !keep(server_name) {
                 continue;
             }
             if !seen_mcp_blocks.insert(server_name.to_string()) {
@@ -7606,9 +7898,14 @@ fn sanitize_codex_config_runtime(existing: &str) -> String {
         index += 1;
     }
 
-    let mut compacted = Vec::with_capacity(retained_lines.len());
+    compact_blank_lines(retained_lines)
+}
+
+/// The lines joined, with runs of blank lines as one and none at the end.
+pub(crate) fn compact_blank_lines(lines: Vec<String>) -> String {
+    let mut compacted = Vec::with_capacity(lines.len());
     let mut previous_blank = false;
-    for line in retained_lines {
+    for line in lines {
         let is_blank = line.trim().is_empty();
         if is_blank && previous_blank {
             continue;
@@ -7626,7 +7923,7 @@ fn sanitize_codex_config_runtime(existing: &str) -> String {
     compacted.join("\n")
 }
 
-fn parse_mcp_server_header(stripped: &str) -> Option<&str> {
+pub(crate) fn parse_mcp_server_header(stripped: &str) -> Option<&str> {
     if !stripped.starts_with("[mcp_servers.") || !stripped.ends_with(']') {
         return None;
     }
@@ -8677,9 +8974,21 @@ mod tests {
             SHARED_BROWSER_ROUTINE_START_DEVELOPER_INSTRUCTIONS,
         ] {
             assert!(policy.contains(
-                "- A denial, an approval that ran out of time, or a replayed approval is final for that attempted action. Do not retry it automatically; say in plain words which step did not go through and wait for a new user instruction. A step that ran out of its own time (`stepTimedOut: true`) is not one of these: it answered with the page as it is, so take a snapshot to see what it did and go on from there.\n"
+                "- A denial, an approval that ran out of time, or a replayed approval is final for that attempted action. Do not retry it automatically; wait for a new user instruction. A step that ran out of its own time (`stepTimedOut: true`) is not one of these: it answered with the page as it is, so take a snapshot to see what it did and go on from there.\n"
             ));
             assert!(!policy.contains("A denial, timeout,"));
+            // The step that did not go through is said once, and the run's policy never asks
+            // for it: the step's own answer says who says it (`shared_browser`'s
+            // `terminal_consent_call_result`), the runtime's line under the reply
+            // (`jobs::terminal_shared_browser_summary`) after a prompt left to run out, or the
+            // turn's own words after a no in a turn with no build after it. Told by both, a turn
+            // ended a denied submit with its own account and next step ("submit the order on
+            // the page yourself") right above that line and its "Tell Octo what to try
+            // instead." (a local test, Nov 20).
+            assert!(
+                !policy.contains("say in plain words which step"),
+                "{policy}"
+            );
         }
     }
 
@@ -9285,12 +9594,26 @@ mod tests {
             ("RUNTIME_ACCESS_TOKEN", "runtime-secret"),
         ]);
         let workspace = Path::new("/workspace/space");
-        let environment = shared_browser_mcp_environment("page-1".to_string(), workspace, |key| {
-            lazy_environment.get(key).map(|value| value.to_string())
-        })
-        .expect("relay environment");
+        let lookup = |key: &str| lazy_environment.get(key).map(|value| value.to_string());
+        let environment =
+            shared_browser_mcp_environment("page-1".to_string(), workspace, false, lookup)
+                .expect("relay environment");
         assert_eq!(environment[SHARED_BROWSER_SESSION_ENV], "1");
         assert_eq!(environment[SHARED_BROWSER_PAGE_ID_ENV], "page-1");
+        // Only a turn whose findings go back to the building turn says so to its browser, whose
+        // answer to a step the person said no to then tells it to say neither.
+        assert!(!environment.contains_key(SHARED_BROWSER_HANDS_BACK_ENV));
+        let handing_back =
+            shared_browser_mcp_environment("page-1".to_string(), workspace, true, lookup)
+                .expect("relay environment");
+        assert_eq!(handing_back[SHARED_BROWSER_HANDS_BACK_ENV], "1");
+        // The relay reads it as it is written.
+        assert!(crate::shared_browser::hands_back_in(|key| {
+            handing_back.get(key).cloned()
+        }));
+        assert!(!crate::shared_browser::hands_back_in(|key| {
+            environment.get(key).cloned()
+        }));
         // The controller reads the space's own copy of the link-only list.
         assert_eq!(
             environment[SHARED_BROWSER_SPACE_LINK_ONLY_FILE_ENV],
@@ -9313,7 +9636,8 @@ mod tests {
         assert!(!environment.contains_key("INSTAFY_BROWSER_WEBRTC_ICE_SERVERS_JSON"));
         assert!(!environment.contains_key("RUNTIME_ACCESS_TOKEN"));
 
-        let missing = shared_browser_mcp_environment("page-1".to_string(), workspace, |_| None);
+        let missing =
+            shared_browser_mcp_environment("page-1".to_string(), workspace, false, |_| None);
         assert!(
             missing.is_err(),
             "the trusted Playwright paths are required"
@@ -12523,6 +12847,98 @@ required = true
         completed[0]["item"]["aggregated_output"].clone()
     }
 
+    /// A read by the turn's own reader carries, beside the end of its output the room keeps, the
+    /// pages its reader reported from the whole of it: a read of several pages that ran long kept
+    /// no word of its first page's stop, so an answer that linked that page ran no retry for its
+    /// card. Any other command's item carries none.
+    #[test]
+    fn a_reads_item_carries_the_pages_its_reader_reported() {
+        let head = "{\n \"ok\": true,\n \"pages\": [\n  {\n   \"requestedUrl\": \"https://shop.example/help/returns\",\n   \"status\": \"stopped\",\n   \"code\": \"robots\"\n  },\n  {\n   \"requestedUrl\": \"https://shop.example/help/contact\",\n   \"status\": \"read\",\n   \"text\": \"";
+        let filler = " ".repeat(9_000);
+        let tail = "\"\n  }\n ]\n}\n";
+        let completed = |script: &str| -> JsonValue {
+            let mut adapter = CodexEventStreamAdapter::default();
+            let cwd = AbsolutePathBuf::from_absolute_path(Path::new("/tmp")).unwrap();
+            let argv = vec![
+                "/bin/bash".to_string(),
+                "-lc".to_string(),
+                script.to_string(),
+            ];
+            adapter.collect(&Event {
+                id: "read_begin".into(),
+                msg: EventMsg::ExecCommandBegin(ExecCommandBeginEvent {
+                    call_id: "read_call".into(),
+                    process_id: None,
+                    turn_id: "read_turn".into(),
+                    started_at_ms: 0,
+                    command: argv.clone(),
+                    cwd: cwd.clone().into(),
+                    parsed_cmd: Vec::new(),
+                    source: ExecCommandSource::Agent,
+                    interaction_input: None,
+                    plugin_id: None,
+                    script_path: None,
+                }),
+            });
+            for chunk in [head, filler.as_str(), tail] {
+                adapter.collect(&Event {
+                    id: "read_delta".into(),
+                    msg: EventMsg::ExecCommandOutputDelta(ExecCommandOutputDeltaEvent {
+                        call_id: "read_call".into(),
+                        stream: ExecOutputStream::Stdout,
+                        chunk: chunk.as_bytes().to_vec(),
+                    }),
+                });
+            }
+            let mut completed = adapter.collect(&Event {
+                id: "read_end".into(),
+                msg: EventMsg::ExecCommandEnd(ExecCommandEndEvent {
+                    call_id: "read_call".into(),
+                    process_id: None,
+                    turn_id: "read_turn".into(),
+                    completed_at_ms: 0,
+                    command: argv,
+                    cwd: cwd.into(),
+                    parsed_cmd: Vec::new(),
+                    source: ExecCommandSource::Agent,
+                    interaction_input: None,
+                    aggregated_output: String::new(),
+                    exit_code: 0,
+                    duration: Duration::from_millis(5),
+                    status: ExecCommandStatus::Completed,
+                    plugin_id: None,
+                    script_path: None,
+                }),
+            });
+            assert_eq!(completed.len(), 1);
+            completed.remove(0)
+        };
+        let read = completed(
+            "instafy web read https://shop.example/help/returns https://shop.example/help/contact --json",
+        );
+        let kept = read["item"]["aggregated_output"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            kept.starts_with(COMMAND_OUTPUT_KEPT_TAIL) && !kept.contains("robots"),
+            "{kept}"
+        );
+        assert_eq!(
+            read["item"][crate::jobs::browser_request::READER_PAGES_KEY],
+            json!([
+                {"url": "https://shop.example/help/returns", "status": "stopped", "code": "robots", "went": []},
+                {"url": "https://shop.example/help/contact", "status": "read", "code": "", "went": []},
+            ])
+        );
+        let other = completed("cat /tmp/a-saved-read.json");
+        assert!(
+            other["item"]
+                .get(crate::jobs::browser_request::READER_PAGES_KEY)
+                .is_none(),
+            "{other}"
+        );
+    }
+
     #[test]
     fn a_web_search_event_keeps_its_query_and_count_and_no_result() {
         let kept = run_command(
@@ -12618,6 +13034,7 @@ required = true
             "instafy web read https://example.org/search",
             "instafy conversation search ramen",
             "instafy web link booking.com query=ramen",
+            "instafy web search-key --json",
             "grep -r 'web search' docs",
             "myinstafy web search",
         ] {
@@ -12821,6 +13238,103 @@ required = true
         }
     }
 
+    /// A person's own ChatGPT login searches the AI's words as they are, and nothing on the way
+    /// says which it searched. The room's step names them only as the query rules the proxy's
+    /// search bridge sends a managed query by pass them (`search_query.rs`): not an e-mail address
+    /// or a long number, nor words that look like a key, are too long or have nothing left. The
+    /// pages answered the words as they were searched, so when the rules held anything back the
+    /// step lists none of them.
+    #[test]
+    fn an_own_login_search_step_names_only_what_the_query_rules_pass() {
+        let mut adapter = CodexEventStreamAdapter::default();
+        let pages = json!([
+            {"type": "text_result", "url": "https://people.example.org/directory/anna-berg",
+             "title": "Anna Berg | People"},
+            {"type": "text_result", "url": "https://www.example.net/dentists/stockholm",
+             "title": "Dentists in Stockholm"},
+        ]);
+        let too_long = "dentist ".repeat(26);
+        let projected = adapter.collect(&web_search_end(
+            json!({"type": "search", "queries": [
+                "dentist near anna.berg@example.com",
+                "password: hunter2",
+                "invoice 4111 1111 1111 1111 status",
+                "ana@example.com +351 912 345 678",
+                too_long,
+            ]}),
+            Some(pages.clone()),
+        ));
+        assert_eq!(
+            projected,
+            vec![json!({
+                "type": "item.completed",
+                "item": {
+                    "id": "search-1",
+                    "type": "web_search",
+                    "query": "dentist near · invoice status",
+                    "queries": ["dentist near", "invoice status"],
+                    "pages": [],
+                    "status": "completed",
+                }
+            })]
+        );
+        let stored = projected[0].to_string();
+        for absent in [
+            "anna.berg",
+            "example.com",
+            "hunter2",
+            "4111",
+            "+351",
+            "912 345",
+            "dentist dentist",
+            "people.example.org",
+            "Anna Berg",
+            "example.net",
+        ] {
+            assert!(!stored.contains(absent), "{absent} in {stored}");
+        }
+
+        // Words the rules pass whole keep the pages that answered them, and empty words hold
+        // nothing back. A search Codex ran inside the model's request names no pages.
+        let projected = adapter.collect(&web_search_end(
+            json!({"type": "search", "queries": ["dentists stockholm", " \u{200b} "]}),
+            Some(pages.clone()),
+        ));
+        assert_eq!(
+            projected[0]["item"]["queries"],
+            json!(["dentists stockholm"])
+        );
+        assert_eq!(
+            projected[0]["item"]["pages"],
+            json!([
+                {"url": "https://people.example.org/directory/anna-berg", "title": "Anna Berg | People"},
+                {"url": "https://www.example.net/dentists/stockholm", "title": "Dentists in Stockholm"},
+            ])
+        );
+        let projected = adapter.collect(&web_search_end(
+            json!({"type": "search", "query": "dentist near anna.berg@example.com"}),
+            None,
+        ));
+        assert_eq!(projected[0]["item"]["query"], json!("dentist near"));
+        assert_eq!(projected[0]["item"]["pages"], json!([]));
+
+        // A search none of whose words the rules pass is no step, whatever it returned.
+        for asked in [
+            json!({"type": "search", "query": "ana@example.com +351 912 345 678"}),
+            json!({"type": "search", "queries": ["password: hunter2", "token=abc123"]}),
+            json!({"type": "search", "query": "7fQ2xK9pLmZ3vB8nW4rT6yH1jD5sA0cE"}),
+        ] {
+            assert_eq!(
+                adapter.collect(&web_search_end(asked.clone(), Some(pages.clone()))),
+                vec![json!({
+                    "type": "item.completed",
+                    "item": {"id": "search-1", "type": "web_search", "status": "completed"},
+                })],
+                "{asked}"
+            );
+        }
+    }
+
     /// The room links only to public web pages: an address with a user name, of a machine on a
     /// local network, an IP address, a port of its own or another scheme is left out.
     #[test]
@@ -12849,6 +13363,9 @@ required = true
             ("http://intranet/", None),
             ("http://printer.lan/", None),
             ("https://metadata.internal/", None),
+            // The proxy's local names too (search_bridge.rs `local_host_name`).
+            ("https://wiki.corp.intranet/", None),
+            ("http://nas.localdomain/", None),
             ("javascript:alert(1)", None),
             ("ftp://files.example.org/a", None),
             ("file:///etc/passwd", None),
@@ -12955,6 +13472,216 @@ required = true
 
         let unrelated = adapter.collect(&event("untrusted_server"));
         assert!(unrelated[0]["item"].get("terminalConsent").is_none());
+    }
+
+    /// One Deny reads as one: only the call that ended the run carries the person's answer.
+    /// The calls after it (the run's later steps, which asked them nothing, and a look at the
+    /// browser's status) are marked as ended at an earlier call
+    /// (`shared_browser::ENDED_EARLIER_KEY`) and name no answer, so the turn's line said "you
+    /// said no to 3 steps" for one Deny no more (a local test, Nov 19). The same holds for a
+    /// prompt left to run out.
+    #[test]
+    fn only_the_call_that_ended_the_run_carries_the_persons_answer() {
+        for (code, answer) in [
+            ("approval_denied", "denied"),
+            ("approval_timeout", "expired"),
+        ] {
+            let mut adapter = CodexEventStreamAdapter::default();
+            let event = |call: &str,
+                         tool: &str,
+                         arguments: JsonValue,
+                         signal: JsonValue,
+                         error: bool| Event {
+                id: format!("evt_{call}"),
+                msg: EventMsg::McpToolCallEnd(McpToolCallEndEvent {
+                    call_id: call.to_string(),
+                    invocation: McpInvocation {
+                        server: SHARED_BROWSER_MCP_SERVER_NAME.to_string(),
+                        tool: tool.to_string(),
+                        arguments: Some(arguments),
+                    },
+                    connector_id: None,
+                    mcp_app_resource_uri: None,
+                    link_id: None,
+                    app_name: None,
+                    action_name: None,
+                    plugin_id: None,
+                    duration: Duration::from_millis(1),
+                    result: Ok(CallToolResult {
+                        content: vec![json!({ "type": "text", "text": "The browser is done." })],
+                        structured_content: Some(json!({ "terminalConsent": signal })),
+                        is_error: Some(error),
+                        meta: None,
+                    }),
+                    mcp_app_ui: None,
+                    read_only_hint: None,
+                    turn_id: "turn-1".to_string(),
+                }),
+            };
+            let signal =
+                json!({ "state": "blocked", "terminal": true, "retryable": false, "code": code });
+            let mut later_signal = signal.clone();
+            later_signal[crate::shared_browser::ENDED_EARLIER_KEY] = json!(true);
+            // The page the run read before its prompt names the site.
+            adapter.collect(&Event {
+                id: "evt_open".to_string(),
+                msg: EventMsg::McpToolCallEnd(McpToolCallEndEvent {
+                    call_id: "call_open".to_string(),
+                    invocation: McpInvocation {
+                        server: SHARED_BROWSER_MCP_SERVER_NAME.to_string(),
+                        tool: "navigate".to_string(),
+                        arguments: Some(json!({ "url": "https://planner.example.org/" })),
+                    },
+                    connector_id: None,
+                    mcp_app_resource_uri: None,
+                    link_id: None,
+                    app_name: None,
+                    action_name: None,
+                    plugin_id: None,
+                    duration: Duration::from_millis(1),
+                    result: Ok(CallToolResult {
+                        content: Vec::new(),
+                        structured_content: Some(json!({
+                            "activity": { "step": "navigate", "url": "https://planner.example.org/" },
+                        })),
+                        is_error: Some(false),
+                        meta: None,
+                    }),
+                    mcp_app_ui: None,
+                    read_only_hint: None,
+                    turn_id: "turn-1".to_string(),
+                }),
+            });
+            let ended = adapter.collect(&event(
+                "call_search",
+                "press",
+                json!({ "index": 0, "key": "Enter", "snapshotId": "s" }),
+                signal.clone(),
+                code == "approval_denied",
+            ));
+            assert_eq!(
+                ended[0]["item"]["browserStep"]["approval"], answer,
+                "{code}"
+            );
+            assert_eq!(
+                ended[0]["item"]["browserStep"]["host"],
+                "planner.example.org"
+            );
+            // A later step fails, and the browser's status still answers.
+            for (call, tool, arguments, error) in [
+                (
+                    "call_later_open",
+                    "navigate",
+                    json!({ "url": "https://museum.example.org/" }),
+                    true,
+                ),
+                ("call_status", "status", json!({}), false),
+            ] {
+                let later =
+                    adapter.collect(&event(call, tool, arguments, later_signal.clone(), error));
+                let step = &later[0]["item"]["browserStep"];
+                assert!(step.get("approval").is_none(), "{code} {call}: {step}");
+                assert_eq!(
+                    later[0]["item"]["status"],
+                    if error { "failed" } else { "completed" },
+                    "{code} {call}"
+                );
+                // The run still ended on the person's answer.
+                assert_eq!(later[0]["item"]["terminalConsent"]["code"], code);
+            }
+        }
+    }
+
+    /// The page of the step a person's answer to its prompt ended is kept
+    /// (`BrowserTried::answered`), so no finding of the turn says a page stopped it there: the
+    /// page the run's tab was on for a step on a page, and the address an open asked for. A later
+    /// call asked the person nothing, and a pause is no answer: neither names one.
+    #[test]
+    fn the_page_of_a_step_an_answer_ended_is_kept() {
+        let end = |call: &str, tool: &str, arguments: JsonValue, structured: JsonValue| Event {
+            id: format!("evt_{call}"),
+            msg: EventMsg::McpToolCallEnd(McpToolCallEndEvent {
+                call_id: call.to_string(),
+                invocation: McpInvocation {
+                    server: SHARED_BROWSER_MCP_SERVER_NAME.to_string(),
+                    tool: tool.to_string(),
+                    arguments: Some(arguments),
+                },
+                connector_id: None,
+                mcp_app_resource_uri: None,
+                link_id: None,
+                app_name: None,
+                action_name: None,
+                plugin_id: None,
+                duration: Duration::from_millis(1),
+                result: Ok(CallToolResult {
+                    content: Vec::new(),
+                    structured_content: Some(structured),
+                    is_error: Some(false),
+                    meta: None,
+                }),
+                mcp_app_ui: None,
+                read_only_hint: None,
+                turn_id: "turn-1".to_string(),
+            }),
+        };
+        let signal = |code: &str| {
+            json!({
+                "terminalConsent": {
+                    "state": "blocked", "terminal": true, "retryable": false, "code": code,
+                },
+            })
+        };
+        let planner = "https://transit.example/planner";
+        let opened = || {
+            end(
+                "call_open",
+                "navigate",
+                json!({ "url": planner }),
+                json!({ "activity": { "step": "navigate", "url": planner } }),
+            )
+        };
+        let search = json!({ "index": 0, "key": "Enter", "snapshotId": "reading-1" });
+
+        // A search on the page the run's tab was on, which the person said no to.
+        let mut adapter = CodexEventStreamAdapter::default();
+        adapter.collect(&opened());
+        adapter.collect(&end(
+            "call_search",
+            "press",
+            search.clone(),
+            signal("approval_denied"),
+        ));
+        let mut later = signal("approval_denied");
+        later["terminalConsent"][crate::shared_browser::ENDED_EARLIER_KEY] = json!(true);
+        adapter.collect(&end(
+            "call_later",
+            "navigate",
+            json!({ "url": "https://museum.example/visit" }),
+            later,
+        ));
+        assert_eq!(adapter.browser_tried().answered(), [planner]);
+
+        // An open whose prompt ran out: the address it asked for.
+        let mut adapter = CodexEventStreamAdapter::default();
+        adapter.collect(&end(
+            "call_open",
+            "navigate",
+            json!({ "url": planner }),
+            signal("approval_timeout"),
+        ));
+        assert_eq!(adapter.browser_tried().answered(), [planner]);
+
+        // A pause on the person's step is no answer of theirs.
+        let mut adapter = CodexEventStreamAdapter::default();
+        adapter.collect(&opened());
+        adapter.collect(&end(
+            "call_pause",
+            "press",
+            search,
+            signal("human_step_required"),
+        ));
+        assert!(adapter.browser_tried().answered().is_empty());
     }
 
     /// A Shared Browser call that could not reach the browser at all keeps the
@@ -13302,6 +14029,130 @@ required = true
             json!({"step": "navigate", "host": "maker.example"})
         );
         assert!(!adapter.browser_open_waiting());
+    }
+
+    /// Typing with submit, or Enter, may send the site's own search, which only its browser
+    /// knows: its action log says so as the step acts. Until then the step reads as browsing,
+    /// and from then on as the search it is ("Searching visitlisboa.com"), once, on its own
+    /// site. A search its browser asked about read "Browsing" while it ran, after the person's
+    /// yes (a local test, Nov 20). Typing alone, another key, a click and the browser on the
+    /// person's device wait for nothing.
+    #[test]
+    fn a_step_that_may_search_reads_as_one_once_its_browser_sent_it() {
+        use crate::jobs::activity_labels::browser_step_activity;
+        let mut adapter = CodexEventStreamAdapter::default();
+        adapter.last_browser_host = Some("visitlisboa.com".to_string());
+        let invocation = |server: &str, tool: &str, arguments: JsonValue| McpInvocation {
+            server: server.to_string(),
+            tool: tool.to_string(),
+            arguments: Some(arguments),
+        };
+        let begin = |call: &str, invocation: McpInvocation| Event {
+            id: "evt_mcp_begin".to_string(),
+            msg: EventMsg::McpToolCallBegin(McpToolCallBeginEvent {
+                call_id: call.to_string(),
+                invocation,
+                connector_id: None,
+                mcp_app_resource_uri: None,
+                mcp_app_ui: None,
+                link_id: None,
+                app_name: None,
+                action_name: None,
+                plugin_id: None,
+                read_only_hint: None,
+                turn_id: "turn-1".to_string(),
+            }),
+        };
+        let words = |event: &JsonValue| {
+            browser_step_activity(&event["item"]["browserStep"])
+                .expect("the step's activity")
+                .to_string()
+        };
+        const SHARED: &str = "instafy_shared_browser";
+        // The browser writes the address masked; the site is the same.
+        const PAGE: &str = "https://www.visitlisboa.com/en/places?q=***";
+
+        for (call, tool, arguments) in [
+            (
+                "call_type",
+                "type",
+                json!({"index": 3, "snapshotId": "a", "text": "Belém Tower", "submit": true}),
+            ),
+            (
+                "call_enter",
+                "press",
+                json!({"index": 3, "snapshotId": "a", "key": "Enter"}),
+            ),
+        ] {
+            let started = adapter.collect(&begin(call, invocation(SHARED, tool, arguments)));
+            assert_eq!(
+                started[0]["item"]["browserStep"]["host"], "visitlisboa.com",
+                "{call}"
+            );
+            assert!(
+                words(&started[0]).contains("Browsing {host}"),
+                "{}",
+                words(&started[0])
+            );
+            assert!(adapter.browser_log_awaited(), "{call}");
+            assert!(adapter.browser_searched(&[]).is_empty(), "{call}");
+            assert!(
+                adapter
+                    .browser_searched(&["https://elsewhere.example/".to_string()])
+                    .is_empty(),
+                "{call}"
+            );
+            let searched = adapter.browser_searched(&[PAGE.to_string()]);
+            assert_eq!(searched.len(), 1, "{searched:?}");
+            assert_eq!(searched[0]["type"], "item.updated");
+            assert_eq!(
+                searched[0]["item"],
+                json!({
+                    "id": call,
+                    "type": "mcp_tool_call",
+                    "server": SHARED,
+                    "tool": tool,
+                    "status": "in_progress",
+                    "browserStep": {"step": "search", "host": "visitlisboa.com"},
+                })
+            );
+            assert!(
+                words(&searched[0]).contains("Searching {host}"),
+                "{}",
+                words(&searched[0])
+            );
+            assert!(!adapter.browser_log_awaited(), "{call}");
+            assert!(
+                adapter.browser_searched(&[PAGE.to_string()]).is_empty(),
+                "{call} once"
+            );
+        }
+
+        for (server, tool, arguments) in [
+            (
+                SHARED,
+                "type",
+                json!({"index": 3, "snapshotId": "a", "text": "Belém Tower"}),
+            ),
+            (
+                SHARED,
+                "press",
+                json!({"index": 3, "snapshotId": "a", "key": "Tab"}),
+            ),
+            (SHARED, "click", json!({"index": 4, "snapshotId": "a"})),
+            (
+                "instafy_personal_browser",
+                "type",
+                json!({"index": 3, "text": "Belém Tower", "submit": true}),
+            ),
+        ] {
+            adapter.collect(&begin("call_other", invocation(server, tool, arguments)));
+            assert!(!adapter.browser_log_awaited(), "{server} {tool}");
+            assert!(
+                adapter.browser_searched(&[PAGE.to_string()]).is_empty(),
+                "{server} {tool}"
+            );
+        }
     }
 
     #[test]
@@ -13673,6 +14524,8 @@ required = true
     fn the_adapter_keeps_the_addresses_the_browser_refused_as_not_given_unprojected() {
         let mut adapter = CodexEventStreamAdapter::default();
         const REFUSED: &str = "No message and no page Octo read gave this address, so it was not opened and gets no finding line: Octo opens only addresses it was given, and a site's home page always opens. Go on in this turn as \"Finding a page\" says.";
+        // A search nobody gave on a site nobody gave is refused without the home page's words.
+        const REFUSED_SEARCH: &str = "No message and no page Octo read gave this address, so it was not opened and gets no finding line: Octo opens only addresses it was given. Go on in this turn as \"Finding a page\" says.";
         const DOWN: &str =
             "The site did not answer in time, so nothing was opened and the page is still blank.";
         let end = |call: usize, tool: &str, url: &str, reason: &str| {
@@ -13707,9 +14560,9 @@ required = true
         };
         let search = "https://www.tomshardware.com/search?searchTerm=Framework%20Laptop%2012";
         for event in [
-            end(1, "navigate", search, REFUSED),
+            end(1, "navigate", search, REFUSED_SEARCH),
             end(2, "open_tab", "https://reviews.example/laptop-12", REFUSED),
-            end(3, "navigate", search, REFUSED),
+            end(3, "navigate", search, REFUSED_SEARCH),
             end(4, "navigate", "https://down.example/page", DOWN),
             end(5, "click", "https://reviews.example/laptop-16", REFUSED),
         ] {

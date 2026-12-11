@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::auth::RequestContext;
 use crate::dispatch::{
     is_managed_ai_hosted_runtime_refusal, normalize_dispatch_request, process_dispatch_prompt,
-    DispatchPromptRequest, MANAGED_AI_HOSTED_RUNTIME_REQUIRED_CODE,
+    spread_plan_parent_runtime_id, DispatchPromptRequest, MANAGED_AI_HOSTED_RUNTIME_REQUIRED_CODE,
 };
 use crate::runs::{load_run_snapshot, run_snapshot_to_json};
 use crate::{
@@ -236,9 +236,15 @@ pub(crate) async fn maybe_execute_multi_agent_plan_message(
         // runs platform AI jobs. They stay in the parent's workspace, so the
         // plan cannot run: the planning turn fails with the reason instead of
         // ending as if its workers were on their way.
+        // A plan that names a Claude Code agent among its workers is refused
+        // the same way, before any worker starts: a worker must keep to its
+        // write scope and report through Instafy's tools, which Claude Code
+        // cannot be held to (crate::claude_code_lane, 11.4).
         Err(error)
             if is_managed_ai_hosted_runtime_refusal(&error)
-                || error.1 .0.code.as_deref() == Some("multi_agent_plan_invalid") =>
+                || error.1 .0.code.as_deref() == Some("multi_agent_plan_invalid")
+                || error.1 .0.code.as_deref()
+                    == Some(crate::claude_code_lane::TURN_UNSUPPORTED) =>
         {
             // Dispatch validates capacity again in its transaction, so a
             // settings change after parsing is refused before workers commit.
@@ -248,7 +254,9 @@ pub(crate) async fn maybe_execute_multi_agent_plan_message(
                 .code
                 .as_deref()
                 .unwrap_or(MANAGED_AI_HOSTED_RUNTIME_REQUIRED_CODE);
-            let reason = if code == "multi_agent_plan_invalid" {
+            let reason = if code == "multi_agent_plan_invalid"
+                || code == crate::claude_code_lane::TURN_UNSUPPORTED
+            {
                 error.1 .0.message.clone()
             } else {
                 format!("The plan's agents could not start. {}", error.1 .0.message)
@@ -685,7 +693,6 @@ async fn finish_parent_plan_job(
                 "errorMessage": error_message,
                 "artifactsCount": 0,
                 "provider": JsonValue::Null,
-                "creditSnapshot": JsonValue::Null,
                 "leaseMetrics": lease_metrics,
                 "multiAgentPlan": extract_multi_agent_plan_payload(&job_payload),
                 "run": run_payload,
@@ -1656,7 +1663,7 @@ async fn dispatch_lead_checkpoint(
     let lead = parse_lead_from_plan_meta(plan_meta);
     let user_id = extract_uuid(completed_job_payload, &["user_id"]);
     let session_id = extract_uuid(completed_job_payload, &["session_id"]);
-    let runtime_id = extract_runtime_preference_id(completed_job_payload);
+    let runtime_id = lead_checkpoint_runtime_id(completed_job_payload);
     let handoff_paths = extract_handoff_paths_from_payload(completed_job_payload);
     let mut prompt = match checkpoint_kind {
         Some(EARLY_FAILURE_CHECKPOINT_KIND) => {
@@ -1674,6 +1681,7 @@ async fn dispatch_lead_checkpoint(
         &prompt,
         completed_job_id,
         completed_job_payload,
+        runtime_id,
         &handoff_paths,
         checkpoint_kind,
     );
@@ -2144,6 +2152,7 @@ fn normalize_plan_agent_write_scope(
             "",
             &[handle.to_string()],
             &Default::default(),
+            false,
         );
         let assignment = &assignments[handle];
         if assignment.is_coordination_required() {
@@ -3152,12 +3161,14 @@ fn build_lead_early_checkpoint_prompt(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_lead_continuation_dispatch_metadata(
     group_id: &str,
     lead: &SkillMultiAgentLead,
     prompt: &str,
     completed_job_id: Uuid,
     completed_job_payload: &JsonValue,
+    runtime_id: Option<Uuid>,
     handoff_paths: &[String],
     checkpoint_kind: Option<&str>,
 ) -> JsonValue {
@@ -3222,7 +3233,7 @@ fn build_lead_continuation_dispatch_metadata(
     {
         team_clock::carry(&mut metadata, plan_meta);
     }
-    if let Some(runtime_id) = extract_runtime_preference_id(completed_job_payload) {
+    if let Some(runtime_id) = runtime_id {
         metadata.as_object_mut().expect("metadata object").insert(
             "runtimePreference".to_string(),
             json!({
@@ -3332,6 +3343,20 @@ fn extract_agent_handle(payload: &JsonValue) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The runtime a plan's lead goes on: the one that ran the planning turn, read
+/// from the payload of the worker whose end wakes the lead.
+///
+/// A pinned worker was sent there, so its runtime preference is that runtime. A
+/// spread worker is not pinned. Any preference it has is its conversation's,
+/// which the planning turn may have left (Instafy AI leaves a computer nobody
+/// chose), so the plan itself says where that turn ran.
+fn lead_checkpoint_runtime_id(worker_payload: &JsonValue) -> Option<Uuid> {
+    worker_payload
+        .get("metadata")
+        .and_then(spread_plan_parent_runtime_id)
+        .or_else(|| extract_runtime_preference_id(worker_payload))
+}
+
 fn extract_runtime_preference_id(payload: &JsonValue) -> Option<Uuid> {
     payload
         .get("metadata")
@@ -3418,6 +3443,7 @@ mod tests {
                 "",
                 &handles,
                 &Default::default(),
+                false,
             );
             handles
                 .into_iter()
@@ -3579,6 +3605,7 @@ mod tests {
                     &prompt,
                     Uuid::nil(),
                     &json!({"metadata": worker_metadata}),
+                    None,
                     &[],
                     checkpoint_kind,
                 );
@@ -3632,6 +3659,7 @@ mod tests {
             "",
             &["worker".to_string()],
             &Default::default(),
+            false,
         );
         (metadata, assignments["worker"].to_json())
     }
@@ -4475,6 +4503,7 @@ mod tests {
             &prompt,
             Uuid::nil(),
             &JsonValue::Null,
+            None,
             &handoff_paths,
             None,
         );
@@ -4490,6 +4519,43 @@ mod tests {
             metadata["multiAgentPlan"]["handoffPaths"][0],
             json!("sources/borsh-ts-abc123/**")
         );
+    }
+
+    /// Only a spread worker's plan says where its lead goes. A pinned worker's
+    /// own runtime does, whichever its plan names.
+    #[test]
+    fn a_spread_plans_lead_goes_to_the_runtime_of_its_planning_turn() {
+        let (planned_on, named) = (Uuid::new_v4(), Uuid::new_v4());
+        let payload = |strategy: &str, named: Option<Uuid>| {
+            let plan = parse_skill_multi_agent_plan(&json!({
+                "agents": [{"handle": "scout", "prompt": "Read the docs folder."}],
+                "runtimeRouting": {"strategy": strategy, "desiredSlots": 1},
+            }))
+            .expect("plan");
+            let mut metadata = build_worker_dispatch_metadata(
+                &plan,
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                None,
+                Some(planned_on),
+            );
+            if let Some(runtime_id) = named {
+                metadata["runtimePreference"] = json!({ "runtimeId": runtime_id });
+            }
+            json!({ "metadata": metadata })
+        };
+        for (strategy, named, expected) in [
+            ("spread", None, Some(planned_on)),
+            ("spread", Some(named), Some(planned_on)),
+            ("reuse", None, None),
+            ("reuse", Some(named), Some(named)),
+        ] {
+            assert_eq!(
+                lead_checkpoint_runtime_id(&payload(strategy, named)),
+                expected,
+                "{strategy}, {named:?}"
+            );
+        }
     }
 
     #[test]
@@ -4556,6 +4622,7 @@ mod tests {
             &prompt,
             Uuid::nil(),
             &JsonValue::Null,
+            None,
             &[],
             Some(EARLY_FAILURE_CHECKPOINT_KIND),
         );

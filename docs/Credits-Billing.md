@@ -129,7 +129,27 @@ to a desktop or another private self-hosted runtime, through the chosen runtime 
 own runtime setting, is refused with "Instafy AI runs on Instafy-hosted runtimes. Connect your
 own AI to use this runtime." (error code `managed_ai_hosted_runtime_required`, with the runtimes
 in `details.runtimeIds`) before the proxy check, the daily prompt count and the reserve, so it
-spends nothing. The exception is a chosen runtime that is not dispatch-ready: not ready or
+spends nothing.
+
+A private runtime nobody chose is left, not refused. A desktop is selected for its owner the
+moment it connects, Studio names whichever machine it finds ready, and a chat keeps asking for
+the machine it was last on. The managed jobs of a dispatch that comes to a private runtime in one
+of these ways go as if no computer were connected: to the hosted runtime selected for the space,
+or, with none selected, unpinned to the space's hosted runtime, started first when it is off. A
+hosted runtime works from the space's saved version. Such a turn does not see files changed in the
+computer's folder and not saved to the space yet, nor any file of a Desktop that syncs with no git
+remote. The person's message then names no machine. Its agents on the person's own AI stay on their
+computer while it is up, and so does a message that needs no Instafy AI, for which the computer
+stays selected.
+
+The computer is not left when no hosted runtime of the space is up and none can be started for its
+team, because the provider has no endpoint or is closed to that team: the dispatch is refused. The
+person's own pick in Machines, a runtime a request names that its chat has not been on and an
+agent's own runtime setting are choices, and are refused. So is a dispatch that follows its runtime
+for another reason: a browser turn, a spread plan, a send an agent's job makes and a service-role
+dispatch. For automations see [Automations](Automations.md#where-a-run-happens).
+
+The exception to the refusal is a chosen runtime that is not dispatch-ready: not ready or
 running, without a heartbeat in the last 90 seconds, or without the agent and origin
 capabilities, as a stopped desktop is. Dispatch unpins its queued jobs from such a runtime,
 private or not, and a hosted runtime of the space answers the turn, reserved and charged like
@@ -627,7 +647,9 @@ Billing reads only the controller's own marks on the job (`system_turns.rs`):
   turn carried that card on before. A card a turn Instafy started posted stays the person's own
   to carry on, so free turns never chain. For a card the routing step posted for the person's own
   message (`browserRequest.routed`), the stamp adds `routed: true`, and billing reads that turn as
-  one the sender sent.
+  one the sender sent. It also says what that card answers (`answers`: the person's new `message`,
+  or a `continue` under a Stop with `requestSentAt`, when the request it sends again first went
+  out), which only the choice of the turn's browser thread reads, never billing.
 
 A send that fails a check still goes out, as an ordinary turn, and a client's own copy of any mark
 is dropped at dispatch and on recorded messages. Nothing of the person's rides on these turns:
@@ -703,11 +725,12 @@ thread sends every page its turns read again: a comparison's fill-in on a thread
 request was about 114k tokens made 25 requests of 117k to 193k tokens, nearly all cached, and cost
 49 credits. So the browser part of a new message the routing step sent to the browser starts a new
 browser thread from the chat's replay once the thread's latest request sent more than 60k input
-tokens; a shorter thread is resumed, and so are the turns of one message (its second pass, a Let
-Octo continue, and a Continue under a Stop whose thread ran a turn of the stopped message). A
-stopped or failed part saves no thread, so a Continue whose thread's latest request came before
-the person sent the message it carries on, and the Try again of a part that failed after leaving a
-long thread, start a new thread too.
+tokens (what its card answers comes from the controller's stamp on the part's send, as the
+history a turn is given lists no card); a shorter thread is resumed, and so are the turns of one
+message (its second pass, a Let Octo continue, and a Continue under a Stop whose thread ran a turn
+of the stopped message). A stopped or failed part saves no thread, so a Continue whose thread's
+latest request came before the person sent the message it carries on, and the Try again of a part
+that failed after leaving a long thread, start a new thread too.
 How a turn is charged is unchanged. Every other turn
 resumes the building thread, which never holds a page: what the browser read reaches it only as
 quoted page data. A building turn on a restored thread reads the browser turns since that thread's

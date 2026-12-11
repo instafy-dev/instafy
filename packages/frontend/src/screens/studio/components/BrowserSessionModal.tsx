@@ -41,6 +41,7 @@ import {
 import type { StatusIntent } from "../../../status/useStatus";
 import { useToastClearanceRef } from "../../../status/toastClearance";
 import { useBrowserSessionActions } from "./useBrowserSessionActions";
+import { useEndStoppedBrowserPause } from "./useEndStoppedBrowserPause";
 import { useExpandedBrowserViewport } from "./useExpandedBrowserViewport";
 import { BrowserCursorOverlay } from "./BrowserCursorOverlay";
 import { observeBrowserRfbFrames } from "./browserSessionRfbFrame";
@@ -56,7 +57,7 @@ import { RemoteControlSurface } from "./RemoteControlSurface";
 import { useBrowserHumanInput } from "./useBrowserHumanInput";
 import { BrowserReadingRow } from "./BrowserReadingRow";
 import { browserPageAnswered, browserReadingHost, resolveAgentReadingPages } from "./browserAgentTabs";
-import { browserPageOrigin, selectSharedBrowserHumanInput } from "./browserHandoffRouting";
+import { browserPageOrigin, selectSharedBrowserHumanInput, sharedBrowserHumanInputStopped } from "./browserHandoffRouting";
 import { ActionTicker } from "./ActionTicker";
 import { SharedBrowserCollaborationControls } from "./SharedBrowserCollaborationControls";
 import { SharedBrowserDataClearAction } from "./SharedBrowserDataClearAction";
@@ -489,6 +490,8 @@ export function BrowserSessionModal({
   sharedBrowserAvailableViewerKinds = DEFAULT_SHARED_BROWSER_VIEWER_KINDS,
   humanInputIdentityKey,
   humanInputRunIds = null,
+  humanInputStoppedRunIds = null,
+  pausedPageId = null,
   currentUserId = null,
   onTakeOverAgent,
   onContinueAfterHumanInput,
@@ -558,6 +561,14 @@ export function BrowserSessionModal({
   sharedBrowserAvailableViewerKinds?: SupportedSharedBrowserViewerKind[];
   humanInputIdentityKey?: string;
   humanInputRunIds?: ReadonlySet<string> | null;
+  /** The chat's runs a person's Stop ended (`runIdsEndedByStop`): a pause of one of them is over. */
+  humanInputStoppedRunIds?: ReadonlySet<string> | null;
+  /**
+   * The tab of a pause that still waits for this person (openBrowserPause).
+   * Once the browser no longer lists it, the empty stage says the page has
+   * closed, and how to start over.
+   */
+  pausedPageId?: string | null;
   currentUserId?: string | null;
   /**
    * Take over. `agentHoldsBrowser`: the browser reports the agent's control,
@@ -1277,13 +1288,36 @@ export function BrowserSessionModal({
   const agentTurnActions = effectiveAgentControlOwner && agentActionFloor !== null
     ? browserActions.filter((action) => action.seq > agentActionFloor)
     : [];
+  const sharedBrowserPageOrigin =
+    browserPageOrigin(sharedBrowserChrome?.pages.find((page) => page.id === sharedBrowserPageId)?.url);
+  const sharedHumanInputRequest = selectSharedBrowserHumanInput(
+    browserActions, currentUserId, sharedBrowserPageId, sharedBrowserPageOrigin, humanInputRunIds,
+  );
+  const browserHumanInputIdentity =
+    `${humanInputIdentityKey ?? ""}:${browserSessionId}:${forcedRuntimeId ?? preferRuntimeId}:${sharedBrowserPageId}`;
+  // The pause this view last showed on this page. A pause outlasts its
+  // request, as its row does: the sign-in goes to another site, the request
+  // runs out, and a view behind Chat reads no log.
+  const shownPauseRef = useRef<{ identity: string; request: NonNullable<typeof sharedHumanInputRequest> } | null>(null);
+  if (sharedHumanInputRequest) {
+    shownPauseRef.current = { identity: browserHumanInputIdentity, request: sharedHumanInputRequest };
+  }
+  const shownPause = shownPauseRef.current?.identity === browserHumanInputIdentity ? shownPauseRef.current.request : null;
+  // A Stop ended the turn that paused: its pause ends with it, here and on
+  // the page, and the chat's Continue under the stopped turn is the way on.
+  const stoppedPause = sharedBrowserHumanInputStopped(shownPause, humanInputStoppedRunIds) ? shownPause : null;
+  useEndStoppedBrowserPause({
+    // The outlines are on the pause's own site: a page that has gone on to
+    // another has none, and is sent nothing.
+    request: stoppedPause?.origin === sharedBrowserPageOrigin ? stoppedPause : null,
+    projectId,
+    browserSessionId,
+    preferRuntimeId: forcedRuntimeId ?? preferRuntimeId,
+  });
   const browserHumanInputOptions = {
-    identityKey: `${humanInputIdentityKey ?? ""}:${browserSessionId}:${forcedRuntimeId ?? preferRuntimeId}:${sharedBrowserPageId}`,
-    request: selectSharedBrowserHumanInput(
-      browserActions, currentUserId, sharedBrowserPageId,
-      browserPageOrigin(sharedBrowserChrome?.pages.find((page) => page.id === sharedBrowserPageId)?.url),
-      humanInputRunIds,
-    ),
+    identityKey: browserHumanInputIdentity,
+    request: sharedHumanInputRequest,
+    stoppedHandoffId: stoppedPause?.handoffId ?? null,
     canTakeOver: transportActive && canControlBrowser && Boolean(effectiveAgentControlOwner && onTakeOverAgent),
     humanControlConfirmed: humanInputEnabled,
     canContinue: transportActive && Boolean(onContinueAfterHumanInput),
@@ -3446,6 +3480,11 @@ export function BrowserSessionModal({
   // arrived already, and a cover over it took the person's first click.
   const blankPageShown = viewLive && stageShowsPage && sharedBrowserActivePage !== null &&
     browserSessionPageIsBlank(sharedBrowserActivePage) && !agentArrivalNote && !agentWhereabouts;
+  // A pause that still waits for this person, on a tab the browser no longer
+  // lists: the browser stopped, and its tabs went with it. The empty stage
+  // says so, and how to start over, rather than only that no page is open.
+  const pausedPageClosed = pausedPageId !== null && sharedBrowserChrome !== null && sharedBrowserChrome.resolved &&
+    !sharedBrowserChrome.pages.some((page) => page.id === pausedPageId);
   // Around a live page the stage follows the theme like the chrome above it
   // and the composer below: black under a page in light mode read as dark
   // chrome on a phone, where the page leaves bands above and below it.
@@ -3594,10 +3633,17 @@ export function BrowserSessionModal({
     </SharedBrowserCollaborationControls>
   );
 
+  // The turn that paused on this person's fields or step holds the browser
+  // until it ends, and it writes its reply meanwhile, for seconds. Not a
+  // newer turn of the chat (they wrote to Octo instead), nor another chat's.
+  const pauseRequest = browserHumanInputState.request ? browserHumanInputOptions.request : null;
+  const pauseTurnEnding = effectiveAgentControlOwner !== null && pauseRequest !== null && !anotherChatTurn &&
+    (controlOwner.kind !== "agent" || controlOwner.runId === pauseRequest.runId);
   // While a pause or take-over waits and Octo has let go, Let Octo continue
   // sits in a row under the toolbar, which a narrow view folds into a menu.
+  // A pause's row shows from the pause, while its turn ends.
   const humanInputRowShown = !shouldCollapseDocked && Boolean(humanInputIdentityKey) &&
-    browserHumanInputState.active && effectiveAgentControlOwner === null;
+    browserHumanInputState.active && (effectiveAgentControlOwner === null || pauseTurnEnding);
   const humanInputCanContinue = canLetOctoContinue({ ...browserHumanInputOptions, state: browserHumanInputState });
   // Through a pause this person can end, the toolbar says who it waits for,
   // in the reading row's words for a prompt, until they let Octo continue.
@@ -3733,7 +3779,7 @@ export function BrowserSessionModal({
               {signInNote}
             </Text>
           ) : null}
-          <BrowserHumanInputContinue {...browserHumanInputOptions} state={browserHumanInputState} />
+          <BrowserHumanInputContinue {...browserHumanInputOptions} state={browserHumanInputState} turnEnding={pauseTurnEnding} />
         </div>
       ) : null}
       <div
@@ -3912,7 +3958,11 @@ export function BrowserSessionModal({
               className="absolute inset-0 flex items-center justify-center bg-slate-100 p-4 text-center dark:bg-slate-950"
               data-testid="browser-session-blank-page"
             >
-              <Text variant="body" tone="muted">No page open</Text>
+              <Text variant="body" tone="muted" className="max-w-sm">
+                {pausedPageClosed
+                  ? "The page Octo paused on is no longer open in Instafy's browser. Send your request again to start over."
+                  : "No page open"}
+              </Text>
             </div>
           ) : null}
           {!shouldCollapseDocked && viewLive && !stageShowsPage && !anotherChatTurn &&

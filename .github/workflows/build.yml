@@ -310,7 +310,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 1
+          # Keep github.sha's parents: the migration ordering check compares a
+          # pull request with the base GitHub merged it into, and a merge
+          # group with its parent.
+          fetch-depth: 2
           submodules: recursive
           persist-credentials: false
           ref: ${{ github.sha }}
@@ -333,7 +336,7 @@ jobs:
         run: node --test scripts/check-javascript-ci.test.mjs
 
       - name: Validate public migration ordering
-        run: node scripts/check-supabase-migrations.mjs
+        run: node scripts/check-supabase-migrations.mjs --base-from-github-event
 
       - name: Test public migration and self-host contracts
         run: |
@@ -814,6 +817,12 @@ jobs:
         working-directory: packages/browser-webrtc-sender
         run: go test ./...
 
+  # Every Rust child's cargo cache key ends with a fingerprint of the compiler
+  # its "Set up stable Rust" step installed. rustup installs the newest stable,
+  # and Cargo rebuilds in full a target directory another rustc built. Keyed by
+  # the lockfiles alone, the stale entry still matched exactly, so main never
+  # saved a fresh one.
+  #
   # Dead code and unused imports fail every Rust crate's CI. rustc counts every
   # item a library exports as used, so the gate catches dead private and
   # pub(crate) items but not an unused pub item a pub path exports, such as a
@@ -981,9 +990,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: Restore cargo cache without saving
         if: runner.environment == 'self-hosted' || github.ref != 'refs/heads/main'
@@ -994,7 +1008,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-controller-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-controller-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -1005,7 +1019,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-controller-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-controller-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Check public Rust package
         run: |
@@ -1094,9 +1108,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
           rustup component add clippy
 
       - name: Restore cargo cache without saving
@@ -1108,7 +1127,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-agent-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-agent-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -1119,7 +1138,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-agent-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-agent-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Check public Rust package
         run: |
@@ -1209,9 +1228,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: Restore cargo cache without saving
         if: runner.environment == 'self-hosted' || github.ref != 'refs/heads/main'
@@ -1222,7 +1246,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-git-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-git-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -1233,7 +1257,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-git-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-git-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Check public Rust package
         run: |
@@ -1323,9 +1347,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: Restore cargo cache without saving
         if: runner.environment == 'self-hosted' || github.ref != 'refs/heads/main'
@@ -1336,7 +1365,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-provider-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-provider-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -1347,7 +1376,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-provider-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-provider-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Check public Rust package
         run: |
@@ -1439,9 +1468,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: Restore cargo cache without saving
         if: runner.environment == 'self-hosted' || github.ref != 'refs/heads/main'
@@ -1452,7 +1486,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-tunnel-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-tunnel-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -1463,7 +1497,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-tunnel-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-check-tunnel-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Check public Rust package
         run: |
@@ -1724,9 +1758,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       # Preserve the hosted runner's existing disk preparation. A fresh
       # self-hosted guest has its own image and must not use hosted-image paths.
@@ -1745,7 +1784,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-contracts-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-contracts-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -1756,7 +1795,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-contracts-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-contracts-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Run database-free Rust test suite
         run: |
@@ -1788,7 +1827,9 @@ jobs:
               && github.workflow_sha == github.sha
               && fromJSON(format('{{"group":"org/instafy-ci-main","labels":["self-hosted","Linux","ARM64","instafy-ci-bootstrap-{0}-{1}-{2}-public-rust-test-agent","instafy-ci-trust-main"]}}', github.repository_id, github.run_id, github.run_attempt)))
           || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    # Setup, the code-mode host build and a 17 to 21 minute suite take 24 to 30
+    # minutes; a 30-minute limit cancelled runs whose tests were still passing.
+    timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
@@ -1861,9 +1902,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       # Preserve the hosted runner's existing disk preparation. A fresh
       # self-hosted guest has its own image and must not use hosted-image paths.
@@ -1882,7 +1928,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-agent-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-agent-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -1893,7 +1939,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-agent-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-agent-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Build the Codex code-mode host
         # Code-mode-only models (gpt-6-luna, gpt-6-sol) run every tool in
@@ -2039,9 +2085,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       # Preserve the hosted runner's existing disk preparation. A fresh
       # self-hosted guest has its own image and must not use hosted-image paths.
@@ -2060,7 +2111,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-proxy-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-proxy-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -2071,7 +2122,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-proxy-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-proxy-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Run database-free Rust test suite
         run: |
@@ -2177,9 +2228,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       # Preserve the hosted runner's existing disk preparation. A fresh
       # self-hosted guest has its own image and must not use hosted-image paths.
@@ -2198,7 +2254,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-origin-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-origin-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -2209,7 +2265,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-origin-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-origin-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Run database-free Rust test suite
         run: |
@@ -2315,9 +2371,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       # Preserve the hosted runner's existing disk preparation. A fresh
       # self-hosted guest has its own image and must not use hosted-image paths.
@@ -2336,7 +2397,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-git-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-git-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -2347,7 +2408,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-git-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-git-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Run database-free Rust test suite
         run: |
@@ -2437,9 +2498,14 @@ jobs:
           protoc --version
 
       - name: Set up stable Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: Restore cargo cache without saving
         if: runner.environment == 'self-hosted' || github.ref != 'refs/heads/main'
@@ -2450,7 +2516,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-broker-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-broker-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
@@ -2461,7 +2527,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-broker-${{ hashFiles('packages/*/Cargo.lock') }}
+          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-broker-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Run database-free Rust test suite
         run: |

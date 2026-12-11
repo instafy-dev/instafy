@@ -468,7 +468,7 @@ Write-scope modes:
 
 - `owned`: the agent may edit only the listed `ownedPaths`; other listed paths are read-only.
 - `read_only`: the agent can inspect context without writing.
-- `unscoped`: allowed only when there is no sibling writer to coordinate with.
+- `unscoped`: the whole space, when there is no sibling writer to coordinate with, or for each agent a person's own message names when that message may write and gives none of them a scope: those agents take turns, one after another in the order the message names them (`inTurns: true`, docs/Local-Engine-Turns.md 11.22).
 - `coordination_required`: invalid, missing or overlapping editable scope was detected; the runtime-agent completes with a coordination-required answer and does not edit files.
 
 ## Runtime Final-Output Modes
@@ -505,9 +505,13 @@ request before anything runs, so a required write that changes nothing gets one 
 which also asks for an observation or a lookup of earlier chats the turn skipped. When that pass
 changes nothing either, its reply (it finds the change already made, asks the person something,
 or says what blocks the work) is the turn's result, with the runtime's line "Nothing was
-changed." under it, recorded as a `codex/required-changes-not-made` artifact. A lookup it still
-skipped fails the turn, as does a reply that lists a file missing from disk, or a pass that
-stops with no reply of its own. What such a reply says is one rule in `AGENTS.md`'s replies
+changed." under it, recorded as a `codex/required-changes-not-made` artifact. In a chat that
+has a page of its own, a message that names, by title or folder, only pages another chat made
+(read-only in this chat) gets no recovery pass: a first reply that changed nothing is the
+result, with the same line and artifact. A chat that has made no page keeps the pass: its
+message may be asking for its first page in the words of another chat's title. The line never
+goes under a turn's decline. A lookup it still skipped fails the turn, as does a reply that lists a file missing
+from disk, or a pass that stops with no reply of its own. What such a reply says is one rule in `AGENTS.md`'s replies
 guide.
 
 Every turn that saves to the workspace lists the files it changed on disk in its receipts,
@@ -637,6 +641,7 @@ The intended memory model is explicit recovery, not global agent memory.
 | Two write-heavy agents have disjoint explicit file scopes | Jobs get `writeScope.mode = owned` and can lease normally. Prompt text alone is insufficient for editable scope. | controller unit/integration tests; 2026-05-26 Studio smoke |
 | Two write-heavy agents touch the same file scope | Jobs get `writeScope.mode = coordination_required`; runtime-agent completes with a coordination-required answer and does not edit files. | controller + runtime-agent unit tests; 2026-05-31 Studio smoke |
 | Read-only multi-agent work | Jobs get `writeScope.mode = read_only` and are unrestricted by editable write scope. | controller unit tests |
+| A person's message names two agents, may write, and gives neither a scope ("@a do x, @b do y") | Each job gets `writeScope.mode = unscoped` with `inTurns: true`; each later job's `after_job_ids` names every earlier one, and no runtime leases it until they have all ended, whatever AI each agent uses. A Claude Code agent's job names only the earlier agents on other AIs, so a message's Claude Code agents run at once, each in a folder of its own (Local-Engine-Turns.md 11.23). | controller write-scope and lane DB tests (`tests_claude_code_lane.rs`) |
 | Credits run out while jobs are queued | Chat should show only the live out-of-credits blocker and vanish after refill. | Runtime & AI/credits UI tests |
 
 ## Manual Smoke Notes

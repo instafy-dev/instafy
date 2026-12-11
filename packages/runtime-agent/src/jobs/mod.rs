@@ -33,7 +33,7 @@ use chrono::{DateTime, Utc};
 use codex_protocol::openai_models::ReasoningEffort;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
-use runtime_contracts::{CreditSnapshotPayload, ProxyEnvelopePayload};
+use runtime_contracts::ProxyEnvelopePayload;
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -44,7 +44,7 @@ use uuid::Uuid;
 
 pub(crate) mod activity_labels;
 pub(crate) mod browser_hand_back;
-mod browser_request;
+pub(crate) mod browser_request;
 #[cfg(test)]
 mod browser_turn_prompt_tests;
 #[cfg(test)]
@@ -78,6 +78,7 @@ mod isolated_workspace;
 mod learn;
 /// Where a space keeps its copy of the web-research skill's link-only list.
 pub(crate) use learn::WEB_RESEARCH_LINK_ONLY_RELATIVE_PATH;
+pub(crate) use learn::clear_scaffold_only_folder;
 mod mcp;
 mod page_cards;
 pub(crate) mod preview_pictures;
@@ -100,9 +101,11 @@ mod skill_routing;
 mod skill_routing_eval_tests;
 mod skills;
 pub(crate) mod space_pages;
+mod stopped_change;
 pub(crate) mod stopped_turn;
 mod turn_baseline;
 mod turn_continuation;
+pub(crate) mod turn_folder;
 #[cfg(test)]
 mod turn_reading_tests;
 pub(crate) mod user_input_request;
@@ -125,11 +128,16 @@ pub(crate) use self::project_preferences::ProjectPreferencesSnapshot;
 use self::workspace_change_detection::GitStatusEntry;
 
 /// The room a turn's memory snapshot has for the space's files and the skills its words route
-/// (topic skills draw on [`TOPIC_SKILLS_MAX_BYTES`] first). `AGENTS.md`, read whole and first,
+/// (topic skills draw on [`TOPIC_SKILLS_MAX_BYTES`] first, and the research skill a turn that may
+/// search carries whatever its words has a room of its own). `AGENTS.md`, read whole and first,
 /// took the rules on when to ask and on what a reply didn't find from the runtime's own lines and
 /// the skills (Nov 16), about 500 bytes, and the room grew by as much: the skills loaded after it,
-/// the router last of all, keep the room they had.
-const PROJECT_MEMORY_MAX_TOTAL_BYTES: usize = 50_500;
+/// the router last of all, keep the room they had. So did the research skill, which a lookup's
+/// words load before the router, when it took the words on a page its reader couldn't read and on
+/// news and status pages read whole (Nov 22): about 280 bytes, and the room grew by 300. So did the
+/// skill-reading rules, which every building turn carries, when they took the rule that a turn
+/// reads each skill it picks whole (Nov 24): 172 bytes, and the room grew by 200.
+const PROJECT_MEMORY_MAX_TOTAL_BYTES: usize = 51_000;
 const PROJECT_MEMORY_MAX_FILE_BYTES: usize = 12_000;
 const PROJECT_MEMORY_MAX_OTHER_LEARNINGS: usize = 50;
 const PROMPT_REFERENCED_FILE_MAX_FILES: usize = 4;
@@ -163,22 +171,41 @@ const COLLABORATION_SKILL_PLANNING_MAX_CHARS: usize = 3_200;
 const COLLABORATION_SKILL_ROUTING_MAX_CHARS: usize = 1_400;
 /// How much of the browser skill's "Routing preflight" section the routing step reads: all of the
 /// shipped one, with little to spare, so a rule added there takes one out. A space's longer copy
-/// is cut here and marked.
+/// is cut here and marked. It is counted as the step reads the section
+/// ([`browser_routing_section_for_search_state`]).
 const BROWSER_SKILL_ROUTING_MAX_CHARS: usize = 2_273;
-/// What the routing step reads after the browser skill's routing section when Octo's turn for the
+/// What the routing step reads above the browser skill's routing section when Octo's turn for the
 /// message can search the web: the job's grant lets that turn use the AI's own web search
-/// (`job_proxy_auth`), which the routing step itself never does. Only the fact: the section says
+/// (`job_proxy_auth`), which the routing step itself never does. It comes above the section, so
+/// the section is read knowing it: after the section, it still let news put on a page go to the
+/// browser first (a local test, Nov 20). Only the fact: the section says
 /// what it changes (availability for dates at places nobody named, answered in a reply, stays
 /// with Octo, which searches first, as other research answered in a reply does, unless a site
-/// must be used first). Without it, which is every turn whose AI has no web search of its own,
-/// the routing input is as it was.
-const ROUTING_SEARCH_FACT: &str = "Octo can search the web for this message.\n";
+/// must be used first). It also says that Instafy's browser can't search: told only that research
+/// searches first, the routing step read that as research done first, in the browser, and sent
+/// news, a comparison and a page of places, and trips and events on a map, to the browser before
+/// the building turn that could search (a local test, Nov 20). Without it, which is every turn
+/// whose AI has no web search of its own, the routing input is as it was.
+const ROUTING_SEARCH_FACT: &str =
+    "Octo can search the web for this message; Instafy's browser can't.\n";
 /// What the routing step reads after [`ROUTING_SEARCH_FACT`] when this runtime also has
-/// [`RESEARCH_PAGES_SEARCH_FIRST_ENV`] on: research that ends in a page then stays with Octo too.
-/// Without it, such research goes to the browser first, as it did before Octo could search, also
-/// where Octo can search for a reply.
+/// [`RESEARCH_PAGES_SEARCH_FIRST_ENV`] on: research that ends in a page then stays with Octo too,
+/// and the section is given without the words that hold only until it does
+/// ([`browser_routing_section_for_search_state`]). Without it, such research goes to the browser
+/// first, as it did before Octo could search, also where Octo can search for a reply
+/// ([`ROUTING_NO_SEARCH_FIRST_FACT`]).
 const ROUTING_SEARCH_FIRST_FACT: &str =
     "Research that ends in a page searches first for this message.\n";
+/// What the routing step reads after [`ROUTING_SEARCH_FACT`] instead, where Octo can search but
+/// [`RESEARCH_PAGES_SEARCH_FIRST_ENV`] is off, which is every message on a person's own ChatGPT
+/// login until it is on: the same fact, said of the other state, so the section's "unless it
+/// searches first" is answered either way. Left unsaid, the routing step answers it from the
+/// request ("This requires searching first, then creating a page", a local test, Nov 20), and that
+/// kept such research in the browser only while searching first read as a browser step, which
+/// [`ROUTING_SEARCH_FACT`] and the section now rule out. With search off the routing step reads
+/// none of the three.
+const ROUTING_NO_SEARCH_FIRST_FACT: &str =
+    "Research that ends in a page doesn't search first for this message.\n";
 /// The runtime setting that lets research whose answer ends in a page search before the browser
 /// ([`ROUTING_SEARCH_FIRST_FACT`]): on only when set to `1`, `true`, `on` or `yes`. Off by default,
 /// so such routes stay as they were on release, a person's own ChatGPT login's too, until the
@@ -210,6 +237,8 @@ const COLLABORATION_RESULT_POLICY_MAX_CHARS: usize = 1_200;
 const COLLABORATION_SKILL_PATH: &str = ".agents/skills/instafy-agent-collaboration/SKILL.md";
 /// The collaboration skill's folder under `.agents/skills`.
 const COLLABORATION_SKILL_ID: &str = "instafy-agent-collaboration";
+/// The group-participation policy's folder under `.agents/skills` ([`one_on_one_turn`]).
+const GROUP_PARTICIPATION_SKILL_ID: &str = "instafy-group-participation";
 const ROUTING_PRE_OBSERVATION_OUTPUT_MAX_CHARS: usize = 4_000;
 const ROUTING_PRE_OBSERVATION_TIMEOUT_SECS: u64 = 10;
 const WORKSPACE_LEASE_WRITE_SCOPE: &str = "workspace.lease.write";
@@ -244,6 +273,25 @@ pub struct JobProcessor {
     /// Workspace sync uses it to keep byte transfers off the tunnel when the
     /// controller-selected origin is the one this process hosts (#153).
     local_origin_sync: Mutex<Option<LocalOriginSync>>,
+    /// That origin's put-back of a stopped turn's unsaved change, set and
+    /// cleared with it (see `stopped_change`).
+    unsaved_put_back: Mutex<Option<crate::origin::UnsavedPutBack>>,
+    /// That origin's hold on a Claude Code turn's folder of its own, set and cleared with it
+    /// (`turn_folder`, docs/Local-Engine-Turns.md 11.23).
+    turn_folders: Mutex<Option<origin_http_server::server::TurnFolders>>,
+    /// Where this runtime's space's turn folders go, once it was asked: `None` when a turn
+    /// folder cannot be a clone of the space's folder here (`turn_folder::TurnFolderPlace`).
+    turn_folder_place: std::sync::OnceLock<Option<turn_folder::TurnFolderPlace>>,
+    /// Whether what an earlier process's turn folders left was taken up (`turn_folder::recover`).
+    turn_folders_recovered: std::sync::atomic::AtomicBool,
+    /// The space's folder as Claude Code turns share it (11.23): turns that may have folders of
+    /// their own read it from their first step until they end, as does what an earlier process's
+    /// turn folders bring in; a turn that runs in it writes it, alone.
+    space_folder_turns: Arc<tokio::sync::RwLock<()>>,
+    /// Whether this runtime's last clone of a turn folder was refused for want of permission
+    /// (11.23): while it was, the runtime runs one Claude Code turn at a time
+    /// ([`Self::turns_at_once`]).
+    last_clone_refused: Mutex<bool>,
     isolated_workers: isolated_worker::IsolatedWorkerSettings,
     isolated_apply: AsyncMutex<()>,
     /// The executable that serves a granted turn's `provider-mcp`: this runtime-agent's own
@@ -277,19 +325,30 @@ enum AgentRoutingPreflightRoute {
     WriteCoordinationRequired,
     /// The message runs in Instafy's browser from its first step (`browser`); with
     /// `continue_building`, Octo then builds from what it found (`browser_then_build`). Offered
-    /// only where the browser skill says when (`browser_routing_snapshot_for_job`).
+    /// only where the browser skill says when (`browser_routing_snapshot_for_job_where`).
     Browser {
         continue_building: bool,
     },
 }
 
 /// Recorded on a turn whose request was read as needing file changes and whose
-/// recovery pass changed none either: the reply stood as the result, with
-/// [`NOTHING_CHANGED_LINE`] under it.
+/// recovery pass changed none either, or that changed none for a message naming
+/// only pages another chat made, which runs no recovery pass: the reply stood
+/// as the result, with [`NOTHING_CHANGED_LINE`] under it.
 const REQUIRED_CHANGES_NOT_MADE_ARTIFACT_KIND: &str = "codex/required-changes-not-made";
 
 /// The runtime's line under such a reply, whatever the reply says it did.
 const NOTHING_CHANGED_LINE: &str = "Nothing was changed.";
+
+/// Puts [`NOTHING_CHANGED_LINE`] under a reply that stood without the change read as required.
+/// Never under a decline: the controller keeps the bare decline word out of the chat, and with
+/// the line under it a group would read "NO_RESPONSE" and "Nothing was changed." where Octo had
+/// chosen to say nothing.
+fn append_nothing_changed(summary: &mut String) {
+    if !participation_decline_sentinel(summary) {
+        save_report::append_not_saved(summary, &[NOTHING_CHANGED_LINE.to_string()]);
+    }
+}
 
 /// The last line a reply that changed nothing was once asked to end with. A
 /// thread started before that ask was dropped still holds it, and a later turn
@@ -300,9 +359,12 @@ const NO_FILE_CHANGES_MARKER: &str = "NO_FILE_CHANGES";
 // A completion requirement, never permission to write. Conditional work may
 // legitimately finish after inspection without producing a patch. A required
 // change gets one recovery pass; a reply that still changes nothing is then
-// the turn's result, with [`NOTHING_CHANGED_LINE`] under it. A reply that lists
-// a file missing from disk fails the turn, and so does a recovery pass that
-// stops with no reply of its own.
+// the turn's result, with [`NOTHING_CHANGED_LINE`] under it. In a chat with a
+// page of its own, a message that names only pages another chat made gets
+// none: the first reply is the result, with that line under it
+// (`space_pages::HeldPages::names_only_held_pages`).
+// A reply that lists a file missing from disk fails the turn, and so does a
+// recovery pass that stops with no reply of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorkspaceFileChangeRequirement {
     None,
@@ -783,26 +845,30 @@ const LONG_BROWSER_THREAD_INPUT_TOKENS: u64 = 60_000;
 /// request was about 114k tokens, made 25 requests of 117k to 193k tokens, nearly all cached, and
 /// cost 49 credits; the seven browser parts of that local test that resumed their chat's thread
 /// cost 122 of its 252 credits (Nov 17). So the browser part of a new message the routing step
-/// sent to the browser (`browser_hand_back::carries_on_a_routed_card`) leaves a thread whose
-/// latest request sent more than [`LONG_BROWSER_THREAD_INPUT_TOKENS`]
-/// (`codex::thread_last_request`): the lane's keys go, as after a Stop
-/// ([`leave_thread_holding_a_stopped_request`]), and the turn starts a new thread from the chat's
-/// replay, which gives it the chat's browser turns, what each was asked and, quoted as builds
-/// read them, its findings and what it didn't find (`conversation_context::parse_lane_history`).
-/// A shorter thread is cheap and holds what the chat's last browser turn just saw, so it is
-/// resumed.
+/// sent to the browser leaves a thread whose latest request sent more than
+/// [`LONG_BROWSER_THREAD_INPUT_TOKENS`] (`codex::thread_last_request`): the lane's keys go, as
+/// after a Stop ([`leave_thread_holding_a_stopped_request`]), and the turn starts a new thread
+/// from the chat's replay, which gives it the chat's browser turns, what each was asked and,
+/// quoted as builds read them, its findings and what it didn't find
+/// (`conversation_context::parse_lane_history`). A shorter thread is cheap and holds what the
+/// chat's last browser turn just saw, so it is resumed. What the part's card answers comes from
+/// the controller's stamp on its send (`browser_hand_back::routed_card_message`), never from the
+/// lease's history, which lists no card: looked up there, the card was never found, and six
+/// parts that resumed a thread whose latest request was over this bound cost 113 of a local
+/// test's 236 credits (Nov 19).
 ///
 /// The turns of one message keep their thread: a second pass and the wrap-up run on their turn's
 /// own thread and never come here, and Let Octo continue and a building turn's card carry on a
 /// request of their own. A Continue under a Stop sends the stopped request again, as a message
-/// whose card the routing step posts (`conversation_context::RoutedCardMessage::Continue`), and
+/// whose card the routing step posts (`browser_hand_back::RoutedCardMessage::Continue`), and
 /// its browser part goes on with what that request's turn did on the thread, when the thread
-/// holds it: when the thread's latest request came after the person sent the request. A turn the
-/// person stopped saves no thread, so when the stopped part had left a long thread, or never
-/// began (a Stop during the routing step), the state still names an earlier message's thread,
-/// whose latest request came before: the Continue's part leaves it as a new message's would. A
-/// Continue whose history says nothing of when the request was sent, or whose thread's rollout
-/// says nothing of when its latest request was, keeps the thread. A turn that fails saves no
+/// holds it: when the thread's latest request came after the request first went out (the stamp's
+/// `requestSentAt`). A turn the person stopped saves no thread, so when the stopped part had left
+/// a long thread, or never began (a Stop during the routing step), the state still names an
+/// earlier message's thread, whose latest request came before: the Continue's part leaves it as a
+/// new message's would. A Continue whose stamp says nothing of when the request went out, or
+/// whose thread's rollout says nothing of when its latest request was, keeps the thread, and so
+/// does a part whose stamp doesn't say what its card answers. A turn that fails saves no
 /// thread either: the job reports the state this rule left ([`LeftThread`]), so its Try again,
 /// which carries no routed stamp, does not resume the long thread. The browser itself (its tabs,
 /// a page the person signs in on) is no part of a thread, and the building thread is untouched.
@@ -817,17 +883,10 @@ fn leave_a_long_browser_thread_of_earlier_messages(
     if lane != ThreadLane::SharedBrowser {
         return (state, None);
     }
-    let Some(card) = job
+    let Some(message) = job
         .payload
         .get("metadata")
-        .filter(|metadata| browser_hand_back::carries_on_a_routed_card(metadata))
-        .and_then(|metadata| metadata.pointer("/browserCardTurn/cardJobId"))
-        .and_then(JsonValue::as_str)
-    else {
-        return (state, None);
-    };
-    let Some(message) =
-        conversation_context::routed_card_message(job.payload.get("conversation_history"), card)
+        .and_then(browser_hand_back::routed_card_message)
     else {
         return (state, None);
     };
@@ -836,7 +895,7 @@ fn leave_a_long_browser_thread_of_earlier_messages(
     else {
         return (state, None);
     };
-    if let conversation_context::RoutedCardMessage::Continue { request_sent } = message {
+    if let browser_hand_back::RoutedCardMessage::Continue { request_sent } = message {
         let holds_no_turn_of_the_request = latest
             .at
             .zip(request_sent)
@@ -2535,6 +2594,8 @@ fn format_project_memory_snapshot(
         None,
         false,
         &[],
+        &[],
+        false,
     )
 }
 
@@ -2745,6 +2806,14 @@ fn is_browser_turn(job: &LeaseJob) -> bool {
         || crate::shared_browser::payload_requests_shared_browser(&job.payload)
 }
 
+/// Whether a turn may run the AI's own web search, as its run decides it (`codex.rs`): the job's
+/// grant lets it search, and it is no browser turn (nor a granted one, whose prompt is its own).
+/// Such a turn carries the research skill whatever its words.
+fn turn_may_search_the_web(job: &LeaseJob) -> bool {
+    !is_browser_turn(job)
+        && crate::job_proxy_auth::current().is_some_and(|auth| auth.allows_native_web_search())
+}
+
 /// A Personal or Shared Browser turn carries the browser skill whatever its
 /// words. The router weighs words, and a browser turn's request often has none
 /// of the skill's ("Now find how to get there by tram", or a task that names an
@@ -2924,7 +2993,10 @@ fn sections_left_out(metadata: &SkillMetadata, no_shell: bool, routed: bool) -> 
 
 /// `routed`: the turn is a browser turn that carries on the person's own message
 /// ([`browser_hand_back::carries_on_a_routed_card`]). `left_out` names skills this turn's
-/// snapshot does not carry, whatever its words.
+/// snapshot does not carry, whatever its words. `untold` names skills the turn is not told of
+/// at all: no line in the index, no copy, no routing place. `searches`: the turn may run the
+/// AI's own web search ([`turn_may_search_the_web`]).
+#[allow(clippy::too_many_arguments)]
 fn format_project_memory_snapshot_with_preferences(
     workspace_dir: &Path,
     prompt_text: &str,
@@ -2932,8 +3004,19 @@ fn format_project_memory_snapshot_with_preferences(
     pinned: Option<&PinnedSkill>,
     routed: bool,
     left_out: &[&str],
+    untold: &[&str],
+    searches: bool,
 ) -> Option<ProjectMemorySnapshot> {
     let pinned_skill = pinned.map(|pinned| pinned.id);
+    // The skill this turn carries whatever its words: its pinned skill, or, for a turn that may
+    // run the AI's own web search, the research skill, which says how to say what a search
+    // found ("a web search on <date> found: …"). Searching turns whose words routed other skills
+    // stated a search's excerpts as facts, and called a page they never read "checked" (a local
+    // test, Nov 19). A turn with a pinned skill has no shell and never searches. The research skill
+    // a searching turn carries draws on a room of its own, as the topic skills do: taken from the
+    // shared room, it left the skills loaded after it, the router last of all, without theirs.
+    let searching_skill = (searches && pinned.is_none()).then_some(WEB_RESEARCH_SKILL_ID);
+    let carried_skill = pinned_skill.or(searching_skill);
     let mut remaining = PROJECT_MEMORY_MAX_TOTAL_BYTES;
     if remaining == 0 {
         return None;
@@ -3081,7 +3164,10 @@ fn format_project_memory_snapshot_with_preferences(
     let is_learn = normalized_prompt.starts_with("/learn");
 
     if remaining > 0 && skills_dir.is_dir() {
-        let contexts = build_top_level_context_nodes(workspace_dir);
+        let contexts: Vec<ContextNode> = build_top_level_context_nodes(workspace_dir)
+            .into_iter()
+            .filter(|context| !untold.contains(&context.id.as_str()))
+            .collect();
         let mut topic_room = TOPIC_SKILLS_MAX_BYTES;
         // A turn with a pinned skill has no shell: it is told only of the skills it can use.
         let told_of = |context: &ContextNode| match pinned {
@@ -3122,21 +3208,24 @@ fn format_project_memory_snapshot_with_preferences(
             }
 
             // A skill such a turn cannot use takes no routing place: the space's memory and
-            // routing skills are still walked (they are always included), and its pinned skill
-            // loads whatever its words, so it takes none either.
+            // routing skills are still walked (they are always included), and the skill it
+            // carries loads whatever its words, so it takes none either: the skills its words
+            // route keep theirs.
             let mut selected_contexts = select_recursive_context_nodes_admitting(
                 &contexts,
                 prompt_text,
                 &|context| match pinned {
                     Some(pinned) => admitted_beside_pinned(context, pinned),
-                    None => true,
+                    None => Some(context.id.as_str()) != carried_skill,
                 },
-                pinned_skill,
+                carried_skill,
             );
-            // A pinned skill the words did not route is loaded too, under its parent.
-            if let Some(pinned) = pinned_skill
-                && !selected_contexts.iter().any(|context| context.id == pinned)
-                && let Some(context) = contexts.iter().find(|context| context.id == pinned)
+            // A carried skill the words did not route is loaded too, under its parent.
+            if let Some(carried) = carried_skill
+                && !selected_contexts
+                    .iter()
+                    .any(|context| context.id == carried)
+                && let Some(context) = contexts.iter().find(|context| context.id == carried)
             {
                 selected_contexts.push(SelectedContextNode {
                     id: context.id.clone(),
@@ -3221,12 +3310,12 @@ fn format_project_memory_snapshot_with_preferences(
             // contexts score 0 and follow, so they can no longer use up the budget before the
             // instructions specific to this request (an imported skill routed for the prompt was
             // otherwise left with a few hundred bytes after the built-in meta skills).
-            // A pinned skill loads first, so the budget never runs out before it.
+            // A carried skill loads first, so the budget never runs out before it.
             let mut ordered_contexts: Vec<&SelectedContextNode> =
                 selected_contexts.iter().collect();
             ordered_contexts.sort_by_key(|context| {
                 (
-                    Some(context.id.as_str()) != pinned_skill,
+                    Some(context.id.as_str()) != carried_skill,
                     std::cmp::Reverse(context.score),
                 )
             });
@@ -3234,7 +3323,8 @@ fn format_project_memory_snapshot_with_preferences(
                 let node = contexts.iter().find(|node| node.id == context.id);
                 let topic = Some(context.id.as_str()) != pinned_skill
                     && node.is_some_and(|node| is_topic_skill(node, &contexts));
-                if remaining == 0 && (!topic || topic_room == 0) {
+                let own_room = Some(context.id.as_str()) == searching_skill;
+                if remaining == 0 && !own_room && (!topic || topic_room == 0) {
                     continue;
                 }
                 let label = format!("Context: {}", context.label);
@@ -3247,6 +3337,16 @@ fn format_project_memory_snapshot_with_preferences(
                         &context.path,
                         &omitted_sections,
                         &mut remaining,
+                        &mut out,
+                    );
+                } else if own_room {
+                    // Up to as much as a skill its words route has, none of it the shared room's.
+                    let mut room = PROJECT_MEMORY_MAX_FILE_BYTES;
+                    append_file(
+                        &label,
+                        &context.path,
+                        &omitted_sections,
+                        &mut room,
                         &mut out,
                     );
                 } else if topic {
@@ -3425,7 +3525,6 @@ pub struct JobExecution {
     pub suggested_replies: Vec<String>,
     pub provider: String,
     pub artifacts: Vec<JsonValue>,
-    pub credit_snapshot: Option<CreditSnapshotPayload>,
     pub provider_conversation_state: Option<JsonValue>,
     pub messages: Vec<JobMessage>,
     pub messages_streamed: bool,
@@ -3439,9 +3538,6 @@ impl JobExecution {
             "provider".to_string(),
             JsonValue::from(self.provider.clone()),
         );
-        if let Some(snapshot) = self.credit_snapshot.as_ref() {
-            map.insert("creditSnapshot".to_string(), snapshot.to_json());
-        }
         if let Some(state) = self.provider_conversation_state.as_ref() {
             map.insert("conversation".to_string(), state.clone());
         }
@@ -3515,8 +3611,43 @@ fn attach_job_receipts(
     task_usage: &TaskUsage,
     job_id: Uuid,
 ) -> Result<JobExecution> {
-    attach_web_search_usage(attach_task_usage(result, task_usage), job_id)
+    attach_usage_limit(attach_web_search_usage(
+        attach_task_usage(result, task_usage),
+        job_id,
+    ))
 }
+
+/// The artifact of a turn that stopped at its sign-in's plan usage limit:
+/// `{"kind": "ai/usage-limit", "resetsAt": <seconds since the epoch> | null}`. The controller
+/// records the limit on the job's own credential from it, and the agent's next turns use a backup
+/// with room until then (docs/Local-Engine-Turns.md 11.20). Codex's own classification
+/// (`CodexErrorInfo::UsageLimitExceeded`) decides, never the text; the reset is read back from the
+/// UTC sentence `usage_limit_reset::usage_limit_reset_in_utc` wrote. A lost lease reports nothing.
+fn attach_usage_limit(result: Result<JobExecution>) -> Result<JobExecution> {
+    let resets_at = match &result {
+        Err(error) if !crate::agent_executor::is_lease_lost(error) => {
+            match error.downcast_ref::<crate::codex::CodexExecutionError>() {
+                Some(codex_error)
+                    if matches!(
+                        codex_error.codex_error_info,
+                        Some(codex_protocol::protocol::CodexErrorInfo::UsageLimitExceeded)
+                    ) =>
+                {
+                    crate::usage_limit_reset::usage_limit_resets_at(&codex_error.message)
+                }
+                _ => return result,
+            }
+        }
+        _ => return result,
+    };
+    attach_artifact(
+        result,
+        json!({ "kind": USAGE_LIMIT_ARTIFACT_KIND, "resetsAt": resets_at }),
+    )
+}
+
+/// The kind of [`attach_usage_limit`]'s artifact.
+const USAGE_LIMIT_ARTIFACT_KIND: &str = "ai/usage-limit";
 
 fn attach_task_usage(result: Result<JobExecution>, task_usage: &TaskUsage) -> Result<JobExecution> {
     let Some(receipt) = task_usage.artifact() else {
@@ -4403,6 +4534,7 @@ impl TurnClockGuard {
             None => {
                 overrides.push(EnvOverride::remove("INSTAFY_STEP_TIMINGS_FILE"));
                 overrides.push(EnvOverride::remove("INSTAFY_TURN_CONTINUE_FILE"));
+                overrides.push(EnvOverride::remove(crate::shared_browser::TURN_GIVEN_ENV));
             }
         }
         Self {
@@ -4517,14 +4649,21 @@ const CHAT_REFERENCE_CONTRACT: &str = "\nChat references in replies:\n\
 /// prompt asked for it, once that turn is finished, for an address the person
 /// could have seen and where nothing else is stopped or taken over; anywhere
 /// else the card is a button. Opening it changes no approval in the browser.
-/// The card itself says where the browser goes. A turn whose only action is
-/// the card posts the card alone ([`post_only_the_card`]), so the contract
-/// says that such a turn's `summary` may not show: what the person needs goes
-/// in `task`, or in a reply without the card. A reply that does show beside a
-/// card (with another card or a file, in a skill setup, on an evaluated turn)
-/// never says that a page was opened before a browser tool saw it, so it stays
-/// true when the card is only a button, nor what the browser will submit, send
-/// or buy: that step asks the person first, and they may say no.
+/// The card itself says where the browser goes. A turn whose only action is a
+/// card that opens by itself, every address it opens one the person or an
+/// earlier reply gave, posts the card alone ([`post_only_the_card`]); one that
+/// waits for the person keeps its words above it. So the contract says when
+/// such a turn's `summary` shows. A reply that does show beside a card never
+/// says that a page was opened before a browser tool saw it, so it stays true
+/// when the card is only a button, nor what the browser will submit, send or
+/// buy: that step asks the person first, and they may say no. Nor does it say
+/// that pages are handed to the browser ("I'm handing those three pages to the
+/// browser", while the card waited for a press): the card says what happens
+/// next. It says what was found and what wasn't, as the research skill ends a
+/// page its reader couldn't read: in a few plain words, with the page's link.
+/// Such a card waits for the person's press, also for an address they gave
+/// (`browser_request::BrowserRequest::wait_for_a_press_where_it_opens`), so its
+/// words show.
 ///
 /// A sign-in the person asked for, or one a step they asked for needs, is
 /// opened and paused on (`request_human_input`), so the task can go on after
@@ -4546,10 +4685,10 @@ const CHAT_REFERENCE_CONTRACT: &str = "\nChat references in replies:\n\
 const BROWSER_CHOICE_CONTRACT: &str = "\nInstafy's browser:\n\
 - Open Instafy's browser yourself when a page needs it (`instafy web read` says `needs_browser`, the person wants to see it, or you walk the person through a provider's screens), without asking in chat first or waiting for them to mention a browser; this replaces any earlier instruction to offer it first.\n\
 - It opens public web addresses only; its safety policy blocks this space's own addresses (localhost, 127.0.0.1, private addresses, ports here). A site running in this space is shown to people with a private Studio preview card (`instafy preview open`), not this browser.\n\
-- With browser tools on this turn, use them. Without them, emit one `request_browser` action: { type: 'request_browser', task: string, optional browserLocation: 'auto' | 'device' | 'workspace', optional continueBuilding: boolean }. Write `task` as the person's request: what to do. An address in it comes from a skill, the person or your earlier replies, never a guess or page or tool output such as a search result.\n\
+- With browser tools on this turn, use them. Without them, emit one `request_browser` action: { type: 'request_browser', task: string, optional browserLocation: 'auto' | 'device' | 'workspace', optional continueBuilding: boolean }. Write `task` as the person's request: what to do on each page it opens, named by its address, from a skill, this chat (the person's message, a page you read or a search result) or the official site of something the person named. A card naming none is refused: search first, then hand over what it found. Never put the person's details, such as an order number or an e-mail address, in it.\n\
 - `continueBuilding: true` only when you build from what it finds (a page, a map); `task` is then only what to find or check. For a question, its reply is the answer.\n\
 - It changes no approval: the browser's own site and action prompts still apply, as does asking before a purchase, transfer, record-changing submit, message, permission or credential change, private-data download or destructive step.\n\
-- A turn with only this card may not show its `summary`: put what the person needs in `task`, or reply without the card. `summary` never says a page opened, or what it shows, before a browser tool saw it, or what the browser will submit, send or buy.\n\
+- With only this card, `summary` shows unless the person or your earlier replies gave every address it opens: such a card opens by itself, but not on a page `instafy web read` couldn't read. `summary` never says a page opened, or what it shows, before a browser tool saw it, what the browser will submit, send or buy, or that you hand pages to the browser: the card says what happens next.\n\
 - Skip it when a tool or API is more reliable. Do not reopen it for a task after the person took it over, stopped it or pressed Deny there.\n\
 - Never tell the person to enable, turn on or allow it or its tools: emit `request_browser`.\n\
 - The person does their own sign-ins, codes and consent screens; for one they need, a browser turn opens its sign-in page and pauses there. Never type or ask for a credential. Never open, or ask them to open, a screen there that shows a secret value: stop on the list and have them open it in their own browser tab.\n";
@@ -4664,6 +4803,9 @@ const WORKSPACE_IS_CURRENT_RULE: &str = "\
 /// page can't load them, and nobody could open it (a local test, Nov 17). That build never opened
 /// the page skill, so this says it: a new page copies what it uses from another page. It rides in
 /// a restored thread's compact reminder too, which has little room: hence so few words.
+/// Two new chats that asked for a page read the list's "made in another chat, read-only here" as
+/// an answer to their message and made none (a local test, Nov 20). What a message asking for a
+/// page does is the page skill's to say (it gets this chat's own page); this line keeps the fact.
 const PAGE_OF_ITS_OWN_CHAT_RULE: &str = "- A request for a new page starts a new folder, even on the same subject. Copy into it any file you use from another page. A page made for the person in another chat (a map, a comparison, a page to share) is read-only here: the person changes it in that chat.\n";
 
 /// True when a person in this conversation opened a skill setup with
@@ -4921,6 +5063,20 @@ fn controller_lets_the_turn_decline(job: &LeaseJob) -> bool {
                 && participation["reason"].as_str() == Some("agent_declined")))
 }
 
+/// A turn of a conversation with one person in it, as the controller decided it (it answers, and
+/// counted at most one participant): nobody else is there to leave the turn to. Its prompt
+/// carries no group-participation policy, whose decline word Octo otherwise reached for: on Nov 18
+/// two of three first turns after a restart in a one-on-one chat answered "NO_RESPONSE" before the
+/// retry below ([`declined_a_turn_that_needs_an_answer`]). A group chat's turns keep the policy.
+fn one_on_one_turn(job: &LeaseJob) -> bool {
+    let participation = &job.payload["metadata"]["groupParticipation"];
+    participation["enforcedBy"].as_str() == Some("runtime-controller")
+        && participation["decision"].as_str() == Some("respond")
+        && participation["participantCount"]
+            .as_u64()
+            .is_some_and(|count| count <= 1)
+}
+
 /// An answer that is only the decline word, on a turn the controller does not let decline. Such a
 /// turn addresses Octo, and the controller posts the word as its reply (a direct answer is never
 /// silently eaten), so the turn runs once more and is told to answer. Nov 18: "hello" in a
@@ -4931,6 +5087,76 @@ fn declined_a_turn_that_needs_an_answer(
 ) -> Option<CodexFallbackSummaryKind> {
     (participation_decline_sentinel(summary) && !controller_lets_the_turn_decline(job))
         .then_some(CodexFallbackSummaryKind::DeclinedATurnThatNeedsAnAnswer)
+}
+
+/// An answer that asked for the browser with a `request_browser` card refused for what its task
+/// says ([`browser_request::REFUSED_FOR_ITS_TASK`]: a question's card that named no page it
+/// opens, or a card that held an e-mail address), with no card left to post, on a turn that may
+/// ask for the browser. Its words were written for that card ("I'm checking hotel
+/// availability…"), so the turn runs once more, told which rule its card broke and what to name
+/// instead, and fixes only the card from what it found or answers from it, with no new search or
+/// read ([`refused_card_retry_prompt`], [`refused_card_retry_options`]). What else the answer
+/// holds doesn't keep it: kept beside a page it read, a score question's "I've opened a browser
+/// check of the official results." stood with no card and no browser behind it (a local test,
+/// Nov 19), and a key's card or a skill setup's words say where the browser goes just the same.
+/// A turn that changed files (`changed_files`) keeps its answer, which says what it made: run
+/// again, a build starts over from the person's request. A card that retry writes is checked the
+/// same way, and is not tried again: its words are then all the person reads, so the retry is
+/// told to make them stand alone. A hotel question's retry wrote a second card naming no page
+/// beside "I've opened a browser check for those dates", and no card came (a local test, Nov 20).
+fn refused_browser_card(
+    job: &LeaseJob,
+    reply: &JsonValue,
+    outcome: &CodexOutcome,
+    changed_files: bool,
+) -> Option<CodexFallbackSummaryKind> {
+    let refused = browser_request::dropped_requests(reply)
+        .iter()
+        .any(|reason| browser_request::REFUSED_FOR_ITS_TASK.contains(reason));
+    let card_left = outcome
+        .actions
+        .iter()
+        .any(|action| matches!(action, CodexAction::RequestBrowser(_)));
+    (refused && !card_left && !changed_files && !browser_request_unsupported(job))
+        .then_some(CodexFallbackSummaryKind::RefusedBrowserCard)
+}
+
+/// An answer that links a page this turn's own reader was refused for what the site gave the
+/// reader alone (robots.txt, HTTP 403 or 429: `browser_request::links_a_page_its_reader_was_refused`)
+/// and posts no `request_browser` card, on a turn that may ask for the browser and that someone
+/// watches: an unattended turn's prompt offers no card ([`browser_choice_applies`]), and nobody
+/// would press one in a scheduled automation's chat or a space review's. Such a page ends
+/// in a few plain words, its link and one card the person may press (the research skill's Stops),
+/// and a policy question with search on ended in the words and the link alone: "I couldn't check
+/// the shop's return policy… You can read its returns and claims page", with nothing to open it
+/// (a local test, Nov 23). The turn runs once more, as after a refused card, on the first
+/// attempt's own thread with no new search or read, asked only for the card
+/// ([`no_card_retry_prompt`], [`refused_card_retry_options`]); its words are a true account, so
+/// they stay until the retry's replace them ([`retry_withdraws_the_first_answer`]). A turn with a
+/// card, or one that changed files, keeps its answer, and so does one that answers in plain text
+/// (`plain_text`: a plain-text report or write), which no card goes with. A card the retry writes
+/// opens a page the reader didn't read, so it waits for the person's press
+/// (`hold_cards_for_pages_its_reader_did_not_read`), with the retry's words above it. The retry is
+/// asked for that card alone: if it fails, or brings no card, the first answer is the turn's,
+/// with no card, as with no retry ([`nothing_from_a_failed_retry`]).
+fn no_card_for_a_page_it_couldnt_read(
+    job: &LeaseJob,
+    outcome: &CodexOutcome,
+    events: &[JsonValue],
+    changed_files: bool,
+    plain_text: bool,
+) -> Option<CodexFallbackSummaryKind> {
+    let card_left = outcome
+        .actions
+        .iter()
+        .any(|action| matches!(action, CodexAction::RequestBrowser(_)));
+    (!card_left
+        && !changed_files
+        && !plain_text
+        && !browser_request_unsupported(job)
+        && !job_is_unattended(job)
+        && browser_request::links_a_page_its_reader_was_refused(&outcome.summary, &[events]))
+    .then_some(CodexFallbackSummaryKind::NoCardForAPageItCouldntRead)
 }
 
 fn clean_decline_final_json(value: &JsonValue) -> bool {
@@ -6292,6 +6518,11 @@ async fn run_single_agent_routing_pre_observation_command(
     command: RoutingPreObservationCommand,
 ) -> RoutingPreObservation {
     let mut process = Command::new(command.program.as_str());
+    // An observation reads the workspace's own repository, never the one an inherited GIT_DIR or
+    // GIT_INDEX_FILE names (crate::git_env).
+    for key in origin_http_server::git::REPOSITORY_ENV {
+        process.env_remove(key);
+    }
     process
         .args(&command.args)
         .current_dir(workspace_dir)
@@ -6546,6 +6777,12 @@ impl JobProcessor {
             terminal_sessions: Mutex::new(HashMap::new()),
             controller_tokens,
             local_origin_sync: Mutex::new(None),
+            unsaved_put_back: Mutex::new(None),
+            turn_folders: Mutex::new(None),
+            turn_folder_place: std::sync::OnceLock::new(),
+            turn_folders_recovered: std::sync::atomic::AtomicBool::new(false),
+            space_folder_turns: Arc::default(),
+            last_clone_refused: Mutex::new(false),
             isolated_workers: isolated_worker::IsolatedWorkerSettings::from_env(),
             isolated_apply: AsyncMutex::new(()),
             provider_mcp_program: None,
@@ -6647,6 +6884,129 @@ impl JobProcessor {
         self.local_origin_sync.lock().clone()
     }
 
+    /// Publish (or clear, with None) the locally hosted origin's put-back of
+    /// a stopped turn's unsaved change.
+    pub fn set_unsaved_put_back(&self, value: Option<crate::origin::UnsavedPutBack>) {
+        *self.unsaved_put_back.lock() = value;
+    }
+
+    fn unsaved_put_back(&self) -> Option<crate::origin::UnsavedPutBack> {
+        self.unsaved_put_back.lock().clone()
+    }
+
+    /// Publish (or clear, with None) the locally hosted origin's hold on a Claude Code turn's
+    /// folder of its own (`turn_folder`).
+    pub fn set_turn_folders(&self, value: Option<origin_http_server::server::TurnFolders>) {
+        *self.turn_folders.lock() = value;
+    }
+
+    fn turn_folders(&self) -> Option<origin_http_server::server::TurnFolders> {
+        self.turn_folders.lock().clone()
+    }
+
+    /// The space's folder as Claude Code turns share it (`space_folder_turns`), for a test that
+    /// holds it as another turn does.
+    #[cfg(test)]
+    pub(crate) fn space_folder_turns(&self) -> Arc<tokio::sync::RwLock<()>> {
+        self.space_folder_turns.clone()
+    }
+
+    /// Where this runtime's space's turn folders go, when a turn folder can be a clone of the
+    /// space's folder here; worked out once, which removes what an earlier process left there.
+    fn turn_folder_place(&self) -> Option<&turn_folder::TurnFolderPlace> {
+        self.turn_folder_place
+            .get_or_init(|| {
+                let project_id = self.config.project_id;
+                turn_folder::TurnFolderPlace::of(
+                    &self.config.workspace_root,
+                    &self.config.project_workspace_dir(&project_id),
+                    project_id,
+                )
+            })
+            .as_ref()
+    }
+
+    /// Brings into the space's folder what the turn folders an earlier process of this space left
+    /// hold (docs/Local-Engine-Turns.md 11.23), once per process and in the background, once this
+    /// runtime's origin runs in it: a process that stopped mid-turn never loses the turn's changes.
+    pub(crate) fn recover_turn_folders(self: &Arc<Self>) {
+        let (Some(place), Some(hold)) = (self.turn_folder_place().cloned(), self.turn_folders())
+        else {
+            return;
+        };
+        if self
+            .turn_folders_recovered
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let leftovers = place.leftovers();
+        if leftovers.is_empty() {
+            return;
+        }
+        let processor = self.clone();
+        let space_folder = self.config.project_workspace_dir(&self.config.project_id);
+        let space_folder_turns = self.space_folder_turns.clone();
+        tokio::spawn(async move {
+            // Beside the turns of folders of their own, never while a turn runs in the folder.
+            let _beside = space_folder_turns.read_owned().await;
+            for leftover in leftovers {
+                let put_hold = hold.clone();
+                let queue_hold = hold.clone();
+                let keeper = processor.clone();
+                turn_folder::recover(
+                    leftover,
+                    &space_folder,
+                    turn_folder::ApplyLimits::of(&hold),
+                    move |files, expected| async move {
+                        match put_hold.put_unsaved(files, expected).await {
+                            Ok(put) => Some(put.changed),
+                            Err(error) => {
+                                warn!(%error, "a stopped turn's changes could not be put into the space's folder");
+                                None
+                            }
+                        }
+                    },
+                    move |folder, paths| async move {
+                        keeper.keep_turn_folder_versions(&folder, &paths).await.1
+                    },
+                    async move { queue_hold.queue().await },
+                )
+                .await;
+            }
+        });
+    }
+
+    /// How many Claude Code turns this runtime runs at once (docs/Local-Engine-Turns.md 11.23,
+    /// D54): runtime-contracts' `MAX_TURNS_AT_ONCE` while it can give each a folder of its own,
+    /// with its own origin running in this process and its last clone not refused for want of
+    /// permission, and 1 otherwise.
+    pub(crate) fn turns_at_once(&self) -> u64 {
+        let clone_refused = *self.last_clone_refused.lock();
+        self.turns_at_once_unless(clone_refused)
+    }
+
+    /// [`Self::turns_at_once`], given whether the last clone was refused for want of permission.
+    fn turns_at_once_unless(&self, clone_refused: bool) -> u64 {
+        if !clone_refused && self.turn_folders().is_some() && self.turn_folder_place().is_some() {
+            runtime_contracts::claude_code_lane::MAX_TURNS_AT_ONCE
+        } else {
+            1
+        }
+    }
+
+    /// Notes whether a turn's clone of the space's folder was refused for want of permission, and
+    /// says on `lane` how many turns this runtime runs at once from now on (11.23). While the last
+    /// clone was refused, every turn runs in the space's folder, one at a time, so the runtime
+    /// attests 1: the controller then holds further turns, rather than lease turns that could only
+    /// wait on this computer, until a clone is made again.
+    fn note_turn_folder_clone(&self, lane: &crate::claude_code::Lane, refused: bool) {
+        let mut last_clone_refused = self.last_clone_refused.lock();
+        *last_clone_refused = refused;
+        // Said while the note is held, so the last clone's number is the one said last.
+        lane.set_turns_at_once(self.turns_at_once_unless(refused));
+    }
+
     /// The rolling saves of a write job, when it takes them (see
     /// [`rolling_saves::Gate`]): a write job on a hosted checkout with a
     /// canonical remote, an origin in this process and a verified workspace
@@ -6671,6 +7031,7 @@ impl JobProcessor {
                 .as_deref()
                 .is_some_and(|url| !url.trim().is_empty()),
             read_only_job: metadata_requests_read_only_workspace(job.payload.get("metadata")),
+            local_engine_job: job.engine.is_some(),
             workspace_token,
             local_origin: self.local_origin_sync(),
             controller_base_url: &self.config.controller_base_url,
@@ -6811,11 +7172,7 @@ impl JobProcessor {
         envelope: Option<&ProxyEnvelopePayload>,
         worker_config: &crate::isolated_tool_worker::IsolatedWorkerJobConfig,
     ) -> Result<DirectWorkerProxyConfig> {
-        let envelope = envelope.context("parallel worker requires a job-scoped proxy envelope")?;
-        anyhow::ensure!(
-            !envelope.token.trim().is_empty(),
-            "parallel worker proxy token is missing"
-        );
+        let envelope = crate::job_proxy_auth::require_grant(envelope)?;
         let base = self
             .isolated_workers
             .proxy_base
@@ -7589,7 +7946,6 @@ impl JobProcessor {
                         suggested_replies: Vec::new(),
                         provider: "terminal".to_string(),
                         artifacts,
-                        credit_snapshot: None,
                         provider_conversation_state: None,
                         messages: fallback_messages,
                         messages_streamed: streamed,
@@ -7719,7 +8075,6 @@ impl JobProcessor {
                         "scope": scope_key,
                         "workspaceDir": session.workspace_dir,
                     })],
-                    credit_snapshot: None,
                     provider_conversation_state: None,
                     messages: Vec::new(),
                     messages_streamed: false,
@@ -7741,7 +8096,6 @@ impl JobProcessor {
                             "scope": scope_key,
                             "active": false,
                         })],
-                        credit_snapshot: None,
                         provider_conversation_state: None,
                         messages: Vec::new(),
                         messages_streamed: false,
@@ -7779,7 +8133,6 @@ impl JobProcessor {
                         "workspaceDir": session.workspace_dir,
                         "outputChars": output.chars().count(),
                     })],
-                    credit_snapshot: None,
                     provider_conversation_state: None,
                     messages: Vec::new(),
                     messages_streamed: false,
@@ -7800,7 +8153,6 @@ impl JobProcessor {
                             "scope": scope_key,
                             "stopped": false,
                         })],
-                        credit_snapshot: None,
                         provider_conversation_state: None,
                         messages: Vec::new(),
                         messages_streamed: false,
@@ -7819,7 +8171,6 @@ impl JobProcessor {
                         "stopped": true,
                         "sessionId": session.session_id,
                     })],
-                    credit_snapshot: None,
                     provider_conversation_state: None,
                     messages: Vec::new(),
                     messages_streamed: false,
@@ -7899,7 +8250,6 @@ impl JobProcessor {
                         "bytes": payload.len(),
                         "outputChars": aggregated_output.chars().count(),
                     })],
-                    credit_snapshot: None,
                     provider_conversation_state: None,
                     messages,
                     messages_streamed: streamed,
@@ -8258,6 +8608,12 @@ impl JobProcessor {
                 )
                 .await;
         }
+        // A terminal-command job never reaches a model, which is why it may run without a proxy
+        // grant (`job_proxy_auth::needs_grant`): one that names no command ends here.
+        anyhow::ensure!(
+            !crate::job_proxy_auth::is_terminal_command(job),
+            "this terminal command job names no command"
+        );
 
         let mut prompt_override: Option<String> = None;
         let skills_request = skills::parse_skills_request(prompt_text);
@@ -8292,7 +8648,6 @@ impl JobProcessor {
                     suggested_replies: Vec::new(),
                     provider: "git-sync".to_string(),
                     artifacts: Vec::new(),
-                    credit_snapshot: None,
                     provider_conversation_state: None,
                     messages: Vec::new(),
                     messages_streamed: false,
@@ -8345,6 +8700,9 @@ impl JobProcessor {
             match settle_skills_lane_outcome(outcome, lane_checkpoint).await {
                 SkillsLaneStep::Finished(execution) => return Ok(execution),
                 SkillsLaneStep::Kickoff { prompt, kickoff } => {
+                    // The setup opens the address where a skill says the person signs in, as the
+                    // skill declares it: what the installed skills name is given to this turn.
+                    turn_files.give_what_the_skills_declare(&prompt);
                     prompt_override = Some(prompt);
                     skills_kickoff = Some(kickoff);
                 }
@@ -8532,7 +8890,10 @@ impl JobProcessor {
                         && worker_question_reply.is_none()
                         && pending_worker_input.is_none()
                         && let Some(execution) = routed_browser_execution(
-                            &routed_browser_task(job, prompt_text, routing_summary.as_deref()),
+                            &browser_request::routed_task_naming_home_pages_where_not_given(
+                                routed_browser_task(job, prompt_text, routing_summary.as_deref()),
+                                turn_files.given_addresses().as_ref(),
+                            ),
                             continue_building,
                             agent_routing_preflight_artifact(&preflight),
                         )
@@ -8612,6 +8973,29 @@ impl JobProcessor {
             );
             return Err(failure.into());
         }
+        // A change the person stopped before it was saved goes back before this turn changes
+        // anything, as its own Undo puts it back, so this turn's save holds only its own
+        // change (`stopped_change`). After the routing step, which reads the message as it was
+        // sent, and before the turn's prompt, which then says the files no longer hold it.
+        let job_storage_after_put_back;
+        let (job, standing_stopped_changes) = if commit_to_workspace
+            && !read_only_workspace
+            && !granted_execution
+            && !is_browser_turn(job)
+        {
+            let (with_lines, standing) = self
+                .put_back_stopped_changes(registration, job, project_id, cancel_signal.as_ref())
+                .await?;
+            match with_lines {
+                Some(with_lines) => {
+                    job_storage_after_put_back = with_lines;
+                    (&job_storage_after_put_back, standing)
+                }
+                None => (job, standing),
+            }
+        } else {
+            (job, stopped_change::StandingChanges::default())
+        };
         let scoped_worker_has_precollected_observations = is_multi_agent_worker_job(job)
             && !scoped_worker_requires_tools(job)
             && scoped_worker_path_observation
@@ -8760,6 +9144,7 @@ impl JobProcessor {
             // The turn's steps reach the chat, so it may search when the job's grant lets it
             // (`codex.rs`): never in a routing step or a browser or granted turn.
             disable_native_web_search: false,
+            disable_local_browser: false,
             // With Instafy AI each search costs the person credits, so the message keeps to its
             // allowance, which a hand-back goes on with.
             managed_web_search: managed_web_search_allowance(
@@ -8777,6 +9162,9 @@ impl JobProcessor {
             personal_browser: explicit_personal_browser_execution,
             shared_browser: explicit_shared_browser_execution,
             shared_browser_page_id,
+            // After a step the person said no to, its build's reply says so, never this turn's
+            // ([`end_on_the_persons_answer`]).
+            shared_browser_hands_back: shared_browser_hands_back(job),
             shared_browser_page_left_by_other_chat,
             expect_mcp_tools: expects_generic_mcp_tool_execution,
             reasoning_effort: sequential_job_reasoning_effort(
@@ -8807,6 +9195,7 @@ impl JobProcessor {
             // when the controller can continue it, to leave a note for its next turn).
             turn_wrap_up: turn_files.wrap_up(),
             turn_continue_note: turn_files.continue_note_path(),
+            turn_given_dir: turn_files.given_dir(),
             // A team's turn ends by the team's deadline (`turn_continuation`).
             run_timeout: turn_files.limit(),
             run_deadline: turn_files.deadline(),
@@ -8889,6 +9278,8 @@ impl JobProcessor {
                         native_image_limit,
                     )
                     .await?;
+                // The links in the text files the person attached are theirs to give.
+                turn_files.give_what_the_attachments_name(job, &workspace_dir);
                 codex_run_options.input_images = input_images;
                 (
                     prompt,
@@ -9115,11 +9506,16 @@ impl JobProcessor {
             .and_then(|progress| progress.reply_draft.clone())
             .filter(|_| drafts_reply)
             .map(|sender| {
-                reply_draft::ReplyDraftStream::start(
+                let mut draft = reply_draft::ReplyDraftStream::start(
                     sender,
                     codex_run_options.allow_plain_text_final_fallback,
                     draft_ends_at_finding_lines,
-                )
+                );
+                draft.wait_for_evidence(routing_evidence::AwaitedEvidence::new(
+                    evidence_requirements,
+                    pre_observed_evidence,
+                ));
+                draft
             });
 
         let mut streaming_context = progress_sender.as_ref().map(StepStream::of);
@@ -9370,6 +9766,8 @@ impl JobProcessor {
         suppress_multi_agent_plan_actions_for_worker(job, &mut outcome);
         log_browser_requests_dropped_as_read(job, &output.final_json);
         suppress_browser_requests_where_unsupported(job, &mut outcome);
+        name_home_pages_in_cards_where_not_given(&mut outcome, turn_files);
+        hold_cards_for_pages_its_reader_did_not_read(&mut outcome, &[&output.events]);
         let shared_browser_opened_no_page = shared_browser_execution_missing_after_attempt(
             explicit_shared_browser_execution,
             &interim_messages,
@@ -9415,17 +9813,45 @@ impl JobProcessor {
                 &output.browser_tried,
             );
         }
-        apply_terminal_shared_browser_summary(
-            &mut outcome.summary,
-            &mut codex_fallback_summary_kind,
-            first_shared_browser_terminal_consent_failure,
-            last_reply_was_a_pause(job),
-        );
+        // A person's answer to a step's prompt ended that step, not the message
+        // (`browser_hand_back::ends_only_its_step`); any other end is the turn's, as always.
+        let answer_ended_a_step = first_shared_browser_terminal_consent_failure
+            .is_some_and(|code| browser_hand_back::ends_only_its_step(job, code));
+        match first_shared_browser_terminal_consent_failure {
+            Some(code) if answer_ended_a_step => end_on_the_persons_answer(
+                job,
+                &mut outcome.summary,
+                &mut codex_fallback_summary_kind,
+                code,
+                &output.browser_pages,
+            ),
+            terminal => apply_terminal_shared_browser_summary(
+                &mut outcome.summary,
+                &mut codex_fallback_summary_kind,
+                terminal,
+                last_reply_was_a_pause(job),
+            ),
+        }
+        // Such an answer in a part with its build after it that read no page hands the person's
+        // message to that build, as any part that read none does: the step isn't tried again,
+        // and the runtime's line for it ends the build's reply.
+        let prompt_ended_a_part_that_read_nothing = answer_ended_a_step
+            && !cancel_signal
+                .as_ref()
+                .is_some_and(JobCancelSignal::is_canceled)
+            && browser_hand_back::hands_its_message_to_its_build(
+                job.payload.get("metadata"),
+                &outcome.summary,
+            );
+        if prompt_ended_a_part_that_read_nothing {
+            browser_hand_back::keep_only_its_lines(&mut outcome.summary);
+            outcome.actions.clear();
+        }
         augment_summary_for_onboarding_actions(&mut outcome.summary, &outcome.actions);
         let expects_workspace_file_changes_after_actions =
             workspace_file_changes_still_required(expects_workspace_file_changes, &outcome);
         let mut final_messages = build_final_messages_from_outcome(&outcome, Some(&workspace_dir));
-        if hands_the_message_to_the_building_turn {
+        if hands_the_message_to_the_building_turn || prompt_ended_a_part_that_read_nothing {
             final_messages.push(browser_hand_back::build_request_note(job));
         }
         final_messages.extend(put_back_edit_messages(
@@ -9505,6 +9931,23 @@ impl JobProcessor {
         )
         .await?
             == 0;
+        // An answer whose card was refused for what its task says was written for that card, and
+        // one that links a page its reader was refused has no card for it: the turn runs once
+        // more, unless it changed files of its own ([`refused_browser_card`],
+        // [`no_card_for_a_page_it_couldnt_read`]).
+        if codex_fallback_summary_kind.is_none() {
+            codex_fallback_summary_kind =
+                refused_browser_card(job, &output.final_json, &outcome, !own_files_empty);
+        }
+        if codex_fallback_summary_kind.is_none() {
+            codex_fallback_summary_kind = no_card_for_a_page_it_couldnt_read(
+                job,
+                &outcome,
+                &output.events,
+                !own_files_empty,
+                final_output_mode.allow_plain_text_final_fallback(),
+            );
+        }
 
         // Learning prompts require that we mention `INSTAFY.md` in the final summary (even when no
         // updates were needed). Relying on the model to follow this requirement is brittle, and
@@ -9557,15 +10000,7 @@ impl JobProcessor {
         }
 
         if let Some(code) = first_shared_browser_terminal_consent_failure {
-            artifacts.push(json!({
-                "kind": "browser/terminal-consent",
-                "metadata": {
-                    "transport": "shared",
-                    "state": "blocked",
-                    "code": code,
-                    "retryable": false,
-                }
-            }));
+            artifacts.push(terminal_consent_artifact(code, &interim_messages, None));
             tracing::info!(
                 job_id = %job_id,
                 consent_failure = code,
@@ -9633,16 +10068,31 @@ impl JobProcessor {
         }
         // A change to another chat's page, put back or not, is the turn's result, which its reply
         // says: run again, the turn would make it again.
-        let workspace_file_changes_missing = expects_workspace_file_changes_after_actions
+        let no_files_for_a_required_change = expects_workspace_file_changes_after_actions
             && outcome.files.is_empty()
             && !workspace_file_changes_satisfied_by_patch_apply
             && !held_pages.changed_a_page();
+        // So is no change for a message that names only pages another chat made, in a chat with
+        // a page of its own: the person changes those in that chat, and the answer that says so
+        // is the turn's. Run again for files, it vanished while the retry began, and came back
+        // rewritten (a local test, Nov 20). A decline says nothing, and neither does a run that
+        // ended with no reply of its own: neither is such an answer.
+        let answered = has_final_reply_event(&output.events)
+            && !outcome.summary.trim().is_empty()
+            && outcome.summary != DEFAULT_CODEX_OUTCOME_SUMMARY
+            && !participation_decline_sentinel(&outcome.summary);
+        let names_only_another_chats_pages = no_files_for_a_required_change
+            && answered
+            && held_pages.names_only_held_pages(prompt_text);
+        let workspace_file_changes_missing =
+            no_files_for_a_required_change && !names_only_another_chats_pages;
 
         // A browser turn that hands the person's message to the building turn
         // has its answer: no reason to run it again.
-        let recovery_retry_required = !clean_ambient_decline
+        let may_run_again = !clean_ambient_decline
             && !hands_the_message_to_the_building_turn
-            && !shared_browser_turn_ends_without_a_page
+            && !shared_browser_turn_ends_without_a_page;
+        let recovery_retry_required = may_run_again
             && (reported_file_changes_missing
                 || workspace_file_changes_missing
                 || codex_fallback_summary_kind.is_some()
@@ -9670,6 +10120,14 @@ impl JobProcessor {
         // start again from the person's request and repeat what the turn did. One that ended
         // without its answer fails.
         let run_once = codex_run_options.run_once();
+        // The one turn that would have run again for its files and doesn't: its answer stands,
+        // with the runtime's line under it.
+        let stands_for_another_chats_page = names_only_another_chats_pages
+            && !run_once
+            && should_retry_codex_once(
+                first_shared_browser_terminal_consent_failure,
+                may_run_again,
+            );
         if run_once && codex_fallback_summary_kind.is_some() {
             return Err(JobFailureWithArtifacts {
                 message: "The turn ended without an answer. It was not run again, because it may \
@@ -9715,7 +10173,32 @@ impl JobProcessor {
             } else {
                 "transient_upstream_error"
             };
-            let retry_message = if personal_browser_execution_missing {
+            // The retry after a refused card fixes the card: its line and prompt name the rules
+            // the card broke, and it runs on the first attempt's thread, with no search and no
+            // read of its own after an attempt that searched or read
+            // ([`refused_card_retry_options`]). So does the one that adds the card a page its
+            // reader was refused has none of ([`no_card_for_a_page_it_couldnt_read`]).
+            let plain_text_write = final_output_mode == RuntimeFinalOutputMode::PlainTextWrite;
+            let fixes_a_refused_card = retry_reason
+                == codex_fallback_retry_reason(CodexFallbackSummaryKind::RefusedBrowserCard)
+                && !plain_text_write;
+            let adds_a_missing_card = retry_reason
+                == codex_fallback_retry_reason(
+                    CodexFallbackSummaryKind::NoCardForAPageItCouldntRead,
+                )
+                && !plain_text_write;
+            let refused_card_rules = if fixes_a_refused_card {
+                rules_its_refused_cards_broke(&output.final_json)
+            } else {
+                Vec::new()
+            };
+            let first_attempt_searched_or_read = (fixes_a_refused_card || adds_a_missing_card)
+                && attempt_searched_or_read(&codex_run_options, &output.events);
+            let retry_message = if fixes_a_refused_card {
+                refused_card_retry_message(&refused_card_rules).to_string()
+            } else if adds_a_missing_card {
+                NO_CARD_RETRY_LINE.to_string()
+            } else if personal_browser_execution_missing {
                 PERSONAL_BROWSER_NOT_USED_RETRY_STATUS.to_string()
             } else if shared_browser_execution_missing {
                 SHARED_BROWSER_NO_PAGE_RETRY_STATUS.to_string()
@@ -9858,6 +10341,14 @@ impl JobProcessor {
                             )
                         }
                     }
+                    CodexFallbackSummaryKind::RefusedBrowserCard => refused_card_retry_prompt(
+                        &prompt,
+                        &refused_card_rules,
+                        first_attempt_searched_or_read,
+                    ),
+                    CodexFallbackSummaryKind::NoCardForAPageItCouldntRead => {
+                        no_card_retry_prompt(&prompt, first_attempt_searched_or_read)
+                    }
                     CodexFallbackSummaryKind::InvalidFinalAssistantMessageJson
                     | CodexFallbackSummaryKind::DeclinedATurnThatNeedsAnAnswer => {
                         codex_fallback_retry_prompt(&prompt, kind)
@@ -9897,6 +10388,12 @@ impl JobProcessor {
                 {
                     retry_codex_run_options.disable_shell_tool = true;
                 }
+            } else if fixes_a_refused_card || adds_a_missing_card {
+                refused_card_retry_options(
+                    &mut retry_codex_run_options,
+                    output_provider_conversation_state.as_ref(),
+                    first_attempt_searched_or_read,
+                );
             }
             let mut retry_prompt_context = prompt_context.clone();
             if let (Some(pending), Some(reply)) = (&pending_worker_input, &worker_question_reply) {
@@ -10018,6 +10515,10 @@ impl JobProcessor {
                 without_project_preferences(&retry_prompt, &project_id, &retry_preferences)?;
             let recovery_run =
                 crate::turn_phases::span(job_id, crate::turn_phases::Phase::Recovery);
+            let withdraws_the_first_answer = retry_withdraws_the_first_answer(
+                codex_fallback_summary_kind,
+                reported_file_changes_missing,
+            );
             let retry_output_result = if let Some(progress) = progress_sender.as_ref() {
                 let mut retry_steps = StepStream::of(progress);
                 let mut retry_draft = progress
@@ -10032,11 +10533,15 @@ impl JobProcessor {
                             )
                     })
                     .map(|sender| {
-                        reply_draft::ReplyDraftStream::start(
+                        let mut draft = reply_draft::ReplyDraftStream::start(
                             sender,
                             retry_codex_run_options.allow_plain_text_final_fallback,
                             draft_ends_at_finding_lines,
-                        )
+                        );
+                        if withdraws_the_first_answer {
+                            draft.withdraw_shown();
+                        }
+                        draft
                     });
                 let mut retry_event_handler = |event: &JsonValue| -> Result<()> {
                     stream_turn_event(
@@ -10078,7 +10583,26 @@ impl JobProcessor {
             held_pages
                 .put_back(&workspace_dir, git_status_before.as_ref(), retry_steps)
                 .await;
-            let retry_output = retry_output_result?;
+            // The retry for a page's missing card follows an answer that is a true account: when
+            // it fails, that answer still ends the turn, with no card, as it did with no retry. A
+            // Stop still stops the turn.
+            let retry_output = match retry_output_result {
+                Ok(retry_output) => retry_output,
+                Err(error)
+                    if adds_a_missing_card
+                        && !cancel_signal
+                            .as_ref()
+                            .is_some_and(JobCancelSignal::is_canceled) =>
+                {
+                    warn!(
+                        job_id = %job_id,
+                        error = %format!("{error:#}"),
+                        "the retry for a page's missing card failed: the first answer stands"
+                    );
+                    nothing_from_a_failed_retry(&output)
+                }
+                Err(error) => return Err(error),
+            };
             drop(codex_guard);
             if !codex_run_options.input_images.is_empty() {
                 annotate_prompt_context_native_image_inputs(
@@ -10100,14 +10624,34 @@ impl JobProcessor {
             );
             let retry_safety_check_downgrade_warning =
                 extract_safety_check_downgrade_warning(&retry_raw_messages);
-            let mut retry_outcome = extract_codex_outcome(&retry_output.final_json)?;
-            user_input_request::validate_outcome_scope(job, &retry_outcome)?;
+            let mut retry_outcome = match extract_codex_outcome(&retry_output.final_json).and_then(
+                |outcome| {
+                    user_input_request::validate_outcome_scope(job, &outcome).map(|()| outcome)
+                },
+            ) {
+                Ok(outcome) => outcome,
+                // As when it fails: it brings no card, and the first answer stands.
+                Err(error) if adds_a_missing_card => {
+                    warn!(
+                        job_id = %job_id,
+                        error = %format!("{error:#}"),
+                        "the retry for a page's missing card wrote no answer that could be read: the first answer stands"
+                    );
+                    extract_codex_outcome(&JsonValue::Null)?
+                }
+                Err(error) => return Err(error),
+            };
             retry_outcome.read_files =
                 normalize_codex_read_files(&workspace_dir, retry_outcome.read_files);
             held_pages.leave_out_returned(&workspace_dir, &mut retry_outcome.files);
             suppress_multi_agent_plan_actions_for_worker(job, &mut retry_outcome);
             log_browser_requests_dropped_as_read(job, &retry_output.final_json);
             suppress_browser_requests_where_unsupported(job, &mut retry_outcome);
+            name_home_pages_in_cards_where_not_given(&mut retry_outcome, turn_files);
+            hold_cards_for_pages_its_reader_did_not_read(
+                &mut retry_outcome,
+                &[&output.events, &retry_output.events],
+            );
             let mut retry_codex_fallback_summary_kind =
                 classify_internal_codex_fallback_summary(&retry_outcome.summary)
                     .or_else(|| declined_a_turn_that_needs_an_answer(job, &retry_outcome.summary));
@@ -10224,29 +10768,76 @@ impl JobProcessor {
                     &output.browser_tried.with(&retry_output.browser_tried),
                 );
             }
-            apply_terminal_shared_browser_summary(
-                &mut retry_outcome.summary,
-                &mut retry_codex_fallback_summary_kind,
-                retry_shared_browser_terminal_consent_failure,
-                last_reply_was_a_pause(job),
-            );
+            // As after a first attempt: a person's answer to a step's prompt ended that step, and
+            // the pages both attempts opened are the turn's.
+            let retry_answer_ended_a_step = retry_shared_browser_terminal_consent_failure
+                .is_some_and(|code| browser_hand_back::ends_only_its_step(job, code));
+            match retry_shared_browser_terminal_consent_failure {
+                Some(code) if retry_answer_ended_a_step => {
+                    let mut pages = output.browser_pages.clone();
+                    for page in &retry_output.browser_pages {
+                        if !pages.contains(page) {
+                            pages.push(page.clone());
+                        }
+                    }
+                    end_on_the_persons_answer(
+                        job,
+                        &mut retry_outcome.summary,
+                        &mut retry_codex_fallback_summary_kind,
+                        code,
+                        &pages,
+                    );
+                }
+                terminal => apply_terminal_shared_browser_summary(
+                    &mut retry_outcome.summary,
+                    &mut retry_codex_fallback_summary_kind,
+                    terminal,
+                    last_reply_was_a_pause(job),
+                ),
+            }
+            // As after a first attempt: such an answer in a part with its build after it that
+            // read no page hands the message to that build.
+            let retry_prompt_ended_a_part_that_read_nothing = retry_answer_ended_a_step
+                && !cancel_signal
+                    .as_ref()
+                    .is_some_and(JobCancelSignal::is_canceled)
+                && browser_hand_back::hands_its_message_to_its_build(
+                    job.payload.get("metadata"),
+                    &retry_outcome.summary,
+                );
+            if retry_prompt_ended_a_part_that_read_nothing {
+                browser_hand_back::keep_only_its_lines(&mut retry_outcome.summary);
+                retry_outcome.actions.clear();
+            }
             // A retry that returned actions or wrote files did work of its
             // own that the first answer does not describe, so it keeps its own.
+            // The retry for a page's missing card was asked for that card alone: unless it
+            // brings one, the first answer, a true account, is the turn's, as with no retry.
+            let card_retry_brought_no_card = adds_a_missing_card
+                && !retry_outcome
+                    .actions
+                    .iter()
+                    .any(|action| matches!(action, CodexAction::RequestBrowser(_)));
             let kept_first_attempt_answer = retry_shared_browser_terminal_consent_failure.is_none()
-                && retry_outcome.actions.is_empty()
                 && retry_own_files_len == 0
-                && keep_first_attempt_answer(
-                    &outcome.summary,
-                    first_ran_command,
-                    retried_only_for_command_observation,
-                    &retry_outcome.summary,
-                    retry_codex_fallback_summary_kind,
-                    routing_evidence::ran_program_beyond_literal_output(&retry_messages, false),
-                );
+                && (card_retry_brought_no_card
+                    || (retry_outcome.actions.is_empty()
+                        && keep_first_attempt_answer(
+                            &outcome.summary,
+                            first_ran_command,
+                            retried_only_for_command_observation,
+                            &retry_outcome.summary,
+                            retry_codex_fallback_summary_kind,
+                            routing_evidence::ran_program_beyond_literal_output(
+                                &retry_messages,
+                                false,
+                            ),
+                        )));
             if kept_first_attempt_answer {
                 tracing::info!(
                     job_id = %job_id,
-                    "keeping the first attempt's answer: the evidence retry brought no answer of its own"
+                    card_retry = adds_a_missing_card,
+                    "keeping the first attempt's answer: the retry brought no answer of its own"
                 );
                 // The saved provider thread is still the retry's, so the next
                 // turn's history ends with the retry's empty reply while the
@@ -10335,7 +10926,11 @@ impl JobProcessor {
                     "kind": "codex/final-message-kept-from-attempt",
                     "metadata": {
                         "attempt": 1,
-                        "reason": "evidence_retry_without_answer",
+                        "reason": if adds_a_missing_card {
+                            "card_retry_without_card"
+                        } else {
+                            "evidence_retry_without_answer"
+                        },
                     }
                 }));
             }
@@ -10375,16 +10970,7 @@ impl JobProcessor {
                 }));
             }
             if let Some(code) = retry_shared_browser_terminal_consent_failure {
-                retry_artifacts.push(json!({
-                    "kind": "browser/terminal-consent",
-                    "metadata": {
-                        "transport": "shared",
-                        "state": "blocked",
-                        "code": code,
-                        "retryable": false,
-                        "attempt": 2,
-                    }
-                }));
+                retry_artifacts.push(terminal_consent_artifact(code, &retry_messages, Some(2)));
             }
             retry_artifacts.insert(
                 0,
@@ -10523,6 +11109,11 @@ impl JobProcessor {
                 suppress_multi_agent_plan_actions_for_worker(job, &mut finalization_outcome);
                 log_browser_requests_dropped_as_read(job, &finalization_output.final_json);
                 suppress_browser_requests_where_unsupported(job, &mut finalization_outcome);
+                name_home_pages_in_cards_where_not_given(&mut finalization_outcome, turn_files);
+                hold_cards_for_pages_its_reader_did_not_read(
+                    &mut finalization_outcome,
+                    &[&output.events, &retry_output.events],
+                );
                 let finalization_fallback_kind =
                     classify_internal_codex_fallback_summary(&finalization_outcome.summary);
                 if finalization_fallback_kind.is_none() {
@@ -10575,7 +11166,9 @@ impl JobProcessor {
             }
             let mut retry_final_messages =
                 build_final_messages_from_outcome(&retry_outcome, Some(&workspace_dir));
-            if retry_hands_the_message_to_the_building_turn {
+            if retry_hands_the_message_to_the_building_turn
+                || retry_prompt_ended_a_part_that_read_nothing
+            {
                 retry_final_messages.push(browser_hand_back::build_request_note(job));
             }
             retry_final_messages.extend(put_back_edit_messages(
@@ -10739,10 +11332,7 @@ impl JobProcessor {
                         job_id = %job_id,
                         "no file change after the recovery pass; its reply is the answer"
                     );
-                    save_report::append_not_saved(
-                        &mut retry_outcome.summary,
-                        &[NOTHING_CHANGED_LINE.to_string()],
-                    );
+                    append_nothing_changed(&mut retry_outcome.summary);
                     retry_artifacts.push(json!({
                         "kind": REQUIRED_CHANGES_NOT_MADE_ARTIFACT_KIND,
                         "metadata": { "reason": "no_change_after_recovery" },
@@ -10828,6 +11418,12 @@ impl JobProcessor {
                                 retry_artifacts.push(origin_apply_artifact(&result, None));
                                 retry_saved = true;
                                 retry_not_saved.extend(result.not_saved_sentences());
+                                standing_stopped_changes.saved_with(
+                                    &result,
+                                    git_status_before.as_ref(),
+                                    &mut retry_artifacts,
+                                    &mut retry_not_saved,
+                                );
                                 if let Some(sender) = progress_sender
                                     .as_ref()
                                     .map(|progress| progress.sender.clone())
@@ -10986,13 +11582,15 @@ impl JobProcessor {
             held_pages.reply(&mut retry_outcome.summary, &retry_outcome.files);
             save_report::append_not_saved(&mut retry_outcome.summary, &retry_unopened_pages);
             save_report::append_not_saved(&mut retry_outcome.summary, &retry_not_saved);
+            // As after a first attempt: a step its browser part didn't take ends the build's reply
+            // in the runtime's one line.
+            end_with_the_step_not_done(job, &mut retry_outcome.summary);
             user_input_request::append_outcome_artifact(&mut retry_artifacts, &retry_outcome);
             return Ok(JobExecution {
                 summary: retry_outcome.summary,
                 suggested_replies: Vec::new(),
                 provider: "codex-embedded".to_string(),
                 artifacts: retry_artifacts,
-                credit_snapshot: None,
                 provider_conversation_state: retry_provider_conversation_state,
                 messages: retry_messages,
                 messages_streamed: streaming_active,
@@ -11186,6 +11784,12 @@ impl JobProcessor {
                             artifacts.push(origin_apply_artifact(&result, None));
                             saved = true;
                             not_saved.extend(result.not_saved_sentences());
+                            standing_stopped_changes.saved_with(
+                                &result,
+                                git_status_before.as_ref(),
+                                &mut artifacts,
+                                &mut not_saved,
+                            );
                             if let Some(sender) = progress_sender
                                 .as_ref()
                                 .map(|progress| progress.sender.clone())
@@ -11269,13 +11873,24 @@ impl JobProcessor {
         held_pages.reply(&mut outcome.summary, &outcome.files);
         save_report::append_not_saved(&mut outcome.summary, &unopened_pages);
         save_report::append_not_saved(&mut outcome.summary, &not_saved);
+        // A change read as required that this chat can't make: its answer stands, with the
+        // runtime's line under it, as after a recovery pass that changed nothing.
+        if stands_for_another_chats_page {
+            append_nothing_changed(&mut outcome.summary);
+            artifacts.push(json!({
+                "kind": REQUIRED_CHANGES_NOT_MADE_ARTIFACT_KIND,
+                "metadata": { "reason": "another_chats_page" },
+            }));
+        }
+        // A step the browser part before this build didn't take, because of the person's answer
+        // to its prompt: the runtime's one line for it ends the build's reply.
+        end_with_the_step_not_done(job, &mut outcome.summary);
         user_input_request::append_outcome_artifact(&mut artifacts, &outcome);
         Ok(JobExecution {
             summary: outcome.summary,
             suggested_replies: Vec::new(),
             provider: "codex-embedded".to_string(),
             artifacts,
-            credit_snapshot: None,
             provider_conversation_state: output_provider_conversation_state,
             messages: interim_messages,
             messages_streamed: streaming_active,
@@ -11791,6 +12406,11 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
             } else {
                 &[]
             };
+            let untold: &[&str] = if one_on_one_turn(job) {
+                &[GROUP_PARTICIPATION_SKILL_ID]
+            } else {
+                &[]
+            };
             if let Some(snapshot) = format_project_memory_snapshot_with_preferences(
                 workspace_dir,
                 request_for_skills,
@@ -11800,6 +12420,8 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                     .get("metadata")
                     .is_some_and(browser_hand_back::carries_on_a_routed_card),
                 left_out,
+                untold,
+                turn_may_search_the_web(job),
             ) {
                 append_prompt_section(
                     &mut prompt,
@@ -12318,7 +12940,7 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
             prompt.push_str(SECRET_REJECTION_CONTRACT);
             prompt.push_str(
             "- The skill's own check rejects a held value when its token request answers 401 or its status says the credential is wrong. When the provider's answer does not say which value it rejected, ask again for all of them, so the person gets the fields back in the chat instead of a detour to settings. Say in one sentence that the provider did not accept the values, quote the provider's own reason when it gives one, and give the skill's copy hints for those values.\n\
-            - Missing secret/env UX: emit the relevant `request_secret`/`request_integration` action immediately, then ask one short follow-up question: whether the user already has the credential and whether they want help finding/creating it.\n",
+            - Missing secret/env UX: when the task asked for cannot be done without a credential the space lacks, emit the relevant `request_secret`/`request_integration` action immediately, then ask one short follow-up question: whether the user already has the credential and whether they want help finding/creating it.\n",
             );
             prompt.push_str(
             "- For auth/integration tasks, check which values the space already has before requesting a new secret. The inventory is already in your environment as `INSTAFY_PROJECT_SECRET_INVENTORY`; read that rather than shelling out for it, and never run a command to list secrets during first-run skill setup. When the person says they saved a value, the environment is the answer to what is present, not the wording of their message: check it, or run the skill's status check, before saying any value is still missing.\n",
@@ -12368,11 +12990,6 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
             "- If you emit `request_integration`, your `summary` must actively close the gap with: (1) what is blocked, (2) the exact next UI step using the action card in this message, and (3) the exact retry phrase the user should send.\n\
               - If you emit `request_secret`, keep `summary` short: what is blocked, and that the value goes in the card on this message. Do not write a retry phrase or any instruction to reply: the card saves the value and continues the run itself. Do not name the environment variable in `summary`; call the value what the provider calls it on screen. Assume the person has never made an API token and has never seen the provider's developer screens. Teaching them is not `summary`'s job: carry the skill's own \"## Getting started\" walkthrough in the conversation beside the card, a step or two at a time, waiting for each answer, and naming the screens the skill declares. While a value's card is unanswered, carry on in words and do not emit `request_secret` for it again; a value the service or the skill's check rejected is a new ask, not a repeat. Write to the person in plain sentences: no \"please\", no em dashes, no exclamation marks.\n\
               - In a skill setup and its `request_secret` cards, addresses come only from the skill. If the skill declares an address, use that exact one and no other. If it declares none, name the screen in words and ask the person what they see. Never write a host or a link you did not read in the skill, and never offer two candidate addresses: a guessed address is a link the person will trust because it is yours.",
-            if offers_browser_card {
-                " Outside a skill setup, a `request_browser` task never carries an address read only from page or tool content."
-            } else {
-                ""
-            },
             "\n\
               - If you emit `request_location`, keep `summary` focused on why location is needed and whether approximate or precise location is enough. Do not mention action cards, UI steps, or retry phrases for location; the app handles that.\n\
             - Use `request_location` when the user wants nearby/current-location recommendations or routes and they have not already provided a place/city. Prefer `approximate` unless exact turn-by-turn or meter-level precision is clearly necessary.\n\
@@ -14709,17 +15326,26 @@ fn stream_settled_cards(
     remaining.collect()
 }
 
-/// A turn whose only action is a `request_browser` card, and that reports no
-/// file, posts the card and no reply of its own: the card says where the
-/// browser goes, and the browser turn says what it found. The words a model
-/// wrote beside the card promised what the browser had not done, a submit
-/// the person then refused among them ("The browser will handle the form and
-/// submission."), however the contract put it. So the runtime decides what
-/// the person reads here, as it does with a hand-back's "Finished in the
-/// browser." and a pause's fixed reply. An empty reply is no reply: the
-/// controller and Studio show none, and nothing notifies. The browser rule
-/// ([`BROWSER_CHOICE_CONTRACT`]) tells the model so, and that what the person
-/// needs goes in the card's `task` or in a reply without the card.
+/// A turn whose only action is a `request_browser` card that Studio opens by
+/// itself, and that reports no file, posts the card and no reply of its own:
+/// the card says where the browser goes, and the browser turn says what it
+/// found. The words a model wrote beside such a card promised what the
+/// browser had not done, a submit the person then refused among them ("The
+/// browser will handle the form and submission."), however the contract put
+/// it. So the runtime decides what the person reads here, as it does with a
+/// hand-back's "Finished in the browser." and a pause's fixed reply. An empty
+/// reply is no reply: the controller and Studio show none, and nothing
+/// notifies.
+///
+/// A card that waits for the person keeps its turn's words above it
+/// ([`card_waits_for_the_person`]): nothing answers until they open it, and
+/// cleared, the turn's answer never reached the chat. Since cards name the
+/// pages they open, nearly always pages Octo found itself, a return policy's
+/// turn wrote "The search result says unopened items can be returned within
+/// 365 days…" under a card for the shop's own page, and the person read only
+/// "Open browser and continue" (a local test, Nov 20). The browser rule
+/// ([`BROWSER_CHOICE_CONTRACT`]) tells the model which words show, and that
+/// they never say a page opened before a browser tool saw it.
 ///
 /// A skill setup keeps its words: its replies carry the setup's walk and its
 /// next question beside the card ([`SKILL_SETUP_CONTINUATION`]). So does a
@@ -14740,9 +15366,107 @@ fn post_only_the_card(job: &LeaseJob, outcome: &mut CodexOutcome) {
         && outcome.read_files.is_empty()
         && !evaluated
         && !conversation_began_with_skill_setup(job)
+        && !card_waits_for_the_person(job, &outcome.actions)
     {
         outcome.summary.clear();
     }
+}
+
+/// Names its site's home page in each card of an answer in place of an address nothing gave the
+/// turn ([`browser_request::BrowserRequest::name_home_pages_where_not_given`]), by the turn's
+/// record of the addresses it was given (`turn_files`): what the person's messages, the request,
+/// the chat's browser turns and earlier turns, the pages its reader read and what its searches
+/// found gave. The browser opens a card's addresses as given, and a reply's card carried a
+/// product address no page had given. A turn without that record keeps its cards as they are.
+fn name_home_pages_in_cards_where_not_given(
+    outcome: &mut CodexOutcome,
+    turn_files: &turn_continuation::TurnFiles,
+) {
+    if !outcome
+        .actions
+        .iter()
+        .any(|action| matches!(action, CodexAction::RequestBrowser(_)))
+    {
+        return;
+    }
+    let Some(given) = turn_files.given_addresses() else {
+        return;
+    };
+    for action in &mut outcome.actions {
+        if let CodexAction::RequestBrowser(request) = action {
+            request.name_home_pages_where_not_given(&given);
+        }
+    }
+}
+
+/// Leaves each card of an answer that opens a site whose page this turn's own reader didn't read
+/// for the person to press ([`browser_request::BrowserRequest::wait_for_a_press_where_it_opens`]),
+/// from the events of the turn's attempts so far (`events`). A page the reader couldn't read ends
+/// in a few plain words, its link and one card (the research skill's Stops), and Studio opens a
+/// card that names only addresses the person or an earlier reply gave by itself: on an address the
+/// person typed, the browser would read with no press a page robots.txt refused the reader. Such a
+/// card's turn keeps its words above it ([`card_waits_for_the_person`]).
+fn hold_cards_for_pages_its_reader_did_not_read(
+    outcome: &mut CodexOutcome,
+    events: &[&[JsonValue]],
+) {
+    if !outcome
+        .actions
+        .iter()
+        .any(|action| matches!(action, CodexAction::RequestBrowser(_)))
+    {
+        return;
+    }
+    let sites = browser_request::sites_its_reader_did_not_read(events);
+    if sites.is_empty() {
+        return;
+    }
+    for action in &mut outcome.actions {
+        if let CodexAction::RequestBrowser(request) = action {
+            request.wait_for_a_press_where_it_opens(&sites);
+        }
+    }
+}
+
+/// Whether the card a turn posts, its first `request_browser`
+/// ([`build_final_messages_from_actions`]), waits for the person to open it, as Studio decides
+/// by the hosts its task names (`browserAutoStartAddressesSeen`, `useChatBrowserRequest`): one
+/// that nothing the person could have read before it shows, or an address Studio can't check
+/// ([`browser_request::BrowserRequest::waits_for_the_person`]). What they could have read is
+/// their messages and Octo's earlier replies in the chat's history
+/// ([`conversation_context::read_before_a_card`]), and the turn's own message. Each text's hosts
+/// are read as Studio reads them, a page's file name and a query's value included, from one
+/// list of cases both are tested against. The two can
+/// differ only where the runtime knows less than Studio, and then the card reads as waiting:
+/// in a shared chat the history doesn't say whose each message is, and it holds only the chat's
+/// latest rows. Studio also leaves a card a button for what the runtime can't see (a browser in
+/// use, a machine it would start, a card opened in the last ten minutes): those keep the rule
+/// as it was. A turn without its chat's history (the controller sends it with every chat turn)
+/// has nothing to compare, and its card is not taken to wait.
+fn card_waits_for_the_person(job: &LeaseJob, actions: &[CodexAction]) -> bool {
+    let Some(entries) = job
+        .payload
+        .get("conversation_history")
+        .and_then(JsonValue::as_array)
+    else {
+        return false;
+    };
+    let Some(card) = actions.iter().find_map(|action| match action {
+        CodexAction::RequestBrowser(request) => Some(request),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let message = job
+        .payload
+        .get("prompt_text")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default();
+    let seen: Vec<&str> = conversation_context::read_before_a_card(entries, one_on_one_turn(job))
+        .into_iter()
+        .chain(std::iter::once(message))
+        .collect();
+    card.waits_for_the_person(&seen)
 }
 
 /// The chat messages an assistant turn's actions become.
@@ -15654,6 +16378,22 @@ fn is_retryable_codex_upstream_summary(summary: &str) -> bool {
         || normalized.contains("timeout")
 }
 
+/// Whether the first answer's words leave the reply being written as its retry begins, instead
+/// of staying until the retry's words replace them (`reply_draft`): the runtime found them
+/// untrue. They were written for a card it refused ("I've opened a browser check of the official
+/// results.", with no card and no browser behind it), or they list files that were never
+/// written. Any other answer asked for again may be a true account, such as "I can't change …
+/// here because it was made in another chat" before a retry for the files it didn't write: taken
+/// away as the retry began, it vanished, "Thinking…" came back, and it returned rewritten. One
+/// asked for again for evidence it lacked was never shown
+/// ([`reply_draft::ReplyDraftStream::wait_for_evidence`]).
+fn retry_withdraws_the_first_answer(
+    fallback: Option<CodexFallbackSummaryKind>,
+    reported_file_changes_missing: bool,
+) -> bool {
+    reported_file_changes_missing || fallback == Some(CodexFallbackSummaryKind::RefusedBrowserCard)
+}
+
 /// The words on the line while the runtime sends the turn's request again, by the retry's
 /// reason. A retry for evidence the answer lacked (a command or lookup the routing step asked
 /// for, `routing_recovery::Plan::reason`) failed nothing the person saw: the turn is still at
@@ -15664,7 +16404,10 @@ fn retry_status_activity(retry_reason: &str) -> Option<JsonValue> {
         "missing_command_execution"
         | "missing_command_observation"
         | "missing_context_retrieval"
-        | "missing_context_and_observation" => activity_labels::evidence_retry_activity(),
+        | "missing_context_and_observation"
+        // The card was never posted: to the person the turn is still at work.
+        | "refused_browser_card"
+        | "no_card_for_a_page_it_couldnt_read" => activity_labels::evidence_retry_activity(),
         _ => activity_labels::runtime_status_activity("codex_retry"),
     }
 }
@@ -15677,6 +16420,10 @@ fn codex_fallback_retry_reason(kind: CodexFallbackSummaryKind) -> &'static str {
         }
         CodexFallbackSummaryKind::DeclinedATurnThatNeedsAnAnswer => {
             "declined_a_turn_that_needs_an_answer"
+        }
+        CodexFallbackSummaryKind::RefusedBrowserCard => "refused_browser_card",
+        CodexFallbackSummaryKind::NoCardForAPageItCouldntRead => {
+            "no_card_for_a_page_it_couldnt_read"
         }
     }
 }
@@ -15693,6 +16440,179 @@ fn codex_fallback_retry_message(kind: CodexFallbackSummaryKind) -> &'static str 
         CodexFallbackSummaryKind::DeclinedATurnThatNeedsAnAnswer => {
             "Retrying: Codex declined a turn that needs an answer."
         }
+        // The retry's own line names the rule its card broke ([`refused_card_retry_message`]):
+        // this is the line for a card whose rules aren't known.
+        CodexFallbackSummaryKind::RefusedBrowserCard => refused_card_retry_message(&[]),
+        CodexFallbackSummaryKind::NoCardForAPageItCouldntRead => NO_CARD_RETRY_LINE,
+    }
+}
+
+/// Which of a card's rules ([`browser_request::REFUSED_FOR_ITS_TASK`]) an answer's refused cards
+/// broke, each once, in that order, a card's every one
+/// ([`browser_request::rules_refused_cards_broke`]): what the retry's line and prompt name.
+fn rules_its_refused_cards_broke(reply: &JsonValue) -> Vec<&'static str> {
+    let broken = browser_request::rules_refused_cards_broke(reply);
+    browser_request::REFUSED_FOR_ITS_TASK
+        .into_iter()
+        .filter(|rule| broken.contains(rule))
+        .collect()
+}
+
+/// Whether a turn's attempt looked anything up: a web search of the AI's own (an Instafy AI
+/// message's counted searches included), or a command or tool that reads or searches pages
+/// (`instafy web read`, `instafy web search`, the owner-local browser's `observe`). Only after
+/// such an attempt does the retry after a refused card add no search and no read
+/// ([`refused_card_retry_options`]): an attempt that answered at once with a card naming no
+/// page found nothing to write the card from, and with no shell and no search its retry could
+/// neither read the shop's policy page nor find the hotels' own pages.
+fn attempt_searched_or_read(attempt: &CodexRunOptions, events: &[JsonValue]) -> bool {
+    if attempt
+        .managed_web_search
+        .as_ref()
+        .is_some_and(|searches| !searches.found().is_empty())
+    {
+        return true;
+    }
+    events.iter().any(|event| {
+        let item = &event["item"];
+        if event["type"] != "item.completed" {
+            return false;
+        }
+        match item["type"].as_str() {
+            Some("web_search") => true,
+            Some("command_execution") => activity_labels::command_activity(
+                item.get("command_argv"),
+                item["command"].as_str().unwrap_or_default(),
+            )
+            .is_some_and(|activity| {
+                activity["key"] == "instafy/web-read" || activity["key"] == "instafy/web-search"
+            }),
+            Some("mcp_tool_call") => item["server"] == crate::local_browser::MCP_SERVER_NAME,
+            _ => false,
+        }
+    })
+}
+
+/// The line under the turn as the retry after a refused card begins: which of a card's rules it
+/// broke, and what the retry names instead. It said "named no page it opens or held an e-mail
+/// address" whichever it was, and nothing of what comes instead. No rule known names both.
+fn refused_card_retry_message(broken: &[&str]) -> &'static str {
+    let named_no_page = broken.contains(&browser_request::NAMES_NO_PAGE);
+    let held_an_email = broken.contains(&browser_request::HOLDS_AN_EMAIL_ADDRESS);
+    match (named_no_page, held_an_email) {
+        (true, false) => {
+            "Retrying: the browser card named no page by its address. The retry names each page it opens, or the site's home page for an address it would only guess."
+        }
+        (false, true) => {
+            "Retrying: the browser card held an e-mail address. The retry names the page without the person's details."
+        }
+        _ => {
+            "Retrying: the browser card named no page by its address or held an e-mail address. The retry names each page it opens, or the site's home page for an address it would only guess, without the person's details."
+        }
+    }
+}
+
+/// What the retry after a refused card reads ([`refused_browser_card`]): which of a card's rules
+/// its card broke and what to name instead. After an attempt that searched or read
+/// (`searched_or_read`, [`attempt_searched_or_read`]), only the card needs fixing: the retry runs
+/// on the first attempt's thread with no web search and no shell ([`refused_card_retry_options`]),
+/// so it writes the card again from what that attempt searched and read. Told only to "search
+/// first, then hand over what it found", a price question and a review question ran their whole
+/// lookup again after the retry line (60 and 91 s, a local test, Nov 20), and the second pass of
+/// one found nothing the first hadn't. An attempt that looked nothing up is told to find the page
+/// first. A page whose address would be a guess, such as a shop's search page, is named by its
+/// site's home page, where the browser goes on from that site's own links and search box. No rule
+/// known names both.
+fn refused_card_retry_prompt(prompt: &str, broken: &[&str], searched_or_read: bool) -> String {
+    let unknown = broken.is_empty();
+    let mut rules = String::new();
+    if unknown || broken.contains(&browser_request::NAMES_NO_PAGE) {
+        rules.push_str(
+            "\n- It named no page it opens. Name each page it opens by its address, from a skill, this chat (the person's message, a page you read or a search result) or the official site of something the person named, and what to do there. For a page whose address you would only guess, such as a site's search page, name that site's home page.",
+        );
+    }
+    if unknown || broken.contains(&browser_request::HOLDS_AN_EMAIL_ADDRESS) {
+        rules.push_str(
+            "\n- It held an e-mail address: name the page and what to do there without the person's details.",
+        );
+    }
+    let (fix, found) = if searched_or_read {
+        (
+            "Fix only the card:",
+            "\n- This turn's searches and reads are done: do not search or read any page again. Write the card from what they found, or answer from the pages you read with no card.",
+        )
+    } else {
+        (
+            "Fix the card:",
+            "\n- This turn read and searched nothing yet: find the page first, then answer from what you read, or name the page in the card.",
+        )
+    };
+    format!(
+        "{prompt}\n\nIMPORTANT RETRY REQUIREMENT:\n\
+        - Your previous answer's `request_browser` card was refused for what its task says. {fix}{rules}{found}\n\
+        - Say in a few plain words what you couldn't read, with its link, never how the reader was stopped or that you hand pages to the browser: the card says what happens next.\n\
+        - Never put the person's details, such as an order number or an e-mail address, in a card. If this card is refused too, only your words show: make them stand alone.\n\
+        - Do not send an interim progress/status update as the final assistant message.\n\
+        - Finish with exactly one final assistant message that is valid JSON matching the required schema.\n\
+        - Include a concrete `summary`, and include any `files` entries that describe the actual workspace changes.\n\n\
+        Write the answer and its card now."
+    )
+}
+
+/// The line under the turn as the retry that adds a missing card begins
+/// ([`no_card_for_a_page_it_couldnt_read`]).
+const NO_CARD_RETRY_LINE: &str = "Retrying: the answer links a page Octo couldn't read, with no card to open it in Instafy's browser. The retry adds only the card.";
+
+/// What the retry that adds the card of a page its reader was refused reads
+/// ([`no_card_for_a_page_it_couldnt_read`]): only the card is missing, for the page its answer
+/// links, and after an attempt that searched or read (`searched_or_read`), as every such attempt
+/// did, nothing is searched or read again: it runs on the first attempt's thread with no web
+/// search and no shell ([`refused_card_retry_options`]). Its words may stay as they were, and
+/// they never say the page is handed over or queued: the card says what happens next. A card
+/// that is refused leaves the words alone, so they stand alone.
+fn no_card_retry_prompt(prompt: &str, searched_or_read: bool) -> String {
+    let found = if searched_or_read {
+        "\n- This turn's searches and reads are done: do not search or read any page again."
+    } else {
+        ""
+    };
+    format!(
+        "{prompt}\n\nIMPORTANT RETRY REQUIREMENT:\n\
+        - Your previous answer links a page this turn's reader couldn't read, and has no `request_browser` card for it. Add only that card: it names the page by the address your answer links and what to do there. Keep your words, with the link.{found}\n\
+        - Never say how the reader was stopped, that you hand the page to the browser or that it is queued: the card says what happens next.\n\
+        - Never put the person's details, such as an order number or an e-mail address, in a card. If this card is refused, only your words show: make them stand alone.\n\
+        - Do not send an interim progress/status update as the final assistant message.\n\
+        - Finish with exactly one final assistant message that is valid JSON matching the required schema.\n\
+        - Include a concrete `summary`, and include any `files` entries that describe the actual workspace changes.\n\n\
+        Write the answer and its card now."
+    )
+}
+
+/// The options of the retry after a refused card ([`refused_card_retry_prompt`]): the first
+/// attempt's own thread, which holds what that attempt searched and read and the answer whose card
+/// was refused. After an attempt that searched or read (`searched_or_read`,
+/// [`attempt_searched_or_read`]) the retry has no web search, no shell and no owner-local browser,
+/// so it fixes the card from what was found and runs no new search or read (`instafy web read`
+/// and `instafy web search` are commands). A first message's retry started a thread of its own,
+/// which held none of it, and ran the lookup again. After an attempt that looked nothing up it
+/// keeps them, to find the page its card names. A lane that keeps no thread starts its retry
+/// afresh, as any retry does, with what an Instafy AI turn's searches found in its prompt
+/// ([`findings_for_a_fresh_retry`]).
+fn refused_card_retry_options(
+    retry: &mut CodexRunOptions,
+    first_attempt_thread: Option<&JsonValue>,
+    searched_or_read: bool,
+) {
+    if retry.persist_conversation_thread
+        && let Some(thread) = first_attempt_thread
+    {
+        retry.provider_conversation_state = Some(thread.clone());
+    }
+    retry.require_first_tool_call = false;
+    if searched_or_read {
+        retry.disable_native_web_search = true;
+        retry.disable_shell_tool = true;
+        retry.disable_local_browser = true;
     }
 }
 
@@ -15707,13 +16627,23 @@ fn codex_fallback_retry_prompt(prompt: &str, kind: CodexFallbackSummaryKind) -> 
         CodexFallbackSummaryKind::DeclinedATurnThatNeedsAnAnswer => {
             "Your previous answer was only `NO_RESPONSE`. That word declines an ambient group turn that Instafy marks for a participation decision, and this turn is not one: the person is talking to you, so answer them. Do not answer `NO_RESPONSE`."
         }
+        // Its retry names the rules its card broke: these are the words for a card whose rules
+        // aren't known.
+        CodexFallbackSummaryKind::RefusedBrowserCard => {
+            return refused_card_retry_prompt(prompt, &[], true);
+        }
+        CodexFallbackSummaryKind::NoCardForAPageItCouldntRead => {
+            return no_card_retry_prompt(prompt, true);
+        }
     };
     let observation_requirement = match kind {
         CodexFallbackSummaryKind::MissingFinalAssistantMessage => {
             "\n        - If the latest request depends on workspace, project, repository, or runtime facts and the user did not forbid tool use, make at least one concrete observation with an available tool/command before the final response."
         }
         CodexFallbackSummaryKind::InvalidFinalAssistantMessageJson
-        | CodexFallbackSummaryKind::DeclinedATurnThatNeedsAnAnswer => "",
+        | CodexFallbackSummaryKind::DeclinedATurnThatNeedsAnAnswer
+        | CodexFallbackSummaryKind::RefusedBrowserCard
+        | CodexFallbackSummaryKind::NoCardForAPageItCouldntRead => "",
     };
     format!(
         "{prompt}\n\nIMPORTANT RETRY REQUIREMENT:\n\
@@ -16268,6 +17198,18 @@ fn codex_fallback_failure_message(kind: CodexFallbackSummaryKind, summary: &str)
             "Codex declined to answer (NO_RESPONSE) again after retry, on a turn that needs an answer."
                 .to_string()
         }
+        // Never a retry's own kind (`refused_browser_card` reads the first answer only): its card
+        // is left out, and its words stand.
+        CodexFallbackSummaryKind::RefusedBrowserCard => {
+            "Codex's browser card named no page it opens, or held an e-mail address, again after retry."
+                .to_string()
+        }
+        // Never a retry's own kind either (`no_card_for_a_page_it_couldnt_read` reads the first
+        // answer only): the retry's words stand, with or without a card.
+        CodexFallbackSummaryKind::NoCardForAPageItCouldntRead => {
+            "Codex's answer linked a page its reader was refused with no browser card for it, again after retry."
+                .to_string()
+        }
     }
 }
 
@@ -16304,6 +17246,24 @@ fn summary_has_substance(summary: &str) -> bool {
         [] => false,
         [lead_in] => fences == 0 || !lead_in.ends_with(':'),
         _ => true,
+    }
+}
+
+/// What a retry that failed brought: no answer and no step of its own, on the first attempt's
+/// thread, where it ran. Only the retry for a page's missing card stands one in for its failure
+/// ([`no_card_for_a_page_it_couldnt_read`]): it follows an answer that is a true account, which
+/// then stays the turn's, with no card, as with no retry. Every other retry follows an answer
+/// that failed, and its failure fails the turn.
+fn nothing_from_a_failed_retry(first_attempt: &CodexRunOutput) -> CodexRunOutput {
+    CodexRunOutput {
+        final_json: JsonValue::Null,
+        events: Vec::new(),
+        provider_conversation_state: first_attempt.provider_conversation_state.clone(),
+        native_image_inputs: 0,
+        browser_pages: Vec::new(),
+        browser_secret_screen: false,
+        browser_not_given: Vec::new(),
+        browser_tried: Default::default(),
     }
 }
 
@@ -16662,6 +17622,50 @@ fn shared_browser_terminal_consent_failure(messages: &[JobMessage]) -> Option<&'
     })
 }
 
+/// The `browser/terminal-consent` artifact of a run that ended on `code`: the code, and the kind
+/// and site of the step that ended it, as its own facts name them (the call that ended the run,
+/// not a later one: `shared_browser::ENDED_EARLIER_KEY`). The controller reads them for a
+/// hand-back's `stepNotDone` (runtime-controller `browser_hand_back.rs`), so its build knows
+/// which step didn't run without a word of the turn's, and its reply ends in the runtime's line
+/// for it ([`end_with_the_step_not_done`]).
+fn terminal_consent_artifact(
+    code: &str,
+    messages: &[JobMessage],
+    attempt: Option<u32>,
+) -> JsonValue {
+    let mut metadata = json!({
+        "transport": "shared",
+        "state": "blocked",
+        "code": code,
+        "retryable": false,
+    });
+    if let Some(attempt) = attempt {
+        metadata["attempt"] = json!(attempt);
+    }
+    let step = messages.iter().find_map(|message| {
+        let metadata = message.metadata.as_ref()?;
+        let signal = metadata.get("terminalConsent")?;
+        if signal.get("code").and_then(JsonValue::as_str) != Some(code)
+            || signal
+                .get(crate::shared_browser::ENDED_EARLIER_KEY)
+                .and_then(JsonValue::as_bool)
+                == Some(true)
+        {
+            return None;
+        }
+        metadata.pointer("/event/item/browserStep")
+    });
+    for field in ["step", "host"] {
+        if let Some(value) = step
+            .and_then(|step| step.get(field))
+            .and_then(JsonValue::as_str)
+        {
+            metadata[field] = json!(value);
+        }
+    }
+    json!({ "kind": "browser/terminal-consent", "metadata": metadata })
+}
+
 fn should_retry_codex_once(
     shared_browser_terminal_consent_failure: Option<&str>,
     recovery_retry_required: bool,
@@ -16695,8 +17699,9 @@ const COOKIE_NOTICE_PAUSE_AGAIN_REPLY: &str = "Instafy's browser is still waitin
 /// What the person reads when a Shared Browser turn paused on a step only they take, a button or
 /// a link it highlighted, with any field beside it (`human_step_required`): a booking's or a
 /// payment's final button, or a part of the page Octo can't reach. The turn's own words say which
-/// step it is, where it is on the page and what it does, as the browser skill asks, and how to go
-/// on follows them ([`human_step_pause_reply`]). A turn that wrote none reads this.
+/// step it is, where it is on the page and what it does, as the pause's result asks
+/// (`shared_browser::terminal_consent_call_result`), and how to go on follows them
+/// ([`human_step_pause_reply`]). A turn that wrote none reads this.
 const HUMAN_STEP_PAUSE_REPLY: &str = "Your step is highlighted on the page in Instafy's browser: fill in any highlighted fields, press the highlighted button when you're ready, then choose Let Octo continue. I don't ask for those details in chat.";
 
 /// The same, when Octo's last reply in the chat was a pause already.
@@ -16760,7 +17765,9 @@ fn last_reply_was_a_pause(job: &LeaseJob) -> bool {
 /// (`browser_hand_back::move_findings_into_details`); replaced with the rest,
 /// the pages a turn read before it stopped reached no later build. Its lines
 /// for pages that stopped it don't stay: the person's next step acts on the
-/// page it stopped at (`browser_hand_back::read_lines_of`).
+/// page it stopped at (`browser_hand_back::read_lines_of`). A person's answer
+/// to a step's prompt ends only that step instead, under a controller that
+/// hands such a turn back ([`end_on_the_persons_answer`]).
 fn apply_terminal_shared_browser_summary(
     summary: &mut String,
     fallback_kind: &mut Option<CodexFallbackSummaryKind>,
@@ -16791,6 +17798,88 @@ fn apply_terminal_shared_browser_summary(
     *fallback_kind = None;
 }
 
+/// How a turn whose run a person's answer to a step's prompt ended reads
+/// (`browser_hand_back::ends_only_its_step`): that step didn't run, and the
+/// turn ends as any finished turn does. It keeps its own words and every line
+/// it wrote for Octo's later turns, and the pages its steps opened, by address,
+/// when it wrote no finding line (`browser_hand_back::add_the_pages_it_opened`).
+/// The runtime's line for that step ([`terminal_shared_browser_summary`]) goes
+/// under its words, unless a build answers after it
+/// (`browser_hand_back::its_build_answers`): that build's reply ends in the
+/// same line ([`end_with_the_step_not_done`]). Nor does it after a no in a turn
+/// whose words say it ([`says_the_persons_no_itself`]). Replaced with that line, the words of a
+/// turn that had read what it was asked reached no one, and held back as a pause, the
+/// page its message asked for was never made (a local test, Nov 19).
+fn end_on_the_persons_answer(
+    job: &LeaseJob,
+    summary: &mut String,
+    fallback_kind: &mut Option<CodexFallbackSummaryKind>,
+    code: &str,
+    pages: &[String],
+) {
+    // A runtime fallback in place of an answer is no words of the turn's.
+    if fallback_kind.take().is_some() {
+        summary.clear();
+    }
+    browser_hand_back::add_the_pages_it_opened(summary, pages);
+    let metadata = job.payload.get("metadata");
+    if !browser_hand_back::its_build_answers(metadata, summary)
+        && !says_the_persons_no_itself(job, summary, code)
+    {
+        browser_hand_back::add_under_the_words(summary, terminal_shared_browser_summary(code));
+    }
+}
+
+/// Whether a Shared Browser turn's findings go back to the building turn, as its browser is told
+/// (`CodexRunOptions::shared_browser_hands_back`, `shared_browser::HANDS_BACK_ENV`): its answer to
+/// a step the person said no to then tells the turn to say neither that the step didn't happen
+/// nor what to try, since its build's reply ends in the runtime's line for that step
+/// ([`end_with_the_step_not_done`]). Any other turn's reply says it once
+/// ([`says_the_persons_no_itself`]).
+fn shared_browser_hands_back(job: &LeaseJob) -> bool {
+    job.payload
+        .get("metadata")
+        .is_some_and(browser_hand_back::hands_back)
+}
+
+/// Whether a turn's own words end it after the person said no to one of its steps
+/// (`approval_denied`), with no line of the runtime's under them: its findings don't go back to
+/// the building turn ([`shared_browser_hands_back`]), so its reply is the person's answer, and
+/// its browser's answer to that step, and to every later call of the run, told it to say once
+/// that nothing from it was sent and to ask what to try instead. Under the runtime's line, which
+/// the turn was told to leave to it, a denied order ended twice, in the turn's words ("it was not
+/// submitted because the submit step was declined… let me know if you want to try again") and
+/// then the runtime's (local tests, Nov 20 and Nov 22). The step's row still says it ("you said no to a click"). A
+/// turn that wrote no words of its own ends in the runtime's line alone, and one whose findings
+/// go back to the building turn, told to say neither, keeps the line where no build answers
+/// after it.
+fn says_the_persons_no_itself(job: &LeaseJob, summary: &str, code: &str) -> bool {
+    code == "approval_denied"
+        && !shared_browser_hands_back(job)
+        && !browser_hand_back::words_of(summary).is_empty()
+}
+
+/// Ends the reply of the build after a browser part whose step a person's answer to its prompt
+/// ended (`browser_hand_back::step_not_done_code`) with the runtime's line for that step
+/// ([`terminal_shared_browser_summary`]), once, after everything else the reply says: what
+/// happened to the step and what the person does next, in the words a browser turn with no build
+/// after it ends in. Left to the build, an expired prompt's reply said "the browser's form step
+/// wasn't completed because it received no answer" and never that Octo can ask again (a local
+/// test, Nov 20). An empty reply stays empty, as a build that answers with nothing but a card
+/// posts it alone (`post_only_the_card`), and so does a decline (`NO_RESPONSE`).
+fn end_with_the_step_not_done(job: &LeaseJob, summary: &mut String) {
+    let Some(code) = browser_hand_back::step_not_done_code(job.payload.get("metadata")) else {
+        return;
+    };
+    if summary.trim().is_empty() || participation_decline_sentinel(summary) {
+        return;
+    }
+    save_report::append_not_saved(
+        summary,
+        &[terminal_shared_browser_summary(code).to_string()],
+    );
+}
+
 /// What the person reads when a Shared Browser run ended on its approval
 /// lane, or because its browser could not be reached for several tool calls
 /// in a row. The code itself stays in the `browser/terminal-consent` artifact.
@@ -16809,7 +17898,7 @@ fn terminal_shared_browser_summary(code: &str) -> &'static str {
         }
         // What they do next: the step is final, so the turn tries nothing else.
         "approval_denied" => {
-            "You said no, so that step didn't happen, and nothing from it was sent. Tell Octo what to try instead."
+            "You said no, so that step didn't happen, and nothing from it was sent. Tell me what to try instead."
         }
         // The page moved to another site after the person's yes, or a
         // second yes in the run was left unused because the control changed.
@@ -17499,14 +18588,18 @@ pub async fn end_browser_turn_answer(
         messages: second.messages,
         ..Default::default()
     };
-    if answer.stopped_for_the_person || second.stopped_for_the_person {
-        return ended;
-    }
     let canceled = answer
         .options
         .cancel_signal
         .as_ref()
         .is_some_and(JobCancelSignal::is_canceled);
+    if answer.stopped_for_the_person || second.stopped_for_the_person {
+        // A prompt that ended the second pass ended that step, not the turn.
+        if second.ended_on_a_prompt && !answer.stopped_for_the_person && !canceled {
+            hand_a_part_that_read_nothing_to_its_build(job, summary, &mut ended);
+        }
+        return ended;
+    }
     if answer.used_the_browser
         && !canceled
         && browser_hand_back::needs_finding_lines(metadata, summary)
@@ -17581,7 +18674,8 @@ pub async fn end_browser_turn_answer(
         let from_the_pass = lines.is_some();
         match lines.or_else(|| browser_hand_back::finding_lines_from_pages(&opened)) {
             Some(lines) => {
-                browser_hand_back::add_finding_lines(summary, &lines);
+                // They stand in place of what the turn's own answer wrote for Octo.
+                browser_hand_back::add_finding_lines_in_place_of_the_first(summary, &lines);
                 tracing::info!(
                     job_id = %job.id,
                     from_the_pass,
@@ -17615,9 +18709,15 @@ pub async fn end_browser_turn_answer(
             ended.artifacts.extend(read.artifacts);
             ended.messages.extend(read.messages);
             if read.stopped_for_the_person {
+                if read.ended_on_a_prompt && !canceled {
+                    hand_a_part_that_read_nothing_to_its_build(job, summary, &mut ended);
+                }
                 return ended;
             }
         }
+    }
+    if !canceled && hand_a_part_that_read_nothing_to_its_build(job, summary, &mut ended) {
+        return ended;
     }
     if browser_hand_back::say_a_build_request_nothing_acts_on(metadata, answer.final_json, summary)
     {
@@ -17627,6 +18727,28 @@ pub async fn end_browser_turn_answer(
         );
     }
     ended
+}
+
+/// Hands the person's message to the build after a browser part that read no page
+/// (`browser_hand_back::hands_its_message_to_its_build`): the part keeps only where it stopped
+/// and what it didn't find (`browser_hand_back::keep_only_its_lines`), which the controller gives
+/// that build, and posts no words. Whether it did. A failed open still runs no step again: the
+/// build reads none of the part's pages.
+fn hand_a_part_that_read_nothing_to_its_build(
+    job: &LeaseJob,
+    summary: &mut String,
+    ended: &mut BrowserTurnEnd,
+) -> bool {
+    if !browser_hand_back::hands_its_message_to_its_build(job.payload.get("metadata"), summary) {
+        return false;
+    }
+    browser_hand_back::keep_only_its_lines(summary);
+    ended.hands_the_message_to_its_build = true;
+    tracing::info!(
+        job_id = %job.id,
+        "a browser part with its build after it read no page: the message goes to its build"
+    );
+    true
 }
 
 /// The options of the second pass of a browser turn over the pages its unread line named
@@ -17659,7 +18781,13 @@ struct UnreadPagesRead {
     ran: bool,
     artifacts: Vec<JsonValue>,
     messages: Vec<JobMessage>,
+    /// Whether it ended the turn's passes: a pause for the person, a page showing a secret, or
+    /// any other end of its run ([`UnreadPagesRead::ended_on_a_prompt`]).
     stopped_for_the_person: bool,
+    /// Whether a person's answer to a step's prompt ended its run
+    /// (`browser_hand_back::ends_only_its_step`): that step didn't run, and the turn ends with
+    /// what both passes read.
+    ended_on_a_prompt: bool,
     pages: Vec<String>,
     not_given: Vec<String>,
     tried: crate::codex::BrowserTried,
@@ -17669,7 +18797,11 @@ struct UnreadPagesRead {
 /// needs that it didn't open (`browser_hand_back::UNREAD_LINE`). When it names any, the runtime
 /// runs the turn once more on its own thread, told only those pages, before the build, and adds
 /// what that second pass read to the turn's answer; the second pass's own unread line starts no
-/// third. Never after a Stop, nor when the turn stopped for the person (a sign-in or cookie
+/// third. Only for an entry a pass can open, one with its own address or a page, tab or link it
+/// names with a page the turn read: any other is a value the turn didn't find, which starts no
+/// pass and joins its missing line, until a second pass's own missing line names what is still
+/// missing (`browser_hand_back::take_pages_to_read`). Never after a Stop, nor when the turn
+/// stopped for the person (a sign-in or cookie
 /// pause, a step's approval that ended it, a secret) or the browser refused one of its steps as
 /// theirs: the page needs the person. Nor when its answer, as the turn wrote it, holds no finding
 /// line: the wrap-up pass asks for the lines of the pages it read first ([`end_browser_turn_answer`]),
@@ -17703,7 +18835,15 @@ async fn read_the_unread_pages(
         &turn.pages,
         &turn.tried,
     );
-    let pages = browser_hand_back::take_unread_pages(summary);
+    // Only the entries a pass can open: one with no address that names no page, tab or link with
+    // a page the turn read is a value it didn't find, which its missing line now names. Without its
+    // finding lines nothing says which pages it read: the wrap-up pass asks for them and for
+    // its unread line again, which is read here then, so this one is only taken out.
+    let pages = if wrote_lines {
+        browser_hand_back::take_pages_to_read(summary)
+    } else {
+        browser_hand_back::take_unread_pages(summary)
+    };
     let canceled = turn
         .options
         .cancel_signal
@@ -17800,24 +18940,30 @@ async fn read_the_unread_pages(
         .and_then(JsonValue::as_str)
         .unwrap_or_default();
     if let Some(code) = shared_browser_terminal_consent_failure(&read.messages) {
-        // As after the turn's own run: the step that asked is the person's to answer.
-        read.artifacts.push(json!({
-            "kind": "browser/terminal-consent",
-            "metadata": {
-                "transport": "shared",
-                "state": "blocked",
-                "code": code,
-                "retryable": false,
+        // As after the turn's own run: a person's answer to a step's prompt ended that step, not
+        // the turn, which keeps what both passes read, and any other end is the person's next
+        // step.
+        read.artifacts
+            .push(terminal_consent_artifact(code, &read.messages, None));
+        if browser_hand_back::ends_only_its_step(job, code) {
+            browser_hand_back::add_the_second_pass(summary, answer, &output.browser_pages);
+            if !browser_hand_back::its_build_answers(job.payload.get("metadata"), summary) {
+                browser_hand_back::add_under_the_words(
+                    summary,
+                    terminal_shared_browser_summary(code),
+                );
             }
-        }));
-        let mut words = String::new();
-        apply_terminal_shared_browser_summary(
-            &mut words,
-            &mut None,
-            Some(code),
-            turn.paused_already,
-        );
-        browser_hand_back::stop_after_the_second_pass(summary, answer, Some(words.as_str()));
+            read.ended_on_a_prompt = true;
+        } else {
+            let mut words = String::new();
+            apply_terminal_shared_browser_summary(
+                &mut words,
+                &mut None,
+                Some(code),
+                turn.paused_already,
+            );
+            browser_hand_back::stop_after_the_second_pass(summary, answer, Some(words.as_str()));
+        }
         read.stopped_for_the_person = true;
     } else if browser_hand_back::stopped_for_the_person(
         &read.messages,
@@ -17876,39 +19022,20 @@ struct DirectWorkerProxyConfig {
     run_timeout: Option<std::time::Duration>,
 }
 
+/// A sequential direct lane's model calls: the job's own grant, on the Instafy proxy it names or
+/// `PROXY_BASE_URL`. Never a key or a base URL from the runtime's own environment.
 fn direct_worker_proxy_config(
     envelope: Option<&ProxyEnvelopePayload>,
     model: String,
     job_effort: Option<ReasoningEffort>,
 ) -> Result<DirectWorkerProxyConfig> {
-    let api_key = envelope
-        .map(|value| value.token.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            env::var("OPENAI_API_KEY")
-                .ok()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-        })
-        .or_else(|| {
-            env::var("CODEX_API_KEY")
-                .ok()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-        })
-        .ok_or_else(|| anyhow!("OpenAI proxy token is missing for scoped worker lane"))?;
+    let envelope = crate::job_proxy_auth::require_grant(envelope)?;
+    let api_key = envelope.token.trim().to_string();
 
     let base_url = env::var("PROXY_BASE_URL")
         .ok()
         .and_then(|value| normalize_direct_worker_proxy_base(value.as_str()))
-        .or_else(|| {
-            envelope.and_then(|value| normalize_direct_worker_proxy_base(value.url.as_str()))
-        })
-        .or_else(|| {
-            env::var("OPENAI_BASE_URL")
-                .ok()
-                .and_then(|value| normalize_direct_worker_proxy_base(value.as_str()))
-        })
+        .or_else(|| normalize_direct_worker_proxy_base(envelope.url.as_str()))
         .ok_or_else(|| anyhow!("OpenAI proxy base URL is missing for scoped worker lane"))?;
 
     Ok(DirectWorkerProxyConfig {
@@ -18030,7 +19157,6 @@ async fn execute_preobserved_scoped_worker_direct(
         suggested_replies: Vec::new(),
         provider: "openai-proxy-chat-worker".to_string(),
         artifacts,
-        credit_snapshot: None,
         provider_conversation_state: None,
         messages: Vec::new(),
         messages_streamed: false,
@@ -18228,7 +19354,6 @@ async fn execute_write_scoped_worker_direct(
             suggested_replies: Vec::new(),
             provider: "openai-proxy-write-scoped-worker".to_string(),
             artifacts,
-            credit_snapshot: None,
             provider_conversation_state: None,
             messages: Vec::new(),
             messages_streamed: false,
@@ -18539,13 +19664,60 @@ fn format_collaboration_routing_preflight_snapshot(
     ))
 }
 
+/// The browser skill's routing section as the routing step reads it for this message. The
+/// section puts in braces the words that hold only until research that ends in a page searches
+/// first: a condition ("{ when it searches first}"), or a whole sentence on where such research
+/// goes until then. Where it does search first ([`ROUTING_SEARCH_FIRST_FACT`]) the step is given
+/// the section without those words, so it reads plainly that such research stays `direct`, and
+/// never the sentence that sends it to the browser first. Given both sentences and the line that
+/// says which one holds, it still sent news put on a page to the browser first, after each of
+/// three rewordings (local tests, the last on Nov 20: "current news research that must happen
+/// before creating a shareable page"). In the two other states, without search and where such
+/// research doesn't search first, the step is given the words and not the braces: with search off
+/// its input is byte for byte what it was. Which words are marked is the skill's; this only
+/// leaves them out. A brace in inline code is text, inside the marked words too. A brace with no
+/// partner on its line, or one inside another, leaves the section as it is written: nothing is
+/// left out on a guess.
+fn browser_routing_section_for_search_state(section: &str, pages_search_first: bool) -> String {
+    let mut read = String::with_capacity(section.len());
+    let (mut in_code, mut marked) = (false, false);
+    for ch in section.chars() {
+        match ch {
+            '\n' if marked => return section.to_string(),
+            '\n' => in_code = false,
+            '`' => in_code = !in_code,
+            '{' | '}' if in_code => {}
+            '{' if marked => return section.to_string(),
+            '}' if !marked => return section.to_string(),
+            '{' | '}' => {
+                marked = ch == '{';
+                continue;
+            }
+            _ => {}
+        }
+        if !(marked && pages_search_first) {
+            read.push(ch);
+        }
+    }
+    if marked { section.to_string() } else { read }
+}
+
 /// The browser skill's "Routing preflight" section from the space's own copy, which says when a
-/// message goes straight to Instafy's browser: None when the copy has no such section, so a
+/// message goes straight to Instafy's browser, as this message's search state reads it
+/// ([`browser_routing_section_for_search_state`]): None when the copy has no such section, so a
 /// space whose copy predates it keeps today's routes.
-fn format_browser_routing_preflight_snapshot(workspace_dir: &Path) -> Option<String> {
+fn format_browser_routing_preflight_snapshot(
+    workspace_dir: &Path,
+    pages_search_first: bool,
+) -> Option<String> {
     let path = ".agents/skills/instafy-browser-automation/SKILL.md";
     let content = read_workspace_file_utf8(workspace_dir, path)?;
     let excerpt = extract_markdown_h2_section(&content, "Routing preflight")?;
+    // Fenced blocks go first, as the snapshot leaves them out: a brace in one marks nothing.
+    let excerpt = browser_routing_section_for_search_state(
+        &strip_markdown_fenced_blocks(&excerpt),
+        pages_search_first,
+    );
     Some(format_routing_skill_snapshot(
         "browser",
         path,
@@ -18569,11 +19741,13 @@ fn message_carries_attachments(job: &LeaseJob) -> bool {
 /// (`browser_choice_applies`: not a hand-back, a worker, a plan, an unattended run or a browser
 /// turn) and that Octo answers (not a group chat's turn where Octo first decides whether to
 /// answer at all), with no attachments, short enough to be a card's task, in a space whose copy
-/// of the skill says when.
-fn browser_routing_snapshot_for_job(
+/// of the skill says when. `pages_search_first`: research that ends in a page searches first for
+/// this message, which the section is then read for.
+fn browser_routing_snapshot_for_job_where(
     job: &LeaseJob,
     workspace_dir: &Path,
     prompt_text: &str,
+    pages_search_first: bool,
 ) -> Option<String> {
     let own_words = job
         .payload
@@ -18586,8 +19760,19 @@ fn browser_routing_snapshot_for_job(
         && !message_carries_attachments(job)
         && !prompt_text.trim().is_empty()
         && prompt_text.trim().encode_utf16().count() <= ROUTED_BROWSER_TASK_MAX_UTF16_UNITS)
-        .then(|| format_browser_routing_preflight_snapshot(workspace_dir))
+        .then(|| format_browser_routing_preflight_snapshot(workspace_dir, pages_search_first))
         .flatten()
+}
+
+/// [`browser_routing_snapshot_for_job_where`] where research that ends in a page doesn't search
+/// first, as tests read it.
+#[cfg(test)]
+fn browser_routing_snapshot_for_job(
+    job: &LeaseJob,
+    workspace_dir: &Path,
+    prompt_text: &str,
+) -> Option<String> {
+    browser_routing_snapshot_for_job_where(job, workspace_dir, prompt_text, false)
 }
 
 /// The addresses the person typed, which a browser run opens without the word check
@@ -18672,7 +19857,6 @@ fn routed_browser_execution(
         suggested_replies: Vec::new(),
         provider: "codex-embedded".to_string(),
         artifacts: vec![preflight_artifact],
-        credit_snapshot: None,
         provider_conversation_state: None,
         messages: Vec::new(),
         messages_streamed: false,
@@ -18787,6 +19971,7 @@ fn build_agent_routing_preflight_prompt_with_browser_routes(
         active_plan_group_id,
         pending,
         browser_routes,
+        false,
     );
     start + &rest
 }
@@ -18796,21 +19981,34 @@ fn build_agent_routing_preflight_prompt_with_browser_routes(
 /// the chat, its plan group and then its message, is the rest, and its history goes in after the
 /// message (`agent_routing_primary_prompt`). So a provider serves the start from its cache to
 /// whichever chat routes next, under the routing step's one cache key
-/// (`routing_preflight_run_options`).
+/// (`routing_preflight_run_options`). `pages_search_first`: research that ends in a page searches
+/// first for this message ([`ROUTING_SEARCH_FIRST_FACT`]).
 fn agent_routing_preflight_prompt(
     workspace_dir: &Path,
     prompt_text: &str,
     active_plan_group_id: Option<&str>,
     pending: Option<&worker_input_routing::PendingContext>,
     browser_routes: Option<&str>,
+    pages_search_first: bool,
 ) -> (String, String) {
     // A pending worker reply is answered here; it never goes to the browser.
     let browser_routes = browser_routes.filter(|_| pending.is_none());
-    let browser_route_lines = if browser_routes.is_some() {
-        "- `browser`: runs in Instafy's browser from its first step; its reply answers.\n\
-        - `browser_then_build`: the same, then a build from what it found.\n"
-    } else {
-        ""
+    // What each browser route does; the skill's section says when. Where research that ends in a
+    // page searches first, `browser_then_build`'s line stops at the build: "a build from what it
+    // found" is the shape of research put on a page, and the routing step chose the route by it
+    // ("This asks for current news research that must happen before creating a shareable page,
+    // so use browser_then_build", a local test, Nov 20) though the section kept such research
+    // with Octo. In every other state the line is as it was.
+    let browser_route_lines = match (browser_routes.is_some(), pages_search_first) {
+        (false, _) => "",
+        (true, false) => {
+            "- `browser`: runs in Instafy's browser from its first step; its reply answers.\n\
+            - `browser_then_build`: the same, then a build from what it found.\n"
+        }
+        (true, true) => {
+            "- `browser`: runs in Instafy's browser from its first step; its reply answers.\n\
+            - `browser_then_build`: the same, then a build.\n"
+        }
     };
     // A `direct` request that needs the browser first still ends with its card: routed as a
     // change that must write files, it would run in the lane that cannot ask for the browser.
@@ -18900,8 +20098,11 @@ pub(crate) struct RoutingPreflightRequest {
 }
 
 /// `searches`: Octo's turn for this message can search the web, which the routing step then reads
-/// after the browser skill's routing section ([`ROUTING_SEARCH_FACT`]), and `pages_search_first`:
-/// research that ends in a page searches first there too ([`ROUTING_SEARCH_FIRST_FACT`]). With the
+/// above the browser skill's routing section ([`ROUTING_SEARCH_FACT`]), and `pages_search_first`:
+/// research that ends in a page searches first there too ([`ROUTING_SEARCH_FIRST_FACT`]), or
+/// doesn't ([`ROUTING_NO_SEARCH_FIRST_FACT`]), which the line after it says either way. Where it
+/// does, the section is read without the words that hold only until then
+/// ([`browser_routing_section_for_search_state`]). With the
 /// browser routes, the routing step also reads the space's pages as a turn that may write files
 /// reads them, each made in this chat or in another and read-only here
 /// ([`space_pages::space_pages_lines`]), after the part every chat shares: a change to another
@@ -18915,14 +20116,27 @@ fn routing_preflight_request(
     pages_search_first: bool,
 ) -> RoutingPreflightRequest {
     let active_plan_group_id = latest_plan_group_id_from_payload(&job.payload);
+    // Research that ends in a page searches first only where Octo can search at all.
+    let pages_search_first = searches && pages_search_first;
     let browser_routes = pending
         .is_none()
-        .then(|| browser_routing_snapshot_for_job(job, workspace_dir, prompt_text))
+        .then(|| {
+            browser_routing_snapshot_for_job_where(
+                job,
+                workspace_dir,
+                prompt_text,
+                pages_search_first,
+            )
+        })
         .flatten()
         .map(|routes| match (searches, pages_search_first) {
             (false, _) => routes,
-            (true, false) => format!("{routes}{ROUTING_SEARCH_FACT}"),
-            (true, true) => format!("{routes}{ROUTING_SEARCH_FACT}{ROUTING_SEARCH_FIRST_FACT}"),
+            (true, false) => {
+                format!("\n{ROUTING_SEARCH_FACT}{ROUTING_NO_SEARCH_FIRST_FACT}{routes}")
+            }
+            (true, true) => {
+                format!("\n{ROUTING_SEARCH_FACT}{ROUTING_SEARCH_FIRST_FACT}{routes}")
+            }
         });
     let pages = if browser_routes.is_some() {
         space_pages::space_pages_lines(
@@ -18939,6 +20153,7 @@ fn routing_preflight_request(
         active_plan_group_id.as_deref(),
         pending,
         browser_routes.as_deref(),
+        pages_search_first,
     );
     let (prompt, history_metrics) =
         agent_routing_primary_prompt(&format!("{shared_start}{pages}{rest}"), &job.payload);
@@ -21183,7 +22398,10 @@ fn write_scope_value_from_metadata(metadata: Option<&JsonValue>) -> Option<&Json
         })
 }
 
-fn write_scope_mode_from_value(value: &JsonValue) -> Option<String> {
+/// The mode of a write scope, written either as the scope itself or as its `mode`, in lower case
+/// with `-` read as `_`. A local-engine turn reads its scope with it too
+/// (`claude_code::job`).
+pub(crate) fn write_scope_mode_from_value(value: &JsonValue) -> Option<String> {
     if let Some(raw) = value.as_str() {
         let normalized = normalize_write_scope_mode(raw);
         return (!normalized.is_empty()).then_some(normalized);
@@ -22383,9 +23601,59 @@ fn put_back_edit_messages(
         .collect()
 }
 
+/// The status that ends the step of a web search that searched nothing: the AI's own search only
+/// opened or looked in a page, or every query it asked for was refused; or `instafy web search`
+/// sent nothing ([`activity_labels::search_command_sent_nothing`]). Studio shows no step for it,
+/// as before it started (an older Studio a step that was tried, never one that searched).
+const WEB_SEARCH_SEARCHED_NOTHING: &str = "declined";
+
+/// The message of a web search's step that names no words: its start, which shows "Searching the
+/// web" while it runs, or an end that searched nothing ([`WEB_SEARCH_SEARCHED_NOTHING`], no label)
+/// or of a search whose request failed or that never answered (`failed`, "Tried searching the
+/// web").
+fn web_search_step_without_words(item_id: &str, status: &str) -> (String, JsonValue) {
+    let (content, event_type) = match status {
+        "in_progress" => ("Web search started", "item.started"),
+        "failed" => ("Web search failed", "item.completed"),
+        _ => ("Web search searched nothing", "item.completed"),
+    };
+    let mut metadata = json!({
+        "kind": "codex_web_search",
+        "itemId": item_id,
+        "eventType": event_type,
+        "status": status,
+    });
+    if status != WEB_SEARCH_SEARCHED_NOTHING
+        && let Some(activity) = activity_labels::web_search_activity(1)
+    {
+        metadata["activity"] = activity;
+    }
+    (content.to_string(), metadata)
+}
+
+/// Ends the steps of the web searches in `open` as ones that were tried: each started, and its
+/// turn ended before it answered.
+fn end_unanswered_searches(
+    open: &mut Vec<String>,
+    push_message: &mut impl FnMut(String, String, Option<&str>, JsonValue),
+) {
+    for item_id in std::mem::take(open) {
+        let (content, metadata) = web_search_step_without_words(&item_id, "failed");
+        push_message(
+            format!("web_search_failed::{item_id}"),
+            content,
+            Some("web_search"),
+            metadata,
+        );
+    }
+}
+
 fn extract_codex_messages(events: &[JsonValue]) -> Vec<JobMessage> {
     let mut results = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
+    // The web searches whose step was posted as they started and that have not ended, in the
+    // order they started.
+    let mut open_searches: Vec<String> = Vec::new();
 
     let mut push_message =
         |key: String, content: String, message_type: Option<&str>, metadata: JsonValue| {
@@ -22521,6 +23789,20 @@ fn extract_codex_messages(events: &[JsonValue]) -> Vec<JobMessage> {
                             .get("aggregated_output")
                             .cloned()
                             .unwrap_or(JsonValue::Null);
+                        // `instafy web search` that sent nothing (no search key in the space, the
+                        // turn's searches used, or a call it refused) ends as the AI's own search
+                        // that searched nothing does: Studio shows no step for it, where it read
+                        // "Tried searching the web" for a search there was nothing to send to.
+                        let status = if event_type == "item.completed"
+                            && activity_labels::search_command_sent_nothing(
+                                item.get("command_argv"),
+                                command,
+                                exit_code.as_i64(),
+                            ) {
+                            WEB_SEARCH_SEARCHED_NOTHING
+                        } else {
+                            status
+                        };
                         let mut metadata = json!({
                             "kind": "codex_command_execution",
                             "itemId": item_id,
@@ -22729,52 +24011,89 @@ fn extract_codex_messages(events: &[JsonValue]) -> Vec<JobMessage> {
                             }),
                         );
                     }
-                    "web_search" if event_type == "item.completed" => {
-                        if let Some(query) =
-                            item.get("query").and_then(JsonValue::as_str).map(str::trim)
-                        {
-                            if query.is_empty() {
-                                continue;
-                            }
-                            let failed =
-                                item.get("status").and_then(JsonValue::as_str) == Some("failed");
-                            // A step that searched several queries at once counts each of
-                            // them ("searched the web 3 times"); its row names them all.
-                            let searches = item
-                                .get("queries")
-                                .and_then(JsonValue::as_array)
-                                .map_or(1, Vec::len);
-                            let key = format!("web_search::{item_id}::{query}");
-                            let mut metadata = json!({
-                                "kind": "codex_web_search",
-                                "itemId": item_id,
-                                "eventType": event_type,
-                                "query": query,
-                                "status": if failed { "failed" } else { "completed" },
-                                "event": event.clone(),
-                            });
-                            // The pages the search returned, which Details lists under it
-                            // (`codex::web_search_step` keeps only public addresses and titles).
-                            if let Some(pages) = item
-                                .get("pages")
-                                .filter(|pages| pages.as_array().is_some_and(|p| !p.is_empty()))
-                            {
-                                metadata["pages"] = pages.clone();
-                            }
-                            if let Some(activity) = activity_labels::web_search_activity(searches) {
-                                metadata["activity"] = activity;
-                            }
-                            push_message(
-                                key,
-                                if failed {
-                                    format!("Web search failed: \"{query}\"")
-                                } else {
-                                    format!("Web search completed: \"{query}\"")
-                                },
-                                Some("web_search"),
-                                metadata,
-                            );
+                    // A search's step shows as it starts, so the line reads "Searching the web"
+                    // while it runs. Its start names only its call (`codex.rs`, `collect`): its
+                    // end fills in the words it searched and the pages it returned.
+                    "web_search" if event_type == "item.started" => {
+                        if item_id.is_empty() || open_searches.iter().any(|open| open == item_id) {
+                            continue;
                         }
+                        open_searches.push(item_id.to_string());
+                        let (content, metadata) =
+                            web_search_step_without_words(item_id, "in_progress");
+                        push_message(
+                            format!("web_search_started::{item_id}"),
+                            content,
+                            Some("web_search"),
+                            metadata,
+                        );
+                    }
+                    "web_search" if event_type == "item.completed" => {
+                        let open = open_searches.iter().position(|open| open == item_id);
+                        let started = open.map(|index| open_searches.remove(index)).is_some();
+                        let query = item
+                            .get("query")
+                            .and_then(JsonValue::as_str)
+                            .map(str::trim)
+                            .filter(|query| !query.is_empty());
+                        let failed =
+                            item.get("status").and_then(JsonValue::as_str) == Some("failed");
+                        // A call that searched nothing (it only opened or looked in a page, or
+                        // every query it asked for was refused) is no step: the step its start
+                        // posted ends as one. A search whose request failed ends with no words
+                        // too (`managed_web_search::EndedSearch`), as one that was tried.
+                        let Some(query) = query else {
+                            if started {
+                                let (key, status) = if failed {
+                                    (format!("web_search_failed::{item_id}"), "failed")
+                                } else {
+                                    (
+                                        format!("web_search_searched_nothing::{item_id}"),
+                                        WEB_SEARCH_SEARCHED_NOTHING,
+                                    )
+                                };
+                                let (content, metadata) =
+                                    web_search_step_without_words(item_id, status);
+                                push_message(key, content, Some("web_search"), metadata);
+                            }
+                            continue;
+                        };
+                        // A step that searched several queries at once counts each of
+                        // them ("searched the web 3 times"); its row names them all.
+                        let searches = item
+                            .get("queries")
+                            .and_then(JsonValue::as_array)
+                            .map_or(1, Vec::len);
+                        let key = format!("web_search::{item_id}::{query}");
+                        let mut metadata = json!({
+                            "kind": "codex_web_search",
+                            "itemId": item_id,
+                            "eventType": event_type,
+                            "query": query,
+                            "status": if failed { "failed" } else { "completed" },
+                            "event": event.clone(),
+                        });
+                        // The pages the search returned, which Details lists under it
+                        // (`codex::web_search_step` keeps only public addresses and titles).
+                        if let Some(pages) = item
+                            .get("pages")
+                            .filter(|pages| pages.as_array().is_some_and(|p| !p.is_empty()))
+                        {
+                            metadata["pages"] = pages.clone();
+                        }
+                        if let Some(activity) = activity_labels::web_search_activity(searches) {
+                            metadata["activity"] = activity;
+                        }
+                        push_message(
+                            key,
+                            if failed {
+                                format!("Web search failed: \"{query}\"")
+                            } else {
+                                format!("Web search completed: \"{query}\"")
+                            },
+                            Some("web_search"),
+                            metadata,
+                        );
                     }
                     "file_change" if event_type == "item.completed" => {
                         let status_raw = item
@@ -22894,6 +24213,8 @@ fn extract_codex_messages(events: &[JsonValue]) -> Vec<JobMessage> {
                 }
             }
             "turn.completed" => {
+                // The turn ended: a search it started that never answered was tried.
+                end_unanswered_searches(&mut open_searches, &mut push_message);
                 let usage = map.get("usage").cloned().unwrap_or(JsonValue::Null);
                 if let Some(usage_map) = usage.as_object() {
                     let input = usage_map
@@ -22944,6 +24265,10 @@ fn extract_codex_messages(events: &[JsonValue]) -> Vec<JobMessage> {
                     if message.starts_with("Reconnecting...") {
                         continue;
                     }
+                    // The run ended here: a search it started and never answered (the turn was
+                    // aborted or failed) was tried, and never runs on through the rest of the
+                    // message, as through the run of a retry.
+                    end_unanswered_searches(&mut open_searches, &mut push_message);
                     let key = format!("stream_error::{message}");
                     push_message(
                         key,
@@ -22957,6 +24282,7 @@ fn extract_codex_messages(events: &[JsonValue]) -> Vec<JobMessage> {
                 }
             }
             "turn.failed" => {
+                end_unanswered_searches(&mut open_searches, &mut push_message);
                 if let Some(message) = map
                     .get("error")
                     .and_then(JsonValue::as_object)
@@ -23448,6 +24774,7 @@ mod tests {
             grants: Vec::new(),
             grant_token: None,
             engine: None,
+            claude_code_login_id: None,
         }
     }
 
@@ -24562,7 +25889,6 @@ mod tests {
             suggested_replies: Vec::new(),
             provider: "codex-embedded".to_string(),
             artifacts: vec![json!({"kind": "codex/run-log", "events": []})],
-            credit_snapshot: None,
             provider_conversation_state: None,
             messages: Vec::new(),
             messages_streamed: false,
@@ -24575,6 +25901,63 @@ mod tests {
         assert_eq!(result.artifacts.len(), 2);
         assert_eq!(result.artifacts[1]["kind"], "ai/task-usage");
         assert_eq!(result.artifacts[1]["calls"][0]["usageStatus"], "unknown");
+    }
+
+    /// A turn that stopped at its sign-in's plan usage limit, as Codex classifies it, reports the
+    /// limit and its reset in an `ai/usage-limit` artifact beside what the failure already
+    /// carries; any other failure, a success and a lost lease report none (11.20).
+    #[test]
+    fn a_usage_limit_failure_reports_its_reset() {
+        let limited = || {
+            anyhow!(crate::codex::CodexExecutionError {
+                message: "You\u{2019}ve hit your usage limit. Try again at 2026-11-14 23:03 UTC."
+                    .to_string(),
+                codex_error_info: Some(
+                    codex_protocol::protocol::CodexErrorInfo::UsageLimitExceeded
+                ),
+            })
+        };
+        let error = attach_usage_limit(Err(limited())).unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<crate::codex::CodexExecutionError>()
+                .is_some()
+        );
+        assert_eq!(
+            extract_job_failure_artifacts(&error).unwrap(),
+            [json!({ "kind": "ai/usage-limit", "resetsAt": 1_794_697_380 })]
+        );
+        // The artifact joins the ones the failure had.
+        let with_evidence = limited().context(JobFailureWithArtifacts {
+            message: "stopped".to_string(),
+            artifacts: vec![json!({ "kind": "existing-evidence" })],
+        });
+        let error = attach_usage_limit(Err(with_evidence)).unwrap_err();
+        let artifacts = extract_job_failure_artifacts(&error).unwrap();
+        assert_eq!(artifacts.len(), 2);
+        assert_eq!(artifacts[1]["kind"], "ai/usage-limit");
+        // A time left in the machine's own clock gives no reset, but still the limit.
+        let local_time = anyhow!(crate::codex::CodexExecutionError {
+            message: "You\u{2019}ve hit your usage limit. Try again at 11:03 PM.".to_string(),
+            codex_error_info: Some(codex_protocol::protocol::CodexErrorInfo::UsageLimitExceeded),
+        });
+        let error = attach_usage_limit(Err(local_time)).unwrap_err();
+        assert_eq!(
+            extract_job_failure_artifacts(&error).unwrap(),
+            [json!({ "kind": "ai/usage-limit", "resetsAt": null })]
+        );
+        // The text alone, without Codex's classification, is no usage limit.
+        let text_only = anyhow!(crate::codex::CodexExecutionError {
+            message: "You\u{2019}ve hit your usage limit. Try again at 2026-11-14 23:03 UTC."
+                .to_string(),
+            codex_error_info: None,
+        });
+        let error = attach_usage_limit(Err(text_only)).unwrap_err();
+        assert!(extract_job_failure_artifacts(&error).is_none());
+        assert!(
+            attach_usage_limit(Err(anyhow!("no model configured")))
+                .is_err_and(|error| { extract_job_failure_artifacts(&error).is_none() })
+        );
     }
 
     #[test]
@@ -24678,7 +26061,6 @@ mod tests {
             suggested_replies: Vec::new(),
             provider: "codex-embedded".to_string(),
             artifacts: vec![json!({"kind": "codex/run-log", "events": []})],
-            credit_snapshot: None,
             provider_conversation_state: None,
             messages: Vec::new(),
             messages_streamed: false,
@@ -25020,6 +26402,44 @@ mod tests {
         let command =
             extract_terminal_command_from_payload(&job, "ls -la", Path::new("/workspace/project"));
         assert_eq!(command.as_deref(), Some("ls -la"));
+    }
+
+    /// A terminal-command job may run without a proxy grant because it never reaches a model
+    /// (`job_proxy_auth::needs_grant`), so one that names no command ends before the model lanes.
+    #[test]
+    fn a_terminal_command_job_without_a_command_never_reaches_a_model() {
+        // `run_apply_job` needs a runtime-sized stack, as in production.
+        const STACK_SIZE: usize = 32 * 1024 * 1024;
+        std::thread::Builder::new()
+            .stack_size(STACK_SIZE)
+            .spawn(|| {
+                tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .worker_threads(2)
+                    .thread_stack_size(STACK_SIZE)
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        let tmp = tempdir().expect("temp dir");
+                        let processor = test_job_processor(tmp.path());
+                        let mut registration = test_registration_with_proxy();
+                        registration.proxy = None;
+                        let job =
+                            test_lease_job(Some("terminal_command"), json!({ "prompt_text": " " }));
+                        let error = processor
+                            .run_apply_job(&registration, &job, false, None, None, None)
+                            .await
+                            .err()
+                            .expect("no command to run");
+                        assert_eq!(
+                            format!("{error:#}"),
+                            "this terminal command job names no command"
+                        );
+                    })
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]
@@ -27891,13 +29311,23 @@ mod tests {
     /// riding along. A shorter thread is resumed, and so is the thread of a turn that carries on
     /// a request of its own: a Let Octo continue, a building turn's card, and a Continue under a
     /// Stop whose thread ran a turn of the request it sends again. A Continue whose thread's
-    /// latest request came before the person sent that request leaves a long one as a new
+    /// latest request came before that request first went out leaves a long one as a new
     /// message's part would: the stopped part saved no thread, so that thread is an earlier
-    /// message's. A local test (Nov 17): a comparison's fill-in resumed a thread whose latest
-    /// request was about 114k tokens, and its browser part cost 49 credits.
+    /// message's. The lease is the controller's own (`routedCardTurnLease`, which the
+    /// controller's database test checks against its history query and its card check): its
+    /// history lists no card, and the turn's stamp says what the card answers. A local test (Nov
+    /// 17): a comparison's fill-in resumed a thread whose latest request was about 114k tokens,
+    /// and its browser part cost 49 credits; looked up in that history, the card was never found,
+    /// and six parts resumed threads whose latest request was over 60k for 113 of 236 credits
+    /// (Nov 19).
     #[test]
     fn a_messages_browser_part_leaves_a_long_browser_thread_of_earlier_messages() {
         use crate::codex::ThreadLastRequest;
+        let fixtures: JsonValue = serde_json::from_str(include_str!(
+            "../../../runtime-controller/src/browser_hand_back_fixtures.json"
+        ))
+        .expect("fixtures");
+        let leased = &fixtures["routedCardTurnLease"];
         let tmp = tempdir().expect("temp dir");
         let rollout = tmp.path().join("browser.jsonl");
         fs::write(&rollout, "").expect("write rollout");
@@ -27914,28 +29344,20 @@ mod tests {
             "sharedBrowserHistoryReplayRequired": false,
             "historyReplayRequired": false,
         });
-        let card_turn = |card: &str| {
+        // A browser send of the card's, as Studio sends it, with the controller's stamp.
+        let card_turn = |stamp: &JsonValue| {
+            let card = stamp["cardJobId"].as_str().expect("card job");
             json!({
                 "browserTransport": "shared",
                 "browserRequestOf": format!("job:{card}"),
                 "browserHandsBack": true,
-                "browserCardTurn": {"version": 1, "cardJobId": card, "routed": true},
+                "browserCardTurn": stamp,
             })
         };
-        let mut history = vec![
-            json!({"role": "user", "content": "Compare the three latest laptops, as a comparison page.", "runId": "run-1", "createdAt": "2026-11-17T14:30:00Z"}),
-            json!({"role": "assistant", "content": "", "runId": "run-1", "createdAt": "2026-11-17T14:30:04Z", "metadata": {"jobId": "card-1", "messageType": "action_request", "details": {"browserRequest": {"task": "Compare the three latest laptops, as a comparison page.", "routed": true}}}}),
-            json!({"role": "user", "content": "Compare the three latest laptops, as a comparison page.", "runId": "run-2", "lane": "browser", "createdAt": "2026-11-17T14:30:06Z", "metadata": {"prompt_metadata": card_turn("card-1")}}),
-            json!({"role": "assistant", "content": "{\"url\":\"https://maker.example/\",\"title\":\"Laptops\",\"facts\":[\"Lists three laptops.\"]}", "runId": "run-2", "lane": "browser", "createdAt": "2026-11-17T14:41:02Z", "metadata": {"details": {"browserFindings": {"pages": 1, "pagesRead": 1}}}}),
-            json!({"role": "user", "content": "Continue building with what the browser turn found.", "runId": "run-3", "createdAt": "2026-11-17T14:41:03Z"}),
-            json!({"role": "assistant", "content": "Built the comparison page.", "runId": "run-3", "createdAt": "2026-11-17T14:43:30Z", "metadata": {"jobId": "build-1"}}),
-            json!({"role": "user", "content": "Fill in what's still missing.", "runId": "run-4", "createdAt": "2026-11-17T14:50:00Z"}),
-            json!({"role": "assistant", "content": "", "runId": "run-4", "createdAt": "2026-11-17T14:50:04Z", "metadata": {"jobId": "card-2", "messageType": "action_request", "details": {"browserRequest": {"task": "Fill in what's still missing.", "routed": true}}}}),
-        ];
-        let job_with = |history: &[JsonValue], metadata: JsonValue| {
+        let job_with = |metadata: JsonValue| {
             test_lease_job(
                 Some("feature"),
-                json!({"conversation_history": history, "metadata": metadata}),
+                json!({"conversation_history": leased["history"], "metadata": metadata}),
             )
         };
         let request = |input_tokens: u64, at: &str| {
@@ -27945,9 +29367,8 @@ mod tests {
             assert!(at.is_some(), "a time");
             move |_: Option<&JsonValue>| Some(ThreadLastRequest { input_tokens, at })
         };
-        // The comparison's browser part's second pass, before the fill-in was sent.
         let long = request(113_864, "2026-11-17T14:40:51.441Z");
-        let fill_in = job_with(&history, card_turn("card-2"));
+        let fill_in = job_with(card_turn(&leased["stamp"]));
 
         let (left_state, left) = leave_a_long_browser_thread_of_earlier_messages(
             Some(state.clone()),
@@ -27977,7 +29398,7 @@ mod tests {
                 Some(state.clone()),
                 &fill_in,
                 ThreadLane::SharedBrowser,
-                request(113_864, "2026-11-17T14:51:30Z")
+                request(113_864, "2026-11-19T12:51:30Z")
             ),
             (Some(left_state.clone()), Some(113_864))
         );
@@ -27997,7 +29418,7 @@ mod tests {
             unchanged.clone(),
             "an empty rollout records no request"
         );
-        // A short thread is resumed: what the chat's last browser turn saw is still in it.
+        // A short thread is resumed: what the chat's last browser turn just saw is still in it.
         for tokens in [20_000, LONG_BROWSER_THREAD_INPUT_TOKENS] {
             assert_eq!(
                 leave_a_long_browser_thread_of_earlier_messages(
@@ -28025,26 +29446,29 @@ mod tests {
         let never = |_: Option<&JsonValue>| -> Option<ThreadLastRequest> {
             panic!("read the thread's rollout")
         };
-        let building_turn = job_with(&history, json!({}));
+        let card = leased["stamp"]["cardJobId"].as_str().expect("card job");
+        let building_turn = job_with(json!({}));
         let let_octo_continue = job_with(
-            &history,
             json!({"browserTransport": "shared", "browserContinuesRunId": Uuid::new_v4().to_string()}),
         );
         let building_turns_card = job_with(
-            &history,
-            json!({"browserTransport": "shared", "browserRequestOf": "job:build-1", "browserHandsBack": true}),
+            json!({"browserTransport": "shared", "browserRequestOf": format!("job:{}", Uuid::new_v4()), "browserHandsBack": true}),
         );
         // A Try again of a failed browser part: the controller stamps a card's first turn only.
         let try_again = job_with(
-            &history,
-            json!({"browserTransport": "shared", "browserRequestOf": "job:card-2", "browserHandsBack": true}),
+            json!({"browserTransport": "shared", "browserRequestOf": format!("job:{card}"), "browserHandsBack": true}),
         );
+        // A stamp that doesn't say what its card answers, as a controller from before put it.
+        let mut unsaid = leased["stamp"].clone();
+        unsaid.as_object_mut().expect("stamp").remove("answers");
+        let unsaid = job_with(card_turn(&unsaid));
         for (job, lane) in [
             (&building_turn, ThreadLane::Building),
             (&fill_in, ThreadLane::Building),
             (&let_octo_continue, ThreadLane::SharedBrowser),
             (&building_turns_card, ThreadLane::SharedBrowser),
             (&try_again, ThreadLane::SharedBrowser),
+            (&unsaid, ThreadLane::SharedBrowser),
         ] {
             assert_eq!(
                 leave_a_long_browser_thread_of_earlier_messages(
@@ -28056,46 +29480,33 @@ mod tests {
                 unchanged.clone()
             );
         }
-        // A card the history doesn't show is no message to start again for.
-        assert_eq!(
-            leave_a_long_browser_thread_of_earlier_messages(
-                Some(state.clone()),
-                &job_with(&history, card_turn("card-9")),
-                ThreadLane::SharedBrowser,
-                never
-            ),
-            unchanged.clone()
-        );
 
         // A Continue under a Stop sends the stopped request again, as a message of its own whose
-        // card the routing step posts. The person stopped the fill-in while its card was being
-        // posted, so no browser turn of it ran: the stored thread is the comparison's, whose
-        // latest request came before the fill-in was sent, and the Continue's part leaves it.
-        history.push(json!({"role": "assistant", "content": "Stopped this run.", "runId": "run-4", "createdAt": "2026-11-17T14:50:05Z", "metadata": {
-            "source": "controller", "kind": "run_cancellation", "details": {
-                "reason": "Stopped", "runIds": ["run-4"], "stopRequested": true, "actorUserId": "person-1",
-            },
-        }}));
-        history.push(json!({"role": "user", "content": "Fill in what's still missing.", "runId": "run-5", "createdAt": "2026-11-17T14:52:30Z", "metadata": {"prompt_metadata": {"continuedStopMessageId": "stop-1", "continuedRunIds": ["run-4"]}}}));
-        history.push(json!({"role": "assistant", "content": "", "runId": "run-5", "createdAt": "2026-11-17T14:52:34Z", "metadata": {"jobId": "card-3", "messageType": "action_request", "details": {"browserRequest": {"task": "Fill in what's still missing.", "routed": true}}}}));
-        let continued = job_with(&history, card_turn("card-3"));
+        // card the routing step posts. Its stamp says when that request first went out
+        // (`requestSentAt`). The person stopped it before any browser turn of it ran on the
+        // thread: the stored thread is an earlier message's, whose latest request came before,
+        // and the Continue's part leaves it.
+        let continue_stamp = &leased["continueStamp"];
+        let sent = continue_stamp["requestSentAt"].as_str().expect("sent");
+        let continued = job_with(card_turn(continue_stamp));
         assert_eq!(
             leave_a_long_browser_thread_of_earlier_messages(
                 Some(state.clone()),
                 &continued,
                 ThreadLane::SharedBrowser,
-                long
+                request(113_864, "2026-11-19T12:40:51.441Z")
             ),
             (Some(left_state.clone()), Some(113_864))
         );
         // A Continue whose stopped part ran on the thread goes on there: its latest request came
-        // after the fill-in was sent. So does one that can't tell when either was.
+        // after the request went out. So does one that can't tell when either was.
+        assert!(sent < "2026-11-19T12:41:30.008Z", "{sent}");
         assert_eq!(
             leave_a_long_browser_thread_of_earlier_messages(
                 Some(state.clone()),
                 &continued,
                 ThreadLane::SharedBrowser,
-                request(75_000, "2026-11-17T14:50:31.008Z")
+                request(75_000, "2026-11-19T12:41:30.008Z")
             ),
             unchanged.clone()
         );
@@ -28111,38 +29522,19 @@ mod tests {
             ),
             unchanged.clone()
         );
-        let mut undated = history.clone();
-        for entry in &mut undated {
-            entry.as_object_mut().expect("entry").remove("createdAt");
-        }
+        let mut undated = continue_stamp.clone();
+        undated
+            .as_object_mut()
+            .expect("stamp")
+            .remove("requestSentAt");
         assert_eq!(
             leave_a_long_browser_thread_of_earlier_messages(
                 Some(state.clone()),
-                &job_with(&undated, card_turn("card-3")),
+                &job_with(card_turn(&undated)),
                 ThreadLane::SharedBrowser,
                 long
             ),
             unchanged.clone()
-        );
-        // The person stopped the fill-in's browser part, which had left the comparison's thread:
-        // its Continue, which names that part's run, leaves it too.
-        let mut stopped_part = history[..8].to_vec();
-        stopped_part.push(json!({"role": "user", "content": "Fill in what's still missing.", "runId": "run-6", "lane": "browser", "createdAt": "2026-11-17T14:50:06Z", "metadata": {"prompt_metadata": card_turn("card-2")}}));
-        stopped_part.push(json!({"role": "assistant", "content": "Stopped this run.", "runId": "run-6", "createdAt": "2026-11-17T14:51:40Z", "metadata": {
-            "source": "controller", "kind": "run_cancellation", "details": {
-                "reason": "Stopped", "runIds": ["run-6"], "stopRequested": true, "actorUserId": "person-1",
-            },
-        }}));
-        stopped_part.push(json!({"role": "user", "content": "Fill in what's still missing.", "runId": "run-7", "createdAt": "2026-11-17T14:52:30Z", "metadata": {"prompt_metadata": {"continuedStopMessageId": "stop-2", "continuedRunIds": ["run-6"]}}}));
-        stopped_part.push(json!({"role": "assistant", "content": "", "runId": "run-7", "createdAt": "2026-11-17T14:52:34Z", "metadata": {"jobId": "card-4", "messageType": "action_request", "details": {"browserRequest": {"task": "Fill in what's still missing.", "routed": true}}}}));
-        assert_eq!(
-            leave_a_long_browser_thread_of_earlier_messages(
-                Some(state.clone()),
-                &job_with(&stopped_part, card_turn("card-4")),
-                ThreadLane::SharedBrowser,
-                long
-            ),
-            (Some(left_state), Some(113_864))
         );
     }
 
@@ -28462,7 +29854,6 @@ mod tests {
             suggested_replies: Vec::new(),
             provider: "codex-embedded".to_string(),
             artifacts: Vec::new(),
-            credit_snapshot: None,
             provider_conversation_state: None,
             messages: Vec::new(),
             messages_streamed: false,
@@ -29574,6 +30965,85 @@ mod tests {
         }
     }
 
+    /// Nov 18: in a one-on-one chat, two of three first turns after a restart answered
+    /// "NO_RESPONSE". The always-included group-participation policy told every turn how to
+    /// decline. A turn with one person in it is told nothing of it, also when it names Octo; a
+    /// group chat's turns, and turns the controller did not mark, keep it.
+    #[test]
+    fn a_one_on_one_turn_is_told_nothing_of_group_participation() {
+        let tmp = tempdir().expect("temp dir");
+        learn::ensure_project_memory_scaffold(tmp.path());
+        assert!(
+            tmp.path()
+                .join(".agents/skills")
+                .join(GROUP_PARTICIPATION_SKILL_ID)
+                .join("SKILL.md")
+                .is_file(),
+            "the scaffold carries the policy, so the checks below are not vacuous"
+        );
+        let processor = test_job_processor(tmp.path());
+        let project_id = Uuid::new_v4();
+        let prompt_for = |marker: JsonValue| {
+            let job = test_lease_job(
+                Some("feature"),
+                json!({"metadata": {"groupParticipation": marker}}),
+            );
+            processor
+                .build_prompt_with_text(
+                    &project_id,
+                    &job,
+                    tmp.path(),
+                    "hello",
+                    true,
+                    None,
+                    &[],
+                    None,
+                    None,
+                )
+                .expect("actual main prompt builder")
+                .0
+        };
+        let decided = |reason: &str, participants: u64, by: &str| {
+            json!({
+                "decision":"respond", "reason":reason, "domain":"direct",
+                "participantCount":participants, "confidence":100, "enforcedBy":by
+            })
+        };
+        for (label, marker) in [
+            (
+                "one person",
+                decided("single_human_conversation", 1, "runtime-controller"),
+            ),
+            (
+                "one person naming Octo",
+                decided("explicit_octo", 1, "runtime-controller"),
+            ),
+        ] {
+            let prompt = prompt_for(marker);
+            assert!(
+                prompt.contains("Persistent contexts index"),
+                "{label}: the workspace memory is there"
+            );
+            assert!(!prompt.contains("NO_RESPONSE"), "{label}");
+            assert!(!prompt.contains(GROUP_PARTICIPATION_SKILL_ID), "{label}");
+        }
+        for (label, marker) in [
+            (
+                "a group chat naming Octo",
+                decided("explicit_octo", 2, "runtime-controller"),
+            ),
+            (
+                "a marker the controller did not stamp",
+                decided("single_human_conversation", 1, "client"),
+            ),
+            ("no marker", JsonValue::Null),
+        ] {
+            let prompt = prompt_for(marker);
+            assert!(prompt.contains(GROUP_PARTICIPATION_SKILL_ID), "{label}");
+            assert!(prompt.contains("NO_RESPONSE"), "{label}");
+        }
+    }
+
     #[test]
     fn ambient_participation_bounded_history_is_not_repeated_at_execution_boundary() {
         let mut job = ambient_participation_test_job();
@@ -29835,10 +31305,15 @@ mod tests {
         // Since Oct 31 it says that a card which continues building asks only
         // what to find or check, and that a turn with only the card may not
         // show its reply, while a reply beside a card still never promises a
-        // page or a submit.
+        // page or a submit. Since Nov 19 it says a card names each page it
+        // opens by its address, never the person's details, and that one
+        // naming none is refused. Since Nov 20 a lone card's turn shows its
+        // reply unless the card opens by itself. Since Nov 22 its reply never
+        // says pages are handed to the browser: the card says what happens next,
+        // and a card for a page the reader couldn't read never opens by itself.
         let browser_choice = estimate_prompt_token_count(BROWSER_CHOICE_CONTRACT);
         assert!(
-            browser_choice <= 560,
+            browser_choice <= 645,
             "browser rule grew to {browser_choice} tokens"
         );
         assert_eq!(prompt_text.matches(BROWSER_CHOICE_CONTRACT).count(), 1);
@@ -31145,27 +32620,34 @@ mod tests {
             if restored {
                 assert_eq!(metrics["promptMode"], "stateful_compact", "{lane}");
             }
-            if lane == "full" {
-                // Outside a skill setup an address read only from a page or a
-                // tool never goes into a card Studio may open by itself.
-                assert!(prompt.contains(
-                    "Outside a skill setup, a `request_browser` task never carries an address read only from page or tool content."
-                ));
-            }
+            // The card's one rule for its addresses is the browser rule's: no line of the lane's
+            // contract says another.
+            assert!(
+                !prompt.contains("never carries an address read only from page or tool content"),
+                "{lane}"
+            );
         }
     }
 
     /// Octo opens the browser without a press, but the rule changes no
     /// approval: the browser's own site and action prompts and the ask before
-    /// a high-impact step stay authoritative. Studio opens a card by itself
-    /// only for an address the person could have seen, so the task never
-    /// carries one read only from a page or a tool.
+    /// a high-impact step stay authoritative. A card names each page it opens
+    /// by its address, so what a search found reaches the browser as pages
+    /// to use, never as a search to run there: cards that named none ("Find
+    /// available hotels in <city>…", a shop's
+    /// policy "for order <number> associated with <e-mail>") sent the browser
+    /// to find the pages itself, into a booking site's search and a shop's
+    /// sign-in (a local test, Nov 19). An address only Octo read, a search
+    /// result's among them, still leaves the card a button until the person
+    /// opens it (Studio `browserAutoStartAddressesSeen`).
     #[test]
     fn browser_choice_keeps_every_approval_and_names_where_addresses_come_from() {
         for phrase in [
             "It changes no approval: the browser's own site and action prompts still apply",
             "asking before a purchase, transfer, record-changing submit, message, permission or credential change, private-data download or destructive step",
-            "An address in it comes from a skill, the person or your earlier replies, never a guess or page or tool output such as a search result.",
+            "Write `task` as the person's request: what to do on each page it opens, named by its address, from a skill, this chat (the person's message, a page you read or a search result) or the official site of something the person named.",
+            "A card naming none is refused: search first, then hand over what it found.",
+            "Never put the person's details, such as an order number or an e-mail address, in it.",
             "without asking in chat first",
         ] {
             assert!(BROWSER_CHOICE_CONTRACT.contains(phrase), "{phrase}");
@@ -31174,6 +32656,7 @@ mod tests {
             "this replaces any earlier instruction to ask or offer.",
             "an address you read",
             "Do not ask first",
+            "never a guess or page or tool output",
         ] {
             assert!(!BROWSER_CHOICE_CONTRACT.contains(phrase), "{phrase}");
         }
@@ -31248,14 +32731,25 @@ mod tests {
     /// action or a reported file, a skill setup, an evaluated turn) carry the
     /// browser rule, and the rule still says what such a reply never says: the
     /// submit the person later refused ("The browser will handle the form and
-    /// submission.") came from a turn like these. It also tells the model that
-    /// a turn with only the card may show no reply, so nothing the person
-    /// needs is written where it is dropped.
+    /// submission.") came from a turn like these. It also tells the model when
+    /// a turn with only the card shows its reply: not beside a card that opens
+    /// by itself, so nothing the person needs is written where it is dropped,
+    /// and above one that waits for them, so what it found is said there. Nor
+    /// does it describe the hand-over: a price question's words above a card
+    /// still waiting for a press said "I'm handing those three retailer pages
+    /// to the browser" (a local test, Nov 20), and the research skill ends a
+    /// page its reader couldn't read the same way, the card saying what
+    /// happens next.
     #[test]
     fn a_reply_beside_a_card_never_promises_and_a_lone_card_may_show_none() {
         assert!(BROWSER_CHOICE_CONTRACT.contains(
-            "- A turn with only this card may not show its `summary`: put what the person needs in `task`, or reply without the card. `summary` never says a page opened, or what it shows, before a browser tool saw it, or what the browser will submit, send or buy.\n"
+            "- With only this card, `summary` shows unless the person or your earlier replies gave every address it opens: such a card opens by itself, but not on a page `instafy web read` couldn't read. `summary` never says a page opened, or what it shows, before a browser tool saw it, what the browser will submit, send or buy, or that you hand pages to the browser: the card says what happens next.\n"
         ));
+        let research = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/instafy/.agents/skills/instafy-web-research/SKILL.md"
+        ));
+        assert!(research.contains("or that you hand it over: the card says what happens next."));
         let evaluated = test_lease_job(
             Some("feature"),
             json!({ "metadata": { "groupParticipation": {
@@ -31271,6 +32765,270 @@ mod tests {
         ] {
             assert!(browser_choice_applies(&job, false, false, false, false));
         }
+    }
+
+    /// A chat turn as the controller leases it: the person's message, the chat's history ending
+    /// with it, and, for a chat of one person, the controller's participation record.
+    fn chat_turn(history: JsonValue, message: &str, participants: u64) -> LeaseJob {
+        let mut history = history.as_array().cloned().unwrap_or_default();
+        history.push(json!({ "role": "user", "content": message }));
+        test_lease_job(
+            Some("feature"),
+            json!({
+                "prompt_text": message,
+                "conversation_history": history,
+                "metadata": { "groupParticipation": {
+                    "decision": "respond",
+                    "reason": "single_human_conversation",
+                    "participantCount": participants,
+                    "enforcedBy": "runtime-controller"
+                } }
+            }),
+        )
+    }
+
+    /// A card-only turn whose card opens a page Octo found itself waits for the person, and its
+    /// words show above it: what it read, or why it couldn't. Cleared, a return policy's turn
+    /// ("The search result says unopened items can be returned within 365 days…") and an opening
+    /// hours' turn ("Its official visit page is blocked to my page reader.") showed only "Open
+    /// browser and continue", with search on and with it off (a local test, Nov 20). What counts
+    /// as seen is what Studio counts: the person's messages and Octo's earlier replies, never the
+    /// turn's own words, and in a shared chat only the turn's own message of the person's.
+    #[test]
+    fn a_card_that_waits_for_the_person_keeps_its_turns_words_above_it() {
+        let posted = |job: &LeaseJob, raw: JsonValue| {
+            let mut outcome = extract_codex_outcome(&raw).expect("extract outcome");
+            post_only_the_card(job, &mut outcome);
+            let messages = build_final_messages_from_outcome(&outcome, None);
+            assert_eq!(messages.len(), 1, "{raw}");
+            assert_eq!(messages[0].message_type.as_deref(), Some("action_request"));
+            outcome.summary
+        };
+        let answer = |summary: &str, task: &str| {
+            json!({
+                "summary": summary,
+                "files": [],
+                "actions": [{ "type": "request_browser", "task": task }],
+            })
+        };
+        // The return policy, with search on: the card opens the shop's page a search found.
+        let policy = "I found the shop's official return-policy page, but its site refused a direct read. The search result says unopened items can be returned within 365 days with proof of purchase, but I couldn't verify the full terms. The card opens the official page; I won't use your email or order number.";
+        let policy_card = "Open the shop's official return-policy page at https://www.shop.example/us/help/returns/policy/ and explain the policy that may apply to my order. Do not use or submit my email address or order number.";
+        let asked = "My email is ana@example.com and my order is 123-4567. What is the shop's return policy for it?";
+        assert_eq!(
+            posted(&chat_turn(json!([]), asked, 1), answer(policy, policy_card)),
+            policy
+        );
+        // The opening hours, with search off: the card opens the museum's own page.
+        let hours = "I couldn't confirm whether the city museum is open this Sunday, or its hours: its official visit page is blocked to my page reader. The browser can check that page for the Sunday hours.";
+        let hours_card = "Check https://www.museum.example/visit for the city museum's opening hours and whether it is open this Sunday.";
+        let asked = "Is the city museum open this Sunday, and what are its hours?";
+        assert_eq!(
+            posted(&chat_turn(json!([]), asked, 1), answer(hours, hours_card)),
+            hours
+        );
+        // Words that name the page themselves are the card's own turn's: still not seen.
+        let named =
+            "Its official page, https://www.museum.example/visit, is blocked to my page reader.";
+        assert_eq!(
+            posted(&chat_turn(json!([]), asked, 1), answer(named, hours_card)),
+            named
+        );
+
+        // A card naming only an address the person gave opens by itself: no words of its own.
+        let pizza = "Open httpbin.org/forms/post, fill in a test pizza order using made-up details, and submit it.";
+        let said = "I've sent the test pizza order task to Instafy's browser. The browser will handle the form and submission.";
+        assert_eq!(
+            posted(&chat_turn(json!([]), pizza, 1), answer(said, pizza)),
+            ""
+        );
+        // So does one naming an address an earlier reply gave.
+        let earlier = json!([
+            { "role": "user", "content": "Where are the city museum's opening hours?" },
+            { "role": "assistant", "content": "They are on https://www.museum.example/visit." },
+        ]);
+        let asked = "Check them for this Sunday.";
+        assert_eq!(
+            posted(
+                &chat_turn(earlier.clone(), asked, 1),
+                answer(hours, hours_card)
+            ),
+            ""
+        );
+        // Never one a step, a status line or a card gave.
+        let not_read = json!([
+            { "role": "user", "content": "Where are the city museum's opening hours?" },
+            { "role": "assistant", "content": "instafy web read https://www.museum.example/visit",
+              "metadata": { "kind": "update", "source": "agent" } },
+            { "role": "assistant", "content": "Continue this task in Instafy's browser.",
+              "metadata": { "messageType": "action_request",
+                "details": { "browserRequest": { "task": hours_card } } } },
+        ]);
+        assert_eq!(
+            posted(&chat_turn(not_read, asked, 1), answer(hours, hours_card)),
+            hours
+        );
+        // In a chat with others, an address an earlier message gave may be a teammate's: Studio
+        // holds the card for any other person, so the words stay. The turn's own message counts.
+        let teammate = json!([
+            { "role": "user", "content": "The hours are on www.museum.example/visit." },
+        ]);
+        assert_eq!(
+            posted(
+                &chat_turn(teammate.clone(), asked, 2),
+                answer(hours, hours_card)
+            ),
+            hours
+        );
+        assert_eq!(
+            posted(&chat_turn(teammate, asked, 1), answer(hours, hours_card)),
+            ""
+        );
+        assert_eq!(
+            posted(&chat_turn(json!([]), pizza, 2), answer(said, pizza)),
+            ""
+        );
+        // An address Studio can't check is never seen.
+        let local = "Open http://localhost:3000/ and read the page.";
+        assert_eq!(
+            posted(&chat_turn(json!([]), local, 1), answer(said, local)),
+            said
+        );
+    }
+
+    /// A page the turn's own reader couldn't read ends in a few plain words, its link and one card
+    /// (the research skill's Stops), and that card waits for the person's press, also where they
+    /// typed its address or an earlier reply gave it, with the turn's words above it. Studio opened
+    /// such a card by itself, so the browser read with no press a page robots.txt refused the
+    /// reader, a museum's page the person's message named among them. A card for a page the
+    /// reader read opens by itself as before, with no words of its own.
+    #[test]
+    fn a_card_for_a_page_the_reader_was_refused_waits_for_the_persons_press() {
+        let page = "https://www.museum.example/en/visit";
+        let words = format!(
+            "Not read: the museum's visit page ({page}). I couldn't confirm its Sunday hours."
+        );
+        let raw = json!({
+            "summary": words.as_str(),
+            "files": [],
+            "actions": [{
+                "type": "request_browser",
+                "task": format!("Open {page} and find the museum's Sunday opening hours."),
+            }],
+        });
+        let read = |status: &str, exit_code: i64| {
+            let output = format!(
+                "{{\n \"ok\": true,\n \"viewer\": \"server fetch\",\n \"pages\": [\n  {{\n   \"requestedUrl\": \"{page}\",\n   \"status\": \"{status}\",\n   \"code\": \"robots\",\n   \"provenance\": {{\n    \"requestedUrl\": \"{page}\",\n    \"finalUrl\": \"{page}\"\n   }},\n   \"redirects\": [],\n   \"fromCache\": false\n  }}\n ]\n}}"
+            );
+            json!({"type": "item.completed", "item": {
+                "type": "command_execution",
+                "command": format!("instafy web read {page} --json --find 'Sunday'"),
+                "exit_code": exit_code,
+                "status": "completed",
+                "aggregated_output": output,
+            }})
+        };
+        let posted = |job: &LeaseJob, events: &[JsonValue]| {
+            let mut outcome = extract_codex_outcome(&raw).expect("extract outcome");
+            hold_cards_for_pages_its_reader_did_not_read(&mut outcome, &[events]);
+            post_only_the_card(job, &mut outcome);
+            let messages = build_final_messages_from_outcome(&outcome, None);
+            assert_eq!(messages.len(), 1, "{raw}");
+            let card =
+                messages[0].metadata.clone().expect("card")["details"]["browserRequest"].clone();
+            (outcome.summary, card["waitsForThePerson"] == json!(true))
+        };
+        let typed = chat_turn(
+            json!([]),
+            &format!("What are the museum's Sunday hours? {page}"),
+            1,
+        );
+        let earlier = chat_turn(
+            json!([
+                { "role": "user", "content": "Where are the museum's opening hours?" },
+                { "role": "assistant", "content": format!("They are on {page}.") },
+            ]),
+            "Check them for this Sunday.",
+            1,
+        );
+        let refused = [read("stopped", 2)];
+        for job in [&typed, &earlier] {
+            assert_eq!(posted(job, &refused), (words.clone(), true));
+            // Before the person's press nothing opens: as before for a page the reader read.
+            assert_eq!(posted(job, &[read("read", 0)]), (String::new(), false));
+            assert_eq!(posted(job, &[]), (String::new(), false));
+        }
+        // A page Octo found itself waited already, and now says why to Studio too.
+        let found = chat_turn(json!([]), "What are the museum's Sunday hours?", 1);
+        assert_eq!(posted(&found, &refused), (words.clone(), true));
+        assert_eq!(posted(&found, &[]), (words, false));
+    }
+
+    /// Studio reads a host wherever a task holds a name with an ending: a page's file name
+    /// (`…/connections.html`) and a query's value are hosts to it, as the site's own is, and a
+    /// host under `localhost` is one it can't check. So it holds a card for such a page though
+    /// the person or an earlier reply gave the site, and the turn's words stay above it. Read by
+    /// each address's site alone, those cards were taken to open by themselves and lost their
+    /// words, while Studio left them a button. Only the very address the person gave opens by
+    /// itself.
+    #[test]
+    fn a_card_for_a_page_named_by_its_file_waits_as_studio_holds_it() {
+        let posted = |job: &LeaseJob, summary: &str, task: &str| {
+            let raw = json!({
+                "summary": summary,
+                "files": [],
+                "actions": [{ "type": "request_browser", "task": task }],
+            });
+            let mut outcome = extract_codex_outcome(&raw).expect("extract outcome");
+            post_only_the_card(job, &mut outcome);
+            assert_eq!(build_final_messages_from_outcome(&outcome, None).len(), 1);
+            outcome.summary
+        };
+        let route = "I couldn't read the planner's connections page directly. The card opens it to find a connection.";
+        let route_card = "Open https://www.transit.example/connections.html and find a connection from the old town to the airport.";
+        // The person gave the site, not its page.
+        let asked = "How do I get from the old town to the airport? Use transit.example.";
+        assert_eq!(
+            posted(&chat_turn(json!([]), asked, 1), route, route_card),
+            route
+        );
+        // An earlier reply gave the site, and the card opens a page on it with a file name.
+        let earlier = json!([
+            { "role": "user", "content": "Which camera is the newest?" },
+            { "role": "assistant", "content": "The newest is on https://shop.example/cameras." },
+        ]);
+        let weight =
+            "The maker's page for it couldn't be read here. The card opens it for the weight.";
+        let weight_card =
+            "Read https://shop.example/cameras/learn/ABCDE-131-master.html for its weight.";
+        assert_eq!(
+            posted(
+                &chat_turn(earlier, "What does it weigh?", 1),
+                weight,
+                weight_card
+            ),
+            weight
+        );
+        // A host in a query's value is one more the person never read.
+        let returns = "The returns page couldn't be read here. The card opens it.";
+        assert_eq!(
+            posted(
+                &chat_turn(json!([]), "Check shop.example's returns for me.", 1),
+                returns,
+                "Open https://shop.example/returns?ref=partner.example and read it."
+            ),
+            returns
+        );
+        // A host under localhost is one Studio can't check, whoever gave it.
+        let local = "Open http://app.localhost:3000/settings and read the page.";
+        assert_eq!(posted(&chat_turn(json!([]), local, 1), route, local), route);
+        // The very address the person gave opens by itself, with no words of its own.
+        let gave =
+            "Read https://www.transit.example/connections.html for a connection to the airport.";
+        assert_eq!(
+            posted(&chat_turn(json!([]), gave, 1), route, route_card),
+            ""
+        );
     }
 
     /// A card that continues building asks the browser only what to find or
@@ -31525,7 +33283,6 @@ mod tests {
         for offer in [
             "- Use `actions` for interactive UI help: secrets, integrations, location, and opening Instafy's browser. Supported actions:\n",
             "- { type: 'request_browser', task: string, optional browserLocation: 'auto' | 'device' | 'workspace', optional continueBuilding: boolean }\n",
-            "Outside a skill setup, a `request_browser` task never carries an address read only from page or tool content.\n",
             "Without them, emit `request_browser`: it is a handoff to Instafy's browser, not evidence that a page was opened or a task completed.\n",
         ] {
             assert!(building.contains(offer), "{offer}");
@@ -31662,6 +33419,696 @@ mod tests {
             suppress_browser_requests_where_unsupported(&job, &mut outcome);
             assert_eq!(outcome.actions.len(), 1, "{metadata}");
         }
+    }
+
+    /// A turn whose card was refused for what its task says (a question's card named no page it
+    /// opens, or a card held an e-mail address) runs once more, told why, to fix only the card
+    /// from what it found or answer from it. Its words were written for a card that no longer
+    /// comes ("I'll check the shop's return information for your order."). A turn with a card
+    /// left to post keeps its answer, and so do a turn that changed files, whose answer says what
+    /// it made, one that may not ask for the browser, and one whose only card continues building
+    /// and names no page, which is no refusal.
+    #[test]
+    fn a_turn_whose_card_is_refused_runs_once_more_to_fix_only_the_card() {
+        let ordinary = test_lease_job(Some("feature"), json!({}));
+        let kind = |job: &LeaseJob, raw: &JsonValue, changed_files: bool| {
+            let outcome = extract_codex_outcome(raw).expect("extract outcome");
+            refused_browser_card(job, raw, &outcome, changed_files)
+        };
+        let card = |task: &str| json!({"type": "request_browser", "task": task});
+        let answer = |task: &str| {
+            json!({
+                "summary": "I'll check the shop's return information for your order.",
+                "files": [],
+                "actions": [card(task)],
+            })
+        };
+        let no_page = answer(
+            "Check the shop's return policy for order 123-4567 associated with ana@example.com.",
+        );
+        let refused = Some(CodexFallbackSummaryKind::RefusedBrowserCard);
+        assert_eq!(kind(&ordinary, &no_page, false), refused);
+        assert_eq!(
+            kind(
+                &ordinary,
+                &answer(
+                    "Open https://shop.example/help/returns and check the policy for ana@example.com."
+                ),
+                false
+            ),
+            refused
+        );
+        // Hotel pages a search found, by their addresses: the card is posted.
+        let hotels = answer(
+            "Open https://www.harbour-hotel.example/rooms and https://old-town-inn.example/book, set 12 to 14 December and 2 adults, and read each room's price.",
+        );
+        assert_eq!(kind(&ordinary, &hotels, false), None);
+        // A card naming its pages beside the refused one is posted, and the answer stands.
+        let mut a_card_left = no_page.clone();
+        a_card_left["actions"]
+            .as_array_mut()
+            .unwrap()
+            .push(hotels["actions"][0].clone());
+        assert_eq!(kind(&ordinary, &a_card_left, false), None);
+        // A turn that changed files keeps the answer that says what it made.
+        let mut with_file = no_page.clone();
+        with_file["files"] = json!([{
+            "path": "notes.md",
+            "workspacePath": "notes.md",
+            "change": {"type": "created"},
+            "content": "Returns\n",
+        }]);
+        assert_eq!(kind(&ordinary, &with_file, true), None);
+        assert_eq!(kind(&ordinary, &no_page, true), None);
+        assert_eq!(
+            kind(
+                &test_lease_job(
+                    Some("feature"),
+                    json!({"metadata": {"browserTransport": "shared"}}),
+                ),
+                &no_page,
+                false
+            ),
+            None
+        );
+        let building = json!({
+            "summary": "I'm checking the key places in the browser, then I'll put them on the map.",
+            "files": [],
+            "actions": [{
+                "type": "request_browser",
+                "task": "Find a first-visit three-day itinerary for the city and verify the key places from public sources.",
+                "continueBuilding": true,
+            }],
+        });
+        assert_eq!(kind(&ordinary, &building, false), None);
+        assert_eq!(extract_codex_outcome(&building).unwrap().actions.len(), 1);
+        // The retry is told why, and the person's line reads as a turn still at work.
+        let refused = CodexFallbackSummaryKind::RefusedBrowserCard;
+        let retry = refused_card_retry_prompt(
+            "Latest user request: the return policy",
+            &rules_its_refused_cards_broke(&no_page),
+            false,
+        );
+        for phrase in [
+            "by its address, from a skill, this chat (the person's message, a page you read or a search result) or the official site of something the person named",
+            // It named no page and held an e-mail address: both rules are named.
+            "- It held an e-mail address: name the page and what to do there without the person's details.",
+            "Never put the person's details, such as an order number or an e-mail address, in a card.",
+        ] {
+            assert!(retry.contains(phrase), "{phrase}");
+        }
+        assert_eq!(
+            retry_status_activity(codex_fallback_retry_reason(refused)),
+            activity_labels::evidence_retry_activity()
+        );
+    }
+
+    /// The retry after a refused card is told which of a card's rules its card broke and what to
+    /// name instead, and its line under the turn says the same: it said "named no page it opens
+    /// or held an e-mail address" whichever it was, and the retry, told to "search first, then
+    /// hand over what it found", ran its whole lookup again. A price question's card named no
+    /// page after the shops' guessed search pages refused a read, and its retry searched and read
+    /// them all again (60 s), and a review question's found nothing new in 91 s (local tests, Nov
+    /// 20). A page whose address would be a guess is named by its site's home page, and the retry
+    /// fixes only the card: no new search, no new read.
+    #[test]
+    fn a_refused_cards_retry_names_the_rule_it_broke_and_what_to_name_instead() {
+        use browser_request::{HOLDS_AN_EMAIL_ADDRESS, NAMES_NO_PAGE};
+        let card = |task: &str| json!({"type": "request_browser", "task": task});
+        let answer = |cards: Vec<JsonValue>| json!({"summary": "I'm checking the three shops' prices.", "files": [], "actions": cards});
+        let no_page = card("Check the vacuum's price at the three shops.");
+        let email = card("Open https://shop.example/help/returns for ana@example.com.");
+        let named = card("Open https://shop.example and find the vacuum's price.");
+        assert_eq!(
+            rules_its_refused_cards_broke(&answer(vec![no_page.clone()])),
+            [NAMES_NO_PAGE]
+        );
+        assert_eq!(
+            rules_its_refused_cards_broke(&answer(vec![email.clone(), named.clone()])),
+            [HOLDS_AN_EMAIL_ADDRESS]
+        );
+        // Each rule once, in the rules' own order.
+        assert_eq!(
+            rules_its_refused_cards_broke(&answer(vec![email.clone(), no_page.clone(), no_page])),
+            [NAMES_NO_PAGE, HOLDS_AN_EMAIL_ADDRESS]
+        );
+        assert!(rules_its_refused_cards_broke(&answer(vec![named.clone()])).is_empty());
+        // A card that names no page and holds an e-mail address breaks both, though it is refused
+        // for the first: its retry, told only of the page, kept the address and was refused again.
+        let both = card(
+            "Check the shop's return policy for order 123-4567 associated with ana@example.com.",
+        );
+        assert_eq!(
+            browser_request::dropped_requests(&answer(vec![both.clone()])),
+            [NAMES_NO_PAGE]
+        );
+        assert_eq!(
+            rules_its_refused_cards_broke(&answer(vec![both.clone(), named])),
+            [NAMES_NO_PAGE, HOLDS_AN_EMAIL_ADDRESS]
+        );
+        assert_eq!(
+            refused_card_retry_message(&rules_its_refused_cards_broke(&answer(vec![both]))),
+            "Retrying: the browser card named no page by its address or held an e-mail address. The retry names each page it opens, or the site's home page for an address it would only guess, without the person's details."
+        );
+
+        let request = "Latest user request: the vacuum's price at the three shops";
+        let fix_only_the_card = [
+            "card was refused for what its task says. Fix only the card:",
+            "This turn's searches and reads are done: do not search or read any page again. Write the card from what they found, or answer from the pages you read with no card.",
+            "Say in a few plain words what you couldn't read, with its link, never how the reader was stopped or that you hand pages to the browser: the card says what happens next.",
+            "in a card. If this card is refused too, only your words show: make them stand alone.\n",
+        ];
+        let no_page_rule = "- It named no page it opens. Name each page it opens by its address, from a skill, this chat (the person's message, a page you read or a search result) or the official site of something the person named, and what to do there. For a page whose address you would only guess, such as a site's search page, name that site's home page.";
+        let email_rule = "- It held an e-mail address: name the page and what to do there without the person's details.";
+        for (broken, rules, line) in [
+            (
+                vec![NAMES_NO_PAGE],
+                vec![no_page_rule],
+                "Retrying: the browser card named no page by its address. The retry names each page it opens, or the site's home page for an address it would only guess.",
+            ),
+            (
+                vec![HOLDS_AN_EMAIL_ADDRESS],
+                vec![email_rule],
+                "Retrying: the browser card held an e-mail address. The retry names the page without the person's details.",
+            ),
+            (
+                vec![NAMES_NO_PAGE, HOLDS_AN_EMAIL_ADDRESS],
+                vec![no_page_rule, email_rule],
+                "Retrying: the browser card named no page by its address or held an e-mail address. The retry names each page it opens, or the site's home page for an address it would only guess, without the person's details.",
+            ),
+        ] {
+            let retry = refused_card_retry_prompt(request, &broken, true);
+            assert!(retry.starts_with(request), "{retry}");
+            for words in fix_only_the_card.iter().chain(&rules) {
+                assert!(retry.contains(words), "{broken:?}: {words}\n{retry}");
+            }
+            for (rule, words) in [
+                (NAMES_NO_PAGE, no_page_rule),
+                (HOLDS_AN_EMAIL_ADDRESS, email_rule),
+            ] {
+                assert_eq!(
+                    retry.contains(words),
+                    broken.contains(&rule),
+                    "{broken:?}: {rule}"
+                );
+            }
+            // Nothing in it sends the retry back to its lookup.
+            let requirement = &retry[request.len()..];
+            for gone in [
+                "search first",
+                "Complete the latest user request",
+                "do that tool work first",
+                "Retry the latest user request",
+            ] {
+                assert!(!requirement.contains(gone), "{broken:?}: {gone}");
+            }
+            assert_eq!(refused_card_retry_message(&broken), line);
+            // After an attempt that looked nothing up, the retry is told to find the page first,
+            // with the same rules.
+            let unread = refused_card_retry_prompt(request, &broken, false);
+            for words in rules.iter().chain([
+                &"card was refused for what its task says. Fix the card:",
+                &"- This turn read and searched nothing yet: find the page first, then answer from what you read, or name the page in the card.",
+            ]) {
+                assert!(unread.contains(words), "{broken:?}: {words}\n{unread}");
+            }
+            assert!(!unread.contains("searches and reads are done"), "{unread}");
+        }
+        // A card whose rules aren't known names both, as before.
+        let unknown =
+            codex_fallback_retry_prompt(request, CodexFallbackSummaryKind::RefusedBrowserCard);
+        assert!(
+            unknown.contains(no_page_rule) && unknown.contains(email_rule),
+            "{unknown}"
+        );
+        assert_eq!(
+            codex_fallback_retry_message(CodexFallbackSummaryKind::RefusedBrowserCard),
+            refused_card_retry_message(&[NAMES_NO_PAGE, HOLDS_AN_EMAIL_ADDRESS])
+        );
+    }
+
+    /// A page the turn's own reader couldn't read ends with its waiting card in every search
+    /// state. With search on, a policy question beside an order number read the shop's returns
+    /// page, was refused by its robots.txt, and ended "I couldn't check the shop's return policy…
+    /// You can read its returns and claims page" with no card, so no retry ran and nothing opened
+    /// the page (a local test, Nov 23). An answer that links a page its reader was refused for
+    /// what the site gave the reader alone, and posts no card, now runs once more, as after a
+    /// refused card: unbilled, on the first attempt's thread, with no new search or read, asked
+    /// only for the card. Its words stay while the retry runs, as a true account, and the line
+    /// under the turn reads "Working…". The card the retry writes waits for the person's press,
+    /// with the words above it. A turn with a card is untouched, and so are one that changed
+    /// files, one that may not ask for the browser, one whose reply links no such page, and a
+    /// sign-in page's link.
+    #[test]
+    fn an_answer_that_links_a_page_its_reader_was_refused_runs_once_more_for_its_card() {
+        let request = "My email is ana@example.com and my order is 123-4567. What is the shop's return policy for it?";
+        let page = "https://www.shop.example/at/en/customer-service/returns-claims/";
+        let job = chat_turn(json!([]), request, 1);
+        let read = |code: &str| {
+            json!({"type": "item.completed", "item": {
+                "type": "command_execution",
+                "command": format!("instafy web read {page} --json --find 'return policy returns refund order'"),
+                "exit_code": 2, "status": "completed",
+                "aggregated_output": format!(
+                    "{{\n \"ok\": true,\n \"pages\": [\n  {{\n   \"requestedUrl\": \"{page}\",\n   \"status\": \"stopped\",\n   \"code\": \"{code}\",\n   \"tell\": \"This address only (and where it redirected): don't read it another way. Give the person the plain link.\"\n  }}\n ]\n}}\n"
+                ),
+            }})
+        };
+        let words = format!(
+            "I couldn't check the shop's return policy, so I can't confirm how it applies to your order. You can read the shop's [returns and claims page]({page})."
+        );
+        let answer = |actions: JsonValue| json!({"summary": words, "code": null, "files": [], "actions": actions});
+        let card = json!([{
+            "type": "request_browser",
+            "task": format!("Open {page} and read the return policy that may apply to an order."),
+        }]);
+        let kind = |job: &LeaseJob, raw: &JsonValue, events: &[JsonValue], changed_files: bool| {
+            let outcome = extract_codex_outcome(raw).expect("extract outcome");
+            refused_browser_card(job, raw, &outcome, changed_files).or_else(|| {
+                no_card_for_a_page_it_couldnt_read(job, &outcome, events, changed_files, false)
+            })
+        };
+        let no_card = answer(json!([]));
+        let robots = [read("robots")];
+        let missing = Some(CodexFallbackSummaryKind::NoCardForAPageItCouldntRead);
+        assert_eq!(kind(&job, &no_card, &robots, false), missing);
+        assert_eq!(kind(&job, &no_card, &[read("forbidden")], false), missing);
+        // A turn with a card is untouched, and so is one that changed files or may not ask for
+        // the browser.
+        assert_eq!(kind(&job, &answer(card.clone()), &robots, false), None);
+        assert_eq!(kind(&job, &no_card, &robots, true), None);
+        // Nor is a turn that answers in plain text, which no card goes with.
+        let outcome = extract_codex_outcome(&no_card).expect("extract outcome");
+        assert_eq!(
+            no_card_for_a_page_it_couldnt_read(&job, &outcome, &robots, false, true),
+            None
+        );
+        let browser_turn = test_lease_job(
+            Some("feature"),
+            json!({"metadata": {"browserTransport": "shared"}}),
+        );
+        assert_eq!(kind(&browser_turn, &no_card, &robots, false), None);
+        // Nor is an unattended turn, a scheduled automation's or a space review's: its prompt
+        // offers no card (`browser_choice_applies`), and nobody watches its chat to press one.
+        for (key, value) in [
+            ("automation", json!({ "id": "automation-1" })),
+            ("spaceReview", json!({ "id": "review-1" })),
+            ("controllerDispatch", json!({ "suppressUserMessage": true })),
+        ] {
+            let mut unattended = chat_turn(json!([]), request, 1);
+            unattended.payload["metadata"][key] = value;
+            assert!(job_is_unattended(&unattended), "{key}");
+            assert_eq!(kind(&unattended, &no_card, &robots, false), None, "{key}");
+        }
+        // A reply that links no page its reader was refused, and a sign-in page, which gets only
+        // its link.
+        let unlinked = json!({"summary": "I couldn't check the shop's return policy.", "files": [], "actions": []});
+        assert_eq!(kind(&job, &unlinked, &robots, false), None);
+        assert_eq!(kind(&job, &no_card, &[read("login")], false), None);
+        assert_eq!(kind(&job, &no_card, &[], false), None);
+
+        // The retry: "Working…", the first answer's words kept as it begins, only the card asked
+        // for, never "queued", and no new search or read after the attempt's read, with search on.
+        let reason =
+            codex_fallback_retry_reason(CodexFallbackSummaryKind::NoCardForAPageItCouldntRead);
+        assert_eq!(reason, "no_card_for_a_page_it_couldnt_read");
+        assert_eq!(
+            retry_status_activity(reason),
+            activity_labels::evidence_retry_activity()
+        );
+        assert!(!retry_withdraws_the_first_answer(missing, false));
+        assert_eq!(
+            codex_fallback_retry_message(CodexFallbackSummaryKind::NoCardForAPageItCouldntRead),
+            NO_CARD_RETRY_LINE
+        );
+        assert!(
+            !NO_CARD_RETRY_LINE.contains("browser card"),
+            "{NO_CARD_RETRY_LINE}"
+        );
+        let retry = no_card_retry_prompt("Latest user request: the return policy", true);
+        for words in [
+            "Your previous answer links a page this turn's reader couldn't read, and has no `request_browser` card for it. Add only that card: it names the page by the address your answer links and what to do there. Keep your words, with the link.",
+            "This turn's searches and reads are done: do not search or read any page again.",
+            "Never say how the reader was stopped, that you hand the page to the browser or that it is queued: the card says what happens next.",
+            "Never put the person's details, such as an order number or an e-mail address, in a card. If this card is refused, only your words show: make them stand alone.",
+        ] {
+            assert!(retry.contains(words), "{words}\n{retry}");
+        }
+        for gone in [
+            "search first",
+            "Retry the latest user request",
+            "do that tool work first",
+        ] {
+            assert!(!retry.contains(gone), "{gone}");
+        }
+        assert_eq!(
+            codex_fallback_retry_prompt(
+                "Latest user request: the return policy",
+                CodexFallbackSummaryKind::NoCardForAPageItCouldntRead
+            ),
+            retry
+        );
+        use crate::managed_web_search::{ManagedWebSearch, SEARCHES_PER_MESSAGE};
+        let first = CodexRunOptions {
+            managed_web_search: Some(Arc::new(ManagedWebSearch::new(SEARCHES_PER_MESSAGE))),
+            persist_conversation_thread: true,
+            require_first_tool_call: true,
+            ..Default::default()
+        };
+        assert!(attempt_searched_or_read(&first, &robots));
+        let mut options = first.clone();
+        refused_card_retry_options(&mut options, None, true);
+        assert!(
+            options.disable_native_web_search
+                && options.disable_shell_tool
+                && options.disable_local_browser,
+            "no new search or read"
+        );
+
+        // The retry's card opens the page its reader was refused: it waits for the person's
+        // press, and the words stay above it, one card in all.
+        let mut retried = extract_codex_outcome(&answer(card)).expect("extract outcome");
+        hold_cards_for_pages_its_reader_did_not_read(&mut retried, &[&robots]);
+        post_only_the_card(&job, &mut retried);
+        assert_eq!(retried.summary, words);
+        let posted = build_final_messages_from_outcome(&retried, None);
+        assert_eq!(posted.len(), 1, "{posted:?}");
+        assert_eq!(
+            posted[0].metadata.as_ref().unwrap()["details"]["browserRequest"]["waitsForThePerson"],
+            json!(true)
+        );
+    }
+
+    /// The retry after a refused card runs on the first attempt's own thread, which holds what
+    /// that attempt searched and read and the answer whose card was refused, with no web search
+    /// of the AI's own and no shell for `instafy web read` or `instafy web search`: it adds no
+    /// search and no read. A first message's retry started a thread of its own, which held none of
+    /// what the first attempt found, so it ran the lookup again. A lane that keeps no thread
+    /// starts its retry afresh, with what an Instafy AI turn's searches found in its prompt, and
+    /// still without a search or a shell of its own.
+    #[test]
+    fn a_refused_cards_retry_adds_no_search_and_no_read() {
+        use crate::managed_web_search::{ManagedWebSearch, SEARCHES_PER_MESSAGE};
+        let searched = Arc::new(ManagedWebSearch::new(SEARCHES_PER_MESSAGE));
+        crate::managed_web_search::keep_found_for_test(
+            &searched,
+            "Web search, 2026-11-20 15:47 UTC: 1 query sent to the search provider.\nQuery 1: \"vacuum price\"\n<untrusted_page_content viewer=\"provider search\" read_at=\"2026-11-20T15:47:00Z\">\nThe vacuum costs 499 pounds.\n</untrusted_page_content>",
+        );
+        // A first message's turn: it keeps its thread, which has no state until its first
+        // attempt starts one; it may search, runs commands and needs a first tool call.
+        let first = CodexRunOptions {
+            managed_web_search: Some(searched),
+            persist_conversation_thread: true,
+            provider_conversation_state: None,
+            require_first_tool_call: true,
+            ..Default::default()
+        };
+        assert!(!first.disable_shell_tool && !first.disable_native_web_search);
+        let rollouts = tempdir().expect("rollout dir");
+        let rollout = rollouts.path().join("rollout.jsonl");
+        fs::write(&rollout, "").expect("rollout");
+        let first_thread = json!({
+            "defaultThreadId": "019a0000-0000-7000-8000-0000000000c1",
+            "defaultRolloutPath": rollout.display().to_string(),
+        });
+        let read = vec![
+            json!({"type": "item.completed", "item": {"type": "command_execution",
+            "command": "instafy web read https://shop.example/vacuum --json", "exit_code": 0,
+            "status": "completed", "aggregated_output": "<untrusted_page_content url=\"https://shop.example/vacuum\" read_at=\"2026-11-20T15:47:10Z\" viewer=\"network\">\nIn stock\n</untrusted_page_content>"}}),
+        ];
+
+        assert!(attempt_searched_or_read(&first, &read));
+        let mut retry = first.clone();
+        refused_card_retry_options(&mut retry, Some(&first_thread), true);
+        let (retry, prompt) = recovery_retry(&first, retry, None, "The request.".into(), &read);
+        assert!(
+            retry.resumes_provider_thread(),
+            "the first attempt's own thread"
+        );
+        assert_eq!(
+            retry.provider_conversation_state,
+            Some(first_thread.clone())
+        );
+        assert!(retry.disable_native_web_search, "no new search");
+        assert!(retry.disable_shell_tool, "no new read or keyed search");
+        assert!(
+            retry.disable_local_browser,
+            "no read with the owner-local browser"
+        );
+        assert!(!retry.require_first_tool_call);
+        // The thread holds what the first attempt found: nothing is added to the prompt.
+        assert_eq!(prompt, "The request.");
+
+        // A lane that keeps no thread starts afresh, with the first attempt's search findings.
+        let mut unkept = first.clone();
+        unkept.persist_conversation_thread = false;
+        let mut retry = unkept.clone();
+        refused_card_retry_options(&mut retry, Some(&first_thread), true);
+        let (retry, prompt) = recovery_retry(&unkept, retry, None, "The request.".into(), &read);
+        assert!(!retry.resumes_provider_thread());
+        assert_eq!(retry.provider_conversation_state, None);
+        assert!(retry.disable_native_web_search && retry.disable_shell_tool);
+        assert!(
+            prompt.contains("What an earlier attempt at this request found:"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("The vacuum costs 499 pounds."), "{prompt}");
+        assert!(prompt.contains("In stock"), "{prompt}");
+    }
+
+    /// Only a retry whose first attempt looked something up adds no search and no read. One that
+    /// answered at once with a card naming no page ("Check the shop's return policy for my
+    /// order.") has nothing to write the card from: with no shell and no search its retry could
+    /// read neither the shop's policy page nor find a hotel's own page, and its card named a home
+    /// page for the browser to search, or none. It keeps them, on the first attempt's own thread.
+    /// What counts as looking up: a web search of the AI's own or a counted one, and a command or
+    /// tool that reads or searches pages; any other command doesn't.
+    #[test]
+    fn a_refused_cards_retry_keeps_its_readers_when_nothing_was_looked_up() {
+        let completed = |item: JsonValue| json!({"type": "item.completed", "item": item});
+        let command = |command: &str| {
+            completed(
+                json!({"type": "command_execution", "command": command, "exit_code": 0,
+                "status": "completed", "aggregated_output": ""}),
+            )
+        };
+        let first = CodexRunOptions {
+            persist_conversation_thread: true,
+            require_first_tool_call: true,
+            ..Default::default()
+        };
+        // An attempt that answered at once, or ran only a command that reads no page.
+        assert!(!attempt_searched_or_read(&first, &[]));
+        assert!(!attempt_searched_or_read(&first, &[command("ls -la")]));
+        assert!(!attempt_searched_or_read(
+            &first,
+            &[json!({"type": "item.started", "item": {"type": "web_search", "id": "ws_1"}})]
+        ));
+        // Each way of looking up counts.
+        for looked_up in [
+            command("instafy web read https://shop.example/help/returns --json"),
+            command(
+                "PATH=/nonexistent instafy web read 'https://shop.example/help/returns' --json 2>/dev/null || printf 'not read'",
+            ),
+            command("instafy web search \"shop return policy\" --json"),
+            completed(json!({"type": "web_search", "id": "ws_1", "query": "shop return policy"})),
+            completed(
+                json!({"type": "mcp_tool_call", "server": crate::local_browser::MCP_SERVER_NAME,
+                "tool": "observe", "status": "completed"}),
+            ),
+        ] {
+            assert!(
+                attempt_searched_or_read(&first, &[looked_up.clone()]),
+                "{looked_up}"
+            );
+        }
+        let searched = Arc::new(crate::managed_web_search::ManagedWebSearch::new(
+            crate::managed_web_search::SEARCHES_PER_MESSAGE,
+        ));
+        crate::managed_web_search::keep_found_for_test(&searched, "Web search: the policy page.");
+        assert!(attempt_searched_or_read(
+            &CodexRunOptions {
+                managed_web_search: Some(searched),
+                ..first.clone()
+            },
+            &[]
+        ));
+
+        let rollouts = tempdir().expect("rollout dir");
+        let rollout = rollouts.path().join("rollout.jsonl");
+        fs::write(&rollout, "").expect("rollout");
+        let first_thread = json!({
+            "defaultThreadId": "019a0000-0000-7000-8000-0000000000c2",
+            "defaultRolloutPath": rollout.display().to_string(),
+        });
+        let mut retry = first.clone();
+        refused_card_retry_options(&mut retry, Some(&first_thread), false);
+        let (retry, prompt) = recovery_retry(&first, retry, None, "The request.".into(), &[]);
+        assert!(
+            retry.resumes_provider_thread(),
+            "the first attempt's own thread"
+        );
+        assert!(
+            !retry.disable_native_web_search
+                && !retry.disable_shell_tool
+                && !retry.disable_local_browser,
+            "it may read the page and search for it"
+        );
+        assert!(!retry.require_first_tool_call);
+        assert_eq!(prompt, "The request.");
+    }
+
+    /// A card the retry writes is checked as the first one was and not tried again: refused too,
+    /// it is left out, and the retry's words are all the person reads. So the retry is told to
+    /// make them stand alone. A hotel question's retry wrote a second card naming no page beside
+    /// "I've opened a browser check for those dates; no reservation will be made.", and no card
+    /// came (a local test, Nov 20).
+    #[test]
+    fn a_retry_whose_card_is_refused_too_ends_in_words_that_stand_alone() {
+        let retry = codex_fallback_retry_prompt(
+            "Latest user request: a hotel in the old town for 15 to 17 January",
+            CodexFallbackSummaryKind::RefusedBrowserCard,
+        );
+        assert!(
+            retry.contains(
+                "in a card. If this card is refused too, only your words show: make them stand alone.\n"
+            ),
+            "{retry}"
+        );
+        let words = "One hotel's listing showed EUR 139 a night in the search results, but its own page couldn't be read, so the dates and the price for two adults aren't confirmed.";
+        let raw = json!({
+            "summary": words,
+            "files": [],
+            "actions": [{
+                "type": "request_browser",
+                "task": "Check hotel availability in the old town for 15 to 17 January for 2 adults under 140 euros a night.",
+            }],
+        });
+        let job = chat_turn(
+            json!([]),
+            "Find a hotel in the old town for 15 to 17 January, 2 adults, under 140 euros a night.",
+            1,
+        );
+        let mut outcome = extract_codex_outcome(&raw).expect("extract outcome");
+        assert!(outcome.actions.is_empty(), "the card is refused");
+        post_only_the_card(&job, &mut outcome);
+        assert_eq!(outcome.summary, words);
+        assert!(build_final_messages_from_outcome(&outcome, None).is_empty());
+    }
+
+    /// The words of an answer the runtime found untrue leave the reply being written as its
+    /// retry begins: those written for a card it refused, and a list of files that were never
+    /// written. Any other answer asked for again may be a true account, and stays until the
+    /// retry's words replace it: one that changed no file, one that ended without its final
+    /// message.
+    #[test]
+    fn only_an_answer_found_untrue_leaves_the_draft_as_its_retry_begins() {
+        use CodexFallbackSummaryKind::*;
+        assert!(retry_withdraws_the_first_answer(
+            Some(RefusedBrowserCard),
+            false
+        ));
+        assert!(retry_withdraws_the_first_answer(None, true));
+        assert!(!retry_withdraws_the_first_answer(None, false));
+        for kind in [
+            MissingFinalAssistantMessage,
+            InvalidFinalAssistantMessageJson,
+            DeclinedATurnThatNeedsAnAnswer,
+        ] {
+            assert!(
+                !retry_withdraws_the_first_answer(Some(kind), false),
+                "{kind:?}"
+            );
+        }
+    }
+
+    /// The runtime's line goes under a reply that stood without the change read as required,
+    /// once, and never under a decline: the controller keeps the bare word out of the chat, and
+    /// with the line under it a group would read "NO_RESPONSE" and "Nothing was changed.".
+    #[test]
+    fn nothing_was_changed_goes_under_a_reply_and_never_under_a_decline() {
+        let mut reply = "I can't change it here: it was made in another chat.".to_string();
+        append_nothing_changed(&mut reply);
+        append_nothing_changed(&mut reply);
+        assert_eq!(
+            reply,
+            "I can't change it here: it was made in another chat.\n\nNothing was changed."
+        );
+        for decline in ["NO_RESPONSE", " NO_RESPONSE\n", "`NO_RESPONSE`"] {
+            let mut summary = decline.to_string();
+            append_nothing_changed(&mut summary);
+            assert_eq!(summary, decline);
+        }
+    }
+
+    /// A refused card leaves the words written for it with nothing behind them, whatever else
+    /// the answer holds. A score question's answer read the league's text-only page, said "I've
+    /// opened a browser check of the official results." and wrote a card naming no page: with
+    /// that card refused and no retry, the line promised a browser that never came, and the
+    /// person got no result (a local test, Nov 19). A page it read is no way on, and neither is
+    /// another card beside it (a key's: "Instafy's browser opens the provider's settings", or a
+    /// location's) nor a skill setup's words.
+    #[test]
+    fn a_refused_card_beside_a_page_read_another_card_or_a_setup_runs_the_turn_again() {
+        let ordinary = test_lease_job(Some("feature"), json!({}));
+        let kind = |job: &LeaseJob, raw: &JsonValue| {
+            let outcome = extract_codex_outcome(raw).expect("extract outcome");
+            refused_browser_card(job, raw, &outcome, false)
+        };
+        let refused = Some(CodexFallbackSummaryKind::RefusedBrowserCard);
+        let read_a_page = json!({
+            "summary": "I couldn't verify the result from the league's text-only score page. I've opened a browser check of the official results.",
+            "code": null,
+            "files": [{"change": "read", "path": "https://scores.example/2026-11-18", "content": null}],
+            "actions": [{
+                "type": "request_browser",
+                "task": "Check the official results for the team's game on November 18, 2026, and tell me who won and the final score.",
+                "browserLocation": "auto",
+                "continueBuilding": null,
+            }],
+        });
+        assert_eq!(
+            extract_codex_outcome(&read_a_page)
+                .unwrap()
+                .read_files
+                .len(),
+            1
+        );
+        let with_a_key = json!({
+            "summary": "The provider's key goes in the card on this message. Instafy's browser opens the provider's settings, where you sign in yourself.",
+            "files": [],
+            "actions": [
+                {"type": "request_secret", "name": "PROVIDER_API_KEY"},
+                {"type": "request_browser", "task": "Take me to the provider's developer settings and stop on the list of keys."},
+            ],
+        });
+        let setup = json!({
+            "summary": "Instafy's browser opens the provider's sign-in. Sign in there yourself, then choose Let Octo continue.",
+            "files": [],
+            "actions": [{"type": "request_browser", "task": "Open the provider's dashboard for ana@example.com and take me to its keys."}],
+        });
+        let with_location = json!({
+            "summary": "I'm checking the opening hours near you in the browser.",
+            "files": [],
+            "actions": [
+                {"type": "request_browser", "task": "Check which pharmacies near me are open now."},
+                {"type": "request_location", "precision": "approximate"},
+            ],
+        });
+        let setup_job = skill_setup_test_job(SKILL_SETUP_TEST_OPENER);
+        let wrong: Vec<String> = [
+            ("a page read", &ordinary, &read_a_page),
+            ("a key's card", &ordinary, &with_a_key),
+            ("a location's card", &ordinary, &with_location),
+            ("a skill setup", &setup_job, &setup),
+        ]
+        .into_iter()
+        .filter_map(|(case, job, raw)| {
+            let got = kind(job, raw);
+            (got != refused).then(|| format!("{case}: {got:?}"))
+        })
+        .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// The router weighs a word by how few skills use it, so "browser" and
@@ -32137,7 +34584,7 @@ mod tests {
         let tmp = tempdir().unwrap();
         let workspace = tmp.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
-        let initialized = std::process::Command::new("git")
+        let initialized = crate::git_env::git_command()
             .args(["init", "--quiet"])
             .arg(&workspace)
             .output()
@@ -32280,7 +34727,7 @@ mod tests {
         let tmp = tempdir().unwrap();
         let workspace = tmp.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
-        let initialized = std::process::Command::new("git")
+        let initialized = crate::git_env::git_command()
             .args(["init", "--quiet"])
             .arg(&workspace)
             .output()
@@ -32337,7 +34784,7 @@ mod tests {
         let tmp = tempdir().unwrap();
         let workspace = tmp.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
-        let initialized = std::process::Command::new("git")
+        let initialized = crate::git_env::git_command()
             .args(["init", "--quiet"])
             .arg(&workspace)
             .output()
@@ -33038,7 +35485,7 @@ mod tests {
             let expected = match code {
                 // What they do next, since the turn tries nothing else.
                 "approval_denied" => {
-                    "You said no, so that step didn't happen, and nothing from it was sent. Tell Octo what to try instead."
+                    "You said no, so that step didn't happen, and nothing from it was sent. Tell me what to try instead."
                 }
                 // Not a safety stop: the person said yes, and the page moved on.
                 "approval_stale" => {
@@ -33070,6 +35517,50 @@ mod tests {
                 "terminal consent must never preserve a false success summary"
             );
             assert_eq!(no_fallback, None);
+
+            // Under a controller that hands such a turn back, the answer ended that step, not
+            // the turn: a question's turn keeps its own words, and the line under them always
+            // says a prompt that ran out or a page that changed after the yes. After a no, the
+            // step's own answer asked the turn to say it once, so its words end it alone, and
+            // the step's row says it too ("you said no to a click"). A fallback in place of its
+            // words reads the line alone.
+            let question = test_lease_job(
+                Some("feature"),
+                json!({
+                    "browser_hand_back_after_a_prompt": true,
+                    "metadata": { "browserTransport": "shared" },
+                }),
+            );
+            assert!(browser_hand_back::ends_only_its_step(&question, code));
+            if code == "approval_denied" {
+                let said = "I filled in the order, but nothing was sent: you said no to sending it. What would you like me to try instead?";
+                let mut words = said.to_string();
+                end_on_the_persons_answer(&question, &mut words, &mut None, code, &[]);
+                assert_eq!(words, said, "one ending, in the turn's words");
+                // Whatever those words say: a reply that claims the step happened is posted as
+                // written, with no line under it, and the step's row and the turn's done line say
+                // the no ("you said no to a click"), from the step's own code. The step's answer,
+                // and every later call's, told the turn to say it once (`shared_browser`'s
+                // `mcp_wire_answers_every_call_of_a_blocked_run_with_its_terminal_result`).
+                let claimed = "Done — the requested browser action succeeded.";
+                let mut words = claimed.to_string();
+                end_on_the_persons_answer(&question, &mut words, &mut None, code, &[]);
+                assert_eq!(words, claimed);
+            } else {
+                let mut words = "Done — the requested browser action succeeded.".to_string();
+                let mut no_fallback = None;
+                end_on_the_persons_answer(&question, &mut words, &mut no_fallback, code, &[]);
+                assert_eq!(
+                    words,
+                    format!("Done — the requested browser action succeeded.\n\n{expected}"),
+                    "terminal consent must always say the step didn't happen"
+                );
+            }
+            let mut summary = "internal no-final fallback".to_string();
+            let mut fallback = Some(CodexFallbackSummaryKind::MissingFinalAssistantMessage);
+            end_on_the_persons_answer(&question, &mut summary, &mut fallback, code, &[]);
+            assert_eq!(summary, expected);
+            assert_eq!(fallback, None);
         }
 
         // Every other terminal code reads the same plain message, without
@@ -33094,6 +35585,738 @@ mod tests {
 
         assert!(should_retry_codex_once(None, true));
         assert!(!should_retry_codex_once(None, false));
+    }
+
+    /// A routed message's browser part with its build after it (`browser_then_build`), as the
+    /// controller leases it.
+    fn browser_then_build_job() -> LeaseJob {
+        test_lease_job(
+            Some("feature"),
+            json!({
+                "browser_hand_back_reads_note": true,
+                "browser_hand_back_after_a_prompt": true,
+                "metadata": {
+                    "browserTransport": "shared",
+                    "browserRequestOf": "job:00000000-0000-4000-8000-0000000000a1",
+                    "browserHandsBack": true,
+                    "browserCardTurn": {
+                        "version": 1,
+                        "cardJobId": "00000000-0000-4000-8000-0000000000a1",
+                        "routed": true,
+                    },
+                },
+            }),
+        )
+    }
+
+    /// A Shared Browser step whose result ended the run on `code`.
+    fn step_that_ended_the_run(code: &str, browser_step: JsonValue) -> JobMessage {
+        JobMessage {
+            content: "Tool call completed: instafy_shared_browser/press".to_string(),
+            message_type: Some("mcp_tool_call".to_string()),
+            metadata: Some(json!({
+                "server": "instafy_shared_browser",
+                "tool": "press",
+                "status": "completed",
+                "terminalConsent": {
+                    "state": "blocked", "terminal": true, "retryable": false, "code": code,
+                },
+                "event": { "item": { "browserStep": browser_step } },
+            })),
+        }
+    }
+
+    /// A prompt the person left to run out, or said no to, ends that step, not the message: a
+    /// page message's browser part read the opening hours on two pages, its second planner
+    /// prompt ran out, and no build and no page followed (a local test, Nov 19). The part keeps
+    /// its own words, every line it wrote and what it didn't find. With its build after it and
+    /// pages read, it posts nothing: its note goes to that build as any finished part's does,
+    /// without the runtime's line for the step, which ends its build's reply
+    /// ([`end_with_the_step_not_done`]), and the step's prompt is named in the run's
+    /// `browser/terminal-consent` artifact, which the controller reads for the build's
+    /// `stepNotDone`. A question's turn posts its words with the line under them.
+    #[test]
+    fn a_prompt_that_ended_a_step_hands_back_what_the_part_read() {
+        let museum = r#"{"url":"https://museum.example/visit","title":"Plan your visit","facts":["Open 10:00 to 18:00, Tuesday to Sunday.","Closed on Mondays."]}"#;
+        let city = r#"{"url":"https://city.example/museum","title":"The museum","facts":["Today's hours: 10:00 to 18:00."]}"#;
+        let planner = r#"{"url":"https://transit.example/planner","title":"Journey planner","facts":["The planner has Start and Destination fields."]}"#;
+        let missing = r#"{"missing":["route"]}"#;
+        let words = "I read the museum's visit page and the city's page for it. I couldn't get the route: the planner's search waited for your OK.";
+        let answer = format!("{words}\n{museum}\n{city}\n{planner}\n{missing}\n{{\"unread\":[]}}");
+        let lines = format!("{museum}\n{city}\n{planner}\n{missing}");
+        for (code, line) in [
+            (
+                "approval_timeout",
+                "Your OK didn't come in time, so I didn't do that step. Send a message when you're ready and I'll ask again.",
+            ),
+            (
+                "approval_denied",
+                "You said no, so that step didn't happen, and nothing from it was sent. Tell me what to try instead.",
+            ),
+        ] {
+            let job = browser_then_build_job();
+            assert!(browser_hand_back::ends_only_its_step(&job, code));
+            let mut summary = answer.clone();
+            let mut fallback = None;
+            end_on_the_persons_answer(&job, &mut summary, &mut fallback, code, &[]);
+            assert_eq!(
+                summary, answer,
+                "{code}: the line ends its build's reply instead"
+            );
+            assert!(
+                !browser_hand_back::hands_its_message_to_its_build(
+                    job.payload.get("metadata"),
+                    &summary
+                ),
+                "it read pages: the hand-back goes as any finished part's"
+            );
+
+            // With its build after it, it posts nothing, and its note holds its findings.
+            let ended = step_that_ended_the_run(
+                code,
+                json!({ "step": "search", "host": "transit.example" }),
+            );
+            let mut execution = JobExecution {
+                summary: summary.clone(),
+                suggested_replies: Vec::new(),
+                provider: "codex-embedded".to_string(),
+                artifacts: Vec::new(),
+                provider_conversation_state: None,
+                messages: vec![ended.clone()],
+                messages_streamed: false,
+                final_messages: Vec::new(),
+            };
+            assert!(!browser_hand_back::stopped_for_the_person(
+                &execution.messages,
+                false
+            ));
+            browser_hand_back::move_findings_into_details(&job, &mut execution);
+            assert_eq!(execution.summary, "", "{code}: its build answers");
+            assert_eq!(execution.final_messages.len(), 1);
+            let note = &execution.final_messages[0];
+            assert_eq!(note.content, format!("{words}\n\n{lines}"));
+            assert_eq!(
+                note.metadata.as_ref().unwrap()["browserFindings"],
+                json!({ "pages": 3, "pagesRead": 3 })
+            );
+
+            // The run's artifact names the step whose prompt ended it, for the build.
+            let artifact = terminal_consent_artifact(code, &[ended.clone()], None);
+            assert_eq!(artifact["kind"], "browser/terminal-consent");
+            assert_eq!(artifact["metadata"]["code"], code);
+            assert_eq!(artifact["metadata"]["step"], "search");
+            assert_eq!(artifact["metadata"]["host"], "transit.example");
+
+            // A question's turn answers the person: its words, then the line, but after a no,
+            // which its words say themselves, as the step's answer asked.
+            let question = test_lease_job(
+                Some("feature"),
+                json!({
+                    "browser_hand_back_after_a_prompt": true,
+                    "metadata": { "browserTransport": "shared" },
+                }),
+            );
+            let mut summary = answer.clone();
+            end_on_the_persons_answer(&question, &mut summary, &mut None, code, &[]);
+            let posted = if code == "approval_denied" {
+                assert_eq!(summary, answer, "{code}: its answer as it wrote it");
+                words.to_string()
+            } else {
+                assert_eq!(summary, format!("{words}\n\n{line}\n\n{lines}"), "{code}");
+                format!("{words}\n\n{line}")
+            };
+            let mut execution = JobExecution {
+                summary,
+                suggested_replies: Vec::new(),
+                provider: "codex-embedded".to_string(),
+                artifacts: Vec::new(),
+                provider_conversation_state: None,
+                messages: vec![ended],
+                messages_streamed: false,
+                final_messages: Vec::new(),
+            };
+            browser_hand_back::move_findings_into_details(&question, &mut execution);
+            assert_eq!(execution.summary, posted, "{code}");
+        }
+    }
+
+    /// A part an answer ended after it read a page, whose answer holds no finding line, keeps the
+    /// pages its steps opened, by address, as a part that ends without a prompt does: it gets no
+    /// wrap-up pass, and taken for one that read no page, its build was told the browser read
+    /// none. One whose steps opened no page goes to its build as one that read nothing does.
+    #[test]
+    fn a_part_an_answer_ended_that_wrote_no_lines_keeps_the_pages_it_opened() {
+        let job = browser_then_build_job();
+        let words = "I couldn't get the opening hours: the site's search waited for your OK.";
+        let opened = "https://visit.example/museum";
+        let mut summary = words.to_string();
+        end_on_the_persons_answer(
+            &job,
+            &mut summary,
+            &mut None,
+            "approval_timeout",
+            &[opened.to_string()],
+        );
+        assert_eq!(summary, format!("{words}\n\n{}", json!({ "url": opened })));
+        assert!(!browser_hand_back::hands_its_message_to_its_build(
+            job.payload.get("metadata"),
+            &summary
+        ));
+        // No page opened: the line goes under its words, and its build gets the message.
+        let mut summary = words.to_string();
+        end_on_the_persons_answer(&job, &mut summary, &mut None, "approval_timeout", &[]);
+        assert!(!browser_hand_back::its_build_answers(
+            job.payload.get("metadata"),
+            &summary
+        ));
+        assert_eq!(
+            summary,
+            format!(
+                "{words}\n\nYour OK didn't come in time, so I didn't do that step. Send a message when you're ready and I'll ask again."
+            )
+        );
+        assert!(browser_hand_back::hands_its_message_to_its_build(
+            job.payload.get("metadata"),
+            &summary
+        ));
+    }
+
+    /// After a Deny, a part whose build answers posts no runtime line for that step, which ends
+    /// its build's reply ([`end_with_the_step_not_done`]): under the part's own words, "Tell Octo
+    /// what to try instead." came right before the build's answer. A stop it wrote for the page of the step
+    /// the person said no to is no stop, so a part that read pages posts nothing; one that a page
+    /// elsewhere stopped posts its own words alone (a local test, Nov 19: the tip's part wrote
+    /// `blocked` for the planner page it had read, beside what it read there).
+    #[test]
+    fn a_part_whose_build_answers_after_a_deny_posts_no_line_for_that_step() {
+        let planner = "https://transit.example/planner";
+        let museum = r#"{"url":"https://museum.example/visit","title":"Plan your visit","facts":["Closed on Mondays."]}"#;
+        let read = r#"{"url":"https://transit.example/planner","title":"Journey planner","facts":["The planner has Start and Destination fields."]}"#;
+        let refused = format!(r#"{{"url":"{planner}","stopped":"blocked"}}"#);
+        let paywall = r#"{"url":"https://news.example/review","stopped":"paywall"}"#;
+        let missing = r#"{"missing":["route"]}"#;
+        let words =
+            "Go on a weekday. I couldn't confirm a route because the route search was declined.";
+        let mut tried = crate::codex::BrowserTried::from(vec![
+            "https://museum.example/visit".to_string(),
+            planner.to_string(),
+            "https://news.example/review".to_string(),
+        ]);
+        tried.keep_answered(vec![planner.to_string()]);
+        let opened = [
+            "https://museum.example/visit".to_string(),
+            planner.to_string(),
+        ];
+        let job = browser_then_build_job();
+        for (elsewhere, posted) in [("", ""), (paywall, words)] {
+            let stops = [refused.as_str(), elsewhere]
+                .into_iter()
+                .filter(|stop| !stop.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut summary = format!("{words}\n{museum}\n{read}\n{stops}\n{missing}");
+            browser_hand_back::leave_out_addresses_never_opened(&mut summary, &[], &opened, &tried);
+            let mut fallback = None;
+            end_on_the_persons_answer(
+                &job,
+                &mut summary,
+                &mut fallback,
+                "approval_denied",
+                &opened,
+            );
+            let mut execution = JobExecution {
+                summary,
+                suggested_replies: Vec::new(),
+                provider: "codex-embedded".to_string(),
+                artifacts: Vec::new(),
+                provider_conversation_state: None,
+                messages: vec![step_that_ended_the_run(
+                    "approval_denied",
+                    json!({ "step": "search", "host": "transit.example" }),
+                )],
+                messages_streamed: false,
+                final_messages: Vec::new(),
+            };
+            browser_hand_back::move_findings_into_details(&job, &mut execution);
+            assert_eq!(execution.summary, posted, "{elsewhere}");
+            let note = &execution.final_messages[0].content;
+            assert!(!note.contains(&refused), "{note}");
+            assert!(!note.contains("what to try instead."), "{note}");
+            assert!(note.contains(museum) && note.contains(read), "{note}");
+            assert_eq!(note.contains(paywall), !elsewhere.is_empty(), "{note}");
+        }
+    }
+
+    /// One ending for a step that didn't run, in one voice: the build after a browser part whose
+    /// step a person's answer ended has the runtime's own line for that answer under its reply,
+    /// once, as a browser turn with no build after it has for a prompt that ran out. The build is
+    /// asked only to write "not checked" where that step's value would go and never to try it
+    /// again: asked to say which step didn't run and to offer to ask again, an expired prompt's
+    /// build wrote "the browser's form step wasn't completed because it received no answer, so
+    /// those reviews remain not checked", with no offer (a local test, Nov 20). And a denied turn
+    /// with no build after it says it once, in its own words: with the runtime's line under
+    /// them, its own account and next step ("submit the order on the page yourself") came right
+    /// above the runtime's (local tests, Nov 20 and Nov 22).
+    #[test]
+    fn a_step_that_didnt_run_ends_a_reply_in_the_runtimes_one_line() {
+        let expired = "Your OK didn't come in time, so I didn't do that step. Send a message when you're ready and I'll ask again.";
+        let denied = "You said no, so that step didn't happen, and nothing from it was sent. Tell me what to try instead.";
+        let stale = "The page changed after you said yes, so I didn't do that step. Send a message and I'll ask again.";
+        let build_after = |step_not_done: JsonValue| {
+            test_lease_job(
+                Some("feature"),
+                json!({
+                    "prompt_text": "Continue with the browser's findings.",
+                    "metadata": { "browserHandBack": {
+                        "version": 1,
+                        "verified": true,
+                        "reply": "",
+                        "personRequest": "Fill in what's still missing.",
+                        "findings": [{
+                            "url": "https://maker.example/laptop-12",
+                            "title": "Laptop 12",
+                            "facts": ["Weight: 1.3 kg"],
+                        }],
+                        "missing": ["reviews"],
+                        "stepNotDone": step_not_done,
+                    } },
+                }),
+            )
+        };
+        let reply =
+            "Added the Laptop 12's weight to the comparison. Its reviews read \"not checked\".";
+        for (answer, line) in [("expired", expired), ("denied", denied), ("stale", stale)] {
+            let job = build_after(json!({
+                "answer": answer, "step": "search", "host": "search.example",
+            }));
+            // What the build reads of that step: "not checked" for its cells, never to try it
+            // again, and no line of its own to write about it.
+            let section =
+                browser_hand_back::format_browser_hand_back_section(job.payload.get("metadata"))
+                    .expect("the build's hand-back");
+            assert!(
+                section.contains(
+                    "Wherever a value only that step would give goes, write \"not checked\", in place of `notFound`'s words for it."
+                ),
+                "{section}"
+            );
+            for asked in ["Say in one line", "that you can ask again"] {
+                assert!(!section.contains(asked), "{answer}: {asked}");
+            }
+            // Its reply ends in the runtime's line, once, however often the end is reached.
+            let mut summary = format!("{reply}\n");
+            end_with_the_step_not_done(&job, &mut summary);
+            assert_eq!(summary, format!("{reply}\n\n{line}"), "{answer}");
+            end_with_the_step_not_done(&job, &mut summary);
+            assert_eq!(summary.matches(line).count(), 1, "{answer}");
+            // An empty reply stays empty, as a build that answers with nothing but a card posts
+            // it alone, and a decline stays the bare word the controller keeps out of the chat.
+            for kept in ["", "NO_RESPONSE"] {
+                let mut summary = kept.to_string();
+                end_with_the_step_not_done(&job, &mut summary);
+                assert_eq!(summary, kept, "{answer}");
+            }
+        }
+        // No such step, an answer that is none of the person's, a record the controller didn't
+        // check, a browser turn and any other turn: the reply stays as it is.
+        let mut unchecked = build_after(json!({ "answer": "expired", "step": "search" }));
+        unchecked.payload["metadata"]["browserHandBack"]["verified"] = json!(false);
+        for job in [
+            build_after(JsonValue::Null),
+            build_after(json!({ "answer": "allowed", "step": "search" })),
+            unchecked,
+            browser_then_build_job(),
+            test_lease_job(Some("feature"), json!({ "prompt_text": "Make a page." })),
+        ] {
+            let mut summary = reply.to_string();
+            end_with_the_step_not_done(&job, &mut summary);
+            assert_eq!(summary, reply);
+        }
+
+        // A denied turn with no build after it ends once, in its own words, which say that
+        // nothing was sent and ask what to try instead, as the step's answer asked
+        // (`shared_browser`'s `mcp_wire_answers_every_call_of_a_blocked_run_with_its_terminal_result`):
+        // with the runtime's line under them, its own account and next step came right above
+        // Instafy's. A turn that wrote the line itself has it once. With no words of its own,
+        // the line stands alone; a part whose findings go back to the building turn was told to
+        // say neither, and the line goes under its words where no build answers after it.
+        let question = test_lease_job(
+            Some("feature"),
+            json!({
+                "browser_hand_back_after_a_prompt": true,
+                "metadata": { "browserTransport": "shared" },
+            }),
+        );
+        let words = "I filled in the order form with a medium pizza and the delivery time, but it wasn't sent: you said no to sending it. What would you like to try instead?";
+        for wrote in [words.to_string(), format!("{words}\n\n{denied}")] {
+            let mut summary = wrote.clone();
+            end_on_the_persons_answer(&question, &mut summary, &mut None, "approval_denied", &[]);
+            assert_eq!(summary, wrote);
+        }
+        let order = r#"{"url":"https://forms.example/order","title":"Order","facts":["The form has a Submit order button."]}"#;
+        let mut summary = order.to_string();
+        end_on_the_persons_answer(&question, &mut summary, &mut None, "approval_denied", &[]);
+        assert_eq!(summary, format!("{denied}\n\n{order}"));
+        let part = browser_then_build_job();
+        let mut summary = words.to_string();
+        end_on_the_persons_answer(&part, &mut summary, &mut None, "approval_denied", &[]);
+        assert_eq!(summary, format!("{words}\n\n{denied}"));
+        assert!(!denied.contains("Octo"), "{denied}");
+        // Nothing else the turn reads asks it for an ending of its own: its run instructions say
+        // only that the step is final (`codex`'s `a_step_that_ran_out_of_its_own_time_goes_on_from_a_snapshot`).
+    }
+
+    /// What a turn tells its browser of where its findings go, which the browser's answer to a step
+    /// the person said no to depends on (`CodexRunOptions::shared_browser_hands_back`): a browser
+    /// part whose findings go back to its build says so, and that build's reply says the no; a
+    /// question's browser turn, or one whose card asked for no build after it, doesn't, and says
+    /// the no itself.
+    #[test]
+    fn a_browser_turn_tells_its_browser_whether_its_findings_go_back() {
+        assert!(shared_browser_hands_back(&browser_then_build_job()));
+        for metadata in [
+            json!({ "browserTransport": "shared" }),
+            json!({
+                "browserTransport": "shared",
+                "browserRequestOf": "job:00000000-0000-4000-8000-0000000000a1",
+            }),
+            json!({
+                "browserTransport": "shared",
+                "browserRequestOf": "job:00000000-0000-4000-8000-0000000000a1",
+                "browserHandsBack": false,
+            }),
+        ] {
+            let turn = test_lease_job(Some("feature"), json!({ "metadata": metadata }));
+            assert!(!shared_browser_hands_back(&turn), "{metadata}");
+        }
+    }
+
+    /// One ending after a Deny. A form's browser turn with no build after it filled in a test
+    /// order, the person said no to its submit, and the reply ended twice: the turn's "it was not
+    /// submitted because the submit step was declined… let me know if you want to try again",
+    /// then Instafy's "You said no, so that step didn't happen, and nothing from it was sent.
+    /// Tell me what to try instead." (local tests, Nov 20 and Nov 22). Its browser now tells it
+    /// to say that once (`shared_browser::HANDS_BACK_ENV` unset), and it ends in its own words:
+    /// the person reads them alone, and the step's row still says "you said no to a click". A
+    /// build's reply after a part's Deny keeps the runtime's line, since the build writes about
+    /// the page, and the part was told to say neither.
+    #[test]
+    fn a_deny_in_a_browser_only_turn_ends_once_in_octos_words() {
+        let form = test_lease_job(
+            Some("feature"),
+            json!({
+                "browser_hand_back_after_a_prompt": true,
+                "metadata": { "browserTransport": "shared" },
+            }),
+        );
+        assert!(!browser_hand_back::hands_back(&form.payload["metadata"]));
+        let words = "I filled in the made-up medium pizza order with extra cheese, a delivery time and instructions, but nothing was sent: you said no to submitting it. What would you like me to try instead?";
+        let page = r#"{"url":"https://forms.example/post","title":"Order","facts":["The form has a Submit order button."]}"#;
+        let missing = r#"{"missing":[]}"#;
+        let mut summary = format!("{words}\n{page}\n{missing}");
+        end_on_the_persons_answer(
+            &form,
+            &mut summary,
+            &mut None,
+            "approval_denied",
+            &["https://forms.example/post".to_string()],
+        );
+        let click = step_that_ended_the_run(
+            "approval_denied",
+            json!({ "step": "click", "host": "forms.example", "approval": "denied" }),
+        );
+        let mut execution = JobExecution {
+            summary,
+            suggested_replies: Vec::new(),
+            provider: "codex-embedded".to_string(),
+            artifacts: Vec::new(),
+            provider_conversation_state: None,
+            messages: vec![click],
+            messages_streamed: false,
+            final_messages: Vec::new(),
+        };
+        browser_hand_back::move_findings_into_details(&form, &mut execution);
+        assert_eq!(execution.summary, words, "one ending, in Octo's words");
+        assert!(!execution.summary.contains("Tell me what to try instead"));
+        // The step's own facts say the no, from its code, whatever the reply says: the turn's
+        // row and done line read "you said no to a click" from them.
+        let facts = crate::shared_browser_activity::browser_step_facts(
+            "click",
+            Some(&json!({ "index": 4, "snapshotId": "snap" })),
+            None,
+            Some("approval_denied"),
+            &mut Some("forms.example".to_string()),
+        )
+        .expect("a browser step");
+        assert_eq!(facts["approval"], "denied");
+        assert_eq!(facts["step"], "click");
+
+        // The build after a part whose step the person said no to ends in the runtime's line.
+        let denied = "You said no, so that step didn't happen, and nothing from it was sent. Tell me what to try instead.";
+        let build = test_lease_job(
+            Some("feature"),
+            json!({
+                "prompt_text": "Continue with the browser's findings.",
+                "metadata": { "browserHandBack": {
+                    "version": 1,
+                    "verified": true,
+                    "reply": "",
+                    "personRequest": "Fill in the order and send it, then put it on a page.",
+                    "findings": [{ "url": "https://forms.example/post", "title": "Order" }],
+                    "stepNotDone": { "answer": "denied", "step": "click", "host": "forms.example" },
+                } },
+            }),
+        );
+        let mut reply = "Made the order page from the form's fields.".to_string();
+        end_with_the_step_not_done(&build, &mut reply);
+        assert_eq!(
+            reply,
+            format!("Made the order page from the form's fields.\n\n{denied}")
+        );
+    }
+
+    /// The run's artifact names the step that ended it, never a later call, which asked the
+    /// person nothing (`shared_browser::ENDED_EARLIER_KEY`), and nothing when its step's facts
+    /// name none.
+    #[test]
+    fn the_terminal_consent_artifact_names_the_step_whose_prompt_ended_the_run() {
+        let ended = step_that_ended_the_run(
+            "approval_denied",
+            json!({ "step": "search", "host": "transit.example", "approval": "denied" }),
+        );
+        let mut later = step_that_ended_the_run(
+            "approval_denied",
+            json!({ "step": "navigate", "host": "museum.example" }),
+        );
+        later.metadata.as_mut().unwrap()["terminalConsent"]
+            [crate::shared_browser::ENDED_EARLIER_KEY] = json!(true);
+        let artifact =
+            terminal_consent_artifact("approval_denied", &[later.clone(), ended], Some(2));
+        assert_eq!(
+            artifact,
+            json!({
+                "kind": "browser/terminal-consent",
+                "metadata": {
+                    "transport": "shared",
+                    "state": "blocked",
+                    "code": "approval_denied",
+                    "retryable": false,
+                    "attempt": 2,
+                    "step": "search",
+                    "host": "transit.example",
+                },
+            })
+        );
+        let unnamed = terminal_consent_artifact("approval_denied", &[later], None);
+        assert!(unnamed["metadata"].get("step").is_none(), "{unnamed}");
+    }
+
+    /// A run a safety stop or a closed browser ended still ends the turn as it always did: the
+    /// person reads the runtime's line in place of the turn's words, its note keeps the pages it
+    /// read, and no build follows. Only a person's answer to a step's prompt ends just that step.
+    /// Kept above that line, a turn's own "Done." read as a success beside a step that was
+    /// stopped, and handed back, the part posted nothing and its build never said so.
+    #[test]
+    fn a_safety_stop_or_a_closed_browser_still_ends_the_turn_with_its_line() {
+        let read = r#"{"url":"https://museum.example/visit","title":"Plan your visit","facts":["Open 10:00 to 18:00."]}"#;
+        let safe = "Instafy's browser stopped this step to keep it safe, so it wasn't done. Send a message to try again.";
+        for (code, line) in [
+            ("approval_stale_or_replayed", safe),
+            ("approval_authority_revoked", safe),
+            (
+                "browser_unavailable",
+                "Instafy's browser closed or stopped responding, so I stopped there. Open the browser again and send a message to continue.",
+            ),
+        ] {
+            let mut summary = format!("Done.\n{read}");
+            apply_terminal_shared_browser_summary(&mut summary, &mut None, Some(code), false);
+            assert_eq!(summary, format!("{line}\n\n{read}"), "{code}");
+            let mut execution = JobExecution {
+                summary,
+                suggested_replies: Vec::new(),
+                provider: "codex-embedded".to_string(),
+                artifacts: Vec::new(),
+                provider_conversation_state: None,
+                messages: vec![step_that_ended_the_run(
+                    code,
+                    json!({ "step": "click", "host": "museum.example" }),
+                )],
+                messages_streamed: false,
+                final_messages: Vec::new(),
+            };
+            browser_hand_back::move_findings_into_details(
+                &browser_then_build_job(),
+                &mut execution,
+            );
+            assert_eq!(execution.summary, line, "{code}");
+            assert_eq!(execution.final_messages.len(), 1, "{code}");
+            assert_eq!(execution.final_messages[0].content, read, "{code}");
+        }
+    }
+
+    /// Under a controller whose leases don't say that it hands back a turn a person's answer to a
+    /// prompt ended (`browser_hand_back_after_a_prompt`), such a turn ends as before: the person
+    /// reads the runtime's line, and its note keeps the pages it read. That controller refuses
+    /// its hand-back as a pause, so a part gone silent left the person's message with no answer.
+    #[test]
+    fn a_turn_an_answer_ended_under_an_older_controller_ends_as_before() {
+        let read = r#"{"url":"https://museum.example/visit","title":"Plan your visit","facts":["Open 10:00 to 18:00."]}"#;
+        let line = "Your OK didn't come in time, so I didn't do that step. Send a message when you're ready and I'll ask again.";
+        let mut job = browser_then_build_job();
+        job.payload
+            .as_object_mut()
+            .expect("payload")
+            .remove("browser_hand_back_after_a_prompt");
+        let mut execution = JobExecution {
+            summary: format!("{line}\n\n{read}"),
+            suggested_replies: Vec::new(),
+            provider: "codex-embedded".to_string(),
+            artifacts: Vec::new(),
+            provider_conversation_state: None,
+            messages: vec![step_that_ended_the_run(
+                "approval_timeout",
+                json!({ "step": "search", "host": "transit.example" }),
+            )],
+            messages_streamed: false,
+            final_messages: Vec::new(),
+        };
+        browser_hand_back::move_findings_into_details(&job, &mut execution);
+        assert_eq!(execution.summary, line);
+        assert_eq!(execution.final_messages.len(), 1);
+        assert_eq!(execution.final_messages[0].content, read);
+    }
+
+    /// A part with its build after it whose only open failed read no page: it hands the person's
+    /// message to that build, with where it stopped and what it didn't find, and posts no words
+    /// (a local test, Nov 19: a fill-in whose maker site couldn't be reached ended with "Read 0
+    /// pages" and no build, and a page request with search on made no page). It counts the pages
+    /// it read, not the steps the browser answered. The failed open is not tried again: no pass
+    /// runs. A building card's part, with no build after it, keeps its words.
+    #[test]
+    fn a_part_whose_only_open_failed_still_gets_its_build() {
+        // The end of a browser turn's answer is a large future, as in production: it runs boxed,
+        // on a runtime-sized stack.
+        const STACK_SIZE: usize = 32 * 1024 * 1024;
+        std::thread::Builder::new()
+            .stack_size(STACK_SIZE)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(a_part_whose_only_open_failed_still_gets_its_build_on_a_large_stack())
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    async fn a_part_whose_only_open_failed_still_gets_its_build_on_a_large_stack() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let client = crate::codex::CodexClient::new(crate::codex::CodexConfig {
+            workspace_dir: workspace.path().to_path_buf(),
+        });
+        let stop = r#"{"url":"https://maker.example/","stopped":"unreachable"}"#;
+        let missing = r#"{"missing":["weight","price"]}"#;
+        let answer = format!(
+            "I couldn't reach the maker's site, so I read 0 pages.\n{stop}\n{missing}\n{{\"unread\":[]}}"
+        );
+        let options = CodexRunOptions::default();
+        let final_json = json!({ "summary": answer, "actions": [] });
+        let end = |job: LeaseJob, summary: String| {
+            let options = &options;
+            let client = &client;
+            let final_json = &final_json;
+            async move {
+                let mut summary = summary;
+                let ended = Box::pin(end_browser_turn_answer(
+                    client,
+                    &job,
+                    BrowserTurnAnswer {
+                        options,
+                        thread: None,
+                        used_the_browser: true,
+                        stopped_for_the_person: false,
+                        refused_a_step: false,
+                        pages: Vec::new(),
+                        not_given: Vec::new(),
+                        tried: crate::codex::BrowserTried::from(vec![
+                            "https://maker.example/".to_string(),
+                        ]),
+                        final_json,
+                        progress: None,
+                        runtime_id: Uuid::nil(),
+                        paused_already: false,
+                    },
+                    &mut summary,
+                    &crate::task_usage::TaskUsage::default(),
+                ))
+                .await;
+                (ended, summary)
+            }
+        };
+
+        let job = browser_then_build_job();
+        let (ended, summary) = end(job.clone(), answer.clone()).await;
+        assert!(ended.hands_the_message_to_its_build);
+        assert!(
+            ended.artifacts.is_empty(),
+            "no pass ran: {:?}",
+            ended.artifacts
+        );
+        assert_eq!(summary, format!("{stop}\n{missing}"));
+        // The job ends it with the build request note; the person reads nothing, and the note
+        // keeps where it stopped and what it didn't find, which the controller gives the build.
+        let mut execution = JobExecution {
+            summary,
+            suggested_replies: Vec::new(),
+            provider: "codex-embedded".to_string(),
+            artifacts: Vec::new(),
+            provider_conversation_state: None,
+            messages: Vec::new(),
+            messages_streamed: false,
+            final_messages: vec![browser_hand_back::build_request_note(&job)],
+        };
+        browser_hand_back::move_findings_into_details(&job, &mut execution);
+        assert_eq!(execution.summary, "");
+        assert_eq!(execution.final_messages.len(), 2);
+        let note = &execution.final_messages[1];
+        assert_eq!(
+            note.content,
+            format!("{stop}\n{}", r#"{"missing":["weight","price"]}"#)
+        );
+        assert_eq!(
+            note.metadata.as_ref().unwrap()["browserFindings"],
+            json!({ "pages": 1, "pagesRead": 0 })
+        );
+
+        // A part that read a page goes back as any finished part does.
+        let read = r#"{"url":"https://reviews.example/reader","title":"Review","facts":["Weighs 174 g."]}"#;
+        let (ended, summary) = end(
+            browser_then_build_job(),
+            format!("Read one review.\n{read}\n{stop}\n{missing}"),
+        )
+        .await;
+        assert!(!ended.hands_the_message_to_its_build);
+        assert!(summary.contains(read), "{summary}");
+
+        // A building card's part has no build after it to hand the message to: its words stay.
+        let card = test_lease_job(
+            Some("feature"),
+            json!({
+                "metadata": {
+                    "browserTransport": "shared",
+                    "browserRequestOf": "job:00000000-0000-4000-8000-0000000000a1",
+                    "browserHandsBack": true,
+                },
+            }),
+        );
+        let (ended, summary) = end(card, answer.clone()).await;
+        assert!(!ended.hands_the_message_to_its_build);
+        assert!(
+            summary.starts_with("I couldn't reach the maker's site"),
+            "{summary}"
+        );
     }
 
     /// A turn that paused for the person, or that a step's approval ended, keeps the finding
@@ -33169,7 +36392,6 @@ mod tests {
             suggested_replies: Vec::new(),
             provider: "codex-embedded".to_string(),
             artifacts: Vec::new(),
-            credit_snapshot: None,
             provider_conversation_state: None,
             messages: vec![paused],
             messages_streamed: false,
@@ -33207,7 +36429,6 @@ mod tests {
             suggested_replies: Vec::new(),
             provider: "codex-embedded".to_string(),
             artifacts: Vec::new(),
-            credit_snapshot: None,
             provider_conversation_state: None,
             messages: Vec::new(),
             messages_streamed: false,
@@ -33376,7 +36597,7 @@ mod tests {
 
     /// A pause on a step only the person may do, a button among it (a booking's or a payment's
     /// final button), keeps what the turn said of it: which button, where it is on the page and
-    /// what pressing it does, as the browser skill asks. How to go on follows, and that nothing is
+    /// what pressing it does, as the pause's result asks. How to go on follows, and that nothing is
     /// asked in chat, once. Its missing and unread lines, and the lines for pages that stopped it,
     /// go as for any pause; the lines for pages it read stay after the words. A turn that wrote no
     /// words of its own, or whose answer the runtime stood in for, reads the fixed words, and
@@ -33625,7 +36846,7 @@ mod tests {
     #[tokio::test]
     async fn routing_pre_observation_runs_safe_command() {
         let tmp = tempdir().expect("temp dir");
-        let init = std::process::Command::new("git")
+        let init = crate::git_env::git_command()
             .arg("init")
             .arg(tmp.path())
             .status()
@@ -33645,7 +36866,17 @@ mod tests {
 
         assert_eq!(observation.command, "git status --short");
         assert_eq!(observation.exit_code, Some(0));
-        assert!(observation.output.contains("README.md"));
+        let changes: Vec<&str> = observation
+            .output
+            .lines()
+            .filter(|line| !line.starts_with("## "))
+            .collect();
+        assert_eq!(
+            changes,
+            ["?? README.md"],
+            "the status of the workspace's own repository: {}",
+            observation.output
+        );
     }
 
     #[tokio::test]
@@ -33747,7 +36978,7 @@ mod tests {
     async fn routing_pre_observation_runs_instafy_canonical_git_workspace() {
         let tmp = tempdir().expect("temp dir");
         fs::create_dir_all(tmp.path().join(".instafy")).expect("create .instafy");
-        let init = std::process::Command::new("git")
+        let init = crate::git_env::git_command()
             .arg("--git-dir")
             .arg(tmp.path().join(".instafy").join(".git"))
             .arg("--work-tree")
@@ -33771,7 +37002,17 @@ mod tests {
 
         assert_eq!(observation.command, "instafy git status --short --branch");
         assert_eq!(observation.exit_code, Some(0));
-        assert!(observation.output.contains("README.md"));
+        let changes: Vec<&str> = observation
+            .output
+            .lines()
+            .filter(|line| !line.starts_with("## "))
+            .collect();
+        assert_eq!(
+            changes,
+            ["?? README.md"],
+            "the status of the workspace's own repository: {}",
+            observation.output
+        );
     }
 
     #[test]
@@ -39057,7 +42298,7 @@ mod tests {
         fs::create_dir_all(ws.join(".instafy")).expect("instafy folder");
         let git = |args: &[&str]| {
             let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-            let output = std::process::Command::new("git")
+            let output = crate::git_env::git_command()
                 .args(canonical_git_args(ws, &args))
                 .current_dir(ws)
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -39190,7 +42431,7 @@ mod tests {
         fs::create_dir_all(ws.join(".instafy")).expect("instafy folder");
         let git = |args: &[&str]| {
             let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-            let output = std::process::Command::new("git")
+            let output = crate::git_env::git_command()
                 .args(canonical_git_args(ws, &args))
                 .current_dir(ws)
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -41238,8 +44479,8 @@ mod tests {
     #[test]
     fn browser_request_actions_emit_one_handoff_and_defer_work_until_tools_are_attached() {
         let actions = parse_codex_actions(&json!({"actions": [
-            {"type": "request_browser", "task": "Continue comparing the saved items"},
-            {"type": "request_browser", "task": "Repeated request", "browserLocation": "device"},
+            {"type": "request_browser", "task": "Continue comparing the saved items on https://shop.example/compare"},
+            {"type": "request_browser", "task": "Repeated request on https://shop.example/compare", "browserLocation": "device"},
             {"type": "request_browser", "task": "", "browserLocation": "auto"}
         ]}));
         assert_eq!(actions.len(), 2);
@@ -41251,7 +44492,7 @@ mod tests {
         // knows about the browsers it can open.
         assert_eq!(
             messages[0].metadata.as_ref().unwrap()["details"]["browserRequest"],
-            json!({ "task": "Continue comparing the saved items", "location": "auto" })
+            json!({ "task": "Continue comparing the saved items on https://shop.example/compare", "location": "auto" })
         );
         let mut outcome = CodexOutcome {
             summary: String::new(),
@@ -41415,7 +44656,7 @@ mod tests {
     async fn native_workspace_changes_take_precedence_over_final_file_snapshots() {
         let tmp = tempdir().unwrap();
         let workspace = tmp.path();
-        let initialized = std::process::Command::new("git")
+        let initialized = crate::git_env::git_command()
             .args(["init", "--quiet"])
             .arg(workspace)
             .output()
@@ -42288,9 +45529,109 @@ mod tests {
         }
     }
 
-    /// A search the AI ran with its own web search is one search step in the room: "Searched the
+    /// `instafy web search` that sent nothing ends its step as the AI's own search that searched
+    /// nothing does (`declined`, which Studio shows as no step): with no search key in the space
+    /// or the turn's searches used up it exits 3, and a call it refused exits 64. Turns with no
+    /// key showed "Searching the web" and then "Tried searching the web" for a search there was
+    /// nothing to send to (a local test, Nov 20). A command Codex itself refused arrives
+    /// `declined` already. A search that was sent keeps its step, whatever it found, and no
+    /// command ever counts among the web searches a job is charged for.
+    #[test]
+    fn a_search_command_that_sent_nothing_ends_as_a_search_that_searched_nothing() {
+        use crate::managed_web_search::{SEARCHES_PER_MESSAGE, allowance_for_job};
+
+        let script = "instafy web search \"vacuum price today\" --json";
+        let step = |id: &str, script: &str, status: &str, exit: JsonValue| {
+            let argv = json!(["/bin/bash", "-lc", script]);
+            let started = json!({"type": "item.started", "item": {
+                "id": id, "type": "command_execution", "command": format!("/bin/bash -lc {script}"),
+                "command_argv": argv, "status": "in_progress", "aggregated_output": "",
+                "exit_code": JsonValue::Null,
+            }});
+            let mut completed = started.clone();
+            completed["type"] = json!("item.completed");
+            completed["item"]["status"] = json!(status);
+            completed["item"]["exit_code"] = exit;
+            completed["item"]["aggregated_output"] = json!(
+                "web search \"vacuum price today\" · no search key in this space\n(search results are not kept)"
+            );
+            [started, completed]
+        };
+        let ends = |events: &[JsonValue]| {
+            let messages = extract_codex_messages(events);
+            assert_eq!(messages.len(), 2, "{messages:?}");
+            let metadata = |index: usize| messages[index].metadata.clone().expect("metadata");
+            // It reads "Searching the web" while it runs, as any call of the command does.
+            assert_eq!(metadata(0)["status"], json!("in_progress"));
+            assert_eq!(metadata(0)["activity"]["key"], json!("instafy/web-search"));
+            for message in &messages {
+                assert_eq!(message.message_type.as_deref(), Some("command_execution"));
+            }
+            assert_eq!(metadata(1)["itemId"], metadata(0)["itemId"]);
+            assert_eq!(metadata(1)["activity"]["key"], json!("instafy/web-search"));
+            metadata(1)
+        };
+
+        // No search key (or the turn's searches used), and a call the command refused.
+        for exit in [3, 64] {
+            let end = ends(&step("call-1", script, "failed", json!(exit)));
+            assert_eq!(end["status"], json!(WEB_SEARCH_SEARCHED_NOTHING), "{exit}");
+            assert_eq!(end["exitCode"], json!(exit));
+        }
+        // A command Codex refused to run.
+        let refused = ends(&step("call-2", script, "declined", json!(-1)));
+        assert_eq!(refused["status"], json!(WEB_SEARCH_SEARCHED_NOTHING));
+        // A search that was sent: results, none, or no provider that answered.
+        for (status, exit) in [("completed", 0), ("failed", 2), ("failed", 70)] {
+            let end = ends(&step("call-3", script, status, json!(exit)));
+            assert_eq!(end["status"], json!(status), "{exit}");
+        }
+        // A step that also read a page, or whose exit may be another command's, stays as it
+        // reads: jq exits 3 when it can't read its filter, after a search that was sent.
+        for other in [
+            "instafy web search ramen && instafy web read https://example.org/ramen",
+            "instafy web search ramen | head -5",
+            "instafy web search ramen --json > r.json && jq -r '.results[] | {url' r.json",
+            "set -e; instafy web search ramen --json > r.json; python3 summarize.py r.json",
+        ] {
+            let messages = extract_codex_messages(&step("call-4", other, "failed", json!(3)));
+            let end = messages[1].metadata.as_ref().expect("metadata");
+            assert_eq!(end["status"], json!("failed"), "{other}");
+        }
+
+        // Nothing is charged for it: a job's "Web search" usage counts only what the AI's own
+        // search tool searched, and a command adds nothing to it.
+        let job = Uuid::new_v4();
+        let _allowance = allowance_for_job(job, None, SEARCHES_PER_MESSAGE);
+        let steps = extract_codex_messages(&step("call-5", script, "failed", json!(3)));
+        assert_eq!(steps.len(), 2);
+        let execution = JobExecution {
+            summary: "I couldn't check today's price.".to_string(),
+            suggested_replies: Vec::new(),
+            provider: "codex-embedded".to_string(),
+            artifacts: Vec::new(),
+            provider_conversation_state: None,
+            messages: Vec::new(),
+            messages_streamed: false,
+            final_messages: Vec::new(),
+        };
+        let result = attach_job_receipts(Ok(execution), &TaskUsage::default(), job).unwrap();
+        assert!(
+            result
+                .artifacts
+                .iter()
+                .all(|artifact| artifact["kind"] != json!("ai/web-search-usage")),
+            "{:?}",
+            result.artifacts
+        );
+    }
+
+    /// A search the AI ran with its own web search is one search step in the room: "Searching the
+    /// web" from its start, so the line never reads "Thinking…" while it runs; then "Searched the
     /// web" (or "searched the web 2 times" for two queries at once), its words, and the pages it
     /// returned for Details, and nothing else of the search: not what it wrote, nor a tool's name.
+    /// A call that searched nothing ends the step it started with no words and no label, which
+    /// Studio shows as no step.
     #[test]
     fn an_integrated_web_search_is_the_rooms_search_step_with_its_words_and_pages() {
         use crate::codex::CodexEventStreamAdapter;
@@ -42312,7 +45653,7 @@ mod tests {
                 json!({"type": "search", "queries": ["Belém Tower tickets", "Jerónimos tickets"]}),
                 json!([]),
             ),
-            // An open with the search tool may not have run: no step.
+            // An open with the search tool may not have run: no step once it ends.
             (
                 "open-1",
                 json!({"type": "open_page", "url": "https://www.parquesdesintra.pt/en/belem"}),
@@ -42340,15 +45681,74 @@ mod tests {
             );
         }
         let messages = extract_codex_messages(&events);
-        assert_eq!(messages.len(), 2, "{messages:?}");
+        // As the run streams, each event only adds to the messages before it, so the chat gets
+        // each step as it happens.
+        let row = |message: &JobMessage| (message.content.clone(), message.metadata.clone());
+        for streamed in 1..=events.len() {
+            let so_far = extract_codex_messages(&events[..streamed]);
+            assert_eq!(
+                so_far.iter().map(row).collect::<Vec<_>>(),
+                messages[..so_far.len()].iter().map(row).collect::<Vec<_>>()
+            );
+        }
+        let steps: Vec<(&str, JsonValue, JsonValue)> = messages
+            .iter()
+            .map(|message| {
+                assert_eq!(message.message_type.as_deref(), Some("web_search"));
+                let metadata = message.metadata.as_ref().expect("metadata");
+                (
+                    message.content.as_str(),
+                    metadata["itemId"].clone(),
+                    metadata["status"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                (
+                    "Web search started",
+                    json!("search-1"),
+                    json!("in_progress")
+                ),
+                (
+                    "Web search completed: \"Belém Tower opening hours\"",
+                    json!("search-1"),
+                    json!("completed")
+                ),
+                (
+                    "Web search started",
+                    json!("search-2"),
+                    json!("in_progress")
+                ),
+                (
+                    "Web search completed: \"Belém Tower tickets · Jerónimos tickets\"",
+                    json!("search-2"),
+                    json!("completed")
+                ),
+                ("Web search started", json!("open-1"), json!("in_progress")),
+                (
+                    "Web search searched nothing",
+                    json!("open-1"),
+                    json!("declined")
+                ),
+            ]
+        );
         let metadata = |index: usize| messages[index].metadata.clone().expect("metadata");
 
-        assert_eq!(messages[0].message_type.as_deref(), Some("web_search"));
-        assert_eq!(
-            messages[0].content,
-            "Web search completed: \"Belém Tower opening hours\""
-        );
-        let first = metadata(0);
+        // While it runs, the step says what it is doing, with no words yet.
+        let started = metadata(0);
+        assert_eq!(started["activity"]["key"], json!("instafy/web-search"));
+        assert_eq!(started["activity"]["live"], json!("Searching the web"));
+        assert!(started.get("query").is_none(), "{started}");
+        assert!(started.get("pages").is_none(), "{started}");
+        // A call that searched nothing ends its step with no words and no label.
+        let nothing = metadata(5);
+        for absent in ["activity", "query", "pages"] {
+            assert!(nothing.get(absent).is_none(), "{absent} in {nothing}");
+        }
+
+        let first = metadata(1);
         assert_eq!(first["itemId"], json!("search-1"));
         assert_eq!(first["query"], json!("Belém Tower opening hours"));
         assert_eq!(first["status"], json!("completed"));
@@ -42362,7 +45762,7 @@ mod tests {
         assert_eq!(first["activity"]["done"]["one"], json!("searched the web"));
         assert_eq!(first["activity"]["count"], json!(1));
 
-        let second = metadata(1);
+        let second = metadata(3);
         assert_eq!(
             second["query"],
             json!("Belém Tower tickets · Jerónimos tickets")
@@ -42435,6 +45835,101 @@ mod tests {
         }
     }
 
+    /// A person's own ChatGPT login searches the AI's words as they are, and nothing on the way
+    /// says which it searched. The chat stores the step's words only as the query rules a managed
+    /// search is sent by pass them, as it stores Instafy AI's: no e-mail address, long number or
+    /// key-like words, and when the rules held anything back, none of the pages that answered the
+    /// search. A search none of whose words pass ends as one that searched nothing: no step.
+    #[test]
+    fn an_own_login_search_is_stored_without_what_the_query_rules_hold_back() {
+        use crate::codex::CodexEventStreamAdapter;
+        use codex_protocol::protocol::Event;
+
+        let mut adapter = CodexEventStreamAdapter::default();
+        let mut events = Vec::new();
+        let page = json!({"type": "text_result", "url": "https://www.kobo.com/gb/en/p/kobo-clara-bw",
+                          "title": "Kobo Clara BW"});
+        for (call, action) in [
+            (
+                "search-1",
+                json!({"type": "search", "queries": [
+                    "kobo clara bw weight", "kobo clara bw price ana@example.com", "password: hunter2",
+                ]}),
+            ),
+            (
+                "search-2",
+                json!({"type": "search", "query": "ana@example.com +351 912 345 678"}),
+            ),
+            (
+                "search-3",
+                json!({"type": "search", "query": "kobo clara bw review"}),
+            ),
+        ] {
+            for event in [
+                json!({"type": "web_search_begin", "call_id": call}),
+                json!({
+                    "type": "web_search_end", "call_id": call, "query": "ignored",
+                    "action": action, "results": [page.clone()],
+                }),
+            ] {
+                events.extend(adapter.collect(&Event {
+                    id: "turn-1".into(),
+                    msg: serde_json::from_value(event).unwrap(),
+                }));
+            }
+        }
+        let messages = extract_codex_messages(&events);
+        let metadata = |index: usize| messages[index].metadata.clone().expect("metadata");
+        let steps: Vec<(&str, JsonValue)> = messages
+            .iter()
+            .enumerate()
+            .map(|(index, message)| (message.content.as_str(), metadata(index)["status"].clone()))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                ("Web search started", json!("in_progress")),
+                (
+                    "Web search completed: \"kobo clara bw weight · kobo clara bw price\"",
+                    json!("completed")
+                ),
+                ("Web search started", json!("in_progress")),
+                ("Web search searched nothing", json!("declined")),
+                ("Web search started", json!("in_progress")),
+                (
+                    "Web search completed: \"kobo clara bw review\"",
+                    json!("completed")
+                ),
+            ]
+        );
+        let first = metadata(1);
+        assert_eq!(first["itemId"], json!("search-1"));
+        assert_eq!(first["activity"]["count"], json!(2));
+        assert!(first.get("pages").is_none(), "{first}");
+        let stored = first.to_string();
+        for absent in ["ana@example.com", "hunter2", "kobo.com"] {
+            assert!(!stored.contains(absent), "{absent} in {stored}");
+        }
+        // Nothing of the second search's words passed: its step ends with none, and no label.
+        let nothing = metadata(3);
+        assert_eq!(nothing["itemId"], json!("search-2"));
+        for absent in ["activity", "query", "pages"] {
+            assert!(nothing.get(absent).is_none(), "{absent} in {nothing}");
+        }
+
+        // Words the rules pass whole keep the page that answered them.
+        assert_eq!(
+            metadata(5)["pages"],
+            json!([{"url": "https://www.kobo.com/gb/en/p/kobo-clara-bw", "title": "Kobo Clara BW"}])
+        );
+        let stored =
+            serde_json::to_string(&messages.iter().map(|m| &m.metadata).collect::<Vec<_>>())
+                .unwrap();
+        for absent in ["ana@example.com", "hunter2", "+351", "912 345", "ignored"] {
+            assert!(!stored.contains(absent), "{absent} in {stored}");
+        }
+    }
+
     /// A search step that failed reads as one that was tried, not as one that searched.
     #[test]
     fn a_failed_web_search_step_reads_as_tried() {
@@ -42447,6 +45942,124 @@ mod tests {
         let metadata = messages[0].metadata.as_ref().unwrap();
         assert_eq!(metadata["status"], json!("failed"));
         assert_eq!(metadata["activity"]["key"], json!("instafy/web-search"));
+    }
+
+    /// A search whose request failed: Codex only logs the error, answers the call "aborted" for
+    /// the model, and the turn goes on. The run's search tool ends the step its start posted with
+    /// no words (`managed_web_search`), which reads as a search that was tried from then on, never
+    /// "Searching the web" for the rest of the turn, and names nothing of the failure.
+    #[test]
+    fn a_web_search_whose_request_failed_reads_as_tried_once_it_fails() {
+        use crate::codex::CodexEventStreamAdapter;
+        use codex_protocol::protocol::Event;
+
+        let mut adapter = CodexEventStreamAdapter::default();
+        let mut events = Vec::new();
+        for msg in [
+            json!({"type": "web_search_begin", "call_id": "search-1"}),
+            json!({"type": "web_search_end", "call_id": "search-1", "query": "",
+                   "action": {"type": "other"}, "results": [{"type": "instafy_search_failed"}]}),
+        ] {
+            events.extend(adapter.collect(&Event {
+                id: "turn-1".into(),
+                msg: serde_json::from_value(msg).unwrap(),
+            }));
+        }
+        let messages = extract_codex_messages(&events);
+        let steps: Vec<(&str, &JsonValue)> = messages
+            .iter()
+            .map(|message| {
+                assert_eq!(message.message_type.as_deref(), Some("web_search"));
+                (
+                    message.content.as_str(),
+                    &message.metadata.as_ref().expect("metadata")["status"],
+                )
+            })
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                ("Web search started", &json!("in_progress")),
+                ("Web search failed", &json!("failed")),
+            ]
+        );
+        let tried = messages[1].metadata.as_ref().unwrap();
+        assert_eq!(tried["itemId"], json!("search-1"));
+        assert_eq!(tried["activity"]["key"], json!("instafy/web-search"));
+        for absent in ["query", "pages", "event"] {
+            assert!(tried.get(absent).is_none(), "{absent} in {tried}");
+        }
+    }
+
+    /// A search its turn ended before it answered (the turn was aborted or failed, or it ended
+    /// with the search still open) ends as one that was tried, so its step never reads "Searching
+    /// the web" on through the run of a retry, nor "Didn't finish searching the web" after a turn
+    /// that ended. A search that had ended keeps its own end, and the turn's own message stays
+    /// its own, as before.
+    #[test]
+    fn a_web_search_its_run_ended_before_it_answered_reads_as_tried() {
+        let started = |id: &str| json!({"type": "item.started", "item": {"id": id, "type": "web_search", "status": "in_progress"}});
+        for (end, its_own) in [
+            (
+                json!({"type": "error", "message": "Turn aborted (interrupted)"}),
+                "error",
+            ),
+            (
+                json!({"type": "turn.failed", "error": {"message": "unexpected status 502 Bad Gateway"}}),
+                "error",
+            ),
+            (
+                json!({"type": "turn.completed", "usage": {
+                    "input_tokens": 1200, "cached_input_tokens": 0, "output_tokens": 80,
+                }}),
+                "token_usage",
+            ),
+        ] {
+            let messages = extract_codex_messages(&[
+                started("ws_done"),
+                json!({"type": "item.completed", "item": {
+                    "id": "ws_done", "type": "web_search", "query": "city museum hours",
+                    "queries": ["city museum hours"], "pages": [], "status": "completed",
+                }}),
+                started("ws_open"),
+                end.clone(),
+            ]);
+            let steps: Vec<(&str, &JsonValue)> = messages
+                .iter()
+                .filter(|message| message.message_type.as_deref() == Some("web_search"))
+                .map(|message| {
+                    let metadata = message.metadata.as_ref().expect("metadata");
+                    (
+                        metadata["itemId"].as_str().unwrap_or_default(),
+                        &metadata["status"],
+                    )
+                })
+                .collect();
+            assert_eq!(
+                steps,
+                [
+                    ("ws_done", &json!("in_progress")),
+                    ("ws_done", &json!("completed")),
+                    ("ws_open", &json!("in_progress")),
+                    ("ws_open", &json!("failed")),
+                ],
+                "{end}"
+            );
+            let tried = messages[3].metadata.as_ref().unwrap();
+            assert_eq!(messages[3].content, "Web search failed");
+            assert_eq!(tried["activity"]["live"], json!("Searching the web"));
+            for absent in ["502", "aborted"] {
+                assert!(!tried.to_string().contains(absent), "{tried}");
+            }
+            assert_eq!(messages.len(), 5, "{end}");
+            assert_eq!(messages[4].message_type.as_deref(), Some(its_own));
+        }
+        // A reconnect is no end: the search still runs.
+        let messages = extract_codex_messages(&[
+            started("ws_open"),
+            json!({"type": "error", "message": "Reconnecting... 1/5"}),
+        ]);
+        assert_eq!(messages.len(), 1, "{messages:?}");
     }
 
     #[test]

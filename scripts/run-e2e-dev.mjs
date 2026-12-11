@@ -2427,6 +2427,12 @@ async function startProxyIfNeeded(runtimeRepoHost, proxyConfig) {
   };
   if (byocMode) {
     delete env.OPENAI_API_KEY;
+  } else if (!env.PROXY_STATIC_PLATFORM_CREDENTIALS) {
+    // RUNTIME_PROXY_STATIC_AUTH=1 asks for this proxy's own credentials on
+    // managed runs, which a proxy with a controller serves only when told to
+    // (packages/openai-proxy-server/README.md, "Static credentials with a
+    // controller").
+    env.PROXY_STATIC_PLATFORM_CREDENTIALS = "1";
   }
   if (!("CODEX_INCLUDE_PLAN_TOOL" in env)) env.CODEX_INCLUDE_PLAN_TOOL = "true";
   if (!("CODEX_INCLUDE_APPLY_PATCH_TOOL" in env)) env.CODEX_INCLUDE_APPLY_PATCH_TOOL = "true";
@@ -3137,6 +3143,14 @@ async function startControllerIfNeeded(
   if (!env.GIT_REMOTE_BASE_URL && (process.env.GIT_CANONICAL || "").trim() === "1") {
     const edgePort = Number(process.env.GIT_EDGE_PORT || 8080);
     env.GIT_REMOTE_BASE_URL = `http://host.docker.internal:${edgePort}`;
+  }
+  if (!env.GIT_REMOTE_PUBLIC_BASE_URL && (process.env.GIT_CANONICAL || "").trim() === "1") {
+    // Desktop and CLI runtimes on this computer check a space out only when the controller
+    // advertises a remote they can reach (docs/Architecture.md); host.docker.internal is the
+    // runtime containers' name for it. Without it a Desktop space's folder has no repository,
+    // and a Claude Code turn there fails its pre-flight (docs/Local-Engine-Turns.md).
+    const edgePort = Number(process.env.GIT_EDGE_PORT || 8080);
+    env.GIT_REMOTE_PUBLIC_BASE_URL = `http://127.0.0.1:${edgePort}`;
   }
   if (!env.GIT_SHARDS && (process.env.GIT_CANONICAL || "").trim() === "1") {
     env.GIT_SHARDS = process.env.GIT_SHARDS || "http://git-shard-0:8081";

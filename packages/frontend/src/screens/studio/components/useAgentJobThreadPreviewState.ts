@@ -45,8 +45,10 @@ import {
   turnEngineStartingLine,
 } from "../../../conversations/runFailurePresentation";
 import { isInProgressRunStale, isQueuedRunStale } from "../../../conversations/runLiveness";
+import { earlierTurnWaitingLine } from "../../../conversations/messageTurns";
 import { readTurnReplyDraft } from "../../../conversations/replyDrafts";
 import { useRunFailureRetry } from "./RunFailureNotice";
+import { isRecord } from "../../../utils/isRecord";
 
 const CHAT_SPINE_GUTTER_PX = 26;
 // Steps are the activity line's and Details'; they are never update rows.
@@ -55,10 +57,6 @@ const STEP_MESSAGE_TYPES = new Set(["command_execution", "mcp_tool_call", "web_s
 // the turn's default view, never behind Details.
 const CARD_MESSAGE_TYPES = new Set([...THREAD_ACTION_CARD_TYPES, "multi_agent_plan"]);
 const CANCELLED_STATUSES = new Set(["canceled", "cancelled"]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 type ConversationMessagesLike = { messages?: readonly ChatMessage[] } | null | undefined;
 
@@ -177,8 +175,8 @@ function jobIdOf(message: ChatMessage): string | null {
 /**
  * A browser step whose result ended its run on the approval lane
  * (`terminalConsent` blocked: a step the person said no to or left, or a
- * page that waits for their input). The runtime then replaces the turn's
- * reply with its own sentence.
+ * page that waits for their input). The runtime then settles the turn's
+ * reply, with its own sentence or the turn's words that say it.
  */
 function endsTheRunOnItsApprovalLane(message: ChatMessage): boolean {
   if (message.role !== "assistant" || messageType(message) !== "mcp_tool_call") {
@@ -234,7 +232,7 @@ export function useAgentJobThreadPreviewState({
   hideThreadSpine?: boolean;
 }): AgentJobThreadPreviewState | null {
   const { activeConversation, conversations } = useConversations();
-  const { runs } = useRuntime();
+  const { runs, runtimeStatuses } = useRuntime();
   const metadata = message.metadata && isRecord(message.metadata) ? message.metadata : null;
   const jobId = typeof metadata?.jobId === "string" ? metadata.jobId.trim() : "";
   // A browser turn and the hand-back that went on from it are one row: its
@@ -417,7 +415,7 @@ export function useAgentJobThreadPreviewState({
     // for a build Continue sent again. It goes quiet only as its run does.
     if (handBackPending) {
       const run = pendingHandBackRunId ? runs?.[pendingHandBackRunId] : undefined;
-      return !run || !(isQueuedRunStale(run) || isInProgressRunStale(run));
+      return !run || !(isQueuedRunStale(run, Date.now(), runs) || isInProgressRunStale(run));
     }
     if (!jobId) {
       return false;
@@ -655,8 +653,9 @@ export function useAgentJobThreadPreviewState({
         }
       }
     }
-    // An answer the runtime asked the model for again was replaced as soon as
-    // the retry began, so it is no note either, also in a turn stopped before
+    // An answer the runtime asked the model for again is replaced by the
+    // retry's, where it is, or taken away as the retry begins when the runtime
+    // found it untrue. So it is no note either, also in a turn stopped before
     // the retry answered.
     for (const replaced of answersReplacedByRetry(threadMessages)) {
       excludedIds.add(replaced.id);
@@ -716,11 +715,11 @@ export function useAgentJobThreadPreviewState({
     }
     return recorded.length > 0 ? recorded : null;
   }, [jobId, threadMessages, turnJobIds]);
-  // A turn a turn engine runs words its own start until its first step
-  // (docs/Local-Engine-Turns.md 5.7): its run says so, or, on a page that has
-  // no metadata for that run (a teammate's, while it runs), its prompt does.
-  // It is worded for whoever views it, by who sent the turn, as its reply's
-  // line is: it starts on its sender's computer, not a teammate's.
+  // A turn a turn engine runs words its own wait for a computer and its start
+  // until its first step (docs/Local-Engine-Turns.md 5.7, 11.14): its run says
+  // so, or, on a page that has no metadata for that run, its prompt does. It
+  // is worded for whoever views it, by whose turn it is, as its reply's line
+  // is: it waits for, and starts on, its person's computer, not a teammate's.
   const turnStarting = activityPhase === "starting" || activityPhase === "running";
   // Whether the space's machine is still starting, as the typing row reads it
   // (ChatPanel), so the turn's line and that row say the same word.
@@ -734,6 +733,12 @@ export function useAgentJobThreadPreviewState({
     const run = jobId
       ? Object.values(runs ?? {}).find((candidate) => runMatchesThreadJobId(candidate, jobId)) ?? null
       : null;
+    // One of the agents a message names waits for the one named before it
+    // (docs/Local-Engine-Turns.md 11.22), whatever AI it uses.
+    const waitsForEarlierTurn = earlierTurnWaitingLine(run, runs);
+    if (waitsForEarlierTurn) {
+      return waitsForEarlierTurn;
+    }
     const firstMessage = runMessages[0] ?? threadMessages[0] ?? null;
     const prompt = firstMessage
       ? resolveRunFailureRetrySource({
@@ -743,10 +748,21 @@ export function useAgentJobThreadPreviewState({
       : null;
     return turnEngineStartingLine({
       runMetadata: run?.metadata ?? null,
+      runStatus: run?.status ?? null,
       promptMetadata: prompt?.metadata ?? null,
       owner: firstMessage ? turnEngineOwnerOf?.(firstMessage) ?? null : null,
+      runtimes: runtimeStatuses,
     });
-  }, [jobId, owningConversationMessages, runMessages, runs, threadMessages, turnEngineOwnerOf, turnStarting]);
+  }, [
+    jobId,
+    owningConversationMessages,
+    runMessages,
+    runs,
+    runtimeStatuses,
+    threadMessages,
+    turnEngineOwnerOf,
+    turnStarting,
+  ]);
   const activity = useMemo(() => {
     const options = {
       jobId: jobId || null,
@@ -784,9 +800,10 @@ export function useAgentJobThreadPreviewState({
     workspaceStarting,
   ]);
   // A browser step that ended the run on its approval lane (the person said
-  // no, or left it, or the page asked for their input): the runtime answers
-  // with its own sentence ("You said no, so that step didn't happen…"), so
-  // what the model drafts until then is never the reply.
+  // no, or left it, or the page asked for their input): the runtime settles
+  // the reply, with its own sentence ("Your OK didn't come in time…") or the
+  // turn's own words where they say it (after a no), so what the model drafts
+  // until then is never shown.
   const replyIsTheRuntimes = useMemo(() => threadMessages.some(endsTheRunOnItsApprovalLane), [threadMessages]);
 
   useEffect(() => {

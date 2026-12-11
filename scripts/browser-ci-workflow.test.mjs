@@ -222,11 +222,9 @@ test("UI config basenames avoid pinned Brotli name detection without changing co
   assert.equal((playwright.match(/vite\.ci-ui\.config\.ts/g) ?? []).length, 1);
   assert.match(read("packages/frontend/scripts/browser-ci.mjs"),
     /"browser-ui": "playwright\.ci-ui\.config\.ts"/);
-  for (const name of ["playwright.notifications-ci.config.ts", "playwright.support-ci.config.ts"]) {
-    const consumer = read(`packages/frontend/${name}`);
-    assert.equal((consumer.match(/--config \.\/vite\.ci-ui\.config\.ts/g) ?? []).length, 1);
-    assert.doesNotMatch(consumer, /vite\.browser-ui-ci\.config\.ts/);
-  }
+  const consumer = read("packages/frontend/playwright.support-ci.config.ts");
+  assert.equal((consumer.match(/--config \.\/vite\.ci-ui\.config\.ts/g) ?? []).length, 1);
+  assert.doesNotMatch(consumer, /vite\.browser-ui-ci\.config\.ts/);
 });
 
 test("the first Browser UI part includes the real co-browsing protocol fixture", () => {

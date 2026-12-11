@@ -1,11 +1,8 @@
 import type { ChatMessage } from "../types";
 import { isRecoverableRuntimeStartAlert, isRuntimeLimitWaitAlert } from "./runtimeAlertPresentation";
+import { isRecord } from "../../../utils/isRecord";
 
 export type ControllerConversationNoticeKind = "runtime_alert" | "run_cancellation";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function normalizeString(value: unknown): string | null {
   if (typeof value !== "string") {
@@ -246,6 +243,21 @@ export function readChatRunStopNotice(message: ChatMessage) {
     runIds: strings(details.runIds),
     jobIds: strings(details.jobIds),
   };
+}
+
+/**
+ * The runs a person's Stop ended, from the chat's own notices of them, which
+ * every reader of the chat holds, after a reload too. A take-over ends a run
+ * as well and is no Stop: its notice records none.
+ */
+export function runIdsEndedByStop(messages: readonly ChatMessage[]): ReadonlySet<string> {
+  const runs = new Set<string>();
+  for (const message of messages) {
+    if (getControllerConversationNoticeKind(message) !== "run_cancellation") continue;
+    const notice = readChatRunStopNotice(message);
+    if (notice.requested) for (const run of notice.runIds) runs.add(run);
+  }
+  return runs;
 }
 
 /** The prompt metadata naming the Stop whose turn a press of Continue carries on. */

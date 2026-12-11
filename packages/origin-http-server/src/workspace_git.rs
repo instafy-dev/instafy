@@ -208,6 +208,15 @@ impl<'a> WorkspaceGit<'a> {
         }
     }
 
+    /// The folder whose files the commands read: a checkout's workspace, or
+    /// the work tree a bare repository was given.
+    pub(crate) fn files_root(&self) -> Option<&'a Path> {
+        match self.layout {
+            Layout::Checkout { root } => Some(root),
+            Layout::Bare { .. } => self.work_tree,
+        }
+    }
+
     /// The repository directory: `.instafy/.git` under a checkout's
     /// workspace, or the bare repository itself. Temporary index and merge
     /// files are made here, on the same filesystem as the objects.
@@ -1444,6 +1453,37 @@ pub fn blob_oid(content: &[u8]) -> String {
         .collect()
 }
 
+/// Copies a repository's index, or a shared index of it, with its modification time. Git compares
+/// that time with the one the index has for each file, and reads a file again only where the index is
+/// no newer, to the second. So a copy dated now hides an edit of the same size made in the second the
+/// index was written.
+pub fn copy_index(index: &Path, copy: &Path) -> std::io::Result<()> {
+    // Read first: an index written meanwhile then only makes git read more files again.
+    let written = std::fs::metadata(index)?.modified()?;
+    std::fs::copy(index, copy)?;
+    // Opened to read: the copy of an index that nobody may write is one too.
+    let copy = std::fs::File::open(copy)?;
+    if copy.metadata()?.modified()? != written {
+        copy.set_modified(written)?;
+    }
+    Ok(())
+}
+
+/// The index entry, as `git update-index --cacheinfo` takes it, that has git read `folder`, a
+/// repository nested in the work tree, as any other folder. Git takes such a folder for one entry
+/// of its own, or refuses it while it has no commit, unless its index holds something in it. This
+/// entry is for a file that is not there ([`nested_folder_marker`]), so the next `git add -A` that
+/// covers it drops it again.
+pub fn nested_folder_entry(folder: &str) -> String {
+    format!("100644,{},{}", blob_oid(b""), nested_folder_marker(folder))
+}
+
+/// The path of [`nested_folder_entry`]: a reserved name ([`crate::paths::is_reserved_path`]), so
+/// no save ever sends a file of it.
+pub fn nested_folder_marker(folder: &str) -> String {
+    format!("{folder}/.git.instafy-hidden-nested")
+}
+
 /// Largest file whose blob id a directory listing computes. Editors compare
 /// ids of text files; larger files are listed without one.
 pub const MAX_LISTED_BLOB_BYTES: u64 = 2 * 1024 * 1024;
@@ -2206,14 +2246,12 @@ mod tests {
 
     /// Plain git in `dir` with the given home, outside the server's handle.
     fn git_output_env(dir: &Path, args: &[&str], home: &Path) -> std::process::Output {
-        std::process::Command::new("git")
+        crate::test_support::plain_git()
             .current_dir(dir)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("XDG_CONFIG_HOME", home)
             .env("HOME", home)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
             .args(args)
             .output()
             .unwrap()

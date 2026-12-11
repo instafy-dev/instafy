@@ -72,8 +72,11 @@ import {
 import { isRunActivelyProgressing } from "../../../conversations/runLiveness";
 import {
   newestTurnEngineStartingLine,
+  newestWaitingTurnEngine,
   showsTurnEngineSpeakerLine,
 } from "../../../conversations/runFailurePresentation";
+import { registeredTurnEngines, turnEngineAgentAiOf } from "../../../features/turnEngineRegistry";
+import { useStartSpaceOnThisComputer } from "../../../runtime/desktopSpaceStart";
 import { usePromptSendFailureVersion } from "../../../conversations/sentPromptRegistry";
 import { useRuntimeMenuOptions, type RuntimeMenuOption } from "../../../runtime/useRuntimeMenu";
 import {
@@ -141,7 +144,13 @@ import { useStudioSearchReturn } from "./StudioSearchReturnContext";
 import { useOctoSilenceHint } from "./useOctoSilenceHint";
 import { ChatTypingRows } from "./ChatTypingRows";
 import { useChatRunStop } from "./useChatRunStop";
-import { chatRunStopBetweenParts, chatRunStopFollowOnTargets, resolveChatRunStopTargets } from "./chatRunStopTargets";
+import {
+  chatRunStopBetweenParts,
+  chatRunStopEndedIds,
+  chatRunStopFollowOnTargets,
+  resolveChatRunStopTargets,
+} from "./chatRunStopTargets";
+import { runIdsEndedByStop } from "./controllerConversationNotice";
 import { ChatRunStopNoticeProvider } from "./ChatRunStopNotice";
 import { useChatRunStopContinuation } from "./useChatRunStopContinuation";
 import {
@@ -150,7 +159,7 @@ import {
   UserMessageBubble,
   ChatRuntimeActivityContext,
 } from "./ChatMessageEntries";
-import { RunFailureRetryProvider } from "./RunFailureNotice";
+import { RunFailureRetryProvider, useReplySignInLineGate } from "./RunFailureNotice";
 import { useRunFailureRetryActions } from "./useRunFailureRetryActions";
 import {
   buildTimedSyntheticChatRows,
@@ -178,13 +187,6 @@ import {
   type QueuedChatSendItem,
   writeChatSendQueue,
 } from "./chatSendQueueStorage";
-import { APPLICATION_FRONTEND_FEATURES } from "../../../features/applicationFrontendFeatureComposition";
-import {
-  carriesTurnEngineClaim,
-  type FrontendTurnEngineComposerContext,
-  type FrontendTurnEngineComposerOffer,
-} from "../../../features/frontendFeatureModule";
-import type { ComposerTurnEngineRow } from "./ComposerActionMenu";
 import {
   shouldAssistantMessagesShareVisualGroup,
 } from "./assistantMessageGrouping";
@@ -214,7 +216,6 @@ import {
   readComposerInlineCompletionPreference,
   shouldRequestComposerInlineCompletion,
 } from "./composerInlineCompletion";
-import { composerTurnEngineFor } from "./composerTurnEngine";
 import { shouldSuppressOuterAvatarForConversationThread } from "./conversationThreadPreviewLayout";
 import { resolveComposerGhostSuggestion } from "./composerGhostSuggestion";
 import { useChatBrowserSessionState } from "./useChatBrowserSessionState";
@@ -230,7 +231,9 @@ import {
   useChatViewTabs,
 } from "./chatBrowserTab";
 import { useChatBrowserView } from "./useChatBrowserView";
-import { useShowBrowserOnHumanInput, useShowBrowserOnRequest } from "./useShowBrowserOnRequest";
+import { openBrowserPause, useShowBrowserOnHumanInput, useShowBrowserOnRequest } from "./useShowBrowserOnRequest";
+import { useBrowserPauseTab } from "./useBrowserPauseTab";
+import { BrowserPauseRow } from "./BrowserPauseRow";
 import { useChatCredentialGate } from "./useChatCredentialGate";
 import { useAmbientCredentialGatePresentation } from "./useAmbientCredentialGatePresentation";
 import { CredentialsConnectModal } from "./CredentialsConnectModal";
@@ -286,8 +289,8 @@ import {
   useChatServerSendQueue,
 } from "./useChatServerSendQueue";
 import { useChatMessageStashes } from "./useChatMessageStashes";
-import { composerTextWithDraftRestored, useChatSubmitDispatch } from "./useChatSubmitDispatch";
-import { TURN_ENGINE_UNAVAILABLE_NOTICE, useChatSubmitFlow, type SubmitMessageFn } from "./useChatSubmitFlow";
+import { useChatSubmitDispatch } from "./useChatSubmitDispatch";
+import { useChatSubmitFlow, type SubmitMessageFn } from "./useChatSubmitFlow";
 import { useChatVoiceComposerController } from "./useChatVoiceComposerController";
 import { useChatGettingStartedState } from "./useChatGettingStartedState";
 import { mergeMentionableMembers } from "./mentionableMembers";
@@ -406,7 +409,7 @@ import { ConversationMessageContext, openConversationMessageReference, type Conv
 import { useConversationMessageMetadata } from "../../../conversations/ConversationMessageMetadata";
 import { ConversationPreviewContext, type ConversationPreviewOpener } from "../../../workspace/ConversationPreviewContext";
 import { browserViewTabDetails } from "../../../workspace/browserViewTab";
-import { conversationSurfaceScope, closeConversationFile, closeConversationPreview, conversationFileLabel, conversationResourceId, openConversationFile, openConversationPreview, selectConversationView, visibleSitePreviewId } from "../../../workspace/conversationSurfaces";
+import { conversationSurfaceScope, closeConversationBrowser, closeConversationFile, closeConversationPreview, conversationFileLabel, conversationResourceId, openConversationFile, openConversationPreview, selectConversationView, visibleSitePreviewId } from "../../../workspace/conversationSurfaces";
 import { SitePreviewPanel } from "./SitePreviewPanel";
 import { askOutcomesFromRuns, composerAskSender, siteAskAccess } from "./previewHost/siteAsks";
 import type { SiteAskHost } from "./previewHost/useSiteAsks";
@@ -480,7 +483,7 @@ const { createInvitationStrict: createControllerOrgInvitationStrict } =
   controllerClient.organizations;
 const { fetchStatus: fetchRuntimeStatus } = controllerClient.runtimes;
 
-/** The controller this Studio talks to now, for a turn engine's composer bridge. */
+/** The controller this Studio talks to now, for a turn engine's note on a waiting turn. */
 async function resolveTurnEngineControllerUrl(): Promise<string | null> {
   const requestContext = await controllerClient.core.resolveRequestContext(null);
   return requestContext.baseUrl.trim() || null;
@@ -591,7 +594,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     runtimeStatuses,
     runs,
     sharedBrowserHostPolicy,
-    showDesktopRuntimeHelp,
   } = runtimeContext;
   const {
     projectKey: conversationsProjectKey,
@@ -781,6 +783,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     browserSessionStateHydrated,
     exactBrowserRuntimeId,
     browserSessionExpandRequestToken,
+    browserViewClosed,
+    closeBrowserView,
     handleBrowserRuntimeIdResolved,
     handleBrowserSessionOpenChange,
     handleHiddenBrowserSessionUnavailable,
@@ -819,6 +823,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const browserSubtab = surfaces.activeId;
   const [surfaceWidth, setSurfaceWidth] = useState(0);
   const hasBrowserView = browserSessionOpen || hasHiddenBrowserSession;
+  // The Browser tab's close: only the view closes, never the browser or a
+  // turn Octo runs in it, and Chat comes forward if Browser was in front. The
+  // view bar's own tab calls this too (setConversationBrowser).
+  const closeBrowserTab = useCallback(() => {
+    updateSurfaces(surfaceScope, closeConversationBrowser);
+    closeBrowserView();
+  }, [closeBrowserView, surfaceScope, updateSurfaces]);
   // Each preview tab shows its site's 📍 while that site has the person's location.
   useLocationSitesVersion();
   const hasResources = hasBrowserView || surfaces.files.length > 0 || surfaces.previews.length > 0;
@@ -894,6 +905,15 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     runs: runRecords,
     show: showBrowserForHumanInput,
   });
+  // The pause in Instafy's browser that still waits for this person, read
+  // from the chat's latest messages (whichever part of the chat is shown):
+  // after a reload, on another device or with the view closed, the chat
+  // still leads back to that page (useBrowserPauseTab, below).
+  const openPause = useMemo(
+    () => jobThread ? null : openBrowserPause(recentMessages, runRecords, currentUserId),
+    [currentUserId, jobThread, recentMessages, runRecords],
+  );
+  const openPauseRun = openPause ? runRecords.find((run) => run.id === openPause.runId) ?? null : null;
   useEffect(() => {
     if (conversationWorkspace && !jobThread && surfaces.activeId === "browser" && hasHiddenBrowserSession && !browserSessionOpen) {
       handleToggleBrowserSession();
@@ -909,78 +929,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }
     return conversations.find((conversation) => conversation.localId === activeConversationId) ?? null;
   }, [activeConversationId, conversations]);
-  // Engines the next message can run on instead of the runtime's own
-  // (FrontendTurnEngineContribution). Each engine's bridge reports what it
-  // offers this composer; the person's choice is for one message, never
-  // sticky, and is dropped with the chat, the space, or the engine's offer.
-  const [turnEngineOffers, setTurnEngineOffers] = useState<
-    Readonly<Record<string, FrontendTurnEngineComposerOffer>>
-  >({});
-  const [pendingTurnEngineId, setPendingTurnEngineId] = useState<string | null>(null);
-  const pendingTurnEngineIdRef = useRef<string | null>(pendingTurnEngineId);
-  pendingTurnEngineIdRef.current = pendingTurnEngineId;
-  const turnEngineOfferReporters = useMemo(
-    () =>
-      Object.fromEntries(
-        APPLICATION_FRONTEND_FEATURES.turnEngines.map((engine) => [
-          engine.id,
-          (offer: FrontendTurnEngineComposerOffer | null) => {
-            setTurnEngineOffers((current) => {
-              if (offer ? current[engine.id] === offer : !(engine.id in current)) {
-                return current;
-              }
-              const next = { ...current };
-              if (offer) {
-                next[engine.id] = offer;
-              } else {
-                delete next[engine.id];
-              }
-              return next;
-            });
-          },
-        ]),
-      ),
-    [],
-  );
-  const turnEngineComposerContext = useMemo<FrontendTurnEngineComposerContext>(
-    () => ({
-      projectId: activeProjectId ?? null,
-      threadKind: activeConversationEntry?.threadKind ?? null,
-      runtimeOptions: runtimeMenu.runtimeOptions,
-      fetchRuntimeStatus,
-      resolveControllerUrl: resolveTurnEngineControllerUrl,
-      startOnThisComputer: showDesktopRuntimeHelp,
-    }),
-    [activeConversationEntry?.threadKind, activeProjectId, runtimeMenu.runtimeOptions, showDesktopRuntimeHelp],
-  );
-  const pendingTurnEngineOffer = pendingTurnEngineId
-    ? turnEngineOffers[pendingTurnEngineId] ?? null
-    : null;
-  // While an engine is chosen, the draft is that engine's message: only the
-  // composer's own Send takes it there, and nothing else sends it, on its own
-  // or to a model (docs/Local-Engine-Turns.md 5.2).
-  const turnEngineChosen = pendingTurnEngineId !== null;
-  useEffect(() => {
-    setPendingTurnEngineId(null);
-  }, [activeConversationId, activeProjectId]);
-  useEffect(() => {
-    if (pendingTurnEngineId && !turnEngineOffers[pendingTurnEngineId]) {
-      setPendingTurnEngineId(null);
-    }
-  }, [pendingTurnEngineId, turnEngineOffers]);
-  const consumeTurnEngineChoice = useCallback((engineId: string) => {
-    setPendingTurnEngineId((current) => (current === engineId ? null : current));
-  }, []);
-  const turnEngineMenuRows = useMemo<ComposerTurnEngineRow[]>(
-    () =>
-      APPLICATION_FRONTEND_FEATURES.turnEngines.flatMap((engine) => {
-        const offer = turnEngineOffers[engine.id];
-        return offer
-          ? [{ id: engine.id, icon: offer.icon, ...offer.row, pending: pendingTurnEngineId === engine.id }]
-          : [];
-      }),
-    [pendingTurnEngineId, turnEngineOffers],
-  );
   const isAtLeastSmallViewport = useBreakpoint("sm");
   const { showComposerNavigationButton, touchLikeInput } = useStudioNavigationPosture();
   const compactBrowserViewport = !isAtLeastSmallViewport;
@@ -1195,6 +1143,26 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     setSharedBrowserActivated(true);
     setBrowserTransport("shared");
   }, [browserTransportScopeKey]);
+  // While the pause waits, the chat keeps its Browser tab, also where this
+  // device has no view saved. The press under the pause and that tab both
+  // bring Instafy's browser forward, where the pause is, never this device's
+  // own in its place, and send Octo nothing. The chat's own tabs pick through
+  // selectChatView; the conversation's view bar picks Browser through the
+  // chat's views (browserPicked).
+  const {
+    offersTab: pauseOffersBrowserTab,
+    open: openBrowserForPause,
+    select: selectChatView,
+  } = useBrowserPauseTab({
+    pause: openPause,
+    hasView: hasBrowserView,
+    viewStateHydrated: browserSessionStateHydrated,
+    viewClosed: browserViewClosed,
+    browserPicked: conversationWorkspace && !jobThread && surfaces.activeId === "browser" && !browserSessionOpen,
+    revealInstafyBrowser: revealSharedBrowserApproval,
+    selectView: handleBrowserSubtabChange,
+  });
+  const browserTabShown = hasBrowserView || pauseOffersBrowserTab;
   const resumeSharedBrowser = useCallback((runtimeId: string) => {
     revealSharedBrowserApproval();
     resumeBrowserSession(runtimeId);
@@ -1319,7 +1287,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, []);
   const { tabs: workspaceTabs, keepTabOpen, openPanelTab, openConversationTab, openJobThreadTab, requestUrlPush } = useWorkspaceTabs();
   const guardNavigation = useStudioGuardedNavigation();
-  const hasComposerViewNavigation = showComposerNavigationButton && (hasResources || (conversationWorkspace && workspaceTabs.some(tab => tab.workspaceOwner?.conversationId === activeConversationId)));
+  const hasComposerViewNavigation = showComposerNavigationButton && (hasResources || pauseOffersBrowserTab || (conversationWorkspace && workspaceTabs.some(tab => tab.workspaceOwner?.conversationId === activeConversationId)));
   const { keepComposerTabOpen, keepComposerTabOpenForEdit } = useChatComposerPreviewTab({
     conversationId: activeConversationId,
     inputValue,
@@ -2523,16 +2491,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             metadata,
           }
         : options;
-    // Only the composer's own Send of the draft it shows carries the engine
-    // chosen for the next message; every other caller passes its own words.
-    const composerTurnEngine = composerTurnEngineFor({
-      override,
-      automatic,
-      pendingEngineId: pendingTurnEngineIdRef.current,
-    });
     const submitted = await submitMessageRef.current(
       nextOverride,
-      composerTurnEngine ? { ...nextOptions, turnEngine: composerTurnEngine } : nextOptions,
+      // A restored stash is the composer's own draft, sent as an override to
+      // keep the recipients it was stashed with: the tray's images go with it.
+      restoredStash && restoredEnvelope ? { ...nextOptions, fromComposer: true } : nextOptions,
     );
     if (submitted && !automatic && pendingReplyContextRef.current === pendingReplyContext) {
       pendingReplyContextRef.current = null;
@@ -2682,32 +2645,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       conversationParticipants,
     });
   }, [conversationParticipants, mentionableUsers]);
-  // "Send again with <engine>" on a failed turn of a turn engine
-  // (docs/Local-Engine-Turns.md 5.6): its sender's words go back in the
-  // composer, above anything typed since, with that engine chosen for the
-  // next message. Nothing is sent; the person sends it themselves.
-  const refillComposerWithTurnEngine = useCallback(
-    ({ text, turnEngine }: { text: string; turnEngine: string }) => {
-      if (!activeConversationId) {
-        return;
-      }
-      const refilled = composerTextWithDraftRestored(text, latestInputValueRef.current ?? "");
-      if (refilled !== null) {
-        latestInputValueRef.current = refilled;
-        chatInputRef.current?.focusAfterValueSync();
-        onInputChange(activeConversationId, refilled, null);
-      }
-      if (turnEngineOffers[turnEngine]) {
-        setPendingTurnEngineId(turnEngine);
-      } else {
-        // The engine is no longer offered here: the words are back, and a
-        // Send would go out without it.
-        showStatus(TURN_ENGINE_UNAVAILABLE_NOTICE, "warning", 4500);
-      }
-      focusInput({ force: true });
-    },
-    [activeConversationId, focusInput, onInputChange, showStatus, turnEngineOffers],
-  );
   const runFailureRetryContextValue = useRunFailureRetryActions({
     messages,
     queuedSends: combinedChatSendQueue,
@@ -2723,12 +2660,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     resendBrowserRequest,
     showStatus,
     onConnectAi: openAiManager,
-    // A failed turn of a turn engine reads its sender's name to teammates.
+    // A failed turn of a turn engine reads its person's name to teammates,
+    // by its run or its prompt.
     humanLabelByUserId,
-    // Only where an engine is offered can its sender get their words back
-    // with it chosen; elsewhere (outside Desktop) the card offers nothing.
-    refillComposerWithTurnEngine:
-      Object.keys(turnEngineOffers).length > 0 ? refillComposerWithTurnEngine : undefined,
+    runs,
   });
 
   const scheduleSubmitMessage = () => {
@@ -2773,10 +2708,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     imageAttachmentCount: imageAttachments.length,
     inputValue,
     invokeSubmitMessage: invokeComposerPrimaryAction,
-    // A dictated turn is sent by itself, with its words as an override,
-    // which never carries an engine chosen for the next message: while one
-    // is, the words stay in the composer for the person's own Send.
-    manualSubmitOnly: Boolean(workerQuestionReply.active) || turnEngineChosen,
+    manualSubmitOnly: Boolean(workerQuestionReply.active),
     isAssistantTyping,
     latestInputValueRef,
     messages,
@@ -3271,12 +3203,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     humanPeerContext: conversationHumanPeerContext,
     // The rail's AIs, so a reply stamped with the viewer's own Octo id is that Octo.
     rosterAgents: conversationRosterAgents,
-    // A recent page or a targeted search result cannot tell us who authored
-    // the older conversation. Never fetch extra history for cosmetic layout.
-    historyComplete: Boolean(activeConversationEntry) &&
+    // The newest page decides. Older pages fill with hidden progress rows, and
+    // one that loads with another author switches the layout then (see the
+    // resolver), so neither more pages on the server nor an older page on its
+    // way takes part. A targeted search window or a job thread is not this
+    // chat's own transcript. Never fetch extra history for cosmetic layout.
+    historyLoaded: Boolean(activeConversationEntry) &&
       activeConversationEntry?.visibility != null &&
-      hasResolvedRecentHistory && !hasMoreRecentHistory &&
-      !isRecentHistoryLoading && !recentHistoryError &&
+      hasResolvedRecentHistory && !recentHistoryError &&
       !messageTargetActive && !jobThread,
     messages: recentMessages,
     runAgentIdentityByRunId,
@@ -3288,9 +3222,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     conversationHumanPeerContext,
     conversationRosterAgents,
     currentUserId,
-    hasMoreRecentHistory,
     hasResolvedRecentHistory,
-    isRecentHistoryLoading,
     jobThread,
     messageTargetActive,
     recentHistoryError,
@@ -3540,9 +3472,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     if (conversationWorkspace) {
       setConversationBrowser(surfaceScope, {
         available: hasBrowserView,
+        // No view yet, but a pause waits in Instafy's browser: selecting the
+        // tab opens that browser (useBrowserPauseTab).
+        offered: pauseOffersBrowserTab,
         attention: browserApprovalAttention,
         pageTitle: browserActivePageTitle,
         agentName: browserAgentActive ? browserAgentName : null,
+        close: closeBrowserTab,
       });
     }
   }, [
@@ -3550,8 +3486,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     browserAgentActive,
     browserAgentName,
     browserApprovalAttention,
+    closeBrowserTab,
     conversationWorkspace,
     hasBrowserView,
+    pauseOffersBrowserTab,
     setConversationBrowser,
     surfaceScope,
   ]);
@@ -3641,9 +3579,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     messages,
     agentDisplayName: hasMultipleTypingAgents ? null : typingAgentDisplayName,
   });
-  // A turn a turn engine runs words its own start (docs/Local-Engine-Turns.md
-  // 5.7), as its run or, until the page has that run, its prompt says, for
-  // whoever views it: it starts on its sender's computer, not a teammate's.
+  // A turn a turn engine runs words its own wait for a computer and its start
+  // (docs/Local-Engine-Turns.md 5.7, 11.14), as its run or, until the page has
+  // that run, its prompt says, for whoever views it: it waits for, and starts
+  // on, its person's computer, not a teammate's.
   const typingTurnEngineStartingLine = useMemo(
     () =>
       assistantTurnPending && !hasMultipleTypingAgents
@@ -3651,10 +3590,55 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             conversationMessages: messages,
             run: activeConversationRun,
             viewer: { currentUserId, nameOf: (userId) => humanLabelByUserId.get(userId) },
+            runtimes: runtimeStatuses,
           })
         : null,
-    [activeConversationRun, assistantTurnPending, currentUserId, hasMultipleTypingAgents, humanLabelByUserId, messages],
+    [
+      activeConversationRun,
+      assistantTurnPending,
+      currentUserId,
+      hasMultipleTypingAgents,
+      humanLabelByUserId,
+      messages,
+      runtimeStatuses,
+    ],
   );
+  // Under that line, while the turn waits and is the viewer's own: what makes
+  // it run, as its engine words it, such as starting this space here (11.14).
+  const waitingTurnEngine = useMemo(
+    () =>
+      assistantTurnPending && !hasMultipleTypingAgents
+        ? newestWaitingTurnEngine({
+            conversationMessages: messages,
+            run: activeConversationRun,
+            viewer: { currentUserId },
+          })
+        : null,
+    [activeConversationRun, assistantTurnPending, currentUserId, hasMultipleTypingAgents, messages],
+  );
+  const WaitingTurnNote = waitingTurnEngine?.owner?.isViewer
+    ? registeredTurnEngines().find((engine) => engine.id === waitingTurnEngine.engineId)?.WaitingNote ?? null
+    : null;
+  const spaceStartOnThisComputer = useStartSpaceOnThisComputer();
+  const startSpaceHere = spaceStartOnThisComputer.start;
+  const startWaitingTurnSpaceHere = useMemo(
+    () =>
+      spaceStartOnThisComputer.available && activeProjectId
+        ? () => void startSpaceHere(activeProjectId)
+        : null,
+    [activeProjectId, spaceStartOnThisComputer.available, startSpaceHere],
+  );
+  const typingStatusNote =
+    WaitingTurnNote && activeProjectId ? (
+      <WaitingTurnNote
+        projectId={activeProjectId}
+        runtimes={runtimeStatuses}
+        startOnThisComputer={startWaitingTurnSpaceHere}
+        starting={spaceStartOnThisComputer.starting}
+        resolveControllerUrl={resolveTurnEngineControllerUrl}
+        runMetadata={activeConversationRun?.metadata ?? null}
+      />
+    ) : null;
   const waitingActivityCopy = resolveAgentWaitingActivityCopy({
     displayNames: hasMultipleTypingAgents
       ? typingAgents.map((agent) => agent.displayName)
@@ -4111,14 +4095,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       inputValue,
       hasImageAttachments: imageAttachments.length > 0,
       resolvePromptAgentTargets,
-      turnEngineChosen,
     });
   }, [
     imageAttachments.length,
     inputValue,
     messages,
     resolvePromptAgentTargets,
-    turnEngineChosen,
   ]);
 
   const inputReplyToOcto = useMemo(() => {
@@ -4306,7 +4288,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     remoteHistoryPresenceResolved:
       remoteConversationHistoryResolved && !isInitialHistoryLoading && !initialHistoryError,
     runtimeControllerEnabled,
-    turnEngineChosen,
   });
   // Connect: one sheet (browse and confirm stages) shared by the composer
   // sub-view, the getting-started card and the custom skill import modal.
@@ -4558,12 +4539,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       if (!activeConversationId) {
         return;
       }
-      if (carriesTurnEngineClaim(payload.metadata)) {
-        // This queue keeps an item's full metadata in memory, and a message
-        // that claims a turn engine is for now only: it never waits here.
-        showStatus("This message can't wait in the queue. Send it again when this chat is free.", "warning", 4500);
-        return;
-      }
       const id =
         typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
           ? crypto.randomUUID()
@@ -4584,7 +4559,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       setChatSendQueue((previous) => [...previous, nextItem]);
       setChatSendQueueExpanded(false);
     },
-    [activeConversationId, showStatus],
+    [activeConversationId],
   );
 
   const removeChatSendQueueItem = useCallback(
@@ -4760,7 +4735,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     clearComposerAfterQueue,
     clearComposerIfUnchanged,
     clearPendingBrowserLaunchMode,
-    consumeTurnEngineChoice,
     createConversation,
     createOrgInvitation: createControllerOrgInvitationStrict,
     credentialsReady,
@@ -4820,7 +4794,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     skillSetupConversation,
     submitSendIntent,
     targetsOverlapActiveRuns,
-    turnEngineOffers,
   });
   submitMessageRef.current = submitMessage;
 
@@ -4836,6 +4809,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     runtimeId: resolvedBrowserRuntimeId,
     pageId: browserHandoffPage?.id ?? null,
   }), [runs, activeProjectId, activeConversationEntry?.controllerId, resolvedBrowserRuntimeId, browserHandoffPage?.id]);
+  // The runs a person's Stop ended, as the chat's rows show them: a pause one
+  // of them asked for is over, and Continue under its row is the way on.
+  // The chat's latest messages hold it, whichever part of the chat is shown.
+  const browserHumanInputStoppedRunIds = useMemo(() => runIdsEndedByStop(recentMessages), [recentMessages]);
   // The sites of the cards the person pressed in this chat: their OK for
   // each one in the chat's later browser turns. Only a press that went out
   // counts.
@@ -5219,6 +5196,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       markBrowserAutoStartDeclined(browserRequestIdentity);
     }
   }, [browserRequestIdentity, browserSessionOpen, browserSessionStateHydrated]);
+  // Nor while the person keeps its view closed: closed from the view bar with
+  // this chat off screen, or before a reload.
+  useEffect(() => {
+    if (browserSessionStateHydrated && browserViewClosed) markBrowserAutoStartDeclined(browserRequestIdentity);
+  }, [browserRequestIdentity, browserSessionStateHydrated, browserViewClosed]);
   const browserRunStatusRef = useRef<Map<string, string>>(new Map());
   useEffect(() => {
     const controllerId = activeConversationEntry?.controllerId ?? null;
@@ -5328,8 +5310,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       clearInputEditor?.();
       pendingReplyContextRef.current = null;
       setPendingBrowserLaunchMode(null);
-      // An engine chosen for the next message stays with no stash.
-      setPendingTurnEngineId(null);
       setRestoredMessageStash(null);
       showStatus("Draft stashed privately.", "success", 2500);
       focusInput();
@@ -5543,6 +5523,29 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       const profile = rosterAgent.agentId
         ? availableAgents.find((candidate) => candidate.id === rosterAgent.agentId) ?? null
         : null;
+      // An agent whose AI is a turn engine (docs/Local-Engine-Turns.md 11.3)
+      // has no model, effort or credential here: its owner's own engine runs
+      // its turns, on their computer, not on this space's machine.
+      const engineAi = profile ? turnEngineAgentAiOf(profile.provider) : null;
+      if (engineAi) {
+        return {
+          ...rosterAgent,
+          agentId: rosterAgent.agentId ?? null,
+          canEditProfile: true,
+          providerId: engineAi.engineId,
+          model: null,
+          modelLabel: null,
+          reasoningEffort: null,
+          runtime: null,
+          providerLabel: engineAi.agentAi.label,
+          aiLabel: engineAi.agentAi.label,
+          credentialId: null,
+          credentialLabel: null,
+          credentialKind: null,
+          credentialState: "default" as const,
+          subscriptionUsage: null,
+        };
+      }
       const providerRaw = (profile?.provider ?? "").trim().toLowerCase();
       const providerId: AiProviderId =
         !providerRaw || providerRaw === "assistant"
@@ -5965,7 +5968,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         onboardingInputLocked,
         sendingAttachment,
         inlineCompletionEnabled: readComposerInlineCompletionPreference(),
-        turnEnginePending: turnEngineChosen,
       })
     ) {
       setComposerInlineCompletion(null);
@@ -6009,18 +6011,30 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     inputValue,
     onboardingInputLocked,
     sendingAttachment,
-    turnEngineChosen,
   ]);
   onGithubImportSuccessRef.current = dismissGettingStarted;
 
   // Cancellation authority comes from controller job state, not a preview's
   // animation, activity timeout, command history, or lingering typing snapshot.
   const stopConversationId = activeConversationEntry?.controllerId ?? null;
+  const stopConversationRuns = useMemo(
+    () => Object.values(runs ?? {}).filter((run) => run.conversationId === stopConversationId),
+    [runs, stopConversationId],
+  );
   const stopTargets = useMemo(() => resolveChatRunStopTargets(
-    Object.values(runs ?? {}).filter((run) => run.conversationId === stopConversationId),
+    stopConversationRuns,
     messages,
     { getAgentDisplayName: (handle) => agentByHandle.get(handle)?.displayName },
-  ), [agentByHandle, messages, runs, stopConversationId]);
+  ), [agentByHandle, messages, stopConversationRuns]);
+  // The chat's turns someone stopped: their rows read "Stopped", from their
+  // run's record or the chat's notice, whichever comes first. None of them
+  // keeps Stop, as a turn or as a part of a message on its way.
+  const stoppedTurns = useMemo(
+    () => chatRunStopEndedIds(stopConversationRuns, messages),
+    [messages, stopConversationRuns],
+  );
+  // Who may stop: a writer of the space, in the chat itself. Never in a job
+  // thread's tab, which is not the chat.
   const canStopRuns = projectCapabilitiesResolved === true && canWriteProject === true
     && !projectAccessPending && Boolean(currentUserId) && !jobThread;
   // The newest message is between two of its parts, and the next goes on by
@@ -6032,6 +6046,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     handBackDue: browserHandBack.due,
     newestRow: displayedMessages[displayedMessages.length - 1],
     routedWaitingKeys: routedBrowserWaiting,
+    stopped: stoppedTurns,
   });
   const stopFollowOnTargets = useMemo(() => chatRunStopFollowOnTargets(stopTargets, messages), [messages, stopTargets]);
   const runStop = useChatRunStop({
@@ -6039,11 +6054,15 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     targets: stopTargets,
     between: stopBetweenParts,
     followOnTargets: stopFollowOnTargets,
+    stopped: stoppedTurns,
     canStop: canStopRuns,
     viewerUserId: currentUserId,
-    active: chatVisible && !jobThread,
+    // Stop is in the composer, which every view of the chat keeps (Chat, its
+    // Browser view, a page or a file in front): no view decides whether it
+    // is offered. The Browser view keeps Escape for the browser.
+    escapeStops: !browserVisible,
     escapeBlocked: Boolean(messageMenu || imageLightbox || invitePrompt || connectSheetOpen
-      || addMenuOpen || skillsImport.addSkillModalOpen || agentProfileModal || browserVisible),
+      || addMenuOpen || skillsImport.addSkillModalOpen || agentProfileModal),
   });
   const runStopNoticeContext = useChatRunStopContinuation({
     conversationId: stopConversationId,
@@ -6111,7 +6130,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     sharedBrowserSendBlocked: sharedBrowserSendBlocker !== null,
     submissionPending,
     totalQueuedCount,
-    turnEnginePending: pendingTurnEngineOffer !== null,
     voiceHoldActive,
     voiceInputListening,
     voiceInputStarting,
@@ -6128,11 +6146,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       return;
     }
     if (inputValue.trim().length === 0) {
-      return;
-    }
-    // While an engine is chosen for the next message the draft is its
-    // message: the person sends it, or drops the choice, themselves.
-    if (pendingTurnEngineIdRef.current !== null) {
       return;
     }
     void submitMessage(undefined, { allowWhileBusy: true });
@@ -6192,6 +6205,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
     return visibleJobMessages;
   }, [activeConversationId, messages, normalizedJobThread]);
+  // Which of the trace's replies name, for the viewer alone, the sign-in they
+  // ran on (docs/Local-Engine-Turns.md 11.20).
+  const showsSignInLineInTrace = useReplySignInLineGate(jobThreadMessages);
 
   // A plan job the controller ran again (a continued turn, a rate-limit
   // retry) ends with a quiet line to the run that stands for it.
@@ -6434,8 +6450,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               // The trace shows an assistant's header only where its gutter
               // face is gone. A turn engine's reply keeps it everywhere, for
               // the line under it that says whose own engine ran the turn
-              // (docs/Local-Engine-Turns.md 5.7); its face stays in the gutter.
-              const assistantHeaderEverywhere = showsAssistantHeader && showsTurnEngineSpeakerLine(messageMetadata);
+              // (docs/Local-Engine-Turns.md 5.7), and so does a reply that
+              // names the viewer's own sign-in it ran on (11.20); its face
+              // stays in the gutter.
+              const assistantHeaderEverywhere =
+                showsAssistantHeader &&
+                (showsTurnEngineSpeakerLine(messageMetadata) || showsSignInLineInTrace(messageMetadata));
               const assistantSpeakerIdentity = showsAssistantHeader ? (
                 <AssistantSpeakerIdentityLabel
                   handle={messageAgentIdentity?.handle ?? getDefaultAssistantHandle()}
@@ -6499,10 +6519,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
   const sitePreviewPanelId = conversationWorkspace ? "conversation-workspace-preview" : `${chatPanelId}-preview`;
   const resourceTabs: ConversationSurface[] = [
-    ...(hasBrowserView ? [{
+    ...(browserTabShown ? [{
       id: "browser", label: "Browser", panelId: browserPanelId, icon: <Globe className="h-3.5 w-3.5" />,
       ...browserViewTabDetails({ pageTitle: browserActivePageTitle, agentName: browserAgentActive ? browserAgentName : null }),
       attention: browserApprovalAttention ? <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800 dark:bg-amber-400/15 dark:text-amber-200" data-testid="shared-browser-approval-attention">Approve</span> : undefined,
+      onClose: closeBrowserTab,
     }] : []),
     ...surfaces.files.map(file => ({
       id: file.id, label: conversationFileLabel(file, surfaces.files), title: file.path,
@@ -6774,6 +6795,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               latestDisplayedMessageId={transcriptTailKey}
               latestDisplayedMessageEndsActiveTurn={transcriptTailEndsActiveTurn}
               typingStatusWraps={typingStatusIsRuntimeBusyNotice}
+              typingStatusNote={typingStatusNote}
               renderAssistantAvatar={renderAssistantAvatar}
             />
             {chatBrowserApprovalTarget && turnBrowserApproval.showFallback ? (
@@ -6798,6 +6820,19 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                     {row}
                   </ChatBubbleRow>
                 )}
+              />
+            ) : null}
+            {/* At the chat's own end, never under an earlier part of it shown around a message. */}
+            {openPause && !messageTargetActive ? (
+              <BrowserPauseRow
+                pause={openPause}
+                // Instafy's browser on screen, not this device's own in its place.
+                browserVisible={browserVisible && browserTransport === "shared"}
+                onOpen={openBrowserForPause}
+                // An avatar only when the row above is not the paused run's.
+                avatar={fallbackRowContinuesTail(displayedMessages[displayedMessages.length - 1], openPauseRun)
+                  ? ASSISTANT_AVATAR_GUTTER_PLACEHOLDER
+                  : renderAssistantAvatar(openPauseRun?.metadata ?? null)}
               />
             ) : null}
             {stoppedTurnNotice ? <StoppedTurnRow text={stoppedTurnNotice} /> : null}
@@ -6893,6 +6928,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                     currentUserId={currentUserId}
                     humanInputIdentityKey={browserHandoff.identityKey}
                     humanInputRunIds={browserHumanInputRunIds}
+                    humanInputStoppedRunIds={browserHumanInputStoppedRunIds}
+                    pausedPageId={openPause?.pageId ?? null}
                     onTakeOverAgent={browserHandoff.sharedJobWhileAgentHolds ? takeOverSharedBrowser : null}
                     onContinueAfterHumanInput={browserHandoff.continueSharedRun}
                     onPresenceChange={setSharedBrowserPresence}
@@ -6965,7 +7002,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         chatPanelId={chatPanelId}
         activeId={activeSurfaceId} resourceId={resourceId}
         split={splitSurfaces} wide={wideSurfaces} ratio={surfaces.ratio}
-        onSelect={handleBrowserSubtabChange}
+        onSelect={selectChatView}
         onSplitChange={split => updateSurfaces(surfaceScope, state => ({ ...state, split }))}
         onRatioChange={ratio => updateSurfaces(surfaceScope, state => ({ ...state, ratio }))}
         onRatioPreview={previewSurfaceRatio}
@@ -7011,14 +7048,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
       <CredentialsConnectModal {...gettingStartedConnectModalProps} />
 
-      {APPLICATION_FRONTEND_FEATURES.turnEngines.map((engine) => (
-        <engine.ComposerBridge
-          key={engine.id}
-          context={turnEngineComposerContext}
-          onOfferChange={turnEngineOfferReporters[engine.id]}
-        />
-      ))}
-
       <ChatComposerSurface
         scrollbarInset={chatVisible ? chatScrollbarWidth : 0}
         composerRunStopController={runStop}
@@ -7026,7 +7055,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         viewNavigation={hasComposerViewNavigation ? conversationWorkspace ? <ConversationWorkspaceViews placement="composer" /> : <ConversationSurfaceTabs
           presentation="composer" chatPanelId={chatPanelId} resources={resourceTabs}
           activeId={activeSurfaceId} resourceId={resourceId} split={false} wide={false} ratio={surfaces.ratio}
-          onSelect={handleBrowserSubtabChange} onSplitChange={split => updateSurfaces(surfaceScope, state => ({ ...state, split }))}
+          onSelect={selectChatView} onSplitChange={split => updateSurfaces(surfaceScope, state => ({ ...state, split }))}
         /> : null}
         overlayWidth={splitSurfaces ? `calc((1 - var(--conversation-resource-ratio, ${surfaces.ratio})) * 100%)` : undefined}
         aboveComposer={chatVisible && (hasNewMessages || (messageTargetActive && chatScrollHistoryVisit)) ? (
@@ -7048,16 +7077,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         accessChecking={!projectReadOnly && projectCapabilitiesResolved === false}
         pendingNewTab={pendingBrowserLaunchMode === "new_page"
           ? { onCancel: handleClearPendingNewBrowserSession }
-          : null}
-        pendingTurnEngine={pendingTurnEngineOffer
-          ? {
-              icon: pendingTurnEngineOffer.icon,
-              ...pendingTurnEngineOffer.token,
-              onCancel: () => {
-                setPendingTurnEngineId(null);
-                focusInput({ force: true });
-              },
-            }
           : null}
         composerOverlayRef={composerOverlayRef}
         composerAutoHidden={composerAutoHidden}
@@ -7163,17 +7182,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             canOpenProjectDeviceHandoff(activeProjectId, projectCapabilitiesResolved),
           inviteActionLabel: projectReadOnly ? "Open on another device" : "Invite or open elsewhere",
           pendingNewBrowser: pendingBrowserLaunchMode === "new_page",
-          turnEngineRows: turnEngineMenuRows,
-          onChooseTurnEngine: (engineId: string) => {
-            setPendingTurnEngineId(engineId);
-            focusInput({ force: true });
-          },
           onOpenBrowser: handleOpenBrowserFromLauncher,
           onOpenNewBrowser: handlePrepareNewBrowserSession,
           onOpenInvite: () => setAddMenuOpen(true),
           onImportGithubRepo: beginGithubImport,
           onSelectConnector: handleSelectConnector,
           onBrowseConnectors: openConnectBrowse,
+          onConnectAi: user ? openGettingStartedConnectModal : undefined,
           installedSkillNames: installedSkills.names,
           onInsertCommand: handleInsertSlashCommand,
           onQueueMessage: () => {

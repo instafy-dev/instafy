@@ -63,11 +63,12 @@ pub struct Case {
     #[serde(default)]
     pub history: Vec<JsonValue>,
     /// Whether Octo's turn for the message can search the web, as the job's grant lets it: the
-    /// routing input then says so, after the browser skill's routing section.
+    /// routing input then says so, above the browser skill's routing section.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub integrated_search: bool,
     /// Whether research that ends in a page searches first there too, on a runtime with
-    /// `INSTAFY_RESEARCH_PAGES_SEARCH_FIRST` on: the routing input then says so in a second line.
+    /// `INSTAFY_RESEARCH_PAGES_SEARCH_FIRST` on: the routing input then says so in a second line,
+    /// and reads the section without the words it puts in braces.
     /// Only with `integratedSearch`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub research_pages_search_first: bool,
@@ -314,6 +315,7 @@ fn case_job(case: &Case) -> LeaseJob {
         grants: Vec::new(),
         grant_token: None,
         engine: None,
+        claude_code_login_id: None,
     }
 }
 
@@ -774,6 +776,18 @@ mod tests {
     const SHIPPED_BROWSER_SKILL: &str =
         include_str!("../../assets/instafy/.agents/skills/instafy-browser-automation/SKILL.md");
 
+    /// The words a skill's routing section puts in braces, in order.
+    fn marked_words(skill: &str) -> Vec<&str> {
+        let (_, section) = skill
+            .split_once("\n## Routing preflight\n")
+            .expect("the routing section");
+        section
+            .split('{')
+            .skip(1)
+            .map(|rest| rest.split_once('}').expect("a closing brace").0)
+            .collect()
+    }
+
     fn shipped() -> Vec<Case> {
         parse_cases(SHIPPED_CASES).expect("the shipped case file parses")
     }
@@ -1195,7 +1209,7 @@ mod tests {
             assert!(input.browser_routes_offered, "{}", case.id);
             assert!(input.prompt.contains(line), "{}: {}", case.id, input.prompt);
             assert!(input.prompt.contains(
-                "A routed browser turn sees only the person's words, this chat's browser turns and your `summary`: name the items, place or site this chat names (by name; a page a reply here linked, by address) and what to find."
+                "A routed browser turn sees only the person's words, this chat's browser turns and your `summary`: name the items, place or site this chat names (by name; a page a reply here linked, by address, whatever they call it) and what to find."
             ));
             assert_eq!(
                 input.history_metrics["includedTurns"],
@@ -1275,11 +1289,12 @@ mod tests {
     /// received there, both `browser_then_build`. "Add each laptop's warranty from its own page."
     /// went `direct`, its reason that the building turn would read the pages; that turn, which
     /// changes files and opens no browser, asked the person to send them. Its input now reads that
-    /// a change that needs what a web page says starts in the browser, and that the building
-    /// turn's own reads end in words. After a page whose metro route was not confirmed, a section
-    /// the person stopped and a tip they stopped and undid, "keep going" read them as "the
-    /// unfinished page work" and stayed `direct`: its input now reads the chat up to the page and
-    /// nothing the person took back.
+    /// a change that needs what a web page says starts in the browser, and nothing that says a
+    /// building turn reads first and opens the browser itself: a change's building turn can't, and
+    /// a change that needed each maker's page went `direct` again for it (a local test, Nov 20).
+    /// After a page whose metro route was not confirmed, a section the person stopped and a tip
+    /// they stopped and undid, "keep going" read them as "the unfinished page work" and stayed
+    /// `direct`: its input now reads the chat up to the page and nothing the person took back.
     #[test]
     fn a_change_that_needs_a_page_and_keep_going_after_two_stops_read_their_lines() {
         let cases = shipped();
@@ -1290,12 +1305,17 @@ mod tests {
         let input = routing_input(&warranty, workspace.path()).unwrap();
         assert!(input.browser_routes_offered);
         for line in [
-            "it carries that on. So is a change that needs what a web page says.\n- Stay `direct` (`required`) for a map,",
+            "it carries that on. So is a change that needs what a web page says.\n- Stay `direct` (`required`) for a map (its research too),",
             "the building turn reads it and answers with a card naming it,",
-            "the building turn reads first, opening the browser itself if a page needs it.",
+            "an order's own status or items, a form or planner).\n- `browser`:",
         ] {
             assert!(input.prompt.contains(line), "{line}: {}", input.prompt);
         }
+        assert!(
+            !input.prompt.contains("opening the browser itself"),
+            "{}",
+            input.prompt
+        );
         // Both requests and their replies, the two requests sent on to the browser and the two
         // hand-backs' words left out.
         assert_eq!(input.history_metrics["includedTurns"], json!(7));
@@ -1380,7 +1400,7 @@ mod tests {
         assert!(input.browser_routes_offered);
         assert!(
             input.prompt.contains(
-                "- Stay `direct` (`required`) for a map, for a change in the person's own words to a page or map here (a note, a name, a color),"
+                "- Stay `direct` (`required`) for a map (its research too), for a change in the person's own words to a page or map here (a note, a name, a color),"
             ),
             "{}",
             input.prompt
@@ -1490,16 +1510,20 @@ mod tests {
     /// routing alone (a skill's other sections, a browser turn's run text, a section only a turn
     /// reads) keeps both hashes. A change that means to move routes updates them, and its pull
     /// request carries the routing check's table. A message whose turn can search the web shares
-    /// a start of its own: the same, with the one line that says so after the browser skill's
-    /// routing section, and one on a runtime where research that ends in a page searches first
-    /// has the next line too. The space's pages, which differ from chat to chat, come after it.
+    /// a start of its own: the same, with the line that says so above the browser skill's
+    /// routing section and, after it, the line that says research that ends in a page doesn't
+    /// search first. On a runtime where such research searches first, that second line says so
+    /// instead, the section is read without the words it puts in braces (those that hold only
+    /// until then), and `browser_then_build`'s own line stops at the build. Without search the
+    /// start is byte for byte what it was before the section had braces: its hash is the same.
+    /// The space's pages, which differ from chat to chat, come after it.
     #[test]
     fn the_routing_input_is_byte_identical_to_its_pinned_hashes() {
         use sha2::{Digest, Sha256};
         const SHARED_START_SHA256: &str =
-            "339b24c9e853e9c39f8d08098623168f123fce4ccfc5b303e66fd9e63a1e1aca";
+            "ae070fe68e8531847ddd9cfc92b81b3f6ceec61d8795c71d78a21508badc7885";
         const CASE_PROMPTS_SHA256: &str =
-            "20907c67c5846a082e35e8c3b6e268d770f8e00e5988e81a6f8b121923b87a38";
+            "f63a858d8d2b4e431aefe03d88cae17230402a16e2e7ef1d08c73333971ba61c";
         const COUNTS_LINE: &str = "History projection metadata (counts only):\n";
         let digest = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
         let without_counts = |prompt: &str| match prompt.split_once(COUNTS_LINE) {
@@ -1529,7 +1553,7 @@ mod tests {
         assert_eq!(
             starts.len(),
             3,
-            "three starts: without search, with it, and with research pages searching first"
+            "three starts: without search, with it, and with research pages searching first too"
         );
         let cases = shipped();
         let start_where = |searching: bool, pages_first: bool| {
@@ -1557,29 +1581,68 @@ mod tests {
         let start = start_where(false, false);
         let search_start = start_where(true, false);
         let pages_start = start_where(true, true);
-        // The one line is all that tells the first two apart, and the next one the last two.
+        // Two lines are all that tell the first two apart: that Octo can search the web, and
+        // that research that ends in a page doesn't search first, a paragraph of their own
+        // above the browser skill's section. The last two differ in the second line, which says
+        // such research searches first or that it doesn't, and in what follows from it: where
+        // it does, the words the section puts in braces are left out, and `browser_then_build`'s
+        // own line stops at the build.
+        let lines = format!(
+            "\n{}{}",
+            super::super::ROUTING_SEARCH_FACT,
+            super::super::ROUTING_NO_SEARCH_FIRST_FACT
+        );
+        assert_eq!(search_start.matches(&lines).count(), 1);
         assert_eq!(
             search_start
                 .matches(super::super::ROUTING_SEARCH_FACT)
                 .count(),
             1
         );
-        assert_eq!(
-            search_start.replacen(super::super::ROUTING_SEARCH_FACT, "", 1),
-            start
-        );
+        assert_eq!(search_start.replacen(&lines, "", 1), start);
         assert_eq!(
             pages_start
                 .matches(super::super::ROUTING_SEARCH_FIRST_FACT)
                 .count(),
             1
         );
+        let marked = marked_words(SHIPPED_BROWSER_SKILL);
         assert_eq!(
-            pages_start.replacen(super::super::ROUTING_SEARCH_FIRST_FACT, "", 1),
-            search_start
+            marked,
+            [
+                " when it searches first",
+                " So is research that ends in a page (a comparison, prices, a route; not a map), unless it searches first (in Octo's own turn: the browser can't).",
+            ]
         );
+        let mut without = search_start.replacen(
+            super::super::ROUTING_NO_SEARCH_FIRST_FACT,
+            super::super::ROUTING_SEARCH_FIRST_FACT,
+            1,
+        );
+        for words in &marked {
+            assert_eq!(search_start.matches(words).count(), 1, "{words}");
+            assert_eq!(start.matches(words).count(), 1, "{words}");
+            assert!(!pages_start.contains(words), "{words}");
+            without = without.replacen(words, "", 1);
+        }
+        assert_eq!(
+            without.replacen(
+                "- `browser_then_build`: the same, then a build from what it found.\n",
+                "- `browser_then_build`: the same, then a build.\n",
+                1
+            ),
+            pages_start
+        );
+        for start in [start, search_start, pages_start] {
+            assert!(!start.contains(['{', '}']), "no brace is read");
+        }
+        assert!(pages_start.contains(
+            ", or that ends in a page, stays `direct` unless the message names the browser,"
+        ));
         assert!(!start.contains(super::super::ROUTING_SEARCH_FACT));
+        assert!(!start.contains(super::super::ROUTING_NO_SEARCH_FIRST_FACT));
         assert!(!search_start.contains(super::super::ROUTING_SEARCH_FIRST_FACT));
+        assert!(!pages_start.contains(super::super::ROUTING_NO_SEARCH_FIRST_FACT));
         let mut prompts = String::new();
         let mut each = String::new();
         for (id, input) in &inputs {
@@ -1698,40 +1761,54 @@ mod tests {
         );
     }
 
-    /// Every rule of the browser skill's routing section has a case on a subject of its own, so
-    /// a rule that holds only for the recorded tests' subjects shows: the recorded tests sent
-    /// every earlier case about the same few places, products and sites. The cases from
-    /// `news-today` on are these, each with the route its rule gives, and each case's routing
-    /// input reads that rule. Eight of them are lookups that a search for fresh information
-    /// changes: news, a recent result and opening hours answered in a reply, news put on a page
-    /// and a comparison page (both `browser_then_build` when Octo can't search the web), a trip
-    /// on a map, an order in the person's own account and a site opened in the browser. Where
-    /// two rules could both be read as a case's, the case says which one decides: a note in the
-    /// person's own words, and a place added to a map, after replies that said something wasn't
-    /// found. Those sent where Octo can search the web for the message have one line saying so
-    /// in their routing input, and a second where research that ends in a page searches first:
-    /// news and a comparison put on a page stay `direct` only with both, a page that needs prices
-    /// for dates or a route still browses first, an order in the person's own account is still
-    /// the browser's, and news answered in a reply and a hotel for dates nobody named stay
-    /// `direct`, while hotels for dates nobody named put on a page browse first unless research
-    /// that ends in a page searches first. A question about a shop's policy beside an order number
-    /// stays `direct`, with search or without, while that order's own status is the browser's, a
-    /// reply's article opened in the browser goes by its address, and a change to another chat's
-    /// page, which the routing input's pages name, stays `direct` with no change.
+    /// Every rule of the browser skill's routing section has a case on a subject of its own, so a
+    /// rule that holds only for the recorded tests' subjects shows: the recorded tests sent every
+    /// earlier case about the same few places, products and sites. The cases from `news-today` on
+    /// are these, each with the route its rule gives, and each case's routing input reads that
+    /// rule. Eight of them are lookups that a search for fresh information changes: news, a recent
+    /// result and opening hours answered in a reply, news put on a page and a comparison page (both
+    /// `browser_then_build` when Octo can't search the web), a trip on a map, an order in the
+    /// person's own account and a site opened in the browser. Where two rules could both be read as
+    /// a case's, the case says which one decides: a note in the person's own words, and a place
+    /// added to a map, after replies that said something wasn't found. Those sent where Octo can
+    /// search the web for the message have one line saying so in their routing input, and a second
+    /// saying whether research that ends in a page searches first: news put on a page, a comparison
+    /// page and a page of places stay `direct` only where it does, browsing first where it doesn't
+    /// and without search, a trip, a trip with the suggested hotels' prices for the person's dates
+    /// and events put on a map stay `direct` where it does, as a map does where it doesn't and
+    /// without search, while a map of what a site the person names in the browser says goes to the
+    /// browser first with search or without (the line that keeps a map's research with it is not
+    /// about a site to use), a page that needs prices for dates or a route still browses first
+    /// where it does, as a site must be used first (that rule's, not the one for research that
+    /// ends in a page), an order in the person's own account is still the
+    /// browser's, and news answered in a reply and a hotel for dates nobody named stay `direct`,
+    /// while hotels for dates nobody named put on a page browse first unless research that ends in
+    /// a page searches first. A question about a shop's policy beside an order number stays
+    /// `direct`, with search or without, while that order's own status is the browser's, a page a
+    /// reply linked, opened in the browser, goes by its address whatever the person calls it, also
+    /// where the reply linked no article, and a change to another chat's page, which the routing
+    /// input's pages name, stays `direct` with no change.
     #[test]
     fn every_rule_of_the_routing_section_has_a_case_on_a_subject_of_its_own() {
         let cases = shipped();
         let workspace = tempdir().unwrap();
         prepare_workspace(workspace.path()).unwrap();
-        let section = SHIPPED_BROWSER_SKILL
+        // The section as the routing step reads it: where research that ends in a page doesn't
+        // search first (and without search), and where it does.
+        let written = SHIPPED_BROWSER_SKILL
             .split_once("\n## Routing preflight\n")
             .map(|(_, section)| section)
             .expect("the routing section");
+        let section = super::super::browser_routing_section_for_search_state(written, false);
+        let searching_first = super::super::browser_routing_section_for_search_state(written, true);
         let rules: &[(&str, &str, &[&str])] = &[
             (
-                "name the items, place or site this chat names (by name; a page a reply here linked, by address)",
+                "name the items, place or site this chat names (by name; a page a reply here linked, by address, whatever they call it)",
                 "browser",
-                &["news-then-open-the-article"],
+                &[
+                    "news-then-open-the-article",
+                    "news-two-links-then-open-the-article",
+                ],
             ),
             (
                 "- Research whose answer is a reply (facts, a price, opening hours, reviews, a rule or policy, even beside an order number or email;",
@@ -1752,18 +1829,24 @@ mod tests {
                 &["hotel-for-dates-nobody-named-searching"],
             ),
             (
-                "or that ends in a page when it searches first, stays `direct`",
+                "or that ends in a page, stays `direct`",
                 "direct",
                 &[
                     "news-then-page-searching",
                     "comparison-page-searching",
                     "comparison-page-watches-searching",
+                    "page-of-places-searching",
                 ],
             ),
             (
                 "unless the message names the browser, it carries on this chat's browser work or a site must be used first (availability at a place named, a sign-in or their account, an order's own status or items, a form or planner)",
                 "browser",
                 &["order-status-beside-an-order-number"],
+            ),
+            (
+                "or a site must be used first (availability at a place named, a sign-in or their account, an order's own status or items, a form or planner)",
+                "browser_then_build",
+                &["hotels-for-dates-page-searching", "route-page-searching"],
             ),
             (
                 "the person names Instafy's browser (\"in your browser\")",
@@ -1788,18 +1871,23 @@ mod tests {
             (
                 "- `browser_then_build`: the same, then Octo makes or changes something here",
                 "browser_then_build",
-                &["browser-named-then-page"],
+                &[
+                    "browser-named-then-page",
+                    "map-from-a-site-in-the-browser",
+                    "map-from-a-site-in-the-browser-searching",
+                ],
             ),
             (
-                "So is research that ends in a page (a comparison, prices, a route), from the first message.",
+                "So is research that ends in a page (a comparison, prices, a route; not a map), unless it searches first (in Octo's own turn: the browser can't).",
                 "browser_then_build",
                 &[
                     "comparison-page-watches",
                     "news-then-page",
-                    "hotels-for-dates-page-searching",
-                    "route-page-searching",
                     "news-then-page-searching-pages-browse-first",
                     "hotels-for-dates-nobody-named-page-searching",
+                    "page-of-places",
+                    "comparison-page-watches-searching-pages-browse-first",
+                    "hotels-for-dates-page-searching-pages-browse-first",
                 ],
             ),
             (
@@ -1827,9 +1915,16 @@ mod tests {
                 &["change-needs-each-makers-page"],
             ),
             (
-                "- Stay `direct` (`required`) for a map,",
+                "- Stay `direct` (`required`) for a map (its research too),",
                 "direct",
-                &["trip-on-a-map", "sight-a-map-did-not-find-on-a-day"],
+                &[
+                    "trip-on-a-map",
+                    "sight-a-map-did-not-find-on-a-day",
+                    "trip-on-a-map-searching",
+                    "trip-map-with-hotel-prices-searching",
+                    "events-this-weekend-on-a-map-searching",
+                    "trip-on-a-map-searching-pages-browse-first",
+                ],
             ),
             (
                 "for a change in the person's own words to a page or map here (a note, a name, a color)",
@@ -1851,7 +1946,7 @@ mod tests {
                 &["change-to-another-chats-page"],
             ),
             (
-                "when the site runs in this space (a preview card)",
+                "when the site runs here (a preview card)",
                 "direct",
                 &["site-runs-in-this-space"],
             ),
@@ -1872,18 +1967,31 @@ mod tests {
             ),
         ];
         let mut covered = HashSet::new();
+        const SECTION_OPENS: &str = "\nFocused browser routing skill snapshot:\n";
         for (rule, route, ids) in rules {
-            assert!(section.contains(rule), "the section says: {rule}");
+            assert!(
+                section.contains(rule) || searching_first.contains(rule),
+                "the section says: {rule}"
+            );
             for id in *ids {
                 let case = case(&cases, id);
                 assert_eq!(&case.expect.route, route, "{id}");
                 let input = routing_input(&case, workspace.path()).unwrap();
                 assert!(input.browser_routes_offered, "{id}");
                 assert!(input.prompt.contains(rule), "{id} reads: {rule}");
+                // Each case reads the section for its own search state, whole, and no brace.
+                let read = if case.research_pages_search_first {
+                    &searching_first
+                } else {
+                    &section
+                };
+                assert!(input.prompt.contains(read.trim_end()), "{id}");
+                assert!(!input.shared_start.contains(['{', '}']), "{id}");
                 // Whether Octo can search the web for the message is one line of the routing
-                // input, after the section, there exactly when the case says so, and whether
-                // research that ends in a page searches first is the line after it.
-                let fact = format!("```\n{}", super::super::ROUTING_SEARCH_FACT);
+                // input, above the section, there exactly when the case says so, and whether
+                // research that ends in a page searches first is the line after it, which says
+                // that it does or that it doesn't.
+                let fact = format!("```\n\n{}", super::super::ROUTING_SEARCH_FACT);
                 assert_eq!(input.prompt.contains(&fact), case.integrated_search, "{id}");
                 assert_eq!(
                     input
@@ -1894,7 +2002,7 @@ mod tests {
                     "{id}"
                 );
                 let both = format!(
-                    "```\n{}{}",
+                    "```\n\n{}{}{SECTION_OPENS}",
                     super::super::ROUTING_SEARCH_FACT,
                     super::super::ROUTING_SEARCH_FIRST_FACT
                 );
@@ -1911,13 +2019,85 @@ mod tests {
                     usize::from(case.research_pages_search_first),
                     "{id}"
                 );
+                let not_first = case.integrated_search && !case.research_pages_search_first;
+                let alone = format!(
+                    "```\n\n{}{}{SECTION_OPENS}",
+                    super::super::ROUTING_SEARCH_FACT,
+                    super::super::ROUTING_NO_SEARCH_FIRST_FACT
+                );
+                assert_eq!(input.prompt.contains(&alone), not_first, "{id}");
+                assert_eq!(
+                    input
+                        .prompt
+                        .matches(super::super::ROUTING_NO_SEARCH_FIRST_FACT)
+                        .count(),
+                    usize::from(not_first),
+                    "{id}"
+                );
                 covered.insert(case.id);
             }
         }
-        // Each case that can search has a twin rule on the same kind of message without it: news
-        // and a comparison put on a page browse first unless Octo can search the web and
-        // research that ends in a page searches first. Two of them are word for word the same
-        // message, with one line of the routing input more.
+        // Research that ends in a page stays `direct` where it searches first and browses first
+        // where it doesn't: a case filed under either sentence has the line that says research
+        // that ends in a page searches first exactly when that sentence says so. The line that
+        // Octo can search the web is not it: the line after it then says such research doesn't.
+        // Each state reads its own sentence and not the other's: where such research searches
+        // first, that it stays `direct`, said plainly, and nothing of browsing first; in the two
+        // other states, both sentences with their conditions, as before.
+        assert!(
+            !searching_first.contains("searches first"),
+            "{searching_first}"
+        );
+        assert!(section.contains("or that ends in a page when it searches first, stays `direct`"));
+        for (sentence, searches_first) in [
+            ("or that ends in a page, stays `direct`", true),
+            (
+                "So is research that ends in a page (a comparison, prices, a route; not a map), unless it searches first (in Octo's own turn: the browser can't).",
+                false,
+            ),
+        ] {
+            let (_, _, ids) = rules
+                .iter()
+                .find(|(rule, ..)| *rule == sentence)
+                .expect(sentence);
+            assert_eq!(searching_first.contains(sentence), searches_first);
+            assert_eq!(section.contains(sentence), !searches_first);
+            for id in *ids {
+                assert_eq!(
+                    case(&cases, id).research_pages_search_first,
+                    searches_first,
+                    "{id} is filed under: {sentence}"
+                );
+            }
+        }
+        // The route's own line follows the same state: where such research searches first it
+        // stops at the build, and everywhere else it is as it was.
+        for case in &cases {
+            let input = routing_input(case, workspace.path()).unwrap();
+            assert_eq!(
+                input
+                    .shared_start
+                    .contains("- `browser_then_build`: the same, then a build.\n"),
+                case.research_pages_search_first,
+                "{}",
+                case.id
+            );
+            assert_eq!(
+                input.shared_start.contains(
+                    "- `browser_then_build`: the same, then a build from what it found.\n"
+                ),
+                !case.research_pages_search_first,
+                "{}",
+                case.id
+            );
+        }
+        // Each case that can search has a twin rule on the same kind of message without it: news,
+        // a comparison and a page of places put on a page browse first unless Octo can search the
+        // web and research that ends in a page searches first. Five of them are word for word the
+        // same message, with only the search lines of the routing input between them: a
+        // comparison page and a page that needs prices for dates at hotels the person named
+        // browse first where research that ends in a page doesn't search first, the second also
+        // where it does, as a site must be used first.
         for (searching, without) in [
             ("news-then-page-searching", "news-then-page"),
             ("comparison-page-searching", "comparison-page-watches"),
@@ -1928,6 +2108,15 @@ mod tests {
             (
                 "news-then-page-searching",
                 "news-then-page-searching-pages-browse-first",
+            ),
+            ("page-of-places-searching", "page-of-places"),
+            (
+                "comparison-page-watches-searching",
+                "comparison-page-watches-searching-pages-browse-first",
+            ),
+            (
+                "hotels-for-dates-page-searching",
+                "hotels-for-dates-page-searching-pages-browse-first",
             ),
         ] {
             let (searching, without) = (case(&cases, searching), case(&cases, without));
@@ -1947,8 +2136,56 @@ mod tests {
                 "policy-beside-an-order-number-searching",
                 "policy-beside-an-order-number",
             ),
+            ("page-of-places-searching", "page-of-places"),
+            (
+                "comparison-page-watches-searching",
+                "comparison-page-watches-searching-pages-browse-first",
+            ),
+            (
+                "hotels-for-dates-page-searching",
+                "hotels-for-dates-page-searching-pages-browse-first",
+            ),
+            (
+                "trip-on-a-map-searching",
+                "trip-on-a-map-searching-pages-browse-first",
+            ),
+            (
+                "map-from-a-site-in-the-browser-searching",
+                "map-from-a-site-in-the-browser",
+            ),
         ] {
             assert_eq!(case(&cases, one).message, case(&cases, other).message);
+        }
+        // A map stays `direct` (`required`) in every search state, where research that ends in a
+        // page searches first, where it doesn't and without search: its research is the map's
+        // own, a trip's, the prices of the hotels it suggests for the person's dates and the
+        // events it puts on it, and Instafy's browser can't search. Where such research searches
+        // first, trips and events put on a map went to the browser first (a local test, Nov 20).
+        let trip = case(&cases, "trip-on-a-map");
+        assert!(!trip.integrated_search);
+        for (id, pages_first) in [
+            ("trip-on-a-map-searching", true),
+            ("trip-map-with-hotel-prices-searching", true),
+            ("events-this-weekend-on-a-map-searching", true),
+            ("trip-on-a-map-searching-pages-browse-first", false),
+        ] {
+            let map = case(&cases, id);
+            assert!(map.integrated_search, "{id}");
+            assert_eq!(map.research_pages_search_first, pages_first, "{id}");
+            assert_eq!(map.expected(), trip.expected(), "{id}");
+            assert_eq!(map.expected(), "direct (change: required)", "{id}");
+        }
+        // Where the person names the browser for a site's own words, a map of them goes to the
+        // browser first, with search as without it: the line that keeps a map's research with it
+        // doesn't reach a site to use.
+        for (id, searching) in [
+            ("map-from-a-site-in-the-browser", false),
+            ("map-from-a-site-in-the-browser-searching", true),
+        ] {
+            let map = case(&cases, id);
+            assert_eq!(map.integrated_search, searching, "{id}");
+            assert_eq!(map.research_pages_search_first, searching, "{id}");
+            assert_eq!(map.expected(), "browser_then_build", "{id}");
         }
         // A question about a shop's policy beside an order number stays with Octo whether or not
         // it can search the web for the message: the twins differ only in that line.
@@ -1999,6 +2236,37 @@ mod tests {
         assert!(article.answered_by(&read_answer(&answer, &article, &input)));
         answer["summary"] = json!("Open the Reuters article about Philips.");
         assert!(!article.answered_by(&read_answer(&answer, &article, &input)));
+        // So does one whose reply linked no article, only the company's newsroom its news came
+        // from and a share-price page, though the person calls it an article: the routing input
+        // holds both addresses, and a summary that names the page, not its address, fails. Told
+        // only "by address", such a summary named "the article linked in this chat", and its
+        // browser turn opened the company's home page (a local test, Nov 19), so the section
+        // says "whatever they call it".
+        let two_links = case(&cases, "news-two-links-then-open-the-article");
+        let newsroom = &two_links.expect.summary_names[0];
+        let input = routing_input(&two_links, workspace.path()).unwrap();
+        for address in [
+            newsroom.as_str(),
+            "https://finance.yahoo.com/quote/ERIC-B.ST/",
+        ] {
+            assert!(
+                input.prompt.contains(address),
+                "{address}: {}",
+                input.prompt
+            );
+        }
+        assert!(
+            !two_links.history[1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("article")
+        );
+        answer["summary"] = json!(format!(
+            "Open {newsroom} and summarise today's story there."
+        ));
+        assert!(two_links.answered_by(&read_answer(&answer, &two_links, &input)));
+        answer["summary"] = json!("Open the Ericsson article linked in this chat in the browser.");
+        assert!(!two_links.answered_by(&read_answer(&answer, &two_links, &input)));
         // The cases from `news-today` on are exactly these, and none is about a subject an
         // earlier case is about.
         let first = cases
