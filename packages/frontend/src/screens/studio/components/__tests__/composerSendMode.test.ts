@@ -102,7 +102,7 @@ describe("resolveComposerPrimaryActionMode", () => {
     ).toBe("send");
   });
 
-  it("sends a message that also names an idle agent, which then starts at once", () => {
+  it("sends a message that also names an idle agent", () => {
     // "@clara …, @codey …" while @codey works: a steer would hand @clara's
     // part to @codey's turn.
     expect(
@@ -137,8 +137,8 @@ describe("messageWaitsForBusyAgents", () => {
     });
 
   it("sends a message that names an idle agent beside a busy one", () => {
-    // "@clara …, @claudy …" while @claudy works: @clara starts now, and the
-    // controller has @claudy's part wait for @claudy's turn.
+    // "@clara …, @claudy …" while @claudy works: the message goes out, and
+    // the controller has @claudy's part wait for @claudy's turn.
     expect(waits(["clara", "claudy"], ["claudy"])).toBe(false);
     expect(waits(["clara"], ["claudy"])).toBe(false);
   });

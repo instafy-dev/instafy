@@ -1982,9 +1982,9 @@ enum QueuedMessageFate {
 ///   turn of its person's;
 /// - otherwise it waits behind a message ahead that holds an agent it names,
 ///   aside when only its own person's message does;
-/// - otherwise it goes out when an agent it names is idle. The idle agents
-///   start at once, and dispatch makes each busy agent's turn wait for the
-///   turns that agent already has (crate::message_turns::waits_for_busy_agents,
+/// - otherwise it goes out when an agent it names is idle, and dispatch makes
+///   each busy agent's turn wait for the turns that agent already has
+///   (crate::message_turns::waits_for_busy_agents,
 ///   docs/Local-Engine-Turns.md 11.22, D61);
 /// - and it waits while every agent it names is busy.
 fn queued_message_fate(
@@ -2251,7 +2251,7 @@ mod tests {
             queued_message_fate(&targets(names), &busy, held, |_: &str| false, parked)
         };
 
-        // "@clara …, @claudy …" while @claudy works: @clara starts now (D61).
+        // "@clara …, @claudy …" while @claudy works: the message goes out (D61).
         assert_eq!(
             fate(&["clara", "claudy"], &none, &nothing_parked),
             QueuedMessageFate::GoesOut

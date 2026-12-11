@@ -32,15 +32,17 @@
 //! A message that names a busy agent waits the same way (11.22, D61). A send
 //! that expects its agents idle goes out when one of the agents it names is
 //! idle ([`waits_for_busy_agents`]): each busy agent's turn waits, queued,
-//! for that agent's turns in the conversation, so the idle agents start at
-//! once and one agent never runs two turns at once.
+//! for that agent's turns in the conversation and never runs beside them,
+//! and the idle agents need not wait for them. Its lease reads again which
+//! session or thread it resumes ([`resume_after_waiting`]): the turns it
+//! waited for save theirs only as they end.
 
 use std::collections::{HashMap, HashSet};
 
 use axum::http::StatusCode;
 use axum::Json;
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
-use tokio_postgres::Transaction;
+use tokio_postgres::{Row, Transaction};
 use uuid::Uuid;
 
 use crate::{internal_error, ApiError};
@@ -406,9 +408,9 @@ pub(crate) enum BusyAgents {
 ///   first would take that agent's turn ahead of it, and when any is busy and
 ///   the send must not wait for one (`BusyAgents::Refuse`);
 /// - otherwise the turns each busy agent it names waits for, all of those
-///   under its handle, the chat's lane for it, so the idle agents start at
-///   once while a busy one's turn starts after the turns it already has,
-///   never beside them. Empty when none of them is busy.
+///   under its handle, the chat's lane for it, so a busy agent's turn starts
+///   after the turns it already has, never beside them, and an idle one's
+///   does not wait for them. Empty when none of them is busy.
 pub(crate) fn waits_for_busy_agents(
     requested: &[String],
     busy: &HashMap<String, Vec<BusyTurn>>,
@@ -433,8 +435,8 @@ pub(crate) fn waits_for_busy_agents(
 }
 
 /// Records that `job_id`'s turn waits for those of `earlier_job_ids`, in
-/// the dispatch transaction that queued them all, so no lease sees the later
-/// job before it waits.
+/// the dispatch transaction that queued `job_id`, so no lease sees it before
+/// it waits.
 pub(crate) async fn wait_for(
     transaction: &Transaction<'_>,
     project_id: &Uuid,
@@ -464,9 +466,86 @@ pub(crate) async fn wait_for(
     Ok(())
 }
 
+/// Gives a turn that waited ([`wait_for`]) the conversation state its agent
+/// last saved, in `payload`, the copy that its lease of `job`, the leased
+/// row, hands out; the stored payload stays as dispatch wrote it. Dispatch
+/// read that state when it queued the turn, before the turns it waits for had
+/// ended, and a turn saves its state only as it ends. So a busy agent's part
+/// (D61) would resume its session or thread without the turn it waited for.
+/// The lease takes a turn only once those have ended, and reads what they
+/// saved in its own transaction.
+///
+/// - A Claude Code agent's turn resumes the agent's session on the login the
+///   lease took, or starts one when it has none there
+///   ([`crate::claude_code_lane::load_session`]).
+/// - Any other turn resumes a thread only when dispatch gave it one: a
+///   granted turn never resumes one, nor does a turn sent to a runtime that
+///   keeps none.
+///
+/// A turn that waited for none keeps the payload dispatch built.
+pub(crate) async fn resume_after_waiting(
+    transaction: &Transaction<'_>,
+    project_id: &Uuid,
+    job: &Row,
+    payload: &mut JsonValue,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    const STATE: &str = "provider_conversation_state";
+    let waited = job
+        .get::<_, Option<Vec<Uuid>>>("after_job_ids")
+        .is_some_and(|earlier| !earlier.is_empty());
+    let claude_code = job.get::<_, Option<String>>("engine").is_some();
+    if !waited || !(claude_code || payload.get(STATE).is_some()) {
+        return Ok(());
+    }
+    let Some(conversation_id) = job.get::<_, Option<Uuid>>("conversation_id") else {
+        return Ok(());
+    };
+    let text = |pointer: &str| payload.pointer(pointer).and_then(JsonValue::as_str);
+    let id = |pointer: &str| text(pointer).and_then(|value| Uuid::parse_str(value.trim()).ok());
+    let agent_id = id("/metadata/agent/id");
+    let state = if claude_code {
+        let login: Option<Uuid> = job.get("claude_code_login_id");
+        match id("/user_id") {
+            Some(person) => {
+                crate::claude_code_lane::load_session(
+                    transaction,
+                    project_id,
+                    &conversation_id,
+                    &person,
+                    agent_id.as_ref(),
+                    login.as_ref(),
+                )
+                .await?
+            }
+            None => None,
+        }
+    } else {
+        let credential_id: Option<Uuid> = job.get("credential_id");
+        crate::dispatch::load_provider_conversation_state_for_job(
+            transaction,
+            project_id,
+            &conversation_id,
+            credential_id.as_ref(),
+            agent_id.as_ref(),
+            text("/metadata/agent/handle"),
+            None,
+        )
+        .await?
+    };
+    if let Some(map) = payload.as_object_mut() {
+        match state {
+            Some(state) => map.insert(STATE.to_string(), state),
+            None => map.remove(STATE),
+        };
+    }
+    Ok(())
+}
+
 /// Stamps a run's metadata with the runs and the agents whose turns it waits
-/// for, in the order the message names them, which Studio words while it
-/// waits: "Waiting for @a to finish…", by the latest of them still running.
+/// for, which Studio words while it waits: "Waiting for @a to finish…", by
+/// the latest of them still running. Its own agent's turns come first, when
+/// the message found that agent busy (D61), then those of its message, in the
+/// order the message names them.
 pub(crate) fn stamp_run(metadata: &mut JsonMap<String, JsonValue>, earlier: &[(Uuid, &str)]) {
     let after: Vec<JsonValue> = earlier
         .iter()

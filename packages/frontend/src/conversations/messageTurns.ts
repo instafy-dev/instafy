@@ -44,10 +44,10 @@ function earlierTurns(
 }
 
 /**
- * The agent whose turn a queued turn waits for: of the earlier turns of its
- * message whose runs the page has, the latest that has not ended. Null once
- * they have all ended, when the page has none of their runs, and for a turn
- * that waits for none.
+ * The agent whose turn a queued turn waits for: of the earlier turns it waits
+ * for ({@link earlierTurns}) whose runs the page has, the last that has not
+ * ended. Null once they have all ended, when the page has none of their runs,
+ * and for a turn that waits for none.
  */
 function earlierTurnAgent(
   run: Pick<RunRecord, "status" | "metadata"> | null | undefined,
@@ -92,8 +92,8 @@ export function earlierTurnEndedAtMs(
 }
 
 /**
- * Whether a queued turn waits for an earlier agent's turn of its message,
- * which has not ended: it is not stuck, however long that turn takes.
+ * Whether a queued turn waits for an earlier turn ({@link earlierTurns}) that
+ * has not ended: it is not stuck, however long that turn takes.
  */
 export function waitsForEarlierTurn(
   run: Pick<RunRecord, "status" | "metadata"> | null | undefined,

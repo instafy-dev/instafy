@@ -733,8 +733,9 @@ export function useAgentJobThreadPreviewState({
     const run = jobId
       ? Object.values(runs ?? {}).find((candidate) => runMatchesThreadJobId(candidate, jobId)) ?? null
       : null;
-    // One of the agents a message names waits for the one named before it
-    // (docs/Local-Engine-Turns.md 11.22), whatever AI it uses.
+    // A turn that waits for an earlier one, of an agent its message names
+    // before it or of its own agent, says so, whatever AI it uses
+    // (docs/Local-Engine-Turns.md 11.22).
     const waitsForEarlierTurn = earlierTurnWaitingLine(run, runs);
     if (waitsForEarlierTurn) {
       return waitsForEarlierTurn;

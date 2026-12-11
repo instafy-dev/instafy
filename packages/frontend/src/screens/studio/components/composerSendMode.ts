@@ -34,9 +34,9 @@ export function resolveSteerableComposerRuns<T extends Pick<RunRecord, "id" | "m
 /**
  * Whether the composer's Enter steers the running turn or sends. It steers
  * only when every agent the message names is at work: a message that also
- * names an idle agent is sent, so that agent starts now while the busy
- * one's part waits for its turn (docs/Local-Engine-Turns.md 11.22, D61). A
- * steer would hand the whole message to one running turn.
+ * names an idle agent is sent, so that agent's part need not wait for the
+ * busy one's turn, as the busy one's own does (docs/Local-Engine-Turns.md
+ * 11.22, D61). A steer would hand the whole message to one running turn.
  */
 export function resolveComposerPrimaryActionMode({
   isAssistantActive,
@@ -64,8 +64,8 @@ export function resolveComposerPrimaryActionMode({
  * waits when every agent it names is at work, when the page cannot tell
  * which agents are, and when a message queued before it names one of its
  * agents, which it must not go ahead of. A message that also names an idle
- * agent goes out: that agent starts now, and the controller has each busy
- * agent's part wait for the turns that agent already has.
+ * agent goes out, and the controller has each busy agent's part wait for the
+ * turns that agent already has.
  */
 export function messageWaitsForBusyAgents({
   isAssistantActive,

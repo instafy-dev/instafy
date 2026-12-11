@@ -2061,10 +2061,10 @@ pub(crate) async fn process_dispatch_prompt_timed(
         }
         // A send whose agents are all busy, or one of whose agents a queued
         // message holds, waits whole in the send queue, as before. One that
-        // also names an idle agent goes out now: the idle agents start at
-        // once, and each busy one's turn waits for the turns that agent
-        // already has (11.22, D61). A goal's wake-up still needs every agent
-        // it names idle, so it never adds a turn behind another (11.7).
+        // also names an idle agent goes out now, and each busy one's turn
+        // waits for the turns that agent already has (11.22, D61). A goal's
+        // wake-up still needs every agent it names idle, so it never adds a
+        // turn behind another (11.7).
         let busy_agents = if request.goal_wakeup.is_some() {
             crate::message_turns::BusyAgents::Refuse
         } else {
@@ -3793,12 +3793,13 @@ pub(crate) async fn process_dispatch_prompt_timed(
         if let Some(job_uuid) = job_id {
             // A busy agent's turn waits, queued, until every turn its agent
             // already has in the conversation has ended, so it never runs
-            // beside one of them: two turns of one Claude Code agent would
-            // resume one session (D61). While the agents take turns, each
-            // agent's turn after the first also waits until the turns of
-            // every agent named before it have ended, and a Claude Code
-            // agent's until those of the agents on other AIs have
-            // (crate::message_turns).
+            // beside one of them (D61): two turns of one Claude Code agent at
+            // once would resume one session, or each start one. Its lease
+            // reads the session or thread again, which those turns save as
+            // they end. While the agents take turns, each agent's turn after
+            // the first also waits until the turns of every agent named
+            // before it have ended, and a Claude Code agent's until those of
+            // the agents on other AIs have (crate::message_turns).
             let mut waited_for: Vec<Uuid> = busy_agent_turns
                 .get(&target.handle)
                 .into_iter()
