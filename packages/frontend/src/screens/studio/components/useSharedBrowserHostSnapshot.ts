@@ -44,6 +44,8 @@ type Options = {
   enabled: boolean;
   /** Read again every ten seconds while the page is visible (a card is waiting). */
   poll: boolean;
+  /** A card is opening the browser by itself: `poll` goes on in a hidden page too. */
+  pollWhileHidden?: boolean;
   /** Tests only. */
   fetchHost?: FetchHost;
 };
@@ -82,7 +84,7 @@ function fetchHostWithTimeout(
  * also counts from it, so that decision does not read again at once.
  */
 export function useSharedBrowserHostSnapshot(options: Options) {
-  const { projectId, runtimeId, browserSessionId, enabled, poll } = options;
+  const { projectId, runtimeId, browserSessionId, enabled, poll, pollWhileHidden = false } = options;
   const key = enabled && projectId && runtimeId ? `${projectId}\n${runtimeId}\n${browserSessionId}` : null;
   const [state, setState] = useState<{
     key: string;
@@ -183,10 +185,10 @@ export function useSharedBrowserHostSnapshot(options: Options) {
   }, []);
 
   useEffect(() => {
-    if (!key || !poll || !visible) return;
+    if (!key || !poll || (!visible && !pollWhileHidden)) return;
     const timer = window.setInterval(() => { void refresh(); }, SHARED_BROWSER_HOST_SNAPSHOT_POLL_MS);
     return () => window.clearInterval(timer);
-  }, [key, poll, refresh, visible]);
+  }, [key, poll, pollWhileHidden, refresh, visible]);
 
   const current = state && state.key === key ? state : null;
   const reading = current?.reading ?? null;

@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   isRunFailurePromptFromThisClient,
   isRunFailureRecentForAutoRetry,
+  promptMetadataRecords,
+  readRunFailureRetryOf,
+  resolveRunFailureRetrySource,
 } from "../../../conversations/runFailurePresentation";
 import { findPromptSentFromThisPageForRun } from "../../../conversations/sentPromptRegistry";
 import type { ChatMessage } from "../types";
@@ -167,6 +170,13 @@ type Options = {
    * yet, in one unbroken run of page reads; null once a read succeeds.
    */
   sharedNotReadySinceMs?: number | null;
+  /**
+   * When the read of Instafy's browser's tabs that `sharedReady` and the
+   * chat's tab come from began; null while they are not read.
+   */
+  sharedTabsReadAtMs?: number | null;
+  /** Reads Instafy's browser's tabs again. */
+  refreshSharedTabs?: (() => Promise<unknown>) | null;
   /** The agent the notice names, as in "Octo opened Instafy's browser". */
   agentName?: string;
   activate: (transport: BrowserTransport, plan: BrowserAutoStartPlan | null) => void;
@@ -260,6 +270,30 @@ function isDocumentVisible() {
   return typeof document === "undefined" || document.visibilityState !== "hidden";
 }
 
+/**
+ * Whether the prompt that started a run is in the person's own words: not a
+ * site's Ask Octo, whose words and timing the page chose (`siteIntent`), nor
+ * an answer the controller wrote from Octo's question (`userInputRequestId`).
+ * A resend (Try again, or Studio's own after a failure) repeats the words of
+ * the prompt it sends again, so that prompt decides; one whose prompt the
+ * chat no longer holds is not taken for the person's own.
+ */
+function sentInPersonsOwnWords(metadata: ChatMessage["metadata"], messages: ChatMessage[]): boolean {
+  let prompt = metadata;
+  // A resend of a resend goes back to the first prompt: a few hops at most.
+  for (let hop = 0; hop < 5; hop += 1) {
+    if (promptMetadataRecords(prompt).some((record) =>
+      record["siteIntent"] !== undefined || record["userInputRequestId"] !== undefined)) return false;
+    const retryOf = readRunFailureRetryOf({ metadata: prompt });
+    if (!retryOf) return true;
+    const failure = messages.find((message) => message.id === retryOf);
+    const resent = failure ? resolveRunFailureRetrySource({ conversationMessages: messages, failureMessage: failure }) : null;
+    if (!resent) return false;
+    prompt = resent.metadata;
+  }
+  return false;
+}
+
 function sameCardState(a: BrowserRequestCardState | undefined, b: BrowserRequestCardState): boolean {
   if (!a || a.kind !== b.kind) return false;
   if (a.kind === "opening" && b.kind === "opening") return a.note === b.note;
@@ -344,7 +378,11 @@ function autoStartStillApplies(current: Options, key: string): boolean {
  * - for an address the person could have seen ({@link browserAutoStartAddressesSeen}),
  *   and never for a page Octo's own reader couldn't read in that turn
  *   (`waitsForThePerson`), whoever gave its address;
- * - once that run is finished, and once the tab is visible;
+ * - once that run is finished, and once the tab is visible, apart from the
+ *   person's own message the routing step sent straight to the browser,
+ *   which goes on with the tab hidden too (not a site's Ask Octo, nor a
+ *   resend of one), taking the chat's tab only from the browser's tabs as
+ *   read after it began;
  * - once per card on this page, at most one start that opens the browser per
  *   conversation in ten minutes (a card that continues in Instafy's browser
  *   while it is open on the conversation's machine opens nothing, so the
@@ -459,9 +497,15 @@ export function useChatBrowserRequest(options: Options) {
     const pressed = !autoStarted && transport === "shared";
     const wasOpen = captured.open && captured.transport === "shared";
     const startedAtMs = Date.now();
+    // Started by itself while this tab is hidden, it takes the chat's tab only
+    // from the browser's tabs as read after it began: nothing read them while
+    // the tab was hidden, and a blank tab no chat used then may show someone's
+    // page by now. They are read now, and every 2.5 s while the card opens.
+    const tabsReadSince = autoStarted && transport === "shared" && !isDocumentVisible() ? startedAtMs : null;
     pending.current = true;
     try {
       captured.activate(transport, plan);
+      if (tabsReadSince !== null) void captured.refreshSharedTabs?.();
       // Only a press for Instafy's browser may first start the space's
       // machine; the browser on this device keeps the shorter bound.
       const deadline = Date.now() +
@@ -514,6 +558,7 @@ export function useChatBrowserRequest(options: Options) {
         }
         if (activated && !current.busy &&
             (transport === "personal" ? current.personalReady : current.sharedReady) &&
+            (tabsReadSince === null || (current.sharedTabsReadAtMs ?? Number.NEGATIVE_INFINITY) >= tabsReadSince) &&
             (!attachRuntimeId || attachBound)) {
           if (autoStarted) {
             // Nobody wrote or started anything while the browser opened.
@@ -786,8 +831,12 @@ export function useChatBrowserRequest(options: Options) {
     // Nor for a card a hand-back turn sent: one automatic hop only, so the
     // card stays a button for the person to press.
     if (browserHandBackOfPromptMetadata(sent.metadata)) return DECIDED;
-    // Wait for the person to see this tab.
-    if (!visible) return DECIDED;
+    // A card a building turn sent waits for the person to see this tab. The
+    // person's own message that the routing step sent straight to the browser
+    // goes on with the tab hidden too, as a direct turn does: they just sent
+    // it from this tab. A site's Ask Octo still waits, and so does a resend
+    // of one.
+    if (!visible && !(request.routed && sentInPersonsOwnWords(sentMetadata, current.messages))) return DECIDED;
     // And for that run to finish. A message Octo sent straight to the browser
     // is decided now all the same, with nothing done yet: when Studio would
     // open it, it reads as the turn's line from the moment it lands, not as
