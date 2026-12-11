@@ -157,6 +157,166 @@ pub(crate) fn without_follow_on_ending(part: &str) -> &str {
     }
 }
 
+/// The words that, alone between two agents' mentions, give both agents the
+/// part after the second: "@alpha and @beta add your names to names.txt".
+/// Lowercase.
+const JOINING_WORDS: [&str; 4] = ["and", "&", "+", "plus"];
+
+/// Whether `between`, the words between two agents' mentions, joins them into
+/// one part of the message, which both agents get: nothing but
+/// [`JOINING_WORDS`], spaces, commas, semicolons and colons, as in "@alpha
+/// and @beta", "@alpha, @beta" or "@alpha @beta". Any other word, "then"
+/// among them, starts the first agent's own part.
+pub(crate) fn joins_mentions(between: &str) -> bool {
+    between
+        .split(|character: char| character.is_whitespace() || matches!(character, ',' | ';' | ':'))
+        .filter(|word| !word.is_empty())
+        .all(|word| {
+            JOINING_WORDS
+                .iter()
+                .any(|joining| word.eq_ignore_ascii_case(joining))
+        })
+}
+
+/// `part`, an agent's part of a message, without the one of [`JOINING_WORDS`]
+/// that ends it and links it to the next agent's part, and the commas before
+/// that word: "@alpha create a.txt and @beta create b.txt" hands @alpha
+/// "create a.txt", not "create a.txt and".
+pub(crate) fn without_joining_ending(part: &str) -> &str {
+    let trimmed = part.trim_end();
+    for word in JOINING_WORDS {
+        let Some(start) = trimmed.len().checked_sub(word.len()) else {
+            continue;
+        };
+        if !trimmed.is_char_boundary(start) || !trimmed[start..].eq_ignore_ascii_case(word) {
+            continue;
+        }
+        // Only a word of its own: "c++" and "brand" keep their endings.
+        let before = &trimmed[..start];
+        if before.chars().next_back().is_some_and(char::is_whitespace) {
+            return before.trim_end_matches(|character: char| {
+                character.is_whitespace() || matches!(character, ',' | ';')
+            });
+        }
+    }
+    part
+}
+
+/// `text` after the one of [`JOINING_WORDS`] it opens with and the spaces after
+/// it, as in "and @beta add your names", or None when it opens with none. The
+/// word must be whole: "android" opens with none.
+pub(crate) fn after_joining_word(text: &str) -> Option<&str> {
+    JOINING_WORDS.iter().find_map(|word| {
+        let rest = text
+            .get(..word.len())
+            .filter(|opening| opening.eq_ignore_ascii_case(word))
+            .map(|_| &text[word.len()..])?;
+        let whole = match rest.chars().next() {
+            None => true,
+            Some(next) => {
+                next.is_whitespace() || (!word.chars().all(char::is_alphanumeric) && next == '@')
+            }
+        };
+        whole.then(|| rest.trim_start())
+    })
+}
+
+/// Of a message's agents (`handles`, normalized, in its order), the ones a
+/// person's Try again on a failed turn of it runs again (11.22), by each
+/// agent's turns of that message (`turns`, its handle and its job's status):
+/// - an agent with no turn that completed or is still queued or leased;
+/// - after such an agent, one whose part follows on from the earlier agents'
+///   (`follow_on`, D58), whose turn ran on what the failed one left;
+/// - never an agent still at work, so none gets a second turn beside it.
+///
+/// So an agent whose finished work stands never does it again. None when that
+/// leaves every agent, or no agent, in which case the resend runs as any
+/// message does.
+pub(crate) fn agents_to_run_again(
+    handles: &[String],
+    turns: &[(String, String)],
+    follow_on: &std::collections::HashSet<String>,
+) -> Option<Vec<String>> {
+    let with_status = |statuses: &[&str]| -> std::collections::HashSet<&str> {
+        turns
+            .iter()
+            .filter(|(_, status)| statuses.contains(&status.as_str()))
+            .map(|(handle, _)| handle.as_str())
+            .collect()
+    };
+    let running = with_status(&["queued", "leased"]);
+    let completed = with_status(&["completed"]);
+    let mut again = Vec::new();
+    let mut rerun_before = false;
+    for handle in handles {
+        if running.contains(handle.as_str()) {
+            continue;
+        }
+        if !completed.contains(handle.as_str()) {
+            again.push(handle.clone());
+            rerun_before = true;
+        } else if rerun_before && follow_on.contains(handle) {
+            again.push(handle.clone());
+        }
+    }
+    (!again.is_empty() && again.len() < handles.len()).then_some(again)
+}
+
+/// The agents a resend runs when it retries a failed turn of a message to
+/// several agents ([`agents_to_run_again`]), by the failure it names
+/// (`retryOfMessageId`, which Studio's Try again and its automatic retry
+/// write): the turns of that failure's message in this conversation. None
+/// when the resend names no failure of this conversation, or when every agent
+/// runs.
+pub(crate) async fn agents_a_retry_runs(
+    transaction: &Transaction<'_>,
+    conversation_id: &Uuid,
+    metadata: &JsonValue,
+    handles: &[String],
+    follow_on: &std::collections::HashSet<String>,
+) -> Result<Option<Vec<String>>, (StatusCode, Json<ApiError>)> {
+    if handles.len() < 2 {
+        return Ok(None);
+    }
+    let Some(failure_id) = metadata
+        .get("retryOfMessageId")
+        .and_then(JsonValue::as_str)
+        .and_then(|id| Uuid::parse_str(id.trim()).ok())
+    else {
+        return Ok(None);
+    };
+    let rows = transaction
+        .query(
+            "select job.payload #>> '{metadata,agent,handle}' as handle, job.status
+               from conversation_messages failure
+               join agent_jobs job
+                 on job.prompt_id = failure.prompt_id
+                and job.conversation_id = failure.conversation_id
+              where failure.id = $1
+                and failure.conversation_id = $2
+                and failure.role = 'assistant'",
+            &[&failure_id, conversation_id],
+        )
+        .await
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to read the turns of the message a retry names: {error}"
+            ))
+        })?;
+    let turns: Vec<(String, String)> = rows
+        .iter()
+        .filter_map(|row| {
+            let handle = row.get::<_, Option<String>>("handle")?;
+            let handle = crate::agent_write_scopes::normalize_agent_handle(&handle)?;
+            Some((handle, row.get::<_, String>("status")))
+        })
+        .collect();
+    if turns.is_empty() {
+        return Ok(None);
+    }
+    Ok(agents_to_run_again(handles, &turns, follow_on))
+}
+
 /// Of a message's earlier turns, each with whether it is a Claude Code
 /// turn, the ones a turn waits for (11.22, 11.23): every one, unless the turn
 /// is a Claude Code turn, which waits only for the turns of agents on other
@@ -331,5 +491,197 @@ mod tests {
         strip_client_marks(&mut metadata);
         assert_eq!(metadata, json!({"other": true}));
         strip_client_marks(&mut JsonValue::Null);
+    }
+
+    #[test]
+    fn and_between_two_mentions_joins_them() {
+        for between in [
+            " and ", " AND ", " & ", "&", " + ", " plus ", ", ", " ", "", ", and ", " and, ",
+        ] {
+            assert!(joins_mentions(between), "{between:?} joins");
+        }
+        for between in [
+            " do x, ",
+            " then ",
+            " and then ",
+            ", then ",
+            " or ",
+            " android ",
+            " and do x and ",
+        ] {
+            assert!(!joins_mentions(between), "{between:?} does not join");
+        }
+    }
+
+    #[test]
+    fn a_part_loses_the_and_that_links_it_to_the_next() {
+        for (part, without) in [
+            ("@alpha create a.txt and", "@alpha create a.txt"),
+            ("@alpha create a.txt, and", "@alpha create a.txt"),
+            ("@alpha create a.txt AND ", "@alpha create a.txt"),
+            ("@alpha create a.txt &", "@alpha create a.txt"),
+            ("@alpha create a.txt plus", "@alpha create a.txt"),
+            ("@alpha fix c++", "@alpha fix c++"),
+            ("@alpha check the brand", "@alpha check the brand"),
+            ("@alpha read Q&A", "@alpha read Q&A"),
+            ("@alpha create a.txt", "@alpha create a.txt"),
+            ("and", "and"),
+        ] {
+            assert_eq!(without_joining_ending(part), without, "{part:?}");
+        }
+    }
+
+    #[test]
+    fn a_joining_word_is_cut_only_when_whole() {
+        assert_eq!(after_joining_word("and @beta add"), Some("@beta add"));
+        assert_eq!(after_joining_word("AND  @beta"), Some("@beta"));
+        assert_eq!(after_joining_word("& @beta"), Some("@beta"));
+        assert_eq!(after_joining_word("&@beta"), Some("@beta"));
+        assert_eq!(after_joining_word("+ @beta"), Some("@beta"));
+        assert_eq!(after_joining_word("plus @beta"), Some("@beta"));
+        assert_eq!(after_joining_word("and"), Some(""));
+        assert_eq!(after_joining_word("android tests"), None);
+        assert_eq!(after_joining_word("and@beta"), None);
+        assert_eq!(after_joining_word("fix it"), None);
+        assert_eq!(after_joining_word(""), None);
+    }
+
+    #[test]
+    fn a_retry_runs_only_the_agents_whose_turns_did_not_finish() {
+        let handles = vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()];
+        let turn = |handle: &str, status: &str| (handle.to_string(), status.to_string());
+        let at_once = std::collections::HashSet::new();
+        let names = |names: &[&str]| {
+            Some(
+                names
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        // alpha finished, beta failed, gamma was canceled: beta and gamma run again.
+        assert_eq!(
+            agents_to_run_again(
+                &handles,
+                &[
+                    turn("alpha", "completed"),
+                    turn("beta", "failed"),
+                    turn("gamma", "canceled")
+                ],
+                &at_once,
+            ),
+            names(&["beta", "gamma"])
+        );
+        // alpha still runs and gamma waits: only beta runs again.
+        assert_eq!(
+            agents_to_run_again(
+                &handles,
+                &[
+                    turn("alpha", "leased"),
+                    turn("beta", "failed"),
+                    turn("gamma", "queued")
+                ],
+                &at_once,
+            ),
+            names(&["beta"])
+        );
+        // Any turn of the message that finished counts, beside a failed one.
+        assert_eq!(
+            agents_to_run_again(
+                &handles,
+                &[
+                    turn("alpha", "failed"),
+                    turn("alpha", "completed"),
+                    turn("beta", "failed"),
+                    turn("gamma", "completed")
+                ],
+                &at_once,
+            ),
+            names(&["beta"])
+        );
+        // Every agent failed: the resend runs them all, as any message.
+        assert_eq!(
+            agents_to_run_again(
+                &handles,
+                &[
+                    turn("alpha", "failed"),
+                    turn("beta", "failed"),
+                    turn("gamma", "failed")
+                ],
+                &at_once,
+            ),
+            None
+        );
+        // Every agent finished: nothing to narrow to.
+        assert_eq!(
+            agents_to_run_again(
+                &handles,
+                &[
+                    turn("alpha", "completed"),
+                    turn("beta", "completed"),
+                    turn("gamma", "completed")
+                ],
+                &at_once,
+            ),
+            None
+        );
+        // An agent the message's turns never named runs: it never finished.
+        assert_eq!(
+            agents_to_run_again(
+                &handles,
+                &[turn("alpha", "completed"), turn("beta", "completed")],
+                &at_once
+            ),
+            names(&["gamma"])
+        );
+    }
+
+    #[test]
+    fn a_retry_reruns_the_agents_that_follow_on_from_one_it_reruns() {
+        // "@alpha write a poem, @beta draw it, then @gamma pick the better one":
+        // gamma ran on what the failed beta left, so it picks again after beta.
+        let handles = vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()];
+        let turn = |handle: &str, status: &str| (handle.to_string(), status.to_string());
+        let follow_on = std::collections::HashSet::from(["gamma".to_string()]);
+        assert_eq!(
+            agents_to_run_again(
+                &handles,
+                &[
+                    turn("alpha", "completed"),
+                    turn("beta", "failed"),
+                    turn("gamma", "completed")
+                ],
+                &follow_on,
+            ),
+            Some(vec!["beta".to_string(), "gamma".to_string()])
+        );
+        // One still at work never gets a second turn beside it.
+        assert_eq!(
+            agents_to_run_again(
+                &handles,
+                &[
+                    turn("alpha", "completed"),
+                    turn("beta", "failed"),
+                    turn("gamma", "leased")
+                ],
+                &follow_on,
+            ),
+            Some(vec!["beta".to_string()])
+        );
+        // A follow-on agent before every rerun one keeps its work: "then"
+        // followed only what came before it.
+        let follow_on = std::collections::HashSet::from(["beta".to_string()]);
+        assert_eq!(
+            agents_to_run_again(
+                &handles,
+                &[
+                    turn("alpha", "completed"),
+                    turn("beta", "completed"),
+                    turn("gamma", "failed")
+                ],
+                &follow_on,
+            ),
+            Some(vec!["gamma".to_string()])
+        );
     }
 }

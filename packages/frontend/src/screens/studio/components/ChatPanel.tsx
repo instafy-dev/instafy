@@ -391,6 +391,7 @@ import {
   resolveComposerPrimaryActionMode,
   resolveExpectedSteerJobId,
   resolveSteerableComposerRuns,
+  runTakesSteering,
 } from "./composerSendMode";
 import {
   resolveMessageStashRestoreBlock,
@@ -3276,9 +3277,18 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     () => resolveSteerableComposerRuns(activeConversationRuns, messages),
     [activeConversationRuns, messages],
   );
+  // A Claude Code turn takes no steer (runTakesSteering): while one runs, a
+  // message to its agent is sent or queued, never offered as a Steer that is
+  // only refused. Stop still reaches it (chatRunStopTargets).
+  const steeringActiveConversationRuns = useMemo(
+    () => steerableActiveConversationRuns.filter(runTakesSteering),
+    [steerableActiveConversationRuns],
+  );
+  const unsteerableConversationRunActive =
+    steeringActiveConversationRuns.length < steerableActiveConversationRuns.length;
   const steerableActiveConversationRunAgentHandles = useMemo(() => {
     const handles = new Set<string>();
-    for (const run of steerableActiveConversationRuns) {
+    for (const run of steeringActiveConversationRuns) {
       const metadata = run.metadata && isRecord(run.metadata) ? run.metadata : null;
       const identity = extractAgentIdentityFromMetadata(metadata);
       if (identity) {
@@ -3286,7 +3296,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       }
     }
     return handles;
-  }, [steerableActiveConversationRuns]);
+  }, [steeringActiveConversationRuns]);
   const composerTargetAgentHandles = useMemo(() => {
     return resolvePromptAgentTargets(inputValue, {
       useSticky: true,
@@ -3299,7 +3309,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // run set is already conversation-scoped, terminal-filtered, and bounded
     // by the active-run freshness policy, so it is the authoritative fallback
     // for exposing Steer in those cases.
-    isAssistantActive: isAssistantTyping || steerableActiveConversationRuns.length > 0,
+    isAssistantActive:
+      steeringActiveConversationRuns.length > 0 || (isAssistantTyping && !unsteerableConversationRunActive),
     targetAgentHandles: composerTargetAgentHandles,
     activeAgentHandles: steerableActiveConversationRunAgentHandles,
   });
@@ -3308,7 +3319,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     if (!composerHasActiveMatchingAgent) {
       return null;
     }
-    const matchingRuns = steerableActiveConversationRuns.filter((run) => {
+    const matchingRuns = steeringActiveConversationRuns.filter((run) => {
       if (steerableActiveConversationRunAgentHandles.size === 0) {
         return true;
       }
@@ -3321,7 +3332,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     composerHasActiveMatchingAgent,
     composerTargetAgentHandles,
     steerableActiveConversationRunAgentHandles,
-    steerableActiveConversationRuns,
+    steeringActiveConversationRuns,
   ]);
   const expectedActiveJobId = resolveExpectedSteerJobId(expectedSteerRun, messages);
   // True steering is an exact-job CAS. If older run metadata cannot identify
