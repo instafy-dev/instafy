@@ -2057,6 +2057,11 @@ pub(crate) async fn cancel_jobs_within_transaction(
 /// `for no key update`. A message or a worker that only names one takes a
 /// key-share lock on it while it holds the conversation or waits for it, so
 /// neither may wait for the other.
+///
+/// Not in this order yet: a person's answer to a sum Octo is working on locks
+/// Octo's job after the conversation (`group_participation.rs`), the sweeps
+/// that expire turns and the deletion of a space take the balance before the
+/// conversations, and the stop of a device locks its conversations one by one.
 pub(crate) async fn lock_conversations_for_writes(
     transaction: &tokio_postgres::Transaction<'_>,
     conversation_ids: &[Uuid],

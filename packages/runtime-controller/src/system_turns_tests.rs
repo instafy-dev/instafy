@@ -1131,11 +1131,11 @@ async fn failed_run_notifications(pool: &PgPool, run_id: Uuid) -> anyhow::Result
     .await
 }
 
-/// A completion bound to its chat's goal settles its turn's credits, then
-/// locks the chat `for update` (`conversation_goals`), so it still deadlocks
-/// with the end of a stopped browser turn in that chat, which holds the chat
-/// and waits for the org's balance to give the turn's reserve back. The write
-/// waited first, so Postgres ends the write's refund to break the deadlock.
+/// A completion that holds the org's balance, then locks its chat
+/// `for update`, as one bound to the chat's goal once did, deadlocks with the
+/// end of a stopped browser turn in that chat, which holds the chat and waits
+/// for the balance to give the turn's reserve back. The write waited first, so
+/// Postgres ends the write's refund to break the deadlock.
 /// That failure may pass when tried again, so it fails the whole write: the
 /// completion gets the chat while the run is still as the stop left it, with
 /// nothing notified or published, and the write's next try ends the run and
@@ -1156,8 +1156,8 @@ async fn a_stopped_browser_turns_end_that_deadlocks_with_a_goal_bound_completion
         let _watch = fixture.state.events.watch_project(fixture.project_id);
         let mut events = fixture.state.events.subscribe();
 
-        // The completion settles its turn's credits: its refund holds the
-        // org's balance, as every write to the ledger does.
+        // The completion holds the org's balance, as every write to the ledger
+        // does.
         let mut completion_connection = fixture.pool.get().await?;
         let completion = completion_connection.transaction().await?;
         let completion_pid: i32 = completion
@@ -1205,8 +1205,8 @@ async fn a_stopped_browser_turns_end_that_deadlocks_with_a_goal_bound_completion
         ))
         .await;
 
-        // The completion then locks the chat for its goal, which waits on the
-        // write: a deadlock. The write loses it and rolls back whole, so the
+        // The completion then locks the chat, which waits on the write: a
+        // deadlock. The write loses it and rolls back whole, so the
         // completion gets the chat with the run as the stop left it.
         let left = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             completion
