@@ -261,7 +261,9 @@ export function resolveAgentWaitingActivityCopy(input: {
    * turn is at work ({@link anotherChatWaitStartsAt}).
    */
   waitingForAnotherChat?: boolean;
-}): { label: string; ariaLabel: string; isRuntimeBusyNotice?: true } {
+  /** The turn waits for the viewer's own computer (computerWaitLine), which no start brings. */
+  computerWaitLine?: string | null;
+}): { label: string; ariaLabel: string; isRuntimeBusyNotice?: true; wraps?: true } {
   const names = input.displayNames.filter((name) => name.trim().length > 0);
   const multiple = names.length > 1;
   const subject = names.join(", ") || "Octo";
@@ -289,6 +291,10 @@ export function resolveAgentWaitingActivityCopy(input: {
     const label = `Waiting for a free hosted machine. Stop one in ${where} and this message sends. It waits up to 30 minutes.`;
     // A notice to read, not a status line: the typing row lets it wrap.
     return { label, ariaLabel: label, isRuntimeBusyNotice: true };
+  }
+
+  if (input.computerWaitLine) {
+    return { label: input.computerWaitLine, ariaLabel: `${subject}: ${input.computerWaitLine}`, wraps: true };
   }
 
   // Starting the workspace, waiting behind another turn and getting ready

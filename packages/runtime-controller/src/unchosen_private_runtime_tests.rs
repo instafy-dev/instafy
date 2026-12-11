@@ -879,6 +879,74 @@ async fn an_automation_for_any_machine_runs_instafy_ai_on_a_hosted_one() -> anyh
     cleanup
 }
 
+/// "Any machine" never takes its owner's computer, the most recently updated
+/// machine here, while that sleeps or has been back for less than four
+/// minutes, also not for the owner's own AI: the hosted machine that is up
+/// takes the run. The owner's machine list says when the computer came back.
+#[tokio::test]
+async fn an_automation_for_any_machine_leaves_a_sleeping_computer() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping sleeping computer automation test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let space = Space::seed(pool, "any-machine-asleep").await?;
+    let test_result: anyhow::Result<()> = async {
+        // Its registration marks it as a person's own computer.
+        sql(
+            &space.managed.pool,
+            "update runtimes
+                set capabilities = capabilities || jsonb_build_object(
+                      '_instafyRuntimeTokenIds', jsonb_build_array(gen_random_uuid()))
+              where id = $1",
+            &[&space.computer()],
+        )
+        .await?;
+        let back_since = |seconds_ago: i64| {
+            format!(
+                "update runtimes
+                    set last_seen_at = now(),
+                        capabilities = jsonb_set(capabilities, '{{_instafyBackSinceMs}}',
+                            to_jsonb(floor(extract(epoch from now()) * 1000)::bigint
+                                     - {seconds_ago} * 1000))
+                  where id = $1"
+            )
+        };
+        for (case, change, machine) in [
+            (
+                "asleep",
+                "update runtimes set last_seen_at = now() - interval '91 seconds' where id = $1"
+                    .to_string(),
+                space.hosted(),
+            ),
+            ("just back", back_since(60), space.hosted()),
+            ("back for four minutes", back_since(241), space.computer()),
+        ] {
+            sql(&space.managed.pool, &change, &[&space.computer()]).await?;
+            assert_eq!(
+                space.run_automation("auto", None, &[OWN_AI]).await?,
+                Ok(vec![Some(machine)]),
+                "{case}"
+            );
+            // Its owner's machine list says when it came back, once it has.
+            let list = space
+                .request(runtime::router(), "GET", "runtime/status", json!(null))
+                .await?;
+            let came_back = list["runtimes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|entry| entry["runtimeId"] == json!(space.computer()))
+                .map(|entry| entry["backSince"].is_string());
+            assert_eq!(came_back, Some(case != "asleep"), "{case}: its list");
+        }
+        Ok(())
+    }
+    .await;
+    let cleanup = space.managed.cleanup().await;
+    test_result?;
+    cleanup
+}
+
 /// An automation whose settings ask for the owner's computer, or whose agent
 /// has it as its own machine, says why the run could not start there.
 #[tokio::test]

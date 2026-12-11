@@ -112,6 +112,10 @@ pub(crate) struct RuntimeStatusEntry {
     /// ([`super::picked_runtime::runtime_runs_its_agents`]), as dispatch has
     /// it. While they do not, they run where the space's other agents do.
     runs_its_agents: bool,
+    /// When a person's own computer came back from being away, as only the
+    /// controller writes it (`super::returning_computer`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    back_since: Option<String>,
     endpoint_url: Option<String>,
     task_ref: Option<String>,
     #[serde(default)]
@@ -1270,6 +1274,8 @@ async fn load_runtime_status_response_for_viewer(
             last_stop_reason: last_stop.map(|stop| stop.reason),
             is_up_or_starting: row.get("is_up_or_starting"),
             runs_its_agents: row.get("runs_its_agents"),
+            back_since: super::returning_computer::came_back_at(&capabilities)
+                .map(|at| at.to_rfc3339()),
             endpoint_url: endpoint_url.clone(),
             task_ref: row.get("task_ref"),
             is_local,

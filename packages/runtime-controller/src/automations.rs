@@ -1416,13 +1416,19 @@ async fn select_viable_runtime_id(
             )
             .await?
     } else {
+        // "Any machine" never waits for a person's own computer that sleeps
+        // or has just come back: another machine takes the run.
         connection
             .query(
-                "select id, provider, capabilities
-                 from runtimes
-                 where project_id = $1
-                   and status in ('ready', 'leased')
-                 order by updated_at desc",
+                &format!(
+                    "select id, provider, capabilities
+                     from runtimes
+                     where project_id = $1
+                       and status in ('ready', 'leased')
+                       and not {}
+                     order by updated_at desc",
+                    crate::runtime::asleep_or_just_back("runtimes")
+                ),
                 &[&project_id],
             )
             .await?

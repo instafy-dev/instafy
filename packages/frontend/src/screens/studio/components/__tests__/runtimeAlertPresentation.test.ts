@@ -309,6 +309,48 @@ describe("a turn queued behind another chat's turn", () => {
   });
 });
 
+// A turn on the viewer's own AI that waits for their own computer says so
+// where the waiting sign is (computerWait), in a line that wraps, never
+// "Starting…": no start brings a sleeping computer back.
+describe("resolveAgentWaitingActivityCopy computer wait", () => {
+  const line = "Waiting for your computer to wake up.";
+
+  it("says the computer's wait in place of Starting… and Thinking…", () => {
+    for (const workspaceStarting of [true, false]) {
+      expect(
+        resolveAgentWaitingActivityCopy({
+          displayNames: ["Octo"],
+          workspaceStarting,
+          queued: true,
+          computerWaitLine: line,
+        }),
+      ).toEqual({ label: line, ariaLabel: `Octo: ${line}`, wraps: true });
+    }
+  });
+
+  it("gives way to a turn engine's words and to the runtime slot wall", () => {
+    const startingLine = "Starting Claude Code on this computer…";
+    expect(
+      resolveAgentWaitingActivityCopy({
+        displayNames: ["Octo"],
+        workspaceStarting: false,
+        queued: true,
+        turnEngineStartingLine: startingLine,
+        computerWaitLine: line,
+      }).label,
+    ).toBe(startingLine);
+    expect(
+      resolveAgentWaitingActivityCopy({
+        displayNames: ["Octo"],
+        workspaceStarting: true,
+        queued: true,
+        runtimeLimit: { limitReached: true, blockerProjectLabel: null, blockerRuntimeLabel: null },
+        computerWaitLine: line,
+      }).isRuntimeBusyNotice,
+    ).toBe(true);
+  });
+});
+
 // The send that found the space's machine stopped read nothing for 3 s and
 // then "Starting…", and every other turn read "Starting…" too. The chat now
 // knows from its own machine status which word is true, before the

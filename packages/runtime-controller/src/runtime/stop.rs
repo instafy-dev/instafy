@@ -3097,11 +3097,13 @@ pub(super) async fn resolve_jobs_for_unavailable_runtime(
                      -- earlier turn was not interrupted (`message_turns`): it
                      -- keeps waiting, unpinned and without a stamp of its
                      -- own. The requeue expiry fails it only with a turn it
-                     -- waits for.
+                     -- waits for. Nor was one that a person's own computer
+                     -- never took before it fell asleep ($4): it waits for
+                     -- that computer (`returning_computer::fell_asleep`).
                      payload = case
                          when status = 'queued'
                               and lease_attempts = 0
-                              and {waits_for_an_earlier_turn}
+                              and ($4::boolean or {waits_for_an_earlier_turn})
                          then payload
                          else payload || jsonb_build_object(
                              'requeuedAt', to_jsonb(now()),
@@ -3120,7 +3122,12 @@ pub(super) async fn resolve_jobs_for_unavailable_runtime(
                 waits_for_an_earlier_turn =
                     crate::message_turns::waits_for_an_earlier_turn!("agent_jobs"),
             ),
-            &[&runtime.id, &runtime.project_id, &requeue_reason],
+            &[
+                &runtime.id,
+                &runtime.project_id,
+                &requeue_reason,
+                &super::returning_computer::fell_asleep(&runtime.capabilities, requeue_reason),
+            ],
         )
         .await
         .map_err(|error| {

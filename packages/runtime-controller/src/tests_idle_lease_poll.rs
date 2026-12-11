@@ -613,6 +613,154 @@ async fn work_starts_at_once_unless_it_waited_for_a_persons_computer() -> anyhow
     .await
 }
 
+/// Stops `runtime_id` for `reason` as the heartbeat sweep does: once its idle
+/// time is over, and never while it is at work.
+async fn stop_after_its_silence(
+    pool: &PgPool,
+    runtime_id: &Uuid,
+    reason: &str,
+) -> anyhow::Result<()> {
+    let mut connection = pool.get().await?;
+    let transaction = connection.transaction().await?;
+    let runtime = crate::runtime::fetch_runtime_for_update(&transaction, runtime_id)
+        .await
+        .map_err(|(status, error)| anyhow::anyhow!("runtime: {status} {}", error.message))?;
+    let outcome = crate::runtime::perform_runtime_stop(
+        &transaction,
+        &runtime,
+        crate::runtime::StopOptions {
+            source: "heartbeat_timeout",
+            reason: Some(reason.to_string()),
+            skip_if_active_jobs: true,
+            require_idle_timeout: true,
+            allow_cleanup_pending_release: false,
+            expected_identity: None,
+        },
+    )
+    .await
+    .map_err(|(status, error)| anyhow::anyhow!("stop: {status} {}", error.message))?;
+    anyhow::ensure!(outcome.skip_reason.is_none(), "{:?}", outcome.skip_reason);
+    transaction.commit().await?;
+    Ok(())
+}
+
+/// A person's own computer that fell asleep a minute after a message was sent
+/// to it is stopped for its silence. That message never started, so it waits
+/// for the computer however long it sleeps, with nothing that would fail it 15
+/// minutes later, and starts four minutes after the computer is back. Work the
+/// computer had started, a hosted machine's work and what another stop finds
+/// are put back to resume as before.
+#[tokio::test]
+async fn a_message_to_a_sleeping_computer_waits_for_it() -> anyhow::Result<()> {
+    let pool = require_origin_test_pool("a_message_to_a_sleeping_computer_waits").await?;
+    let project_id = Uuid::new_v4();
+    let fixture = SharedDbFixture {
+        projects: vec![project_id],
+        ..SharedDbFixture::default()
+    };
+    with_shared_db_fixture(fixture, async {
+        seed_project(&pool, &project_id).await?;
+        let owner = Uuid::new_v4();
+        let state = build_test_state(pool.clone(), hosted_config("idle-lease-poll-asleep"));
+        // Each was last heard from just over its idle time ago.
+        let computer = add_own_computer(&pool, &project_id, owner, 601).await?;
+        let other_computer = add_own_computer(&pool, &project_id, owner, 601).await?;
+        let hosted = add_runtime(&pool, &project_id, Some(601)).await?;
+        let sent = queue_job_sent_ago(&pool, &project_id, Some(&computer), owner, 660).await?;
+        let started = queue_job_sent_ago(&pool, &project_id, Some(&computer), owner, 700).await?;
+        sql(
+            &pool,
+            "update agent_jobs
+                set status = 'leased', leased_by_runtime_id = $2, lease_attempts = 1,
+                    lease_expires_at = now() - interval '9 minutes'
+              where id = $1",
+            &[&started, &computer],
+        )
+        .await?;
+        let on_hosted = queue_job_sent_ago(&pool, &project_id, Some(&hosted), owner, 660).await?;
+        let other_stop =
+            queue_job_sent_ago(&pool, &project_id, Some(&other_computer), owner, 660).await?;
+        stop_after_its_silence(&pool, &computer, "heartbeat_timeout").await?;
+        stop_after_its_silence(&pool, &hosted, "heartbeat_timeout").await?;
+        stop_after_its_silence(&pool, &other_computer, "queued_stall_recovery").await?;
+
+        let state_of = |job: Uuid| {
+            let pool = pool.clone();
+            async move {
+                let row = pool
+                    .get()
+                    .await?
+                    .query_one(
+                        "select status, target_runtime_id, payload ->> 'requeuedReason' as reason
+                           from agent_jobs where id = $1",
+                        &[&job],
+                    )
+                    .await?;
+                let target: Option<Uuid> = row.get("target_runtime_id");
+                let reason: Option<String> = row.get("reason");
+                anyhow::Ok((row.get::<_, String>("status"), target, reason))
+            }
+        };
+        let queued = |reason: Option<&str>| -> (String, Option<Uuid>, Option<String>) {
+            ("queued".to_string(), None, reason.map(str::to_string))
+        };
+        assert_eq!(state_of(sent).await?, queued(None), "never started");
+        for (case, job, reason) in [
+            ("started", started, "heartbeat_timeout"),
+            ("on a hosted machine", on_hosted, "heartbeat_timeout"),
+            ("another stop", other_stop, "queued_stall_recovery"),
+        ] {
+            assert_eq!(state_of(job).await?, queued(Some(reason)), "{case}");
+        }
+
+        // Sixteen minutes on, nothing has come up.
+        sql(
+            &pool,
+            "update agent_jobs
+                set payload = payload || jsonb_build_object(
+                      'requeuedAt', (now() - interval '16 minutes')::text)
+              where project_id = $1 and payload ? 'requeuedAt'",
+            &[&project_id],
+        )
+        .await?;
+        crate::runtime::expire_stale_requeued_jobs(
+            &state,
+            &mut crate::background_loops::TickConnection::new(&state.pool),
+        )
+        .await?;
+        assert_eq!(state_of(sent).await?, queued(None), "it still waits");
+        for job in [started, on_hosted, other_stop] {
+            assert_eq!(state_of(job).await?.0, "failed");
+        }
+
+        // The computer comes back, as its registration records it.
+        sql(
+            &pool,
+            "update runtimes
+                set status = 'ready', last_seen_at = now(),
+                    capabilities = jsonb_set(capabilities, '{_instafyBackSinceMs}',
+                        to_jsonb(floor(extract(epoch from now()) * 1000)::bigint))
+              where id = $1",
+            &[&computer],
+        )
+        .await?;
+        let poll = || async {
+            let (status, body) = lease(&state, &project_id, &computer, None).await?;
+            anyhow::ensure!(status == StatusCode::OK, "{status}: {body}");
+            anyhow::Ok(leased_job_ids(&body))
+        };
+        assert_eq!(poll().await?, Vec::<String>::new(), "just back");
+        stay_back_for(&pool, &computer, 241).await?;
+        assert_eq!(
+            poll().await?,
+            vec![sent.to_string()],
+            "back for four minutes"
+        );
+        Ok(())
+    })
+    .await
+}
+
 /// A runtime that may not lease is refused with the leasing transaction's own
 /// answer, idle or not.
 #[tokio::test]
