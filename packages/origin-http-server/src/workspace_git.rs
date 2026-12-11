@@ -157,7 +157,7 @@ pub(crate) struct WorkspaceGit<'a> {
     network_deadline: Option<Instant>,
     /// New objects go to this objects directory (bare repositories only).
     quarantine: Option<&'a Path>,
-    /// A work tree for commands that read files (bare repositories only).
+    /// A work tree for commands that read files, not a checkout's own.
     work_tree: Option<&'a Path>,
 }
 
@@ -208,13 +208,13 @@ impl<'a> WorkspaceGit<'a> {
         }
     }
 
-    /// The folder whose files the commands read: a checkout's workspace, or
-    /// the work tree a bare repository was given.
+    /// The folder whose files the commands read: the work tree they were
+    /// given, or a checkout's workspace.
     pub(crate) fn files_root(&self) -> Option<&'a Path> {
-        match self.layout {
+        self.work_tree.or(match self.layout {
             Layout::Checkout { root } => Some(root),
-            Layout::Bare { .. } => self.work_tree,
-        }
+            Layout::Bare { .. } => None,
+        })
     }
 
     /// The repository directory: `.instafy/.git` under a checkout's
@@ -266,20 +266,24 @@ impl<'a> WorkspaceGit<'a> {
         let mut command = server_git_command();
         match self.layout {
             Layout::Checkout { root } => {
-                if self.quarantine.is_some() || self.work_tree.is_some() {
-                    bail!("a workspace checkout takes no quarantine or separate work tree");
+                if self.quarantine.is_some() {
+                    bail!("a workspace checkout takes no quarantine");
                 }
                 validate_instafy_git_layout(root)?;
                 refresh_instafy_git_worktree_config(root)?;
-                let workspace = WorkspaceDir::open(root)
-                    .with_context(|| format!("failed to open workspace {root:?}"))?;
+                let (files, git_dir) = match self.work_tree {
+                    Some(work_tree) => (work_tree, std::path::absolute(instafy_git_dir(root))?),
+                    None => (root, PathBuf::from(".instafy/.git")),
+                };
+                let workspace = WorkspaceDir::open(files)
+                    .with_context(|| format!("failed to open workspace {files:?}"))?;
                 pin_command_cwd(&mut command, &workspace)?;
                 for key in SCRUBBED_ENV {
                     command.env_remove(key);
                 }
                 command
                     .arg("--git-dir")
-                    .arg(".instafy/.git")
+                    .arg(git_dir)
                     .arg("--work-tree")
                     .arg(".");
             }
@@ -915,7 +919,9 @@ impl<'a> WorkspaceGit<'a> {
 
     /// Run commands with `work_tree` (an absolute path to a directory the
     /// server prepared) as the work tree, for commands that read files such
-    /// as `check-ignore --no-index`. Only for a bare repository.
+    /// as `check-ignore --no-index`, or `add` on a temporary index. Writing a
+    /// checkout's own index from there could hide an edit: git notes there what
+    /// it must read again, and finds none of the folder's other files.
     pub(crate) fn with_work_tree(mut self, work_tree: &'a Path) -> Self {
         self.work_tree = Some(work_tree);
         self
@@ -1439,6 +1445,45 @@ pub(crate) fn temp_index_dir(git: &WorkspaceGit<'_>) -> Result<tempfile::TempDir
         .context("failed to create a temporary index directory")
 }
 
+const COPIES_PREFIX: &str = "instafy-copies-";
+
+/// Copies older than this belong to a save that died: none needs them this long.
+const COPIES_STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Make a directory inside the repository for copies of work-tree files. They
+/// may be secrets, so nobody else can open it, it goes when the value is
+/// dropped, and one that a crash left [`COPIES_STALE_AFTER`] ago goes first.
+pub(crate) fn temp_copies_dir(git: &WorkspaceGit<'_>) -> Result<tempfile::TempDir> {
+    sweep_stale_copies(git);
+    let mut dir = tempfile::Builder::new();
+    dir.prefix(COPIES_PREFIX);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        dir.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    dir.tempdir_in(git.git_dir())
+        .context("failed to create a directory for copies")
+}
+
+/// Remove every [`temp_copies_dir`] older than [`COPIES_STALE_AFTER`], also
+/// when the server starts. Best effort.
+pub(crate) fn sweep_stale_copies(git: &WorkspaceGit<'_>) {
+    let entries = std::fs::read_dir(git.git_dir()).into_iter().flatten();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let changed = entry.metadata().and_then(|found| found.modified());
+        let age = changed.ok().and_then(|changed| changed.elapsed().ok());
+        if name.to_string_lossy().starts_with(COPIES_PREFIX)
+            && age.is_some_and(|age| age > COPIES_STALE_AFTER)
+        {
+            if let Err(error) = std::fs::remove_dir_all(entry.path()) {
+                tracing::warn!(%error, "could not remove the copies of a save that died");
+            }
+        }
+    }
+}
+
 /// The git blob id of `content` (SHA-1 object format), computed in process
 /// from bytes the caller already read without following links.
 pub fn blob_oid(content: &[u8]) -> String {
@@ -1568,6 +1613,33 @@ mod blob_tests {
         );
         assert!(super::workspace_path_blob(&workspace, "site").is_err());
         assert!(super::workspace_path_blob(&workspace, "site/huge.bin").is_err());
+    }
+
+    /// The copies a save makes of people's files are for nobody else, and they
+    /// go away, also those of a save that died.
+    #[cfg(unix)]
+    #[test]
+    fn copies_are_private_and_do_not_stay() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_support::init_workspace_repo(dir.path());
+        let git = super::WorkspaceGit::new(dir.path(), None);
+        let [died, at_work] = [11, 1].map(|minutes| {
+            let copies = git.git_dir().join(format!("instafy-copies-{minutes}"));
+            std::fs::create_dir(&copies).unwrap();
+            std::fs::write(copies.join("keys"), "secret\n").unwrap();
+            let made = std::time::SystemTime::now() - std::time::Duration::from_secs(minutes * 60);
+            let folder = std::fs::File::open(&copies).unwrap();
+            folder.set_modified(made).unwrap();
+            copies
+        });
+        let copies = super::temp_copies_dir(&git).unwrap();
+        let path = copies.path().to_path_buf();
+        let mode = path.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert!(!died.exists() && at_work.exists());
+        drop(copies);
+        assert!(!path.exists());
     }
 
     #[test]
@@ -2026,7 +2098,8 @@ mod tests {
         }
         assert_eq!(fixture.main(), main);
 
-        // A checkout takes neither a quarantine nor a separate work tree.
+        // A checkout takes no quarantine. From a separate work tree it reads the
+        // files there.
         let workspace = fixture.root.join("workspace");
         std::fs::create_dir(&workspace).unwrap();
         crate::test_support::init_workspace_repo(&workspace);
@@ -2035,11 +2108,13 @@ mod tests {
             .with_quarantine(&quarantine)
             .run(&["status"])
             .is_err());
-        assert!(checkout
-            .with_work_tree(&fixture.root)
-            .run(&["status"])
-            .is_err());
-        assert!(checkout.run(&["status"]).unwrap().status.success());
+        let files = fixture.root.join("files");
+        std::fs::create_dir(&files).unwrap();
+        std::fs::write(files.join("a.txt"), "a\n").unwrap();
+        let status = |git: WorkspaceGit<'_>| git.stdout(&["status", "--porcelain"]).unwrap();
+        assert_eq!(status(checkout.with_work_tree(&files)), "?? a.txt");
+        // Not nothing: git 2.34 lists the `.instafy` folder here.
+        assert!(!status(checkout).contains("a.txt"));
     }
 
     #[test]

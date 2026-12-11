@@ -27,9 +27,9 @@ use serde_json::Value as JsonValue;
 
 /// The durable-stop marker: written into a hosted checkout's repository by a
 /// shutdown whose final state was durable (its flush left nothing
-/// local-only, so canonical holds everything the folder held),
-/// holding [`crate::working_state::DURABLE_MARKER`], and removed when an
-/// origin starts there. Checkout eviction keeps any checkout without it: the
+/// local-only and left no path out, so canonical holds everything the folder
+/// held), holding [`crate::working_state::DURABLE_MARKER`], and removed when
+/// an origin starts there. Checkout eviction keeps any checkout without it: the
 /// runtime that last used it crashed, was killed, could not save, or left
 /// work only this node holds. A Desktop folder or a checkout without a
 /// remote never gets it.
@@ -77,9 +77,10 @@ pub(crate) fn clear_clean_stop_marker(workspace_root: &std::path::Path) {
 /// That flush has just stored a local copy of everything canonical does not
 /// hold: it stores no `unsaved` copy only where the folder's last confirmed
 /// save holds the same work, and none of work already pushed (or dismissed
-/// by a person). So the stop is durable exactly when nothing is local-only,
-/// whether or not this process ever saved: with rolling saves off, or when
-/// a stop's own save failed and its `unsaved` copy was pushed instead.
+/// by a person). A flush that left paths out does not get here. So the stop
+/// is durable exactly when nothing is local-only, whether or not this process
+/// ever saved: with rolling saves off, or when a stop's own save failed and
+/// its `unsaved` copy was pushed instead.
 fn record_durable_stop(
     ctx: &crate::publish::PublishContext<'_>,
     memory: &crate::working_state::WorkingMemory,
@@ -481,12 +482,13 @@ impl OriginHttpServer {
         {
             // Fetch namespaces a call that died left behind keep recovery
             // commits reachable for good; remove the stale ones in the
-            // background, so a held lock never delays the listener.
+            // background, so a held lock never delays the listener. So with
+            // the copies a save made of files.
             let root = self.config.workspace_root.clone();
             tokio::task::spawn_blocking(move || {
-                let removed = crate::recovery_view::sweep_stale_fetches(
-                    &crate::workspace_git::WorkspaceGit::new(&root, None),
-                );
+                let git = crate::workspace_git::WorkspaceGit::new(&root, None);
+                crate::workspace_git::sweep_stale_copies(&git);
+                let removed = crate::recovery_view::sweep_stale_fetches(&git);
                 if removed > 0 {
                     info!(removed, "removed refs left by interrupted recovery fetches");
                 }
@@ -669,7 +671,11 @@ impl OriginHttpServer {
                 can_write: false,
             };
             let report = crate::publish::flush_at_shutdown(&ctx, turn_active)?;
-            record_durable_stop(&ctx, &memory);
+            if report.left_out.is_empty() {
+                record_durable_stop(&ctx, &memory);
+            } else {
+                warn!(paths = ?report.left_out, "these paths are in no save, so only this folder holds them; the stop is not durable");
+            }
             Ok(report)
         });
         match tokio::time::timeout(std::time::Duration::from_secs(25), flush).await {
