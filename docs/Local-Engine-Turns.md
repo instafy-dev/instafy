@@ -1701,6 +1701,8 @@ An admitted target's job has `engine = 'claude-code'`, no credential, no device 
 
 **Waiting.** A lane job waits, queued, until a runtime can lease it. Nothing fails it for waiting: lane jobs leave the 60 s start window and its sweep step (`start_by_passed`), and nothing expires them. Anyone with write access can stop a waiting turn, which cancels it (2.8).
 
+**A computer that just came back.** A turn that waited while its person's computer was away starts there once that computer has been back for four minutes. A turn sent since its return starts at once. A sleeping Mac wakes by itself for up to a minute now and then, sometimes several times in a row, and a turn begun there would be cut off and never run again. See "A person's own computer that comes back" in [Hosted Runtime Machines](Runtime-Machines.md#a-launch-that-does-not-come-up).
+
 **The lease clause** replaces rules 1, 2 and 7 of 2.4. A runtime leases a lane job only when all of these hold:
 - the runtime is in the job's space;
 - it is private self-hosted, and its controller-attested owner is the job's `payload.user_id`;

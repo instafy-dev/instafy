@@ -24,7 +24,9 @@
 //! `/agent/login`, registration) holds that person's owner lock shared, and
 //! every membership fence holds it exclusively, so a removal and an admission
 //! never both miss each other. Idle, heartbeat and terminal-cleanup sweeps
-//! never rotate: a desktop that slept comes back on the tokens it holds.
+//! never rotate: a desktop that slept comes back on the tokens it holds, and
+//! for a while after they ran out on the last one
+//! ([`super::returning_computer`]).
 
 use axum::http::StatusCode;
 use axum::Json;
@@ -37,6 +39,7 @@ use crate::{internal_error, ApiError, AppState};
 
 use super::access::{runtime_is_private_self_hosted, self_hosted_owner_user_id};
 use super::register::RENEWED_RUNTIME_TOKEN_MIN_TTL_SECONDS;
+use super::returning_computer::COMES_BACK_WITHIN_SECONDS;
 use super::token::{MAX_RUNTIME_TOKEN_TTL_SECONDS, RUNTIME_TOKEN_GENERATION_CAPABILITY};
 
 /// The code of the refusal a private self-hosted runtime gets once the person
@@ -160,19 +163,20 @@ pub(crate) async fn rotate_runtime_token_generation(
 }
 
 /// How long, in seconds, a runtime or agent token bound to a runtime's
-/// generation can outlive the row's last `updated_at`. Every path that issues
-/// one (the mint's successor generation, `/agent/login`, registration) sets
-/// `updated_at` in the same transaction, a renewed runtime token lives at
-/// most max(`AGENT_TOKEN_TTL_SECONDS`, an hour) and an agent token at most
-/// `AGENT_TOKEN_TTL_SECONDS`; the rest covers verification leeway and clock
-/// skew.
+/// generation can be of use after the row's last `updated_at`. Every path
+/// that issues one (the mint's successor generation, `/agent/login`,
+/// registration) sets `updated_at` in the same transaction, a renewed runtime
+/// token lives at most max(`AGENT_TOKEN_TTL_SECONDS`, an hour) and an agent
+/// token at most `AGENT_TOKEN_TTL_SECONDS`. A runtime token still brings its
+/// computer back for [`COMES_BACK_WITHIN_SECONDS`] after that; the rest covers
+/// verification leeway and clock skew.
 fn generation_token_lifetime_bound(state: &AppState) -> f64 {
     let longest = state
         .config
         .agent_token_ttl_seconds
         .max(RENEWED_RUNTIME_TOKEN_MIN_TTL_SECONDS)
         .max(MAX_RUNTIME_TOKEN_TTL_SECONDS);
-    (longest + 300) as f64
+    (longest + COMES_BACK_WITHIN_SECONDS + 300) as f64
 }
 
 /// The spaces a membership change reached.
@@ -200,11 +204,12 @@ pub(crate) enum MembershipChangeScope {
 /// row, so it cannot deadlock with a registration (owner lock, then runtime,
 /// lease and project).
 ///
-/// A runtime terminal cleanup marked `removed` is included while a token it
-/// was issued may still be alive ([`generation_token_lifetime_bound`]):
+/// A runtime terminal cleanup marked `removed`, as it does a computer that
+/// sleeps for long, is included while a token it was issued may still be
+/// alive or bring it back ([`generation_token_lifetime_bound`]):
 /// registration takes such a runtime back once its owner can write again,
 /// so its old tokens must not outlive this change. Older removed rows hold
-/// no live token and are left alone.
+/// no such token and are left alone.
 pub(crate) async fn fence_runtimes_of_a_lost_writer(
     state: &AppState,
     transaction: &Transaction<'_>,

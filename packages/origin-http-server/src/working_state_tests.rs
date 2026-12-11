@@ -807,6 +807,78 @@ fn a_tick_defers_a_large_file_to_the_turns_end() {
     );
 }
 
+/// A tick, a turn's end and a stop save a tracked file's edit below a folder
+/// `.gitignore` names now. Git refuses a whole list of paths for such a one,
+/// so each of them failed, and the folder's work was on this machine alone.
+#[test]
+fn every_save_takes_a_tracked_file_of_a_newly_ignored_folder() {
+    for reason in [
+        Some(PersistReason::Tick),
+        Some(PersistReason::TurnEnd),
+        None,
+    ] {
+        let fx = Fixture::new();
+        fx.write("private/a.md", b"one\n");
+        ig(&fx.ws, &["add", "private/a.md"]);
+        let author = [
+            "-c",
+            "user.name=Agent",
+            "-c",
+            "user.email=agent@instafy.dev",
+        ];
+        let commit = ["commit", "-q", "-m", "a private folder"];
+        ig(&fx.ws, &[&author[..], &commit[..]].concat());
+        ig(&fx.ws, &["push", "-q", "origin", "HEAD:main"]);
+        ig(&fx.ws, &["fetch", "-q", "origin"]);
+        fx.write(".gitignore", b"private/\n");
+        fx.write("private/a.md", b"edited\n");
+        fx.write("private/new.md", b"ignored\n");
+        let state = match reason {
+            Some(reason) => fx.save(reason),
+            None => flush_saving(&fx.ctx(), false, Duration::from_secs(18), Some(&fx.memory))
+                .unwrap()
+                .working_state
+                .expect("workingState"),
+        };
+        assert!(state.durable, "{reason:?}: {state:?}");
+        let (_, slot) = fx.slot().expect("a slot");
+        let saved = git_in(&fx.remote, &["diff", "--name-status", "main", &slot]);
+        assert_eq!(saved, "A\t.gitignore\nM\tprivate/a.md", "{reason:?}");
+        assert_eq!(fx.slot_file("private/a.md").as_deref(), Some("edited\n"));
+    }
+}
+
+/// A file git can no longer store (a pipe took its place) keeps the copy an
+/// earlier save took of it, at a tick and at the turn's end. The rest is
+/// saved, and the folder does not count as saved whole.
+#[cfg(unix)]
+#[test]
+fn a_file_git_cannot_store_keeps_its_last_saved_copy() {
+    let fx = Fixture::new();
+    fx.write("doc.md", b"alpha\nbeta\nedited\n");
+    assert!(fx.save(PersistReason::Tick).durable);
+    fs::remove_file(fx.ws.join("doc.md")).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(fx.ws.join("doc.md"))
+        .status()
+        .expect("mkfifo is available on Unix");
+    assert!(made.success());
+    for (reason, notes) in [
+        (PersistReason::Tick, "at a tick\n"),
+        (PersistReason::TurnEnd, "at the end\n"),
+    ] {
+        fx.write("notes.md", notes.as_bytes());
+        let state = fx.save(reason);
+        assert_eq!(state.error, None, "{state:?}");
+        assert!(!state.durable, "{state:?}");
+        assert_eq!(fx.slot_file("notes.md").as_deref(), Some(notes));
+        assert_eq!(
+            fx.slot_file("doc.md").as_deref(),
+            Some("alpha\nbeta\nedited\n")
+        );
+    }
+}
+
 /// A tick sends a bounded amount of new content: small edits go first, and
 /// what does not fit waits for the next tick, which goes on even though
 /// nothing changed in between.
@@ -2472,6 +2544,63 @@ async fn every_shutdown_decides_the_durable_stop_marker() {
     server.stop_flushing_workspace().await.unwrap();
     drop(holder);
     assert_eq!(marker(&fx), None, "a skipped flush keeps no marker");
+}
+
+/// What git cannot store stays in the folder alone, so neither a stop that
+/// left it out nor the shutdown after it leaves a marker: here a repository
+/// without a commit in a new nested one, also when the stop sets aside a
+/// turn's commits. Without its `.git` the next ones take it and are durable.
+/// A name that is not valid UTF-8 counts too (here in git's index alone, as
+/// not every disk takes one), and what policy keeps out does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_that_left_files_out_leaves_no_durable_stop_marker() {
+    let marker = |fx: &Fixture| fs::read(fx.ws.join(crate::server::CLEAN_STOP_MARKER)).ok();
+    let name_in_index = |fx: &Fixture, mode: &str, name: &[u8]| {
+        let entry = format!("{mode} {}\t", ig(&fx.ws, &["rev-parse", "HEAD:doc.md"]));
+        let args = [
+            "--git-dir=.instafy/.git",
+            "--work-tree=.",
+            "update-index",
+            "-z",
+            "--index-info",
+        ];
+        let entry = [entry.as_bytes(), name, b"\0"].concat();
+        let written = git_output(&fx.ws, &args, Some(&entry));
+        assert!(written.status.success(), "{written:?}");
+    };
+    for turn_active in [false, true] {
+        let fx = Fixture::new();
+        for folder in ["app", "app/inner", "app/tmp/built"] {
+            fx.write(&format!("{folder}/x"), b"one\n");
+            git_in(&fx.ws.join(folder), &["init", "-q", "-b", "main"]);
+        }
+        fx.write(".env", b"KEY=1\n");
+        name_in_index(&fx, "100644", b"tmp/caf\xe9.txt");
+        let stopped = || async {
+            let mut server = crate::server::OriginHttpServer::new(fx.config.clone()).unwrap();
+            server.start().await.unwrap();
+            if turn_active {
+                let empty = ["commit", "-q", "--allow-empty", "--only", "-m", "a turn"];
+                ig(&fx.ws, &empty);
+            }
+            let report = flush_within(&fx.ctx(), turn_active, Duration::from_secs(18)).unwrap();
+            assert_eq!(report.parked_commits, usize::from(turn_active));
+            assert_eq!(report.unpushed_refs, 0, "{report:?}");
+            server.stop_flushing_workspace().await.unwrap();
+            assert!(fx.local_refs(LOCAL_RECOVERY_ROOT).is_empty());
+            (report.left_out, marker(&fx))
+        };
+        assert_eq!(stopped().await, (vec!["app/inner".to_string()], None));
+
+        fs::remove_dir_all(fx.ws.join("app/inner/.git")).unwrap();
+        let durable = Some(DURABLE_MARKER.to_vec());
+        assert_eq!(stopped().await, (Vec::new(), durable.clone()));
+
+        name_in_index(&fx, "100644", b"caf\xe9.txt");
+        assert_eq!(stopped().await, (vec!["caf\u{fffd}.txt".to_string()], None));
+        name_in_index(&fx, "0", b"caf\xe9.txt");
+        assert_eq!(stopped().await, (Vec::new(), durable));
+    }
 }
 
 /// A sibling runtime that goes on working after another's durable stop
