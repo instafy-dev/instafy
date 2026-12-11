@@ -142,7 +142,7 @@ describe("automation activity and thread navigation", () => {
     return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
   };
   const choose = async (action: string) => {
-    const item = (await openMenu()).find((entry) => entry.textContent === action)!;
+    const item = (await openMenu()).find((entry) => entry.textContent!.startsWith(action))!;
     await act(async () => item.click());
   };
   const chooseSchedule = (kind: ControllerAutomation["scheduleKind"]) => act(async () => {
@@ -583,6 +583,35 @@ describe("automation activity and thread navigation", () => {
     expect(byTestId("automations-empty-state")).not.toBeNull();
     await act(async () => refresh.resolve([automation]));
     await vi.waitFor(() => expect(byTestId("automations-empty-state")).toBeNull());
+  });
+
+  // Live test, Dec 11: Run now on a flip planned a week ahead used up that run, and nothing said so.
+  it("says which planned run Run now replaces, and which one Resume brings back", async () => {
+    const planned = new Date(Date.now() + 7 * 86_400_000).toISOString();
+    const when = new Intl.DateTimeFormat(undefined, { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+      .format(new Date(planned));
+    const ahead: Partial<ControllerAutomation> = { status: "active", runAt: planned, nextRunAt: planned, lastRunAt: null };
+    const repeating: Partial<ControllerAutomation> = { ...ahead, scheduleKind: "hourly", intervalHours: 1 };
+    const now = new Date(Date.now() - 1_000).toISOString();
+    const cases: Array<[string, Partial<ControllerAutomation>, string[]]> = [
+      ["planned", ahead, [`Run nowInstead of ${when}`, "Pause"]],
+      ["run by hand before its time", { ...ahead, status: "paused", nextRunAt: null, lastRunAt: now }, ["Run now", `ResumeRuns on ${when}`]],
+      ["paused before its time", { ...ahead, status: "paused" }, ["Run now", `ResumeRuns on ${when}`]],
+      ["being started by hand", { ...ahead, nextRunAt: now, lockedUntil: planned }, ["Run now", "Pause"]],
+      ["repeating", repeating, ["Run now", "Pause"]],
+      ["repeating and paused", { ...repeating, status: "paused" }, ["Run now", "Resume"]],
+    ];
+    mocks.list.mockResolvedValue(cases.map(([, change], index) => ({ ...automation, conversationId: null, ...change, id: `automation-${index}` })));
+    await render();
+    for (const [index, [state, , items]] of cases.entries()) {
+      const row = byTestId(`automation-row-automation-${index}`)!;
+      await act(async () => row.querySelector<HTMLButtonElement>('[aria-label="Automation actions"]')!.click());
+      const menu = document.querySelector('[role="menu"]')!;
+      expect([...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent), state)
+        .toEqual([items[0], "Edit", items[1], "Delete"]);
+      await act(async () => menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+      await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+    }
   });
 
   // Resuming one whose time is over starts it at once, and only Run now says so.

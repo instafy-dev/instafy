@@ -2532,6 +2532,105 @@ async fn a_message_that_says_then_keeps_its_claude_code_agents_in_turns() -> any
     .await
 }
 
+/// Try again on a failed turn of a message to several agents runs only the
+/// agents that did not finish (docs/Local-Engine-Turns.md 11.24, D59), and so
+/// does Try again on that try once it has failed too. Here @claude's turn
+/// finishes and @worker's fails each time, as on a login whose subscription
+/// Claude Code cannot use: each resend of the message gives @worker one job,
+/// with its own part, and @claude none.
+#[tokio::test]
+async fn trying_again_twice_never_repeats_a_finished_agents_turn() -> anyhow::Result<()> {
+    with_lane(
+        "lane-try-again-twice",
+        |_, _| {},
+        |lane| async move {
+            let space = lane.space();
+            let second_login = Uuid::new_v4();
+            sql(
+                lane.pool(),
+                "insert into claude_code_logins (id, user_id, label) values ($1, $2, 'Work')",
+                &[&second_login, &space.owner],
+            )
+            .await?;
+            let worker = lane.claude_code_agent(space.owner, "worker").await?;
+            sql(
+                lane.pool(),
+                "update user_agents set claude_code_login_id = $2 where id = $1",
+                &[&worker, &second_login],
+            )
+            .await?;
+            let chat = lane.chat().await?;
+            let mut failure: Option<Uuid> = None;
+            for what in ["the message", "Try again", "Try again on that try"] {
+                let retry_of = match failure {
+                    Some(failure) => json!({ "retryOfMessageId": failure.to_string() }),
+                    None => json!({}),
+                };
+                let (status, response) = lane
+                    .send(
+                        &lane.owner(),
+                        chat,
+                        &json!({
+                            "promptText": "@claude create r1.txt, @worker create r2.txt",
+                            "intent": "feature",
+                            "metadata": metadata_for(&[CLAUDE, "worker"], retry_of),
+                        }),
+                    )
+                    .await?;
+                anyhow::ensure!(status == StatusCode::OK, "{what}: {status} {response}");
+                let (jobs, others) = lane.jobs_of(&response).await?;
+                assert!(others.is_empty(), "{what}: {response}");
+                let mut parts = jobs
+                    .iter()
+                    .map(|job| {
+                        (
+                            job.payload["metadata"]["agent"]["handle"].clone(),
+                            job.payload["prompt_text"].clone(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                parts.sort_by_key(|(handle, _)| handle.to_string());
+                let mut expected = vec![(json!("worker"), json!("create r2.txt"))];
+                if failure.is_none() {
+                    expected.insert(0, (json!(CLAUDE), json!("create r1.txt")));
+                }
+                assert_eq!(parts, expected, "{what}");
+                for job in &jobs {
+                    let (id, _) = lane.turn_of(job.run_id.expect("run")).await?;
+                    if job.payload["metadata"]["agent"]["handle"] == json!(CLAUDE) {
+                        lane.end_job(id).await?;
+                        continue;
+                    }
+                    // The turn fails, and its failure is the message's that Try
+                    // again names.
+                    sql(
+                        lane.pool(),
+                        "update agent_jobs set status = 'failed', completed_at = now()
+                          where id = $1",
+                        &[&id],
+                    )
+                    .await?;
+                    let message = Uuid::new_v4();
+                    sql(
+                        lane.pool(),
+                        "insert into conversation_messages (
+                             id, conversation_id, project_id, prompt_id, run_id, role, content
+                         )
+                         select $2, conversation_id, project_id, prompt_id, run_id, 'assistant',
+                                'Claude Code stopped with an error.'
+                           from agent_jobs where id = $1",
+                        &[&id, &message],
+                    )
+                    .await?;
+                    failure = Some(message);
+                }
+            }
+            Ok(())
+        },
+    )
+    .await
+}
+
 /// A later turn waits for every earlier turn of its message, not just the
 /// one before it (docs/Local-Engine-Turns.md 11.22), unless both are Claude
 /// Code turns (11.23, D57). In "@claude …, @worker …, @helper …", @worker's

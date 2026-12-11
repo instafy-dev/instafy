@@ -79,7 +79,9 @@ Pausing an automation stops scheduled runs without deleting its configuration or
 Deleting one keeps its thread too. A run already at work finishes unless someone stops it, and a run
 whose machine is still starting does not begin.
 A manual run (**Run now** in Studio, `instafy automations run`) starts one run outside the schedule.
-It leaves a paused repeating schedule paused, and it finishes a one-time schedule.
+It leaves a paused repeating schedule paused. A one-time schedule has only one run, so a manual run
+takes the place of the planned one, and the menu says which run that is. **Resume** plans that run
+again as long as its time is still to come.
 
 The owner can update an automation in place through the same controller route that pauses and
 resumes it (`PATCH /automations/{id}`) or with `instafy automations update`. In prompt mode, any

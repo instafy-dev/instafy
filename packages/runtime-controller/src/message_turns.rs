@@ -262,12 +262,56 @@ pub(crate) fn agents_to_run_again(
     (!again.is_empty() && again.len() < handles.len()).then_some(again)
 }
 
+/// The turns of the message whose failure `$2` a resend names, in conversation
+/// `$1`, and of that message's earlier tries: a resend is a message of its
+/// own, which names the failure it retries in turn, back to the message the
+/// person sent. Each with its agent's handle, its job's status and how many
+/// tries back it ran.
+const TURNS_OF_A_RETRIED_MESSAGE_SQL: &str = "with recursive tries(prompt_id, back) as (
+         select failure.prompt_id, 0
+           from conversation_messages failure
+          where failure.id = $2
+            and failure.conversation_id = $1
+            and failure.role = 'assistant'
+       union all
+         select failure.prompt_id, tries.back + 1
+           from tries
+           join prompts resend on resend.id = tries.prompt_id
+           join conversation_messages failure
+             on failure.conversation_id = $1
+            and failure.role = 'assistant'
+            and failure.id::text = lower(btrim(resend.metadata ->> 'retryOfMessageId'))
+          where tries.back < 100
+     )
+     select job.payload #>> '{metadata,agent,handle}' as handle, job.status, tries.back
+       from tries
+       join agent_jobs job
+         on job.prompt_id = tries.prompt_id
+        and job.conversation_id = $1";
+
+/// Of the turns of a message's tries (`turns`: the agent's handle, its job's
+/// status and how many tries back it ran), each agent's in the latest try that
+/// ran it. A try leaves out an agent that had finished, so that agent counts
+/// by an earlier one; an agent it ran counts by how it went this time.
+fn latest_turns(turns: Vec<(String, String, i32)>) -> Vec<(String, String)> {
+    let mut latest = std::collections::HashMap::new();
+    for (handle, _, back) in &turns {
+        let held = latest.entry(handle.clone()).or_insert(*back);
+        *held = (*held).min(*back);
+    }
+    turns
+        .into_iter()
+        .filter(|(handle, _, back)| latest.get(handle) == Some(back))
+        .map(|(handle, status, _)| (handle, status))
+        .collect()
+}
+
 /// The agents a resend runs when it retries a failed turn of a message to
 /// several agents ([`agents_to_run_again`]), by the failure it names
 /// (`retryOfMessageId`, which Studio's Try again and its automatic retry
-/// write): the turns of that failure's message in this conversation. None
-/// when the resend names no failure of this conversation, or when every agent
-/// runs.
+/// write): the turns of that failure's message in this conversation, and of
+/// its earlier tries when it was itself a retry. None when the resend names no
+/// failure of this conversation, or when every agent runs.
 pub(crate) async fn agents_a_retry_runs(
     transaction: &Transaction<'_>,
     conversation_id: &Uuid,
@@ -287,15 +331,8 @@ pub(crate) async fn agents_a_retry_runs(
     };
     let rows = transaction
         .query(
-            "select job.payload #>> '{metadata,agent,handle}' as handle, job.status
-               from conversation_messages failure
-               join agent_jobs job
-                 on job.prompt_id = failure.prompt_id
-                and job.conversation_id = failure.conversation_id
-              where failure.id = $1
-                and failure.conversation_id = $2
-                and failure.role = 'assistant'",
-            &[&failure_id, conversation_id],
+            TURNS_OF_A_RETRIED_MESSAGE_SQL,
+            &[conversation_id, &failure_id],
         )
         .await
         .map_err(|error| {
@@ -303,14 +340,15 @@ pub(crate) async fn agents_a_retry_runs(
                 "failed to read the turns of the message a retry names: {error}"
             ))
         })?;
-    let turns: Vec<(String, String)> = rows
+    let turns = rows
         .iter()
         .filter_map(|row| {
             let handle = row.get::<_, Option<String>>("handle")?;
             let handle = crate::agent_write_scopes::normalize_agent_handle(&handle)?;
-            Some((handle, row.get::<_, String>("status")))
+            Some((handle, row.get("status"), row.get("back")))
         })
         .collect();
+    let turns = latest_turns(turns);
     if turns.is_empty() {
         return Ok(None);
     }
@@ -631,6 +669,50 @@ mod tests {
                 &handles,
                 &[turn("alpha", "completed"), turn("beta", "completed")],
                 &at_once
+            ),
+            names(&["gamma"])
+        );
+    }
+
+    #[test]
+    fn a_retry_of_a_retry_counts_each_agent_by_its_latest_try() {
+        let handles = vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()];
+        let turn =
+            |handle: &str, status: &str, back: i32| (handle.to_string(), status.to_string(), back);
+        let again = |turns: Vec<(String, String, i32)>, follow_on: &[&str]| {
+            agents_to_run_again(
+                &handles,
+                &latest_turns(turns),
+                &follow_on.iter().map(|handle| handle.to_string()).collect(),
+            )
+        };
+        let names = |names: &[&str]| Some(names.iter().map(|name| name.to_string()).collect());
+        // Only beta failed, so the first Try again ran beta alone, which failed
+        // again: alpha and gamma, which that try left out, keep their work.
+        assert_eq!(
+            again(
+                vec![
+                    turn("beta", "failed", 0),
+                    turn("alpha", "completed", 1),
+                    turn("beta", "failed", 1),
+                    turn("gamma", "completed", 1),
+                ],
+                &[],
+            ),
+            names(&["beta"])
+        );
+        // gamma follows on from beta, so the first Try again ran both. There
+        // beta finished and gamma failed, though gamma had finished before.
+        assert_eq!(
+            again(
+                vec![
+                    turn("beta", "completed", 0),
+                    turn("gamma", "failed", 0),
+                    turn("alpha", "completed", 1),
+                    turn("beta", "failed", 1),
+                    turn("gamma", "completed", 1),
+                ],
+                &["gamma"],
             ),
             names(&["gamma"])
         );

@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { buildRuntimeChildEnvironment, buildRuntimeDockerRunArgs, runtimeAgentSessionFile } from "../src/runtime.js";
@@ -232,5 +234,120 @@ describe("the saved session a runtime agent re-reads", () => {
     expect(
       runtimeAgentSessionFile({ env: { INSTAFY_CLI_CONFIG: "  ", CONTROLLER_BASE_URL: controller }, profile: "work", savedControllerUrl: controller, ...fromSaved }),
     ).toBe(workFile);
+  });
+});
+
+describe("the record of a running runtime agent", () => {
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  let home = "";
+  let record = "";
+  let signals: unknown[][] = [];
+  let printed: string[] = [];
+
+  // A signal sent to -1 goes to every process of the person running these tests, so from here on
+  // process.kill only records what it is asked. It is never put back, not even after a test: a stop
+  // that outlived its test would be given the real one. Each test file has a process of its own.
+  const kill = process.kill.bind(process);
+  const isRunning = (pid: number) => kill(pid, 0);
+  beforeAll(() => {
+    process.kill = ((pid: number, signal?: string | number) => {
+      signals.push([pid, signal]);
+      // As the real one answers: there are processes to signal, and this is none of them.
+      if (pid !== null && Number(pid) <= 0) return true;
+      throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+    }) as typeof process.kill;
+  });
+
+  beforeEach(() => {
+    home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "instafy-runtime-record-")));
+    record = path.join(home, ".instafy", "cli-runtime-state.json");
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    // The CLI keeps the record in the home folder, which it reads as it loads.
+    expect(os.homedir()).toBe(home);
+    vi.resetModules();
+    // Signal 0 reaches nobody, so this is safe even if the stand-in were not there.
+    process.kill(-1, 0);
+    expect(signals.pop()).toEqual([-1, 0]);
+    signals = [];
+    printed = [];
+    vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      printed.push(args.map(String).join(" "));
+    });
+  });
+
+  afterEach(() => {
+    vi.doUnmock("node:url");
+    vi.restoreAllMocks();
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    fs.rmSync(home, { recursive: true, force: true });
+    vi.resetModules();
+  });
+
+  function writeRecord(pid: unknown) {
+    fs.mkdirSync(path.dirname(record), { recursive: true });
+    fs.writeFileSync(
+      record,
+      JSON.stringify({ runner: "process", pid, projectId: randomUUID(), workspace: home, startedAt: new Date().toISOString() }),
+    );
+  }
+
+  it.each([-1, 0, "-1", 1.5, null])("with pid %j is not a running one, and a stop clears it and signals nothing", async (pid) => {
+    const { runtimeStatus, runtimeStop } = await import("../src/runtime.js");
+    writeRecord(pid);
+
+    await runtimeStatus({ json: true });
+    expect(JSON.parse(printed.pop() ?? "null")).toMatchObject({ running: false });
+    expect(fs.existsSync(record)).toBe(true);
+
+    await runtimeStop({ json: true });
+    expect(JSON.parse(printed.pop() ?? "null")).toEqual({ stopped: false, reason: "not_running" });
+    expect(fs.existsSync(record)).toBe(false);
+    expect(signals).toEqual([]);
+  }, 20_000);
+
+  it.each([-1, 0])("with pid %j does not keep the next one from starting", async (pid) => {
+    const { runtimeStart } = await import("../src/runtime.js");
+    writeRecord(pid);
+    // Past the record, a start without a sign-in ends here.
+    await expect(runtimeStart({ project: randomUUID() })).rejects.toThrow(/Login required/u);
+    expect(signals).toEqual([]);
+  });
+
+  it("is only written for an agent that started, and goes when it exits", async () => {
+    // The CLI looks for the agent in the repository it is in, which is this test's folder here.
+    vi.doMock("node:url", async (original) => ({
+      ...(await original<typeof import("node:url")>()),
+      fileURLToPath: () => path.join(home, "packages", "instafy-cli", "src", "runtime.ts"),
+    }));
+    const { runtimeStart } = await import("../src/runtime.js");
+    const workspace = path.join(home, "workspace");
+    const start = () =>
+      runtimeStart({
+        project: randomUUID(),
+        runtimeToken: "a-runtime-token",
+        runtimeId: randomUUID(),
+        originEndpoint: "http://127.0.0.1:9",
+        workspace,
+        runtimeMode: "process",
+      });
+
+    // A file that may not be run.
+    const agent = path.join(home, "target", "debug", "runtime-agent");
+    fs.mkdirSync(path.dirname(agent), { recursive: true });
+    fs.writeFileSync(agent, '#!/bin/sh\nwhile [ -e "$WORKSPACE_DIR/stay" ]; do sleep 0.1; done\n', { mode: 0o644 });
+    await expect(start()).rejects.toThrow(/^runtime-agent did not start: spawn .*runtime-agent EACCES$/u);
+    expect(fs.existsSync(record)).toBe(false);
+
+    fs.chmodSync(agent, 0o755);
+    fs.writeFileSync(path.join(workspace, "stay"), "");
+    await start();
+    const { pid } = JSON.parse(fs.readFileSync(record, "utf8")) as { pid: number };
+    expect(isRunning(pid)).toBe(true);
+    fs.rmSync(path.join(workspace, "stay"));
+    await vi.waitFor(() => expect(fs.existsSync(record)).toBe(false), { timeout: 10_000 });
   });
 });
