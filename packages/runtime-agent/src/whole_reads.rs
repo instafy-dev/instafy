@@ -30,11 +30,12 @@
 //!
 //! That most is the turn's own truncation policy (the model catalog's: 10,000 tokens for every
 //! model Instafy offers) for an `exec_command`, and for a code cell what the conversation keeps of
-//! one tool output, 1.2 times the policy, less 100 tokens for Codex's lines above it: 11,900. Neither moves for one call: `tool_output_token_limit`
-//! would move both for every tool of the thread (the AI's search, the browser and other MCP tools,
-//! code cells). A read longer than that is still cut in its middle, and a page longer than the
-//! reader reads still says so on its own `read` line. A read still running after 30 seconds hands
-//! its rest to a poll, which keeps its own cap outside the read's cell.
+//! one tool output, 1.2 times the policy, less 100 tokens for Codex's lines above it: 11,900.
+//! Neither moves for one call: `tool_output_token_limit` would move both for every tool of the
+//! thread (the AI's search, the browser and other MCP tools, code cells). A read longer than that
+//! is still cut in its middle, and a page longer than the reader reads still says so on its own
+//! `read` line. A read still running after 30 seconds hands its rest to a poll, which keeps its own
+//! cap outside the read's cell.
 
 use std::borrow::Cow;
 use std::sync::LazyLock;
@@ -67,9 +68,9 @@ const SERIALIZATION_ALLOWANCE: f64 = 1.2;
 /// its wall time, `Output:`), which the conversation's own cut counts too: an output at a cap of
 /// all the conversation keeps would lose its middle a second time.
 const CELL_HEADER_TOKENS: usize = 100;
-/// A cap on a command in a code cell that never cuts it: Codex keeps at most 1 MiB of a command's
-/// output (`UNIFIED_EXEC_OUTPUT_MAX_TOKENS`, at its four bytes a token), so the cell's own cap makes
-/// the only cut.
+/// A cap on a command in a code cell that never cuts it: Codex keeps at most 1 MiB of a
+/// command's output (`UNIFIED_EXEC_OUTPUT_MAX_TOKENS`, at its four bytes a token), so the cell's
+/// own cap makes the only cut.
 const UNCUT_COMMAND_TOKENS: u64 = 262_144;
 /// The deepest a cell's template literals may nest before its calls are left as written.
 const MAX_TEMPLATE_NESTING: usize = 32;
@@ -188,8 +189,8 @@ fn raise_command(arguments: &str, cap: usize) -> Option<String> {
 /// A code cell's source with a read's numbers raised, when it reads: its first-line `// @exec:`
 /// pragma's cap (the pragma added when it has none) to `cell`, and, when one of its calls reads
 /// ([`raise_calls`]), those calls' caps to one that never cuts and their yield time to the
-/// longest, and the pragma's yield time to the longest where it sets a shorter one. `None` leaves the cell as the
-/// model wrote it, as when its pragma doesn't parse, which Codex refuses itself.
+/// longest, and the pragma's yield time to the longest where it sets a shorter one. `None` leaves
+/// the cell as the model wrote it, as when its pragma doesn't parse, which Codex refuses itself.
 fn raise_cell(source: &str, cell: usize) -> Option<String> {
     if !names_a_read(source) {
         return None;
@@ -896,7 +897,8 @@ mod tests {
     }
 
     /// A read still running when its yield time is up hands back what it printed so far, and its
-    /// rest comes with a poll at the poll's own cap: a page read of 11 seconds at Codex's default 10.
+    /// rest comes with a poll at the poll's own cap: a page read of 11 seconds at Codex's default
+    /// 10.
     #[test]
     fn a_read_waits_the_longest_codex_allows_before_it_hands_back_part() {
         let caps = caps();
