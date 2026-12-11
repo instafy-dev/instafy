@@ -337,8 +337,8 @@ the composer (when the composer is below the fold, as on a laptop's first view,
 the task opens on the sent prompt instead, and everything from Octo's work on
 keeps its time, so Cub's hello still comes first), Octo works under the
 studio's one activity line ("Editing files…" or "Running tests…" while a step
-runs, "Thinking…" between steps, then what the run did, such as "Edited 3
-files, ran tests", with Details beside it), the result lands in the message
+runs, "Thinking…" between steps, then what the run did, such as "Ran tests,
+edited 3 files", with Details beside it), the result lands in the message
 that produced it and beside the conversation, and a teammate replies
 only once that message is complete. The window keeps one fixed height, like the
 studio's screen, and a conversation that outgrows it keeps its newest message in

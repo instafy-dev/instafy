@@ -59,8 +59,8 @@ Run-thread tabs use their displayed message count and wait for their parent chat
 history. Explicit chat-history retries start a new timing attempt after a failed navigation.
 
 A turn shows one plain-language activity line above the reply: the current step while it runs
-("Looking up places…", "Thinking…" between steps) and what the turn did once it ends ("Looked up
-14 places, read 6 pages, built the map"). The line truncates, with its full text as its title, and
+("Looking up places…", "Thinking…" between steps) and what the turn did once it ends ("Built the
+map, read 6 pages, looked up 14 places"). The line truncates, with its full text as its title, and
 once the turn has a step it opens Details, which holds each command and its output, tool calls,
 Octo's notes, reasoning titles and plan updates. The line and Details contain no cancellation
 controls. See [Chat activity line](Chat-Activity.md).
