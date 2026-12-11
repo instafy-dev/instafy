@@ -481,12 +481,13 @@ impl OriginHttpServer {
         {
             // Fetch namespaces a call that died left behind keep recovery
             // commits reachable for good; remove the stale ones in the
-            // background, so a held lock never delays the listener.
+            // background, so a held lock never delays the listener. So with
+            // the copies a save made of files.
             let root = self.config.workspace_root.clone();
             tokio::task::spawn_blocking(move || {
-                let removed = crate::recovery_view::sweep_stale_fetches(
-                    &crate::workspace_git::WorkspaceGit::new(&root, None),
-                );
+                let git = crate::workspace_git::WorkspaceGit::new(&root, None);
+                crate::workspace_git::sweep_stale_copies(&git);
+                let removed = crate::recovery_view::sweep_stale_fetches(&git);
                 if removed > 0 {
                     info!(removed, "removed refs left by interrupted recovery fetches");
                 }

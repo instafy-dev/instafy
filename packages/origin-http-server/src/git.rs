@@ -1,9 +1,13 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::fs::Permissions;
 use std::io::{ErrorKind, Write};
 #[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as symlink;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -816,12 +820,13 @@ pub(crate) fn gone(root: &Path, path: &str) -> bool {
     let found = |path: &str| std::fs::symlink_metadata(root.join(path));
     path.match_indices('/')
         .any(|(end, _)| found(&path[..end]).is_ok_and(|above| above.is_symlink()))
-        || found(path).is_err_and(|error| {
-            matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            )
-        })
+        || found(path).is_err_and(|error| nothing_there(&error))
+}
+
+/// Whether `error` says that nothing is at the path it was about.
+pub(crate) fn nothing_there(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
 /// Whether the work tree `root` holds a folder at `path`, and not through a
@@ -900,6 +905,33 @@ pub(crate) fn indexed(
     Ok(found)
 }
 
+/// The files in `folders` that are not as `index` holds them: changed, gone, or
+/// new and not ignored. Of a repository in one of them git lists the folder. An
+/// error when a name is not valid UTF-8: such a file could not be told apart.
+pub(crate) fn changed_in(
+    git: &crate::workspace_git::WorkspaceGit<'_>,
+    index: &Path,
+    folders: &[String],
+) -> anyhow::Result<Vec<String>> {
+    let list = [
+        "ls-files",
+        "-z",
+        "--modified",
+        "--others",
+        "--exclude-standard",
+        "--",
+    ];
+    let mut found = Vec::new();
+    for chunk in folders.chunks(256) {
+        let mut args = list.to_vec();
+        args.extend(chunk.iter().map(String::as_str));
+        let listed = git.bytes_opts(&args, &by_name(Some(index), None))?;
+        std::str::from_utf8(&listed).context("a file has a name that is not valid UTF-8")?;
+        found.extend(nul_names(&listed).map(|name| name.trim_end_matches('/').to_string()));
+    }
+    Ok(found)
+}
+
 /// The names in `raw`, as git lists them with `-z`.
 fn nul_names(raw: &[u8]) -> impl Iterator<Item = String> + '_ {
     raw.split(|byte| *byte == 0)
@@ -932,6 +964,11 @@ pub(crate) fn add_all(
     if !output.status.success() {
         let refusal = crate::workspace_git::failure(&args, &output);
         tracing::info!(%refusal, "git refused a path, and maybe others with it");
+        // On Linux git is killed when a program cuts a file short while git reads
+        // it. A lock it left on a temporary index would stop every command after.
+        if let Some(index) = index {
+            let _ = std::fs::remove_file(index.with_extension("lock"));
+        }
     }
     Ok(output.status.success())
 }
@@ -942,11 +979,15 @@ pub(crate) fn add_all(
 /// before, so that no deleted attributes are applied and no folder gets its old
 /// name back. What is in that folder has names of its own.
 ///
+/// Git takes copies, made by [`copy_files`], and does not read the folder: it
+/// gives up on the whole list when a program writes to one of the files
+/// meanwhile, or when one comes and goes, as a database and its journal do.
+///
 /// An error when one of the files becomes a folder meanwhile, as it can while
 /// an agent works: nothing in that folder goes in, and the next save takes it.
 pub(crate) fn add_each(
     git: &crate::workspace_git::WorkspaceGit<'_>,
-    index: Option<&Path>,
+    index: &Path,
     paths: &[String],
 ) -> anyhow::Result<()> {
     let root = git.files_root().context("the repository has no files")?;
@@ -954,42 +995,125 @@ pub(crate) fn add_each(
         paths.iter().cloned().partition(|path| gone(root, path));
     let (replaced, files): (Vec<String>, Vec<String>) =
         there.into_iter().partition(|path| is_folder(root, path));
-    let run = |args: &[&str], paths: &[String]| -> anyhow::Result<()> {
-        if !paths.is_empty() {
-            let list = crate::workspace_git::nul_list(paths);
-            git.ok_opts(args, &by_name(index, Some(&list)))?;
+    let run = |git: crate::workspace_git::WorkspaceGit<'_>,
+               args: &[&str],
+               paths: &[String]|
+     -> anyhow::Result<()> {
+        if paths.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let list = crate::workspace_git::nul_list(paths);
+        git.ok_opts(args, &by_name(Some(index), Some(&list)))
     };
     let remove = ["update-index", "--force-remove", "-z", "--stdin"];
-    let mut removed: Vec<String> = indexed(git, index, &missing)?.into_iter().collect();
+    let mut removed: Vec<String> = indexed(git, Some(index), &missing)?.into_iter().collect();
     removed.extend(replaced);
-    run(&remove, &removed)?;
+    run(*git, &remove, &removed)?;
 
-    // `--force` skips the ignore rules, and only here: for the names of files
-    // and links, never for a folder. It touches no ref.
+    // `--force` skips the ignore rules, and only here: for copies of files and
+    // links that have names of their own. It touches no ref.
     let add = [
         "add",
         "--force",
         "--pathspec-from-file=-",
         "--pathspec-file-nul",
     ];
-    run(&add, &files)?;
-    // Of a name that is a folder by now, git took all that is in it, ignored
-    // or not. That comes out again, or it would count as staged by force.
-    let mut inside = indexed(git, index, &files)?;
-    for file in &files {
-        inside.remove(file);
+    let mut missing = Vec::new();
+    for files in files.chunks(FILES_COPIED_AT_ONCE) {
+        let copies = crate::workspace_git::temp_copies_dir(git)?;
+        let (copied, gone) = copy_files(root, files, copies.path())?;
+        run(git.with_work_tree(copies.path()), &add, &copied)?;
+        missing.extend(gone);
     }
-    let inside: Vec<String> = inside.into_iter().collect();
-    run(&remove, &inside)?;
-    // On a disk that ignores case, git may have filed that under another
-    // spelling of the name, so the disk is asked as well.
-    let folder = files.iter().find(|path| is_folder(root, path));
-    if let Some(path) = inside.first().or(folder) {
-        anyhow::bail!("a file became a folder while it was saved: {path}");
+    let removed: Vec<String> = indexed(git, Some(index), &missing)?.into_iter().collect();
+    run(*git, &remove, &removed)
+}
+
+/// How many files have a copy at a time in [`add_each`], so that a big save
+/// does not need the room for all of its files once more.
+const FILES_COPIED_AT_ONCE: usize = 256;
+
+/// Copies the files and links `paths` of `root` into the folder `copies`, each
+/// read once, with the `.gitattributes` of the folders above them, which tell
+/// git how to store them. Returns the names of the copies, and of what is
+/// [`gone`] by now.
+fn copy_files(
+    root: &Path,
+    paths: &[String],
+    copies: &Path,
+) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+    let folder = WorkspaceDir::open(root)?;
+    let (mut copied, mut links, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+    let unwritten = |path: &str| format!("no copy of {path} could be written");
+    for path in paths {
+        match folder.open_file(path) {
+            Ok(file) => {
+                copy_file(file, &copies.join(path)).with_context(|| unwritten(path))?;
+            }
+            // Asked again, a file that comes and goes could be back.
+            Err(error) if nothing_there(&error) || gone(root, path) => {
+                missing.push(path.clone());
+                continue;
+            }
+            Err(error) => match std::fs::read_link(root.join(path)) {
+                Ok(target) => links.push((path, target)),
+                Err(_) => {
+                    return Err(error).with_context(|| format!("{path} cannot be read as a file"))
+                }
+            },
+        }
+        copied.push(path.clone());
+    }
+    let above = folders_above(&copied).into_iter();
+    let rules = above.map(|above| format!("{above}/.gitattributes"));
+    for rules in rules.chain([".gitattributes".to_string()]) {
+        let to = copies.join(&rules);
+        // Git follows no link there either, and goes on without what it cannot read.
+        if let (false, Ok(file)) = (to.exists(), folder.open_file(&rules)) {
+            copy_file(file, &to).with_context(|| unwritten(&rules))?;
+        }
+    }
+    // Last, and none below another, so that no copy is written through a link.
+    let folder = WorkspaceDir::open(copies)?;
+    for (path, target) in links {
+        if let Some((above, _)) = path.rsplit_once('/') {
+            folder
+                .create_dir_all(above)
+                .with_context(|| unwritten(path))?;
+        }
+        symlink(target, copies.join(path)).with_context(|| unwritten(path))?;
+    }
+    Ok((copied, missing))
+}
+
+/// Writes what `file` holds to a new file `to`, which is runnable if it is.
+/// What a program adds meanwhile stays out, as when git reads the file, or a
+/// program that never stops could keep the save waiting.
+fn copy_file(file: File, to: &Path) -> std::io::Result<()> {
+    use std::io::Read as _;
+    let found = file.metadata()?;
+    if let Some(above) = to.parent() {
+        std::fs::create_dir_all(above)?;
+    }
+    let mut copy = File::create(to)?;
+    std::io::copy(&mut file.take(found.len()), &mut copy)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if found.permissions().mode() & 0o100 != 0 {
+            copy.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        }
     }
     Ok(())
+}
+
+/// Every folder above one of `paths`, the root left out.
+pub(crate) fn folders_above(paths: &[String]) -> BTreeSet<String> {
+    paths
+        .iter()
+        .flat_map(|path| path.match_indices('/').map(|(end, _)| &path[..end]))
+        .map(str::to_string)
+        .collect()
 }
 
 /// For a command on `index` whose paths, in `stdin` or its arguments, are
@@ -3276,6 +3400,79 @@ mod tests {
             fs::read_to_string(outside.path().join("project/.git/HEAD")).unwrap(),
             "outside\n"
         );
+    }
+
+    /// What was a link when it was copied can be a file or a folder when it is
+    /// read again. No copy is written to where the link leads.
+    #[cfg(unix)]
+    #[test]
+    fn no_copy_is_written_through_a_link() {
+        let dir = tempdir().expect("a folder");
+        let [root, outside] = ["root", "outside"].map(|name| dir.path().join(name));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&outside).unwrap();
+        std::thread::scope(|scope| {
+            let changes = scope.spawn(|| {
+                let (rules, folder) = (root.join(".gitattributes"), root.join("a"));
+                for _ in 0..1000 {
+                    symlink(outside.join("rules"), &rules).unwrap();
+                    symlink(&outside, &folder).unwrap();
+                    fs::remove_file(&rules).unwrap();
+                    fs::remove_file(&folder).unwrap();
+                    fs::write(&rules, "* text\n").unwrap();
+                    fs::create_dir(&folder).unwrap();
+                    fs::write(folder.join("b"), "b\n").unwrap();
+                    symlink("b", folder.join("link")).unwrap();
+                    fs::remove_file(&rules).unwrap();
+                    fs::remove_dir_all(&folder).unwrap();
+                }
+            });
+            let paths = [".gitattributes", "a", "a/b", "a/link"].map(str::to_string);
+            while !changes.is_finished() {
+                let copies = tempfile::tempdir_in(dir.path()).unwrap();
+                let _ = copy_files(&root, &paths, copies.path());
+            }
+        });
+        let written: Vec<_> = fs::read_dir(&outside).unwrap().collect();
+        assert!(written.is_empty(), "{written:?}");
+    }
+
+    /// A file that comes and goes, as a database's journal does with each write,
+    /// has a copy or is gone. It is no error, also when it is back by then.
+    #[test]
+    fn a_file_that_comes_and_goes_has_a_copy_or_is_gone() {
+        let dir = tempdir().expect("a folder");
+        let root = dir.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let paths = ["app.db-journal".to_string()];
+        std::thread::scope(|scope| {
+            let changes = scope.spawn(|| {
+                let journal = root.join(&paths[0]);
+                for _ in 0..3000 {
+                    fs::write(&journal, "text\n").unwrap();
+                    fs::remove_file(&journal).unwrap();
+                }
+            });
+            while !changes.is_finished() {
+                let copies = tempfile::tempdir_in(dir.path()).unwrap();
+                let (copied, gone) = copy_files(&root, &paths, copies.path()).unwrap();
+                assert_eq!([copied, gone].concat(), paths);
+            }
+        });
+    }
+
+    /// What cannot be copied, as on a full disk, is an error that says why. It
+    /// is never taken for a file that is gone.
+    #[test]
+    fn a_copy_that_cannot_be_written_is_an_error() {
+        let (root, copies) = (tempdir().unwrap(), tempdir().unwrap());
+        for path in ["a", "b"] {
+            fs::write(root.path().join(path), "text\n").unwrap();
+        }
+        fs::create_dir(copies.path().join("b")).unwrap();
+        let paths = ["a", "b"].map(str::to_string);
+        let error = copy_files(root.path(), &paths, copies.path()).unwrap_err();
+        assert_eq!(error.to_string(), "no copy of b could be written");
     }
 
     /// Hiding the `.git` folders of nested repositories stops at the first one

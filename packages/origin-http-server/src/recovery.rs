@@ -44,7 +44,10 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::git::{add_all, add_each, embedded_git_dirs, gitignored, gone, indexed, is_folder};
+use crate::git::{
+    add_all, add_each, changed_in, embedded_git_dirs, gitignored, gone, ignored_paths, indexed,
+    is_folder,
+};
 use crate::push::{push, PushClass};
 use crate::workspace_fs::WorkspaceDir;
 use crate::workspace_git::{
@@ -225,7 +228,7 @@ pub(crate) fn park_worktree_paths(
         // Some of the refused list may be in the index.
         std::fs::write(&index, before)?;
         add_each_copy(git, &index, head, paths)?;
-        add_each(git, Some(&index), &markers)?;
+        add_each(git, &index, &markers)?;
     }
     let tree = git.stdout_opts(&["write-tree"], &opts)?;
     store(
@@ -257,20 +260,27 @@ fn add_each_copy(git: &WorkspaceGit<'_>, index: &Path, head: &str, paths: &[Stri
     let saved = git.tree_entries(head, &ignored)?;
     let tracked = indexed(git, None, &ignored)?;
     ignored.retain(|path| !(saved.contains_key(path) && tracked.contains(path)));
+    ignored.extend(ignored_paths(git, Some(index), &folders)?);
     if let Some(path) = ignored.first() {
         bail!("{path} is ignored, so no copy of it is kept");
     }
-    add_each(git, Some(index), &files)?;
-    // Git says nothing when it takes no copy of a file, such as one in a
-    // repository that took a saved file's place. The caller removes what it was
-    // told is kept.
+    add_each(git, index, &files)?;
+    // Git says nothing when it takes a file under another name: that of a saved
+    // one, where it ignores case. The caller removes what it was told is kept.
     let there: Vec<String> = files.into_iter().filter(|path| !gone(root, path)).collect();
     let held = indexed(git, Some(index), &there)?;
     if let Some(path) = there.iter().find(|path| !held.contains(*path)) {
         bail!("git took no copy of {path}");
     }
     if !add_all(git, Some(index), &folders)? {
-        bail!("git cannot store all that is in {folders:?}");
+        // A program may be writing to a file there.
+        let (repositories, files): (Vec<String>, Vec<String>) = changed_in(git, index, &folders)?
+            .into_iter()
+            .partition(|path| is_folder(root, path));
+        add_each(git, index, &files)?;
+        if !add_all(git, Some(index), &repositories)? {
+            bail!("git cannot store all that is in {repositories:?}");
+        }
     }
     Ok(())
 }
