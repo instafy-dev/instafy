@@ -417,6 +417,7 @@ Notes:
   fallback is explicit: set `INSTAFY_RUNTIME_AGENT_IMAGE` to a locally built tag or an
   immutable published OCI digest. It does not silently pull a mutable `latest` channel.
 - `runtime start` runs in the foreground by default; use `--detach` to background it.
+- If the agent cannot be started, the command says why and records nothing.
 
 ### `instafy runtime status`
 

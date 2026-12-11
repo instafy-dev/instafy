@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type SpawnOptions, type StdioOptions } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import kleur from "kleur";
@@ -605,7 +606,20 @@ export async function mintOriginAccessToken(params: {
   return { token, endpoint };
 }
 
+/**
+ * Whether a runtime record's pid names one process. An agent that did not start has no pid, and
+ * earlier versions recorded -1 for it. A signal to -1 goes to every process this user may signal,
+ * and one to 0 to this command's own group, so a record with either is only an old one to clear: it
+ * never counts as running, and nothing is sent to it.
+ */
+function isProcessId(pid: unknown): pid is number {
+  return typeof pid === "number" && Number.isInteger(pid) && pid > 0;
+}
+
 function isProcessAlive(pid: number): boolean {
+  if (!isProcessId(pid)) {
+    return false;
+  }
   try {
     process.kill(pid, 0);
     return true;
@@ -981,6 +995,12 @@ export async function runtimeStart(options: RuntimeStartOptions) {
     }
     const spawnOptions: SpawnOptions = { env: childEnvironment, stdio, detached };
     const child = spawn(bin, spawnOptions);
+    const { pid } = child;
+    if (!isProcessId(pid)) {
+      // It did not start, so there is nothing to record. Its `error` event says why.
+      const [error] = (await once(child, "error")) as [Error];
+      throw new Error(`runtime-agent did not start: ${error.message}`);
+    }
 
     if (detached) {
       child.unref();
@@ -989,7 +1009,7 @@ export async function runtimeStart(options: RuntimeStartOptions) {
     const startedAt = new Date().toISOString();
     writeState({
       runner: "process",
-      pid: child.pid ?? -1,
+      pid,
       projectId,
       workspace,
       controllerUrl: env["CONTROLLER_BASE_URL"],
@@ -1005,7 +1025,7 @@ export async function runtimeStart(options: RuntimeStartOptions) {
       const msg = code !== null ? `code ${code}` : `signal ${signal}`;
       console.log(kleur.yellow(`runtime-agent exited (${msg})`));
       const current = readState();
-      if (current && current.pid === child.pid) {
+      if (current && current.pid === pid) {
         clearState();
       }
     });
