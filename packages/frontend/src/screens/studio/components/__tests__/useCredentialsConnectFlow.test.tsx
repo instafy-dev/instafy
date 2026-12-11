@@ -193,6 +193,23 @@ describe("useCredentialsConnectFlow API-key verification", () => {
     expect(container.querySelector('[data-testid="modal-open"]')?.textContent).toBe("true");
   });
 
+  it("asks to check a key the AI service refused, without the proxy's words", async () => {
+    controllerMocks.test.mockResolvedValue({
+      success: true,
+      ok: false,
+      output: "The upstream provider rejected authentication.",
+    });
+    await act(async () => {
+      await captured?.connectModalProps.onConnectApiKey("deepseek");
+    });
+    expect(showStatus).toHaveBeenLastCalledWith(
+      "Credential verification failed. Check the key and retry.",
+      "error",
+      7000,
+    );
+    expect(controllerMocks.revoke).toHaveBeenCalledWith("credential-1");
+  });
+
   it("reports success and advances only after verification passes", async () => {
     controllerMocks.test.mockResolvedValue({ success: true, ok: true });
 
