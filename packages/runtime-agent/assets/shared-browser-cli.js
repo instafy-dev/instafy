@@ -4877,7 +4877,8 @@ function besideAnAccept(description) {
 // akzeptieren"), is one of its refusals, and none of its accepts, only beside
 // another of its accepts (besideAnAccept): one that stays an accept judged
 // so, or, with `accepted`, one the notice is known to hold already (its
-// settings, shown beside its accept). Otherwise the notice is as before.
+// settings, shown beside such an accept). Otherwise the notice is as before.
+// `accepting`: it holds such an accept.
 function noticeControls(interactive, leftOut, pageUrl, accepted = false) {
   const judged = interactive
     .filter((entry) => entry.description.policy?.consentContext === true)
@@ -4894,11 +4895,11 @@ function noticeControls(interactive, leftOut, pageUrl, accepted = false) {
     .map(({ entry }) => ({ entry, step: classifyStep("click", besideAnAccept(entry.description), { pageUrl }) }))
     .filter(({ step }) => step.verdict === "allow" && step.consentRejection === true);
   const others = accepts.filter((entry) => !worded.some((refusal) => refusal.entry === entry));
-  const beside = accepted || others.length
-    ? worded.filter(({ entry }) => pressesNothingElse(entry.description, pageUrl))
-    : [];
+  const accepting = accepted || others.length > 0;
+  const beside = accepting ? worded.filter(({ entry }) => pressesNothingElse(entry.description, pageUrl)) : [];
   return {
     judged,
+    accepting,
     accepts: (beside.length ? others : accepts).map(({ locator }) => locator),
     refusals: [
       ...judged.filter(({ entry, step }) =>
@@ -4950,16 +4951,18 @@ async function framesHoldNoSecretField(page) {
 // a refusal by its words, and that holds no sign-in, password, code or
 // payment field. Null otherwise: settings a press would only draw, or ones
 // with no refusal, are never shown, so none is left open over the page. The
-// refusal pressed in them must sit in it (cookieBannerInPage). The notice
-// holds an accept (declineCookieBanner), so a refusal worded with an accept's
-// verb is one in its settings too (besideAnAccept).
-async function noticeSettingsOf(entry, accepts, pageUrl) {
+// refusal pressed in them must sit in it (cookieBannerInPage). With
+// `accepting`, the notice holds an accept that is no refusal in an accept's
+// words (noticeControls), so such a refusal is one in its settings too
+// (besideAnAccept).
+async function noticeSettingsOf(entry, accepts, pageUrl, accepting = false) {
   const request = { kind: "notice-settings", others: accepts, names: CONSENT_NAMES_SOURCE };
   const places = await entry.locator.evaluate(noticeSettingsInPage, request).catch(() => null);
   if (!Array.isArray(places)) return null;
-  const refuses = (name) =>
-    classifyStep("click", besideAnAccept({ tag: "button", text: name, policy: { consentContext: true } }), { pageUrl })
-      .consentRejection === true;
+  const refuses = (name) => {
+    const button = { tag: "button", text: name, policy: { consentContext: true } };
+    return classifyStep("click", accepting ? besideAnAccept(button) : button, { pageUrl }).consentRejection === true;
+  };
   const level = places.findIndex((place) => Array.isArray(place?.names) && place.names.some(refuses));
   if (level < 0 || places[level].personal !== false) return null;
   const handle = await (async () => entry.locator.evaluateHandle(noticeSettingsInPage, { ...request, level }))().catch(() => null);
@@ -5160,7 +5163,7 @@ async function declineCookieBanner(page, interactive, leftOut = []) {
       .evaluate(cookieBannerInPage, { kind: "cookie-banner", others: notice.accepts })
       .catch(() => false);
     if (beside !== true) continue;
-    const root = await noticeSettingsOf(entry, notice.accepts, pageUrl);
+    const root = await noticeSettingsOf(entry, notice.accepts, pageUrl, notice.accepting);
     if (!root) continue;
     try {
       const shown = await pressOnNotice(page, entry, pageUrl, { once: true, label: "Open cookie settings" });
@@ -5178,7 +5181,7 @@ async function declineCookieBanner(page, interactive, leftOut = []) {
       let refused = false;
       if (!holdsPersonalFields(shownControls) && !holdsPersonalFields(settingsControls) &&
         (await framesHoldNoSecretField(page))) {
-        const inSettings = noticeControls(settingsControls, accepts, pageUrl, true);
+        const inSettings = noticeControls(settingsControls, accepts, pageUrl, notice.accepting);
         refused = await refuseNotice(page, noticeRefusalFirst(inSettings.refusals), [...inSettings.accepts, entry.locator], pageUrl, {
           settings: true,
           root,
