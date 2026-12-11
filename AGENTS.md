@@ -144,10 +144,14 @@ around this.
 
 The protected-main image workflow in `.github/workflows/continuous-image-publication.yml`
 dispatches immutable service and runtime image publishers only after the exact public-main commit
-passes Public Build. Each five-minute reconciliation checks once and releases its worker. The push
-pass usually finds Build still running and defers; the completion of that exact protected-main push
-Build (a guarded `workflow_run`, the only privileged trigger allowed there) starts the pass that
-publishes, and the six-hour schedule or an explicit exact-main dispatch reconciles anything left.
+passes Public Build. The merge queue fast-forwards `main` to the very commit its group Build
+tested, so that passed Build counts as the commit's CI: the push pass usually publishes at once,
+although `main`'s own push Build has only just started and the next merge may cancel it. A failed
+push Build of the commit still refuses publication. Each five-minute reconciliation checks once and
+releases its worker. When the queue's Build has not finished, the completion of that exact
+protected-main push Build (a guarded `workflow_run`, the only privileged trigger allowed there)
+starts the pass that publishes, and the six-hour schedule or an explicit exact-main dispatch
+reconciles anything left.
 Run lookups never use GitHub's event-filtered listings, which are intermittently served stale.
 A successful coordinator is not publication proof: consumers still require successful
 child publishers and their sealed exact-commit manifests. Fresh manifests must retain at least
