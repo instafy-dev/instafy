@@ -45,7 +45,7 @@ import {
 } from "./lib/stackBrowserHost.mjs";
 import { ensureSupabaseEmailTemplateMounts } from "./lib/supabaseEmailTemplateMounts.mjs";
 import { computeGitServicesImageFingerprint } from "./lib/gitServicesImageFingerprint.mjs";
-import { resolveRustBinaryLaunch } from "./lib/prebuiltRustBinary.mjs";
+import { buildBeforeLaunch, resolveRustBinaryLaunch } from "./lib/prebuiltRustBinary.mjs";
 import { ensureLocalAuthorPseudonymKeys } from "./lib/localAuthorPseudonymKeys.mjs";
 import { ensureLocalUserTokenSecret } from "./lib/localUserTokenSecret.mjs";
 import { ensureLocalSecret } from "./lib/localSecret.mjs";
@@ -2851,6 +2851,13 @@ async function startProviderService() {
   if (launch.source === "prebuilt") {
     console.log(`[runtime-dev] Using prebuilt provider service: ${launch.command}`);
   }
+  await buildBeforeLaunch(launch, {
+    label: "runtime provider service",
+    logPath: providerLogPath,
+    cwd: repoRoot,
+    env,
+    stdio,
+  });
   const child = spawn(
     launch.command,
     launch.args,
@@ -3287,6 +3294,13 @@ async function startControllerIfNeeded(
   }
   let child;
   try {
+    await buildBeforeLaunch(launch, {
+      label: "runtime controller",
+      logPath: controllerLogPath,
+      cwd: repoRoot,
+      env,
+      stdio,
+    });
     child = spawn(
       launch.command,
       launch.args,
@@ -3330,7 +3344,7 @@ async function startControllerIfNeeded(
     const configuredDelayMs = Number(process.env.RUNTIME_CONTROLLER_BOOT_DELAY_MS);
     const ciValue = (process.env.CI || "").trim().toLowerCase();
     const isCi = ciValue === "1" || ciValue === "true" || process.env.GITHUB_ACTIONS === "true";
-    const defaultAttempts = isCi ? 300 : 120; // CI runners can take longer on cold Cargo builds.
+    const defaultAttempts = isCi ? 300 : 120; // Only the start: the build is done by now.
     const maxAttempts =
       Number.isFinite(configuredAttempts) && configuredAttempts > 0
         ? configuredAttempts
