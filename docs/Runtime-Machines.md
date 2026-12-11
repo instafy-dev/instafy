@@ -415,6 +415,25 @@ on the same launch. Three things end a launch that never comes up:
   takes no lease. Its own registration ends that start, and its owner gets a new
   token for it meanwhile.
 
+  Work that waited while it was away (stopped, or silent for more than 90
+  seconds) starts once it has been back for four minutes. A sleeping Mac wakes
+  by itself for up to a minute now and then, sometimes several times in a row,
+  and would cut off a turn it began there. Work sent since its return starts at
+  once, and so does work sent in the 45 seconds before the controller heard from
+  it, as its owner may have opened the lid by then, and everything after its
+  owner started it anew, unless it then stays silent for more than 90 seconds,
+  as in a long first checkout. In a chat where a message waited, the next one to
+  the same agent follows it. A message counts as sent when its person sent it,
+  also when the send queue hands it on later. The controller keeps since when
+  the computer is back in its runtime's capabilities, as `_instafyBackSinceMs`,
+  which no client can set.
+
+  Falling asleep can still cut off a turn that was running when the lid closed,
+  or one sent within such a short wake. A message to an AI other than Claude
+  Code that was sent in the 90 seconds after the computer fell asleep is put
+  back in the queue once the computer is stopped for its silence, and can fail
+  15 minutes later.
+
 `GET /projects/:id/runtime/status` reports `launchRequestedAt`, the active
 lease's request time, so the Studio can tell how long the current launch has
 been coming up without keeping a clock of its own.
@@ -511,6 +530,33 @@ there.
 - A pick, like a start being asked for, is held in the memory of the controller that took it. It
   ends when that controller restarts, and the clean-up of any other one takes the picked machine off
   the list too.
+
+## An agent's own machine
+
+In Machines, people can pin one of their agents to a machine of the space (**Pin agent**). The
+agent's turns run there while that machine is up or starting. While it is off, they go where those of
+an unpinned agent go: to the message's own machine or, when it has none, to the space's machines as
+above. The pin stays, so the machine gets the agent's turns again once it is back.
+
+- "Off" is a machine that is stopped, offline or removed, one that is being stopped or finishes its
+  last work before it quits, and one whose start was refused or failed (`runtime_runs_its_agents` in
+  `runtime/picked_runtime.rs`). A message that comes while the machine is starting waits for it. When
+  that start times out, the launch-timeout sweep stops the machine and leaves the message to the
+  others. When the provider fails it, the clean-up does so about ten minutes later.
+- A person's own computer that is off does not count as starting, even after a message or Reconnect
+  asked for it: only that person starts it.
+- An agent whose hosted machine has gone to sleep may run on its person's own computer, like any
+  other agent of theirs that isn't on Instafy AI.
+- Nothing starts a machine for the agents that are pinned to it. A hosted machine that went off when
+  it was idle comes back with a message of the space, or with Start in Machines while it is still
+  listed there.
+- A computer gets a new machine id with each start of the Desktop app, so a pin to one lasts until the
+  app's next start.
+- Each machine in the status answer says whether its agents run there (`runsItsAgents`), and the
+  Studio goes by that: Machines lists a pinned agent under the machine that runs its turns, with the
+  reason in the chip's title, and the chat's people list names that machine.
+- A Claude Code agent's turns go by their own rule, whatever it is pinned to
+  ([Local-engine turns](Local-Engine-Turns.md)).
 
 ## Waiting on the runtime limit
 
@@ -1018,6 +1064,8 @@ loses only work that never reached the remote:
   controller mints nothing and does not call the origin (`no_writer`), and
   the runtime's own shutdown flush keeps the work locally. The origin's
   `unpushedRefs` and `unpushedRefNames` list what is still only on the node.
+  Its `leftOut` names the paths git cannot store or whose names are not valid
+  UTF-8, which are only there too; the controller does not read it.
   The outcome, with whose name it saved under (`lease_holder`, `owner_grant`
   or `none`), is recorded as a `workspace_flush` runtime event, and the stop
   and removal responses carry it as
@@ -1068,11 +1116,13 @@ loses only work that never reached the remote:
   final state is durable: nothing only this node holds, and canonical holds
   everything the folder held. Its local step has just stored a copy of
   everything canonical does not hold (no `unsaved` copy of work the last
-  confirmed save holds, none of work already pushed or dismissed), so that
-  is the case exactly when no local recovery ref is left, whether or not
-  its process ever saved: a clean folder whose HEAD `main` holds, or a
-  dirty one whose `unsaved` copy a controller stop's flush pushed (as with
-  rolling saves off, or when the stop's own save failed). Every origin
+  confirmed save holds, none of work already pushed or dismissed), so it
+  takes that to be the case when no local recovery ref is left and that step
+  left out no path that git cannot store or whose name is not valid UTF-8
+  (what policy keeps out, such as `.env`, does not count), whether or not its
+  process ever saved: a clean folder whose HEAD `main` holds, or a dirty one
+  whose `unsaved` copy a controller stop's flush pushed (as with rolling
+  saves off, or when the stop's own save failed). Every origin
   start removes it, and so does
   every shutdown before its flush and anything that takes the workspace
   lock (a save, a publish, a refresh), so a marker another runtime on the
@@ -1096,7 +1146,10 @@ loses only work that never reached the remote:
   its last confirmed rolling save (about two minutes while saves succeed,
   plus files a rolling save defers), work parked locally whose push has not
   happened yet, writes by background processes after a turn ended that no
-  controller stop flushed, and gitignored files. A node a release retires
+  controller stop flushed, and what is in no save: gitignored files, files
+  below a folder the origin may not enter, a stash, and commits on a branch
+  that is not checked out (none of these keeps the durable-stop marker away).
+  A node a release retires
   loses the same from its stopped checkouts: the drain (below) stops live
   runtimes with their flush and never wakes a stopped one.
 
@@ -1147,7 +1200,11 @@ node's checkout a cache.
   over 2 MiB: both keep the slot's earlier entry (where that earlier save
   changed them and `main` has not changed them since; otherwise the current
   parent's) until the job's end or a
-  stop saves them. A tick asks the controller for that token with the
+  stop saves them. At a tick and at the job's end, what git cannot store (a
+  file the origin may not read, a pipe, or a repository without a commit in a
+  new nested one) keeps that entry too: the rest is saved, and the folder does
+  not count as `durable`.
+  A tick asks the controller for that token with the
   workspace let go, within its own ten seconds, so a stop that comes
   meanwhile takes the workspace at once. A tick also sends at most 16 MiB of
   new content, smallest
@@ -1233,10 +1290,12 @@ evicts stopped checkouts:
 - only when the durable-stop marker `.instafy/.git/instafy-stopped-clean`
   reads exactly `durable v1` (see above): the last stop left nothing only on
   this node, and canonical holds everything the folder held. A crash, a
-  kill, a stop that could not save or left local recovery refs, and a
-  workspace without a canonical remote leave no such marker; such a checkout
-  may hold files or commits that exist nowhere else and is kept until a
-  later start and durable stop. Both the idle TTL and the disk budget follow
+  kill, a stop that could not save, left local recovery refs or left files
+  out (a repository without a commit in a new nested one, say, which git
+  cannot store), and a workspace without a canonical remote leave no such
+  marker; such a checkout may hold files or commits that exist nowhere else
+  and is kept until a later start and durable stop. Both the idle TTL and the
+  disk budget follow
   this rule. A marker an origin from before rolling saves wrote says
   `stopped` and keeps its checkout the same way, so a long-lived node never
   loses a checkout from before rolling saves to eviction.

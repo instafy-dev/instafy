@@ -77,4 +77,21 @@ describe("useRuntimeMenuOptions private computers", () => {
       expect(renderOption(runtimeId)?.isPrivateSelfHosted).toBe(expected);
     }
   });
+
+  it("says whether it runs the agents pinned to it, where the controller does", () => {
+    const runtimeId = "33333333-3333-4333-8333-333333333333";
+    for (const runsItsAgents of [true, false, undefined]) {
+      runtimeStatuses.splice(0, runtimeStatuses.length, {
+        runtimeId,
+        status: "offline",
+        provider: "self-hosted",
+        idleTtlSeconds: 300,
+        isLocal: false,
+        runsItsAgents,
+        isPreferred: false,
+        health: "offline",
+      });
+      expect(renderOption(runtimeId)?.runsItsAgents).toBe(runsItsAgents);
+    }
+  });
 });

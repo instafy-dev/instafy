@@ -33,7 +33,8 @@ pub enum RejectReason {
     TooLarge,
     /// Refused by the repository's push policy.
     Policy,
-    /// Not a regular file, link or directory git can store safely.
+    /// Not a regular file, link or directory git can store safely, or one
+    /// this process may not read.
     Unsupported,
 }
 

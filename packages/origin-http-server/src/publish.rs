@@ -30,7 +30,7 @@ use tracing::{info, warn};
 use crate::apply::normalize_relative_path;
 use crate::config::ServerConfig;
 use crate::error::OriginError;
-use crate::git::{looks_like_transient_http_error, EmbeddedGitDirGuard};
+use crate::git::{folders_above, looks_like_transient_http_error, EmbeddedGitDirGuard};
 use crate::publish_policy::{
     deletion_allowed, is_unsafe_path, unpublishable_reason, RejectReason, MAX_PUBLISH_BLOB_BYTES,
 };
@@ -248,10 +248,16 @@ pub struct FlushReport {
     /// Recovery refs this flush created or reused.
     pub recovery_refs: Vec<RecoveryRefReport>,
     /// Local recovery refs still waiting for a push. Zero means everything
-    /// this checkout holds is on canonical; a drain treats more as a failure.
+    /// this checkout holds is on canonical, less `left_out`; a drain treats
+    /// more as a failure.
     pub unpushed_refs: usize,
     /// The names of those refs (under `refs/instafy/local-recovery/`).
     pub unpushed_ref_names: Vec<String>,
+    /// The paths git cannot store, or whose names are not valid UTF-8: only the
+    /// folder still holds them. What policy keeps out, such as `.env` or a file
+    /// that is too big, is not here.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
     /// The publish of finished local commits, when one ran.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub publish: Option<PublishReport>,
@@ -957,7 +963,8 @@ impl<'a> Publisher<'a> {
     /// `tick` (a rolling save while the agent may be working) never adds a
     /// path inside a nested repository, so no `.git` is ever renamed, and
     /// leaves out files over [`crate::working_state::TICK_MAX_BLOB_BYTES`];
-    /// both are returned as deferred, for the turn's end or the stop.
+    /// both are returned as deferred, for the turn's end or the stop. So is,
+    /// in any save, what git cannot store ([`Self::stage_by_name`]).
     pub(crate) fn stage_paths(
         &mut self,
         selection: &Selection,
@@ -985,20 +992,23 @@ impl<'a> Publisher<'a> {
             return Ok((head_tree, deferred));
         }
 
-        let head_paths = |paths: &[String]| -> Result<BTreeSet<String>> {
+        let saved_version = |path: &String| -> Result<bool> {
             Ok(match head {
-                Some(head) => self.git.tree_entries(head, paths)?.into_keys().collect(),
-                None => BTreeSet::new(),
+                Some(head) => has_saved_version(
+                    &self.git.tree_entries(head, std::slice::from_ref(path))?,
+                    path,
+                ),
+                None => false,
             })
         };
 
         // Explicitly selected ignored paths are reported, never staged.
         let ignored = match &wanted {
-            Some(wanted) => self.ignored(wanted)?,
+            Some(wanted) => crate::git::ignored_paths(&self.git, None, wanted)?,
             None => Vec::new(),
         };
         for path in &ignored {
-            let kept = head_paths(std::slice::from_ref(path))?.contains(path);
+            let kept = saved_version(path)?;
             self.report.reject(path, RejectReason::Ignored, kept);
         }
 
@@ -1029,7 +1039,7 @@ impl<'a> Publisher<'a> {
                 // Saving everything skips build output and caches quietly,
                 // as it always has; a named path is reported.
                 if wanted.is_some() || reason != RejectReason::Excluded {
-                    let kept = head_paths(std::slice::from_ref(&path))?.contains(&path);
+                    let kept = saved_version(&path)?;
                     self.report.reject(&path, reason, kept);
                 }
                 continue;
@@ -1060,25 +1070,15 @@ impl<'a> Publisher<'a> {
             ..RunOpts::default()
         };
         self.git.ok_opts(&["read-tree", &head_tree], &opts)?;
-        {
-            let touched: Vec<&str> = candidates.iter().map(String::as_str).collect();
-            // A tick added nothing inside a nested repository, so it never
-            // hides one while the agent may be using it.
-            let _guard = if tick {
-                None
-            } else {
-                Some(EmbeddedGitDirGuard::hide(self.git.root(), &touched)?)
-            };
-            let list = nul_list(&candidates);
-            self.git.ok_opts(
-                &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
-                &RunOpts {
-                    index_file: Some(&index),
-                    stdin: Some(&list),
-                    literal_pathspecs: true,
-                    ..RunOpts::default()
-                },
-            )?;
+        let taken = {
+            let _guard = self.hide_nested_repositories(&candidates, tick)?;
+            crate::git::add_all(&self.git, Some(&index), &candidates)?
+        };
+        let mut revert = Vec::new();
+        if !taken {
+            let (left_out, ignored) = self.stage_by_name(&index, &head_tree, candidates, tick)?;
+            deferred.extend(left_out);
+            revert = ignored;
         }
 
         // Check what was actually staged (directories expand here) and put
@@ -1096,7 +1096,6 @@ impl<'a> Publisher<'a> {
         )?;
         let changes = parse_raw_changes(&raw);
         let sizes = self.blob_sizes(&changes)?;
-        let mut revert = Vec::new();
         for change in &changes {
             if let Some(reason) = self.policy_reason(change, &sizes) {
                 let kept = change.status != 'A';
@@ -1116,21 +1115,172 @@ impl<'a> Publisher<'a> {
         Ok((self.git.stdout_opts(&["write-tree"], &opts)?, deferred))
     }
 
+    /// Stage `paths`, which git refused as a list, each by its own name.
+    /// Returns those it cannot store, which it reports, and those that are
+    /// ignored: both keep their saved version.
+    fn stage_by_name(
+        &mut self,
+        index: &Path,
+        head_tree: &str,
+        paths: Vec<String>,
+        tick: bool,
+    ) -> Result<(Vec<String>, Vec<String>)> {
+        // Some of the refused list may be in the index.
+        let opts = RunOpts {
+            index_file: Some(index),
+            ..RunOpts::default()
+        };
+        self.git.ok_opts(&["read-tree", head_tree], &opts)?;
+
+        let workspace = WorkspaceDir::open(self.git.root())?;
+        let (mut left_out, mut paths): (Vec<String>, Vec<String>) = paths
+            .into_iter()
+            .partition(|path| self.unstorable(&workspace, path));
+        let is_folder = |path: &str| crate::git::is_folder(self.git.root(), path);
+        // A file that `git rm --cached` took out of the index is ignored as a
+        // new one is, though HEAD holds it. Where an ignored folder has its
+        // name now, that file is gone.
+        let mut ignored = crate::git::ignored_paths(&self.git, None, &paths)?;
+        ignored.retain(|path| !is_folder(path));
+        paths.retain(|path| !ignored.contains(path));
+        // Git lists a nested repository by its folder alone, while nothing of
+        // it is saved, and by name what any other folder holds.
+        let nested: Vec<String> = paths
+            .iter()
+            .filter(|path| {
+                is_folder(path) && crate::working_state::in_nested_repository(&workspace, path)
+            })
+            .cloned()
+            .collect();
+        // Where a folder of files took the place of a submodule that HEAD
+        // holds, git lists the files alone, and refuses them as the submodule's.
+        let above: Vec<String> = folders_above(&paths).into_iter().collect();
+        let above = self.git.tree_entries(head_tree, &above)?;
+        let submodules = above.into_values().filter(|entry| entry.kind == "commit");
+        paths.extend(submodules.map(|entry| entry.path));
+
+        crate::git::add_each(&self.git, index, &paths)?;
+        let _guard = self.hide_nested_repositories(&nested, tick)?;
+        let skipped = crate::git::ignored_paths(&self.git, Some(index), &nested)?;
+        for path in nested.iter().filter(|path| !skipped.contains(path)) {
+            let before = std::fs::read(index)?;
+            if crate::git::add_all(&self.git, Some(index), std::slice::from_ref(path))? {
+                continue;
+            }
+            match self.stage_files_of(path, index, &workspace) {
+                Ok(refused) => left_out.extend(refused),
+                // One of the files got no copy, or git itself refuses it, as when
+                // its bytes do not fit its encoding. With the others saved, git
+                // would list that one by its name, and it would stop every save
+                // after this one.
+                Err(error) => {
+                    warn!(%path, error = %format!("{error:#}"), "a nested repository stays out of the save");
+                    std::fs::write(index, before)?;
+                    left_out.push(path.clone());
+                }
+            }
+        }
+        let saved = self.git.tree_entries(head_tree, &left_out)?;
+        for path in &left_out {
+            let kept = has_saved_version(&saved, path);
+            self.report.reject(path, RejectReason::Unsupported, kept);
+        }
+
+        // Git goes on without a `.gitignore` it cannot read, so what that names
+        // may be staged by now. No save at all is better than such a one.
+        paths.extend(crate::git::indexed(&self.git, Some(index), &nested)?);
+        let rules = folders_above(&paths)
+            .into_iter()
+            .map(|folder| format!("{folder}/.gitignore"))
+            .chain([".gitignore".to_string()]);
+        for rules in rules {
+            if self.unstorable(&workspace, &rules) {
+                bail!("{rules} cannot be read, so nothing tells what it ignores");
+            }
+        }
+        Ok((left_out, ignored))
+    }
+
+    /// Stage the files of the new nested repository `folder`, which git gave up
+    /// on, each by its own name. Returns what git cannot store there. What may
+    /// not be published is never part of that, as in the rest of the folder.
+    fn stage_files_of(
+        &mut self,
+        folder: &str,
+        index: &Path,
+        workspace: &WorkspaceDir,
+    ) -> Result<Vec<String>> {
+        let (mut refused, mut files) = (Vec::new(), Vec::new());
+        for path in crate::git::changed_in(&self.git, index, &[folder.to_string()])? {
+            // A folder is listed for one more repository.
+            let is_folder = crate::git::is_folder(self.git.root(), &path);
+            let reason = if is_folder {
+                unpublishable_reason(&format!("{path}/"))
+            } else {
+                self.pre_check(&path, false)
+            };
+            if let Some(reason) = reason {
+                if reason != RejectReason::Excluded {
+                    self.report.reject(&path, reason, false);
+                }
+            } else if is_folder || self.unstorable(workspace, &path) {
+                refused.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+        crate::git::add_each(&self.git, index, &files)?;
+        Ok(refused)
+    }
+
+    /// Whether git cannot store what is at `path`: what may not be read here,
+    /// or what is no file, link or folder, such as a pipe.
+    fn unstorable(&self, workspace: &WorkspaceDir, path: &str) -> bool {
+        if crate::git::gone(self.git.root(), path) {
+            return false;
+        }
+        match std::fs::symlink_metadata(self.git.root().join(path)) {
+            Ok(found) if found.is_file() => workspace
+                .open_file(path)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied),
+            Ok(found) => !found.is_dir() && !found.is_symlink(),
+            // It can be gone since.
+            Err(error) => !crate::git::nothing_there(&error),
+        }
+    }
+
+    /// Hides the `.git` of the nested repositories that hold `paths`, so that
+    /// git takes their files. Not in a tick: it adds nothing inside one, and
+    /// the agent may be using it.
+    fn hide_nested_repositories(
+        &self,
+        paths: &[String],
+        tick: bool,
+    ) -> Result<Option<EmbeddedGitDirGuard>> {
+        if tick {
+            return Ok(None);
+        }
+        let touched: Vec<&str> = paths.iter().map(String::as_str).collect();
+        EmbeddedGitDirGuard::hide(self.git.root(), &touched).map(Some)
+    }
+
     /// `(path, deleted)` for each changed, deleted or untracked path that is
     /// not ignored. An untracked directory (an embedded repository) is listed
     /// once, without a trailing slash.
     pub(crate) fn status(&self) -> Result<Vec<(String, bool)>> {
-        self.status_with(false)
+        Ok(self.status_with(false)?.0)
     }
 
     /// [`Self::status`] that never takes `index.lock` (`GIT_OPTIONAL_LOCKS=0`,
     /// so git does not refresh the index's stat data either): a rolling save
     /// lists the folder while the agent's own git may be running.
     pub(crate) fn status_without_locks(&self) -> Result<Vec<(String, bool)>> {
-        self.status_with(true)
+        Ok(self.status_with(true)?.0)
     }
 
-    fn status_with(&self, without_locks: bool) -> Result<Vec<(String, bool)>> {
+    /// The paths of [`Self::status`], and as far as they can be written those
+    /// whose names are not valid UTF-8: they are in no save.
+    fn status_with(&self, without_locks: bool) -> Result<(Vec<(String, bool)>, Vec<String>)> {
         let raw = self.git.bytes_opts(
             &[
                 "status",
@@ -1149,11 +1299,13 @@ impl<'a> Publisher<'a> {
                 ..RunOpts::default()
             },
         )?;
-        let mut entries = Vec::new();
+        let (mut entries, mut unnamed) = (Vec::new(), Vec::new());
         for record in raw.split(|byte| *byte == 0).filter(|r| r.len() > 3) {
             let code = &record[..2];
             let Ok(path) = std::str::from_utf8(&record[3..]) else {
-                warn!("skipping a path that is not valid UTF-8");
+                let path = String::from_utf8_lossy(&record[3..]).into_owned();
+                warn!(%path, "skipping a path that is not valid UTF-8");
+                unnamed.push(path);
                 continue;
             };
             let path = path.trim_end_matches('/').to_string();
@@ -1161,12 +1313,12 @@ impl<'a> Publisher<'a> {
                 continue;
             }
             let _ = code;
-            let deleted = std::fs::symlink_metadata(self.git.root().join(&path)).is_err();
+            let deleted = crate::git::gone(self.git.root(), &path);
             entries.push((path, deleted));
         }
         entries.sort();
         entries.dedup();
-        Ok(entries)
+        Ok((entries, unnamed))
     }
 
     /// The `wanted` paths, in the form of [`Self::status`], of the nested
@@ -1191,31 +1343,6 @@ impl<'a> Publisher<'a> {
             .filter(|path| !ignored.contains(path))
             .map(|path| (path.clone(), metadata(path).is_err()))
             .collect()
-    }
-
-    /// Paths among `paths` that `.gitignore` matches (tracked files never
-    /// count as ignored).
-    fn ignored(&self, paths: &[String]) -> Result<Vec<String>> {
-        let input = nul_list(paths);
-        let output = self.git.run_opts(
-            &["check-ignore", "-z", "--stdin"],
-            &RunOpts {
-                stdin: Some(&input),
-                ..RunOpts::default()
-            },
-        )?;
-        match output.status.code() {
-            Some(0) | Some(1) => Ok(output
-                .stdout
-                .split(|byte| *byte == 0)
-                .filter(|record| !record.is_empty())
-                .map(|record| String::from_utf8_lossy(record).to_string())
-                .collect()),
-            _ => bail!(
-                "{}",
-                crate::workspace_git::failure(&["check-ignore"], &output)
-            ),
-        }
     }
 
     /// Cheap checks before staging, from the path and the file's size.
@@ -2134,6 +2261,11 @@ impl<'a> Publisher<'a> {
         // reset) look modified to `reset --keep` on older git until the
         // index is refreshed. A non-zero exit only means some files differ.
         let _ = self.git.run(&["update-index", "-q", "--refresh"])?;
+        let changed = changed_paths(&self.git, from, to)?;
+        if let Some(path) = self.in_the_way(from, to, &changed)? {
+            warn!(%path, "moving the checkout would delete unsaved work; it stays behind main");
+            return Ok(false);
+        }
         if self
             .git
             .run(&["reset", "-q", "--keep", to])?
@@ -2142,15 +2274,84 @@ impl<'a> Publisher<'a> {
         {
             return Ok(true);
         }
-        let changed = changed_paths(&self.git, from, to)?;
         if changed.is_empty() {
             return Ok(false);
         }
-        let worktree = worktree_entries(&self.git, from, &changed)?;
-        let target = self.git.tree_entries(to, &changed)?;
-        let current = self.git.tree_entries(from, &changed)?;
+        // What git cannot read is an edit like any other: the checkout stays, and
+        // a save that landed before this has not failed.
+        let staged = self
+            .stage_equal(from, to, &changed)
+            .unwrap_or_else(|error| {
+                warn!(error = %format!("{error:#}"), "cannot compare the folder with main");
+                false
+            });
+        Ok(staged
+            && self
+                .git
+                .run(&["reset", "-q", "--keep", to])?
+                .status
+                .success())
+    }
+
+    /// The first path with unsaved work that git would delete, some of it
+    /// without asking, when the checkout moves from `from` to `to`. A folder
+    /// that has a saved file's name by now is one, and so is one with something
+    /// staged in it where `to` has a file.
+    pub(crate) fn in_the_way(
+        &self,
+        from: &str,
+        to: &str,
+        changed: &[String],
+    ) -> Result<Option<String>> {
+        let folders: Vec<String> = changed
+            .iter()
+            .filter(|path| crate::git::is_folder(self.git.root(), path))
+            .cloned()
+            .collect();
+        let mut replaced = self.git.tree_entries(from, &folders)?.into_values();
+        if let Some(file) = replaced.find(|entry| entry.kind == "blob") {
+            return Ok(Some(file.path));
+        }
+        match self.holds_staged(from, &folders)? {
+            Some(folder) => Ok(Some(folder)),
+            None => move_would_lose_files(&self.git, from, to),
+        }
+    }
+
+    /// The first of `folders` with something staged in it that `head` does not
+    /// have: a new file, or an edit.
+    fn holds_staged(&self, head: &str, folders: &[String]) -> Result<Option<String>> {
+        if folders.is_empty() {
+            return Ok(None);
+        }
+        let raw = self.git.bytes(&[
+            "diff-index",
+            "--cached",
+            "-z",
+            "--no-renames",
+            "--raw",
+            head,
+        ])?;
+        let staged: Vec<String> = parse_raw_changes(&raw)
+            .into_iter()
+            .filter(|change| change.status != 'D')
+            .map(|change| change.path)
+            .collect();
+        let staged = folders_above(&staged);
+        Ok(folders
+            .iter()
+            .find(|folder| staged.contains(*folder))
+            .cloned())
+    }
+
+    /// Stage those of the `changed` paths whose local copy is `to`'s version
+    /// already, and say whether there are any.
+    fn stage_equal(&self, from: &str, to: &str, changed: &[String]) -> Result<bool> {
+        let worktree = worktree_entries(&self.git, from, changed)?;
+        let target = self.git.tree_entries(to, changed)?;
+        let current = self.git.tree_entries(from, changed)?;
         let mut same = Vec::new();
-        for path in &changed {
+        for path in changed {
             let local = worktree.get(path);
             let wanted = target.get(path);
             let differs_from_head = match (local, current.get(path)) {
@@ -2167,23 +2368,32 @@ impl<'a> Publisher<'a> {
                 same.push(path.clone());
             }
         }
+        // An ignored file is never in the way of `reset --keep`. Staged here by
+        // force, the next save would take what it holds by then.
+        let ignored = crate::git::ignored_paths(&self.git, None, &same)?;
+        same.retain(|path| !ignored.contains(path));
         if same.is_empty() {
             return Ok(false);
         }
-        let list = nul_list(&same);
+        // `to`'s own entries, not the files read again: what a program wrote to
+        // one since is an edit, and stays one.
+        let none = "0".repeat(to.len());
+        let mut entries = Vec::new();
+        for path in &same {
+            let (mode, oid) = match target.get(path) {
+                Some(entry) => (entry.mode.as_str(), entry.oid.as_str()),
+                None => ("0", none.as_str()),
+            };
+            entries.extend_from_slice(format!("{mode} {oid}\t{path}\0").as_bytes());
+        }
         self.git.ok_opts(
-            &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
+            &["update-index", "-z", "--index-info"],
             &RunOpts {
-                stdin: Some(&list),
-                literal_pathspecs: true,
+                stdin: Some(&entries),
                 ..RunOpts::default()
             },
         )?;
-        Ok(self
-            .git
-            .run(&["reset", "-q", "--keep", to])?
-            .status
-            .success())
+        Ok(true)
     }
 
     /// Check out `main` on a branch with no commits yet.
@@ -2505,6 +2715,16 @@ impl<'a> Publisher<'a> {
         Ok(())
     }
 
+    /// The tree of all the folder holds on top of `head`, and in `flush` what is
+    /// not in it. One flush can ask twice: what counts is the last answer.
+    fn stage_for_stop(&mut self, head: Option<&str>, flush: &mut FlushReport) -> Result<String> {
+        let (status, mut unnamed) = self.status_with(false)?;
+        unnamed.retain(|path| unpublishable_reason(path).is_none());
+        let (tree, left_out) = self.stage_paths(&Selection::AllDirty, head, Some(status), false)?;
+        flush.left_out = [left_out, unnamed].concat();
+        Ok(tree)
+    }
+
     /// Store what a stop must keep, without any network call. With a turn
     /// active, its local commits and every unsaved edit go to one `unsaved`
     /// recovery commit and leave the branch, so no later publish sends them.
@@ -2543,7 +2763,7 @@ impl<'a> Publisher<'a> {
                 None => None,
             };
             let parent = base.clone().or_else(|| main.clone());
-            let dirty_tree = self.stage(&Selection::AllDirty, Some(&head))?;
+            let dirty_tree = self.stage_for_stop(Some(&head), flush)?;
             self.scan_history(&head, main.as_deref())?;
             let frozen: Vec<String> = self.filtered.keys().cloned().collect();
             let tree = match (base.as_deref(), main.as_deref()) {
@@ -2619,7 +2839,7 @@ impl<'a> Publisher<'a> {
             keep(stored, flush);
             head = self.git.commit_id("HEAD")?;
         }
-        let dirty_tree = self.stage(&Selection::AllDirty, head.as_deref())?;
+        let dirty_tree = self.stage_for_stop(head.as_deref(), flush)?;
         let head_tree = match head.as_deref() {
             Some(head) => self.git.tree_id(head)?,
             None => self.git.empty_tree()?,
@@ -3148,6 +3368,12 @@ fn parse_ident(value: &str) -> Option<GitIdentity> {
     })
 }
 
+/// Whether `tree` has a file at `path`, and no folder, whose files have names
+/// of their own.
+fn has_saved_version(tree: &BTreeMap<String, TreeEntry>, path: &str) -> bool {
+    tree.get(path).is_some_and(|entry| entry.kind != "tree")
+}
+
 /// `(mode, oid)` of each path as `git add` would record it; absent paths are
 /// missing from the map.
 fn worktree_entries(
@@ -3172,23 +3398,8 @@ fn worktree_entries(
         })
         .cloned()
         .collect();
-    if !known.is_empty() {
-        let list = nul_list(&known);
-        git.ok_opts(
-            &[
-                "add",
-                "-A",
-                "--ignore-errors",
-                "--pathspec-from-file=-",
-                "--pathspec-file-nul",
-            ],
-            &RunOpts {
-                index_file: Some(&index),
-                stdin: Some(&list),
-                literal_pathspecs: true,
-                ..RunOpts::default()
-            },
-        )?;
+    if !crate::git::add_all(git, Some(&index), &known)? {
+        crate::git::add_each(git, &index, &known)?;
     }
     let mut entries = BTreeMap::new();
     for chunk in paths.chunks(256) {
@@ -3231,9 +3442,9 @@ fn worktree_entries(
 /// tree `from` to `to` would replace although `HEAD` does not track them
 /// (ignored or excluded ones included, which no status lists and
 /// `read-tree -m -u` replaces without asking): a file or link at a path
-/// `to` adds, one where `to` makes a folder, and any file inside a folder
-/// `to` turns into a file. Each is named by the path in the way: the file
-/// above, or the path `to` writes. Links on disk are never followed.
+/// `to` adds, one where `to` makes or keeps a folder, and any file inside a
+/// folder `to` turns into a file. Each is named by the path in the way: the
+/// file above, or the path `to` writes. Links on disk are never followed.
 ///
 /// A file this change removes is `HEAD`'s own (a status shows it when it
 /// was edited), whatever name finds it: on a disk that ignores case (or
@@ -3254,12 +3465,12 @@ fn untracked_in_the_way(git: &WorkspaceGit<'_>, from: &str, to: &str) -> Result<
             .collect(),
     );
     let mut found = BTreeSet::new();
-    'added: for change in changes.iter().filter(|change| change.status == 'A') {
+    'written: for change in changes.iter().filter(|change| change.status != 'D') {
         let path = change.path.as_str();
         for (index, _) in path.match_indices('/') {
             let folder = &path[..index];
             if removed.paths.contains(folder) {
-                continue 'added;
+                continue 'written;
             }
             match std::fs::symlink_metadata(root.join(folder)) {
                 Ok(metadata) if metadata.is_dir() => {}
@@ -3267,10 +3478,14 @@ fn untracked_in_the_way(git: &WorkspaceGit<'_>, from: &str, to: &str) -> Result<
                     if !removed.holds(folder, &metadata) {
                         found.insert(folder.to_string());
                     }
-                    continue 'added;
+                    continue 'written;
                 }
-                Err(_) => continue 'added,
+                Err(_) => continue 'written,
             }
+        }
+        // `HEAD` tracks the file itself, and a status shows an edit of it.
+        if change.status != 'A' {
+            continue;
         }
         match std::fs::symlink_metadata(root.join(path)) {
             Ok(metadata) if metadata.is_dir() => {
@@ -3287,6 +3502,29 @@ fn untracked_in_the_way(git: &WorkspaceGit<'_>, from: &str, to: &str) -> Result<
         }
     }
     Ok(found.into_iter().collect())
+}
+
+/// The first path where moving the checkout `git` from `from` to `to` would
+/// lose ignored files or a link that took another path's place. Git takes them
+/// for nobody's: for a file of `to` it deletes a whole folder of them, and for
+/// a folder the file or link that has its name. Only what is left in a folder
+/// of `from` goes with it.
+pub(crate) fn move_would_lose_files(
+    git: &WorkspaceGit<'_>,
+    from: &str,
+    to: &str,
+) -> Result<Option<String>> {
+    let in_the_way = untracked_in_the_way(git, from, to)?;
+    let ours = git.tree_entries(from, &in_the_way)?;
+    let theirs = git.tree_entries(to, &in_the_way)?;
+    Ok(in_the_way.into_iter().find(|path| {
+        let folder = crate::git::is_folder(git.root(), path);
+        let left_over = folder && ours.contains_key(path);
+        !left_over
+            && theirs
+                .get(path)
+                .is_some_and(|entry| (entry.kind == "blob") == folder)
+    }))
 }
 
 /// Whether the folder `dir` (the checkout's `path`) holds a file or link
