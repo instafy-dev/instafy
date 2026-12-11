@@ -10,7 +10,10 @@
 //! A retry's card that opens a page the turn found itself waits for the person, and the retry's
 //! words show above it: a return policy's retry handed over the shop's own page and wrote what a
 //! search result said, and the person read only the card (a local test, Nov 20). A retry's card
-//! refused too is left out, and its words, told to stand alone, are all the person reads.
+//! refused too is left out, and its words, told to stand alone, are all the person reads. After a
+//! first attempt that searched or read, the retry is told to keep what that answer said it found
+//! and couldn't read; after one that looked nothing up, whose every word was written for the
+//! refused card, it answers from what its own read finds. Neither writes of a check still to come.
 //!
 //! The first answer's words go from the reply being written as the retry begins: they were
 //! written for a card that never came. Any other answer asked for again stays until the retry's
@@ -28,9 +31,14 @@
 //! words and the page's link with no card, so no retry ran and nothing opened the page (a local
 //! test, Nov 23). Such an answer now runs once more the same way, asked only for the card, while
 //! its words stay: they are a true account. A turn with a card beside the link is untouched.
-//! That retry is asked only for the card: when it fails, or brings no card, the first answer
-//! stands as the turn's, with no card, as it did with no retry. And a page refused early in a
-//! long read of several pages, whose start the turn's events no longer hold, gets its card too.
+//! That retry is asked only for the card, and only its card is posted, under the first answer's
+//! words, code and links as they were: asked to keep its words, a news question's retry turned
+//! "…but I couldn't read … directly" into what the refused page "has", and a review question's
+//! dropped its other reviews' links and its offer (a local test, Nov 25). Its own words never
+//! show while it runs, and the first answer's stay when its card opens by itself and when a file
+//! changed while it ran. When it fails, or brings no card, the first answer stands as the turn's,
+//! with no card, as it did with no retry. And a page refused early in a long read of several
+//! pages, whose start the turn's events no longer hold, gets its card too.
 //!
 //! A card names only pages its turn was given. The stand-in turns find their pages as a turn's
 //! reader and search would, and record them so in the turn's record of the addresses it was given
@@ -99,8 +107,57 @@ const RETURNS_CARD: &str =
 const LONG_READ_COMMAND: &str = "PATH=/nonexistent instafy web read 'https://shop.example/help/returns' 'https://shop.example/help/contact' --json 2>/dev/null || printf '%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n   \"text\": \"%9000s\"\\n%s\\n%s\\n%s\\n' '{' ' \"pages\": [' '  {' '   \"requestedUrl\": \"https://shop.example/help/returns\",' '   \"status\": \"stopped\",' '   \"code\": \"robots\"' '  },' '  {' '   \"requestedUrl\": \"https://shop.example/help/contact\",' '   \"status\": \"read\",' '' '  }' ' ]' '}'";
 /// What a retry that leaves the card out says.
 const WORDS_WITHOUT_A_CARD: &str = "I couldn't check the shop's return policy for your order.";
+/// A read of two pages: the returns page refused by its robots.txt, and the contact page read.
+const TWO_PAGE_READ_COMMAND: &str = "PATH=/nonexistent instafy web read 'https://shop.example/help/returns' 'https://shop.example/help/contact' --json 2>/dev/null || printf '%s\\n' '{' ' \"pages\": [' '  {' '   \"requestedUrl\": \"https://shop.example/help/returns\",' '   \"status\": \"stopped\",' '   \"code\": \"robots\"' '  },' '  {' '   \"requestedUrl\": \"https://shop.example/help/contact\",' '   \"status\": \"read\",' '   \"text\": \"Unopened items can be returned within 30 days.\"' '  }' ' ]' '}'";
+/// What the turn says of the page it read, with its link, and of the refused page only what a
+/// search result said of it, saying it couldn't read the page.
+const READ_AND_REFUSED_WORDS: &str = "The shop's contact page says unopened items can be returned within 30 days. [Contact page](https://shop.example/help/contact)\n\nA search result for the shop's returns page also mentions free return labels, but I couldn't read the returns page directly. [Returns page](https://shop.example/help/returns)";
+/// Its retry's words: what the search result said, given as what the refused page has.
+const READ_AND_REFUSED_REWRITTEN: &str = "The shop's contact page says unopened items can be returned within 30 days. [Contact page](https://shop.example/help/contact)\n\nThe shop's returns page has free return labels. [Returns page](https://shop.example/help/returns)";
+/// A review question whose two review pages the reader was refused by their robots.txt.
+const REVIEWS_REQUEST: &str =
+    "What do reviewers say about the phone? Main pros and cons, with sources.";
+const REVIEWS_READ_COMMAND: &str = "PATH=/nonexistent instafy web read 'https://reviews.example/phone-review' 'https://tech.example/phone-review' --json 2>/dev/null || printf '%s\\n' '{' ' \"pages\": [' '  {' '   \"requestedUrl\": \"https://reviews.example/phone-review\",' '   \"status\": \"stopped\",' '   \"code\": \"robots\"' '  },' '  {' '   \"requestedUrl\": \"https://tech.example/phone-review\",' '   \"status\": \"stopped\",' '   \"code\": \"robots\"' '  }' ' ]' '}'";
+/// The first review page, by its site and path as the turn's record keeps it.
+const REVIEW_SITE_PATH: &str = "reviews.example/phone-review";
+/// What the turn says: what a search said of one review, the other review's link, and an offer
+/// to read the pages the person shares, with a short list beside it.
+const REVIEWS_WORDS: &str = "Reviewers like the phone's design and software, and question its battery life and price.\n\nA web search found one review praising the screen and fast charging while flagging inconsistent cameras. I couldn't read the full review directly: [the review](https://reviews.example/phone-review).\n\nAnother result was [a second review](https://tech.example/phone-review), which I couldn't read either. I can give you a firmer breakdown if you share review pages you want me to use.";
+const REVIEWS_SNIPPET: &str = "Pros: design, software\nCons: battery life, price";
+/// Its retry's words: the second review's link and the offer gone, and no list.
+const REVIEWS_REWRITTEN: &str = "Reviewers like the phone's design and software, and question its battery life and price.\n\nA web search found one review praising the screen and fast charging while flagging inconsistent cameras: [the review](https://reviews.example/phone-review).";
+/// The card for the first review page.
+const REVIEW_CARD: &str =
+    "Open https://reviews.example/phone-review and read the review's main pros and cons.";
 /// The line under the turn as its retry begins (runtime-agent `NO_CARD_RETRY_LINE`).
 const NO_CARD_LINE: &str = "Retrying: the answer links a page Octo couldn't read, with no card to open it in Instafy's browser. The retry adds only the card.";
+/// A return policy asked of a shop the person names by its address, whose help site's returns
+/// page the reader was refused by its robots.txt.
+const NAMED_SHOP_REQUEST: &str = "What does https://shop.example say about returns?";
+const HELP_SITE_READ_COMMAND: &str = "PATH=/nonexistent instafy web read 'https://help.shop.example/returns' --json 2>/dev/null || printf '%s\\n' '{' ' \"pages\": [' '  {' '   \"requestedUrl\": \"https://help.shop.example/returns\",' '   \"status\": \"stopped\",' '   \"code\": \"robots\"' '  }' ' ]' '}'";
+/// The help site's returns page, by its site and path as the turn's record keeps it.
+const HELP_SITE_PATH: &str = "help.shop.example/returns";
+const HELP_SITE_WORDS: &str = "I couldn't check the shop's return policy. You can read its [returns help page](https://help.shop.example/returns).";
+/// Its retry's words: what the refused page has, which nothing read.
+const HELP_SITE_REWRITTEN: &str = "The shop's returns help page has its return policy. [Returns help page](https://help.shop.example/returns)";
+/// Its retry's card names the shop's own site, which the person's message gave: Studio opens such
+/// a card by itself, and it doesn't wait for a press.
+const NAMED_SHOP_CARD: &str = "Open https://shop.example and find the shop's return policy.";
+/// A retry's words that say what the refused returns page has, which nothing read, beside a file
+/// it wrote.
+const REFUSED_REWRITTEN: &str = "The shop's returns page has its return policy, which I saved for you. [Returns page](https://shop.example/help/returns)";
+/// The file that retry writes.
+const RETRY_NOTE: &str = "returns-note.md";
+/// What the retry after a refused card is told of its words (runtime-agent
+/// `refused_card_retry_prompt`): after an attempt that searched or read, to keep what the first
+/// answer said it found and couldn't read; after any attempt, to write nothing of a check still
+/// to come, which is what a refused card's words were.
+const KEEPS_WHAT_IT_FOUND: &str =
+    "Keep what your previous answer said it found and couldn't read, with its links.";
+const NO_CHECK_TO_COME: &str = "Write no sentence about a check still to come, or about a page given to the browser, opened in it or queued: the card says what happens next.";
+/// What it was told before: to keep the first answer's words but a hand-over or "queued", also
+/// after an attempt that looked nothing up, whose words were all for the refused card.
+const KEEPS_THE_WORDS: &str = "Keep your previous answer's words";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Case {
@@ -128,6 +185,18 @@ enum Case {
     RefusedEarlyInALongRead,
     /// As [`Case::TheOnlyCard`], but nothing gave the turn the page its retry's card names.
     AMadeUpPage,
+    /// The retry that adds the card also rewrites the words, saying what the refused page has:
+    /// only its card is posted, under the first answer's words.
+    CardRetryRewritesTheWords,
+    /// The retry that adds the card drops a link, an offer and the answer's list: the first
+    /// answer's words, links, offer and list stay, with the card.
+    CardRetryDropsLinksAndAnOffer,
+    /// The retry that adds the card names a site the person's message gave, which Studio opens by
+    /// itself: the first answer's words still stay above it.
+    CardRetryCardOpensByItself,
+    /// The retry that adds the card also writes a file and words of its own: the first answer's
+    /// words stay, with the card.
+    CardRetryWritesAFile,
 }
 
 impl Case {
@@ -166,6 +235,18 @@ impl Case {
             Self::AMadeUpPage => {
                 "evidence_retry::refused_card::a_retrys_card_naming_a_page_nothing_gave_names_its_home_page_via_proxy"
             }
+            Self::CardRetryRewritesTheWords => {
+                "evidence_retry::refused_card::a_card_retry_that_rewrites_the_words_posts_only_its_card_under_the_first_words_via_proxy"
+            }
+            Self::CardRetryDropsLinksAndAnOffer => {
+                "evidence_retry::refused_card::a_card_retry_that_drops_links_and_an_offer_keeps_every_link_the_offer_and_the_list_via_proxy"
+            }
+            Self::CardRetryCardOpensByItself => {
+                "evidence_retry::refused_card::a_card_retry_whose_card_opens_by_itself_keeps_the_first_words_above_it_via_proxy"
+            }
+            Self::CardRetryWritesAFile => {
+                "evidence_retry::refused_card::a_card_retry_that_writes_a_file_keeps_the_first_words_via_proxy"
+            }
         }
     }
 
@@ -178,7 +259,21 @@ impl Case {
                 | Self::CardRetryFails
                 | Self::CardRetryBringsNoCard
                 | Self::RefusedEarlyInALongRead
+                | Self::CardRetryRewritesTheWords
+                | Self::CardRetryDropsLinksAndAnOffer
+                | Self::CardRetryCardOpensByItself
+                | Self::CardRetryWritesAFile
         )
+    }
+
+    /// The first answer's words, of a case whose answer misses a card.
+    fn first_words(self) -> &'static str {
+        match self {
+            Self::CardRetryRewritesTheWords => READ_AND_REFUSED_WORDS,
+            Self::CardRetryDropsLinksAndAnOffer => REVIEWS_WORDS,
+            Self::CardRetryCardOpensByItself => HELP_SITE_WORDS,
+            _ => REFUSED_WORDS,
+        }
     }
 
     /// Whether the first attempt reads a page before it answers, and with which command.
@@ -188,8 +283,12 @@ impl Case {
             Self::NoCardForARefusedPage
             | Self::ACardForARefusedPage
             | Self::CardRetryFails
-            | Self::CardRetryBringsNoCard => Some(REFUSED_READ_COMMAND),
+            | Self::CardRetryBringsNoCard
+            | Self::CardRetryWritesAFile => Some(REFUSED_READ_COMMAND),
             Self::RefusedEarlyInALongRead => Some(LONG_READ_COMMAND),
+            Self::CardRetryRewritesTheWords => Some(TWO_PAGE_READ_COMMAND),
+            Self::CardRetryDropsLinksAndAnOffer => Some(REVIEWS_READ_COMMAND),
+            Self::CardRetryCardOpensByItself => Some(HELP_SITE_READ_COMMAND),
             _ => None,
         }
     }
@@ -207,7 +306,13 @@ impl Case {
             | Self::ACardForARefusedPage
             | Self::CardRetryFails
             | Self::CardRetryBringsNoCard
-            | Self::RefusedEarlyInALongRead => Some(POLICY_SITE_PATH),
+            | Self::RefusedEarlyInALongRead
+            | Self::CardRetryRewritesTheWords
+            | Self::CardRetryWritesAFile => Some(POLICY_SITE_PATH),
+            // A search found the review pages.
+            Self::CardRetryDropsLinksAndAnOffer => Some(REVIEW_SITE_PATH),
+            // A search found the help site's returns page.
+            Self::CardRetryCardOpensByItself => Some(HELP_SITE_PATH),
             // Its reader was refused a page no search found, or it found nothing.
             Self::RefusedTwice | Self::AfterARead | Self::AMadeUpPage => None,
         }
@@ -230,9 +335,13 @@ impl Case {
             | Self::ACardForARefusedPage
             | Self::CardRetryFails
             | Self::CardRetryBringsNoCard
-            | Self::RefusedEarlyInALongRead => POLICY_REQUEST,
+            | Self::RefusedEarlyInALongRead
+            | Self::CardRetryRewritesTheWords
+            | Self::CardRetryWritesAFile => POLICY_REQUEST,
             Self::RefusedTwice => HOTEL_REQUEST,
             Self::AfterARead => PRICE_REQUEST,
+            Self::CardRetryDropsLinksAndAnOffer => REVIEWS_REQUEST,
+            Self::CardRetryCardOpensByItself => NAMED_SHOP_REQUEST,
         }
     }
 
@@ -286,6 +395,22 @@ impl Case {
             Self::CardRetryBringsNoCard => Some(json!({
                 "summary":WORDS_WITHOUT_A_CARD,"code":"","suggestions":[],"files":[],"actions":[],
             })),
+            // Its card, beside words of its own.
+            Self::CardRetryRewritesTheWords => {
+                Some(answer(READ_AND_REFUSED_REWRITTEN, RETURNS_CARD))
+            }
+            Self::CardRetryDropsLinksAndAnOffer => Some(answer(REVIEWS_REWRITTEN, REVIEW_CARD)),
+            // Its card names the shop's site the message gave, not the refused page's.
+            Self::CardRetryCardOpensByItself => Some(answer(HELP_SITE_REWRITTEN, NAMED_SHOP_CARD)),
+            // Its card, words of its own and a file it writes.
+            Self::CardRetryWritesAFile => {
+                let mut written = answer(REFUSED_REWRITTEN, RETURNS_CARD);
+                written["files"] = json!([{
+                    "path":RETRY_NOTE,"workspacePath":RETRY_NOTE,
+                    "change":{"type":"created"},"content":"Returns: see the shop's returns page.\n",
+                }]);
+                Some(written)
+            }
         }
     }
 
@@ -299,8 +424,12 @@ impl Case {
             Self::AfterARead => vec![PRICE_HOME_PAGE.to_string()],
             Self::NoCardForARefusedPage
             | Self::ACardForARefusedPage
-            | Self::RefusedEarlyInALongRead => vec![RETURNS_CARD.to_string()],
+            | Self::RefusedEarlyInALongRead
+            | Self::CardRetryRewritesTheWords
+            | Self::CardRetryWritesAFile => vec![RETURNS_CARD.to_string()],
             Self::CardRetryFails | Self::CardRetryBringsNoCard => Vec::new(),
+            Self::CardRetryDropsLinksAndAnOffer => vec![REVIEW_CARD.to_string()],
+            Self::CardRetryCardOpensByItself => vec![NAMED_SHOP_CARD.to_string()],
         }
     }
 
@@ -311,8 +440,14 @@ impl Case {
             } else {
                 json!([])
             };
+            let code = if self == Self::CardRetryDropsLinksAndAnOffer {
+                REVIEWS_SNIPPET
+            } else {
+                ""
+            };
             return json!({
-                "summary":REFUSED_WORDS,"code":"","suggestions":[],"files":[],"actions":actions,
+                "summary":self.first_words(),"code":code,"suggestions":[],"files":[],
+                "actions":actions,
             });
         }
         let no_page = match self {
@@ -409,6 +544,29 @@ fn a_page_refused_early_in_a_long_read_gets_its_waiting_card_via_proxy() -> Resu
 #[test]
 fn a_retrys_card_naming_a_page_nothing_gave_names_its_home_page_via_proxy() -> Result<()> {
     run_isolated(Case::AMadeUpPage)
+}
+
+#[test]
+fn a_card_retry_that_rewrites_the_words_posts_only_its_card_under_the_first_words_via_proxy()
+-> Result<()> {
+    run_isolated(Case::CardRetryRewritesTheWords)
+}
+
+#[test]
+fn a_card_retry_that_drops_links_and_an_offer_keeps_every_link_the_offer_and_the_list_via_proxy()
+-> Result<()> {
+    run_isolated(Case::CardRetryDropsLinksAndAnOffer)
+}
+
+#[test]
+fn a_card_retry_whose_card_opens_by_itself_keeps_the_first_words_above_it_via_proxy() -> Result<()>
+{
+    run_isolated(Case::CardRetryCardOpensByItself)
+}
+
+#[test]
+fn a_card_retry_that_writes_a_file_keeps_the_first_words_via_proxy() -> Result<()> {
+    run_isolated(Case::CardRetryWritesAFile)
 }
 
 /// Keeps a page the stand-in turn found in the turn's record of the addresses it was given, as
@@ -735,11 +893,17 @@ async fn run_case(case: Case) -> Result<()> {
             .context("the retry's request reached the model")?;
         assert!(shown.segment > 0, "the first answer was drafted: {shown:?}");
         let kept = if case.misses_a_card() {
-            REFUSED_WORDS
+            case.first_words()
         } else {
             ""
         };
         assert_eq!(shown.text, kept, "{shown:?}");
+    }
+    // The retry that adds a card drafts nothing: the first answer's words are what the person
+    // reads until the turn's message replaces them, and never the retry's own.
+    if case.misses_a_card() {
+        let shown = state.draft.borrow().clone();
+        assert_eq!(shown.text, case.first_words(), "{shown:?}");
     }
     match case {
         Case::AWaitingCard | Case::RefusedTwice => {
@@ -753,6 +917,16 @@ async fn run_case(case: Case) -> Result<()> {
                 retry_input.contains(STAND_ALONE),
                 "retry input: {retry_input}"
             );
+            // Its first answer looked nothing up, and its words were all for the refused card
+            // ("I'll check the shop's return information for your order."): the retry is never
+            // told to keep them, and writes nothing of a check still to come.
+            assert!(
+                retry_input.contains(NO_CHECK_TO_COME),
+                "retry input: {retry_input}"
+            );
+            for kept in [KEEPS_WHAT_IT_FOUND, KEEPS_THE_WORDS] {
+                assert!(!retry_input.contains(kept), "{kept}: {retry_input}");
+            }
             // Its first attempt answered at once and looked nothing up: the retry keeps the shell
             // to read or find the page its card names.
             let tools = requests[1]["tools"].to_string();
@@ -789,6 +963,14 @@ async fn run_case(case: Case) -> Result<()> {
                 !retry_input.contains("searches and reads are done"),
                 "retry input: {retry_input}"
             );
+            // Nor is it told to keep the first answer's words, all written for that card.
+            assert!(
+                retry_input.contains(NO_CHECK_TO_COME),
+                "retry input: {retry_input}"
+            );
+            for kept in [KEEPS_WHAT_IT_FOUND, KEEPS_THE_WORDS] {
+                assert!(!retry_input.contains(kept), "{kept}: {retry_input}");
+            }
             let tools = requests[1]["tools"].to_string();
             assert!(tools.contains("\"exec_command\""), "{tools}");
             // The person reads none of the first answer's words for a card that never came.
@@ -832,8 +1014,22 @@ async fn run_case(case: Case) -> Result<()> {
                 "- It named no page it opens.",
                 "name that site's home page",
                 "This turn's searches and reads are done: do not search or read any page again.",
+                // It keeps what the first answer found and couldn't read, writes nothing of a
+                // check still to come, each page it didn't read goes by its own title, and an
+                // address refused as not given is "not opened", never unreadable.
+                KEEPS_WHAT_IT_FOUND,
+                NO_CHECK_TO_COME,
+                "Name each page you didn't read by its own title, with its link if you were given it: never another page's title, and never \\\"not read\\\" as a link's words.",
+                "An address the reader refused as not given was never opened: call it \\\"not opened\\\", never unreadable.",
             ] {
                 assert!(retry_input.contains(words), "{words}: {retry_input}");
+            }
+            for gone in [
+                "Say in a few plain words what you couldn't read",
+                // Kept with all but a hand-over or "queued", a promise to check stood too.
+                KEEPS_THE_WORDS,
+            ] {
+                assert!(!retry_input.contains(gone), "{gone}: {retry_input}");
             }
             // It has no shell and no web search: it can't read or search again.
             let tools = retry["tools"].to_string();
@@ -868,11 +1064,19 @@ async fn run_case(case: Case) -> Result<()> {
             let retry = &requests[2];
             let retry_input = retry["input"].to_string();
             for words in [
-                "Add only that card: it names the page by the address your answer links and what to do there. Keep your words, with the link.",
+                "Add only that card: it names the page by the address your answer links and what to do there.",
                 "This turn's searches and reads are done: do not search or read any page again.",
-                "or that it is queued",
+                "Your previous answer's words are posted as they were, above the card: copy them unchanged as your `summary`.",
             ] {
                 assert!(retry_input.contains(words), "{words}: {retry_input}");
+            }
+            // Nothing in it asks for words of the retry's own.
+            for gone in [
+                "Never say how the reader was stopped",
+                "make them stand alone",
+                "Include a concrete `summary`",
+            ] {
+                assert!(!retry_input.contains(gone), "{gone}: {retry_input}");
             }
             // It runs on the first attempt's own thread, which holds its one read, with no
             // shell and no web search: it can't read or search again.
@@ -939,6 +1143,79 @@ async fn run_case(case: Case) -> Result<()> {
                 "{charged}"
             );
         }
+        // The retry brought its card beside words of its own: only the card is posted, under the
+        // first answer's words, code and links as they were, unbilled as any retry. So it is when
+        // its card opens by itself, and when a file changed while it ran.
+        Case::CardRetryRewritesTheWords
+        | Case::CardRetryDropsLinksAndAnOffer
+        | Case::CardRetryCardOpensByItself
+        | Case::CardRetryWritesAFile => {
+            assert_eq!(
+                retries,
+                vec![(
+                    json!("no_card_for_a_page_it_couldnt_read"),
+                    json!("Working")
+                )]
+            );
+            assert_eq!(retry_lines, [NO_CARD_LINE]);
+            assert_eq!(
+                requests.len(),
+                3,
+                "the read, the first answer, then the retry's"
+            );
+            assert_eq!(execution.summary, case.first_words());
+            let said: Vec<&str> = std::iter::once(execution.summary.as_str())
+                .chain(execution.final_messages.iter().map(|m| m.content.as_str()))
+                .chain(streamed.iter().map(|m| m.content.as_str()))
+                .collect();
+            for rewritten in [
+                READ_AND_REFUSED_REWRITTEN,
+                REVIEWS_REWRITTEN,
+                HELP_SITE_REWRITTEN,
+                REFUSED_REWRITTEN,
+            ] {
+                assert!(
+                    said.iter().all(|words| !words.contains(rewritten)),
+                    "{said:?}"
+                );
+            }
+            // The file was written: the retry did work of its own, and still only its card joins
+            // the first answer.
+            if case == Case::CardRetryWritesAFile {
+                assert!(workspace.join(RETRY_NOTE).is_file(), "the retry's file");
+            }
+            // The first answer's list stays, and is never the retry's.
+            let snippets: Vec<&Value> = execution
+                .artifacts
+                .iter()
+                .filter(|artifact| artifact["kind"] == "apply/files")
+                .map(|artifact| &artifact["metadata"]["snippet"])
+                .collect();
+            let snippet = if case == Case::CardRetryDropsLinksAndAnOffer {
+                json!(REVIEWS_SNIPPET)
+            } else {
+                Value::Null
+            };
+            assert_eq!(snippets, [&snippet]);
+            let kept: Vec<&Value> = execution
+                .artifacts
+                .iter()
+                .filter(|artifact| artifact["kind"] == "codex/final-message-kept-from-attempt")
+                .map(|artifact| &artifact["metadata"]["reason"])
+                .collect();
+            assert_eq!(kept, [&json!("card_retry_with_card")]);
+            let run_logs: Vec<&Value> = execution
+                .artifacts
+                .iter()
+                .filter(|artifact| artifact["kind"] == "codex/run-log")
+                .collect();
+            assert_eq!(run_logs[0]["metadata"]["attempt"], 1);
+            let charged = run_logs[0]["events"].to_string();
+            assert!(
+                charged.contains("turn.completed") && charged.contains("instafy web read"),
+                "{charged}"
+            );
+        }
         // The stop came first, outside what the turn's events keep of the read's output: the
         // retry still runs for the card, which waits for the person's press.
         Case::RefusedEarlyInALongRead => {
@@ -960,10 +1237,27 @@ async fn run_case(case: Case) -> Result<()> {
     // A card for a page the reader was refused waits for the person's press.
     if matches!(
         case,
-        Case::NoCardForARefusedPage | Case::ACardForARefusedPage | Case::RefusedEarlyInALongRead
+        Case::NoCardForARefusedPage
+            | Case::ACardForARefusedPage
+            | Case::RefusedEarlyInALongRead
+            | Case::CardRetryRewritesTheWords
+            | Case::CardRetryDropsLinksAndAnOffer
+            | Case::CardRetryWritesAFile
     ) {
         assert_eq!(posted_cards.len(), 1, "one card");
         assert_eq!(
+            posted_cards[0]
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.pointer("/details/browserRequest/waitsForThePerson")),
+            Some(&json!(true))
+        );
+    }
+    // A card for the site the person's message gave, which the reader was never refused: Studio
+    // opens it by itself.
+    if case == Case::CardRetryCardOpensByItself {
+        assert_eq!(posted_cards.len(), 1, "one card");
+        assert_ne!(
             posted_cards[0]
                 .metadata
                 .as_ref()

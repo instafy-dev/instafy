@@ -4,13 +4,13 @@
     {
       "name": "interactive-map",
       "repo": "instafy-dev/maps-skill-pack",
-      "version": "0.1.41",
-      "tag": "v0.1.41",
-      "commit": "e1633ca86206f125c6b04d34dfe95ee8b8d1c092",
+      "version": "0.1.42",
+      "tag": "v0.1.42",
+      "commit": "958220cab1e3c406476486540af2b412e3363e96",
       "path": "skills/interactive-map",
-      "url": "https://github.com/instafy-dev/maps-skill-pack/releases/download/v0.1.41/interactive-map-v0.1.41.tar.gz",
-      "sha256": "f9cdcc8aa34fe21cc87b9dfc58d56b9dadee3a5dc59c7e7a78eaa1e679f9d336",
-      "tree_sha256": "a2e98ea4058807a1361e3dea97b0534e33e0ba8aeceb3bf46757594bb633d4b7",
+      "url": "https://github.com/instafy-dev/maps-skill-pack/releases/download/v0.1.42/interactive-map-v0.1.42.tar.gz",
+      "sha256": "ebf7ea23089a051ec0f0c3b5036eff05d8fbc9f547cf209bdeb4d1e7354e4d6a",
+      "tree_sha256": "1aba44b62bacf0fc3dbde4f52d7687d4c5c46d995d9752d0b68e2e6794c68897",
       "license": "AGPL-3.0-only"
     }
   ]

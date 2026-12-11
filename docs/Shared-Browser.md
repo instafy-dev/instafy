@@ -484,13 +484,23 @@ Two steps never ask, in Ask too:
   by that speaks of cookies) shares nothing, so it runs without a prompt. It
   must not be a link or send a form, and its step lets no form post leave the
   tab, not even to the page's own site. The same words outside a banner (a
-  document editor's "Reject all") still ask.
+  document editor's "Reject all") still ask. A refusal worded with an
+  accept's verb, the verb with a word for nothing or negated, at most with a
+  "cookies" word ("Nichts akzeptieren", "Akzeptiere nichts", "Accept none",
+  "Nicht akzeptieren", "Do not accept"), is one only where the browser's own
+  decline finds it beside an accept of the same banner (below); anywhere else
+  its words are judged as an accept's or a negated accept's, as before.
 - **The browser declines a banner itself.** Before Octo reads a page that a
   step opened or left the tab on, or a page it looks at, the controller presses
   the banner's own refusal itself, once: a button with a refusal's words, as
   above, beside a control of the same banner (the nearest container holding
   both is a small part of the page) whose words accept, which is refused as
-  `step_refused_consent`, in a banner that speaks of cookies. That banner, or
+  `step_refused_consent`, in a banner that speaks of cookies. A refusal worded
+  with an accept's verb is judged so beside the banner's other accepts
+  (`consentAcceptBeside`), whether a reading left it out as an accept or
+  lists it, and is pressed only beside an accept that stays one; alone, it is
+  no refusal, and accepts with a word for nothing in them ("Alles akzeptieren
+  und nichts verpassen") are never pressed. That banner, or
   a container around it, is named after them (its id, class, label or test
   id, or a dialog's title), or its own text says "cookie" or names tracking
   as the site's technology ("tracking technologies",
@@ -1222,7 +1232,9 @@ give goes in the missing line, by name. A route, from the operator's journey pla
 its stations chosen, for the day and time the person travels (a daytime hour
 when they gave none) and saying which, is `instafy-getting-around`'s, and so is
 what a turn gives when the planner can't be run (its fields never show, one
-is the person's, or no stop could be chosen): the lines the place's own
+is the person's, or no stop could be chosen, a cookie notice the browser
+couldn't decline over its list included, which is the person's to decline,
+highlighted after those lines): the lines the place's own
 getting-there tab or question names, else an official city or tourism page's,
 every line and stop it names, closures too, each as the words of the page
 they're on, named by its site and linked (a city page's lines are never the
@@ -1234,6 +1246,8 @@ operator's own planner page is opened once from its menu, else it is linked
 with the start and stop. A step that didn't work is said as the turn's own,
 never as the planner refusing it, and a page asked for after a route turn
 carries that turn's lines and sources without running the planner again. A
+planner a notice covered isn't typed into again in the chat until the person
+has declined the notice. A
 comparison's models, those a page's menu names included, each read on its own
 page, and its reviews are `instafy-comparing`'s: with no search, a review no
 page links to is looked for on up to two reviewers' own sites, and counts as not
@@ -1630,17 +1644,34 @@ read, it fixes only the card, with no web search, no shell and no owner-local
 browser, so it adds no search and no read: told to search first, two lookups
 ran their whole turn again (a local test, Nov 20). After an attempt that
 answered at once, it keeps them and is told to find the page first. The line
-under the turn names the same rules. A turn that changed files keeps
+under the turn names the same rules. After an attempt that searched or read,
+the retry keeps what the first answer said it found and couldn't read, with
+its links; after one that answered at once, whose words were all for the
+refused card ("I can check … on the shop's official site"), it answers from
+what its own read finds. Neither writes a sentence about a check still to come
+or a page given to the browser, opened in it or queued: a promise to check is
+no hand-over. It names each page it didn't read by that page's own title
+(never "not read" as a link's words), and calls an address refused as not
+given "not opened", never unreadable: told to say in its own words what it
+couldn't read, retries called three search addresses that were never opened
+unreadable and gave two reviews' links one review's title. A turn that changed
+files keeps
 its answer, which says what it made. A card that retry writes is checked the
 same way and not tried again. An answer that links a page the turn's own
 reader was refused for what the site gave the reader alone (robots.txt, HTTP
 403 or 429) and posts no card runs once more the same way, asked only for the
-card, while its words stay as a true account: a return policy's turn with
-search on ended in the policy page's link and no card, so nothing opened it.
-Which pages stopped the reader is what the reader reported, from the whole of
-its output (a long read of several pages kept only its end in the turn's
-events), never what a page wrote. Asked only for the card, that retry leaves
-the first answer as the turn's, with no card, when it fails or brings none. A
+card: a return policy's turn with search on ended in the policy page's link
+and no card, so nothing opened it. Its words are a true account, so the turn
+posts them as they were, its code and links included, with only the retry's
+card under them, and the retry's own words never show: asked to keep its
+words, a news question's retry turned "…but I couldn't read … directly" into
+what the refused page "has". They stay when that card opens by itself and when
+a file changed while the retry ran, and a message the person sends while it
+runs doesn't steer it, since its answer would never show: the message stays
+theirs to send. Which pages stopped the reader is what the reader
+reported, from the whole of its output (a long read of several pages kept only
+its end in the turn's events), never what a page wrote. When that retry fails
+or brings no card, the first answer is the turn's, with no card. A
 page that stopped the reader at a sign-in, a paywall, a bot check, a secret,
 a private address, a link-only site or a download gets only its link, and a
 turn nobody watches (a scheduled automation's or a space review's), which is

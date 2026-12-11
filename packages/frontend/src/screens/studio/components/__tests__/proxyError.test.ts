@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   formatProxyUpstreamErrorSummary,
   isExpiredCredentialProxyError,
+  isRefusedCredentialTest,
   parseProxyUpstreamError,
   resolveProxyUpstreamErrorGuidance,
 } from "../proxyError";
@@ -64,6 +65,45 @@ function plainProxyError(status: string, message: string) {
 
 const SIGN_IN = "Your AI connection needs you to sign in again.";
 const JARGON = /upstream|provider|credential|switch/i;
+
+// What the controller passes on from a Test of a saved connection: the proxy's
+// message alone. The first is what the live site showed on Dec 11.
+const REFUSED_REFRESH = "controller credential lease failed: controller credentials returned 500 Internal Server Error: ";
+const refusedRefresh = (message: string) => `${REFUSED_REFRESH}${JSON.stringify({ message })}`;
+
+describe("a Test of a saved connection", () => {
+  it.each([
+    refusedRefresh("Codex OAuth refresh failed: Could not validate your refresh token. Please try signing in again."),
+    refusedRefresh("Codex OAuth refresh failed: Your refresh token has already been used to generate a new access token. Please try signing in again."),
+    refusedRefresh("Codex OAuth refresh failed: Your session has ended. Please log in again."),
+    "Upstream credentials could not be refreshed.",
+    "The upstream provider rejected authentication.",
+  ])("reads a sign-in or key that no longer works: %s", (message) => {
+    expect(isRefusedCredentialTest(message)).toBe(true);
+    // In a chat the same words alone are somebody's prose.
+    expect(isExpiredCredentialProxyError(message)).toBe(false);
+  });
+
+  it.each([
+    "",
+    "AI proxy request failed; please retry.",
+    "AI proxy is not configured; unable to verify credentials.",
+    "The upstream provider has no available quota.",
+    "The upstream provider denied access.",
+    "The upstream provider rate limit was reached.",
+    "The upstream request timed out.",
+    "controller credential lease failed: controller credentials returned 503 Service Unavailable: ",
+    refusedRefresh("Codex OAuth refresh request timed out"),
+    refusedRefresh("failed to get connection: timed out"),
+  ])("leaves any other failure as it is: %s", (message) => {
+    expect(isRefusedCredentialTest(message)).toBe(false);
+  });
+
+  it("goes by the status when the message brings its own", () => {
+    expect(isRefusedCredentialTest(safeProxyError(401, "upstream_authentication_error", "The upstream provider rejected authentication."))).toBe(true);
+    expect(isRefusedCredentialTest(safeProxyError(502, "upstream_authentication_error", "The upstream provider rejected authentication."))).toBe(false);
+  });
+});
 
 describe("proxyError", () => {
   it.each([

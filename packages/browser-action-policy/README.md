@@ -51,9 +51,12 @@ load `redaction.js` first.
   has none, never by its options; the in-page rules read what a select or a
   listbox shows as its chosen option.
   In a cookie or consent banner (the describer's `consentContext`), a
-  refusal's button ("Reject all") is free with `consentRejection: true`, and a
-  control or link whose words accept, agree or consent, or only allow
-  ("Allow all cookies"), is refused
+  refusal's button ("Reject all") is free with `consentRejection: true`; one
+  worded with an accept's verb, the verb with a word for nothing or negated
+  ("Nichts akzeptieren", "Accept none", "Do not accept"), is one only where
+  the host found it beside an accept of the same banner
+  (`consentAcceptBeside: true`). A control or link whose words accept, agree
+  or consent, or only allow ("Allow all cookies"), is refused
   (`step_refused_consent`): Octo never accepts cookies, and its words say so
   and to carry on under the banner. An accept limited
   to the necessary cookies or to a selection ("Accept only necessary",

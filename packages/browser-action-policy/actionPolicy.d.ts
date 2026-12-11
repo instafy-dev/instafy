@@ -45,11 +45,13 @@ export type PersonalBrowserStepClassification = {
   /**
    * Set on a cookie or consent banner's button that refuses consent ("Reject
    * all", "Only necessary"), found by its words and by the describer's
-   * `consentContext`. It shares nothing, so a host may take it without a
-   * prompt in every approval mode. A control or link in the same banner
-   * whose words accept is refused instead (`step_refused_consent`), unless
-   * the accept is limited to the necessary cookies or to a selection, which
-   * asks with `commit`.
+   * `consentContext`. One worded with an accept's verb ("Nichts akzeptieren",
+   * "Accept none", "Do not accept") refuses only on a target the host found
+   * beside an accept of the same banner (`consentAcceptBeside: true`). It
+   * shares nothing, so a host may take it without a prompt in every approval
+   * mode. A control or link in the same banner whose words accept is refused
+   * instead (`step_refused_consent`), unless the accept is limited to the
+   * necessary cookies or to a selection, which asks with `commit`.
    */
   consentRejection?: boolean;
   /**

@@ -301,7 +301,9 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   begins: words written for a browser card it refused, or a list of files that were never
   written. And the first answer of a turn that must run a command or a lookup is not drafted
   until the run has done one the runtime accepts, so no retry changes it in front of the person.
-  The retry's own words are drafted as they come, also in two rare turns that do not end on
+  The retry that adds the browser card of a page the turn's reader was refused drafts nothing:
+  the turn posts the first answer's words as they were, with only that retry's card under them.
+  Any other retry's own words are drafted as they come, also in two rare turns that do not end on
   them. In one, the runtime keeps the first answer (the first run did run a real program, in a
   shape the check does not accept, and the retry ran none), so the saved reply can differ from
   the last words shown. In the other, the retry did no lookup the runtime accepts either, so the
