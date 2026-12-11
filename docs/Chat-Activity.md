@@ -350,17 +350,20 @@ machine waits for the answer.
 
 A skill says when to ask this way. The automations skill does, for a repeat faster than every hour.
 It says so in its one-line description, which the prompt lists with the other skills': Octo often
-answers from that line, without opening the skill. The prompt also says how (`CONTRACT`,
-`jobs/choice_question.rs`): one `request_choice` action, never to confirm what the person just asked
-for, and never for a secret or a sign-in, which have cards of their own.
+answers from that line, without opening the skill. The line says "with buttons if you can", because a
+turn without buttons and an older runtime read it too. The prompt also says how (`CONTRACT`,
+`jobs/choice_question.rs`): one `request_choice` action, in plain words without Markdown, never to
+confirm what the person just asked for, and never for a secret or a sign-in, which have cards of
+their own.
 
 - The words come first. The reply's text ends with the question and its numbered options (`1. Every
-  hour (recommended)`), which is what an older app, the command line, a notification and Octo's own
-  history show, and what a person can answer by typing. The runtime sends a structured copy beside
-  it, the controller keeps that copy with the reply (`ui.choice`) where the text ends with exactly
-  the same words, and Studio shows the card in place of those words where both still match. So a
-  button never says anything the text doesn't. `runtime_contracts::choice_question` has the rules,
-  and Studio's copy (`choiceQuestion.ts`) is tested against the same list of cases
+  hour (recommended)`), which is what an older app, the command line, a chat's preview line and
+  Octo's own history show, and what a person can answer by typing. A notification never shows a
+  reply's words. The runtime sends a structured copy beside the text, the controller keeps that copy
+  with the reply (`ui.choice`) where the text ends with exactly the same words, and Studio shows the
+  card in place of those words where both still match. So a button never says anything the text
+  doesn't, and a message that a client records keeps no copy. `runtime_contracts::choice_question`
+  has the rules, and Studio's copy (`choiceQuestion.ts`) is tested against the same list of cases
   (`choice_question_fixtures.json`). A question that breaks them stays text: one with five options,
   say, or with an answer that is longer than 60 characters, runs a command or names somebody.
 - A press sends the words on the button as the person's own message, which everyone in the chat
@@ -374,9 +377,10 @@ for, and never for a secret or a sign-in, which have cards of their own.
   others dim. A prompt the controller writes in a person's name, for a scheduled run or a goal's
   next turn, answers nothing, and neither of them waits for an answer. A press that could not be
   sent switches the buttons on again. They are off for someone who can only read the space.
-- Tab reaches the buttons and Enter picks one. "Recommended" is written on its button. After a press
-  the cursor is back in the message box, except under a finger, which would get the keyboard over
-  the chat. Where the card is narrow, as on a phone, the buttons are stacked and as wide as the card.
+- Tab reaches the buttons and Enter picks one. "Recommended" is written on its button. In a browser
+  and on Desktop the cursor is back in the message box after a press, except under a finger, which
+  would get the keyboard over the chat. Where the card is narrow, as on a phone, the buttons are
+  stacked and as wide as the card.
 - A turn that answers in plain text, because it has to change files or reports on a selection, has no
   action to ask with, so it asks in words. So do a browser turn, a team's helpers and checkpoints,
   and Claude Code. What a scheduled run does is in

@@ -21,14 +21,17 @@ use crate::controller::LeaseJob;
 /// contract serves every skill, and what to ask about at all stays with `AGENTS.md`'s "Replies".
 pub(super) const CONTRACT: &str = "\nQuestions with buttons:\n\
 - When a skill says to ask with buttons, end the turn with one `request_choice` action: { type: 'request_choice', question: string, options: [{ label: string, optional recommended: true }, ...two to four in all] }. Ask anything else in `summary`.\n\
-- A press sends the `label` as the person's own message and does nothing else, so make each a short answer in their words, at most 60 characters. Recommend at most one.\n\
+- A press sends the `label` as the person's own message and does nothing else, so make each a short answer in their words, at most 60 characters. Recommend at most one. Use plain words in the question and the labels, no Markdown.\n\
 - Do nothing that waits for the answer. Say why you ask in `summary`, without repeating the question or its options or mentioning buttons: some apps show a plain list.\n\
 - Never ask this way for a secret or a sign-in, or to confirm what the person just asked for.\n";
 
-/// What a scheduled run is told besides: nobody is there to press a button as it runs, and its
+/// What a scheduled run is told besides, however it answers: nobody is there as it runs, and its
 /// next run may come before anyone looks.
 pub(super) const SCHEDULED_RUN_RULE: &str = "\
-- This is a scheduled run, and nobody is here to press a button. Where you would ask, take the option you recommend if it can be undone, and say in `summary` which one you took. Otherwise do nothing that depends on the answer and ask: the question waits in this chat.\n";
+- This is a scheduled run, and nobody is here to answer. Where you would ask, take the option you recommend if it can be undone, and say which one you took. Otherwise do nothing that depends on the answer and ask: the question waits in this chat.\n";
+
+/// What [`SCHEDULED_RUN_RULE`] stands under in a run that isn't told how to ask with buttons.
+pub(super) const IN_WORDS_HEADING: &str = "\nQuestions:\n";
 
 /// Whether a turn may end with a question with buttons: one the person talks to, or an
 /// automation's run, whose chat the person can answer in later. Workers, lead checkpoints and
@@ -47,14 +50,17 @@ fn is_scheduled_run(job: &LeaseJob) -> bool {
         && metadata["controllerDispatch"]["suppressUserMessage"] != json!(true)
 }
 
-/// The section a turn that may ask reads.
-pub(super) fn contract_for(job: &LeaseJob) -> String {
-    let rule = if is_scheduled_run(job) {
-        SCHEDULED_RUN_RULE
-    } else {
-        ""
+/// What a turn reads about its questions, empty where that is nothing. A turn that answers in
+/// `plain_text`, as a change to the space's files or a report on a selection does, has no action to
+/// ask with, so all that is left there is what a scheduled run does with nobody there.
+pub(super) fn contract_for(job: &LeaseJob, plain_text: bool) -> String {
+    let parts: &[&str] = match (offered(job), plain_text, is_scheduled_run(job)) {
+        (true, false, false) => &[CONTRACT],
+        (true, false, true) => &[CONTRACT, SCHEDULED_RUN_RULE],
+        (true, true, true) => &[IN_WORDS_HEADING, SCHEDULED_RUN_RULE],
+        (true, true, false) | (false, ..) => &[],
     };
-    [CONTRACT, rule].concat()
+    parts.concat()
 }
 
 /// Turns the questions of a turn that may not ask with buttons into words of its reply, as soon as

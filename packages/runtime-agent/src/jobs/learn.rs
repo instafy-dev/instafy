@@ -4326,7 +4326,8 @@ mod tests {
     /// test, Dec 10): Octo opened the skill, which named none, and said only that it could not
     /// keep sending results. The skills index of every turn names it now, whatever the pace. A day
     /// later Octo answered the same words from that line alone, without opening the skill, so the
-    /// line also says to ask with buttons, and which answers to offer.
+    /// line also says to ask with buttons, and which answers to offer. It says "if you can", because
+    /// a turn that answers in plain text and a runtime from before buttons read the same line.
     #[test]
     fn every_turn_is_told_how_often_a_schedule_can_repeat() {
         let workspace = tempdir().expect("workspace");
@@ -4340,7 +4341,7 @@ mod tests {
                 .expect("repeat memory snapshot");
             for line in [
                 "create or update Instafy schedules, once an hour at most, from natural-language",
-                "For anything more often, ask with buttons, best first: “Every hour”, “Just once, now” or “Don't set it up”.",
+                "For anything more often, ask, with buttons if you can, best first: “Every hour”, “Just once, now”, “Don't set it up”.",
             ] {
                 assert!(snapshot.text.contains(line), "{request}: {line}");
             }

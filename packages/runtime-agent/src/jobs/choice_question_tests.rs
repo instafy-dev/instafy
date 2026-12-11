@@ -2,7 +2,7 @@
 //! what they are told, and that its words are never lost.
 
 use super::choice_question::{
-    CONTRACT, SCHEDULED_RUN_RULE, close_reply, contract_for, offered,
+    CONTRACT, IN_WORDS_HEADING, SCHEDULED_RUN_RULE, close_reply, contract_for, offered,
     say_in_words_where_not_offered,
 };
 use super::tests::{test_job_processor, test_lease_job};
@@ -92,6 +92,34 @@ fn a_turn_that_may_ask_reads_how_and_a_scheduled_run_what_to_do_with_nobody_ther
     }
 }
 
+/// A run that may change the space's files answers in plain text, with no action to ask with. It
+/// still reads what to do with nobody there.
+#[test]
+fn a_scheduled_run_that_changes_files_reads_what_to_do_with_nobody_there() {
+    for (key, change) in [
+        (
+            "runtimeExpectations",
+            json!({ "workspaceFileChanges": true }),
+        ),
+        (
+            "agentRoutingPreflight",
+            json!({ "workspaceFileChangeRequirement": "conditional" }),
+        ),
+    ] {
+        let mut metadata = scheduled_run();
+        metadata[key] = change;
+        let (prompt, metrics) = prompt_of(&chat_turn(metadata), None);
+        let section = [IN_WORDS_HEADING, SCHEDULED_RUN_RULE].concat();
+        assert_eq!(prompt.matches(&section).count(), 1, "{key}");
+        assert!(!prompt.contains("request_choice"), "{key}");
+        assert_eq!(
+            metrics["promptSections"]["choiceQuestion"]["chars"],
+            json!(section.chars().count()),
+            "{key}"
+        );
+    }
+}
+
 /// Octo answered "flip a coin every minute" from the automations skill's line in the skills index,
 /// without opening the skill (a live test, Dec 11). So that line says to ask with buttons, and the
 /// same prompt says how.
@@ -104,7 +132,7 @@ fn a_turn_that_never_opens_the_skill_is_still_told_to_ask_with_buttons() {
         .find(|line| line.starts_with("- instafy-automations: "))
         .expect("the skill's line");
     assert!(
-        line.contains("For anything more often, ask with buttons"),
+        line.contains("For anything more often, ask, with buttons if you can"),
         "{line}"
     );
     assert!(prompt.contains(CONTRACT));
@@ -154,7 +182,9 @@ fn the_rule_names_the_limits_and_rides_on_every_chat_turn_for_few_tokens() {
         ),
         "two to four",
         "Recommend at most one",
-        // What an older app, the command line and a notification show.
+        // The card shows the raw marks.
+        "no Markdown",
+        // What an older app, the command line and a chat's preview line show.
         "or mentioning buttons: some apps show a plain list",
         "Never ask this way for a secret or a sign-in",
     ] {
@@ -173,7 +203,7 @@ fn the_rule_names_the_limits_and_rides_on_every_chat_turn_for_few_tokens() {
     }
     let chat = estimate_prompt_token_count(CONTRACT);
     assert!(chat <= 200, "the rule grew to {chat} tokens");
-    let run = estimate_prompt_token_count(&contract_for(&chat_turn(scheduled_run())));
+    let run = estimate_prompt_token_count(&contract_for(&chat_turn(scheduled_run()), false));
     assert!(run <= 270, "a scheduled run's rule grew to {run} tokens");
 }
 
@@ -216,6 +246,22 @@ fn a_question_ends_the_reply_in_words_with_a_copy_for_its_buttons() {
 fn a_question_posts_no_message_of_its_own() {
     let outcome = reply("", json!([question_action()]));
     assert!(build_final_messages_from_actions(&outcome.actions, None).is_empty());
+}
+
+/// The reply's grammar also has the field a helper writes its questions in. Without this a question
+/// written there left nothing: not even its words.
+#[test]
+fn a_question_written_as_a_helper_writes_its_own_is_read_too() {
+    let mut action = question_action();
+    action["questions"] = json!([{ "question": action["question"], "options": action["options"] }]);
+    action["question"] = JsonValue::Null;
+    action["options"] = JsonValue::Null;
+    let mut outcome = reply("Every hour is the fastest repeat.", json!([action]));
+    assert!(close_reply(&mut outcome).is_some());
+    assert_eq!(
+        outcome.summary,
+        format!("Every hour is the fastest repeat.\n\n{IN_WORDS}")
+    );
 }
 
 /// A reply with no words of its own is the question alone, never the runtime's placeholder.

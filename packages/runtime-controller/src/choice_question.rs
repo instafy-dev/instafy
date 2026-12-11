@@ -4,8 +4,9 @@
 //! The AI's question closes its reply as text, and the runtime sends a structured copy beside it
 //! as a job artifact. This keeps that copy with the stored reply, as `ui.choice`, which is what
 //! Studio draws buttons from. It is kept only where the reply ends with the very words the copy
-//! gives, so whoever sees no buttons, in an older app, the command line or a notification, reads
-//! everything a button says. Anything else keeps its words and gets no buttons.
+//! gives, so whoever sees no buttons, in an older app, the command line or a chat's preview line,
+//! reads everything a button says. Anything else keeps its words and gets no buttons. Nothing but
+//! this writes a copy: a message that a client records keeps none ([`strip_claims`]).
 //! `CHAT_CHOICE_BUTTONS=off` keeps no copy at all (`AppConfig::chat_choice_buttons`).
 
 use runtime_contracts::choice_question::{ChoiceQuestion, ARTIFACT_KIND};
@@ -30,6 +31,14 @@ pub(crate) fn stamp(
         .as_object_mut()
     {
         ui.insert(UI_KEY.to_string(), JsonValue::Object(question.copy()));
+    }
+}
+
+/// Drops the copy a client's own record brings along: a member could otherwise put buttons, with
+/// answers of their choice, under a reply in an agent's name.
+pub(crate) fn strip_claims(metadata: &mut JsonValue) {
+    if let Some(ui) = metadata.get_mut("ui").and_then(JsonValue::as_object_mut) {
+        ui.remove(UI_KEY);
     }
 }
 

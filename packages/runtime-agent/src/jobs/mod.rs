@@ -142,7 +142,7 @@ use self::workspace_change_detection::GitStatusEntry;
 /// skill-reading rules, which every building turn carries, when they took the rule that a turn
 /// reads each skill it picks whole (Nov 24): 172 bytes, and the room grew by 200. So did the
 /// automations skill's line in the skills index, when it took what to ask about a repeat faster than
-/// every hour (Dec 11): 120 bytes, and the room grew by 150.
+/// every hour (Dec 11): 130 bytes, and the room grew by 150.
 const PROJECT_MEMORY_MAX_TOTAL_BYTES: usize = 51_150;
 const PROJECT_MEMORY_MAX_FILE_BYTES: usize = 12_000;
 const PROJECT_MEMORY_MAX_OTHER_LEARNINGS: usize = 50;
@@ -13085,16 +13085,15 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
             );
         }
 
-        // A turn that answers in plain text, a workspace change's or a selection's, has no action
-        // to ask with.
-        if !final_output_mode.allow_plain_text_final_fallback() && choice_question::offered(job) {
-            append_prompt_section(
-                &mut prompt,
-                &mut prompt_section_metrics,
-                "choiceQuestion",
-                &choice_question::contract_for(job),
-            );
-        }
+        append_prompt_section(
+            &mut prompt,
+            &mut prompt_section_metrics,
+            "choiceQuestion",
+            &choice_question::contract_for(
+                job,
+                final_output_mode.allow_plain_text_final_fallback(),
+            ),
+        );
 
         if multi_agent_worker {
             append_prompt_section(
@@ -14033,7 +14032,9 @@ fn parse_codex_actions(value: &JsonValue) -> Vec<CodexAction> {
         }
 
         if normalized_type == "request_choice" {
-            match ChoiceQuestion::read(action) {
+            // Or as a helper writes its questions, whose field the reply's grammar has too.
+            let written = ChoiceQuestion::read(action);
+            match written.or_else(|| ChoiceQuestion::read(&action["questions"][0])) {
                 Some(question) => out.push(CodexAction::RequestChoice(question)),
                 None => tracing::warn!("dropped request_choice without a question"),
             }

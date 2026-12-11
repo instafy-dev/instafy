@@ -73,7 +73,8 @@ Later runs reuse that thread, so results stay together without appearing in an u
 Nobody is there to answer a question while a run works. A run that needs a decision takes the option
 it recommends when that can be undone, and says in its result which one it took. Otherwise it does
 nothing that depends on the answer and ends with the question, which waits in the thread: an answer
-there starts an ordinary turn, and the next scheduled run does not wait for one.
+there starts an ordinary turn, and the next scheduled run does not wait for one. Claude Code gets
+only the automation's own words, so a run on it is not told any of this.
 Pausing an automation stops scheduled runs without deleting its configuration or thread.
 Deleting one keeps its thread too. A run already at work finishes unless someone stops it, and a run
 whose machine is still starting does not begin.

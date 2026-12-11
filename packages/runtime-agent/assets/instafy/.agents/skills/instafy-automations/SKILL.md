@@ -1,6 +1,6 @@
 ---
 name: instafy-automations
-description: Save reminder preferences for Octo suggestions, including dismissals and postponements, and create or update Instafy schedules, once an hour at most, from natural-language requests. For anything more often, ask with buttons, best first: “Every hour”, “Just once, now” or “Don't set it up”.
+description: Save reminder preferences for Octo suggestions, including dismissals and postponements, and create or update Instafy schedules, once an hour at most, from natural-language requests. For anything more often, ask, with buttons if you can, best first: “Every hour”, “Just once, now”, “Don't set it up”.
 context_kind: workflow
 context_parent: instafy-skill-router
 routing_keywords: automation, reminder, remind, reminded, stop reminding, don't remind, do not remind, tonight, weekend, postpone, later, less often, check-ins, space reviews, check this space every, cadence, schedule, every day, every week, hourly, every hour, recurring task, run later

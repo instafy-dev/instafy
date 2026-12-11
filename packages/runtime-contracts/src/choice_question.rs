@@ -2,8 +2,8 @@
 //! press, and at most one of them recommended (docs/Chat-Activity.md, "A question with buttons").
 //!
 //! It travels on the turn's own reply, twice. The reply's text ends with the question and its
-//! options as plain text ([`ChoiceQuestion::text`]): what an older app, the command line, a
-//! notification and the AI's own history show. A structured copy goes beside it
+//! options as plain text ([`ChoiceQuestion::text`]): what an older app, the command line, a chat's
+//! preview line and the AI's own history show. A structured copy goes beside it
 //! ([`ChoiceQuestion::copy`]). Studio shows buttons in place of that text only where both say the
 //! same ([`ChoiceQuestion::reply_before`]), so a button never offers words the text doesn't hold.
 //!
@@ -148,13 +148,16 @@ impl ChoiceQuestion {
         text
     }
 
-    /// Ends `reply` with the question's text. A reply that already ends with the question keeps
-    /// it once.
+    /// Ends `reply` with the question's text. A reply that already ends with the question, with or
+    /// without its options, keeps it once.
     pub fn end_reply(&self, reply: &mut String) {
         let said = reply.trim_end();
-        let before = said
-            .strip_suffix(self.question.as_str())
-            .filter(|before| ends_a_sentence(before))
+        let before = [self.text().as_str(), self.question.as_str()]
+            .into_iter()
+            .find_map(|asked| {
+                said.strip_suffix(asked)
+                    .filter(|before| ends_a_sentence(before))
+            })
             .unwrap_or(said);
         reply.truncate(before.trim_end().len());
         if !reply.is_empty() {
@@ -327,6 +330,18 @@ mod tests {
                 "I can't go faster",
             ),
             ("What would you like?", ""),
+            // With its options, as a reply with a question reads in the history the AI gets.
+            (asked, ""),
+            (
+                "Every hour is the fastest.\n\nWhat would you like?\n\n\
+                 1. Every hour (recommended)\n2. Just once, now\n",
+                "Every hour is the fastest.",
+            ),
+            (
+                "Every hour is the fastest. What would you like?\n\n\
+                 1. Every hour (recommended)\n2. Just once, now",
+                "Every hour is the fastest.",
+            ),
             // Not the same question: the last words of a longer one.
             (
                 "And then, What would you like?",
