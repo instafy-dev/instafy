@@ -88,6 +88,8 @@ const EXPECTED: Record<ClaudeCodeFailureCode, string> = {
     "Claude Code isn't signed in on this computer. Open a terminal, run claude and sign in, then send your message again.",
   plan_limit:
     "Your Claude plan's usage limit was reached, so this turn stopped. Send your message again after it resets.",
+  subscription_unusable:
+    "Claude Code can't use your Claude subscription, usually because a payment is past due. Pay or renew at claude.ai/settings/billing, or give this agent another Claude Code login in Your AI, then send your message again.",
   binary_missing:
     "Instafy Desktop can't find Claude Code on this computer. Set it up again in Your AI, then send your message again.",
   // The runtime gives this one code for the copy and for a login-shell
@@ -124,6 +126,15 @@ function everyTurnSentence(): string[] {
       failure("not_signed_in", { runtime: runtimeEntry({ ready: true, reason: null, cli: "2.1.400", verified: false }) }),
     ),
     describeClaudeCodeTurnFailure(failure("plan_limit", { rawText: "5-hour limit reached ∙ resets 2pm" })),
+    describeClaudeCodeTurnFailure(
+      failure("subscription_unusable", {
+        metadata: { aiAccessMode: "claude-code", claudeCode: { version: 1, loginId: WORK }, claudeCodeFailure: "subscription_unusable" },
+      }),
+      [
+        { id: WORK, label: "Work", createdAt: "" },
+        { id: PERSONAL, label: "Personal", createdAt: "" },
+      ],
+    ),
     describeClaudeCodeTurnFailure(failure(null)),
     describeClaudeCodeTurnFailure(failure(null, { plainFirstLine: "Prompt is too long" })),
     claudeCodeTeammateFailureSentence("Sam"),
@@ -205,6 +216,34 @@ describe("Claude Code turn wording", () => {
     expect(sentence("Usage limit reached.")).toBe(EXPECTED.plan_limit);
     expect(sentence("limit reached, resets 2pm {\"type\":\"rate_limit\"}")).toBe(EXPECTED.plan_limit);
     expect(sentence(`resets 1${"0".repeat(60)}`)).toBe(EXPECTED.plan_limit);
+  });
+
+  it("names the login whose subscription Claude Code can't use, once the person has more than one", () => {
+    const unusable = (loginId: string | null) =>
+      failure("subscription_unusable", {
+        metadata: {
+          aiAccessMode: "claude-code",
+          claudeCode: loginId ? { version: 1, loginId } : { version: 1 },
+          claudeCodeFailure: "subscription_unusable",
+        },
+        // Claude Code's own words stay behind Details.
+        rawText:
+          "Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing",
+      });
+    const two = [
+      { id: WORK, label: "Work", createdAt: "" },
+      { id: PERSONAL, label: "Personal", createdAt: "" },
+    ];
+    expect(describeClaudeCodeTurnFailure(unusable(PERSONAL), two)).toBe(
+      "Claude Code (Personal) can't use its Claude subscription, usually because a payment is past due. Pay or renew at claude.ai/settings/billing, or give this agent another Claude Code login in Your AI, then send your message again.",
+    );
+    // One login, none listed yet, a stamp that names none, or a login that isn't theirs: no name.
+    expect(describeClaudeCodeTurnFailure(unusable(PERSONAL), [two[1]!])).toBe(EXPECTED.subscription_unusable);
+    expect(describeClaudeCodeTurnFailure(unusable(PERSONAL), null)).toBe(EXPECTED.subscription_unusable);
+    expect(describeClaudeCodeTurnFailure(unusable(null), two)).toBe(EXPECTED.subscription_unusable);
+    expect(describeClaudeCodeTurnFailure(unusable("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"), two)).toBe(
+      EXPECTED.subscription_unusable,
+    );
   });
 
   it("says anything else stopped with an error, with its first line only when that line reads plainly", () => {
