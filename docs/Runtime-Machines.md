@@ -359,10 +359,11 @@ weigh what the turn itself produced.
 When the expiry gives a turn up, its run fails with `run.completed`
 (`outcome` `expired`, `failureCode` `interrupted_run_expired`) and its
 conversation gets a controller error message (`kind`
-`interrupted_run_expired`, `interruptionReason` the stop's reason). The later
-turns of the same message that never started and still waited for it are
-given up with it, each with a `run.completed` and a message of its own; a
-Claude Code agent's waiting turn stays queued
+`interrupted_run_expired`, `interruptionReason` the stop's reason). The turns
+that still waited for it, had never started and were queued before the stop are
+given up with it, each with a `run.completed` and a message of its own: the
+later turns of its message, its agent's part of a later message, and what
+waited for those. A Claude Code agent's waiting turn stays queued
 ([Local-engine turns](Local-Engine-Turns.md), 11.22). The
 failure of a turn that a person stopped sends nothing that could start the
 machine they stopped. A person's stop is a Stop or Remove (`user_stop`,

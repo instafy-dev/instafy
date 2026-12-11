@@ -92,9 +92,10 @@ function resolveQueuedRunStaleAfter(run: RunRecord, activityTimestamp: number): 
 
 /**
  * Whether a queued run has waited too long to be live. A turn that waits for
- * an earlier agent's turn of its message (docs/Local-Engine-Turns.md 11.22)
- * is not stuck, however long that turn takes, and its own wait counts from
- * when that turn ended; both need the page's `runs`.
+ * an earlier one, of its message or of its own agent (messageTurns,
+ * docs/Local-Engine-Turns.md 11.22), is not stuck, however long that turn
+ * takes, and its own wait counts from when that turn ended; both need the
+ * page's `runs`.
  */
 export function isQueuedRunStale(run: RunRecord, nowMs = Date.now(), runs?: RunsById): boolean {
   if (run.status !== "queued") {

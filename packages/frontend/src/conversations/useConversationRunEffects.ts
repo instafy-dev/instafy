@@ -86,8 +86,8 @@ export function useConversationRunEffects({
         run.status === "success" ||
         run.status === "failed" ||
         run.status === "canceled" ||
-        // A turn that waits for an earlier agent's turn of its message is
-        // not stuck, however long that turn takes (messageTurns).
+        // A turn that waits for an earlier one is not stuck, however long
+        // that one takes (messageTurns).
         isQueuedRunStale(run, nowMs, runs)
       ) {
         staleRunIdsToUnlink.add(run.id);

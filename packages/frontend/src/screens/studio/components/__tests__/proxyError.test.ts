@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  describeFailedCredentialTest,
   formatProxyUpstreamErrorSummary,
   isExpiredCredentialProxyError,
   isRefusedCredentialTest,
@@ -88,15 +89,49 @@ describe("a Test of a saved connection", () => {
     "",
     "AI proxy request failed; please retry.",
     "AI proxy is not configured; unable to verify credentials.",
-    "The upstream provider has no available quota.",
-    "The upstream provider denied access.",
-    "The upstream provider rate limit was reached.",
-    "The upstream request timed out.",
-    "controller credential lease failed: controller credentials returned 503 Service Unavailable: ",
-    refusedRefresh("Codex OAuth refresh request timed out"),
     refusedRefresh("failed to get connection: timed out"),
-  ])("leaves any other failure as it is: %s", (message) => {
+  ])("doesn't blame the sign-in or key for another failure: %s", (message) => {
     expect(isRefusedCredentialTest(message)).toBe(false);
+  });
+
+  // Every other sentence of the proxy (openai-proxy-server/src/upstream_error.rs),
+  // with the status a chat gets with it and a Test doesn't.
+  const LIMIT = "Your AI account has reached its limit.";
+  const BUSY = "Your AI connection is busy right now. Wait a little, then try again.";
+  const DROPPED = "The connection to the AI dropped. This is usually temporary.";
+  const SLOW = "The AI took too long to answer. This is usually temporary.";
+  const REFUSED = "Your AI connection couldn't answer this message.";
+  it.each([
+    ["402 Payment Required", "The upstream provider has no available quota.", LIMIT],
+    ["429 Too Many Requests", "The upstream plan usage limit was reached.", LIMIT],
+    ["429 Too Many Requests", "The upstream plan does not include this usage.", LIMIT],
+    ["429 Too Many Requests", "The upstream provider rate limit was reached.", BUSY],
+    ["504 Gateway Timeout", "The upstream request timed out.", SLOW],
+    ["502 Bad Gateway", "The upstream request failed.", DROPPED],
+    ["502 Bad Gateway", "The upstream provider reported a stream failure.", DROPPED],
+    ["502 Bad Gateway", "The upstream provider returned an invalid response.", DROPPED],
+    ["502 Bad Gateway", "The upstream provider returned an unexpected HTTP status.", DROPPED],
+    ["502 Bad Gateway", "The upstream response exceeded the proxy size limit.", REFUSED],
+    ["403 Forbidden", "The upstream provider denied access.", REFUSED],
+    ["400 Bad Request", "The upstream provider rejected the request.", REFUSED],
+    ["424 Failed Dependency", "The upstream request configuration is invalid.", REFUSED],
+    ["500 Internal Server Error", "controller credential lease failed: controller credentials returned 503 Service Unavailable: ", DROPPED],
+    ["500 Internal Server Error", refusedRefresh("Codex OAuth refresh request timed out"), DROPPED],
+  ])("says what a chat says after a %s: %s", (status, message, words) => {
+    expect(describeFailedCredentialTest(message)).toBe(words);
+    expect(formatProxyUpstreamErrorSummary(plainProxyError(status, message))).toBe(words);
+    expect(isRefusedCredentialTest(message)).toBe(false);
+  });
+
+  it("keeps a message that isn't the proxy's, on one line and cut to fit", () => {
+    expect(describeFailedCredentialTest(null)).toBeNull();
+    expect(describeFailedCredentialTest("  ")).toBeNull();
+    expect(describeFailedCredentialTest("credential not\n found")).toBe("credential not found");
+    expect(describeFailedCredentialTest("The upstreamy <b>host</b> is gone")).toBe("The upstreamy host is gone");
+    expect(describeFailedCredentialTest("x".repeat(300))).toBe(`${"x".repeat(219)}…`);
+    expect(describeFailedCredentialTest("AI proxy request failed; please retry.")).toBe(
+      "Instafy can't reach its AI service right now.",
+    );
   });
 
   it("goes by the status when the message brings its own", () => {
@@ -171,6 +206,7 @@ describe("proxyError", () => {
     for (const diagnostic of [
       safeProxyError(402, "upstream_insufficient_quota", "The upstream provider has no available quota."),
       plainProxyError("402 Payment Required", "The upstream provider has no available quota."),
+      safeProxyError(429, "upstream_usage_limit_reached", "The upstream plan usage limit was reached.", "usage_limit_reached"),
     ]) {
       const guidance = resolveProxyUpstreamErrorGuidance(diagnostic);
       expect(guidance?.summary).toBe("Your AI account has reached its limit.");

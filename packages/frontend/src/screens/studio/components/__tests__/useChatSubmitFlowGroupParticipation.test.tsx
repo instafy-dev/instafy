@@ -115,6 +115,7 @@ function createOptions(
     shouldAutoScrollRef: { current: false },
     submitSendIntent: vi.fn(async () => true),
     targetsOverlapActiveRuns: vi.fn(() => true),
+    targetsWaitForBusyAgents: vi.fn(() => true),
     ...overrides,
   };
 }
@@ -180,6 +181,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
       resolveGroupParticipationBeforeSubmit: resolveParticipation,
       runtimeReady: true,
       targetsOverlapActiveRuns: vi.fn(() => false),
+      targetsWaitForBusyAgents: vi.fn(() => false),
     });
     const resultRef: MutableRefObject<HookResult | null> = { current: null };
     await act(async () => {
@@ -227,6 +229,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
       resolveGroupParticipationBeforeSubmit: resolveParticipation,
       runtimeReady: true,
       targetsOverlapActiveRuns: vi.fn(() => false),
+      targetsWaitForBusyAgents: vi.fn(() => false),
     });
     const resultRef: MutableRefObject<HookResult | null> = { current: null };
     await act(async () => {
@@ -269,6 +272,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
       resolveGroupParticipationBeforeSubmit: resolveParticipation,
       runtimeReady: false,
       targetsOverlapActiveRuns: vi.fn(() => false),
+      targetsWaitForBusyAgents: vi.fn(() => false),
     });
     const resultRef: MutableRefObject<HookResult | null> = { current: null };
     await act(async () => {
@@ -315,6 +319,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
       resolveGroupParticipationBeforeSubmit: resolveParticipation,
       runtimeReady: false,
       targetsOverlapActiveRuns: vi.fn(() => false),
+      targetsWaitForBusyAgents: vi.fn(() => false),
     });
     const resultRef: MutableRefObject<HookResult | null> = { current: null };
     await act(async () => {
@@ -426,6 +431,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
       isAssistantTyping: false,
       resolveGroupParticipationBeforeSubmit: resolveParticipation,
       targetsOverlapActiveRuns: vi.fn(() => false),
+      targetsWaitForBusyAgents: vi.fn(() => false),
     });
     const resultRef: MutableRefObject<HookResult | null> = { current: null };
     await act(async () => {
@@ -532,6 +538,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
       resolveGroupParticipationBeforeSubmit: resolveParticipation,
       runtimeReady: true,
       targetsOverlapActiveRuns: vi.fn(() => false),
+      targetsWaitForBusyAgents: vi.fn(() => false),
     });
     const resultRef: MutableRefObject<HookResult | null> = { current: null };
     await act(async () => {
@@ -594,6 +601,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
       preferredBrowserPage: { id: "page-1", url: "https://example.com/", host: "example.com",
         label: "Example", title: "Example", lastReferencedAt: 1, isActive: true },
       targetsOverlapActiveRuns: vi.fn(() => false),
+      targetsWaitForBusyAgents: vi.fn(() => false),
     });
     const resultRef: MutableRefObject<HookResult | null> = { current: null };
     await act(async () => {
@@ -657,7 +665,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
   ])("$name", async ({ options: submitOptions, input }) => {
     const options = createOptions({
       credentialsReady: true, runtimeReady: true, isAssistantTyping: false, outOfCredits: false,
-      targetsOverlapActiveRuns: vi.fn(() => false), inputValue: "Look to the left",
+      targetsOverlapActiveRuns: vi.fn(() => false), targetsWaitForBusyAgents: vi.fn(() => false), inputValue: "Look to the left",
       resolveGroupParticipationBeforeSubmit: vi.fn(async ({ metadata }) => ({ mode: "dispatch" as const, metadata })),
     });
     const resultRef: MutableRefObject<HookResult | null> = { current: null };
@@ -669,7 +677,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
   it("queues the person's message behind a busy agent still saying they made it", async () => {
     const options = createOptions({
       credentialsReady: true, runtimeReady: true, isAssistantTyping: true, outOfCredits: false,
-      targetsOverlapActiveRuns: vi.fn(() => true), inputValue: "Then look right",
+      targetsOverlapActiveRuns: vi.fn(() => true), targetsWaitForBusyAgents: vi.fn(() => true), inputValue: "Then look right",
       resolveGroupParticipationBeforeSubmit: vi.fn(async ({ metadata }) => ({ mode: "dispatch" as const, metadata })),
     });
     const resultRef: MutableRefObject<HookResult | null> = { current: null };
