@@ -68,6 +68,13 @@ export interface ControllerRuntimeStatusEntry {
    * older than the field.
    */
   isUpOrStarting?: boolean;
+  /**
+   * Whether the agents pinned to this runtime run their turns on it
+   * (docs/Runtime-Machines.md, "An agent's own machine"). While it is off they
+   * run where the space's unpinned ones do. Absent from controllers older than
+   * the field, which keep their turns on it all the same.
+   */
+  runsItsAgents?: boolean;
   endpointUrl?: string | null;
   taskRef?: string | null;
   isLocal: boolean;

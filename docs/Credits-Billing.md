@@ -154,10 +154,12 @@ The exception to the refusal is a chosen runtime that is not dispatch-ready: not
 running, without a heartbeat in the last 90 seconds, or without the agent and origin
 capabilities, as a stopped desktop is. Dispatch unpins its queued jobs from such a runtime,
 private or not, and a hosted runtime of the space answers the turn, reserved and charged like
-any other managed turn. That job is not refused. A ready private runtime, and an agent's own
-runtime setting that names a private runtime other than the chosen one, are refused whatever
-their state. Dispatch queues such a platform job unpinned in its own transaction, so nothing
-after the commit can leave it pinned to the stopped runtime.
+any other managed turn. That job is not refused. A ready private runtime is refused, and so is an
+agent's own runtime setting that names a private runtime other than the chosen one, even one
+without a recent heartbeat. A setting whose
+[machine is off](Runtime-Machines.md#an-agents-own-machine) does not count: the agent's jobs go where
+those of an unpinned agent go. Dispatch queues such a platform job unpinned in its own transaction,
+so nothing after the commit can leave it pinned to the stopped runtime.
 With `MANAGED_AI_ENABLED=false` there is no Instafy AI to point at, so a user's dispatch there
 gets the usual "Managed Instafy AI is unavailable right now" refusal instead. In a skill-mode
 ambient turn such a managed participant is skipped instead, by the same rule: it gets no job, its

@@ -132,7 +132,7 @@ import {
   requestCurrentLocation,
   type LocationSharePrecision,
 } from "../../../location/requestCurrentLocation";
-import { agentRunsOnInstafyAi, resolveInstafyAiMachine } from "./agentMachine";
+import { agentRunsOnInstafyAi, resolveInstafyAiMachine, resolveOwnMachine } from "./agentMachine";
 import { setPendingAgentProfileTarget } from "./agentProfileDeepLink";
 import { ChatBubbleRow } from "./ChatBubbleRow";
 import { AssistantSpeakerIdentityLabel } from "./AssistantSpeakerIdentityPill";
@@ -5540,21 +5540,19 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       }
       return parts.length > 0 ? parts.join(" · ") : null;
     };
-    // Resolve the machine an agent runs in: its pinned runtime if it has one,
-    // otherwise the workspace's current (shared) runtime, or on Instafy AI the
-    // hosted one. `native` = a local self-hosted machine, `dedicated` = a
-    // pinned cloud box, `shared` = the default. The id is the grouping key that
-    // clusters agents by machine.
+    // Resolve the machine an agent runs in: its pinned runtime if it has one
+    // that is not off, otherwise the workspace's current (shared) runtime, or
+    // on Instafy AI the hosted one. `native` = a local self-hosted machine,
+    // `dedicated` = a pinned cloud box, `shared` = the default. The id is the
+    // grouping key that clusters agents by machine.
     const resolveRuntime = (runtimeId: string | null, onInstafyAi: boolean): ParticipantRuntimeInfo | null => {
-      const pinnedId = (runtimeId ?? "").trim() || null;
-      let option: RuntimeMenuOption | null =
-        (pinnedId ? runtimeMenu.runtimeOptionsById.get(pinnedId) : null) ??
-        runtimeMenu.currentRuntime;
+      const ownMachine = resolveOwnMachine(runtimeId, runtimeMenu.runtimeOptionsById);
+      let option: RuntimeMenuOption | null = ownMachine ?? runtimeMenu.currentRuntime;
       // "Auto (best available)" is a policy, not a machine. The roster groups
       // agents by machine, so when the workspace rides auto, name the concrete
       // runtime that is actually ready to serve it; fall back to the auto label
       // only when nothing concrete is up yet.
-      if (!pinnedId && option?.isAuto) {
+      if (!ownMachine && option?.isAuto) {
         const concrete = runtimeMenu.runtimeOptions.find(
           (candidate) =>
             Boolean(candidate.id) &&
@@ -5565,17 +5563,17 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         );
         if (concrete) option = concrete;
       }
-      if (!pinnedId && onInstafyAi) {
+      if (!ownMachine && onInstafyAi) {
         option = resolveInstafyAiMachine(option, runtimeMenu.runtimeOptions);
       }
       if (!option) return null;
       const kind: ParticipantRuntimeInfo["kind"] = option.isLikelyLocal
         ? "native"
-        : pinnedId
+        : ownMachine
           ? "dedicated"
           : "shared";
       return {
-        id: option.id ?? pinnedId ?? "shared-runtime",
+        id: option.id ?? "shared-runtime",
         label: option.label,
         kind,
         status: String(option.state ?? "unknown"),
