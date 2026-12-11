@@ -43,9 +43,42 @@ describe("ChatPanel's typing row before a turn's first step", () => {
       .toMatch(/\bisAssistantTyping\b/);
   });
 
+  it("goes by the machine the turn runs on, not the person's own computer a turn on Instafy AI leaves", () => {
+    const turnReady = between(chatPanel, "const turnRuntimeReady = resolveTurnRuntimeReady({", "});");
+    expect(turnReady).toContain("activeRuns: activeConversationRuns,");
+    expect(turnReady).toContain("runtimeStatuses,");
+    for (const [from, to] of [
+      ["const workspaceStarting = resolveWorkspaceStarting({", "});"],
+      ["const stoppedTurnNotice = useStoppedTurnNotice({", "});"],
+    ]) {
+      expect(between(chatPanel, from, to), from).toContain("runtimeReady: turnRuntimeReady,");
+    }
+    // The stalled start looks at every queued run itself, the stale ones too.
+    expect(between(chatPanel, "useStalledWorkspaceStart({", "});")).toMatch(/\bruntimeReady,/);
+  });
+
+  it("reads the machines again while a turn on Instafy AI waits with the person's own computer up", () => {
+    // The controller starts that turn's machine, and no event tells the page:
+    // by the turn's machine, which is not up, this check would never run.
+    const staleStart = between(chatPanel, "resolveStaleStartingRecoveryKey({", "})");
+    expect(staleStart).toMatch(/^\s*runtimeReady,$/m);
+    expect(staleStart).not.toContain("turnRuntimeReady");
+  });
+
+  it("says the team's runtime limit in the row, as the controller recorded it for the chat's messages too", () => {
+    const limitRuns = between(chatPanel, "runIdsWaitingOnRuntimeLimit({", "})");
+    for (const input of ["runs,", "messages,", "runtimeStatuses,"]) expect(limitRuns).toContain(input);
+    const rowLimit = between(chatPanel, "runtimeLimit: resolveTurnRuntimeLimit({", "}),");
+    for (const input of ["turnRuntimeReady,", "ensureLimit: runtimeEnsureLimit,", "activeRuns: activeConversationRuns,", "waitingRunIds: runtimeLimitRunIds,"]) {
+      expect(rowLimit).toContain(input);
+    }
+    // The limit's card keeps its size by the same runs.
+    expect(between(chatPanel, "const chatRuntimeActivityValue = useMemo(", ");")).toContain("runtimeLimitRunIds");
+  });
+
   it("says Starting… only while the space's machine starts, for the row and the turn's own line", () => {
     const starting = between(chatPanel, "const workspaceStarting = resolveWorkspaceStarting({", "});");
-    expect(starting).toContain("runtimeReady,");
+    expect(starting).toContain("runtimeReady: turnRuntimeReady,");
     expect(starting).toContain("activeRunStatus: activeConversationRun?.status ?? null,");
     expect(starting).toContain("turnPending: assistantTurnPending,");
     // The turn's own line reads the same start from the chat's runtime activity.

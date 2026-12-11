@@ -732,7 +732,8 @@ describe("chatMessagePresentation", () => {
   });
 
   describe("private runtime refusals written by the controller", () => {
-    const refusal = "Instafy AI runs on Instafy-hosted runtimes. Connect your own AI to use this runtime.";
+    const refusal =
+      'Instafy AI runs on hosted machines, not on your own computer. In Machines, press "Use best available" or unpin the agent, or connect your own AI to use this computer.';
 
     function presentRootTranscript(messages: ChatMessage[]): ChatMessage[] {
       const collapsedAll = collapseLifecycleMessages(messages);

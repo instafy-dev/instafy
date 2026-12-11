@@ -1,4 +1,7 @@
 import { parseHostedRuntimeLimitError } from "../../../runtime/hostedRuntimeLimitError";
+import { runtimeEntryIsReady } from "../../../runtime/utils/runtimeEntry";
+import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
+import type { RunRecord } from "../../../types";
 
 const RECOVERABLE_RUNTIME_START_STATUSES = new Set([
   "requested",
@@ -86,22 +89,60 @@ export function isRecoverableRuntimeStartAlert(
  * A persisted runtime alert is demoted to a history line only when a newer
  * workspace start clearly post-dates it. The grace absorbs client/server
  * clock skew on persisted timestamps and keeps the alert that belongs to the
- * very ensure now in progress at full volume.
+ * very ensure now in progress at full volume. A message the team's runtime
+ * limit still holds back keeps its card however old it is: no start is under
+ * way for it, and a reload counts one from the moment the page opened.
  */
 export const RUNTIME_ALERT_SUPERSEDE_GRACE_MS = 30_000;
 
 export function isRuntimeAlertSupersededByStart(input: {
   alertTimestamp: number | null | undefined;
+  /** The alert's message still waits on the team's runtime limit (runIdsWaitingOnRuntimeLimit). */
+  waitsOnRuntimeLimit: boolean;
   workspaceStarting: boolean;
   workspaceStartingSince: number | null;
 }): boolean {
-  if (!input.workspaceStarting || input.workspaceStartingSince === null) {
+  if (input.waitsOnRuntimeLimit || !input.workspaceStarting || input.workspaceStartingSince === null) {
     return false;
   }
   if (typeof input.alertTimestamp !== "number" || !Number.isFinite(input.alertTimestamp)) {
     return false;
   }
   return input.alertTimestamp < input.workspaceStartingSince - RUNTIME_ALERT_SUPERSEDE_GRACE_MS;
+}
+
+/**
+ * Whether a run waits for a hosted machine that is not up yet. Instafy AI does
+ * not run on a person's own computer (docs/Credits-Billing.md), so its run
+ * waits also while that computer is up and is the machine the chat uses.
+ */
+export function runWaitsForHostedMachine(
+  run: Pick<RunRecord, "status" | "metadata">,
+  runtimeStatuses: readonly ControllerRuntimeStatusEntry[],
+): boolean {
+  return (
+    run.status === "queued" &&
+    run.metadata?.aiAccessMode === "managed" &&
+    !runtimeStatuses.some((entry) => entry.isPrivateSelfHosted !== true && runtimeEntryIsReady(entry))
+  );
+}
+
+/**
+ * Whether the machine of the chat's live turns is up. `runtimeReady` is about
+ * the machine the viewer's messages go to, and turns that all wait for a hosted
+ * one are on none yet. While another agent's turn is at work, the row says what
+ * each of them does.
+ */
+export function resolveTurnRuntimeReady(input: {
+  runtimeReady: boolean;
+  activeRuns: readonly Pick<RunRecord, "status" | "metadata">[];
+  runtimeStatuses: readonly ControllerRuntimeStatusEntry[];
+}): boolean {
+  const { activeRuns, runtimeReady, runtimeStatuses } = input;
+  return (
+    runtimeReady &&
+    (activeRuns.length === 0 || activeRuns.some((run) => !runWaitsForHostedMachine(run, runtimeStatuses)))
+  );
 }
 
 /**
@@ -113,6 +154,7 @@ export function isRuntimeAlertSupersededByStart(input: {
 export function resolveWorkspaceStarting(input: {
   waitingForPreferredRuntime: boolean;
   hostedRuntimeEnsuring: boolean;
+  /** The turn's machine is up (resolveTurnRuntimeReady). */
   runtimeReady: boolean;
   /** The chat's active run, or null while the page has none. */
   activeRunStatus: string | null;

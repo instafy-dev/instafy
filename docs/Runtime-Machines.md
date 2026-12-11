@@ -518,7 +518,11 @@ presses Start, so the controller retries for them (`runtime/limit_waits.rs`):
   starts when the job was queued (or requeued by a stop), or when the space
   began waiting, whichever is later: a job that sat behind its own busy
   machine gets the full window once it is refused a new one. The studio's
-  waiting copy promises this bound. Queued follow-ups in that conversation
+  waiting copy promises this bound. It shows for the page's own refused
+  request and for the refusal dispatch records on a waiting message
+  (`runtimeAlert`, read by `runtimeLimitWait.ts`), so a reloaded page says it
+  too, and so does one that asked for no machine because the person's own
+  computer is up. Queued follow-ups in that conversation
   are then dispatched as after any finished turn, and when the failed job was
   the last live worker of a multi-agent plan, the plan's lead checkpoint runs
   first, once per plan, as for a canceled worker.

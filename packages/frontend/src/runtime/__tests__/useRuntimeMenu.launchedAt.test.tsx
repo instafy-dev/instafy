@@ -57,3 +57,24 @@ describe("useRuntimeMenuOptions launch time", () => {
     expect(renderOption(runtimeId)?.launchedAt).toBe("2026-10-10T16:22:07.000Z");
   });
 });
+
+describe("useRuntimeMenuOptions private computers", () => {
+  it("marks a person's own computer, and nothing else, as the controller says", () => {
+    const runtimeId = "22222222-2222-4222-8222-222222222222";
+    for (const [isPrivateSelfHosted, expected] of [[true, true], [false, false], [undefined, false]] as const) {
+      runtimeStatuses.splice(0, runtimeStatuses.length, {
+        runtimeId,
+        status: "ready",
+        provider: "self-hosted",
+        idleTtlSeconds: 300,
+        createdAt: "2026-12-11T06:00:00.000Z",
+        lastSeenAt: "2026-12-11T06:00:00.000Z",
+        isLocal: false,
+        isPrivateSelfHosted,
+        isPreferred: false,
+        health: "online",
+      });
+      expect(renderOption(runtimeId)?.isPrivateSelfHosted).toBe(expected);
+    }
+  });
+});

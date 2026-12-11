@@ -5,6 +5,7 @@ import {
   DialogTrigger,
   MenuTrigger,
 } from "react-aria-components";
+import { agentRunsOnInstafyAi, resolveInstafyAiMachine, type AgentDefaultAi } from "./agentMachine";
 import { AgentProfilePopoverCard } from "./AssistantAvatarPopover";
 import { ChatMessageAvatar } from "./ChatMessageAvatar";
 import { formatRuntimeResourcesSummary } from "./chatRuntimeResources";
@@ -18,6 +19,7 @@ import {
   StudioMenuItem,
 } from "../../../components/aria/StudioMenu";
 import { StudioPopover } from "../../../components/aria/StudioPopover";
+import { turnEngineAgentAiOf } from "../../../features/turnEngineRegistry";
 import { RuntimeMenuPanel } from "../../../runtime/components/RuntimeMenuPanel";
 import {
   useRuntimeMenuOptions,
@@ -30,6 +32,7 @@ import {
   updateMyAgent,
   type ControllerAgentProfile,
 } from "../../../services/runtimeController/agents";
+import { getCredentialRequirements } from "../../../services/runtimeController/credentials";
 import {
   useMachinesPanelFocus,
   setMachinesPanelFocus,
@@ -167,6 +170,24 @@ export function MachinesPanel() {
     refreshAgents();
   }, [refreshAgents]);
 
+  // The AI of an agent with none of its own. Null until the page knows; one
+  // that can't be read counts as no Instafy AI.
+  const [defaultAi, setDefaultAi] = useState<AgentDefaultAi | null>(null);
+  useEffect(() => {
+    let current = true;
+    const unread: AgentDefaultAi = { hasDefaultCredential: false };
+    void getCredentialRequirements()
+      .then((result): AgentDefaultAi => (result.success ? result : unread))
+      .catch(() => unread)
+      .then((read) => {
+        if (current) setDefaultAi(read);
+      });
+    return () => {
+      current = false;
+    };
+  }, []);
+  const runsOnInstafyAi = (agent: ControllerAgentProfile) => agentRunsOnInstafyAi(agent, defaultAi);
+
   // Pin/unpin write path — the same updateMyAgent rail every agent setting
   // uses. Default stays unpinned (runtimeId null = ride the shared machine);
   // pins are validated against the active project, so both directions need one.
@@ -191,21 +212,34 @@ export function MachinesPanel() {
     [activeProjectId, refreshAgents],
   );
 
-  const sharedRuntimeId = (() => {
+  const sharedMachine = (() => {
     const current = runtimeMenu.currentRuntime;
-    if (current?.id && !current.isAuto) return current.id;
+    if (current?.id && !current.isAuto) return current;
     const concrete = runtimeOptions.find(
       (option) =>
         Boolean(option.id) &&
         !option.isAuto &&
         READY_STATES.has(String(option.state ?? "").toLowerCase()),
     );
-    return concrete?.id ?? current?.id ?? null;
+    return concrete ?? current ?? null;
   })();
+  const instafyAiMachine = resolveInstafyAiMachine(sharedMachine, runtimeOptions);
+  const unpinnedMachineOf = (agent: ControllerAgentProfile) => {
+    // A turn engine runs on the person's own computer, never on a hosted
+    // machine (docs/Local-Engine-Turns.md).
+    if (turnEngineAgentAiOf(agent.provider)) {
+      return sharedMachine?.isPrivateSelfHosted === true ? sharedMachine : null;
+    }
+    const onInstafyAi = runsOnInstafyAi(agent);
+    // While the page does not know an agent's AI, it is left out where that
+    // decides the machine, so that no chip jumps from one to another.
+    if (onInstafyAi === null && instafyAiMachine !== sharedMachine) return null;
+    return onInstafyAi === false ? sharedMachine : instafyAiMachine;
+  };
 
   const agentsByRuntimeId = new Map<string, ControllerAgentProfile[]>();
   for (const agent of agents) {
-    const runtimeId = agent.runtimeId?.trim() || sharedRuntimeId;
+    const runtimeId = agent.runtimeId?.trim() || unpinnedMachineOf(agent)?.id;
     if (!runtimeId) continue;
     const bucket = agentsByRuntimeId.get(runtimeId);
     if (bucket) bucket.push(agent);
@@ -287,7 +321,9 @@ export function MachinesPanel() {
                   title={
                     pinnedHere
                       ? `@${agent.handle} is pinned to this machine`
-                      : `@${agent.handle} rides the shared machine (default)`
+                      : machineId === sharedMachine?.id
+                        ? `@${agent.handle} rides the shared machine (default)`
+                        : `@${agent.handle} is on Instafy AI, which runs on a hosted machine`
                   }
                 >
                   {/* Avatar + handle open the agent's profile; the unpin
@@ -356,6 +392,17 @@ export function MachinesPanel() {
               onAssign={(agentId) => saveAgentRuntime(agentId, machineId)}
             />
           </span>
+          {option.isPrivateSelfHosted && agents.some(runsOnInstafyAi) ? (
+            <Text
+              as="p"
+              variant="caption"
+              tone="muted"
+              className="pt-1"
+              data-testid="machines-instafy-ai-note"
+            >
+              Agents on Instafy AI run on a hosted machine, not on this computer.
+            </Text>
+          ) : null}
           {pinError ? (
             <Text
               as="p"

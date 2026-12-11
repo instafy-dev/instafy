@@ -132,6 +132,7 @@ import {
   requestCurrentLocation,
   type LocationSharePrecision,
 } from "../../../location/requestCurrentLocation";
+import { agentRunsOnInstafyAi, resolveInstafyAiMachine } from "./agentMachine";
 import { setPendingAgentProfileTarget } from "./agentProfileDeepLink";
 import { ChatBubbleRow } from "./ChatBubbleRow";
 import { AssistantSpeakerIdentityLabel } from "./AssistantSpeakerIdentityPill";
@@ -358,7 +359,12 @@ import {
   shouldDisplayJobThreadMessage,
   synthesizeAgentJobThreadMessages,
 } from "./chatMessagePresentation";
-import { resolveAgentWaitingActivityCopy, resolveWorkspaceStarting } from "./runtimeAlertPresentation";
+import {
+  resolveAgentWaitingActivityCopy,
+  resolveTurnRuntimeReady,
+  resolveWorkspaceStarting,
+} from "./runtimeAlertPresentation";
+import { resolveTurnRuntimeLimit, runIdsWaitingOnRuntimeLimit } from "./runtimeLimitWait";
 import {
   formatPromptContextModeLabel,
   isCurrentUserChatMessage,
@@ -3536,10 +3542,17 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     status: run.status,
     displayName: typingLanes.agentByRunId.get(run.id)?.displayName ?? "Agent",
   }))), [activeConversationRuns, typingLanes]);
+  // With the viewer's own computer up, a turn on Instafy AI still waits for a
+  // hosted machine, so what the row says of the turn goes by that machine.
+  const turnRuntimeReady = resolveTurnRuntimeReady({
+    runtimeReady,
+    activeRuns: activeConversationRuns,
+    runtimeStatuses,
+  });
   const workspaceStarting = resolveWorkspaceStarting({
     waitingForPreferredRuntime,
     hostedRuntimeEnsuring,
-    runtimeReady,
+    runtimeReady: turnRuntimeReady,
     activeRunStatus: activeConversationRun?.status ?? null,
     turnPending: assistantTurnPending,
   });
@@ -3554,9 +3567,28 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       return previous ?? Date.now();
     });
   }, [workspaceStarting]);
+  // The chat's messages the team's runtime limit holds back, as the controller
+  // recorded it. This page's own request for a machine (runtimeEnsureLimit)
+  // misses the ones the controller made, as it does while the viewer's own
+  // computer is up. The ids go through a string so that the chat's rows are
+  // drawn again only when one of them changes.
+  const runtimeLimitRunKey = useMemo(
+    () =>
+      runIdsWaitingOnRuntimeLimit({
+        runs,
+        conversationId: activeConversationEntry?.controllerId ?? null,
+        messages,
+        runtimeStatuses,
+      }).join(" "),
+    [activeConversationEntry?.controllerId, messages, runs, runtimeStatuses],
+  );
+  const runtimeLimitRunIds = useMemo(
+    () => new Set(runtimeLimitRunKey ? runtimeLimitRunKey.split(" ") : []),
+    [runtimeLimitRunKey],
+  );
   const chatRuntimeActivityValue = useMemo(
-    () => ({ workspaceStarting, workspaceStartingSince }),
-    [workspaceStarting, workspaceStartingSince],
+    () => ({ workspaceStarting, workspaceStartingSince, runtimeLimitRunIds }),
+    [runtimeLimitRunIds, workspaceStarting, workspaceStartingSince],
   );
   // A hosted launch that has not come up in five minutes turns the
   // "Starting…" status into a notice with Try again.
@@ -3577,7 +3609,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // typing status, which would otherwise read as still working.
   const stoppedTurnNotice = useStoppedTurnNotice({
     projectId: activeProjectId ?? null,
-    runtimeReady,
+    runtimeReady: turnRuntimeReady,
     requestingMachine: hostedRuntimeEnsuring || Boolean(runtimeEnsureLimit?.limitReached),
     activeRuns: activeConversationRuns,
     messages,
@@ -3649,14 +3681,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       : [typingAgentDisplayName],
     workspaceStarting,
     queued: activeConversationRun?.status === "queued",
-    runtimeLimit:
-      !runtimeReady && runtimeEnsureLimit?.limitReached
-        ? {
-            limitReached: true,
-            blockerProjectLabel: runtimeEnsureLimit.blockerProjectLabel,
-            blockerRuntimeLabel: runtimeEnsureLimit.blockerRuntimeLabel,
-          }
-        : null,
+    runtimeLimit: resolveTurnRuntimeLimit({
+      turnRuntimeReady,
+      ensureLimit: runtimeEnsureLimit,
+      activeRuns: activeConversationRuns,
+      waitingRunIds: runtimeLimitRunIds,
+    }),
     turnEngineStartingLine: typingTurnEngineStartingLine,
   });
   // The row before a turn's first step, which the turn's own line takes over
@@ -3685,6 +3715,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         isAssistantTyping,
         typingPhase: typingIndicatorState?.phase ?? null,
         runtimeControllerEnabled,
+        // The machine the chat uses, not the turn's: with the viewer's own
+        // computer up the controller starts the hosted machine and no event
+        // tells the page, so this check is what reads the list again.
         runtimeReady,
         waitingForPreferredRuntime,
         hostedRuntimeEnsuring,
@@ -5486,12 +5519,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       return parts.length > 0 ? parts.join(" · ") : null;
     };
     // Resolve the machine an agent runs in: its pinned runtime if it has one,
-    // otherwise the workspace's current (shared) runtime. `native` = a local
-    // self-hosted machine, `dedicated` = a pinned cloud box, `shared` = the
-    // default. The id is the grouping key that clusters agents by machine.
-    const resolveRuntime = (runtimeId: string | null): ParticipantRuntimeInfo | null => {
+    // otherwise the workspace's current (shared) runtime, or on Instafy AI the
+    // hosted one. `native` = a local self-hosted machine, `dedicated` = a
+    // pinned cloud box, `shared` = the default. The id is the grouping key that
+    // clusters agents by machine.
+    const resolveRuntime = (runtimeId: string | null, onInstafyAi: boolean): ParticipantRuntimeInfo | null => {
       const pinnedId = (runtimeId ?? "").trim() || null;
-      let option =
+      let option: RuntimeMenuOption | null =
         (pinnedId ? runtimeMenu.runtimeOptionsById.get(pinnedId) : null) ??
         runtimeMenu.currentRuntime;
       // "Auto (best available)" is a policy, not a machine. The roster groups
@@ -5509,6 +5543,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         );
         if (concrete) option = concrete;
       }
+      if (!pinnedId && onInstafyAi) {
+        option = resolveInstafyAiMachine(option, runtimeMenu.runtimeOptions);
+      }
       if (!option) return null;
       const kind: ParticipantRuntimeInfo["kind"] = option.isLikelyLocal
         ? "native"
@@ -5522,6 +5559,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         status: String(option.state ?? "unknown"),
         resourcesSummary: formatRuntimeCapacity(option.resources),
       };
+    };
+    const defaultAi = {
+      hasDefaultCredential: credentialRequirements.hasDefaultCredential || Boolean(defaultAiCredential),
+      managedAi: credentialRequirements.managedAi,
     };
     return conversationRosterAgents.map((rosterAgent) => {
       const profile = rosterAgent.agentId
@@ -5587,7 +5628,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         model,
         modelLabel: resolution?.modelLabel ?? null,
         reasoningEffort: profile?.reasoningEffort ?? null,
-        runtime: profile ? resolveRuntime(profile.runtimeId ?? null) : null,
+        runtime: profile
+          ? resolveRuntime(profile.runtimeId ?? null, agentRunsOnInstafyAi(profile, defaultAi) === true)
+          : null,
         providerLabel: profile ? formatProviderLabel(providerId) : null,
         credentialId: effectiveCredential?.id ?? null,
         credentialLabel,
@@ -5600,6 +5643,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     availableAgents,
     availableCredentials,
     conversationRosterAgents,
+    credentialRequirements.hasDefaultCredential,
     credentialRequirements.managedAi,
     defaultAiCredential,
     runtimeMenu,

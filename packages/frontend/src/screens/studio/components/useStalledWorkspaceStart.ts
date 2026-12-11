@@ -14,12 +14,16 @@ import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
 import type { StatusIntent } from "../../../status/useStatus";
 import type { RunRecord } from "../../../types";
 import type { ChatMessage } from "../types";
-import { isRuntimeLimitWaitAlert } from "./runtimeAlertPresentation";
+import { runWaitsForHostedMachine } from "./runtimeAlertPresentation";
+import { runWaitsOnRuntimeLimit } from "./runtimeLimitWait";
 
 export interface StalledWorkspaceStartInput {
   runtimeStatuses: readonly ControllerRuntimeStatusEntry[];
   runtimeReady: boolean;
-  /** The space runs on a desktop runtime, which no hosted retry can help. */
+  /**
+   * The space runs on a desktop runtime, which no hosted retry can help. A turn
+   * on Instafy AI runs on a hosted machine all the same.
+   */
   localRuntime: boolean;
   /** The active conversation's controller id. */
   conversationId: string | null;
@@ -45,28 +49,6 @@ export interface StalledWorkspaceStartState {
   nextCheckAtMs: number | null;
 }
 
-function readRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-/**
- * A run keeps the limit refusal it was given, so the refusal still counts
- * only when the stalled launch did not start after it: a launch requested
- * later means the space got past the limit. Without a time, it still counts.
- */
-function isLiveRuntimeLimitWait(
-  alert: Record<string, unknown> | null,
-  launchRequestedAtMs: number,
-): boolean {
-  if (!isRuntimeLimitWaitAlert(alert)) {
-    return false;
-  }
-  const alertAtMs = typeof alert?.updatedAt === "string" ? Date.parse(alert.updatedAt) : Number.NaN;
-  return !Number.isFinite(alertAtMs) || alertAtMs >= launchRequestedAtMs;
-}
-
 /**
  * Whether a stalled hosted launch holds up this conversation, from the
  * controller's own lease start time. A runtime limit wait or an empty credit
@@ -80,7 +62,29 @@ export function resolveStalledWorkspaceStart(
     showNotice: false,
     nextCheckAtMs: null,
   };
-  if (input.runtimeReady || input.localRuntime || input.runtimeLimitReached || input.outOfCredits) {
+  if (input.runtimeLimitReached || input.outOfCredits) {
+    return idle;
+  }
+  // A machine that is up, or the space's desktop one, leaves nothing waiting
+  // here but a turn that runs on a hosted machine all the same.
+  const onlyHostedWaits = input.runtimeReady || input.localRuntime;
+  // No liveness filter: a queued run reads as stale after five minutes,
+  // which is exactly when a launch that never came up is noticed.
+  const pendingRuns = input.conversationId
+    ? Object.values(input.runs ?? {}).filter(
+        (run) =>
+          run.conversationId === input.conversationId &&
+          (run.status === "queued" || run.status === "in_progress") &&
+          (!onlyHostedWaits || runWaitsForHostedMachine(run, input.runtimeStatuses)) &&
+          !input.messages.some((message) => isNonRecoverableRunErrorMessage(message, run.id)) &&
+          !shouldSuppressAgentEvaluationRunPresence({
+            runId: run.id,
+            runMetadata: run.metadata,
+            messages: input.messages,
+          }),
+      )
+    : [];
+  if (onlyHostedWaits && pendingRuns.length === 0) {
     return idle;
   }
   // The most recent stalled launch's request time; null while none is stalled.
@@ -108,23 +112,8 @@ export function resolveStalledWorkspaceStart(
     return { ...idle, nextCheckAtMs };
   }
   const launchRequestedAtMs = stalledLaunchRequestedAtMs;
-  // No liveness filter: a queued run reads as stale after five minutes,
-  // which is exactly when a launch that never came up is noticed.
-  const pendingRuns = input.conversationId
-    ? Object.values(input.runs ?? {}).filter(
-        (run) =>
-          run.conversationId === input.conversationId &&
-          (run.status === "queued" || run.status === "in_progress") &&
-          !input.messages.some((message) => isNonRecoverableRunErrorMessage(message, run.id)) &&
-          !shouldSuppressAgentEvaluationRunPresence({
-            runId: run.id,
-            runMetadata: run.metadata,
-            messages: input.messages,
-          }),
-      )
-    : [];
   const waitingOnRuntimeLimit = pendingRuns.some((run) =>
-    isLiveRuntimeLimitWait(readRecord(run.metadata?.runtimeAlert), launchRequestedAtMs),
+    runWaitsOnRuntimeLimit(run, input.messages, launchRequestedAtMs),
   );
   return {
     showNotice: pendingRuns.length > 0 && !waitingOnRuntimeLimit,

@@ -12,6 +12,7 @@ import type { RunRecord } from "../../../../types";
 import type { ChatMessage } from "../../types";
 import { WorkspaceStartStalledRow } from "../ChatSystemRows";
 import { ChatTypingRows } from "../ChatTypingRows";
+import { resolveStaleStartingRecoveryKey } from "../staleStartingRecovery";
 import {
   resolveStalledWorkspaceStart,
   useStalledWorkspaceStart,
@@ -134,6 +135,24 @@ describe("resolveStalledWorkspaceStart", () => {
     expect(refusedAfterLaunch.showNotice).toBe(false);
   });
 
+  it("knows a limit wait from the message's card before its run is read again", () => {
+    const card: ChatMessage = {
+      id: "limit-card",
+      role: "assistant",
+      content: "Waiting for a free hosted machine.",
+      timestamp: at(1),
+      metadata: {
+        source: "controller",
+        kind: "runtime_alert",
+        runId: "run-1",
+        details: { ...limitWaitAlert, updatedAt: new Date(at(1)).toISOString() },
+      },
+    };
+    const waiting = input({ messages: [userMessage, card] });
+    expect(resolveStalledWorkspaceStart({ ...waiting, nowMs: at(10) }).showNotice).toBe(false);
+    expect(resolveStalledWorkspaceStart({ ...input(), nowMs: at(10) }).showNotice).toBe(true);
+  });
+
   it("does not let a limit refusal from before the launch hide the notice", () => {
     // The message once waited on the team's runtime limit; a slot freed, a
     // new launch was requested, and that launch never came up.
@@ -213,6 +232,99 @@ describe("resolveStalledWorkspaceStart", () => {
     expect(
       resolveStalledWorkspaceStart({ ...input({ runtimeStatuses: [crashed] }), nowMs: at(20) }).showNotice,
     ).toBe(true);
+  });
+
+  it("shows for a message on Instafy AI while the person's own computer is up", () => {
+    // The computer is the machine the chat uses, and Octo's turn waits for the
+    // hosted one all the same, whose launch never came up.
+    const computer = launchingRuntime({
+      runtimeId: "computer",
+      provider: "self-hosted",
+      status: "ready",
+      health: "online",
+      lastSeenAt: new Date(at(6)).toISOString(),
+      isPrivateSelfHosted: true,
+    });
+    const runtimeStatuses = [computer, launchingRuntime({ isPreferred: false })];
+    const onInstafyAi = { "run-1": queuedRun({ metadata: { aiAccessMode: "managed" } }) };
+    for (const onComputer of [{ runtimeReady: true }, { localRuntime: true }, { runtimeReady: true, localRuntime: true }]) {
+      const waiting = input({ ...onComputer, runtimeStatuses, runs: onInstafyAi });
+      expect(resolveStalledWorkspaceStart({ ...waiting, nowMs: at(4) })).toEqual({
+        showNotice: false,
+        nextCheckAtMs: at(5),
+      });
+      expect(resolveStalledWorkspaceStart({ ...waiting, nowMs: at(6) }).showNotice).toBe(true);
+      // A limit or an empty balance has its own message there too.
+      expect(resolveStalledWorkspaceStart({ ...waiting, runtimeLimitReached: true, nowMs: at(6) }).showNotice).toBe(false);
+
+      // A turn the computer runs, one at work, and one a hosted machine can
+      // take by now do not wait for that launch.
+      for (const other of [
+        input({ ...onComputer, runtimeStatuses, runs: { "run-1": queuedRun({ metadata: { aiAccessMode: "byoc" } }) } }),
+        input({ ...onComputer, runtimeStatuses, runs: { "run-1": queuedRun() } }),
+        input({
+          ...onComputer,
+          runtimeStatuses,
+          runs: { "run-1": queuedRun({ status: "in_progress", metadata: { aiAccessMode: "managed" } }) },
+        }),
+        input({
+          ...onComputer,
+          runtimeStatuses: [...runtimeStatuses, launchingRuntime({ runtimeId: "hosted-2", status: "ready", health: "online" })],
+          runs: onInstafyAi,
+        }),
+      ]) {
+        expect(resolveStalledWorkspaceStart({ ...other, nowMs: at(6) })).toEqual({ showNotice: false, nextCheckAtMs: null });
+      }
+    }
+  });
+
+  it("learns of a launch the controller made from the list read again while the turn waits", () => {
+    // With the person's computer up the page asks for no machine at the send:
+    // the controller starts the hosted one, and no event tells the page. Its
+    // list is still from before that launch.
+    const computer = launchingRuntime({
+      runtimeId: "computer",
+      provider: "self-hosted",
+      status: "ready",
+      health: "online",
+      lastSeenAt: new Date(at(0)).toISOString(),
+      launchRequestedAt: undefined,
+      isPrivateSelfHosted: true,
+    });
+    const hostedBefore = launchingRuntime({
+      status: "stopped",
+      isPreferred: false,
+      launchRequestedAt: new Date(at(-600)).toISOString(),
+      lastSeenAt: new Date(at(-500)).toISOString(),
+    });
+    const waiting = input({
+      runtimeReady: true,
+      localRuntime: true,
+      runtimeStatuses: [computer, hostedBefore],
+      runs: { "run-1": queuedRun({ metadata: { aiAccessMode: "managed" } }) },
+    });
+    // Nothing in that list ever stalls, and nothing here looks again.
+    expect(resolveStalledWorkspaceStart({ ...waiting, nowMs: at(6) })).toEqual({ showNotice: false, nextCheckAtMs: null });
+
+    // The check of a start that takes long reads it again. It goes by the
+    // machine the chat uses, the computer, and so it runs here.
+    expect(
+      resolveStaleStartingRecoveryKey({
+        isAssistantTyping: true,
+        typingPhase: "waiting",
+        runtimeControllerEnabled: true,
+        runtimeReady: waiting.runtimeReady,
+        waitingForPreferredRuntime: false,
+        hostedRuntimeEnsuring: false,
+        runtimeEnsureError: null,
+        activeConversationId: "local-conv",
+        activeConversationControllerId: waiting.conversationId,
+        pendingRunIds: ["run-1"],
+      }),
+    ).toBe("conversation-1:run-1");
+    const readAgain = { ...waiting, runtimeStatuses: [computer, launchingRuntime({ isPreferred: false })] };
+    expect(resolveStalledWorkspaceStart({ ...readAgain, nowMs: at(1) })).toEqual({ showNotice: false, nextCheckAtMs: at(5) });
+    expect(resolveStalledWorkspaceStart({ ...readAgain, nowMs: at(5) }).showNotice).toBe(true);
   });
 
   it("is quiet when the workspace is ready, local, or no message of this conversation waits", () => {

@@ -436,6 +436,13 @@ the machine name; the status dot stays in the gutter. Identifiers wrap below nam
 when space is tight rather than forcing a short name to truncate beside touch actions.
 The Agents label follows the first chip row's text baseline, including when the group
 wraps. Avoid fixed top padding or centering the label against the entire multi-row group.
+An unpinned agent is listed under the machine its turns run on: the selected one, or, for an agent
+on Instafy AI while a person's own computer is selected, the space's hosted one
+(`resolveInstafyAiMachine`, also for the chat's people list). One whose AI is Claude Code runs only
+on that person's own computer ([Local-engine turns](Local-Engine-Turns.md)), so while a hosted
+machine is selected it is on no card. Whenever one of the person's agents is on Instafy AI, the card
+of their own computer says in one muted line that such agents run on a hosted machine, whether or
+not the computer is the selected one.
 Machine selection uses a neutral fill and checkmark, independent of expansion and the
 runtime status dot. Start and Stop use the shared neutral button tone; Remove uses
 danger. Reserve accent treatments for primary calls to action and links.

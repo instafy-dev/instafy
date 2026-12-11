@@ -1468,15 +1468,15 @@ pub(super) async fn set_runtime_preference(
                 )
                 .await
         } else {
-            state
-                .runtime_preferences
-                .set(
-                    project_id,
-                    Some(candidate.id),
-                    source.clone(),
-                    display_name.clone(),
-                )
-                .await
+            set_shared_runtime_preference_for_context(
+                &state.runtime_preferences,
+                project_id,
+                &auth_context,
+                candidate.id,
+                source.clone(),
+                display_name.clone(),
+            )
+            .await
         }
     } else {
         preference_target_user = clear_runtime_preference_for_context(
@@ -1526,6 +1526,28 @@ pub(super) async fn set_runtime_preference(
         updated_at: Some(preference_entry.updated_at.to_rfc3339()),
         display_name: preference_entry.display_name.clone(),
     }))
+}
+
+/// Select a hosted runtime for the space, as the person who picked it asked. A
+/// computer of theirs that was selected for them alone stands before it
+/// ([`RuntimePreferenceRegistry::get_private`]), so that selection ends here:
+/// their own messages would stay with the computer otherwise.
+async fn set_shared_runtime_preference_for_context(
+    preferences: &RuntimePreferenceRegistry,
+    project_id: Uuid,
+    context: &RequestContext,
+    runtime_id: Uuid,
+    source: Option<String>,
+    display_name: Option<String>,
+) -> RuntimePreferenceEntry {
+    if !context.is_service_role {
+        if let Some(user_id) = context.user_id {
+            preferences.clear_private(&project_id, &user_id).await;
+        }
+    }
+    preferences
+        .set(project_id, Some(runtime_id), source, display_name)
+        .await
 }
 
 async fn clear_runtime_preference_for_context(
@@ -2404,6 +2426,89 @@ mod tests {
 
         assert_eq!(target, None);
         assert!(preferences.get(&project_id).await.is_none());
+        assert!(preferences
+            .get_private(&project_id, &owner_user_id)
+            .await
+            .is_some());
+    }
+
+    #[tokio::test]
+    async fn picking_a_hosted_runtime_ends_the_persons_own_selection() {
+        let preferences = RuntimePreferenceRegistry::new();
+        let project_id = Uuid::new_v4();
+        let person = Uuid::new_v4();
+        let teammate = Uuid::new_v4();
+        let teammates_computer = Uuid::new_v4();
+        for (user_id, computer) in [(person, Uuid::new_v4()), (teammate, teammates_computer)] {
+            preferences
+                .set_private(
+                    project_id,
+                    user_id,
+                    Some(computer),
+                    Some("user".to_string()),
+                    None,
+                )
+                .await;
+        }
+
+        let hosted_runtime_id = Uuid::new_v4();
+        let entry = set_shared_runtime_preference_for_context(
+            &preferences,
+            project_id,
+            &RequestContext {
+                user_id: Some(person),
+                is_service_role: false,
+                scoped_claims: None,
+            },
+            hosted_runtime_id,
+            Some("user".to_string()),
+            Some("Hosted Runtime".to_string()),
+        )
+        .await;
+
+        assert_eq!(entry.runtime_id, Some(hosted_runtime_id));
+        assert_eq!(entry.source.as_deref(), Some("user"));
+        assert_eq!(entry.display_name.as_deref(), Some("Hosted Runtime"));
+        // The person's messages go where they just said, and nobody else's
+        // selection changed.
+        assert!(preferences
+            .get_private(&project_id, &person)
+            .await
+            .is_none());
+        let selected = |entry: Option<RuntimePreferenceEntry>| entry.and_then(|it| it.runtime_id);
+        assert_eq!(
+            selected(preferences.get(&project_id).await),
+            Some(hosted_runtime_id)
+        );
+        assert_eq!(
+            selected(preferences.get_private(&project_id, &teammate).await),
+            Some(teammates_computer)
+        );
+    }
+
+    #[tokio::test]
+    async fn service_role_pick_leaves_private_preference_untouched() {
+        let preferences = RuntimePreferenceRegistry::new();
+        let project_id = Uuid::new_v4();
+        let owner_user_id = Uuid::new_v4();
+        preferences
+            .set_private(project_id, owner_user_id, Some(Uuid::new_v4()), None, None)
+            .await;
+
+        set_shared_runtime_preference_for_context(
+            &preferences,
+            project_id,
+            &RequestContext {
+                user_id: Some(owner_user_id),
+                is_service_role: true,
+                scoped_claims: None,
+            },
+            Uuid::new_v4(),
+            None,
+            None,
+        )
+        .await;
+
         assert!(preferences
             .get_private(&project_id, &owner_user_id)
             .await
