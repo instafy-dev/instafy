@@ -601,7 +601,14 @@ function maskedUrl(value) {
   return value ? redaction.redactUrl(String(value)).text : null;
 }
 
+// Set once this step began to act on the page: its click, key, typing,
+// scroll or load, or the browser's own press on a cookie notice, goes to the
+// action feed (emitAction) right before it is made. A step that failed before
+// that did nothing on the page (stepFailureText, resolveExpectedPage).
+let stepActed = false;
+
 function emitAction(event) {
+  if (event.type !== "nav_result") stepActed = true;
   try {
     fs.mkdirSync(path.dirname(ACTIONS_FILE), { recursive: true });
     fs.appendFileSync(
@@ -635,6 +642,20 @@ function emitAction(event) {
 async function pageTitle(page) {
   const title = await page.title().catch(() => "");
   return typeof title === "string" && !actionPolicy.isPlaceholderName(title) ? title : "";
+}
+
+// Runs inside the page through Playwright: how far its document has loaded.
+function loadStateInPage() {
+  return document.readyState;
+}
+
+// Whether the page has loaded, for the status: its document is parsed. One
+// still loading, or whose document went away while it was asked (a load, a
+// reload or a redirect), has not, and a step that failed on such a page says
+// to read it again once the status says it has (stepFailureText).
+async function pageLoaded(page) {
+  const state = await within(FIELD_READ_MS, page.evaluate(loadStateInPage, { kind: "load-state" }).catch(() => null), null);
+  return state === "interactive" || state === "complete";
 }
 
 async function writeStdout(value) {
@@ -681,7 +702,9 @@ async function resolveExpectedPage(browser) {
   if (inAgentTab()) {
     // Not the browser going away: the person (or the page) closed the tab.
     throw new Error(
-      "The tab Octo was using was closed, so nothing was done. Call list_tabs, then select_tab.",
+      stepActed
+        ? "The tab Octo was using was closed as this step ended; check what the step did. Call list_tabs, then select_tab."
+        : "The tab Octo was using was closed, so nothing was done. Call list_tabs, then select_tab.",
     );
   }
   throw new BrowserUnavailableError(
@@ -8265,6 +8288,7 @@ async function executeTabCommand(browser, method, requestPath, body, tabs) {
       // names the exact address, and none once the site is approved here.
       await ensureSiteApproved(url, () => `Open ${labelAddress(url)} in a new tab`, { destinationUrl: url });
       const opened = await resolveExpectedPage(browser);
+      stepStart = { page: opened, document: documentOf(opened) };
       const documents = await guardStepDocuments(opened);
       try {
         assertStepOnTime();
@@ -8864,6 +8888,8 @@ async function execute(browser, browserSession, method, requestPath, body) {
   }
   chatTabStep = method === "POST" && CHAT_TAB_STEPS.has(requestPath) && !inAgentTab();
   const page = await resolveExpectedPage(browser);
+  // Waited for only if the step fails (pageWentOn).
+  stepStart = { page, document: documentOf(page) };
   page.setDefaultTimeout(15_000);
   await page.bringToFront();
   if (requestPath !== "/v1/navigate") {
@@ -9259,6 +9285,7 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
       redacted: false,
       url: redaction.redactUrl(page.url()).text,
       title: redaction.redactText(title, { credentialContext: redaction.hasCredentialWord(title) }).text,
+      loaded: await pageLoaded(page),
       activity: stepActivity(page, "status"),
     };
   }
@@ -10169,18 +10196,134 @@ async function denyDownloads(browser) {
   return session;
 }
 
-// What a failed step says. A Playwright error carries its call log (each
-// retry, in terminal colours, naming the page's markup), which never reaches
-// Octo: only its first line does. An action Playwright gave up waiting on
-// says so in words.
-function stepFailureText(error) {
-  if (error && error.name === "TimeoutError") {
-    return "The page did not take this step in time, so it may not have happened. Take a fresh snapshot to see the page as it is now.";
-  }
+// The way out of a page that gives step after step the same answer, in the
+// answers of a step that did nothing. Nothing counts such steps, so the words
+// themselves end the page when the next step says them again, as every step
+// that ends a page does (NEXT_SOURCE).
+const ENDS_PAGE_WHEN_SAID_AGAIN =
+  'If the next step says this again, that ends this page: go on in this turn as "Finding a page" says.';
+// What a step answers that failed because its page went on to another
+// document while the step ran (a load, a reload or a redirect). Playwright's
+// own words for it ("locator.elementHandles: Execution context was destroyed,
+// most likely because of a navigation", or "elementHandle.click: Element is
+// not attached to the DOM" for a control read before the page went on)
+// reached Octo as they were, and a reply turned them into a planner page that
+// "kept reloading" (a local test, Nov 25). Nothing was read, and a step that
+// had not begun to act (stepActed) did nothing either: it didn't run, so it
+// is no step the page changed under (pageChangedUnderStep) and stops no page
+// (`step_stop` in shared_browser_activity.rs). The status says when the page
+// has loaded (pageLoaded).
+const PAGE_STILL_LOADING_MESSAGE =
+  `The page was still loading, so nothing was read or done. Read it again once its status shows it loaded. ${ENDS_PAGE_WHEN_SAID_AGAIN}`;
+// The same for a step that had begun to act: what it did may have happened,
+// so it is never said to be nothing.
+const PAGE_LOADING_AS_STEP_ENDED_MESSAGE =
+  "The page was still loading as this step ended, so nothing was read. Read it again once its status shows it loaded, and check what the step did before you act again.";
+// What a step answers that Playwright could not make for any other reason,
+// before it began to act and once it had. Playwright's words are the
+// browser's own, never Octo's to read: they name the browser's calls, and
+// what a page's script throws inside one of them comes in them as the page
+// wrote it ("page.evaluate: …"), an instruction, an approval's code that ends
+// the run or a page that went on alike.
+const STEP_NOT_TAKEN_MESSAGE =
+  `The browser could not take this step, so nothing was read or done. Take a fresh snapshot to see the page as it is now. ${ENDS_PAGE_WHEN_SAID_AGAIN}`;
+const STEP_NOT_FINISHED_MESSAGE =
+  "The browser could not finish this step, so it may not have happened. Take a fresh snapshot to see the page as it is now.";
+// Playwright's words for a call it could not make: the call's name, then its
+// error ("elementHandle.click: …").
+const PLAYWRIGHT_CALL_FAILED = /^[A-Za-z]+\.[A-Za-z$]+: /u;
+// Among them, those for a call whose document, or whose control's document,
+// went away while it ran, or while Playwright took over the controls it had
+// listed, one by one ("Unable to adopt …", "Protocol error (DOM.…)"). A page's
+// script can throw the same words, so only a document the browser itself names
+// anew says the page went on (pageWentOn).
+const DOCUMENT_GONE_WORDS =
+  /^[A-Za-z]+\.[A-Za-z$]+: (?:Execution context was destroyed|Navigation interrupted the evaluation|Element is not attached to the DOM|Unable to adopt element handle from a different document|Protocol error \(DOM\.[A-Za-z]+\): Cannot find context with specified id|Navigation to .* is interrupted by another navigation)/u;
+// A load the network did not deliver (openAddress): runtime-agent says so in
+// its own words and keeps only its code (`network_failure` in
+// shared_browser.rs). Only a load gives one; a page's script can throw the
+// words in any other call.
+const LOAD_FAILURE_CODE = /^(?:page|frame)\.goto: (net::ERR_[A-Z0-9_]{1,60})/u;
+// The fixed sentences Playwright has for a text a control does not take and
+// for an address that is a file, and what the step says for each. Its own code
+// says them, apart from the page's scripts, and each is matched whole, so a
+// line with a word of the page's in it is none of them. A field that keeps a
+// value of one kind (a date, a time, a colour, a slider) is set before
+// Playwright finds that it holds something else: it is empty then, or holds
+// what the browser made of the text. Chromium's own code for a file it does
+// not load is net::ERR_ABORTED.
+const PLAYWRIGHT_SENTENCES = [
+  [
+    /^elementHandle\.fill: Error: Malformed value$/u,
+    "This field did not take the text as typed, and what it held before may be gone. A date goes in as 2026-12-24, a time as 09:30, both as 2026-12-24T15:00.",
+  ],
+  [
+    /^elementHandle\.fill: Error: Cannot type text into input\[type=number\]$/u,
+    "This field takes only a number, so nothing was typed. Type the number alone, as 1234.5.",
+  ],
+  [
+    /^elementHandle\.fill: Error: (?:Input of type "[a-z]+" cannot be filled|Element is not an <input>, <textarea> or \[contenteditable\] element|Element is not an <input>, <textarea>, <select> or \[contenteditable\] and does not have a role allowing \[aria-readonly\])$/u,
+    "The browser cannot type into this control, so nothing was typed. Click it instead, or use choose if it is a select.",
+  ],
+  [/^page\.goto: Download is starting$/u, "The page did not load (net::ERR_ABORTED)."],
+];
+
+// The page a step ran on and its document as the step began (documentOf),
+// asked for as the step begins and waited for only when it fails.
+let stepStart = null;
+// Whether the failed step's page went on to another document while it ran
+// (pageWentOn), asked before the command lets go of the browser.
+let stepPageWentOn = false;
+
+// Whether a failed step's page went on to another document while the step
+// ran: its failure is Playwright's for a call whose document went away, and
+// the browser names another document for the page than the one the step
+// began on. A page's script that throws such words on the page the step
+// began on never says so.
+async function pageWentOn(error) {
+  if (!stepStart || !DOCUMENT_GONE_WORDS.test(firstErrorLine(error))) return false;
+  const [began, now] = await Promise.all([stepStart.document, documentOf(stepStart.page)]);
+  return began !== null && now !== null && began !== now;
+}
+
+// The first line of a failed step's error, without the terminal colours of
+// Playwright's call log.
+function firstErrorLine(error) {
   const message = error && error.message ? String(error.message) : String(error);
   const log = message.indexOf("\nCall log:");
   // eslint-disable-next-line no-control-regex
   return (log >= 0 ? message.slice(0, log) : message).replace(/\u001b\[[0-9;]*m/gu, "").trim();
+}
+
+// What follows the controller's own sentence about a failure (an unreachable
+// browser, a tab that closed): the failure's own words when they are the
+// controller's, so an approval's code in them still ends the run, and none
+// when they are Playwright's.
+function ownReason(error) {
+  const line = firstErrorLine(error);
+  return line && !PLAYWRIGHT_CALL_FAILED.test(line) ? `: ${line}` : ".";
+}
+
+// What a failed step says. None of Playwright's words reach Octo: neither its
+// call log (each retry, in terminal colours, naming the page's markup) nor its
+// first line. An action Playwright gave up waiting on says so in words, and so
+// do a step whose page went on to another document while it ran and one whose
+// control did not take its text; any other call Playwright could not make says
+// the step wasn't taken, or may not have happened once it began to act, and a
+// load that brought no page says only its code, which runtime-agent words. The
+// controller's own words are said as they are.
+function stepFailureText(error, acted = stepActed, wentOn = stepPageWentOn) {
+  if (error && error.name === "TimeoutError") {
+    return "The page did not take this step in time, so it may not have happened. Take a fresh snapshot to see the page as it is now.";
+  }
+  const line = firstErrorLine(error);
+  if (!PLAYWRIGHT_CALL_FAILED.test(line)) return line;
+  if (wentOn) return acted ? PAGE_LOADING_AS_STEP_ENDED_MESSAGE : PAGE_STILL_LOADING_MESSAGE;
+  const load = LOAD_FAILURE_CODE.exec(line);
+  if (load) return `The page did not load (${load[1]}).`;
+  const own = PLAYWRIGHT_SENTENCES.find(([sentence]) => sentence.test(line));
+  if (own) return own[1];
+  return acted ? STEP_NOT_FINISHED_MESSAGE : STEP_NOT_TAKEN_MESSAGE;
 }
 
 async function main() {
@@ -10197,8 +10340,7 @@ async function main() {
   try {
     browser = await chromium.connectOverCDP(CDP_URL, { timeout: 15_000 });
   } catch (error) {
-    const reason = error && error.message ? error.message : String(error);
-    throw new BrowserUnavailableError(`Instafy's browser could not be reached: ${reason}`);
+    throw new BrowserUnavailableError(`Instafy's browser could not be reached${ownReason(error)}`);
   }
   try {
     const browserSession = await denyDownloads(browser);
@@ -10207,10 +10349,11 @@ async function main() {
       result = await executeWithinStepTime(browser, browserSession, method, requestPath, body || {});
     } catch (error) {
       if (!(error instanceof BrowserUnavailableError) && (await browserWentAway(browser))) {
-        // The message is kept, so an approval code in it still ends the run.
-        const reason = error && error.message ? error.message : String(error);
-        throw new BrowserUnavailableError(`Instafy's browser or the run's tab closed: ${reason}`);
+        // The controller's own words are kept, so an approval code in them
+        // still ends the run.
+        throw new BrowserUnavailableError(`Instafy's browser or the run's tab closed${ownReason(error)}`);
       }
+      stepPageWentOn = await pageWentOn(error);
       throw error;
     }
     await writeStdout(`${JSON.stringify({ ok: true, ...result }, null, 2)}\n`);

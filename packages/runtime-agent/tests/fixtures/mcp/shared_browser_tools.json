@@ -33,7 +33,7 @@
     },
     {
       "name": "status",
-      "description": "Read Shared Browser readiness and current page identity.",
+      "description": "Read Shared Browser readiness and current page identity, and whether the page has loaded.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},

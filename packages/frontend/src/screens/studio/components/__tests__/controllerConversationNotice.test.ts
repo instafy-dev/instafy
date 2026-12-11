@@ -144,7 +144,7 @@ describe("controllerConversationNotice", () => {
   describe("of a message that another machine runs, as its hosted one did not start", () => {
     // Word for word what the controller stores (RunsInstead::notice in
     // packages/runtime-controller/src/runtime/picked_runtime.rs).
-    const stored = "The hosted machine couldn't start, so this runs on the sender's computer.";
+    const stored = "The hosted machine couldn't start, so the sender's computer runs this while it's on.";
     const notice = (runsOn: Record<string, unknown>, code = "runtime_limit_reached") =>
       makeMessage({
         content: stored,
@@ -160,7 +160,7 @@ describe("controllerConversationNotice", () => {
     it("says which machine runs it, whatever kept the hosted one from starting", () => {
       for (const code of ["runtime_limit_reached", "insufficient_credits", "provider_launch_failed"]) {
         expect(resolveControllerConversationNoticeContent(notice(onComputer, code), sender)).toBe(
-          "Your hosted machine couldn't start, so this runs on your computer.",
+          "Your hosted machine couldn't start, so your computer runs this while it's on.",
         );
         expect(resolveControllerConversationNoticeContent(notice({ kind: "machine" }, code), sender)).toBe(
           "The hosted machine couldn't start, so this runs on another machine.",

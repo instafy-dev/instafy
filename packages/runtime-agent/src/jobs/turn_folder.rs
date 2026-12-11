@@ -1727,6 +1727,8 @@ pub(crate) struct BaseEntry {
     tree_oid: String,
     /// Whether it is a link (mode 120000), which a save never sends.
     pub(crate) link: bool,
+    /// Whether it has the mark that makes a script runnable (mode 100755).
+    pub(crate) runnable: bool,
 }
 
 /// What changed between the trees `from` and `to` of `repo`, as the files a save sends: created,
@@ -1915,6 +1917,7 @@ async fn entries_in(
                 oid,
                 tree_oid,
                 link,
+                runnable: stored.is_some_and(|(mode, _)| mode == "100755"),
             },
         );
     }

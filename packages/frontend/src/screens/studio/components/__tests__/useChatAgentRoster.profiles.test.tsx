@@ -35,8 +35,8 @@ describe("exact bot profile identities", () => {
     container = document.createElement("div"); document.body.append(container); root = createRoot(container);
   });
   afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
-  function Harness({ userId = "viewer", extraAgentHandles = [] }: { userId?: string; extraAgentHandles?: string[] }) {
-    roster = useChatAgentRoster({ ...args, currentUserId: userId, extraAgentHandles });
+  function Harness({ userId = "viewer", extraAgentHandles = [], machines = args.runtimeOptionsById }: { userId?: string; extraAgentHandles?: string[]; machines?: typeof args.runtimeOptionsById }) {
+    roster = useChatAgentRoster({ ...args, currentUserId: userId, extraAgentHandles, runtimeOptionsById: machines });
     return null;
   }
   async function render(userId = "viewer", extraAgentHandles?: string[]) {
@@ -56,6 +56,18 @@ describe("exact bot profile identities", () => {
     expect(roster.resolveAgentProfileCardProps("build", { id: "own-bot", handle: "build", avatarSeed: "older-photo" }))
       .toMatchObject({ agentId: "own-bot", canEditProfile: true, displayName: "My build bot", agentAvatarSeed: "own-photo" });
     expect(roster.resolveAgentProfileCardProps("build")).toMatchObject({ agentId: null, canEditProfile: false, displayName: "@build" });
+  });
+
+  it("names the agent's own machine on its card, and the space's while that one is off", async () => {
+    const own = { label: "Build box", state: "online" };
+    for (const [machine, shown] of [
+      [own, { pinnedRuntimeId: "own-runtime", runtimeLabel: "Build box", runtimeState: "online" }],
+      [{ ...own, state: "offline", runsItsAgents: false }, { pinnedRuntimeId: null, runtimeLabel: "My machine", runtimeState: "ready" }],
+      [null, { pinnedRuntimeId: null, runtimeLabel: "My machine", runtimeState: "ready" }],
+    ] as const) {
+      await act(async () => root.render(<Harness machines={new Map(machine ? [["own-runtime", machine]] : [])} />));
+      expect(roster.resolveAgentProfileCardProps("build", { id: "own-bot", handle: "build", avatarSeed: "own-photo" })).toMatchObject(shown);
+    }
   });
 
   it("retains the exact ID from metadata when the display identity lacks one", async () => {

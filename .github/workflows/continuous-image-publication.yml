@@ -3,10 +3,14 @@ name: Publish images after protected main
 # The latest protected-main commit gets both immutable image manifests after
 # its exact CI succeeds. If main advances, older queued runs yield to the newer
 # cumulative source. Each pass reconciles once without waiting for Build or
-# child publishers. The push run usually finds Build still running and defers;
-# the completion of that exact push Build then starts a pass that publishes, and
-# the six-hour schedule reconciles anything left. A successful coordinator is
-# not publication proof: consumers require sealed child manifests.
+# child publishers. The merge queue fast-forwards main to the very commit its
+# group Build tested, so that passed Build of the exact commit is its CI too:
+# the push run usually publishes at once, although main's own push Build has
+# only just started and a newer merge may cancel it. When the queue's Build has
+# not finished, the completion of the exact push Build starts a pass that
+# publishes, and the six-hour schedule reconciles anything left. A failed push
+# Build still refuses publication. A successful coordinator is not publication
+# proof: consumers require sealed child manifests.
 #
 # A third, best-effort lane publishes the arm64 runtime images and multi-arch
 # tags (publish-runtime-agent-multiarch.yml) once the amd64 production runtime
@@ -198,8 +202,9 @@ jobs:
           set -euo pipefail
           # GitHub's event-filtered run listings are intermittently served from a
           # stale index, so none is used here. A Build completion is checked by
-          # reading its own run; other passes list the commit's runs and keep only
-          # the exact protected-main push Builds.
+          # reading its own run, which must be a push Build; other passes list
+          # the commit's runs and keep only its exact protected-main push Builds
+          # and the merge queue's Builds of that same commit.
           build_run_id="${BUILD_RUN_ID:-}"
           if [[ -n "$build_run_id" ]]; then
             [[ "$build_run_id" =~ ^[1-9][0-9]*$ ]]
@@ -207,6 +212,7 @@ jobs:
               -H 'X-GitHub-Api-Version: 2026-03-10' \
               "repos/${GITHUB_REPOSITORY}/actions/runs/${build_run_id}" |
               jq -c '{total_count: 1, workflow_runs: [.]}')"
+            jq -e '.workflow_runs[0].event == "push"' <<<"$runs" >/dev/null
           else
             runs="$(gh api \
               -H 'X-GitHub-Api-Version: 2026-03-10' \
@@ -215,26 +221,48 @@ jobs:
               (.total_count | type) == "number" and
               .total_count == (.workflow_runs | length) and .total_count <= 100
             ' <<<"$runs" >/dev/null
-            runs="$(jq -c '{workflow_runs: [.workflow_runs[] | select(.event == "push")]}
+            runs="$(jq -c '{workflow_runs: [.workflow_runs[] | select(.event == "push" or .event == "merge_group")]}
               | .total_count = (.workflow_runs | length)' <<<"$runs")"
           fi
+          # A merge-queue Build ran on this repository's queue branch for main,
+          # gh-readonly-queue/main/pr-<number>-<parent commit>.
           jq -e --arg sha "$RELEASE_COMMIT" '
             (.total_count | type) == "number" and
             .total_count == (.workflow_runs | length) and .total_count <= 100 and
             all(.workflow_runs[];
               .repository.full_name == "instafy-dev/instafy" and
               .path == ".github/workflows/build.yml" and
-              .head_sha == $sha and .head_branch == "main" and .event == "push" and
+              .head_sha == $sha and
+              ((.event == "push" and .head_branch == "main") or
+               (.event == "merge_group" and
+                .head_repository.full_name == "instafy-dev/instafy" and
+                (.head_branch | type) == "string" and
+                (.head_branch | test("^gh-readonly-queue/main/pr-[1-9][0-9]*-[0-9a-f]{40}$")))) and
               (.status | IN("completed", "queued", "in_progress", "waiting", "pending", "requested")))
           ' <<<"$runs" >/dev/null
+          # The commit's own push Build decides once it has finished, as before:
+          # passed opens publication and failed refuses it. While that Build is
+          # still running, was cancelled by a newer push or is not listed yet,
+          # the merge queue's passed Build of the same commit opens publication.
           conclusion="$(jq -r '
-            .workflow_runs |
-            if length == 0 or any(.[]; .status != "completed") then "deferred"
-            elif any(.[]; .conclusion == "success") then "success"
+            def done: .status == "completed";
+            def passed: done and .conclusion == "success";
+            def failed: done and (.conclusion | IN("success", "cancelled") | not);
+            [.workflow_runs[] | select(.event == "push")] as $push |
+            [.workflow_runs[] | select(.event == "merge_group")] as $queue |
+            if any($push[]; passed) then
+              (if all($push[]; done) then "success" else "deferred" end)
+            elif any($push[]; failed) then "failed"
+            elif any($queue[]; passed) then "merge-queue"
+            elif ($push | length) == 0 or any(.workflow_runs[]; done | not) then "deferred"
             else "failed" end
           ' <<<"$runs")"
           case "$conclusion" in
             success) echo "ready=true" >> "$GITHUB_OUTPUT" ;;
+            merge-queue)
+              echo "ready=true" >> "$GITHUB_OUTPUT"
+              echo "Exact CI: the merge queue's Public Build of this commit passed; its push Build is still running, was cancelled by a newer push or is not listed yet." >> "$GITHUB_STEP_SUMMARY"
+              ;;
             deferred)
               echo "ready=false" >> "$GITHUB_OUTPUT"
               echo "Publication deferred: exact Public Build is not complete; no publishers dispatched." >> "$GITHUB_STEP_SUMMARY"

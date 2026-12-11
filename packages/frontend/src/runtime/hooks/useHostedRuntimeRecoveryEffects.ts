@@ -26,6 +26,7 @@ import {
   UNEXPECTED_HOSTED_RUNTIME_RECOVERY_WINDOW_MS,
   type HostedRuntimeLifecycleEventKind,
 } from "../unexpectedHostedRuntimeRecovery";
+import { useAdaptivePoll } from "../pollingGate";
 import {
   isHostedRuntime,
   latestHostedLaunchRequestedAtMs,
@@ -34,7 +35,7 @@ import {
   runtimeEntryIsUpOrStarting,
 } from "../utils/runtimeEntry";
 import {
-  resolveHostedStatusPollInterval,
+  resolvePreferredRuntimePoll,
   shouldAutoEnsureHostedForEmptyState,
   shouldAutoEnsureHostedForFallback,
   shouldAutoEnsurePreferredHostedRuntime,
@@ -850,45 +851,30 @@ export function useHostedRuntimeRecoveryEffects({
   ]);
 
   // A picked machine can come back without an event, as a computer that slept
-  // does, so its status is read until it has: also while another stands in, and
-  // in the minutes such a computer still reads ready after it went to sleep.
+  // does, or a machine started in another tab or by an automation. So its
+  // status is read until it has: also while another stands in, and in the
+  // minutes such a computer still reads ready after it went to sleep.
   const preferredRuntimeIsOff =
     waitingForPreferredRuntime ||
     (preferredRuntimeEntry !== null &&
       (!runtimeEntryIsReady(preferredRuntimeEntry) || !runtimeEntryIsUpOrStarting(preferredRuntimeEntry)));
-  useEffect(() => {
-    if (!preferredRuntimeIsOff) {
-      return;
-    }
-    let cancelled = false;
-    let timeoutId: ReturnType<typeof setTimeout> | null = null;
-    const steadyPollMs = resolveHostedStatusPollInterval({
+  // A new read cancels the one before it, so a slow one is waited for.
+  const readStatusesOnce = useMemo(() => {
+    let reading: Promise<void> | null = null;
+    return () => {
+      reading ??= refreshRuntimeStatuses().finally(() => {
+        reading = null;
+      });
+      return reading;
+    };
+  }, [refreshRuntimeStatuses]);
+  useAdaptivePoll(readStatusesOnce, {
+    enabled: preferredRuntimeIsOff,
+    fastMs: 5_000,
+    ...resolvePreferredRuntimePoll({
       hostedRuntimeEnsuring,
       waitingForPreferredRuntime,
-    });
-    const pollStatuses = async () => {
-      if (cancelled) {
-        return;
-      }
-      try {
-        await refreshRuntimeStatuses();
-      } finally {
-        if (!cancelled) {
-          timeoutId = setTimeout(pollStatuses, steadyPollMs);
-        }
-      }
-    };
-    timeoutId = setTimeout(pollStatuses, 0);
-    return () => {
-      cancelled = true;
-      if (timeoutId) {
-        clearTimeout(timeoutId);
-      }
-    };
-  }, [
-    hostedRuntimeEnsuring,
-    preferredRuntimeIsOff,
-    refreshRuntimeStatuses,
-    waitingForPreferredRuntime,
-  ]);
+      preferredRuntimeEntry,
+    }),
+  });
 }

@@ -53,7 +53,8 @@ pub(crate) use managed::{
     runtime_holds_browser_host_capability, runtime_supports_shared_browser_agent_consent,
 };
 pub(crate) use picked_runtime::{
-    picked_runtime_holds_unpinned_jobs, runs_instead_of, runtime_starts_on_request, RunsInstead,
+    picked_runtime_holds_unpinned_jobs, runs_instead_of, runtime_runs_its_agents,
+    runtime_starts_on_request, RunsInstead,
 };
 pub(crate) use pre_stop_flush::{authorize_pre_stop_save_grant, PRE_STOP_SAVE_SCOPE};
 pub(crate) use provider::{provider_can_start_a_runtime, provider_is_self_hosted};

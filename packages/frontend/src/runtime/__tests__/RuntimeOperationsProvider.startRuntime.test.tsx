@@ -1,0 +1,119 @@
+// @vitest-environment jsdom
+
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { ControllerRuntimeStatusEntry } from "../../sdk/instafy";
+
+const mocks = vi.hoisted(() => ({
+  start: vi.fn(),
+  ensure: vi.fn(),
+  fetchStatus: vi.fn(),
+  showStatus: vi.fn(),
+}));
+
+vi.mock("../../sdk/instafy", async () => {
+  const actual = await vi.importActual<typeof import("../../sdk/instafy")>("../../sdk/instafy");
+  return {
+    ...actual,
+    controllerClient: {
+      ...actual.controllerClient,
+      core: { ...actual.controllerClient.core, enabled: true },
+      runtimes: {
+        ...actual.controllerClient.runtimes,
+        start: mocks.start,
+        ensure: mocks.ensure,
+        fetchStatus: mocks.fetchStatus,
+      },
+    },
+  };
+});
+vi.mock("../../projects/useProject", () => ({
+  useProject: () => ({ activeProjectId: "space", projectInitialized: true, canWriteProject: true }),
+}));
+vi.mock("../../status/useStatus", () => ({ useStatus: () => ({ showStatus: mocks.showStatus }) }));
+vi.mock("../hooks/useRuntimeControllerSync", () => ({ useRuntimeControllerSync: () => {} }));
+
+import { clearRestoredAwaitingIntent, markRestoredAwaitingIntent } from "../idlePauseRegistry";
+import { RuntimeOperationsProvider, useRuntimeOperations } from "../RuntimeOperationsProvider";
+import { RuntimeStateProvider } from "../RuntimeStateProvider";
+
+function machine(runtimeId: string, status: "stopped" | "requested") {
+  return {
+    runtimeId,
+    status,
+    provider: "instafy-cloud",
+    displayName: runtimeId,
+    idleTtlSeconds: 300,
+    createdAt: new Date().toISOString(),
+    launchRequestedAt: status === "requested" ? new Date().toISOString() : null,
+    lastSeenAt: null,
+    endpointUrl: null,
+    taskRef: null,
+    isLocal: false,
+    isPrivateSelfHosted: false,
+    isPreferred: runtimeId === "picked",
+    health: "offline",
+  } as ControllerRuntimeStatusEntry;
+}
+
+let operations: ReturnType<typeof useRuntimeOperations> | null = null;
+
+function Machines() {
+  operations = useRuntimeOperations();
+  return null;
+}
+
+let root: Root;
+
+beforeEach(async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  let other = machine("other", "stopped");
+  mocks.fetchStatus.mockImplementation(async () => ({
+    runtimes: [other, machine("picked", "stopped")],
+    preferredRuntimeId: "picked",
+  }));
+  mocks.ensure.mockImplementation(async () => {
+    other = machine("other", "requested");
+    return { runtimeId: "other" };
+  });
+  // As in a space that was just opened: nothing starts until the person asks.
+  markRestoredAwaitingIntent("space");
+  root = createRoot(document.createElement("div"));
+  await act(async () => {
+    root.render(
+      <RuntimeStateProvider>
+        <RuntimeOperationsProvider>
+          <Machines />
+        </RuntimeOperationsProvider>
+      </RuntimeStateProvider>,
+    );
+  });
+  await act(async () => {
+    await operations!.refreshRuntimeStatuses();
+  });
+});
+
+afterEach(async () => {
+  await act(async () => {
+    root.unmount();
+  });
+  clearRestoredAwaitingIntent("space");
+  vi.clearAllMocks();
+  delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+});
+
+it("asks for another hosted machine, not again for the picked one, when its start fails", async () => {
+  expect(mocks.ensure).not.toHaveBeenCalled();
+  mocks.start.mockRejectedValue(new Error("no such service"));
+
+  await act(async () => {
+    expect(await operations!.startRuntime("picked")).toBe(true);
+  });
+
+  expect(mocks.start).toHaveBeenCalledWith(expect.objectContaining({ runtimeId: "picked" }));
+  expect(mocks.ensure.mock.calls.map(([{ runtimeId, displayName }]) => ({ runtimeId, displayName }))).toEqual([
+    { runtimeId: undefined, displayName: "Hosted Runtime" },
+  ]);
+  expect(mocks.showStatus).toHaveBeenLastCalledWith("Starting a hosted machine…", "info", 3000);
+});

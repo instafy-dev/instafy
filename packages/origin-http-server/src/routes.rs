@@ -22,8 +22,9 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::apply::{
-    apply_changes_transactional, apply_changes_transactional_file, normalize_relative_path,
-    portable_key, ApplyManifest, ApplySummary, PATH_ALIAS_MESSAGE,
+    apply_changes_transactional, apply_changes_transactional_file, changed_since_read,
+    normalize_relative_path, normalized_expected, portable_key, ApplyManifest, ApplySummary,
+    PATH_ALIAS_MESSAGE,
 };
 use crate::apply_idempotency::{
     abort_apply_idempotency_claim, claim_apply_idempotency, complete_apply_idempotency_claim,
@@ -1826,8 +1827,11 @@ async fn apply_manifest_archive(
         None
     };
 
-    // What each changed path held when the client read it.
-    let expected = manifest.expected.take();
+    // What each changed path held when the client read it. The apply checks
+    // each path again as it changes it; this check, before anything is
+    // staged, names them all and tells a hidden link apart.
+    let keep_changed = manifest.keep_changed;
+    let expected = (!keep_changed).then(|| manifest.expected.clone()).flatten();
     let manifest_deletes = manifest.deletes.clone();
     let auto_commit_after_apply = manifest.auto_commit_after_apply;
     // A person's save (the controller's imports and managed-files bootstrap
@@ -1993,12 +1997,16 @@ async fn apply_manifest_archive(
         ));
     }
 
-    Ok(Json(serde_json::json!({
+    let mut answer = serde_json::json!({
         "rev": apply_result.rev,
         "baseRev": apply_base_rev,
         "fileCount": apply_result.file_count,
         "bytesWritten": apply_result.bytes_written,
-    })))
+    });
+    if keep_changed {
+        answer["keptPaths"] = serde_json::json!(apply_result.kept_paths);
+    }
+    Ok(Json(answer))
 }
 
 /// Refuse an apply when any path no longer holds the blob its client read.
@@ -2021,37 +2029,23 @@ fn check_expected_blobs(
         .map_err(|error| OriginError::internal(format!("failed to open workspace: {error}")))?;
     let mut stale = Vec::new();
     let mut unsupported = Vec::new();
-    let mut normalized_expected = std::collections::BTreeMap::new();
-    for (path, oid) in expected {
-        let normalized = normalize_relative_path(path)
-            .ok_or_else(|| OriginError::bad_request("invalid path in expected"))?;
-        let wanted = oid
-            .as_deref()
-            .map(|oid| oid.trim().to_ascii_lowercase())
-            .filter(|oid| !oid.is_empty());
-        if let Some(oid) = wanted.as_deref() {
-            if !git::is_safe_git_rev(oid) {
-                return Err(OriginError::bad_request(
-                    "expected blob ids must be hexadecimal",
-                ));
-            }
-        }
-        let current = match workspace.entry_kind(&normalized) {
+    let expected = normalized_expected(expected)?;
+    for (path, wanted) in &expected {
+        let current = match workspace.entry_kind(path) {
             Ok(WorkspaceEntryKind::Directory) => Some("directory".to_string()),
             // A link or special file never matches a blob a client read.
-            _ => workspace_file_blob_oid(&workspace, &normalized, u64::MAX)
+            _ => workspace_file_blob_oid(&workspace, path, u64::MAX)
                 .unwrap_or_else(|_| Some("unreadable".to_string())),
         };
-        if current != wanted {
+        if current != *wanted {
             if read_at.is_some_and(|base| {
-                hidden_link_unchanged_since(workspace_root, &workspace, &normalized, base)
+                hidden_link_unchanged_since(workspace_root, &workspace, path, base)
             }) {
-                unsupported.push(normalized.clone());
+                unsupported.push(path.clone());
             } else {
-                stale.push(normalized.clone());
+                stale.push(path.clone());
             }
         }
-        normalized_expected.insert(normalized, wanted);
     }
     for delete in deletes {
         let Some(normalized) = normalize_relative_path(delete) else {
@@ -2064,7 +2058,7 @@ fn check_expected_blobs(
             continue;
         }
         for file in files_below(&workspace, &normalized) {
-            if !normalized_expected.contains_key(&file) {
+            if !expected.contains_key(&file) {
                 stale.push(file);
             }
         }
@@ -2081,13 +2075,7 @@ fn check_expected_blobs(
             serde_json::json!({ "paths": unsupported }),
         ));
     }
-    stale.sort();
-    stale.dedup();
-    Err(OriginError::conflict_paths(
-        "head_moved",
-        "files changed since they were read",
-        stale,
-    ))
+    Err(changed_since_read(stale))
 }
 
 /// Refuse (409 `path_alias`, before anything is written) a write or delete
@@ -3059,6 +3047,7 @@ async fn handle_git_sync(
         lease_id: claims.lease_id.clone(),
         applied_paths: Vec::new(),
         deleted_paths: Vec::new(),
+        kept_paths: Vec::new(),
     };
 
     if let Some(url) = state.commit_receipt_url.clone() {
@@ -3425,6 +3414,7 @@ fn publish_response(
                 lease_id: claims.lease_id.clone(),
                 applied_paths: Vec::new(),
                 deleted_paths: Vec::new(),
+                kept_paths: Vec::new(),
             },
         ));
     }
@@ -3988,7 +3978,8 @@ pub struct TurnChangesPut {
 /// them (docs/Local-Engine-Turns.md 11.23): each of `files`, its bytes or
 /// `None` to remove it, only while the working folder still holds
 /// `expected[path]` there (its blob id, or `None` for nothing), under the
-/// locks an apply takes. Nothing is committed. A path the folder changed
+/// locks an apply takes, which no editor does: the apply checks each path
+/// again as it changes it. Nothing is committed. A path the folder changed
 /// since is left alone and named in [`TurnChangesPut::changed`].
 pub(crate) async fn put_turn_changes_unsaved(
     state: &AppState,
@@ -4034,6 +4025,7 @@ pub(crate) async fn put_turn_changes_unsaved(
         let mut done = TurnChangesPut::default();
         let mut writes: Vec<(String, Vec<u8>)> = Vec::new();
         let mut deletes: Vec<String> = Vec::new();
+        let mut unchanged = std::collections::BTreeMap::new();
         for (path, bytes, oid) in wanted {
             let current = match workspace.entry_kind(&path) {
                 Ok(WorkspaceEntryKind::Directory) => Some("directory".to_string()),
@@ -4048,6 +4040,7 @@ pub(crate) async fn put_turn_changes_unsaved(
                 Some(bytes) => writes.push((path.clone(), bytes)),
                 None => deletes.push(path.clone()),
             }
+            unchanged.insert(path.clone(), oid);
             done.put.push(path);
         }
         if writes.is_empty() && deletes.is_empty() {
@@ -4079,26 +4072,31 @@ pub(crate) async fn put_turn_changes_unsaved(
             commit_message: None,
             idempotency_key: None,
             request_fingerprint: None,
-            expected: None,
+            expected: Some(unchanged),
+            keep_changed: true,
             base_rev: None,
         };
-        let (_summary, transaction) =
+        let (summary, transaction) =
             apply_changes_transactional(&config, root.as_path(), manifest, &archive)?;
         transaction.finish();
+        done.put.retain(|path| !summary.kept_paths.contains(path));
+        done.changed.extend(summary.kept_paths);
         Ok(done)
     })
     .await
     .map_err(|error| OriginError::internal(format!("put task failed: {error}")))?
 }
 
-/// A zip archive of `files` for an apply in this process.
+/// A zip archive of `files` for an apply in this process. It says nothing of
+/// their modes, so a script that is replaced stays runnable.
 fn turn_changes_archive(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, OriginError> {
     use std::io::Write as _;
     let mut cursor = std::io::Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut cursor);
         let options = zip::write::FileOptions::<()>::default()
-            .compression_method(zip::CompressionMethod::Deflated);
+            .compression_method(zip::CompressionMethod::Deflated)
+            .external_attributes(0);
         for (path, bytes) in files {
             zip.start_file(path.as_str(), options)
                 .and_then(|()| zip.write_all(bytes).map_err(Into::into))
@@ -4710,6 +4708,7 @@ mod tests {
                     idempotency_key: Some(key.to_string()),
                     request_fingerprint: Some(fingerprint.to_string()),
                     expected: None,
+                    keep_changed: false,
                     base_rev: None,
                 },
                 crate::apply_request::ApplyArchive::InMemory(Vec::new()),

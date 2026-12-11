@@ -107,9 +107,6 @@ pub(crate) async fn read_apply_multipart(
             staged_file.flush().await.map_err(|error| {
                 OriginError::internal(format!("archive staging flush failed: {error}"))
             })?;
-            staged_file.sync_all().await.map_err(|error| {
-                OriginError::internal(format!("archive staging sync failed: {error}"))
-            })?;
             archive = Some(ApplyArchive::TempFile {
                 file: staged_file.into_std().await,
                 size: archive_size,

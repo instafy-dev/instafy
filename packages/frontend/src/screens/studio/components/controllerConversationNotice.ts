@@ -94,8 +94,8 @@ function resolveRuntimeAlertContent(
       if (runsInstead) {
         const viewerId = normalizeString(reader?.viewerUserId);
         return viewerId && viewerId === runsInstead.ownerUserId
-          ? "Your hosted machine couldn't start, so this runs on your computer."
-          : "The hosted machine couldn't start, so this runs on the sender's computer.";
+          ? "Your hosted machine couldn't start, so your computer runs this while it's on."
+          : "The hosted machine couldn't start, so the sender's computer runs this while it's on.";
       }
       if (isRuntimeLimitWaitAlert(details)) {
         // Count-neutral, because plans allow different numbers of runtimes,

@@ -1442,15 +1442,23 @@ pub(crate) fn temp_index_dir(git: &WorkspaceGit<'_>) -> Result<tempfile::TempDir
 /// The git blob id of `content` (SHA-1 object format), computed in process
 /// from bytes the caller already read without following links.
 pub fn blob_oid(content: &[u8]) -> String {
+    blob_oid_read(content, content.len() as u64).expect("a slice gives all its bytes")
+}
+
+/// [`blob_oid`] of the next `len` bytes of `content`, which are never all in
+/// memory; an error when there are fewer.
+pub(crate) fn blob_oid_read(content: impl std::io::Read, len: u64) -> std::io::Result<String> {
     use sha1::{Digest as _, Sha1};
     let mut hasher = Sha1::new();
-    hasher.update(format!("blob {}\0", content.len()).as_bytes());
-    hasher.update(content);
-    hasher
+    hasher.update(format!("blob {len}\0").as_bytes());
+    if std::io::copy(&mut content.take(len), &mut hasher)? < len {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(hasher
         .finalize()
         .iter()
         .map(|byte| format!("{byte:02x}"))
-        .collect()
+        .collect())
 }
 
 /// Copies a repository's index, or a shared index of it, with its modification time. Git compares

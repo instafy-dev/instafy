@@ -9,6 +9,7 @@ import {
   SHARED_BROWSER_HOST_POLL_MS,
   SHARED_BROWSER_HOST_REQUEST_TIMEOUT_MS,
   SPACE_MACHINE_COLD_START_TIMEOUT_MS,
+  pickedMachineWithoutBrowser,
   shouldStartSpaceMachineForBrowser,
   spaceMachineLaunchOnItsWay,
   sharedBrowserHostPollDelay,
@@ -418,6 +419,21 @@ describe("startSpaceMachineForBrowser", () => {
     ensureSpaceMachine: async () => true, fetchStatus: statusSequence([]), ...overrides,
   });
 
+  it("goes by the pinned machine while it starts, and by the one that was started while it is off", async () => {
+    const other = host({ runtimeId: "other", origin: origin("other") });
+    const starting = launching({ runtimeId: "other" });
+    for (const [answers, runtimeId] of [
+      [[[other, launching()], [other, host()]], "space"],
+      [[[stopped(), starting], [stopped(), starting], [stopped(), other]], "other"],
+    ] as const) {
+      await expect(coldStart({
+        pinnedRuntimeId: "space",
+        fetchStatus: statusSequence(...answers.map((answer) => [...answer])),
+        ...fakeClock(),
+      })).resolves.toMatchObject({ kind: "attach", candidate: { runtimeId } });
+    }
+  });
+
   it("waits out a slow first launch on a new node and attaches when it comes up (dogfood, Oct 24)", async () => {
     // The press at t=0: the ensure answered after 53 s, and the machine came
     // up at 4 min 49 s. The wait used to give up at three minutes.
@@ -571,6 +587,19 @@ describe("startSpaceMachineForBrowser", () => {
     expect(clock.now()).toBe(SPACE_MACHINE_COLD_START_TIMEOUT_MS);
     expect(SPACE_MACHINE_COLD_START_TIMEOUT_MS).toBe(10 * 60_000);
     expect(onSlow).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("pickedMachineWithoutBrowser", () => {
+  const other = entry({ runtimeId: "other", isPreferred: false });
+
+  it("is a separate browser session that is picked for the space", () => {
+    expect(pickedMachineWithoutBrowser([other, entry({ displayName: "Browser session" })])).toBe("space");
+  });
+
+  it("is none when the space's own machine is picked, or no machine", () => {
+    expect(pickedMachineWithoutBrowser([other, entry({})])).toBeUndefined();
+    expect(pickedMachineWithoutBrowser([other, entry({ displayName: "Browser session", isPreferred: false })])).toBeUndefined();
   });
 });
 
