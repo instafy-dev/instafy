@@ -35,6 +35,8 @@ import {
 } from "./ChatActivityEntries";
 import { AgentJobThreadPreviewLayout } from "./AgentJobThreadPreviewLayout";
 import { ChatFileChangeList } from "./ChatFileChangeList";
+import { ChoiceQuestionCard } from "./ChoiceQuestionCard";
+import { useReplyChoiceQuestion } from "./choiceQuestionHost";
 import { IntegrationRequestEntry, SecretRequestEntry } from "./ChatCredentialRequestEntries";
 import { MessageContent } from "./ChatMessageContent";
 import { ChatTextAttachment } from "./ChatTextAttachment";
@@ -855,6 +857,7 @@ export function AssistantMessageEntry({
     message.metadata && isRecord(message.metadata)
       ? (message.metadata as Record<string, unknown>)
       : null;
+  const choice = useReplyChoiceQuestion(message);
   const actionAnchorRef = useRef<HTMLButtonElement | null>(null);
   const { openJobThreadTab, requestUrlPush: requestWorkspaceUrlPush } = useWorkspaceTabs();
   const handleOpenActions = useCallback(() => {
@@ -1172,15 +1175,22 @@ export function AssistantMessageEntry({
         onClickCapture={handleBubbleClickCapture}
       >
         <div className="min-w-0">
-          <MessageContent
-            content={message.content}
-            metadata={metadataRecord}
-            projectId={projectId ?? null}
-            mentionableAgentHandles={mentionableAgentHandles}
-          />
+          {choice?.before === "" ? null : (
+            <MessageContent
+              content={choice ? choice.before : message.content}
+              metadata={metadataRecord}
+              projectId={projectId ?? null}
+              mentionableAgentHandles={mentionableAgentHandles}
+            />
+          )}
           {message.files && message.files.length > 0 ? (
             <div className="mt-2">
               <ChatFileChangeList files={message.files} projectId={projectId} commitRange={message.commitRange ?? null} unsavedReason={message.unsavedReason ?? null} messageId={message.id} messageTimestamp={message.timestamp} />
+            </div>
+          ) : null}
+          {choice ? (
+            <div className={choice.before === "" && !message.files?.length ? "" : "mt-2"}>
+              <ChoiceQuestionCard reply={message} question={choice.question} />
             </div>
           ) : null}
         </div>

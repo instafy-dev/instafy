@@ -141,6 +141,39 @@ describe("assistantMentions", () => {
     expect(selection.nextStickyMentionedAgent).toBe("a");
   });
 
+  describe("a press on a question's button", () => {
+    const answer = (input: Partial<Parameters<typeof resolvePromptAgentSelection>[0]>) =>
+      resolvePromptAgentSelection({
+        prompt: "Every hour",
+        assistantEnabled: true,
+        extraAgentHandles: [],
+        configuredAgentHandles: ["sloth"],
+        stickyMentionedAgent: null,
+        ...input,
+      });
+
+    it("goes to the agent that asked, as if its words named it", () => {
+      const toOcto = answer({ answersAgentHandle: "octo", stickyMentionedAgent: "sloth" });
+      expect(toOcto.explicitMentionedHandles).toEqual(["octo"]);
+      expect(toOcto.targetHandles).toEqual(["octo"]);
+
+      const toSloth = answer({ answersAgentHandle: "@Sloth" });
+      expect(toSloth.explicitMentionedHandles).toEqual(["sloth"]);
+      expect(toSloth.targetHandles).toEqual(["sloth"]);
+    });
+
+    it("leaves the agent the person is talking to as it was", () => {
+      expect(answer({ answersAgentHandle: "octo", stickyMentionedAgent: "sloth" }).nextStickyMentionedAgent).toBe("sloth");
+      expect(answer({ answersAgentHandle: "sloth" }).nextStickyMentionedAgent).toBeNull();
+    });
+
+    it("goes where the same words would when that agent can't be asked here any more", () => {
+      const typed = answer({ stickyMentionedAgent: "sloth" });
+      expect(answer({ answersAgentHandle: "retired", stickyMentionedAgent: "sloth" })).toEqual(typed);
+      expect(answer({ answersAgentHandle: null, stickyMentionedAgent: "sloth" })).toEqual(typed);
+    });
+  });
+
   it("routes follow-ups to last mentioned custom agent without pinned handles", () => {
     const first = resolvePromptAgentSelection({
       prompt: "@sloth how are you?",

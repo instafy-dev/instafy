@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { choiceAnswerMetadata } from "../../../../conversations/choiceAnswer";
 import { runChatSubmitPreflight } from "../chatSubmitPreflight";
 
 const mocks = vi.hoisted(() => ({
@@ -388,6 +389,22 @@ describe("chatSubmitPreflight", () => {
       },
     });
     expect(assistantMetadata?.["details"]).not.toHaveProperty("resumeAction");
+  });
+
+  it("imports nothing when the words are the answer on a question's button", async () => {
+    const label = "Import https://github.com/octocat/Hello-World";
+    const params = createParams({
+      messageToSend: label,
+      messageRequiresRuntime: false,
+      override: { message: label, editorState: null, metadata: choiceAnswerMetadata("octo") },
+      trimmed: label,
+    });
+
+    const result = await runChatSubmitPreflight(params);
+
+    expect(result.status).not.toBe("handled");
+    expect(mocks.executeGithubProjectImport).not.toHaveBeenCalled();
+    expect(params.showStatus).not.toHaveBeenCalled();
   });
 
   it("surfaces the local GitHub attachment error before AI credential gates", async () => {

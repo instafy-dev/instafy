@@ -23,6 +23,8 @@ import type { ChatMessage, ChatMessageCommitRange,
 import { ActionRequestOrPreviewEntry } from "./ActionRequestOrPreviewEntry";
 import { ChatMessageAvatar } from "./ChatMessageAvatar";
 import type { AssistantAvatarMotion } from "./chatAssistantIdentity";
+import { ChoiceQuestionCard } from "./ChoiceQuestionCard";
+import { useReplyChoiceQuestion } from "./choiceQuestionHost";
 import { IntegrationRequestEntry, SecretRequestEntry } from "./ChatCredentialRequestEntries";
 import { MultiAgentPlanEntry } from "./MultiAgentPlanEntry";
 import {
@@ -405,7 +407,10 @@ export function AgentJobThreadPreviewLayout({
   );
   const turnEngineSpeakerLine = useTurnEngineSpeakerLine(lineMessage);
   const terminalStatusMarker = resolveTerminalStatusMarker(finalSpineTone, isCompleted);
-  const finalSummaryContent = finalSummaryMessage?.content.trim() ?? "";
+  // A question with buttons closes the turn, under everything else it shows.
+  // The reply above it is then what it says before the question.
+  const choice = useReplyChoiceQuestion(finalSummaryMessage);
+  const finalSummaryContent = choice ? choice.before : (finalSummaryMessage?.content.trim() ?? "");
   const formattedFinalSummaryContent =
     formatProxyUpstreamErrorSummary(finalSummaryContent) ?? finalSummaryContent;
   const formattedFinalSummaryLower = formattedFinalSummaryContent.toLowerCase();
@@ -584,7 +589,10 @@ export function AgentJobThreadPreviewLayout({
     finalSummaryPlaceholderText !== "thinking" &&
     finalSummaryPlaceholderText !== "reasoning";
   const hasUsefulPreview =
-    isCompleted && hasPreview && !["", "completed", "thinking", "reasoning"].includes(normalizeThreadPlaceholderText(previewText));
+    isCompleted &&
+    hasPreview &&
+    choice === null &&
+    !["", "completed", "thinking", "reasoning"].includes(normalizeThreadPlaceholderText(previewText));
   const showSummaryBody = isCompleted && (hasUsefulFinalSummary || hasUsefulPreview || terminalStatusMarker !== null);
   const showReplyBody = showSummaryBody && (runFailurePresentation === null || showFailureBlock);
   // The reply as the model writes it, until it lands. A failed turn whose
@@ -596,8 +604,7 @@ export function AgentJobThreadPreviewLayout({
   // that opened it, so the turn keeps its chrome either way.
   const canUseTightCompletedLayoutBase =
     isCompleted &&
-    showSummaryBody &&
-    finalSummaryDisplayContent.length > 0 &&
+    (choice !== null || (showSummaryBody && finalSummaryDisplayContent.length > 0)) &&
     (hideThreadSpine || finalSummaryDisplayContent.length <= 420);
   // A short settled reply drops the run-activity spine, even with a file-change
   // rail under it. A failure with nothing else to show (no steps, cards or
@@ -643,6 +650,7 @@ export function AgentJobThreadPreviewLayout({
     terminalStatusMarker === null &&
     !showActivityLine &&
     !showSummaryBody &&
+    choice === null &&
     replyDraft === null &&
     cards.length === 0 &&
     (!latestFiles || latestFiles.length === 0) &&
@@ -1084,6 +1092,12 @@ export function AgentJobThreadPreviewLayout({
                 {note.content.trim()}
               </Text>
             ))}
+          </div>
+        ) : null}
+        {isCompleted && choice && finalSummaryMessage ? (
+          <div className="relative pb-1 pt-2">
+            {renderThreadPreviewNotch()}
+            <ChoiceQuestionCard reply={finalSummaryMessage} question={choice.question} />
           </div>
         ) : null}
         {/* The end cap marks a settled turn. Keyed to isRunning it came and

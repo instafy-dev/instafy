@@ -17,7 +17,7 @@ export const REQUIRED_BROWSER_LANES = Object.freeze({
     ],
   },
   "browser-ui": {
-    minimumTests: 62,
+    minimumTests: 64,
     // CI runs this lane as two Playwright shards, one job each. Each part
     // proves only its own tests; the required job checks this contract on
     // both parts' receipts together (combineRequiredBrowserParts).
@@ -37,6 +37,7 @@ export const REQUIRED_BROWSER_LANES = Object.freeze({
       "browser-recovery.spec.ts",
       "browser-keyboard-status.spec.ts",
       "chat-file-change-pending-width.spec.ts",
+      "choice-question.spec.ts",
       "conversation-notification-read.spec.ts",
       "conversation-surfaces.spec.ts",
       "suggestion-browser-menus.spec.ts",
@@ -128,6 +129,8 @@ export const REQUIRED_BROWSER_LANES = Object.freeze({
       "names the card, the lock and the status for screen readers",
       "opens on a press anywhere on the card and from the keyboard, rings the whole card on focus",
       "the sign-in pause shows Let Octo continue and the press continues the turn at 1024×768",
+      "the answers sit in one row, and the keyboard reads, reaches and presses them",
+      "the answers are full-width targets under each other, and a tap opens no keyboard",
     ],
   },
   "shared-studio": {

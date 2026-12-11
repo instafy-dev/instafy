@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ResolvedPromptAgentSelection } from "../../../../conversations/assistantMentions";
+import { choiceAnswerMetadata } from "../../../../conversations/choiceAnswer";
 import { buildChatSubmitPlan } from "../chatSubmitPlanning";
 
 const assistantSelection: ResolvedPromptAgentSelection = {
@@ -90,5 +91,38 @@ describe("buildChatSubmitPlan page targeting by words", () => {
     const setup = plan(false);
     expect(setup.shouldApplyBrowserPageTarget).toBe(false);
     expect(setup.dispatchedMessage).toBe("I copied both values from that page in my own tab");
+  });
+});
+
+describe("buildChatSubmitPlan for a press on a question's button", () => {
+  const plan = (metadata?: Record<string, unknown>) => {
+    const resolvePromptAgentTargets = vi.fn(() => ({ ...assistantSelection, targetHandles: ["octo"] }));
+    const built = buildChatSubmitPlan({
+      activeConversationMessages: [],
+      browserTargetingEnabled: false,
+      browserSessionOpen: false,
+      hasHiddenBrowserSession: false,
+      imageAttachmentCount: 0,
+      inputValue: "A draft the person is writing",
+      override: { message: "Take a photo", editorState: null, metadata },
+      pendingBrowserLaunchMode: null,
+      preferredBrowserPage: null,
+      resolvePromptAgentTargets,
+    });
+    return { ...built, resolvePromptAgentTargets };
+  };
+
+  it("sends the button's words to the agent that asked", () => {
+    const { dispatchedMessage, resolvePromptAgentTargets } = plan(choiceAnswerMetadata("octo"));
+    expect(dispatchedMessage).toBe("Take a photo");
+    expect(resolvePromptAgentTargets).toHaveBeenCalledWith(
+      "Take a photo",
+      expect.objectContaining({ answersAgentHandle: "octo" }),
+    );
+  });
+
+  it("goes to the AI, where the same words typed would open this device's camera", () => {
+    expect(plan().messageRequiresAi).toBe(false);
+    expect(plan(choiceAnswerMetadata("octo")).messageRequiresAi).toBe(true);
   });
 });

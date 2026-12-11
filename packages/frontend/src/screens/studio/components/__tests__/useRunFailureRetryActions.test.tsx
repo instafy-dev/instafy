@@ -3,6 +3,7 @@
 import { StrictMode, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { choiceAnswerMetadata } from "../../../../conversations/choiceAnswer";
 import {
   forgetPromptsSentFromThisPageForTests,
   recordRunsStartedByPromptSentFromThisPage,
@@ -247,6 +248,29 @@ describe("useRunFailureRetryActions", () => {
     expect(latest?.pendingRetryKey).toBeNull();
     // Accepted, though the resent message is not listed yet: no second Try again.
     expect(latest?.isRetrySuperseded?.(failed)).toBe(true);
+  });
+
+  it("still answers the agent that asked when the prompt was a press on a question's button", async () => {
+    const press = createMessage({
+      ...PROMPT,
+      content: "Every hour",
+      metadata: { ...PROMPT.metadata, ...choiceAnswerMetadata("octo") },
+    });
+    const failed = failure("failure-1", MISSING_FINAL_MESSAGE, 2);
+    const submit = vi.fn<Submit>(async () => true);
+    await render({ messages: [press, failed], submit });
+
+    await act(async () => {
+      await latest?.requestRetry(failed);
+    });
+    expect(submit).toHaveBeenCalledWith(
+      {
+        message: "Every hour",
+        editorState: null,
+        metadata: { retryOfMessageId: "failure-1", ...choiceAnswerMetadata("octo") },
+      },
+      expect.anything(),
+    );
   });
 
   describe("a failed run of a browser card's continuation", () => {

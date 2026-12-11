@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { choiceAnswerMetadata } from "../../../../conversations/choiceAnswer";
 import { createConversationMessage } from "../../../../conversations/conversationSubmitHelpers";
 import {
   forgetPromptsSentFromThisPageForTests,
@@ -78,6 +79,15 @@ describe("persisted run stop notice", () => {
       targetAgentHandles: ["octo", "scribe"],
       metadata: { continuedStopMessageId: "stop-1", continuedRunIds: ["run-1", "run-2"] },
     }, expect.objectContaining({ automatic: true, intent: "send" }));
+  });
+  it("still answers the agent that asked when the stopped request was a press on a question's button", async () => {
+    submit.mockResolvedValue(true);
+    const press = { ...asked, metadata: { runId: "run-1", prompt_metadata: choiceAnswerMetadata("octo") } };
+    await render({ messages: [press, notice] });
+    await act(async () => { await controls!.onContinue(notice); });
+    expect(submit.mock.calls[0]?.[0]?.metadata).toEqual({
+      continuedStopMessageId: "stop-1", continuedRunIds: ["run-1", "run-2"], ...choiceAnswerMetadata("octo"),
+    });
   });
   it("hides Continue while busy or read-only and rechecks capability on activation", async () => {
     await render({ busy: true }); expect(container.querySelector('[data-testid="chat-run-stop-continue"]')).toBeNull();

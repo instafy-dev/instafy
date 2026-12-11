@@ -154,6 +154,7 @@ import {
 import { runIdsEndedByStop } from "./controllerConversationNotice";
 import { ChatRunStopNoticeProvider } from "./ChatRunStopNotice";
 import { useChatRunStopContinuation } from "./useChatRunStopContinuation";
+import { ChoiceQuestionHostContext, useChoiceQuestionHost } from "./choiceQuestionHost";
 import {
   AssistantMessageEntry,
   extractChatAttachments,
@@ -1792,6 +1793,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       options?: {
         useSticky?: boolean;
         updateSticky?: boolean;
+        answersAgentHandle?: string | null;
       },
     ) => {
       const conversationKey = activeConversationId ?? "";
@@ -1805,6 +1807,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         extraAgentHandles,
         configuredAgentHandles: mentionableAgentHandles,
         stickyMentionedAgent,
+        answersAgentHandle: options?.answersAgentHandle,
       });
       if (options?.updateSticky && conversationKey) {
         if (selection.nextStickyMentionedAgent) {
@@ -6126,6 +6129,20 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // again sends a hand-back again.
     resendHandBack: resendBrowserRequest,
   });
+  const choiceQuestionHost = useChoiceQuestionHost({
+    messages,
+    canAnswer: !projectWriteDisabled && !(messageTargetActive && messageContext.hasNewer),
+    queuedSends: combinedChatSendQueue,
+    submitMessage: invokeSubmitMessage,
+    // The app sends a press, but it is the person's own message: the chat
+    // stays open and follows it as it does one they type.
+    onAnswer: () => {
+      keepComposerTabOpen();
+      shouldAutoScrollRef.current = true;
+      scrollToBottom();
+    },
+    focusComposer: focusInput,
+  });
 
   // A send from the browser's own composer that the submit flow would refuse
   // (no browser runtime yet, or no tab the chat has or can get) disables Send
@@ -7040,6 +7057,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     <BrowserRequestHostContext.Provider value={browserRequestHost}>
     <TurnBrowserApprovalContext.Provider value={turnBrowserApproval.value}>
     <TurnBrowserApprovalStateContext.Provider value={chatBrowserApproval.approval}>
+    <ChoiceQuestionHostContext.Provider value={choiceQuestionHost}>
     <div
       ref={rootRef}
       className="relative flex h-full min-h-0 flex-col overflow-hidden"
@@ -7381,6 +7399,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         </StudioDialogModal>
       ) : null}
         </div>
+    </ChoiceQuestionHostContext.Provider>
     </TurnBrowserApprovalStateContext.Provider>
     </TurnBrowserApprovalContext.Provider>
     </BrowserRequestHostContext.Provider>

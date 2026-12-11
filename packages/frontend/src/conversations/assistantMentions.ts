@@ -125,6 +125,12 @@ export function resolvePromptAgentSelection(input: {
   extraAgentHandles: Iterable<string>;
   configuredAgentHandles?: Iterable<string> | null;
   stickyMentionedAgent?: string | null;
+  /**
+   * The agent whose question this prompt answers with a press on a button
+   * (conversations/choiceAnswer.ts). It is addressed as if the prompt named
+   * it, and the agent the person is talking to stays as it was.
+   */
+  answersAgentHandle?: string | null;
 }): ResolvedPromptAgentSelection {
   const defaultAssistantHandle = getDefaultAssistantHandle();
   const activeHandles = normalizeAgentHandles([
@@ -146,9 +152,13 @@ export function resolvePromptAgentSelection(input: {
     }
   }
 
-  const explicitMentionedHandles = normalizeAgentHandles(
-    extractAtMentionHandles(input.prompt, allowedMentionHandles),
-  );
+  const answeredHandles = normalizeAgentHandles(
+    input.answersAgentHandle ? [input.answersAgentHandle] : [],
+  ).filter((handle) => allowedMentionHandles.has(handle));
+  const answersQuestion = answeredHandles.length > 0;
+  const explicitMentionedHandles = answersQuestion
+    ? answeredHandles
+    : normalizeAgentHandles(extractAtMentionHandles(input.prompt, allowedMentionHandles));
   let mentionedHandles = explicitMentionedHandles;
 
   const usesDefaultAssistantOnly =
@@ -159,8 +169,10 @@ export function resolvePromptAgentSelection(input: {
   const stickyCandidate = stickyCandidateRaw && allowedMentionHandles.has(stickyCandidateRaw)
     ? stickyCandidateRaw
     : null;
-  const explicitCustomMentions = explicitMentionedHandles.filter((handle) => handle !== defaultAssistantHandle);
-  const explicitAssistantMention = explicitMentionedHandles.some((handle) => handle === defaultAssistantHandle);
+  // Only a name in the prompt's own words says who the next one is for too.
+  const writtenMentions = answersQuestion ? [] : explicitMentionedHandles;
+  const explicitCustomMentions = writtenMentions.filter((handle) => handle !== defaultAssistantHandle);
+  const explicitAssistantMention = writtenMentions.some((handle) => handle === defaultAssistantHandle);
 
   let nextStickyMentionedAgent: string | null = stickyCandidate;
   if (explicitCustomMentions.length > 0) {
