@@ -249,7 +249,7 @@ async fn proxy_token_renewal_preserves_identity_and_rejects_inactive_leases() ->
 
             let initial = super::issue_proxy_envelope(
                 &config, &project_id, &runtime_id, Some(&run_id), Some(&credential_id),
-                Some(crate::auth::ProxyJobBinding { job_id, lease_attempt: 1, native_web_search: false, }),
+                Some(crate::auth::ProxyJobBinding { job_id, lease_attempt: 1, native_web_search: false, calls_models: true, }),
                 Some("renewal-test"), Some("Renewal Test"), Some("Inspect only the active project."),
             ).expect("initial lease proxy envelope");
             let mut initial_claims = proxy_claims(&initial)?;
@@ -470,7 +470,6 @@ async fn proxy_token_renewal_grants_managed_search_only_with_the_switch_on() -> 
             let app = super::router().with_state(build_test_state(pool.clone(), config));
             for (case, job, expected) in [
                 ("a managed chat turn", managed_job, switch),
-                ("a managed terminal command", terminal_job, false),
                 ("a person's own ChatGPT login", own_job, true),
                 ("a person's own API key", api_key_job, false),
             ] {
@@ -485,6 +484,10 @@ async fn proxy_token_renewal_grants_managed_search_only_with_the_switch_on() -> 
                 // The managed lane is the one the proxy knows by its run and no credential.
                 anyhow::ensure!(claims["run_id"] == json!(run_id.to_string()), "{case}");
             }
+            // A terminal command calls no model, so nothing is renewed for it.
+            let (status, response) = renew(&app, &terminal_job.to_string(), Some(&token), None).await?;
+            anyhow::ensure!(status == StatusCode::FORBIDDEN, "a terminal command, switch {switch}: {status}");
+            anyhow::ensure!(response.get("token").is_none(), "a terminal command got a proxy token");
         }
         Ok(())
     }

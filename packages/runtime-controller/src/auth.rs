@@ -5,7 +5,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use axum::{Json, Router};
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use jsonwebtoken::errors::ErrorKind as JwtErrorKind;
 use jsonwebtoken::{decode, decode_header, encode, Algorithm, EncodingKey, Header, Validation};
 use runtime_contracts::ProxyEnvelopePayload;
@@ -605,6 +605,10 @@ pub(crate) struct ProxyJobBinding {
     pub(crate) job_id: Uuid,
     pub(crate) lease_attempt: i32,
     pub(crate) native_web_search: bool,
+    /// Whether the job calls a model
+    /// (`dispatch::dispatch_requires_ai_access`). The token of one that does
+    /// not, a terminal command, has expired when it is minted.
+    pub(crate) calls_models: bool,
 }
 
 #[derive(Serialize)]
@@ -710,7 +714,14 @@ pub(crate) fn issue_proxy_envelope(
         .trim_end_matches('/');
 
     let issued_at = Utc::now();
-    let exp = issued_at + ChronoDuration::seconds(config.proxy_token_ttl_seconds);
+    // A runtime that registered with an envelope refuses a job without one of
+    // its own, so a job that calls no model gets one too, with a token no proxy
+    // accepts.
+    let exp = if job_binding.is_some_and(|binding| !binding.calls_models) {
+        DateTime::UNIX_EPOCH
+    } else {
+        issued_at + ChronoDuration::seconds(config.proxy_token_ttl_seconds)
+    };
 
     let claims = ProxyTokenClaims {
         // Only a job-bound token may carry search, and only on a lane the
@@ -1274,6 +1285,7 @@ mod tests {
                 job_id,
                 lease_attempt: 3,
                 native_web_search: false,
+                calls_models: true,
             })),
         );
         assert_eq!(bound["job_id"], json!(job_id.to_string()));
@@ -1289,6 +1301,41 @@ mod tests {
         assert_eq!(unbound["run_id"], json!(run_id.to_string()));
     }
 
+    /// A runtime refuses an envelope whose token and `expires_at` disagree, so
+    /// both name the same time.
+    #[test]
+    fn the_token_of_a_job_that_calls_no_model_has_expired() {
+        let mut config = base_app_config();
+        config.proxy_signing_secret = Some("proxy-secret".to_string());
+        let job_id = Uuid::new_v4();
+        for calls_models in [true, false] {
+            let envelope = issue_proxy_envelope(
+                &config,
+                &Uuid::new_v4(),
+                &Uuid::new_v4(),
+                Some(&Uuid::new_v4()),
+                None,
+                Some(ProxyJobBinding {
+                    job_id,
+                    lease_attempt: 1,
+                    native_web_search: false,
+                    calls_models,
+                }),
+                None,
+                None,
+                None,
+            )
+            .expect("proxy envelope");
+            let claims = proxy_token_claims(&config, &envelope.token);
+            assert_eq!(claims["job_id"], json!(job_id.to_string()));
+            let expires_at =
+                DateTime::parse_from_rfc3339(envelope.expires_at.as_deref().expect("expires_at"))
+                    .expect("RFC 3339 expires_at");
+            assert_eq!(claims["exp"], json!(expires_at.timestamp()));
+            assert_eq!(expires_at > Utc::now(), calls_models);
+        }
+    }
+
     #[test]
     fn native_search_claim_needs_a_job_grant_on_an_own_credential_or_the_managed_lane() {
         let mut config = base_app_config();
@@ -1301,6 +1348,7 @@ mod tests {
             job_id: Uuid::new_v4(),
             lease_attempt: 1,
             native_web_search: true,
+            calls_models: true,
         };
         let refused = ProxyJobBinding {
             native_web_search: false,

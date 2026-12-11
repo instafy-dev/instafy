@@ -1096,6 +1096,12 @@ async fn agent_lease_binds_only_platform_jobs() -> anyhow::Result<()> {
             let claims = claims_of(token)?;
             assert_eq!(claims["job_id"], json!(job_id.to_string()), "{case}");
             assert_eq!(claims["lease_attempt"], json!(1), "{case}");
+            // A terminal command calls no model: its token has expired.
+            assert_eq!(
+                claims["exp"].as_i64() > Some(Utc::now().timestamp()),
+                case == "BYO",
+                "{case}"
+            );
             assert_eq!(
                 recorded_hashes(&pool, job_id).await?,
                 Some(json!({})),
@@ -1332,6 +1338,7 @@ async fn verify_proxy_job_token_rejects_forged_expired_wrong_audience_and_unboun
                 job_id: platform_job,
                 lease_attempt: 2,
                 native_web_search: false,
+                calls_models: true,
             }),
             None,
             None,

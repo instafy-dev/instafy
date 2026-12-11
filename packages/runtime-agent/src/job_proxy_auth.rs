@@ -1209,6 +1209,28 @@ mod tests {
         assert!(auth.is_some() && guard.is_some());
     }
 
+    /// The controller signs a terminal command's token already expired. A runtime whose
+    /// registration has an envelope takes that job's as it is, and asks for no other: the command
+    /// presents it nowhere.
+    #[tokio::test]
+    async fn a_terminal_command_runs_with_the_expired_token_it_comes_with() {
+        let fixture = Fixture::new().await;
+        let mut registration = fixture.registration.clone();
+        registration.proxy = fixture.job.proxy.clone();
+        let mut job = fixture.job.clone();
+        job.intent = Some("terminal_command".into());
+        job.credential_id = None;
+        job.proxy = Some(envelope(
+            &job,
+            registration.runtime_id,
+            DateTime::UNIX_EPOCH,
+        ));
+        let (auth, guard) = for_job(fixture.auth.client.clone(), &registration, &job, None)
+            .expect("the command's envelope");
+        assert!(auth.is_some() && guard.is_some());
+        assert!(fixture.mock.requests.lock().unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn direct_request_scope_uses_the_renewed_grant_and_does_not_leak_to_other_jobs() {
         let fixture = Fixture::new().await;
