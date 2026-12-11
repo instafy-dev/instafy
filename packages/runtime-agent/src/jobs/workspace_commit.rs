@@ -2258,7 +2258,8 @@ async fn git_sync_answer(
     let text = response.text().await.unwrap_or_default();
     let answer = OriginSaveResponse::parse(&text);
     // A save's own answer always says how it went.
-    let answered = answer.git_sync_status.is_some() && (status.is_success() || answer.is_not_saved());
+    let answered =
+        answer.git_sync_status.is_some() && (status.is_success() || answer.is_not_saved());
     if !answered {
         info!(%status, "the origin has no answer for the save");
     }
@@ -4891,6 +4892,7 @@ mod tests {
             project_id,
             origin_id,
             format!("http://127.0.0.1:{origin_port}"),
+            || {},
         )
         .await;
         let controller = reqwest::Url::parse(&format!("http://{controller_address}/"))?;
@@ -4937,8 +4939,11 @@ mod tests {
     async fn save_a_page(
         origin: &RealOrigin,
     ) -> Result<(Duration, Vec<serde_json::Value>, Vec<String>, Vec<String>)> {
-        let mut checkpoint =
-            lane_checkpoint(&origin.controller, Some("workspace-token"), &origin.workspace);
+        let mut checkpoint = lane_checkpoint(
+            &origin.controller,
+            Some("workspace-token"),
+            &origin.workspace,
+        );
         checkpoint.project_id = origin.project_id;
         let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
         checkpoint.progress_sender = Some(sender);
@@ -4982,9 +4987,7 @@ mod tests {
             metadata["gitRev"] == git(&origin.remote, &["rev-parse", "main"]),
             "{metadata}"
         );
-        ensure!(
-            git(&origin.remote, &["show", "main:sites/tip/index.html"]) == "<p>Go early.</p>"
-        );
+        ensure!(git(&origin.remote, &["show", "main:sites/tip/index.html"]) == "<p>Go early.</p>");
         ensure!(
             statuses.last().map(String::as_str) == Some("Workspace sync complete."),
             "{statuses:?}"
@@ -5042,7 +5045,10 @@ mod tests {
                 "/git/sync",
                 post(|| async {
                     tokio::time::sleep(SLOW_MAIN).await;
-                    (AxumStatusCode::OK, r#"{"rev":"gitrev","gitSyncStatus":"published"}"#)
+                    (
+                        AxumStatusCode::OK,
+                        r#"{"rev":"gitrev","gitSyncStatus":"published"}"#,
+                    )
                 }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

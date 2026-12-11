@@ -492,9 +492,17 @@ mod tests {
     /// changes, never a path or a command.
     #[test]
     fn an_unfinished_save_names_what_the_person_made() {
-        let paths = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect::<Vec<_>>();
+        let paths = |paths: &[&str]| {
+            paths
+                .iter()
+                .map(|path| path.to_string())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
-            unfinished_save_line(&paths(&["sites/gdansk/index.html", "./sites/gdansk/data/plan.json"])),
+            unfinished_save_line(&paths(&[
+                "sites/gdansk/index.html",
+                "./sites/gdansk/data/plan.json"
+            ])),
             "Your page is ready; saving it to History didn't finish, and it will be saved with your next change."
         );
         assert_eq!(
