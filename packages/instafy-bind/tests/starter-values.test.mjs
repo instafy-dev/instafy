@@ -1655,12 +1655,62 @@ test("no page shows \"checked\" beside a value that says its page wasn't read: i
   // a value that only has the words stays a value, with its page
   assert.match(site.trust({ v: "Did not answer requests for comment", src: "News", url: "https://news.example/a", date: "2026-11-25", viewer: "server fetch" }).textContent,
     /^Did not answer requests for comment · checked 25 Nov( 2026)? on news\.example ↗$/);
+  // so does a value read on its page whose note says another page didn't answer, an estimate whose note says why it is
+  // one, and a timeline's leg: read in any note, the words drew a shop's price "Unknown" (a review of this check, Dec 11)
+  const shopPrice = { v: "EUR 399", src: "Shop", url: "https://shop.example/a", date: "2026-11-25", viewer: "server fetch", note: "the maker's page did not answer in time; this is the shop's price" };
+  assert.match(site.trust(shopPrice, { unknown: "Unknown" }).textContent, /^EUR 399 · checked 25 Nov( 2026)? on shop\.example ↗/);
+  assert.equal(site.shown(shopPrice), true);
+  assert.match(site.trust({ v: "about 3 weeks", est: true, url: "https://maker.example/a", note: "its page could not be read, so this is estimated" }).textContent, /^about 3 weeks · Estimate/);
+  assert.equal(site.valueText({ v: "25 min", note: "the planner did not answer, so this is the walking time" }), "25 min");
+  // the browser's words for a page that stopped it, as a value or the note of a fact with no value: never "checked"
+  const read = { src: "WIRED", url: "https://www.wired.com/review/x", date: "2026-11-25", viewer: "shared browser" };
+  for (const fact of [{ v: "The page asks automated browsers not to read it", ...read }, { note: "WIRED's review page asked to sign in", ...read }, { v: "Not checked", ...read }]) {
+    assert.doesNotMatch(site.trust(fact, { unknown: "Unknown" }).textContent, /checked \d|seen \d|Not found/, JSON.stringify(fact));
+  }
   // the check reads the words as the page draws them
-  for (const words of ["Not read", "Not read: page did not answer in time", "its page couldn't be read", "robots.txt refused the reader", "maker.example did not answer",
-    "Did not answer requests for comment", "Returns refused after 30 days", "Not readable in direct sun", "Up to 3 weeks"]) {
-    for (const fact of [{ v: words, src: "Site", url: "https://site.example/a" }, { note: words }]) {
+  const stops = ["asked to sign in", "showed a check that a person is browsing", "is behind a paywall", "couldn't be read", "asks automated browsers not to read it",
+    "was a file to download", "showed private details, so Octo stopped there", "is on a site Octo only links to", "wasn't at the address Octo tried",
+    "couldn't be reached", "didn't answer in time", "was covered by a cookie notice or dialog the browser couldn't close"].map((words) => `The page ${words}`);
+  for (const words of ["Not read", "Not read: page did not answer in time", "Not checked", "its page couldn't be read", "robots.txt refused the reader", "maker.example did not answer",
+    "Refused by robots.txt", "The site refused the read (HTTP 403)", "The Verge timed out", ...stops,
+    "Did not answer requests for comment", "Returns refused after 30 days", "Not readable in direct sun", "Up to 3 weeks", "Refused entry for dogs",
+    "Refused without a charger in the box", "Site refused planning permission in 2024", "Staff refused the request for late checkout",
+    "Support at help.maker.com did not answer", "It cannot be read in bright sun, reviewers say", "Customer support did not answer in time", "Not read-only"]) {
+    for (const fact of [{ v: words, src: "Site", url: "https://site.example/a" }, { note: words }, { v: "25 min", note: words }, { v: "—", note: words, ...read }]) {
       assert.equal(site.unread(fact), saysUnread(fact), `check and page agree: ${JSON.stringify(fact)}`);
     }
+  }
+});
+
+// A comparison whose cells were read hold words a page that wasn't read would say ("Refused without a charger in the
+// box"), or notes that another page wasn't ("the maker's page did not answer in time; this is the shop's price"): each
+// is a value, drawn with its page, counted, and the line under the title still names the cheapest (a review of this
+// check, Dec 11: read in any value or note, the words drew them "Unknown" and the line went).
+test("compare: a value read on its page stays a value, whatever words it holds or its note says of another page", async () => {
+  const at = (v, extra = {}) => ({ v, src: "Shop", url: "https://shop.example/a", date: "2026-11-25", viewer: "server fetch", ...extra });
+  const data = {
+    title: "Two tablets",
+    sort: [{ key: "price", label: "Price, low to high", dir: "asc" }],
+    columns: [{ key: "price", label: "Price", type: "price" }, { key: "box", label: "In the box", type: "text" }],
+    items: [
+      { ref: "tablet:a", name: "Tablet A", facts: { price: at("EUR 399", { note: "the maker's page did not answer in time; this is the shop's price" }), box: at("Refused without a charger in the box") } },
+      { ref: "tablet:b", name: "Tablet B", facts: { price: at("EUR 449"), box: at("Site refused planning permission in 2024") } },
+    ],
+  };
+  for (const width of [1280, 390]) {
+    const { document } = await draw("compare", data, { width });
+    assert.equal(document.getElementById("lede").textContent, "Lowest price: Tablet A", `${width}px`);
+    const a = rowText(document, "tablet:a");
+    assert.match(a, /EUR 399/, `${width}px: ${a}`);
+    assert.doesNotMatch(a, /Unknown/, `${width}px: ${a}`);
+    if (width === 1280) assert.match(a, /Refused without a charger in the box/, a);
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "compare-look-alikes-"));
+  try {
+    fs.writeFileSync(path.join(dir, "data.json"), JSON.stringify(data));
+    assert.equal(shownLine(dir), "The page shows 4 of 4 values: Price 2 of 2, In the box 2 of 2.");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

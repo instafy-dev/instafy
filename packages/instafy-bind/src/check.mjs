@@ -225,26 +225,61 @@ function everyString(value, out = []) {
   return out;
 }
 
-/** A value or a note that says its page wasn't read, in the reader's and the browser's own words: "Not read", a page
- *  or a site that "did not answer", "could not be read" or "refused" (robots.txt, the reader). Such a fact is no value
- *  but a note, as site.js reads it (site.unread): it counts as none, cites no page, and the page never draws "checked"
- *  or "seen" for it, whatever its source, day or reader say. A comparison's Details said "WIRED review · Not read ·
- *  checked 25 Nov on wired.com ↗" of a review whose page the reader was refused (a local test, Nov 25). The words name
- *  a page as what wasn't read, so a value that only has them ("did not answer requests for comment", "refused entry
- *  for dogs") stays a value. They are English only: a backstop for the page skill's rule, that a value whose page
- *  wasn't read is only its "url" (where to check) and a "note". */
-export const UNREAD = new RegExp([
-  "^\\s*(?:not read|refused)\\b",
-  "\\b(?:page|site|review|article|server|robots(?:\\.txt)?|reader)s?\\s+(?:was |were )?(?:not read|refused)\\b",
-  "\\b(?:was|were)(?: not|n['’]t) read\\b",
-  "\\b(?:page|site|review|article|it)s?\\s+(?:could|can)(?:not| not|n['’]t) be read\\b",
-  "\\b(?:page|site|server|[\\w-]+(?:\\.[\\w-]+)+)s?\\s+(?:did|does)(?: not|n['’]t) answer\\b",
-  "\\bdid(?: not|n['’]t) answer in time\\b",
-  "\\brefused\\s+(?:the\\s+)?(?:read|reader|request)\\b",
-].join("|"), "i");
-/** Does this fact (not a check's record) say its page wasn't read, in its value or its note (UNREAD)? */
-export const saysUnread = (fact) => !!fact && typeof fact === "object" && !(fact.prov && fact.type)
-  && [fact.v, fact.note].some((text) => text != null && typeof text !== "object" && UNREAD.test(String(text)));
+/** Words that say a fact's page wasn't read: the browser's own for a page that stopped it (runtime-agent
+ *  `browser_hand_back` STOP_WORDS: "The page didn't answer in time", "… asked to sign in", "… couldn't be read"), the
+ *  reader's ("maker.example did not answer", "Not read: …", "robots.txt disallows …"), and "Not checked". Such a fact
+ *  is no value but a note, as site.js reads it (site.unread): it counts as none, cites no page, and the page never
+ *  draws "checked" or "seen" for it, whatever its source, day or reader say. A comparison's Details said "WIRED review ·
+ *  Not read · checked 25 Nov on wired.com ↗" of a review whose page the reader was refused (a local test, Nov 25).
+ *  A value is read so only when it is those words and nothing else (UNREAD_VALUE), never one that begins with or holds
+ *  them ("Refused entry for dogs", "Did not answer requests for comment", "It cannot be read in bright sun"), and a note
+ *  only when its fact has no value of its own (UNREAD_NOTE): a shop's price read on its page, noted "the maker's page
+ *  did not answer in time", is that price. Read in any note, the words drew a shop's price "Unknown", and a review's
+ *  "Refused without a charger in the box" a note (a review of this check, Dec 11). English only: a backstop for the
+ *  page skill's rule, that a value whose page wasn't read is only its "url" (where to check) and a "note". site.js
+ *  holds the same words. */
+/** What wasn't read: a page, a site or what one holds, named or not ("the page", "WIRED's review page",
+ *  "maker.example"), never a person or a thing a value is about ("Staff", "Customer support"). */
+const UNREAD_SUBJECT = "(?:(?:the|its|this|that|their|one)\\s+)?(?:(?!(?:at|on|from|by|for|of|in|to|with|and|or)\\s)[\\w'’-]+\\s+){0,3}?"
+  + "(?:page|site|website|article|review|server|planner|[\\w-]+(?:\\.[\\w-]+)*\\.[a-z]{2,})s?";
+/** How it wasn't read. */
+const UNREAD_HOW = "(?:" + [
+  "(?:was|were|is|are)(?: not|n['’]t) (?:read|opened)",
+  "(?:could|can)(?:not| not|n['’]t) be (?:read|reached|opened|loaded)",
+  "(?:did|does)(?: not|n['’]t) (?:answer|respond|load)(?: in time)?",
+  "timed out",
+  "(?:was |were )?(?:refused|blocked|disallowed)(?: by (?:the )?(?:robots\\.txt|reader|browser))?",
+  "refused (?:the )?(?:read|reader|browser|request)",
+  "(?:asked|asks) (?:to sign in|automated browsers not to read it)",
+  "(?:is|was) behind a paywall",
+  "showed a check that a person is browsing",
+  "(?:is|was) a file to download",
+  "showed private details(?:, so octo stopped there)?",
+  "(?:is|was) on a site octo only links to",
+  "(?:is|was)(?: not|n['’]t) at the address octo tried",
+  "(?:is|was) covered by a (?:cookie )?(?:notice|dialog)(?: or dialog)?(?: the browser couldn['’]t close)?",
+].join("|") + ")";
+const UNREAD_BY = "(?:refused|blocked|disallowed) by (?:the )?(?:robots\\.txt|reader|browser)";
+const UNREAD_NOT = "not (?:yet )?(?:read|checked)(?: yet)?";
+/** Why, after "Not read" or "Refused by robots.txt": "Not read: page did not answer in time", "Not read (robots.txt)". */
+const UNREAD_WHY = "(?:(?:\\s*[:·(,;]|\\s+[-–—]).*)?";
+/** A value that is only words that say its page wasn't read, with why in brackets ("The site refused the read (HTTP
+ *  403)"). */
+export const UNREAD_VALUE = new RegExp(`^\\s*(?:${UNREAD_NOT}${UNREAD_WHY}|${UNREAD_BY}${UNREAD_WHY}`
+  + `|robots\\.txt (?:refused|refuses|disallows|blocked|blocks)\\b.*|${UNREAD_SUBJECT}\\s+${UNREAD_HOW}(?:\\s*\\([^)]*\\))?)\\s*[.!]?\\s*$`, "i");
+/** A note that says its fact's page wasn't read: the words anywhere in it. */
+export const UNREAD_NOTE = new RegExp([`\\b${UNREAD_NOT}\\b`, `\\b${UNREAD_BY}`, "\\brobots\\.txt\\b",
+  `\\b${UNREAD_SUBJECT}\\s+${UNREAD_HOW}(?![\\w'’-])`, "\\bdid(?: not|n['’]t) answer in time\\b", "\\btimed out\\b"].join("|"), "i");
+/** Does this fact say its page wasn't read: its value, when it has one, else its note (UNREAD_VALUE, UNREAD_NOTE)? Never
+ *  a check's record, read by its status, nor a row or a page (an object that holds others): a row whose note said its
+ *  maker's page did not answer hid its facts, read on a shop's page, from the check (a review of this check, Dec 11). */
+export const saysUnread = (fact) => {
+  if (!fact || typeof fact !== "object" || Array.isArray(fact) || (fact.prov && fact.type)) return false;
+  if (Object.values(fact).some((value) => value && typeof value === "object")) return false;
+  const value = fact.v == null ? "" : String(fact.v).trim();
+  if (value && !NO_VALUE.test(value)) return UNREAD_VALUE.test(value);
+  return !fact.est && fact.note != null && UNREAD_NOTE.test(String(fact.note));
+};
 
 /** A fact that says how its page was read, as site.js reads one: an https page and a "viewer" that names its reader,
  *  never a search, and no words that say its page wasn't read. Only for such a fact do site.trust and site.cite write
@@ -996,8 +1031,7 @@ const ORDINALS = ["sixth", "seventh", "eighth", "ninth", "tenth"];
 /** The values of a site's page of options, and where its rows come from: problems to fix before the card, and notes
  *  for the reply or on what the page already says. On any page, a note names each value that doesn't say how it was
  *  read (unsaidReaders). With them, for the line under a reply that changed the page (personLine): the labels of the
- *  columns the page never draws (`undrawn`), how many values it shows as "<value>, not checked" for want of a source
- *  (`unsourced`), and the rows that say nowhere where they come from (`uncited`). */
+ *  columns the page never draws (`undrawn`). */
 export function checkValues(dir) {
   const root = path.resolve(dir);
   const problems = [];
@@ -1024,7 +1058,6 @@ export function checkValues(dir) {
   if (typeof data.lede === "string" && data.lede.trim() && OWN_LEDE.test(app)) {
     notes.push(`data.json's "lede" is not drawn: the line under a comparison's title comes from its sorts and cells. Say in the reply what it says.`);
   }
-  let unsourced = 0;
   for (const cell of optionCells(data)) {
     const { fact } = cell;
     const where = `${cell.item} · ${cell.label}`;
@@ -1040,10 +1073,8 @@ export function checkValues(dir) {
     const lacks = [!fact.src && '"src"', !httpsUrl(fact.url) && '"url" (the page)', !fact.date && !fact.asof && '"date" (the day)'].filter(Boolean);
     const list = lacks.length > 1 ? `${lacks.slice(0, -1).join(", ")} or ${lacks[lacks.length - 1]}` : lacks[0];
     if (lacks.length) problems.push(`${where}: "${valueOf(fact)}" has no ${list}: add the page that gives this value and the day you read it, and its reader in "viewer" ("server fetch", "shared browser" or "personal browser"). When no page gives it (such as a count of what you found, with none found), leave out "v" and say why in "note".${fact.src ? "" : " Without a source the page shows it as not checked."}`);
-    if (!fact.src) unsourced += 1;
   }
-  const uncited = uncitedRows(data);
-  for (const row of uncited) problems.push(row.problem);
+  for (const row of uncitedRows(data)) problems.push(row.problem);
   const undrawn = COMPARE_APP.test(app) ? pastFiveColumns(data) : [];
   undrawn.forEach((label, i) => {
     problems.push(`${label} is a ${ORDINALS[i] ?? `${i + 6}th`} column, which the page never draws (a comparison shows five): put it in each item's Details ("more": [{"label": ${JSON.stringify(label)}, "fact": {…}}]) or in place of a column.`);
@@ -1090,7 +1121,7 @@ export function checkValues(dir) {
   if (numbers.length) {
     problems.push(`the sort: no "sort" entry is by a column that reads as a number, so nothing is said under the title. Of the columns that do (${listed(numbers)}), add an entry, with "dir", for each that is an amount the person compares by (a price, a weight, a size): once every row shows its value, the page names the option it puts first under its title ("Lowest price: Option B"), and under 5 options no row moves. A number in a name (a chip, a model, a version) is no amount: if no column is one, add none, and nothing is said there.`);
   }
-  return { checked: true, problems, notes, undrawn, unsourced, uncited: uncited.map((row) => row.item) };
+  return { checked: true, problems, notes, undrawn };
 }
 
 /** Does the compare starter draw a value in this cell (app.js valueOf and cell, site.trust)? A fact with its page or
@@ -1314,27 +1345,23 @@ export function cardWaits(dir, { summary = null } = {}) {
   return typed.length ? { typed, lines: [...typedLines(typed), `next: ${TYPED_NEXT}`] } : null;
 }
 
-/** The line under a reply that changed the page, when the page's check fails (--json: for_the_person): what the page
- *  doesn't show or what holds it, in plain words and the page's own (its title, an item's name, a column's label), for
- *  the person, who never reads the check. A reply said "Added the one-year limited warranty to each tablet's
- *  comparison" over a page that never drew that sixth column, and another replied over a check that listed values with
- *  no page (local tests, Nov 25): the runtime puts this line under such a reply (runtime-agent `jobs::page_cards`), as
- *  it does for a page that isn't ready to open. One failure, the first the person would notice: a page that can't
- *  open, items it doesn't show, columns it never draws, values it marks "not checked" for want of a source, a typed
- *  "checked <date>", rows that say nowhere where they come from, source lines that link no page; else that something
- *  on it still has to be fixed. */
-function personLine(dir, { missing, outside, typed, unlinked, values, drawn }) {
+/** The line under a reply that changed the page, when its check fails for something the page doesn't show (--json:
+ *  for_the_person), in plain words and the page's own (its title, an item's name, a column's label), for the person,
+ *  who never reads the check. A reply said "Added the one-year limited warranty to each tablet's comparison" over a
+ *  page that never drew that sixth column (a local test, Nov 25): the runtime puts this line under such a reply
+ *  (runtime-agent `jobs::page_cards`), as it does for a page that isn't ready to open. One failure, the first the
+ *  person would notice: a page that can't open, items it doesn't show, columns it never draws. Nothing for a failure
+ *  the person can't see on the page (a sort entry, a source line, a value's source or reader, a typed "checked
+ *  <date>"): the build's to fix, and a line about it under every later reply said only that something "still has to
+ *  be fixed", or "not checked" of values a page made before drew "Unknown" (a review of this check, Dec 11). */
+function personLine(dir, { missing, outside, values, drawn }) {
   const title = `“${cardTitle(dir)}”`;
   const few = (names) => (names.length > 5 ? `${names.slice(0, 5).join(", ")} and ${names.length - 5} more` : listed(names));
   const absent = [...missing, ...(drawn ? drawn.missing.map((m) => m.item) : [])];
   if (outside.length) return `${title} can't open as it is: it uses files from outside its own folder.`;
   if (absent.length) return `${title} doesn't show ${few(absent)}.`;
   if (values.undrawn?.length) return `${title} doesn't show ${few(values.undrawn)}: a comparison page shows five columns.`;
-  if (values.unsourced) return `${title} says "not checked" beside ${values.unsourced === 1 ? "one value: no page read gives it" : `${values.unsourced} values: no page read gives them`}.`;
-  if (typed.length) return `A line on ${title} says "checked" or "seen" with a date, which has to be fixed first.`;
-  if (values.uncited?.length) return `${title} doesn't say where ${few(values.uncited)} ${values.uncited.length === 1 ? "comes" : "come"} from.`;
-  if (unlinked.length) return `${unlinked.length === 1 ? "A source line" : `${unlinked.length} source lines`} on ${title} ${unlinked.length === 1 ? "links" : "link"} no page.`;
-  return `Something on ${title} still has to be fixed.`;
+  return null;
 }
 
 /** The CLI's lines and exit code: 0 every item shown and every value fine, 1 an item missing, a value to fix, a source
@@ -1352,8 +1379,9 @@ function personLine(dir, { missing, outside, typed, unlinked, values, drawn }) {
  *  string) is looked for on the page as drawn, in the same step: a new page's card is posted first, as a passing check
  *  posts it, and `look` runs the page check on the port it is served on (that card's, else `served`'s: a preview that
  *  already shows it). Each line that sets HTML from a string is named, with how to draw it instead, and never fails
- *  the page. A failing check's --json answer has one line for the person too (`for_the_person`, personLine), and with
- *  `filesOnly` the check reads the files alone: no card, and no page as drawn (the runtime's check after a turn). */
+ *  the page. A check that fails for something the page doesn't show has one line for the person too in its --json answer
+ *  (`for_the_person`, personLine), and with `filesOnly` the check reads the files alone: no card, and no page as drawn
+ *  (the runtime's check after a turn). */
 export function checkReport(dir, expect, { json = false, card = null, post = null, look = null, served = null, filesOnly = false } = {}) {
   const { starter, ...result } = checkSite(dir, expect);
   const values = checkValues(dir);
@@ -1370,7 +1398,8 @@ export function checkReport(dir, expect, { json = false, card = null, post = nul
   if (!result.items.length && !values.problems.length && !unlinked.length && !typed.length) {
     const message = 'nothing to check: pass --expect "<item>,<item>" (each item the request named) or put "expect": [...] in data.json';
     const exit = fix ? 1 : 2;
-    const person = fix ? { for_the_person: personLine(dir, { ...result, values }) } : {};
+    const line = fix ? personLine(dir, { ...result, values }) : null;
+    const person = line ? { for_the_person: line } : {};
     if (json) return { exit, lines: [JSON.stringify({ ok: false, error: message, values, markup, ...(fix ? { outside, init: fix.init } : {}), ...(next ? { next } : {}), ...person, ...replyKey })] };
     return { exit, lines: [...(fix ? fix.lines : []), message, ...values.notes.map((n) => `NOTE: ${n}`), ...markupNotes, ...nextLines, ...replyLines] };
   }
@@ -1387,7 +1416,8 @@ export function checkReport(dir, expect, { json = false, card = null, post = nul
   if (json) {
     const step = posted ? { card: { posted: posted.ok, command: posted.command, ...(posted.ok ? { answer: answerOf(posted.output) } : { error: posted.error }) }, ...(posted.ok ? {} : { next: `post its card: ${posted.command}` }) } : next ? { next } : {};
     const page = drawn ? { drawn } : unknown.length && !failing ? { drawn: { port, error: unseen ?? "nothing serves the page" } } : {};
-    const person = exit === 1 ? { for_the_person: personLine(dir, { ...result, values, drawn }) } : {};
+    const line = exit === 1 ? personLine(dir, { ...result, values, drawn }) : null;
+    const person = line ? { for_the_person: line } : {};
     return { exit, lines: [JSON.stringify({ ok: exit === 0, ...result, values, ...(fix ? { init: fix.init } : {}), ...page, ...step, ...person, ...replyKey })] };
   }
   const lines = [...(fix ? fix.lines : [])];

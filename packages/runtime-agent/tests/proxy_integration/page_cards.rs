@@ -25,8 +25,8 @@
 //! Each page a turn changed is then checked (`instafy bind check <folder> --json --files-only`),
 //! reading its files only, with no credential at all; a check that fails puts its line for the
 //! person under the reply (a reply said a warranty was added to a comparison that never drew it,
-//! a local test, Nov 25). Another chat's page, a stopped turn and a turn that only answers get no
-//! check.
+//! a local test, Nov 25). Another chat's page, a stopped turn, a turn that only answers and one
+//! that declines (which posts nothing) get no check.
 
 use super::*;
 use axum::routing::get;
@@ -85,6 +85,10 @@ const BORROWS_REPLY: &str = "Created a comparison page of the Porto hotels.";
 /// The runtime's line under the reply of a turn whose page loads files from outside its folder.
 const NOT_READY: &str =
     "The new page isn't ready to open: it uses files from outside its own folder.";
+/// A turn that may decline (a group's turn the controller leaves to Octo), which changes the
+/// day-trip page, whose check fails, and declines.
+const QUIET: &str = "Refresh the ferry times on the day-trip page, and say nothing if none changed.";
+const QUIET_TITLE: &str = "A day in Aveiro, refreshed";
 const RETRIED_BORROWS: &str = "Make a page of the Porto bakeries, like the laptop comparison.";
 const RETRIED_BORROWS_PAGE: &str = "sites/porto-bakeries";
 const RETRIED_BORROWS_REPLY: &str = "Created a comparison page of the Porto bakeries.";
@@ -211,6 +215,13 @@ async fn provider_request(Json(body): Json<Value>) -> axum::response::Response {
                 "Porto bakeries",
                 THEIR_PAGE,
             ))
+        };
+    }
+    if asks(QUIET) {
+        return if ran {
+            response(message("NO_RESPONSE"))
+        } else {
+            response(write_page(EARLIER_PAGE, QUIET_TITLE))
         };
     }
     let (page, reply) = if asks(MADE) {
@@ -864,6 +875,24 @@ printf '{{"posted":true,"title":"%s","command":"instafy preview open","answer":{
         .map(|row| &row["folder"])
         .collect();
     assert_eq!(folders, vec![&json!(THEIR_PAGE)], "{rows}");
+
+    // A turn that may decline changed the day-trip page, whose check fails, and declined: the
+    // decline stays bare, which posts nothing, and the check never runs. With the check's line
+    // under it, the controller would post "NO_RESPONSE" and the line.
+    let checks = checked().len();
+    let (mut job, _) = turn(QUIET)?;
+    job.payload["metadata"]["groupParticipation"] = json!({
+        "enforcedBy": "runtime-controller",
+        "decision": "agent_evaluation",
+    });
+    let quiet = run(job, None).await.context("the quiet turn failed")?;
+    assert!(
+        fs::read_to_string(workspace.join(EARLIER_PAGE).join("index.html"))?
+            .contains(QUIET_TITLE),
+        "the quiet turn changed the day-trip page"
+    );
+    assert_eq!(quiet.summary, "NO_RESPONSE");
+    assert_eq!(checked().len(), checks, "{:#?}", checked());
 
     drop(settings);
     drop(proxy_guard);

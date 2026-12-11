@@ -356,6 +356,16 @@ fn append_nothing_changed(summary: &mut String) {
     }
 }
 
+/// Whether a reply says something to the person, so the check of the pages its turn changed may
+/// put a line under it (`page_cards::check_changed_pages`): not empty, which is no reply (the
+/// building turn answers), and no decline ([`participation_decline_sentinel`]), which posts
+/// nothing. The controller keeps only a bare decline quiet: with a line under it, a group's turn
+/// or an automation that stays quiet when there is nothing new would post "NO_RESPONSE" and the
+/// line for a page it changed. Neither runs the check.
+fn reply_says_something(summary: &str) -> bool {
+    !summary.trim().is_empty() && !participation_decline_sentinel(summary)
+}
+
 /// The last line a reply that changed nothing was once asked to end with. A
 /// thread started before that ask was dropped still holds it, and a later turn
 /// there can keep adding the line: it leaves the reply before anyone reads it,
@@ -11482,7 +11492,7 @@ impl JobProcessor {
                 self.picture_sender(),
             );
             // A page the turn left without its card gets it now, before the reply.
-            let mut retry_unopened_pages = page_cards::post_missing_cards(
+            let retry_unopened_pages = page_cards::post_missing_cards(
                 &workspace_dir,
                 &project_id,
                 read_only_workspace,
@@ -11493,20 +11503,6 @@ impl JobProcessor {
                 cancel_signal.as_ref(),
             )
             .await;
-            // A page it changed whose check fails: the check's own line for the person.
-            retry_unopened_pages.extend(
-                page_cards::check_changed_pages(
-                    &workspace_dir,
-                    read_only_workspace,
-                    retry_picture_files
-                        .as_deref()
-                        .unwrap_or(&retry_outcome.files),
-                    &[&output.events, &retry_output.events],
-                    &held_pages,
-                    cancel_signal.as_ref(),
-                )
-                .await,
-            );
 
             if read_only_workspace
                 && (retry_reported_files_len > 0 || !retry_read_only_changed_paths.is_empty())
@@ -11600,10 +11596,28 @@ impl JobProcessor {
                 // An empty reply is no reply: the building turn answers.
                 retry_outcome.summary.clear();
             }
+            // A page it changed whose check fails: the check's own line for the person, under a
+            // reply that says something to them.
+            let retry_failing_pages = if reply_says_something(&retry_outcome.summary) {
+                page_cards::check_changed_pages(
+                    &workspace_dir,
+                    read_only_workspace,
+                    retry_picture_files
+                        .as_deref()
+                        .unwrap_or(&retry_outcome.files),
+                    &[&output.events, &retry_output.events],
+                    &held_pages,
+                    cancel_signal.as_ref(),
+                )
+                .await
+            } else {
+                Vec::new()
+            };
             // The page another chat made that it didn't change, a page it made that nobody can
             // open, and a page it changed whose check fails, each on a line of its own.
             held_pages.reply(&mut retry_outcome.summary, &retry_outcome.files);
             save_report::append_not_saved(&mut retry_outcome.summary, &retry_unopened_pages);
+            save_report::append_not_saved(&mut retry_outcome.summary, &retry_failing_pages);
             save_report::append_not_saved(&mut retry_outcome.summary, &retry_not_saved);
             // As after a first attempt: a step its browser part didn't take ends the build's reply
             // in the runtime's one line.
@@ -11863,7 +11877,7 @@ impl JobProcessor {
             self.picture_sender(),
         );
         // A page the turn left without its card gets it now, before the reply.
-        let mut unopened_pages = page_cards::post_missing_cards(
+        let unopened_pages = page_cards::post_missing_cards(
             &workspace_dir,
             &project_id,
             read_only_workspace,
@@ -11872,18 +11886,6 @@ impl JobProcessor {
             cancel_signal.as_ref(),
         )
         .await;
-        // A page it changed whose check fails: the check's own line for the person.
-        unopened_pages.extend(
-            page_cards::check_changed_pages(
-                &workspace_dir,
-                read_only_workspace,
-                picture_files.as_deref().unwrap_or(&outcome.files),
-                &[&output.events],
-                &held_pages,
-                cancel_signal.as_ref(),
-            )
-            .await,
-        );
 
         if read_only_workspace && (reported_files_len > 0 || !read_only_changed_paths.is_empty()) {
             artifacts.push(build_read_only_write_blocked_artifact(
@@ -11905,10 +11907,26 @@ impl JobProcessor {
             // An empty reply is no reply: the building turn answers.
             outcome.summary.clear();
         }
+        // A page it changed whose check fails: the check's own line for the person, under a reply
+        // that says something to them.
+        let failing_pages = if reply_says_something(&outcome.summary) {
+            page_cards::check_changed_pages(
+                &workspace_dir,
+                read_only_workspace,
+                picture_files.as_deref().unwrap_or(&outcome.files),
+                &[&output.events],
+                &held_pages,
+                cancel_signal.as_ref(),
+            )
+            .await
+        } else {
+            Vec::new()
+        };
         // The page another chat made that it didn't change, a page it made that nobody can open,
         // and a page it changed whose check fails, each on a line of its own.
         held_pages.reply(&mut outcome.summary, &outcome.files);
         save_report::append_not_saved(&mut outcome.summary, &unopened_pages);
+        save_report::append_not_saved(&mut outcome.summary, &failing_pages);
         save_report::append_not_saved(&mut outcome.summary, &not_saved);
         // A change read as required that this chat can't make: its answer stands, with the
         // runtime's line under it, as after a recovery pass that changed nothing.
@@ -34109,6 +34127,31 @@ mod tests {
             let mut summary = decline.to_string();
             append_nothing_changed(&mut summary);
             assert_eq!(summary, decline);
+        }
+    }
+
+    /// The check of the pages a turn changed runs, and puts its line, only under a reply that
+    /// says something to the person: a decline posts nothing, and with the check's line under
+    /// it a group's turn or a quiet automation that changed a page would post "NO_RESPONSE" and
+    /// the line (the controller keeps only a bare decline quiet); an empty reply is no reply.
+    #[test]
+    fn a_pages_check_goes_only_under_a_reply_that_says_something() {
+        for quiet in [
+            "",
+            " \n",
+            "NO_RESPONSE",
+            " NO_RESPONSE\n",
+            "`NO_RESPONSE`",
+            "```\nNO_RESPONSE\n```",
+            "```text\nNO_RESPONSE\n```",
+        ] {
+            assert!(!reply_says_something(quiet), "{quiet:?}");
+        }
+        for said in [
+            "I added the warranty to each tablet.",
+            "NO_RESPONSE\nActually, one more thing.",
+        ] {
+            assert!(reply_says_something(said), "{said:?}");
         }
     }
 

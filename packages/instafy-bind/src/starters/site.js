@@ -20,9 +20,10 @@
  *   gave (what the search provider wrote, not a page that was read): it reads
  *   "from a web search, 17 Oct · maker.com ↗" (the day of the search; a source's own date follows its page:
  *   "maker.com ↗, 5 Oct"), never "checked" or "seen", and no filter or sort counts it as read. A value that only says
- *   nothing is known ("—", "n/a", "?", "unknown") is no value, and so is one whose words say its page wasn't read
- *   ("Not read", "did not answer", "could not be read", "refused"): its words are a note, and it is never "checked" or
- *   "seen" (site.unread, site.asNote). A value with no source reads "<value>, not checked".
+ *   nothing is known ("—", "n/a", "?", "unknown") is no value, and so is one that is only words that say its page
+ *   wasn't read ("Not read", "The page didn't answer in time", "Refused by robots.txt"), or a note in such words with no
+ *   value: its words are a note, and it is never "checked" or "seen" (site.unread, site.asNote). A value with no
+ *   source reads "<value>, not checked".
  *   site.trust(fact | record, opts) draws the one trust line: "checked 17 Oct on maker.com ↗", "at Store ↗ · checked
  *   4 min ago", "Estimate", "Price not checked" (nobody checked it), "Not found · checked 16 Oct on maker.com ↗" (a
  *   fact with a source and no value: the source was read and the value not found on it); in a table of options a value nobody
@@ -227,26 +228,48 @@
   function isRecord(x) { return !!(x && typeof x === "object" && x.prov && x.type); }
   /** A value that only says nothing is known: blank, dashes, "?", "n/a", "unknown", "TBD". */
   var NO_VALUE = /^(?:[\s\-\u2010-\u2015?.\u00b7\u2026/]*|n\s*\/\s*a|unknown|tb[ad])$/i;
-  /** Words that say a fact's page wasn't read, the reader's and the browser's own: "Not read", a page or a site that
-   * "did not answer", "could not be read" or "refused" (robots.txt, the reader). They name a page as what wasn't read,
-   * so a value that only has them ("did not answer requests for comment") stays a value. `instafy bind check` reads them
-   * the same way (UNREAD). */
-  var UNREAD = new RegExp([
-    "^\\s*(?:not read|refused)\\b",
-    "\\b(?:page|site|review|article|server|robots(?:\\.txt)?|reader)s?\\s+(?:was |were )?(?:not read|refused)\\b",
-    "\\b(?:was|were)(?: not|n['\u2019]t) read\\b",
-    "\\b(?:page|site|review|article|it)s?\\s+(?:could|can)(?:not| not|n['\u2019]t) be read\\b",
-    "\\b(?:page|site|server|[\\w-]+(?:\\.[\\w-]+)+)s?\\s+(?:did|does)(?: not|n['\u2019]t) answer\\b",
-    "\\bdid(?: not|n['\u2019]t) answer in time\\b",
-    "\\brefused\\s+(?:the\\s+)?(?:read|reader|request)\\b"
-  ].join("|"), "i");
-  /** A fact (not a check's record) whose value or note says its page wasn't read (UNREAD): no value but a note, so it
-   * counts as none and is never "checked" or "seen", whatever its source, day or reader say. A comparison's Details
-   * said "WIRED review \u00b7 Not read \u00b7 checked 25 Nov on wired.com \u2197" of a review whose page the reader was refused (a
-   * local test, Nov 25). */
+  /** Words that say a fact's page wasn't read: the browser's own for a page that stopped it ("The page didn't answer in
+   * time", "\u2026 asked to sign in", "\u2026 couldn't be read"), the reader's ("maker.example did not answer", "Not read:
+   * \u2026", "robots.txt disallows \u2026") and "Not checked". A value is read so only when it is those words and nothing else
+   * (UNREAD_VALUE), never one that begins with or holds them ("Refused entry for dogs", "Did not answer requests for
+   * comment"), and a note only when its fact has no value of its own (UNREAD_NOTE): a shop's price read on its page,
+   * noted "the maker's page did not answer in time", is that price. `instafy bind check` reads them the same way. */
+  var UNREAD_SUBJECT = "(?:(?:the|its|this|that|their|one)\\s+)?(?:(?!(?:at|on|from|by|for|of|in|to|with|and|or)\\s)[\\w'\u2019-]+\\s+){0,3}?" +
+    "(?:page|site|website|article|review|server|planner|[\\w-]+(?:\\.[\\w-]+)*\\.[a-z]{2,})s?";
+  var UNREAD_HOW = "(?:" + [
+    "(?:was|were|is|are)(?: not|n['\u2019]t) (?:read|opened)",
+    "(?:could|can)(?:not| not|n['\u2019]t) be (?:read|reached|opened|loaded)",
+    "(?:did|does)(?: not|n['\u2019]t) (?:answer|respond|load)(?: in time)?",
+    "timed out",
+    "(?:was |were )?(?:refused|blocked|disallowed)(?: by (?:the )?(?:robots\\.txt|reader|browser))?",
+    "refused (?:the )?(?:read|reader|browser|request)",
+    "(?:asked|asks) (?:to sign in|automated browsers not to read it)",
+    "(?:is|was) behind a paywall",
+    "showed a check that a person is browsing",
+    "(?:is|was) a file to download",
+    "showed private details(?:, so octo stopped there)?",
+    "(?:is|was) on a site octo only links to",
+    "(?:is|was)(?: not|n['\u2019]t) at the address octo tried",
+    "(?:is|was) covered by a (?:cookie )?(?:notice|dialog)(?: or dialog)?(?: the browser couldn['\u2019]t close)?"
+  ].join("|") + ")";
+  var UNREAD_BY = "(?:refused|blocked|disallowed) by (?:the )?(?:robots\\.txt|reader|browser)";
+  var UNREAD_NOT = "not (?:yet )?(?:read|checked)(?: yet)?";
+  var UNREAD_WHY = "(?:(?:\\s*[:\u00b7(,;]|\\s+[-\u2013\u2014]).*)?";
+  var UNREAD_VALUE = new RegExp("^\\s*(?:" + UNREAD_NOT + UNREAD_WHY + "|" + UNREAD_BY + UNREAD_WHY +
+    "|robots\\.txt (?:refused|refuses|disallows|blocked|blocks)\\b.*|" + UNREAD_SUBJECT + "\\s+" + UNREAD_HOW + "(?:\\s*\\([^)]*\\))?)\\s*[.!]?\\s*$", "i");
+  var UNREAD_NOTE = new RegExp(["\\b" + UNREAD_NOT + "\\b", "\\b" + UNREAD_BY, "\\brobots\\.txt\\b",
+    "\\b" + UNREAD_SUBJECT + "\\s+" + UNREAD_HOW + "(?![\\w'\u2019-])", "\\bdid(?: not|n['\u2019]t) answer in time\\b", "\\btimed out\\b"].join("|"), "i");
+  /** A fact whose value, when it has one, else its note, says its page wasn't read (UNREAD_VALUE, UNREAD_NOTE): no
+   * value but a note, so it counts as none and is never "checked" or "seen", whatever its source, day or reader say. A
+   * comparison's Details said "WIRED review \u00b7 Not read \u00b7 checked 25 Nov on wired.com \u2197" of a review whose page the
+   * reader was refused (a local test, Nov 25). Never a check's record, read by its status, nor a row (an object that
+   * holds others). */
   function unread(x) {
-    if (!x || typeof x !== "object" || isRecord(x)) return false;
-    return [x.v, x.note].some(function (t) { return t != null && typeof t !== "object" && UNREAD.test(String(t)); });
+    if (!x || typeof x !== "object" || isRecord(x) || Object.prototype.toString.call(x) === "[object Array]") return false;
+    for (var k in x) if (Object.prototype.hasOwnProperty.call(x, k) && x[k] && typeof x[k] === "object") return false;
+    var value = x.v == null ? "" : String(x.v).trim();
+    if (value && !NO_VALUE.test(value)) return UNREAD_VALUE.test(value);
+    return !x.est && x.note != null && UNREAD_NOTE.test(String(x.note));
   }
   /** An unread fact as the page draws it: its words as a note, and its page as where to check ({note, url}). Any other
    * fact as it is. */
@@ -255,7 +278,7 @@
     var words = [];
     [x.v, x.note].forEach(function (t) {
       var text = t == null ? "" : String(t).trim();
-      if (text && words.indexOf(text) < 0) words.push(text);
+      if (text && !NO_VALUE.test(text) && words.indexOf(text) < 0) words.push(text);
     });
     return { note: words.join(" \u00b7 "), url: x.url };
   }

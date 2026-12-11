@@ -49,8 +49,9 @@
  *   17 Oct on maker.com ↗)"; any other missing value says why with {"note": "the store blocks price checks"}. A value
  *   of an item whose own page wasn't opened is {"note": "its own page wasn't opened"}, and one whose page couldn't be
  *   read is its "url" and a note ({"url", "note": "its page couldn't be read"}): its cell reads "Unknown · <why>". A
- *   fact whose words say its page wasn't read ("Not read", "did not answer") is read as that note, whatever its
- *   source, day or reader say, and a value with no source reads "<value>, not checked". "Still to confirm" names each
+ *   value that is only words that say its page wasn't read ("Not read", "The page didn't answer in time"), or such a
+ *   note with no value, is read as that note, whatever its source, day or reader say, and a value with no source
+ *   reads "<value>, not checked". "Still to confirm" names each
  *   missing value once, with its note; its cell reads "Unknown". Never a dash. A value cites only a page that gives
  *   it: a count of what you found ("1 of 2 reviews found") cites a page it counts, and with none found it is
  *   {"note": "no review of this model read"}, citing no page.
@@ -91,8 +92,11 @@
   function isPrice(col) { return col && col.type === "price"; }
   function colOf(data, key) { return columns(data).filter(function (c) { return c.key === key; })[0] || null; }
   /** A cell's fact from data.json: one whose words say its page wasn't read is its note and its page as where to check
-   * (site.asNote), so it is never a value, a source or "checked". */
-  function seedOf(item, col) { return site.asNote((item.facts || {})[col.key] || null); }
+   * (site.asNote), so it is never a value, a source or "checked". A site.js before 1.13 has no site.asNote. */
+  function seedOf(item, col) {
+    var fact = (item.facts || {})[col.key] || null;
+    return site.asNote ? site.asNote(fact) : fact;
+  }
   /** The value shown for a cell: a live check for the price column, else the seed fact (always on a page from what Octo
    * knows, which says nothing was checked). */
   function valueOf(item, col) {

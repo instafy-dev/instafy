@@ -68,10 +68,12 @@ check      Does the site show every item the request named (each product, stop o
            lists the items no file of the site names. On a page of options (the compare and ranked starters'
            data.json) it also lists values that only say nothing ("—", "n/a"), values without the page and day
            they were read, a comparison's column past its fifth (the page draws five), and a filter that would
-           count a row whose value is unknown; and it notes the rows a filter lists apart. A value that says its
-           page wasn't read ("Not read", "did not answer") is a note: it counts as none and is never "checked". On any page it lists a source line drawn by hand (class "trust") that links no
-           page, unless it says "not checked", and a fact with its source and no page; and each line that says
-           "checked <date>" or "seen <date>" in typed words, linked or not, with the words to delete: site.trust
+           count a row whose value is unknown; and it notes the rows a filter lists apart. A value that is only
+           words that say its page wasn't read ("Not read", "The page didn't answer in time"), or such a note with no
+           value, is a note: it counts as none and is never "checked". On any page it lists a source line drawn by
+           hand (class "trust") that links no page, unless it says "not checked", and a fact with its source and no
+           page; and each line that says "checked <date>" or "seen <date>" in typed words, linked or not, with the
+           words to delete: site.trust
            and site.cite write those from how a fact's page was read ("viewer"). Exit 1 when an item is
            missing, a value or a source line needs fixing; 2 when there is nothing to check. It also fails a page
            that loads a file from outside its folder (a page is served from its own folder) and names the init
@@ -88,7 +90,8 @@ check      Does the site show every item the request named (each product, stop o
            an item it doesn't draw or an error on it, and saying it cannot tell (2) when nothing could look at it.
            It names each line that sets HTML from a string (innerHTML), which never fails the page. A
            comparison's check ends with one line for the reply ("The page shows 1 of 9 values: …"; --json:
-           for_the_reply): how many of its values the page shows, in all and per column. A check that fails gives
+           for_the_reply): how many of its values the page shows, in all and per column. A check that fails for
+           something the page doesn't show (an item, a column past the fifth, files from outside its folder) gives
            one line for the person in plain words (--json: for_the_person), which the runtime puts under a reply
            that changed the page. --files-only reads the files only: it posts no card and never loads the page.
 card       The card step a check that passes takes, without the check: in a space, for a page whose card was

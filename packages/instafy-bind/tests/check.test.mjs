@@ -1893,27 +1893,52 @@ test("check fails a page that loads another page's files by a path from the root
 // reader's own words for a page it was refused ("Not read"), with that page, the day and the reader, and the page drew
 // "checked" from them (a local test, Nov 25; the saved data is tests/fixtures/tablet-comparison/data.json). A value or
 // note in those words is no value but a note: it counts as none, cites no page and needs no reader, as site.js draws it.
-// The words name a page as what wasn't read, so a value that only has them stays a value.
+// A value is read so only when it is the words and nothing else, and a note only when its fact has no value: read in any
+// value or note, the words made a shop's price, noted that the maker's page did not answer, "Unknown", and a review's
+// "Refused without a charger in the box" a note (a review of this check, Dec 11).
+
+/** The browser's own words for a page that stopped it, after "The page" (runtime-agent `browser_hand_back` STOP_WORDS). */
+const STOP_WORDS = ["asked to sign in", "showed a check that a person is browsing", "is behind a paywall", "couldn't be read",
+  "asks automated browsers not to read it", "was a file to download", "showed private details, so Octo stopped there",
+  "is on a site Octo only links to", "wasn't at the address Octo tried", "couldn't be reached", "didn't answer in time",
+  "was covered by a cookie notice or dialog the browser couldn't close"];
+/** Values a page read gives that hold or begin with such words: true answers, reviews' words and policies. */
+const LOOK_ALIKES = ["Did not answer requests for comment", "Returns refused after 30 days", "Not readable in direct sun", "Up to 3 weeks",
+  "Refused entry for dogs", "Refused without a charger in the box", "Refused without a return ticket", "Site refused planning permission in 2024",
+  "Staff refused the request for late checkout", "Refused to honour our booking", "Support at help.maker.com did not answer for days",
+  "Support at help.maker.com did not answer", "It cannot be read in bright sun, reviewers say", "Hotel site refused my card",
+  "Customer support did not answer in time", "The site did not answer requests for comment", "Not read-only", "Version 2.1 did not load"];
+
 test("a value that says its page wasn't read is a note: it counts as none, cites no page and needs no reader", () => {
   const read = { src: "WIRED", url: "https://reviews.example/pure", date: "2026-11-25", viewer: "server fetch" };
   for (const fact of [
     { v: "Not read", ...read },
     { v: "Not read: page did not answer in time", ...read, viewer: "shared browser" },
+    { v: "Not read (robots.txt)", ...read },
+    { v: "Not checked", ...read },
     { note: "page did not answer in time", ...read },
     { note: "No independent reviews read; The Verge page did not answer in time, and two review pages could not be read" },
     { note: "its page couldn't be read", url: "https://reviews.example/pure" },
+    { v: "—", note: "the review page timed out", ...read },
     { v: "Refused by robots.txt", ...read },
     { v: "robots.txt refused the reader", ...read },
+    { v: "robots.txt disallows /review/pure for all bots", ...read },
     { v: "The site refused the read (HTTP 403)", ...read },
     { v: "maker.example did not answer", ...read },
+    { v: "The site did not answer in time", ...read },
     { v: "Reviews were not read", ...read },
+    { v: "WIRED's review page couldn't be read.", ...read },
+    // the browser's words for each stop, as a value and as the note of a fact with no value
+    ...STOP_WORDS.flatMap((words) => [{ v: `The page ${words}`, ...read }, { note: `WIRED's review page ${words}`, ...read }]),
   ]) assert.equal(saysUnread(fact), true, JSON.stringify(fact));
   for (const fact of [
-    { v: "Did not answer requests for comment", ...read },
-    { v: "Returns refused after 30 days", ...read },
-    { v: "Not readable in direct sun", ...read },
-    { v: "Up to 3 weeks", ...read },
-    { note: "price not found on maker.example's page" },
+    ...LOOK_ALIKES.map((v) => ({ v, ...read })),
+    // a value read on its page whose note says another page wasn't read, and an estimate whose note says why it is one
+    { v: "EUR 399", src: "Shop", url: "https://shop.example/a", date: "2026-11-25", viewer: "server fetch", note: "the maker's page did not answer in time; this is the shop's price" },
+    { v: "about 3 weeks", est: true, url: "https://maker.example/a", note: "its page could not be read, so this is estimated" },
+    { note: "price not found on maker.example's page", ...read },
+    // a row or a page, whose own note may say one of its pages didn't answer
+    { name: "Tablet A", note: "Its product page did not answer in time", facts: { price: { v: "EUR 399", ...read } } },
     // a check's record is read by its status, never its words
     { type: "claim", attr: "price", value: "Not read", status: "ok", prov: { observed_at: "2026-11-25T10:00:00Z" } },
   ]) assert.equal(saysUnread(fact), false, JSON.stringify(fact));
@@ -1940,12 +1965,37 @@ test("a value that says its page wasn't read is a note: it counts as none, cites
     assert.ok(!values.problems.some((p) => /says nothing|Not read/.test(p)), values.problems.join("\n"));
     assert.deepEqual(values.notes, []);
     assert.deepEqual(uncitedRows(JSON.parse(fs.readFileSync(path.join(dir, "data.json"), "utf8"))).map((row) => row.item), ["Tablet B"]);
-    assert.deepEqual(values.uncited, ["Tablet B"]);
     // given a day, the page it names and no reader, it is still a note: nothing asks how it was read
     assert.deepEqual(unsaidReaders({ items: [{ name: "Tablet C", more: [{ label: "WIRED review", fact: { v: "Not read", src: "WIRED", url: "https://reviews.example/c", date: "2026-11-25" } }] }] }), []);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+
+  // values read on their pages stay values, whatever words they hold or their notes say of another page: counted, cited
+  // and asked how they were read
+  const lookAlikes = optionsSite("compare", () => ({
+    title: "Two tablets",
+    sort: [{ key: "price", label: "Price, low to high", dir: "asc" }],
+    columns: [{ key: "price", label: "Price", type: "price" }, { key: "returns", label: "Returns", type: "text" }],
+    items: [
+      { ref: "tablet:a", name: "Tablet A", facts: {
+        price: { v: "EUR 399", src: "Shop", url: "https://shop.example/a", date: "2026-11-25", viewer: "server fetch", note: "the maker's page did not answer in time; this is the shop's price" },
+        returns: { v: "Refused without a charger in the box", src: "Shop", url: "https://shop.example/a", date: "2026-11-25", viewer: "server fetch" } } },
+      { ref: "tablet:b", name: "Tablet B", facts: {
+        price: { v: "EUR 449", src: "Shop", url: "https://shop.example/b", date: "2026-11-25", viewer: "server fetch" },
+        returns: { v: "Staff refused the request for a refund", src: "Shop", url: "https://shop.example/b", date: "2026-11-25" } } },
+    ],
+  }));
+  try {
+    assert.equal(shownLine(lookAlikes), "The page shows 4 of 4 values: Price 2 of 2, Returns 2 of 2.");
+    assert.deepEqual(checkValues(lookAlikes).problems, []);
+  } finally {
+    fs.rmSync(lookAlikes, { recursive: true, force: true });
+  }
+  // a value with no reader is named even when its row's own note says one of the row's pages didn't answer
+  const row = (name, note) => ({ name, ...(note ? { note } : {}), facts: { price: { v: "EUR 399", src: "Shop", url: "https://shop.example/a", date: "2026-11-25" } } });
+  assert.deepEqual(unsaidReaders({ items: [row("Tablet A", "Its product page did not answer in time; the price is from a shop."), row("Tablet B")] }),
+    ["Tablet A · price", "Tablet B · price"]);
 });
 
 // A warranty asked for in a comparison's third message went into a sixth column, which the compare starter never draws
@@ -1998,12 +2048,18 @@ test("a comparison with a sixth column fails the check by name, with a line for 
 });
 
 // The line under a reply that changed a page whose check fails is for the person, who never reads the check: the page
-// by its title and what it doesn't show or what holds it, in plain words, one failure. A comparison's spare took its
-// "from": "memory" off and replied over a check that listed three values with no page (a local test, Nov 25).
-test("a failing check gives one plain line for the person: what the page doesn't show, or what holds it", () => {
-  const person = (mutate, expect = ["--expect", "Option A, Option B, Option C"]) => {
+// by its title and what it doesn't show, in plain words, one failure. Nothing for a failure the person can't see on the
+// page: the build's to fix, and under every later reply a line about it said only that something "still has to be
+// fixed", or "not checked" beside values that a page made before drew "Unknown" (a review of this check, Dec 11).
+test("a failing check gives one plain line for the person only of what the page doesn't show", () => {
+  const person = (mutate, expect = ["--expect", "Option A, Option B, Option C"], older = false) => {
     const dir = optionsSite("compare", mutate);
     try {
+      // a page made before keeps the site.js it was made with
+      if (older) {
+        const file = path.join(dir, "site.js");
+        fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(/version: "1\.\d+\.\d+"/, 'version: "1.12.0"'));
+      }
       const out = run("check", dir, ...expect, "--json", "--files-only");
       return { status: out.status, line: JSON.parse(out.stdout).for_the_person };
     } finally {
@@ -2014,26 +2070,26 @@ test("a failing check gives one plain line for the person: what the page doesn't
   assert.deepEqual(person(), { status: 0, line: undefined });
   // an item the request named that the page doesn't show
   assert.deepEqual(person(undefined, ["--expect", "Option A, Option D"]), { status: 1, line: "“Compare three options” doesn't show Option D." });
-  // values with no source, which the page shows as "<value>, not checked"
+  // a page that loads another page's files can't open as it is
+  assert.deepEqual(person((data, dir) => {
+    const page = path.join(dir, "index.html");
+    fs.writeFileSync(page, fs.readFileSync(page, "utf8").replace(/src="site\.js"/, 'src="../other/site.js"'));
+    return data;
+  }), { status: 1, line: "“Compare three options” can't open as it is: it uses files from outside its own folder." });
+  // failures the page shows nothing of: values with no source (on today's site.js and a page made before), a row that
+  // says nowhere where it comes from, a typed "checked <date>" and a filter without its rows apart
   const unsourced = (data) => {
     for (const item of data.items) for (const key of ["weight", "rating"]) item.facts[key] = { v: item.facts[key]?.v ?? "1 kg" };
     return data;
   };
-  assert.deepEqual(person(unsourced), { status: 1, line: "“Compare three options” says \"not checked\" beside 6 values: no page read gives them." });
-  assert.deepEqual(person((data) => {
-    data.items[0].facts.weight = { v: "1 kg" };
-    return data;
-  }), { status: 1, line: "“Compare three options” says \"not checked\" beside one value: no page read gives it." });
-  // a row that says nowhere where it comes from
-  assert.deepEqual(person((data) => {
-    data.items.push({ ref: "option:d", name: "Option D", facts: {} });
-    return data;
-  }), { status: 1, line: "“Compare three options” doesn't say where Option D comes from." });
-  // a typed "checked <date>"
-  assert.deepEqual(person((data) => ({ ...data, unchecked: ["Prices checked 20 Nov 2026 on shop.example"] })),
-    { status: 1, line: "A line on “Compare three options” says \"checked\" or \"seen\" with a date, which has to be fixed first." });
-  // anything else the check fails: that something on it still has to be fixed
-  assert.deepEqual(person((data) => ({ ...data, filter: { key: "price", max: 140, rest: "over $140" } })),
-    { status: 1, line: "Something on “Compare three options” still has to be fixed." });
+  for (const [mutate, older] of [
+    [unsourced, false],
+    [unsourced, true],
+    [(data) => {
+      data.items.push({ ref: "option:d", name: "Option D", facts: {} });
+      return data;
+    }, false],
+    [(data) => ({ ...data, unchecked: ["Prices checked 20 Nov 2026 on shop.example"] }), false],
+    [(data) => ({ ...data, filter: { key: "price", max: 140, rest: "over $140" } }), false],
+  ]) assert.deepEqual(person(mutate, undefined, older), { status: 1, line: undefined }, String(mutate));
 });
-

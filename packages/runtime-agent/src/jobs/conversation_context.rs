@@ -2807,7 +2807,7 @@ mod tests {
         // gave.
         assert!(
             text.contains(
-                "Unless the person gave it, or a finding or a page you read this turn gives it, write such a value as a page shows one nobody found"
+                "Unless the person gave it, or a finding or a page you read this turn gives it, write such a value as a `\"note\"` alone"
             ),
             "{text}"
         );
