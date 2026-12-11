@@ -4887,6 +4887,16 @@ function besideAnAccept(description) {
   return { ...description, policy: { ...(description.policy || {}), consentAcceptBeside: true } };
 }
 
+// Whether `name` is given once among `names`, whatever its case or spaces:
+// a notice's settings name their refusal of the whole notice once, and a
+// purpose's own beside every purpose ("Nicht akzeptieren" beside each
+// "Akzeptieren"). Pressed, a purpose's would refuse that purpose alone and
+// leave the settings open over the page.
+function namedOnce(name, names) {
+  const key = (value) => String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
+  return names.filter((other) => key(other) === key(name)).length === 1;
+}
+
 // A notice's controls among those a reading lists: only a control the
 // describer found in a consent banner can be one, each with the action
 // policy's step for a click on it. Its accepts are those the reading leaves
@@ -4898,9 +4908,12 @@ function besideAnAccept(description) {
 // akzeptieren"), is one of its refusals, and none of its accepts, only beside
 // another of its accepts (besideAnAccept): one that stays an accept judged
 // so, or, with `accepted`, one the notice is known to hold already (its
-// settings, shown beside such an accept). Otherwise the notice is as before.
-// `accepting`: it holds such an accept.
-function noticeControls(interactive, leftOut, pageUrl, accepted = false) {
+// settings, shown beside such an accept). In a notice's settings
+// (`settings`), only one they name once is: a purpose's own is never pressed
+// (namedOnce). Otherwise the notice is as before. `accepting`: it holds such
+// an accept. `acceptsAsBefore`: its accepts judged as before, a refusal in an
+// accept's words among them, for its settings button (declineCookieBanner).
+function noticeControls(interactive, leftOut, pageUrl, { accepted = false, settings = false } = {}) {
   const judged = interactive
     .filter((entry) => entry.description.policy?.consentContext === true)
     .map((entry) => ({
@@ -4917,11 +4930,16 @@ function noticeControls(interactive, leftOut, pageUrl, accepted = false) {
     .filter(({ step }) => step.verdict === "allow" && step.consentRejection === true);
   const others = accepts.filter((entry) => !worded.some((refusal) => refusal.entry === entry));
   const accepting = accepted || others.length > 0;
-  const beside = accepting ? worded.filter(({ entry }) => pressesNothingElse(entry.description, pageUrl)) : [];
+  const names = worded.map(({ entry }) => entry.description.label);
+  const beside = accepting
+    ? worded.filter(({ entry }) => pressesNothingElse(entry.description, pageUrl) &&
+      (!settings || namedOnce(entry.description.label, names)))
+    : [];
   return {
     judged,
     accepting,
     accepts: (beside.length ? others : accepts).map(({ locator }) => locator),
+    acceptsAsBefore: accepts.map(({ locator }) => locator),
     refusals: [
       ...judged.filter(({ entry, step }) =>
         step.verdict === "allow" && step.consentRejection === true && pressesNothingElse(entry.description, pageUrl)),
@@ -4975,16 +4993,20 @@ async function framesHoldNoSecretField(page) {
 // refusal pressed in them must sit in it (cookieBannerInPage). With
 // `accepting`, the notice holds an accept that is no refusal in an accept's
 // words (noticeControls), so such a refusal is one in its settings too
-// (besideAnAccept).
+// (besideAnAccept), when they name it once: a purpose's own is no refusal of
+// the notice (namedOnce).
 async function noticeSettingsOf(entry, accepts, pageUrl, accepting = false) {
   const request = { kind: "notice-settings", others: accepts, names: CONSENT_NAMES_SOURCE };
   const places = await entry.locator.evaluate(noticeSettingsInPage, request).catch(() => null);
   if (!Array.isArray(places)) return null;
-  const refuses = (name) => {
+  const refuses = (name, names) => {
     const button = { tag: "button", text: name, policy: { consentContext: true } };
-    return classifyStep("click", accepting ? besideAnAccept(button) : button, { pageUrl }).consentRejection === true;
+    if (classifyStep("click", button, { pageUrl }).consentRejection === true) return true;
+    return accepting && namedOnce(name, names) &&
+      classifyStep("click", besideAnAccept(button), { pageUrl }).consentRejection === true;
   };
-  const level = places.findIndex((place) => Array.isArray(place?.names) && place.names.some(refuses));
+  const level = places.findIndex((place) => Array.isArray(place?.names) &&
+    place.names.some((name) => refuses(name, place.names)));
   if (level < 0 || places[level].personal !== false) return null;
   const handle = await (async () => entry.locator.evaluateHandle(noticeSettingsInPage, { ...request, level }))().catch(() => null);
   const root = typeof handle?.asElement === "function" ? handle.asElement() : null;
@@ -5062,19 +5084,20 @@ async function guardedNoticePress(page, action, press, after = async () => {}) {
   }
 }
 
-// Closes a notice's settings the browser showed and pressed no refusal in
-// (declineCookieBanner), as a person closes them with nothing chosen, so they
-// never stay open over the page: open, they would cover every control the
-// page has under them, as no first layer of the notice did. `controls` are
-// those shown in the notice's container (`within`, collectInteractiveElements);
-// the settings' own are those outside the banner around its settings button
-// (`button`), beside its accepts (`accepts`, outsideNoticeBannerInPage). They
-// are closed with the first of their own dismissals ("Close", "×": the action
-// policy's privacy-preserving dismissal, which presses nothing else), and
-// when they have none, or it leaves them up, with Escape on one of their
-// controls, as a person would close a dialog. Never an accept, a refusal, a
-// save or anything else in them. Settings that show nothing of their own
-// (a press that showed nothing) are left as they are.
+// Closes a notice's settings the browser showed and pressed no refusal in, or
+// whose refusal it pressed is still there (declineCookieBanner), as a person
+// closes them with nothing chosen, so they never stay open over the page:
+// open, they would cover every control the page has under them, as no first
+// layer of the notice did. `controls` are those shown in the notice's
+// container (`within`, collectInteractiveElements); the settings' own are
+// those outside the banner around its settings button (`button`), beside its
+// accepts (`accepts`, outsideNoticeBannerInPage). They are closed with the
+// first of their own dismissals ("Close", "×": the action policy's
+// privacy-preserving dismissal, which presses nothing else), and when they
+// have none, or it leaves them up, with Escape on one of their controls, as
+// a person would close a dialog. Never an accept, a refusal, a save or
+// anything else in them. Settings that show nothing of their own (a press
+// that showed nothing) are left as they are.
 async function closeNoticeSettings(page, button, accepts, controls, pageUrl) {
   if (!controls.length) return;
   const outside = await button.locator
@@ -5111,24 +5134,28 @@ async function closeNoticeSettings(page, button, accepts, controls, pageUrl) {
 }
 
 // Presses the first of a notice's refusals that sits in its banner beside one
-// of `others` (cookieBannerInPage, with `request`). True when it pressed one;
-// a banner whose button took no press (its script not ready yet) is still up,
-// and is not said to be declined.
+// of `others` (cookieBannerInPage, with `request`). "declined" when it pressed
+// one that is gone after the press, "pressed" when the one it pressed is
+// still there, and false when it pressed none: a banner whose button took no
+// press (its script not ready yet) is still up, and is not said to be
+// declined.
 async function refuseNotice(page, refusals, others, pageUrl, request = {}) {
   for (const { entry } of refusals) {
     const beside = await entry.locator
       .evaluate(cookieBannerInPage, { kind: "cookie-banner", others, ...request })
       .catch(() => false);
     if (beside !== true) continue;
+    let gone = false;
     const pressed = await pressOnNotice(page, entry, pageUrl, {
       after: async () => {
-        const gone = await entry.locator
+        gone = (await entry.locator
           .evaluate(controlGoneInPage, { kind: "control-gone" })
-          .catch(() => true);
-        if (gone === true) declinedCookies = true;
+          .catch(() => true)) === true;
+        if (gone) declinedCookies = true;
       },
     });
-    return pressed === true;
+    if (pressed !== true) return false;
+    return gone ? "declined" : "pressed";
   }
   return false;
 }
@@ -5142,21 +5169,22 @@ async function refuseNotice(page, refusals, others, pageUrl, request = {}) {
 // banner that speaks of cookies or tracking (cookieBannerInPage). A transit
 // operator's notice whose only refusal read "Nichts akzeptieren" stayed over
 // its planner's stops for four turns of a local test (Nov 25), every click
-// on them refused. A banner whose own buttons hold no refusal is refused
-// in its own settings when the page holds them already, hidden, with a
-// refusal and no sign-in or payment field (noticeSettingsOf): its settings
-// button beside its accept (isNoticeSettingsButton) is pressed once on the
-// page, only to show them, then a refusal they show ("Reject all", "Only
-// necessary"), the notice's own before a purpose's (noticeRefusalFirst),
-// beside an accept or that button, in that notice: read in the notice's
-// container alone, so no number of the page's own controls before it leaves
-// that refusal out. Settings it pressed no refusal in (none shown, or they
-// showed a sign-in, password, code or payment field) are closed again with
-// their own "Close" or Escape (closeNoticeSettings), never with a choice, so
-// they never stay open over the page. Never an accept, a save, a switch or
-// anything else on it, never a link or a form's button, never one turned off
-// or covered, and never in a frame: a reading lists the page's own controls
-// only. The caller has ruled out a page that may show a secret or holds a
+// on them refused. A banner whose own buttons hold no refusal it can press
+// (none, or one in no banner with its accept) is refused in its own settings
+// when the page holds them already, hidden, with a refusal and no sign-in or
+// payment field (noticeSettingsOf): its settings button beside its accept
+// (isNoticeSettingsButton) is pressed once on the page, only to show them,
+// then a refusal they show ("Reject all", "Only necessary"), the notice's own
+// before a purpose's (noticeRefusalFirst), beside an accept or that button,
+// in that notice: read in the notice's container alone, so no number of the
+// page's own controls before it leaves that refusal out. Settings it pressed
+// no refusal in (none shown, or they showed a sign-in, password, code or
+// payment field), or whose refusal it pressed is still there (a purpose's
+// own), are closed again with their own "Close" or Escape
+// (closeNoticeSettings), never with a choice, so they never stay open over
+// the page. Never an accept, a save, a switch or anything else on it, never
+// a link or a form's button, never one turned off or covered, and never in a
+// frame: a reading lists the page's own controls only. The caller has ruled out a page that may show a secret or holds a
 // sign-in or payment field, and a page whose frame holds a payment, password
 // or code field (sensitiveFrameInPage) is left alone too. It shares nothing
 // and switches nothing on, so it asks nobody in any mode, as Octo's own press
@@ -5173,18 +5201,22 @@ async function declineCookieBanner(page, interactive, leftOut = []) {
   const pageUrl = page.url();
   const notice = noticeControls(interactive, leftOut, pageUrl);
   if (!notice.accepts.length) return false;
-  const settings = notice.refusals.length
-    ? []
-    : notice.judged.filter((control) => isNoticeSettingsButton(control, pageUrl));
+  const settings = notice.judged.filter((control) => isNoticeSettingsButton(control, pageUrl));
   if (!notice.refusals.length && !settings.length) return false;
   if (!(await framesHoldNoSecretField(page))) return false;
-  if (notice.refusals.length) return await refuseNotice(page, notice.refusals, notice.accepts, pageUrl);
+  // A refusal in no banner beside the notice's accept (one in another part
+  // of the page) presses nothing, and leaves the notice to its settings.
+  if (notice.refusals.length && (await refuseNotice(page, notice.refusals, notice.accepts, pageUrl))) return true;
+  // The settings button and its settings are found beside the notice's
+  // accepts as they were judged before a refusal in an accept's words was
+  // told from them.
+  const accepts = notice.acceptsAsBefore;
   for (const { entry } of settings) {
     const beside = await entry.locator
-      .evaluate(cookieBannerInPage, { kind: "cookie-banner", others: notice.accepts })
+      .evaluate(cookieBannerInPage, { kind: "cookie-banner", others: accepts })
       .catch(() => false);
     if (beside !== true) continue;
-    const root = await noticeSettingsOf(entry, notice.accepts, pageUrl, notice.accepting);
+    const root = await noticeSettingsOf(entry, accepts, pageUrl, notice.accepting);
     if (!root) continue;
     try {
       const shown = await pressOnNotice(page, entry, pageUrl, { once: true, label: "Open cookie settings" });
@@ -5196,21 +5228,23 @@ async function declineCookieBanner(page, interactive, leftOut = []) {
       // holds nearly as many controls as a reading lists before its notice
       // leaves the settings' refusal, past their purposes, out of a reading
       // of the whole page.
-      const accepts = [];
-      const settingsControls = await collectInteractiveElements(page, null, null, accepts, null, root);
+      const settingsAccepts = [];
+      const settingsControls = await collectInteractiveElements(page, null, null, settingsAccepts, null, root);
       const shownControls = await collectInteractiveElements(page);
       let refused = false;
       if (!holdsPersonalFields(shownControls) && !holdsPersonalFields(settingsControls) &&
         (await framesHoldNoSecretField(page))) {
-        const inSettings = noticeControls(settingsControls, accepts, pageUrl, notice.accepting);
+        const inSettings = noticeControls(settingsControls, settingsAccepts, pageUrl, { accepted: notice.accepting, settings: true });
         refused = await refuseNotice(page, noticeRefusalFirst(inSettings.refusals), [...inSettings.accepts, entry.locator], pageUrl, {
           settings: true,
           root,
         });
       }
-      // Settings with nothing pressed in them are closed again, so they
-      // leave the page as their notice's first layer did.
-      if (!refused) await closeNoticeSettings(page, entry, notice.accepts, settingsControls, pageUrl);
+      // Settings with nothing pressed in them, or still there after the
+      // press (a purpose's own refusal, or one that took no press yet), are
+      // closed again, so they leave the page as their notice's first layer
+      // did.
+      if (refused !== "declined") await closeNoticeSettings(page, entry, accepts, settingsControls, pageUrl);
       return true;
     } finally {
       await (async () => root.dispose())().catch(() => {});

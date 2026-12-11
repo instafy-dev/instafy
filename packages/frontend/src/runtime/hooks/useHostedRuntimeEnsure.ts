@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   controllerClient,
   type ControllerRuntimeStatusEntry,
@@ -21,6 +21,7 @@ import {
   runtimeEntryIsBooting,
   runtimeEntryIsReady,
   runtimeEntryIsStopping,
+  runtimeEntryIsUpOrStarting,
 } from "../utils/runtimeEntry";
 import { getDefaultRuntimeMetadata } from "../utils/webdevRuntime";
 import type { RunRecord } from "../../types";
@@ -164,6 +165,11 @@ export function useHostedRuntimeEnsure({
     }
     return null;
   }, [projectId]);
+  // The space that is open when an answer arrives, not when it was asked for.
+  const resolveOpenProjectIdRef = useRef(resolveEffectiveProjectId);
+  useLayoutEffect(() => {
+    resolveOpenProjectIdRef.current = resolveEffectiveProjectId;
+  }, [resolveEffectiveProjectId]);
 
   const performHostedRuntimeEnsure = useCallback(async (
     options?: Pick<EnsureHostedRuntimeOptions, "replaceStalledLaunch">,
@@ -276,9 +282,12 @@ export function useHostedRuntimeEnsure({
         error: message,
         limitDetails,
       });
-      setRuntimeEnsureError(message);
-      setRuntimeEnsureLimit(limitDetails);
-      lastHostedEnsureLimitRef.current = limitDetails;
+      // A refusal for a space the person has left says nothing about this one.
+      if (resolveOpenProjectIdRef.current() === effectiveProjectId) {
+        setRuntimeEnsureError(message);
+        setRuntimeEnsureLimit(limitDetails);
+        lastHostedEnsureLimitRef.current = limitDetails;
+      }
       // Capacity and credit refusals carry their own plain-language message —
       // surface it directly instead of leaving it behind "View details".
       const errorCode =
@@ -387,13 +396,9 @@ export function useHostedRuntimeEnsure({
 
     // A forced request skips the "already starting / already running" reuse
     // below. It exists for two callers. One: the user just stopped the
-    // machine that held the org's slot ("Stop blocker and retry"). At that
-    // moment this project can still carry the runtime row the controller
-    // created for the queued prompt before the slot check refused it: status
-    // `requested`, never seen, never going to start. For three minutes that
-    // row reads as booting, so a plain ensure would report "starting…" and
-    // request nothing, and the queued message would wait until the row aged
-    // out. Two: the chat's Try again on a launch that has not come up in five
+    // machine that held the org's slot ("Stop blocker and retry"), and that
+    // retry must reach the controller whatever this project's rows still say.
+    // Two: the chat's Try again on a launch that has not come up in five
     // minutes, which still reads as booting and must reach the controller to
     // be replaced. The launch below still reuses a runtime that is actually
     // ready.
@@ -405,10 +410,13 @@ export function useHostedRuntimeEnsure({
       return performHostedRuntimeEnsure(launchOptions);
     }
 
+    // A start that the controller refused, such as one a message asked for,
+    // leaves the row `requested` with no launch on record. Nothing is starting
+    // then, and only a request tells this page why.
     const pendingHosted = statusesAfterRefresh.find((entry) => {
       if (!entry) return false;
       if (!isHostedRuntime(entry)) return false;
-      return runtimeEntryIsBooting(entry);
+      return Boolean(entry.launchRequestedAt) && runtimeEntryIsBooting(entry);
     });
     if (pendingHosted?.runtimeId) {
       debugLog("hosted-runtime:ensure-pending", {
@@ -483,6 +491,19 @@ export function useHostedRuntimeEnsure({
     },
     [debugLog, requestHostedRuntime, resolveEffectiveProjectId],
   );
+
+  // A hosted machine that is up or starting settles what the last request came
+  // to. Its refusal must not answer for the next start, which nobody asked for
+  // yet.
+  const hostedRuntimeUpOrStarting = runtimeStatuses.some(
+    (entry) => Boolean(entry) && isHostedRuntime(entry) && runtimeEntryIsUpOrStarting(entry),
+  );
+  useEffect(() => {
+    if (hostedRuntimeUpOrStarting) {
+      setRuntimeEnsureError(null);
+      setRuntimeEnsureLimit(null);
+    }
+  }, [hostedRuntimeUpOrStarting, setRuntimeEnsureError, setRuntimeEnsureLimit]);
 
   // A machine on its way down counts as well as one on its way up: a stop's
   // release reads `requested` on the old launch, and the automatic starts

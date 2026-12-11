@@ -39,8 +39,8 @@ use crate::integrations::{
     ProjectIntegrationUpsert,
 };
 use crate::origins::{
-    acquire_fresh_lease, load_origin_by_id, release_lease, renew_long_lease,
-    resolve_accessible_origin_for_protocol_with_hosted_fallback,
+    acquire_fresh_lease, ensure_origin_contact_allowed, load_origin_by_id, release_lease,
+    renew_long_lease, resolve_accessible_origin_for_protocol_with_hosted_fallback,
     resolve_origin_proxy_upstream_endpoint, LeaseAcquireOutcome, WorkspaceOriginRecord,
 };
 use crate::tokens::{mint_scoped_token_with_author, ScopedTokenRequest};
@@ -1608,6 +1608,8 @@ async fn import_github_project(
             )
             .await?
             .ok_or_else(|| not_found("no origin available for project"))?;
+            // Before the download, so a machine without its tunnel says so at once.
+            ensure_origin_contact_allowed(&state, &resolved_origin.origin, None).await?;
             let persistent_connection = matches!(
                 resolved_github_auth.source,
                 GithubImportAuthSource::DeviceSession
@@ -2015,6 +2017,7 @@ async fn load_prepared_github_import_origin(
             "prepared GitHub import origin no longer supports HTTP",
         ));
     }
+    ensure_origin_contact_allowed(state, &origin, None).await?;
     Ok(origin)
 }
 
@@ -2108,7 +2111,7 @@ async fn query_prepared_origin_apply_status(
         .then_some(idempotency_key);
     let (origin_base, host_override) = resolve_origin_proxy_upstream_endpoint(&origin.endpoint);
     lookup_origin_apply_status(
-        &state.http_client,
+        &state.origin_proxy_client,
         &origin_base,
         host_override.as_deref(),
         &scoped_token,
@@ -2354,7 +2357,7 @@ async fn import_github_zip_and_apply(
         }),
     };
     let (status, response_body) = post_import_apply(
-        &state.http_client,
+        &state.origin_proxy_client,
         &apply_url,
         host_override.as_deref(),
         mint,
@@ -2448,7 +2451,7 @@ async fn import_github_zip_and_apply(
         None,
     )?;
     let synced_rev = sync_origin_git_after_apply(
-        &state.http_client,
+        &state.origin_proxy_client,
         &origin_base,
         host_override.as_deref(),
         &sync_token,
@@ -2484,6 +2487,7 @@ async fn resume_applied_github_import(
             "stored GitHub import origin belongs to a different project",
         ));
     }
+    ensure_origin_contact_allowed(state, &origin, None).await?;
     let scoped_token = mint_github_import_origin_token(
         &state.config,
         project_id,
@@ -2499,7 +2503,7 @@ async fn resume_applied_github_import(
         &applied.source_revision[..12.min(applied.source_revision.len())]
     );
     let synced_rev = sync_origin_git_after_apply(
-        &state.http_client,
+        &state.origin_proxy_client,
         &origin_base,
         host_override.as_deref(),
         &scoped_token,
@@ -3591,9 +3595,10 @@ mod tests {
         lookup_origin_apply_status, mint_github_import_origin_token,
         normalize_github_import_idempotency_key, parse_github_ref, parse_github_repo,
         parse_import_target_path, parse_origin_apply_status_response, post_import_apply,
-        read_github_zipball_body, repack_github_zip, repack_github_zip_with_limits,
-        request_origin_apply_status, resolve_github_import_auth,
-        resolve_project_github_auth_policy, sync_origin_git_after_apply, GithubImportArchiveLimits,
+        query_prepared_origin_apply_status, read_github_zipball_body, repack_github_zip,
+        repack_github_zip_with_limits, request_origin_apply_status, resolve_github_import_auth,
+        resolve_project_github_auth_policy, resume_applied_github_import,
+        sync_origin_git_after_apply, GithubImportAppliedState, GithubImportArchiveLimits,
         GithubImportAuthSource, GithubImportPreparedState, OriginApplyStatus,
         ProjectGithubAuthPolicy, GITHUB_IMPORT_RATE_WINDOW_SECONDS,
         GITHUB_IMPORT_WORKSPACE_BUSY_MESSAGE, ORIGIN_APPLY_KEY_VERSION,
@@ -5271,6 +5276,151 @@ mod tests {
         .await;
         assert!(!mutation_started.load(Ordering::Acquire));
         answer
+    }
+
+    /// An import stays at the origin it was prepared for: with the client
+    /// every request to an origin goes through, a redirect is an answer like
+    /// any other and nothing is sent where it points.
+    #[tokio::test]
+    async fn an_import_does_not_follow_an_origins_redirect() {
+        let elsewhere = MockServer::start_async().await;
+        let landed = elsewhere
+            .mock_async(|_when, then| {
+                then.status(200).json_body(json!({ "status": "pending" }));
+            })
+            .await;
+        let origin = MockServer::start_async().await;
+        // 302, not 307: no client follows a 307 with a multipart body.
+        let redirect = origin
+            .mock_async(|_when, then| {
+                then.status(302).header("location", elsewhere.url("/apply"));
+            })
+            .await;
+        let client = crate::proxy_read::origin_proxy_client().expect("origin client");
+
+        assert!(lookup_origin_apply_status(
+            &client,
+            &origin.base_url(),
+            None,
+            "import-token",
+            "imp:key",
+            None,
+            "sha256:fingerprint",
+        )
+        .await
+        .is_err());
+        let (status, _) = post_import_apply(
+            &client,
+            &origin.url("/apply"),
+            None,
+            counting_mint(),
+            axum::body::Bytes::from_static(b"{\"files\":[]}"),
+            axum::body::Bytes::from_static(b"archive"),
+            Duration::from_secs(10),
+            &AtomicBool::new(false),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{}", error.message));
+        assert_eq!(status.as_u16(), 302);
+
+        assert_eq!(redirect.hits_async().await, 2);
+        assert_eq!(landed.hits_async().await, 0);
+    }
+
+    /// An import asks nothing of an own machine without its tunnel, and says
+    /// why, also when it resumes after its files were applied. A hosted machine
+    /// at the same address is asked, but not followed to another address. Needs
+    /// `TEST_DATABASE_URL` (`pnpm test:controller`).
+    #[tokio::test]
+    async fn an_import_contacts_a_hosted_machine_but_no_own_one_without_its_tunnel(
+    ) -> anyhow::Result<()> {
+        let pool = crate::tests::require_origin_test_pool(
+            "an_import_contacts_a_hosted_machine_but_no_own_one_without_its_tunnel",
+        )
+        .await?;
+        let elsewhere = MockServer::start_async().await;
+        let landed = elsewhere
+            .mock_async(|_when, then| {
+                then.status(200)
+                    .json_body(json!({ "status": "pending", "rev": "elsewhere" }));
+            })
+            .await;
+        let machine = MockServer::start_async().await;
+        let asked = machine
+            .mock_async(|_when, then| {
+                then.status(302).header("location", elsewhere.url("/"));
+            })
+            .await;
+        let state = crate::tests::build_test_state(
+            pool.clone(),
+            crate::origins::contact_tests::tunnels_only("origin-contact-import"),
+        );
+        let user_id = Uuid::new_v4();
+        for (provider, contacted) in [("self-hosted", false), ("instafy-cloud", true)] {
+            let (project_id, origin_id) = crate::origins::contact_tests::insert_machine(
+                &pool,
+                &user_id,
+                provider,
+                &machine.base_url(),
+            )
+            .await?;
+            let source_revision = "0123456789012345678901234567890123456789".to_string();
+            let looked_up = query_prepared_origin_apply_status(
+                &state,
+                &project_id,
+                &user_id,
+                &Uuid::new_v4(),
+                "octocat/hello-world",
+                None,
+                "github-import-v1:origin-contact",
+                &GithubImportPreparedState {
+                    origin_id: origin_id.to_string(),
+                    source_revision: source_revision.clone(),
+                    auth_mode: "public".to_string(),
+                    persistent_connection: false,
+                    user_oauth_fallback_enabled: false,
+                    integration_updated_at: None,
+                    origin_apply_key_version: Some(ORIGIN_APPLY_KEY_VERSION),
+                },
+            )
+            .await
+            .map(|(status, _)| format!("{status:?}"));
+            let resumed = resume_applied_github_import(
+                &state,
+                &project_id,
+                &user_id,
+                &Uuid::new_v4(),
+                "octocat/hello-world",
+                &GithubImportAppliedState {
+                    origin_id: origin_id.to_string(),
+                    origin_rev: "applied".to_string(),
+                    source_revision,
+                    file_count: 1,
+                    bytes_written: 1,
+                    auth_mode: "public".to_string(),
+                    persistent_connection: false,
+                    user_oauth_fallback_enabled: false,
+                    integration_updated_at: None,
+                },
+                &AtomicBool::new(false),
+            )
+            .await;
+            for (step, answer) in [("apply status", looked_up), ("git sync", resumed)] {
+                let (status, axum::Json(error)) =
+                    answer.expect_err("a refusal or the machine's redirect");
+                if contacted {
+                    assert_eq!(error.message, format!("origin {step} failed (302): "));
+                } else {
+                    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{step}");
+                    assert_eq!(error.code.as_deref(), Some("origin_needs_tunnel"));
+                }
+            }
+            assert_eq!(asked.hits_async().await, if contacted { 2 } else { 0 });
+            crate::tests::sql(&pool, "delete from projects where id = $1", &[&project_id]).await?;
+        }
+        assert_eq!(landed.hits_async().await, 0);
+        crate::tests::sql(&pool, "delete from auth.users where id = $1", &[&user_id]).await?;
+        Ok(())
     }
 
     /// A gateway out of write slots or still fetching the space saved

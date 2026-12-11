@@ -599,8 +599,8 @@ async fn ambient_managed_participant_on_self_hosted_runtime_skipped() -> anyhow:
     Ok(())
 }
 
-/// Lease through `app`'s `/agent/lease` as `runtime_id` of `project_id` until
-/// it gets nothing, and return what it got.
+/// Lease through `app`'s `/agent/lease` as `runtime_id` of `project_id`, which
+/// has no lease of its own, until it gets nothing, and return what it got.
 async fn lease_all_jobs(
     app: &axum::Router,
     config: &AppConfig,
@@ -611,6 +611,11 @@ async fn lease_all_jobs(
     let token = crate::auth::issue_agent_token(config, &project_id, &runtime_id, None, generation)
         .map_err(|error| controller_error("issue agent token", error))?
         .token;
+    lease_all_jobs_with(app, &token).await
+}
+
+/// [`lease_all_jobs`] as the runtime whose agent token is `token`.
+async fn lease_all_jobs_with(app: &axum::Router, token: &str) -> anyhow::Result<Vec<Uuid>> {
     let mut leased = Vec::new();
     loop {
         let response = app

@@ -148,7 +148,7 @@ export SUPABASE_ACCESS_TOKEN=...   # or INSTAFY_ACCESS_TOKEN=...
 pnpm --filter @instafy/cli dev -- space init --path /path/to/workspace --server-url http://127.0.0.1:8788 --access-token "$SUPABASE_ACCESS_TOKEN"
 
 # 3) Start the desktop runtime with tunnel (requires tunnel broker configured on the server)
-pnpm --filter @instafy/cli dev -- runtime start --space "$(cat /path/to/workspace/.instafy/space.json | jq -r .spaceId)" --server-url http://127.0.0.1:8788 --supabase-access-token "$SUPABASE_ACCESS_TOKEN"
+ORIGIN_TUNNEL_ENABLED=1 pnpm --filter @instafy/cli dev -- runtime start --space "$(cat /path/to/workspace/.instafy/space.json | jq -r .spaceId)" --server-url http://127.0.0.1:8788 --supabase-access-token "$SUPABASE_ACCESS_TOKEN"
 
 # 4) Open Studio on desktop or mobile, sign in with the same account; the server will prefer the desktop runtime for that space.
 ```
@@ -328,6 +328,9 @@ can reach, because `DEV_MODE` signs sessions with the development value publishe
 - Provide `RUNTIME_ACCESS_TOKEN` (minted via `POST /projects/:id/runtime/token`) and ensure the controller is started with
   `RUNTIME_SIGNING_PRIVATE_KEY` / `RUNTIME_SIGNING_PUBLIC_KEY` so access tokens can be minted when Studio or Playwright calls
   `/projects/:id/access_token`.
+- The controller contacts a person's own machine (Desktop or `instafy runtime start`) only through a tunnel unless it runs
+  with `SELF_HOSTED_ORIGIN_NETWORKS=private`. `pnpm stack:up`, `pnpm controller:up` and the end-to-end runner set it; export
+  it for a bare `cargo run` or `pnpm dev:controller`.
 - Playwright’s desktop origin harness no longer spins up a shim binary. It calls `/runtime/ensure`, waits for the
   controller to report the origin endpoint, and drives presence beats via `/projects/:id/origin/presence/beat`. Make sure
   your `.env` exposes `PLAYWRIGHT_CONTROLLER_URL` and a `SUPABASE_SERVICE_ROLE_KEY` so the helper can mint tokens.

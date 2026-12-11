@@ -448,6 +448,13 @@ fn startup_propagates_configuration_errors_before_network_io() {
         command.env_remove("DATABASE_URL");
     });
     assert_normal_error(&result, "DATABASE_URL must be set");
+    let result = run_controller(&server, |command| {
+        command.env("SELF_HOSTED_ORIGIN_NETWORKS", "public");
+    });
+    assert_normal_error(
+        &result,
+        "SELF_HOSTED_ORIGIN_NETWORKS must be private or left unset, not 'public'",
+    );
     requests.assert_hits(0);
 }
 

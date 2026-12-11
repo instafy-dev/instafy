@@ -55,6 +55,8 @@ use runtime_contracts::{
 };
 
 mod browser_relay_telemetry;
+#[cfg(test)]
+pub(crate) mod contact_tests;
 pub(crate) mod workspace_persist;
 
 use browser_relay_telemetry::{
@@ -2110,7 +2112,7 @@ async fn runtime_provider_for_project(
 }
 
 #[derive(Clone, Debug)]
-struct OriginRuntimeBinding {
+pub(crate) struct OriginRuntimeBinding {
     runtime_id: Uuid,
     provider: String,
     capabilities: JsonValue,
@@ -2162,6 +2164,120 @@ fn origin_is_configured_hosted_gateway(state: &AppState, origin: &WorkspaceOrigi
                 origin.id == hosted_origin_id_for_project(&origin.project_id)
                     && origin.endpoint.trim_end_matches('/') == endpoint.trim_end_matches('/')
             })
+}
+
+/// The refusal of [`ensure_origin_contact_allowed`], which Studio shows in the
+/// controller's own words.
+const ORIGIN_NEEDS_TUNNEL_CODE: &str = "origin_needs_tunnel";
+
+/// Decides whether the controller may contact an origin at its registered
+/// address. Every request it sends to one itself comes here first: the relays,
+/// GitHub imports and a new space's first files. (The save before a hosted
+/// machine stops goes to the address its provider names instead.) `binding` is
+/// the origin's runtime, for a caller that has it already.
+///
+/// A hosted or leased machine runs at the operator's own provider and is
+/// contacted at the address it registers, and the hosted gateway at the one the
+/// operator set. A person's own machine is contacted only through a tunnel, a
+/// name under `TUNNEL_DOMAIN` that works wherever that machine is, unless the
+/// operator allows private networks (`SELF_HOSTED_ORIGIN_NETWORKS=private`).
+pub(crate) async fn ensure_origin_contact_allowed(
+    state: &AppState,
+    origin: &WorkspaceOriginRecord,
+    binding: Option<&OriginRuntimeBinding>,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    if origin_contact_is_allowed(state, origin, binding).await? {
+        return Ok(());
+    }
+    let config = &state.config;
+    let message = if config.previews.usable_tunnel_domain().is_none() {
+        // This controller recognizes no tunnel, so starting one would not help.
+        "Instafy can't reach the files on your own machine, because this server isn't set up for \
+         tunnels. Whoever runs it can set TUNNEL_DOMAIN to its tunnel broker's domain, or \
+         SELF_HOSTED_ORIGIN_NETWORKS=private if your machine is on its network."
+    } else if config.hosted_origin_endpoint.is_some() && config.git_remote_public_base_url.is_some()
+    {
+        // The newest Desktop saves to the space's git, and the gateway serves that.
+        "Instafy can't reach the files on your own machine from here. The newest Instafy Desktop \
+         shows them as last saved. To open them directly, quit Desktop or \
+         `instafy runtime start` there and start it again with ORIGIN_TUNNEL_ENABLED=1."
+    } else {
+        "Instafy can't reach the files on your own machine, because no tunnel connects it. Quit \
+         Instafy Desktop or `instafy runtime start` there, then start it again with \
+         ORIGIN_TUNNEL_ENABLED=1. If that was already set, its log says why. On your own \
+         network, whoever runs this server can set SELF_HOSTED_ORIGIN_NETWORKS=private instead."
+    };
+    // 503, not 403: the person has access, their machine is out of reach.
+    // Registration is not refused: the rest of the runtime works without a
+    // tunnel, and a refused registration would stop it.
+    Err((
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(ApiError {
+            message: message.to_string(),
+            code: Some(ORIGIN_NEEDS_TUNNEL_CODE.to_string()),
+            details: None,
+        }),
+    ))
+}
+
+/// The decision of [`ensure_origin_contact_allowed`], without its refusal.
+async fn origin_contact_is_allowed(
+    state: &AppState,
+    origin: &WorkspaceOriginRecord,
+    binding: Option<&OriginRuntimeBinding>,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    let through_tunnel = reqwest::Url::parse(origin.endpoint.trim()).is_ok_and(|url| {
+        url.host_str()
+            .is_some_and(|host| state.config.is_configured_tunnel_host(host))
+    });
+    Ok(through_tunnel
+        || state.config.self_hosted_origin_private_networks
+        || origin_is_configured_hosted_gateway(state, origin)
+        || !origin_is_on_own_machine(state, origin, binding).await?)
+}
+
+/// Whether a person's own machine serves `origin`: by `binding`, or else by the
+/// runtime that registered it last, running or not. An origin with no runtime
+/// on record counts as one.
+async fn origin_is_on_own_machine(
+    state: &AppState,
+    origin: &WorkspaceOriginRecord,
+    binding: Option<&OriginRuntimeBinding>,
+) -> Result<bool, (StatusCode, Json<ApiError>)> {
+    if let Some(binding) = binding {
+        return Ok(crate::runtime::runtime_is_private_self_hosted(
+            state,
+            &binding.provider,
+            &binding.capabilities,
+        ));
+    }
+    let connection = state
+        .pool
+        .get()
+        .await
+        .map_err(|error| internal_error(format!("failed to acquire connection: {error}")))?;
+    let row = connection
+        .query_opt(
+            "select r.provider, r.capabilities
+             from origin_instances oi
+             join runtimes r
+               on r.id = oi.runtime_id
+              and r.project_id = oi.project_id
+             where oi.project_id = $1
+               and oi.origin_id = $2
+             order by oi.updated_at desc
+             limit 1",
+            &[&origin.project_id, &origin.id],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to load the origin's runtime: {error}")))?;
+    Ok(row.is_none_or(|row| {
+        crate::runtime::runtime_is_private_self_hosted(
+            state,
+            row.get("provider"),
+            &row.get("capabilities"),
+        )
+    }))
 }
 
 async fn origin_runtime_binding_for_subject(
@@ -2631,6 +2747,7 @@ pub(crate) async fn resolve_accessible_origin_for_protocol_with_hosted_fallback(
     let resolved = resolve_origin_for_protocol_with_hosted_fallback(state, project_id, protocol)
         .await
         .map_err(|error| internal_error(format!("failed to resolve origin: {error}")))?;
+    let has_gateway = protocol == "http" && state.config.hosted_origin_endpoint.is_some();
 
     if let Some(candidate) = resolved {
         if origin_is_accessible_to_subject(
@@ -2641,11 +2758,20 @@ pub(crate) async fn resolve_accessible_origin_for_protocol_with_hosted_fallback(
         )
         .await?
         {
-            return Ok(Some(candidate));
+            // The gateway stands in for a machine the controller can't contact, but
+            // only for one that says it saves to the space's git. For any other the
+            // gateway could show old files and take edits that never reach it.
+            let metadata = candidate.origin.metadata.as_ref();
+            let gateway_stands_in = has_gateway
+                && metadata.is_some_and(|metadata| metadata["savesToSpaceGit"] == true)
+                && !origin_contact_is_allowed(state, &candidate.origin, None).await?;
+            if !gateway_stands_in {
+                return Ok(Some(candidate));
+            }
         }
     }
 
-    if protocol != "http" || state.config.hosted_origin_endpoint.is_none() {
+    if !has_gateway {
         return Ok(None);
     }
 
@@ -4253,7 +4379,8 @@ async fn proxy_origin_browser_ws(
         return Err(not_found("project not found"));
     }
 
-    authorize_origin_proxy_token_runtime(&state, &origin, &claims).await?;
+    let runtime_binding = authorize_origin_proxy_token_runtime(&state, &origin, &claims).await?;
+    ensure_origin_contact_allowed(&state, &origin, runtime_binding.as_ref()).await?;
 
     if !origin_endpoint_is_proxyable(&state.config, &origin.endpoint) {
         return Err(forbidden(
@@ -4516,6 +4643,7 @@ async fn proxy_origin_request(
     }
     let runtime_binding = authorize_origin_proxy_token_runtime(&state, &origin, &claims).await?;
     ensure_browser_host_route_allowed(&state.config, &canonical_path, &origin.project_id)?;
+    ensure_origin_contact_allowed(&state, &origin, runtime_binding.as_ref()).await?;
 
     if !origin_endpoint_is_proxyable(&state.config, &origin.endpoint) {
         return Err(forbidden(

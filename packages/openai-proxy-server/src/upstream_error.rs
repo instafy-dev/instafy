@@ -144,6 +144,9 @@ impl ToolControlRejection {
 
 impl UpstreamFailure {
     pub(crate) fn http_body(status: StatusCode, headers: &HeaderMap, body: &str) -> Self {
+        if status == StatusCode::BAD_REQUEST && is_gemini_key_refusal(body) {
+            return Self::http(StatusCode::UNAUTHORIZED, headers, false);
+        }
         if status == StatusCode::TOO_MANY_REQUESTS
             && let Ok(body) = serde_json::from_str::<serde_json::Value>(body)
         {
@@ -219,6 +222,26 @@ impl UpstreamFailure {
             tool_control_rejection: None,
         }
     }
+}
+
+/// Whether a 400 is Gemini refusing the API key, for which OpenAI, DeepSeek and z.ai answer 401.
+/// Google's own API gives the reason `API_KEY_INVALID`. Its OpenAI-compatible endpoint gives none,
+/// only this sentence, so that must be the whole message: any other 400 is about the request.
+fn is_gemini_key_refusal(body: &str) -> bool {
+    let Ok(body) = serde_json::from_str::<Value>(body) else {
+        return false;
+    };
+    // That endpoint wraps Google's error in a list.
+    let Some(error) = body.pointer("/0/error").or_else(|| body.get("error")) else {
+        return false;
+    };
+    let reason = error["details"].as_array().is_some_and(|details| {
+        details
+            .iter()
+            .any(|detail| detail["reason"] == "API_KEY_INVALID")
+    });
+    error["status"] == "INVALID_ARGUMENT"
+        && (reason || error["message"] == "Please pass a valid API key")
 }
 
 impl fmt::Display for UpstreamFailure {
@@ -1287,6 +1310,37 @@ mod tests {
             assert!(!stream.retryable);
             assert!(stream.retry_after.is_none());
             assert!(stream.resets_at.is_none());
+        }
+    }
+
+    #[test]
+    fn a_key_gemini_refuses_is_an_authentication_failure() {
+        let classified = |status: StatusCode, body: &str| {
+            classify(&UpstreamFailure::http_body(status, &HeaderMap::new(), body).into())
+        };
+        // What its OpenAI-compatible endpoint answers, and Google's own API.
+        let sentence = r#"[{"error":{"code":400,"message":"Please pass a valid API key","status":"INVALID_ARGUMENT"}}]"#;
+        let reason = r#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID","domain":"googleapis.com"}]}}"#;
+        for body in [sentence, reason] {
+            let refused = classified(StatusCode::BAD_REQUEST, body);
+            assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{body}");
+            assert_eq!(refused.code, "upstream_authentication_error", "{body}");
+            assert!(!refused.retryable, "{body}");
+            // Only a 400 stands for it.
+            let other = classified(StatusCode::INTERNAL_SERVER_ERROR, body);
+            assert_eq!(other.status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        }
+        for body in [
+            // The request's own text, quoted.
+            r#"[{"error":{"code":400,"message":"Invalid value: Please pass a valid API key","status":"INVALID_ARGUMENT"}}]"#,
+            r#"[{"error":{"code":400,"message":"Please pass a valid API key","status":"FAILED_PRECONDITION"}}]"#,
+            r#"[{"error":{"code":400,"message":"private-token","status":"INVALID_ARGUMENT","details":[{"reason":"BILLING_DISABLED"}]}}]"#,
+            r#"{"message":"Please pass a valid API key"}"#,
+            "Please pass a valid API key",
+        ] {
+            let rejected = classified(StatusCode::BAD_REQUEST, body);
+            assert_eq!(rejected.status, StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(rejected.code, "upstream_http_error", "{body}");
         }
     }
 

@@ -12,6 +12,7 @@ mod gone_space_runtimes;
 mod lease;
 mod limit_waits;
 mod managed;
+mod picked_runtime;
 mod pre_stop_flush;
 mod provider;
 mod register;
@@ -44,12 +45,15 @@ pub(crate) use deleted_project_stop::{
 };
 pub(crate) use drain::RuntimeDrainState;
 pub(crate) use ensure::{
-    ensure_error_committed_lease_id, ensure_runtime_for_automation,
+    announce_requested_runtime, ensure_error_committed_lease_id, ensure_runtime_for_automation,
     ensure_runtime_for_dispatch_reconnect,
 };
 pub(crate) use limit_waits::{spawn_hosted_runtime_limit_wait_sweep, RUNTIME_LIMIT_REACHED_CODE};
 pub(crate) use managed::{
     runtime_holds_browser_host_capability, runtime_supports_shared_browser_agent_consent,
+};
+pub(crate) use picked_runtime::{
+    picked_runtime_holds_unpinned_jobs, runs_instead_of, runtime_starts_on_request, RunsInstead,
 };
 pub(crate) use pre_stop_flush::{authorize_pre_stop_save_grant, PRE_STOP_SAVE_SCOPE};
 pub(crate) use provider::{provider_can_start_a_runtime, provider_is_self_hosted};
@@ -84,6 +88,8 @@ pub(crate) use token::{
 
 #[cfg(test)]
 pub(crate) use db::{fetch_runtime_for_update, release_origin_instances_for_runtime};
+#[cfg(test)]
+pub(crate) use limit_waits::{sweep_hosted_runtime_limit_waits, LimitWaitPolicy};
 #[cfg(test)]
 pub(crate) use status::determine_runtime_health;
 #[cfg(test)]

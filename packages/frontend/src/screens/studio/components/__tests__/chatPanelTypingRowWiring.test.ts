@@ -53,13 +53,17 @@ describe("ChatPanel's typing row before a turn's first step", () => {
     ]) {
       expect(between(chatPanel, from, to), from).toContain("runtimeReady: turnRuntimeReady,");
     }
+    // While the picked machine is off, another one that is up can have the turn.
+    expect(turnReady).toMatch(/runtimeReady:\s*runtimeReady \|\|\s*turnRunsOnAnotherMachine\(\{/);
+    for (const input of ["messages,", "viewerUserId: currentUserId,"]) expect(turnReady).toContain(input);
     // The stalled start looks at every queued run itself, the stale ones too.
     expect(between(chatPanel, "useStalledWorkspaceStart({", "});")).toMatch(/\bruntimeReady,/);
   });
 
   it("reads the machines again while a turn on Instafy AI waits with the person's own computer up", () => {
-    // The controller starts that turn's machine, and no event tells the page:
-    // by the turn's machine, which is not up, this check would never run.
+    // The controller starts that turn's machine, and the page can miss the
+    // event that says so: by the turn's machine, which is not up, this check
+    // would never run.
     const staleStart = between(chatPanel, "resolveStaleStartingRecoveryKey({", "})");
     expect(staleStart).toMatch(/^\s*runtimeReady,$/m);
     expect(staleStart).not.toContain("turnRuntimeReady");
@@ -78,6 +82,10 @@ describe("ChatPanel's typing row before a turn's first step", () => {
 
   it("says Starting… only while the space's machine starts, for the row and the turn's own line", () => {
     const starting = between(chatPanel, "const workspaceStarting = resolveWorkspaceStarting({", "});");
+    // The pick stays while its machine is off, which says nothing of a turn at work on another one.
+    for (const words of [starting, between(chatPanel, "const typingIndicatorFallback = useMemo", "const typingIndicatorState")]) {
+      expect(words).not.toContain("waitingForPreferredRuntime");
+    }
     expect(starting).toContain("runtimeReady: turnRuntimeReady,");
     expect(starting).toContain("activeRunStatus: activeConversationRun?.status ?? null,");
     expect(starting).toContain("turnPending: assistantTurnPending,");
