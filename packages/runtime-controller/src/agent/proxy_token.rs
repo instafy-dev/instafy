@@ -79,6 +79,14 @@ pub(super) async fn renew(
     let run_id: Option<Uuid> = row.get("run_id");
     let credential_id: Option<Uuid> = row.get("credential_id");
     let payload: JsonValue = row.get("payload");
+    // A job whose person's own AI connection was removed while it ran gets no
+    // further token.
+    if crate::sign_in_room::lost_its_connection(&payload, credential_id) {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(ApiError::new("the job's AI connection was removed")),
+        ));
+    }
     let intent: Option<String> = row.get("intent");
     let (handle, name, description) = extract_agent_prompt_identity_from_job_payload(&payload);
     let proxy = issue_proxy_envelope(

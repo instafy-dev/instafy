@@ -1402,7 +1402,7 @@ async fn load_platform_jobs_stranded_on_private_runtimes(
 ) -> AnyResult<Vec<(Uuid, Option<Uuid>)>> {
     let candidates = client
         .query(
-            "with platform_jobs as (
+            concat!("with platform_jobs as (
                  select aj.id,
                         aj.project_id,
                         aj.target_runtime_id,
@@ -1439,6 +1439,9 @@ async fn load_platform_jobs_stranded_on_private_runtimes(
                    -- A local-engine turn has no credential but is not
                    -- Instafy AI: its own computer leases it.
                    and aj.engine is null
+                   -- Nor is one whose own AI connection is gone
+                   -- (`fail_jobs_that_can_no_longer_start`).
+                   and not ", crate::sign_in_room::job_connection_is_gone!("aj"), "
                    and aj.created_at < now() - ($1::bigint * interval '1 second')
              )
              select pj.id,
@@ -1473,7 +1476,7 @@ async fn load_platform_jobs_stranded_on_private_runtimes(
               and parent.id::text = pj.parent_runtime_id
               and parent.project_id = pj.project_id
              where target.id is not null
-                or (pj.spreads and parent.id is not null)",
+                or (pj.spreads and parent.id is not null)"),
             &[&STRANDED_PLATFORM_JOB_GRACE_SECONDS],
         )
         .await
@@ -1566,13 +1569,24 @@ const RUN_ONCE_INTERRUPTED_CODE: &str = "run_once_interrupted";
 /// stopped, or stopped renewing it. Shown as [`START_BY_PASSED_MESSAGE`] is.
 const RUN_ONCE_INTERRUPTED_MESSAGE: &str = "This turn stopped and won't run again: it may run only once, and its machine stopped while it ran. Send it again if you still want it.";
 
-/// Fails the queued jobs that run only once, holding device grants or running
-/// on their person's own engine, that the lease will never hand out
-/// (`device_grants::run_once_job_cannot_start`): one a lease of which ended,
-/// as `run_once_interrupted`, and a granted one past its minute to start, as
-/// `start_by_passed`. A local-engine turn that never started is never late:
-/// it waits for its person's computer (crate::claude_code_lane). Their open provider requests are canceled with them. A
-/// tick with nothing to fail runs one update, on the tick's connection.
+/// The `kind` of the message, and the `failureCode` of the run, of a job whose
+/// person's own AI connection was removed before a machine took it.
+pub(crate) const AI_CONNECTION_REMOVED_CODE: &str = "ai_connection_removed";
+/// What such a job says. Shown as [`START_BY_PASSED_MESSAGE`] is.
+pub(crate) const AI_CONNECTION_REMOVED_MESSAGE: &str = "The AI connection this turn was sent with was removed, so the turn stopped. Connect an AI again, or choose another one for the agent, then send your message again.";
+
+/// Fails the queued jobs that the lease will never hand out:
+/// - those sent on their person's own AI connection that is gone since
+///   (`sign_in_room::job_connection_is_gone!`), as `ai_connection_removed`;
+/// - those that run only once, holding device grants or running on their
+///   person's own engine (`device_grants::run_once_job_cannot_start`): one a
+///   lease of which ended, as `run_once_interrupted`, and a granted one past
+///   its minute to start, as `start_by_passed`. A local-engine turn that never
+///   started is never late: it waits for its person's computer
+///   (crate::claude_code_lane).
+///
+/// Their open provider requests are canceled with them. A tick with nothing to
+/// fail runs one update, on the tick's connection.
 async fn fail_jobs_that_can_no_longer_start(
     state: &AppState,
     tick: &mut TickConnection<'_>,
@@ -1589,15 +1603,20 @@ async fn fail_jobs_that_can_no_longer_start(
                 "update agent_jobs
              set status = 'failed',
                  outcome = 'failed',
-                 error_message = case when lease_attempts > 0 then $1 else $2 end,
+                 error_message = case when ",
+                crate::sign_in_room::job_connection_is_gone!("agent_jobs"),
+                " then $4
+                                      when lease_attempts > 0 then $1 else $2 end,
                  completed_at = now(),
                  active_input_ready_runtime_id = null,
                  active_input_ready_expires_at = null,
                  active_input_ready_turn_id = null,
                  updated_at = now()
-             where status = 'queued' and ",
+             where status = 'queued' and (",
                 crate::device_grants::run_once_job_cannot_start!("$3"),
-                "
+                " or ",
+                crate::sign_in_room::job_connection_is_gone!("agent_jobs"),
+                ")
              returning id, project_id, run_id, conversation_id, session_id, prompt_id,
                        payload, error_message, lease_attempts, grant_ids, engine,
                        claude_code_login_id"
@@ -1606,6 +1625,7 @@ async fn fail_jobs_that_can_no_longer_start(
                 &RUN_ONCE_INTERRUPTED_MESSAGE,
                 &START_BY_PASSED_MESSAGE,
                 &crate::device_grants::GRANTED_TURN_START_WITHIN_SECONDS,
+                &AI_CONNECTION_REMOVED_MESSAGE,
             ],
         )
         .await
@@ -1617,11 +1637,19 @@ async fn fail_jobs_that_can_no_longer_start(
             .context("failed to close an empty failing of jobs that can no longer start")?;
         return Ok(());
     }
+    let (connection_removed, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| {
+        row.get::<_, Option<&str>>("error_message") == Some(AI_CONNECTION_REMOVED_MESSAGE)
+    });
     let (interrupted, late): (Vec<_>, Vec<_>) = rows
         .into_iter()
         .partition(|row| row.get::<_, i32>("lease_attempts") > 0);
     let mut failed = Vec::new();
     for (rows, code, message) in [
+        (
+            connection_removed,
+            AI_CONNECTION_REMOVED_CODE,
+            AI_CONNECTION_REMOVED_MESSAGE,
+        ),
         (
             interrupted,
             RUN_ONCE_INTERRUPTED_CODE,

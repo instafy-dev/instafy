@@ -26,8 +26,9 @@ use crate::auth::{
 use crate::config::{AppConfig, PgPool, RuntimeProviderConfig};
 use crate::dispatch::{self, DispatchPromptNormalized, DispatchPromptRequest};
 use crate::tests::{
-    build_app_config, build_test_state, ensure_test_user, require_origin_test_pool,
-    test_origin_private_key, test_origin_public_key, with_shared_db_fixture, SharedDbFixture,
+    build_app_config, build_test_state, ensure_test_user, eventually, require_origin_test_pool,
+    sql_one, test_origin_private_key, test_origin_public_key, with_shared_db_fixture,
+    SharedDbFixture,
 };
 use crate::{agent, AppState};
 
@@ -735,6 +736,19 @@ async fn post_as_runtime(
     path: &str,
     body: JsonValue,
 ) -> anyhow::Result<JsonValue> {
+    let (status, body) = answer_as_runtime(state, team, runtime_id, path, body).await?;
+    anyhow::ensure!(status == StatusCode::OK, "{path} returned {status}: {body}");
+    Ok(body)
+}
+
+/// Posts `body` to an agent endpoint as the runtime and returns its answer.
+async fn answer_as_runtime(
+    state: &AppState,
+    team: &Team,
+    runtime_id: &Uuid,
+    path: &str,
+    body: JsonValue,
+) -> anyhow::Result<(StatusCode, JsonValue)> {
     let agent_token =
         crate::auth::issue_agent_token(&state.config, &team.project_id, runtime_id, None, None)
             .map_err(|error| controller_error("issue agent token", error))?
@@ -756,8 +770,7 @@ async fn post_as_runtime(
     let status = response.status();
     let body: JsonValue =
         serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await?)?;
-    anyhow::ensure!(status == StatusCode::OK, "{path} returned {status}: {body}");
-    Ok(body)
+    Ok((status, body))
 }
 
 /// Leases one job as the runtime and returns it with its proxy token.
@@ -1415,6 +1428,232 @@ async fn settle_mode_accepts_expired_token_within_max_age_for_its_own_attempt() 
                 assert_eq!(verdict, Err(Invalid), "issued {issued_ago}s ago");
             }
         }
+        Ok(())
+    })
+    .await
+}
+
+/// Removes a connection's row, as deleting its person does.
+async fn remove_connection(pool: &PgPool, credential_id: &Uuid) -> anyhow::Result<()> {
+    let removed = pool
+        .get()
+        .await?
+        .execute(
+            "delete from user_credentials where id = $1",
+            &[credential_id],
+        )
+        .await?;
+    anyhow::ensure!(removed == 1, "the connection was there to remove");
+    Ok(())
+}
+
+/// A job sent on its person's own AI connection ends once that connection is
+/// gone: no machine leases it and no token is renewed for it, on Instafy AI or
+/// otherwise, and its conversation says once what happened and what to do. A
+/// plan worker of the service role's on Instafy AI, which names no connection
+/// though it says `byoc` too, still leases.
+#[tokio::test]
+async fn a_job_whose_connection_was_removed_ends_and_never_runs_on_instafy_ai() -> anyhow::Result<()>
+{
+    with_team("removed connection", |pool, team| async move {
+        let runtime_id = team.add_hosted_runtime(&pool).await?;
+        let state = build_test_state(pool.clone(), test_config("removed-connection"));
+        let credential_id = team.add_owner_default_credential(&pool).await?;
+
+        // One turn is running on the connection, and one waits in the queue.
+        let running = dispatch_to_runtime(&state, &team, &runtime_id, "feature").await?;
+        let (leased, token) = lease_one(&state, &team, &runtime_id).await?;
+        assert_eq!(leased, running);
+        assert_eq!(
+            claims_of(&token)?["credential_id"],
+            json!(credential_id.to_string())
+        );
+        let renewal = format!("/agent/jobs/{running}/proxy-token");
+        post_as_runtime(
+            &state,
+            &team,
+            &runtime_id,
+            &renewal,
+            json!({ "lease_attempt": 1 }),
+        )
+        .await?;
+        let waiting = dispatch_to_runtime(&state, &team, &runtime_id, "feature").await?;
+        let metadata: PgJson<JsonValue> = sql_one(
+            &pool,
+            "select payload -> 'metadata' from agent_jobs where id = $1",
+            &[&waiting],
+        )
+        .await?;
+        assert_eq!(metadata.0["aiAccessMode"], json!("byoc"));
+        assert_eq!(
+            metadata.0["aiSignIn"],
+            json!({ "credentialId": credential_id.to_string() })
+        );
+
+        remove_connection(&pool, &credential_id).await?;
+
+        // The running turn gets no token that names no connection.
+        let (status, body) = answer_as_runtime(
+            &state,
+            &team,
+            &runtime_id,
+            &renewal,
+            json!({ "lease_attempt": 1 }),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.get("token").is_none());
+
+        // Its machine stops, which puts it back in the queue. Neither job is
+        // leased again, though both come before this one on Instafy AI.
+        requeue(&pool, &running).await?;
+        let on_instafy_ai = dispatch_to_runtime(&state, &team, &runtime_id, "feature").await?;
+        let metadata: PgJson<JsonValue> = sql_one(
+            &pool,
+            "select payload -> 'metadata' from agent_jobs where id = $1 and credential_id is null",
+            &[&on_instafy_ai],
+        )
+        .await?;
+        assert_eq!(metadata.0["aiAccessMode"], json!("byoc"));
+        assert_eq!(metadata.0.get("aiSignIn"), None);
+        let (leased, _) = lease_one(&state, &team, &runtime_id).await?;
+        assert_eq!(leased, on_instafy_ai);
+        complete(&state, &team, &runtime_id, &on_instafy_ai, "succeeded").await?;
+        let body = post_as_runtime(
+            &state,
+            &team,
+            &runtime_id,
+            "/agent/lease",
+            json!({ "max": 5, "lease_seconds": 120 }),
+        )
+        .await?;
+        assert_eq!(body["jobs"], json!([]));
+
+        // The waiting one is pinned to a machine that runs no Instafy AI. It
+        // still says why it stopped, not that Instafy AI needs another machine.
+        let private_runtime = Uuid::new_v4();
+        {
+            let connection = pool.get().await?;
+            connection
+                .execute(
+                    "insert into runtimes (id, project_id, provider, status, idle_ttl_seconds,
+                         last_seen_at, capabilities)
+                     values ($1, $2, 'self-hosted', 'ready', 600, now(), '{\"agent\": true}'::jsonb)",
+                    &[&private_runtime, &team.project_id],
+                )
+                .await?;
+            connection
+                .execute(
+                    "update agent_jobs
+                        set target_runtime_id = $2,
+                            created_at = now() - ($3::bigint + 60) * interval '1 second'
+                      where id = $1",
+                    &[
+                        &waiting,
+                        &private_runtime,
+                        &crate::runtime::STRANDED_PLATFORM_JOB_GRACE_SECONDS,
+                    ],
+                )
+                .await?;
+        }
+        for sweep in 1..=2 {
+            crate::runtime::sweep_idle_activity(&state).await?;
+            for (job, attempts) in [(running, 1), (waiting, 0)] {
+                let row = pool
+                    .get()
+                    .await?
+                    .query_one(
+                        "select j.status, j.error_message, j.lease_attempts, r.status as run_status,
+                                (select count(*) from conversation_messages m
+                                  where m.run_id = j.run_id and m.content = $2
+                                    and m.metadata ->> 'kind' = $3) as reasons
+                           from agent_jobs j join runs r on r.id = j.run_id
+                          where j.id = $1",
+                        &[
+                            &job,
+                            &crate::runtime::AI_CONNECTION_REMOVED_MESSAGE,
+                            &crate::runtime::AI_CONNECTION_REMOVED_CODE,
+                        ],
+                    )
+                    .await?;
+                assert_eq!(row.get::<_, String>("status"), "failed", "sweep {sweep}");
+                assert_eq!(
+                    row.get::<_, Option<String>>("error_message").as_deref(),
+                    Some(crate::runtime::AI_CONNECTION_REMOVED_MESSAGE)
+                );
+                assert_eq!(row.get::<_, i32>("lease_attempts"), attempts);
+                assert_eq!(row.get::<_, String>("run_status"), "failed");
+                assert_eq!(
+                    row.get::<_, i64>("reasons"),
+                    1,
+                    "sweep {sweep}: the conversation says why, once"
+                );
+                assert_eq!(recorded_hashes(&pool, &job).await?, None);
+            }
+        }
+        let charged: i64 = sql_one(
+            &pool,
+            "select count(*) from org_credit_ledger
+              where project_id = $1 and reason like 'managed_ai%'",
+            &[&team.project_id],
+        )
+        .await?;
+        assert_eq!(charged, 0, "nothing was charged or given back");
+        Ok(())
+    })
+    .await
+}
+
+/// A lease that picked a job while its connection was there, and then waited
+/// for the removal to commit, does not take it.
+#[tokio::test]
+async fn a_lease_waiting_on_a_connections_removal_does_not_take_its_job() -> anyhow::Result<()> {
+    with_team("connection removal lease race", |pool, team| async move {
+        let runtime_id = team.add_hosted_runtime(&pool).await?;
+        let state = build_test_state(pool.clone(), test_config("connection-removal-race"));
+        let credential_id = team.add_owner_default_credential(&pool).await?;
+        let job = dispatch_to_runtime(&state, &team, &runtime_id, "feature").await?;
+
+        let mut removing_connection = pool.get().await?;
+        let removal = removing_connection.transaction().await?;
+        let removal_pid: i32 = removal
+            .query_one("select pg_backend_pid()", &[])
+            .await?
+            .get(0);
+        removal
+            .execute(
+                "delete from user_credentials where id = $1",
+                &[&credential_id],
+            )
+            .await?;
+        let (answer, removed) = tokio::join!(
+            post_as_runtime(
+                &state,
+                &team,
+                &runtime_id,
+                "/agent/lease",
+                json!({ "max": 1, "lease_seconds": 120 }),
+            ),
+            async {
+                eventually("the lease to wait on the removal", || async {
+                    let waiting: bool = sql_one(
+                        &pool,
+                        "select exists (select 1 from pg_stat_activity
+                                         where $1 = any(pg_blocking_pids(pid)))",
+                        &[&removal_pid],
+                    )
+                    .await?;
+                    Ok(waiting.then_some(()))
+                })
+                .await?;
+                removal.commit().await?;
+                Ok::<_, anyhow::Error>(())
+            }
+        );
+        removed?;
+        assert_eq!(answer?["jobs"], json!([]));
+        let (_, attempts, leased_by) = lease_state(&pool, &job).await?;
+        assert_eq!((attempts, leased_by), (0, None));
         Ok(())
     })
     .await

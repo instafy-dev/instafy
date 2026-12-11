@@ -300,6 +300,9 @@ BYOC users connect an API key or sanitized `auth.json` through the credential fl
 credential path belongs in a Vite environment or browser bundle. Only the controller writes
 credential rows: a signed-in person reads their own but cannot change or delete one directly, and
 a lease always sends an API key to its provider's own endpoint, never to one stored in the row.
+A turn sent on a person's own AI connection never moves to the managed lane: when the connection's
+row is gone, which deleting its person does too, no runtime leases the turn. The idle sweep fails
+it once (`ai_connection_removed`) and says why in its conversation.
 `MANAGED_AI_STARTUP_CHECK=true` makes the controller fail closed when its own proxy can serve
 neither path; it does not probe per-runtime sidecars. When the check passes, the controller logs
 how that proxy serves managed turns, from the `platformLane` object on the proxy's `/healthz` (see
