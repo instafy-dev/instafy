@@ -1912,7 +1912,7 @@ pub(crate) async fn interrupt_conversation_runs(
                      or payload->>'conversation_id' = $3
                    )
                and status in ('queued','leased')
-             order by id for update",
+             order by id for no key update",
             &[
                 &conversation.project_id,
                 &conversation.id,
@@ -2052,6 +2052,11 @@ pub(crate) async fn cancel_jobs_within_transaction(
 /// 1. its jobs, with their questions, inputs and requests;
 /// 2. the conversations, threads before roots, each in id order;
 /// 3. the team's credit balance.
+///
+/// The runs and prompts it rewrites, and the jobs a Stop locks, are locked
+/// `for no key update`. A message or a worker that only names one takes a
+/// key-share lock on it while it holds the conversation or waits for it, so
+/// neither may wait for the other.
 pub(crate) async fn lock_conversations_for_writes(
     transaction: &tokio_postgres::Transaction<'_>,
     conversation_ids: &[Uuid],
@@ -2454,7 +2459,7 @@ pub(crate) async fn cancel_agent_job(
             "select id, project_id, run_id, status, conversation_id, payload, plan_group_id
              from agent_jobs
              where id = $1
-             for update",
+             for no key update",
             &[&job_id],
         )
         .await
@@ -2722,7 +2727,7 @@ pub(crate) async fn cancel_plan_group_jobs(
         .query(
             "select id, run_id from agent_jobs
          where id = any($1) and project_id = $2 and status in ('queued','leased')
-         order by id for update",
+         order by id for no key update",
             &[&ids, &conversation.project_id],
         )
         .await
@@ -2845,7 +2850,7 @@ pub(crate) async fn persist_canceled_run_metadata(
     for run_id in run_ids {
         let row = transaction
             .query_opt(
-                "select metadata from runs where id = $1 for update",
+                "select metadata from runs where id = $1 for no key update",
                 &[run_id],
             )
             .await

@@ -6478,7 +6478,7 @@ pub(crate) async fn persist_run_completion_metadata(
 
     let row = transaction
         .query_opt(
-            "select metadata from runs where id = $1 for update",
+            "select metadata from runs where id = $1 for no key update",
             &[run_id],
         )
         .await?;

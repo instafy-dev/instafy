@@ -6389,7 +6389,7 @@ pub(crate) async fn persist_run_managed_ai_credit_metadata(
     for run_id in run_ids {
         let row = transaction
             .query_typed_opt(
-                "select metadata from runs where id = $1 for update",
+                "select metadata from runs where id = $1 for no key update",
                 typed![run_id],
             )
             .await
@@ -6547,7 +6547,7 @@ pub(crate) async fn persist_run_ai_access_mode(
     for run_id in run_ids {
         let row = transaction
             .query_typed_opt(
-                "select metadata from runs where id = $1 for update",
+                "select metadata from runs where id = $1 for no key update",
                 typed![run_id],
             )
             .await
@@ -6606,7 +6606,7 @@ pub(crate) async fn persist_prompt_ai_access_mode(
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
     let row = transaction
         .query_typed_opt(
-            "select metadata from prompts where id = $1 for update",
+            "select metadata from prompts where id = $1 for no key update",
             typed![prompt_id],
         )
         .await

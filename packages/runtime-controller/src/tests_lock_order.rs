@@ -213,6 +213,31 @@ async fn a_turn_that_gives_its_reserve_back_finishes_beside_a_send_in_its_chat(
     .await
 }
 
+/// A message or a worker that names a turn holds a key-share lock on its run,
+/// prompt and job, and can itself be waiting for the chat. The turn's end locks
+/// the chat, so it must not wait for the other.
+#[tokio::test]
+async fn a_turns_end_does_not_wait_for_rows_that_only_name_the_turn() -> anyhow::Result<()> {
+    for_each_case(ENDS, async |fixture, thread, _, end| {
+        let mut connection = fixture.pool.get().await?;
+        let naming = connection.transaction().await?;
+        naming
+            .query_one(
+                "select 1 from agent_jobs, runs, prompts
+                  where agent_jobs.id = $1 and runs.id = $2 and prompts.id = $3
+                    for key share",
+                &[&fixture.job_id, &fixture.run_id, &fixture.prompt_id],
+            )
+            .await?;
+        tokio::time::timeout(Duration::from_secs(10), post(fixture, thread, end))
+            .await
+            .context("the end waited for a row that only names its turn")??;
+        naming.commit().await?;
+        ensure_on_the_ledger(fixture, "managed-ai-refund").await
+    })
+    .await
+}
+
 /// An evaluation reserves nothing until it answers, with a message or at its
 /// end.
 #[tokio::test]

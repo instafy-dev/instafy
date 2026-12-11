@@ -1942,7 +1942,7 @@ async fn lock_prompt_for_managed_ai_billing(
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
     transaction
         .execute(
-            "select 1 from prompts where id = $1 for update",
+            "select 1 from prompts where id = $1 for no key update",
             &[prompt_id],
         )
         .await

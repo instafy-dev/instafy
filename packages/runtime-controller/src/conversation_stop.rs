@@ -161,7 +161,7 @@ async fn stop_jobs_in_transaction(
             "select id, run_id, status, payload from agent_jobs
          where id = any($1) and project_id = $2
            and coalesce(conversation_id::text, payload->>'conversation_id') = $3
-         order by id for update",
+         order by id for no key update",
             &[&ids, &conversation.project_id, &conversation_id.to_string()],
         )
         .await
