@@ -1,4 +1,5 @@
-//! A page read or a skill read reaches the model whole, whatever cap the model set for it.
+//! A page read, a skill read or the AI's own web search reaches the model whole, whatever cap the
+//! model set for it.
 //!
 //! Codex keeps the start and the end of a command's output and cuts its middle ("…N tokens
 //! truncated…"). An `exec_command` call's output is cut at the smaller of the cap the call sets
