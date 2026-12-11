@@ -245,6 +245,12 @@ pub(crate) struct AgentJob {
     /// never leases such a job, since it never advertises the capability.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) engine: Option<String>,
+    /// The Claude Code login a local-engine turn's lease took
+    /// (`agent_jobs.claude_code_login_id`, docs/Local-Engine-Turns.md 11.19):
+    /// its runtime runs the turn with that login's folder, and refuses a turn
+    /// on a login its grant does not hold. Absent for every other job.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) claude_code_login_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1489,11 +1495,17 @@ struct LeasingRuntime {
 ///   (`device_grants::run_once_job_cannot_start`), and of those only one that
 ///   targets this runtime, targets none, or carries runtime routing metadata
 ///   (a spread job may run on a runtime it does not target). A local-engine
-///   turn counts only for a runtime its person owns with Claude Code ready, as
-///   the lease clause reads them, since it waits unpinned for its person's
-///   computer, possibly for days, and must not keep every other runtime of the
-///   space from this read meanwhile. This read counts every other such job,
-///   whatever the lease query's other filters would say about it.
+///   turn counts only when this runtime could lease it now, by the lease
+///   clause's own lane conditions (`claude_code_lane::lane_turn_runs_on`):
+///   its person's runtime with Claude Code ready on the turn's login, while
+///   this runtime runs fewer lane turns than it attests it runs at once. And
+///   no other job counts while this runtime runs a lane turn
+///   (`claude_code_lane::holds_a_lane_turn`). Such a turn
+///   waits unpinned for its person's computer, possibly for days, held at a
+///   plan's limit or for a login set up on another computer, and must not
+///   keep this runtime, or any other of the space, from this read meanwhile.
+///   This read counts every other such job, whatever the lease query's other
+///   filters would say about it.
 ///
 /// Anything else, a failed check or a failed read included, takes the leasing
 /// transaction. Every lease and every refusal therefore still happens under
@@ -1524,8 +1536,14 @@ async fn idle_lease_poll_finds_no_work(
                     exists (
                         select 1
                         from agent_jobs aj
+                        ",
+                crate::claude_code_lane::lane_job_login!(),
+                "
                         where aj.project_id = r.project_id
                           and aj.status = 'queued'
+                          and not ",
+                crate::message_turns::waits_for_an_earlier_turn!("aj"),
+                "
                           and not ",
                 crate::device_grants::run_once_job_cannot_start!("$4"),
                 "
@@ -1537,12 +1555,13 @@ async fn idle_lease_poll_finds_no_work(
                           )
                           and (
                               aj.engine is null
-                              or (
-                                  r.capabilities #>> '{_instafySelfHostedAccess,ownerUserId}'
-                                      = aj.payload #>> '{user_id}'
-                                  and r.capabilities #> '{claudeCode,ready}' = 'true'::jsonb
-                              )
+                              or ",
+                crate::claude_code_lane::lane_turn_runs_on!("r"),
+                "
                           )
+                          and (aj.engine is not null or not ",
+                crate::claude_code_lane::holds_a_lane_turn!("r.id"),
+                ")
                     ) as has_queued_work
              from runtimes r
              join projects p on p.id = r.project_id
@@ -1610,14 +1629,14 @@ async fn ensure_runtime_can_lease(
     // `of r`: a lock on the project row too would make every poll hold up a
     // delete of the space.
     let row = transaction
-        .query_opt(
+        .query_typed_opt(
             "select r.provider, r.status, r.capabilities, r.active_lease_id,
                     p.status as project_status
              from runtimes r
              join projects p on p.id = r.project_id
              where r.id = $1 and r.project_id = $2
              for share of r",
-            &[runtime_id, project_id],
+            typed![runtime_id, project_id],
         )
         .await
         .map_err(|error| internal_error(format!("failed to validate leasing runtime: {error}")))?;
@@ -1681,14 +1700,14 @@ pub(crate) async fn ensure_runtime_can_heartbeat(
     // Only the runtime row (`of r`): a delete of the space never waits on a
     // heartbeat.
     let row = transaction
-        .query_opt(
+        .query_typed_opt(
             "select r.provider, r.status, r.capabilities, r.active_lease_id,
                     p.status as project_status
              from runtimes r
              join projects p on p.id = r.project_id
              where r.id = $1 and r.project_id = $2
              for share of r",
-            &[runtime_id, project_id],
+            typed![runtime_id, project_id],
         )
         .await
         .map_err(|error| {
@@ -1795,14 +1814,14 @@ async fn ensure_agent_token_matches_runtime_lease_for_use(
 
     // `of r`: no agent call holds up a delete of the space.
     let row = transaction
-        .query_opt(
+        .query_typed_opt(
             "select r.provider, r.status, r.capabilities, r.active_lease_id,
                     p.status as project_status
              from runtimes r
              join projects p on p.id = r.project_id
              where r.id = $1 and r.project_id = $2
              for share of r",
-            &[runtime_id, &context.project_id],
+            typed![runtime_id, &context.project_id],
         )
         .await
         .map_err(|error| {
@@ -2247,7 +2266,7 @@ pub(crate) async fn agent_heartbeat(
         .max(30.0);
 
     let row = transaction
-        .query_opt(
+        .query_typed_opt(
             "update agent_jobs
              set heartbeat_at = statement_timestamp(),
                  lease_expires_at = greatest(
@@ -2266,7 +2285,7 @@ pub(crate) async fn agent_heartbeat(
                -- fails it (crate::claude_code_lane).
                and (engine is null or lease_expires_at > statement_timestamp())
              returning lease_expires_at",
-            &[
+            typed![
                 &job_uuid,
                 &project_id,
                 &runtime_uuid,
@@ -3314,7 +3333,10 @@ const AGENT_COMPLETE_JOB_UPDATE_SQL: &str = "update agent_jobs
            completed_at,
            lease_attempts,
            grant_ids,
-           engine";
+           engine,
+           claude_code_login_id,
+           credential_id,
+           intent";
 
 /// Logs a completion that matched no job its runtime holds, with the job's
 /// status now. One back in the queue after a lease (`queued`, with
@@ -3518,8 +3540,13 @@ pub(crate) async fn agent_complete(
         return Err(not_found("agent job not found or already completed"));
     };
     // A local-engine turn (crate::claude_code_lane): its completion keeps only
-    // what the lane writes, and bills nothing.
+    // what the lane writes, and bills nothing. Its Claude Code login is the
+    // one its lease took (docs/Local-Engine-Turns.md 11.19), never one its
+    // runtime reports.
     let lane = row.get::<_, Option<String>>("engine").is_some();
+    let lane_login: Option<Uuid> = row
+        .get::<_, Option<Uuid>>("claude_code_login_id")
+        .filter(|_| lane);
     let mut artifacts_value = artifacts_value;
     let mut artifacts_count = artifacts_count;
     // A Codex run log is the only artifact billing reads, and no lane turn
@@ -3602,6 +3629,53 @@ pub(crate) async fn agent_complete(
             return Ok(Json(AgentCompleteResponseBody { ok: true }));
         }
     }
+
+    // The sign-in of its person's the job ran on: its credential, or the
+    // Claude Code login its lease took, never one its runtime names
+    // (crate::sign_in_room, docs/Local-Engine-Turns.md 11.20). A failed turn
+    // that reported reaching that sign-in's plan's limit records it, and a
+    // completed one leased after the limit was recorded clears it, for the
+    // job's own person only, before the reply and the failure message are
+    // written, which name the sign-in and, after a limit, the agent's next AI
+    // with room. Only a turn that runs an AI says anything of a plan: a
+    // terminal command records, clears and names none.
+    let runs_an_ai = crate::dispatch::dispatch_requires_ai_access(
+        row.get::<_, Option<String>>("intent")
+            .as_deref()
+            .unwrap_or_default(),
+    );
+    let ran_on = if !runs_an_ai {
+        None
+    } else if lane {
+        lane_login.map(crate::sign_in_room::SignIn::Login)
+    } else {
+        crate::credentials::usable_user_credential_id(row.get("credential_id"))
+            .map(crate::sign_in_room::SignIn::Credential)
+    };
+    let job_person = job_payload
+        .get("user_id")
+        .and_then(JsonValue::as_str)
+        .and_then(|value| Uuid::from_str(value).ok());
+    let job_agent = job_payload
+        .pointer("/metadata/agent/id")
+        .and_then(JsonValue::as_str)
+        .and_then(|value| Uuid::from_str(value).ok());
+    let sign_in_end = match (ran_on, job_person) {
+        (Some(ran_on), Some(person)) => Some(
+            crate::sign_in_room::settle_completion(
+                &transaction,
+                ran_on,
+                &person,
+                job_agent.as_ref(),
+                job_status,
+                lane,
+                row.get("leased_at"),
+                &artifacts_value,
+            )
+            .await?,
+        ),
+        _ => None,
+    };
 
     let job_session_id = job_payload
         .get("session_id")
@@ -3795,6 +3869,7 @@ pub(crate) async fn agent_complete(
             lane,
             extract_provider_conversation_state(&proxy_metadata),
             leased_runtime_id,
+            lane_login,
         )
         .filter(|_| !granted);
         if let Err(error) = persist_run_completion_metadata(
@@ -3991,6 +4066,7 @@ pub(crate) async fn agent_complete(
                         &job_payload,
                     ),
                     &job_payload,
+                    lane_login,
                 ),
                 Some(&lease_metrics),
             );
@@ -4003,7 +4079,18 @@ pub(crate) async fn agent_complete(
                     crate::claude_code_lane::reported_failure_code(&artifacts_value),
                     message_metadata.as_object_mut(),
                 ) {
-                    crate::claude_code_lane::stamp_failure(map, code);
+                    crate::claude_code_lane::stamp_failure(map, code, lane_login);
+                }
+            }
+            // The reply, or the failure, names the sign-in the turn ran on,
+            // and a failure at its plan's limit the agent's next AI with room
+            // (crate::sign_in_room): ids only, which Studio names for their
+            // owner alone.
+            if let (Some(end), Some(map)) = (sign_in_end.as_ref(), message_metadata.as_object_mut())
+            {
+                crate::sign_in_room::stamp(map, end.ran_on, end.backup);
+                if let Some(next) = end.next.filter(|_| outcome_lower == "failed") {
+                    crate::sign_in_room::stamp_next(map, next);
                 }
             }
             // The turn's steps go with its reply, so its done line reads the
@@ -4040,6 +4127,9 @@ pub(crate) async fn agent_complete(
             &job_payload,
             conversation_id,
             &outcome_lower,
+            sign_in_end
+                .as_ref()
+                .is_some_and(crate::sign_in_room::SignInEnd::goes_on_another_ai),
         )
         .await?
     } else {
@@ -4956,6 +5046,7 @@ pub(crate) async fn enqueue_agent_job_record(
     prompt_id: &Uuid,
     target_runtime_id: Option<Uuid>,
     credential_id: Option<Uuid>,
+    claude_code_login_ids: &[Uuid],
     provider_conversation_state: Option<&JsonValue>,
     research_parent_job_id: Option<Uuid>,
 ) -> Result<Option<Uuid>, (StatusCode, Json<ApiError>)> {
@@ -4986,6 +5077,10 @@ pub(crate) async fn enqueue_agent_job_record(
     let engine = request
         .claude_code_lane
         .map(|_| crate::claude_code_lane::ENGINE);
+    // The Claude Code logins such a turn may run on, in order, as dispatch
+    // resolved them for its agent (docs/Local-Engine-Turns.md 11.19); none
+    // for any other job.
+    let claude_code_login_ids = engine.map(|_| claude_code_login_ids);
 
     let row = transaction
         .query_typed_opt(
@@ -5006,11 +5101,12 @@ pub(crate) async fn enqueue_agent_job_record(
                  agent_role,
                  trigger_received_at,
                  grant_ids,
-                 engine
+                 engine,
+                 claude_code_login_ids
              ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11,
                  (select parent.id from agent_jobs parent
                   where parent.id = $12 and parent.project_id = $1),
-                 $13, $14, coalesce($15, now()), nullif($16::uuid[], '{}'), $17)
+                 $13, $14, coalesce($15, now()), nullif($16::uuid[], '{}'), $17, $18)
              returning id",
             typed![
                 &project.id,
@@ -5030,6 +5126,7 @@ pub(crate) async fn enqueue_agent_job_record(
                 &trigger.and_then(|trigger| trigger.received_at),
                 &request.grant_ids,
                 &engine,
+                &claude_code_login_ids,
             ],
         )
         .await
@@ -5121,10 +5218,18 @@ pub(crate) async fn lease_next_agent_job(
                            'null'::jsonb
                        ) as owned_paths_json,
                        nullif(aj.payload #>> '{metadata,multiAgentPlan,groupId}', '') as multi_agent_group_id,
-                       nullif(aj.payload #>> '{metadata,multiAgentPlan,parentRuntimeId}', '') as multi_agent_parent_runtime_id
+                       nullif(aj.payload #>> '{metadata,multiAgentPlan,parentRuntimeId}', '') as multi_agent_parent_runtime_id,
+                       job_login.lane_login_id
                 from agent_jobs aj
+                -- The Claude Code login a local-engine turn takes, as
+                -- job_login.lane_login_id (`claude_code_lane::lane_job_login`).
+                ", crate::claude_code_lane::lane_job_login!(), "
                 where aj.project_id = $1
                   and status = 'queued'
+                  -- One of the agents a message names takes its turn once the
+                  -- turn of the agent named before it has ended
+                  -- (`message_turns`, docs/Local-Engine-Turns.md 11.22).
+                  and not ", crate::message_turns::waits_for_an_earlier_turn!("aj"), "
                   -- A job holding device grants is leased once, only within
                   -- its minute to start, and only by a runtime that says it
                   -- runs such a job as a granted turn (`device_grants.rs`).
@@ -5141,34 +5246,27 @@ pub(crate) async fn lease_next_agent_job(
                   )
                   -- A local-engine turn runs only on a runtime of its person's
                   -- own in its space: a private runtime the controller
-                  -- attested as theirs, with the `claudeCode` capability
-                  -- registration attested as ready. It waits, queued, until
-                  -- one is, and while another turn of theirs runs: one runs
-                  -- at a time for each person (`claude_code_lane.rs`,
-                  -- docs/Local-Engine-Turns.md 11.7). A hosted runtime has no
-                  -- owner filter below, so this is what keeps it out.
+                  -- attested as theirs, with the `claudeCode` capability of
+                  -- version 2 registration attested as ready on the turn's
+                  -- Claude Code login. It waits, queued, until one is, and
+                  -- while this runtime runs as many as it attests it runs at
+                  -- once, on any of its logins
+                  -- (`claude_code_lane::lane_turn_runs_on`,
+                  -- docs/Local-Engine-Turns.md 11.7, 11.19, 11.23). A hosted
+                  -- runtime has no owner filter below, so this is what keeps
+                  -- it out.
                   and (
                         aj.engine is null
-                        or (
-                            exists (
-                                select 1 from runtimes lane_runtime
-                                 where lane_runtime.id = $2
-                                   and lane_runtime.project_id = $1
-                                   and lane_runtime.capabilities #>> '{_instafySelfHostedAccess,mode}' = 'private'
-                                   and lane_runtime.capabilities #>> '{_instafySelfHostedAccess,ownerUserId}'
-                                       = aj.payload #>> '{user_id}'
-                                   and lane_runtime.capabilities #> '{claudeCode,version}' = '1'::jsonb
-                                   and lane_runtime.capabilities #> '{claudeCode,ready}' = 'true'::jsonb
-                            )
-                            and not exists (
-                                select 1 from agent_jobs running_lane_turn
-                                 where running_lane_turn.engine = 'claude-code'
-                                   and running_lane_turn.status = 'leased'
-                                   and (running_lane_turn.payload ->> 'user_id')
-                                       = (aj.payload ->> 'user_id')
-                            )
+                        or exists (
+                            select 1 from runtimes lane_runtime
+                             where lane_runtime.id = $2
+                               and lane_runtime.project_id = $1
+                               and ", crate::claude_code_lane::lane_turn_runs_on!("lane_runtime"), "
                         )
                   )
+                  -- A runtime running Claude Code turns takes no other work
+                  -- meanwhile (`claude_code_lane::holds_a_lane_turn`, D54).
+                  and (aj.engine is not null or not ", crate::claude_code_lane::holds_a_lane_turn!("$2"), ")
                   and ($11::bool or coalesce(aj.agent_role, aj.payload #>> '{metadata,multiAgentPlan,role}', '') <> 'worker')
                   -- A plan agent waits while its AI upstream is paced
                   -- (`upstream_pacing`).
@@ -5218,7 +5316,7 @@ pub(crate) async fn lease_next_agent_job(
                   )
              ),
              candidate as (
-                select id
+                select id, lane_login_id
                 from eligible_jobs
                 where true
                   and (
@@ -5404,7 +5502,10 @@ pub(crate) async fn lease_next_agent_job(
                  active_input_ready_expires_at = null,
                  active_input_ready_turn_id = null,
                  heartbeat_at = statement_timestamp(),
-                 payload = aj.payload - 'requeuedAt' - 'requeuedReason'
+                 payload = aj.payload - 'requeuedAt' - 'requeuedReason',
+                 -- The login a local-engine turn runs on; none for any other
+                 -- job.
+                 claude_code_login_id = candidate.lane_login_id
              from candidate
              where aj.id = candidate.id
                -- The candidate came from this statement's snapshot, and its
@@ -5433,18 +5534,7 @@ pub(crate) async fn lease_next_agent_job(
             ],
         )
         .await
-        .map_err(|error| {
-            // Two of a person's computers leased their waiting local-engine
-            // turns at once, and the one-running-turn index refused the
-            // second (crate::claude_code_lane). The lease's transaction is
-            // spent, so this poll fails and the runtime polls again.
-            if crate::claude_code_lane::is_second_running_turn(&error) {
-                return internal_error(
-                    "another Claude Code turn of this person's started meanwhile",
-                );
-            }
-            internal_error(format!("failed to lease job: {error:?}"))
-        })?;
+        .map_err(|error| internal_error(format!("failed to lease job: {error:?}")))?;
 
     let Some(row) = row else {
         return Ok(None);
@@ -5658,6 +5748,7 @@ pub(crate) async fn lease_next_agent_job(
         grants,
         grant_token: None,
         engine,
+        claude_code_login_id: row.get("claude_code_login_id"),
     };
 
     Ok(Some(job))
@@ -6620,6 +6711,7 @@ pub(crate) fn build_agent_job_payload(
             JsonValue::Object(crate::claude_code_lane::payload_metadata(
                 &request.metadata,
                 &request.execution_mode,
+                request.goal_wakeup.is_some(),
             )),
         );
     } else if let Some(metadata) = request.metadata.as_object() {
@@ -6670,10 +6762,13 @@ pub(crate) fn build_agent_job_payload(
 /// person's own Claude Code ran) from the job onto its final message. The
 /// Studio words a provider limit on Instafy's account differently from one on
 /// the person's own. A lane turn's message also gets the controller's
-/// `claudeCode` stamp and `managedAiUsed: false` (crate::claude_code_lane).
+/// `claudeCode` stamp, naming `lane_login`, the Claude Code login its lease
+/// took, and `managedAiUsed: false` (crate::claude_code_lane,
+/// docs/Local-Engine-Turns.md 11.19).
 pub(crate) fn stamp_ai_access_mode_from_job_payload(
     metadata: JsonValue,
     job_payload: &JsonValue,
+    lane_login: Option<Uuid>,
 ) -> JsonValue {
     let mode = job_payload
         .get("metadata")
@@ -6686,7 +6781,7 @@ pub(crate) fn stamp_ai_access_mode_from_job_payload(
         (JsonValue::Object(mut map), Some(mode))
             if mode == crate::claude_code_lane::AI_ACCESS_MODE =>
         {
-            crate::claude_code_lane::stamp(&mut map);
+            crate::claude_code_lane::stamp(&mut map, lane_login);
             JsonValue::Object(map)
         }
         (JsonValue::Object(mut map), Some(mode)) => {
@@ -7192,24 +7287,40 @@ mod tests {
         let managed = stamp_ai_access_mode_from_job_payload(
             message.clone(),
             &json!({"metadata": {"aiAccessMode": "managed", "managedAiUsed": false}}),
+            None,
         );
         assert_eq!(managed["aiAccessMode"], "managed");
         let byoc = stamp_ai_access_mode_from_job_payload(
             message.clone(),
             &json!({"metadata": {"aiAccessMode": "byoc"}}),
+            None,
         );
         assert_eq!(byoc["aiAccessMode"], "byoc");
         assert_eq!(
-            stamp_ai_access_mode_from_job_payload(message.clone(), &json!({"metadata": {}})),
+            stamp_ai_access_mode_from_job_payload(message.clone(), &json!({"metadata": {}}), None),
             message
         );
         assert_eq!(
             stamp_ai_access_mode_from_job_payload(
                 message.clone(),
-                &json!({"metadata": {"aiAccessMode": "<script>"}})
+                &json!({"metadata": {"aiAccessMode": "<script>"}}),
+                None,
             ),
             message
         );
+        // A lane turn's reply names the Claude Code login its lease took.
+        let login = Uuid::new_v4();
+        let lane = stamp_ai_access_mode_from_job_payload(
+            message.clone(),
+            &json!({"metadata": {"aiAccessMode": "claude-code"}}),
+            Some(login),
+        );
+        assert_eq!(
+            lane["claudeCode"],
+            json!({ "version": 1, "loginId": login.to_string() })
+        );
+        assert_eq!(lane["aiAccessMode"], "claude-code");
+        assert_eq!(lane["managedAiUsed"], false);
     }
 
     #[test]
@@ -8800,6 +8911,7 @@ mod tests {
             grants: Vec::new(),
             grant_token: None,
             engine: None,
+            claude_code_login_id: None,
         };
 
         assert_eq!(
@@ -8919,6 +9031,7 @@ mod tests {
             grants: Vec::new(),
             grant_token: None,
             engine: None,
+            claude_code_login_id: None,
         };
 
         assert_eq!(extract_controller_subject_user_id(&job), Some(user_id));
@@ -8970,6 +9083,7 @@ mod tests {
             grants: Vec::new(),
             grant_token: None,
             engine: None,
+            claude_code_login_id: None,
         };
 
         assert_eq!(extract_controller_subject_user_id(&job), None);
@@ -9033,6 +9147,7 @@ mod tests {
             grants: Vec::new(),
             grant_token: None,
             engine: None,
+            claude_code_login_id: None,
         };
 
         let mut legacy_jobs = vec![build_job()];
@@ -9378,6 +9493,7 @@ mod tests {
             grants: Vec::new(),
             grant_token: None,
             engine: None,
+            claude_code_login_id: None,
         }];
 
         attach_controller_tokens(

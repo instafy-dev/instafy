@@ -342,6 +342,23 @@ pub(crate) struct RuntimePreferenceEntry {
     pub(crate) display_name: Option<String>,
 }
 
+/// `source` of a machine the controller selected because it was the one it
+/// found when a computer connected.
+pub(crate) const RUNTIME_PREFERENCE_AUTO: &str = "auto";
+/// `source` of a machine that named itself when its computer connected.
+pub(crate) const RUNTIME_PREFERENCE_WORKSPACE: &str = "workspace";
+
+impl RuntimePreferenceEntry {
+    /// Whether a person chose this machine, rather than its computer having
+    /// connected, which selects it with no word from anyone.
+    pub(crate) fn chosen_by_a_person(&self) -> bool {
+        !matches!(
+            self.source.as_deref(),
+            Some(RUNTIME_PREFERENCE_AUTO | RUNTIME_PREFERENCE_WORKSPACE)
+        )
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct RuntimePreferenceRegistry {
     inner: Arc<RwLock<HashMap<Uuid, RuntimePreferenceEntry>>>,
@@ -956,6 +973,28 @@ fn conversation_channel(conversation_id: Option<Uuid>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A computer that only connected was chosen by nobody. A pick in
+    /// Machines was made by a person, and so, for all the controller knows,
+    /// was a selection from anywhere else.
+    #[test]
+    fn a_computer_that_only_connected_was_chosen_by_nobody() {
+        for (source, chosen) in [
+            (Some("auto"), false),
+            (Some("workspace"), false),
+            (Some("user"), true),
+            (Some("project"), true),
+            (None, true),
+        ] {
+            let entry = RuntimePreferenceEntry {
+                runtime_id: Some(Uuid::new_v4()),
+                source: source.map(str::to_string),
+                updated_at: Utc::now(),
+                display_name: None,
+            };
+            assert_eq!(entry.chosen_by_a_person(), chosen, "{source:?}");
+        }
+    }
 
     /// A held lease poll wakes for a run event of its own project, whether
     /// published here or arriving over the bus, and for nothing else.

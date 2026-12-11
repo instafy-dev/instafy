@@ -502,6 +502,27 @@ pub(crate) fn types_into_a_search_box(
     }
 }
 
+/// Whether a browser step may send the site's own search: typing with submit, or Enter. Only its
+/// browser knows whether it does (a search that needed no prompt, or whose prompt asked as one),
+/// and its action log says so as the step acts (`shared_browser::LoggedSteps::searched_on`).
+pub(crate) fn may_send_a_search(tool: &str, arguments: Option<&JsonValue>) -> bool {
+    match tool {
+        "type" => {
+            arguments
+                .and_then(|arguments| arguments.get("submit"))
+                .and_then(JsonValue::as_bool)
+                == Some(true)
+        }
+        "press" => {
+            arguments
+                .and_then(|arguments| arguments.get("key"))
+                .and_then(JsonValue::as_str)
+                == Some("Enter")
+        }
+        _ => false,
+    }
+}
+
 /// What is known of the address a `click` or `press` leads to, from the reading its target
 /// (`index`, `snapshotId`) is of.
 #[derive(Debug, PartialEq, Eq)]
@@ -709,6 +730,31 @@ mod tests {
                 json!({ "message": "The page is still busy, so it could not be read yet. Take a snapshot in a moment." }),
                 None,
                 Some("timed-out"),
+            ),
+            // A reading that shows only the page's menu is the busy answer, and one whose main
+            // part something covers is a covered one, whatever the cover's own name in the
+            // reading's record says; a link whose own menu takes its click, opened by its address
+            // instead, stopped nothing.
+            (
+                true,
+                json!({ "message": "The page is still busy: only its menu shows so far, and its main part is not drawn. Part of this page did not load: a script from cdn.example (net::ERR_TUNNEL_CONNECTION_FAILED). It still read so 6 seconds after this step: this result is the page as it is now." }),
+                None,
+                Some("timed-out"),
+            ),
+            (
+                true,
+                json!({
+                    "message": "Something else on the page covers its main part (<div role=\"status\">), so only its menu could be read. Take a snapshot in a moment.",
+                    "notDrawn": { "cover": { "tag": "div", "role": "status", "name": "We couldn't reach that site" } }
+                }),
+                None,
+                Some("covered"),
+            ),
+            (
+                true,
+                json!({ "done": "The page gives a click on \"Timetable\" to the part it sits in, not to the link, so its address was opened in this tab instead." }),
+                None,
+                None,
             ),
             (
                 false,

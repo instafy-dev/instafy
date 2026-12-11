@@ -46,7 +46,7 @@ endpoints, token, jobs and event stream.
 | `serve <dir\|gallery>` | Static server + binder. Flags: `--port 4180`, `--host 127.0.0.1`, `--preview` (no token, for Studio's preview card: answers localhost and the private preview `instafy preview open --port <port>` opened for this port; see Security), `--no-token` (localhost only), `--agent-executor` (the owner's opt-in: run agent intents as Octo turns on their own login, for clicks on this machine only; with `--space <id>` where the site's Octo thread is created, `--conversation <id>` that thread's parent, `--agent-conversation <id>` an existing conversation instead, `--agent-budget 20` Octo turns per site per hour, repairs included, `--server-url <url>`), `--dry-run` (print those prompts instead), `--confirm`, `--allow-local`, `--allow-env NAME` (pass a credential-like env name to handlers), `--public-url <url>` (extra accepted Origin and Host behind a tunnel; it needs the viewer token, also with `--preview`, and `serve` prints its `#k=` link), `--trust-proxy` (believe `x-forwarded-host`/`-proto`), `--json` (NDJSON log), `--verbose` |
 | `init <dir>` | Writes a starter `bound.json`, `index.html` and `handlers/hello.mjs`. Keeps existing files unless `--force` |
 | `init <dir> --starter <name>` | A themed page instead: `compare`, `ranked`, `timeline`, `checklist` or `blank`, with the shared `theme.css` and `site.js` (sources in `src/starters`; `npm run test:starters` checks them in Chrome) |
-| `card <dir> [--json]` | In a space, the card step a check that passes takes, without the check: for a page whose card was never opened (the space's record of its pages doesn't hold it), while no preview shows it, serves the page and posts its card, titled from the page. As for a check, none for a page that loads files from outside its folder. Exit 0 posted, 1 the card's command failed, 2 no card to post. Instafy's runtime runs it for a page a turn made and left without a card |
+| `card <dir> [--json]` | In a space, the card step a check that passes takes, without the check: for a page whose card was never opened (the space's record of its pages doesn't hold it), while no preview shows it, serves the page and posts its card, titled from the page. As for a check, none for a page that loads files from outside its folder, or that says "checked &lt;date&gt;" or "seen &lt;date&gt;" in typed words (it answers with the check's lines for them, `typed` in `--json`). Exit 0 posted, 1 the card's command failed, 2 no card to post. Instafy's runtime runs it for a page a turn made and left without a card |
 | `command <dir> <name> [json-args]` | Pushes `select`, `highlight`, `toast` or `reload` to every open viewer |
 | `confirm <dir> <job\|all> [--no]` | Approves or declines jobs waiting in `needs_confirm` (also: type `y <job>` in the `serve` terminal; the job id is required there) |
 | `doctor [dir]` | Checks Node, `bound.json`, handlers, the controller settings (with `--agent-executor`), and lints the site: client not loaded, quoted `{{placeholders}}`, free-text params in agent prompts, URL params without `allowed_origins`, agent intents without a `ref` param, `www.` sources, records files missing from `results.files`, credential-like `env` names. Never prints tokens |
@@ -212,7 +212,12 @@ in a string or a comment), to draw with `site.h` (text as text) and `site.trust(
 page. A comparison the compare starter draws writes the line under its title itself, so a `lede` in its `data.json`
 is not read as the page's words, and the check notes that it isn't drawn. That starter also names what each row is
 still missing once, from its cells, first under "Still to confirm", so the check notes an `unchecked` entry that names
-a column no row has a value for: the entry stays only for what the reader can do that the page doesn't say. On a page of options (the compare and ranked starters' `data.json`) it also exits 1 for a
+a column no row has a value for: the entry stays only for what the reader can do that the page doesn't say. A
+comparison's check ends with one line for the reply, which the reply's first line follows (with `--json`,
+`for_the_reply`, its last key): how many of its values the page shows, in all and per column by label ("The page shows
+1 of 9 values: Location 1 of 3, What reviewers say 0 of 3, Price 0 of 3."), counted as the compare starter draws them:
+a value with its page, an estimate, or a price a check read, and on a page from what Octo knows every value, with "none
+checked". On a page of options (the compare and ranked starters' `data.json`) it also exits 1 for a
 value that only says nothing (`"—"`, `"n/a"`: leave out `v` and say why in `note`), a value without the page and day
 it was read (`src`, `url`, `date`), a filter applied without `site.byFilter`, and a comparison of two or more options
 with no `sort` entry by a column that reads as a number, while one reads as a number in every row (the line under its
@@ -234,7 +239,12 @@ https `url` (not an estimate) fails the same way, since that line links nothing.
 cannot read (a name, a function of the page's own) may link its page, so the check never names it. A line that says
 "checked <date>" or "seen <date>" in typed words fails the check too, linked or not, in a page's HTML, its own scripts
 or `data.json`: `site.trust` and `site.cite` write those words themselves, from how a fact's page was read (its
-`viewer`), so a page nobody read, or a form that was never sent, is linked by its name alone. The date is a day and a
+`viewer`), so a page nobody read, or a form that was never sent, is linked by its name alone. For each such line the
+check says the words to delete, read from the whole line however long it is, which is always the fix, and for a line
+a fact of `data.json` holds that says how its page was read, that the helper writes its caption already; it quotes
+nothing the helpers draw, and says each time that rewording a line around those words never passes. A fact's
+`viewer` names its reader and is never drawn, so it is never such a line; a page's `<meta name="description">`, which
+its card shows under its title, is read as one. The date is a day and a
 month by name, or a whole date in numbers, with or without a colon or a weekday before it ("Last checked: Thu 20 Nov").
 A fact `site.trust` or `site.cite` draws is never named, whatever its value says, nor a line that says the opposite
 ("never checked 20 Nov") or tells a visitor when ("can be seen 3 Oct to 15 Jan", "bags must be checked"). In a space's
@@ -243,8 +253,14 @@ content, until the CLI has recorded a preview of that space opened from the fold
 page and posts its card in Studio (`instafy preview open … --serve-cmd 'instafy bind serve . --port {port} --preview'
 --start`, run in the site's folder). A check that passes on a new page, one the space's record of its pages
 (`.instafy/pages/pages.json`, which that command writes) does not hold yet, runs that command itself, titled from the
-page (`data.json`'s title, else the page's own), and says what it answered; any other check ends with it: a failing
-check never holds the card back. A page the record holds had its card, in this chat or another, and may have been
+page (`data.json`'s title, else the page's own), and says what it answered; any other check names it as its next
+step: a failing check never holds the card back, except for two findings. A page with typed "checked <date>" or "seen <date>" words
+says on a page to share that something was read, so its card waits until they are deleted: its check names that
+step and no card command, `instafy bind card` posts none, and the card's own command (`instafy preview open` for a
+page `instafy bind serve` serves, also one already running, which it reads from the process on the port or, where
+that can't be read, from the server's own `.bind/server.json`) answers with the same lines, exit 1, and starts
+nothing; it reads its `--summary` the same way. The other is files from
+outside the page's folder (below). A page the record holds had its card, in this chat or another, and may have been
 stopped on purpose, so its check only names the command. A page is served from its own folder, so a page that loads a
 file from outside it fails the check: `../another-page/site.js` in an element, a style or a script (also through a
 `<base href>`), a path from the root that names no file of its folder but another folder's

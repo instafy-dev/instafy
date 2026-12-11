@@ -95,6 +95,31 @@ impl RoutingEvidenceRejectionReasons {
     }
 }
 
+/// The evidence a running turn still lacks, read from its events as they come, command by
+/// command as the check at the run's end reads them ([`routing_evidence_with_receipts`]).
+#[derive(Clone, Copy)]
+pub(super) struct AwaitedEvidence {
+    required: RoutingEvidenceRequirements,
+    observed: RoutingEvidenceProgress,
+}
+
+impl AwaitedEvidence {
+    /// `None` for a turn that needs none, or that had it before its run began.
+    pub(super) fn new(
+        required: RoutingEvidenceRequirements,
+        observed: RoutingEvidenceProgress,
+    ) -> Option<Self> {
+        (!required.fulfilled(observed)).then_some(Self { required, observed })
+    }
+
+    /// Whether the turn has all of it with this event.
+    pub(super) fn complete_with(&mut self, event: &serde_json::Value) -> bool {
+        let steps = super::extract_codex_messages(std::slice::from_ref(event));
+        self.observed = self.observed.merge(routing_evidence_progress(None, &steps));
+        self.required.fulfilled(self.observed)
+    }
+}
+
 impl RoutingEvidenceReceipts {
     /// Merge separately recognized attempts: execution item IDs are only unique
     /// within one attempt, so concatenating raw messages can lose earlier proof.
@@ -1170,6 +1195,84 @@ mod tests {
         }
         let legacy = command("instafy conversation list", "completed", Some(0));
         assert!(routing_evidence_progress(None, &[legacy]).context_retrieval);
+    }
+
+    /// The reply shows while it is written once the run's events hold the evidence its turn must
+    /// have: event by event they come to what the check at the run's end finds in all of them.
+    #[test]
+    fn evidence_awaited_event_by_event_is_what_the_check_at_the_runs_end_finds() {
+        let observation = RoutingEvidenceRequirements {
+            command_observation: true,
+            ..Default::default()
+        };
+        let lookup = RoutingEvidenceRequirements {
+            context_retrieval: true,
+            ..Default::default()
+        };
+        let both = RoutingEvidenceRequirements {
+            context_retrieval: true,
+            command_observation: true,
+        };
+        let flip = "if (( RANDOM % 2 )); then echo Heads; else echo Tails; fi";
+        for (commands, observed, looked_up) in [
+            (vec![], false, false),
+            // It ran, in a shape the check does not accept.
+            (vec![(flip, 0)], false, false),
+            (vec![("cat notes.txt", 1)], false, false),
+            (vec![(flip, 0), ("cat notes.txt", 0)], true, false),
+            (vec![("instafy conversation list", 0)], false, true),
+            (
+                vec![("instafy conversation list", 0), ("cat notes.txt", 0)],
+                true,
+                true,
+            ),
+        ] {
+            let mut events = vec![json!({"type":"turn.started"})];
+            for (index, (script, exit_code)) in commands.iter().enumerate() {
+                let item = |status: &str, exit_code: serde_json::Value| {
+                    json!({
+                        "id": format!("command-{index}"), "type": "command_execution",
+                        "command": script, "command_argv": ["/bin/zsh", "-lc", script],
+                        "status": status, "exit_code": exit_code,
+                    })
+                };
+                events.push(json!({"type":"item.started","item":item("in_progress", json!(null))}));
+                events.push(
+                    json!({"type":"item.completed","item":item("completed", json!(exit_code))}),
+                );
+            }
+            events.push(json!({"type":"item.updated","item":{
+                "id":"answer","type":"agent_message","text":"{\"summary\":\"Heads","status":"in_progress",
+            }}));
+            let at_the_end =
+                routing_evidence_progress(None, &super::super::extract_codex_messages(&events));
+            for (required, expected) in [
+                (observation, observed),
+                (lookup, looked_up),
+                (both, observed && looked_up),
+            ] {
+                let mut awaited =
+                    AwaitedEvidence::new(required, Default::default()).expect("evidence to await");
+                let complete = events
+                    .iter()
+                    .map(|event| awaited.complete_with(event))
+                    .last();
+                assert_eq!(complete, Some(expected), "{required:?} {commands:?}");
+                assert_eq!(
+                    required.fulfilled(at_the_end),
+                    expected,
+                    "{required:?} {commands:?}"
+                );
+            }
+        }
+        // A turn that needs none waits for nothing, and so does one whose command ran before it.
+        assert!(AwaitedEvidence::new(Default::default(), Default::default()).is_none());
+        let ran_before = RoutingEvidenceProgress {
+            command_observation: true,
+            ..Default::default()
+        };
+        assert!(AwaitedEvidence::new(observation, ran_before).is_none());
+        assert!(AwaitedEvidence::new(both, ran_before).is_some());
     }
 
     #[test]

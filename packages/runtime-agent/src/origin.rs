@@ -164,6 +164,9 @@ pub struct OriginService {
     presence_metadata: Option<Arc<RwLock<Value>>>,
     local_sync: Option<LocalOriginSync>,
     unsaved_put_back: Option<UnsavedPutBack>,
+    /// Brings a Claude Code turn's folder of its own into this origin's folder
+    /// (docs/Local-Engine-Turns.md 11.23).
+    turn_folders: Option<origin_http_server::server::TurnFolders>,
 }
 
 impl OriginService {
@@ -234,6 +237,23 @@ impl OriginService {
             // unrecognised falls back to desktop there too.
             hosted_checkout: matches!(settings.mode.as_str(), "efs" | "hosted"),
         };
+
+        // A Desktop folder seeded before this space had a git remote holds only the bundled
+        // Instafy files, and the checkout refuses any folder with files in it: clear it first, so
+        // this runtime can register (see `clear_scaffold_only_folder`).
+        if server_config.git_remote_url.is_some() && !server_config.hosted_checkout {
+            match crate::jobs::clear_scaffold_only_folder(&server_config.workspace_root) {
+                Ok(true) => info!(
+                    folder = %server_config.workspace_root.display(),
+                    "cleared the bundled Instafy files this space's folder held from before it had a git remote, so the space can be checked out there"
+                ),
+                Ok(false) => {}
+                Err(error) => warn!(
+                    %error,
+                    "could not check whether this space's folder holds only the bundled Instafy files"
+                ),
+            }
+        }
 
         let register_token_source = server_config.controller_token_source.clone();
         let mut server = OriginHttpServer::new(server_config)?;
@@ -318,6 +338,8 @@ impl OriginService {
             })
         });
 
+        let turn_folders = server.turn_folders();
+
         let endpoint = settings
             .tunnel_url
             .clone()
@@ -401,7 +423,14 @@ impl OriginService {
                 working_state,
             }),
             unsaved_put_back,
+            turn_folders,
         }))
+    }
+
+    /// The locally hosted origin's [`origin_http_server::server::TurnFolders`], or None once the
+    /// server has been shut down.
+    pub fn turn_folders(&self) -> Option<origin_http_server::server::TurnFolders> {
+        self.turn_folders.clone()
     }
 
     /// The locally hosted origin's put-back of a stopped turn's unsaved
@@ -445,6 +474,7 @@ impl OriginService {
         self.presence_metadata = None;
         self.local_sync = None;
         self.unsaved_put_back = None;
+        self.turn_folders = None;
     }
 
     pub fn presence_metadata_handle(&self) -> Option<Arc<RwLock<Value>>> {

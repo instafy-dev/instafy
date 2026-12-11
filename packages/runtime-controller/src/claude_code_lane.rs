@@ -4,11 +4,14 @@
 //! section 11 is version 2, which this module builds.
 //!
 //! An agent is a Claude Code agent when its provider is [`PROVIDER`] and it has
-//! no credential (`ai_agents`). Dispatch resolves every handle against the
+//! no credential (`ai_agents`). A turn runs on Claude Code when the AI
+//! dispatch chooses for it, by room, is one of its owner's Claude Code
+//! logins: a Claude Code agent's, or a login among any agent's backups
+//! (crate::sign_in_room, 11.20). Dispatch resolves every handle against the
 //! agents of its own person, so a lane turn is always its person's own: a
 //! teammate's message never reaches another person's agent (11.5). For each
-//! target that is a Claude Code agent, [`check_target`] runs before dispatch
-//! writes anything:
+//! target whose turn runs on Claude Code, [`check_target`] runs before
+//! dispatch writes anything:
 //! - L1: the rollout switch covers the agent's owner;
 //! - L2: the owner rule: the agent is the dispatch's own person's;
 //! - L3: the turn is one Claude Code can take (11.4).
@@ -17,8 +20,14 @@
 //! another engine. An admitted target's job is stamped `agent_jobs.engine =
 //! 'claude-code'` ([`ENGINE`]), whose CHECK forbids a credential, grants and a
 //! plan role. It has no runtime pin: it waits, queued, until one of its
-//! person's own runtimes in its space with Claude Code ready leases it, and one
-//! runs at a time for each person ([`ONE_RUNNING_TURN_INDEX`]).
+//! person's own runtimes in its space with Claude Code ready on the job's
+//! Claude Code login leases it, as many at once on a computer as that
+//! computer attests it can run, on any of its logins, and none beside other
+//! work ([`lane_turn_runs_on`], [`holds_a_lane_turn`], 11.23). Dispatch writes the logins a job may
+//! run on (`agent_jobs.claude_code_login_ids`), and the lease the one it took
+//! (`agent_jobs.claude_code_login_id`). A person's logins are rows of the
+//! table `claude_code_logins`, which their own session keeps through
+//! `crate::claude_code_logins`.
 //!
 //! The rest of an admitted job's life reads that column, never payload
 //! metadata (docs/Local-Engine-Turns.md 2.4-2.9, 11.7):
@@ -40,7 +49,6 @@ use axum::http::StatusCode;
 use axum::Json;
 use chrono::Utc;
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
-use tokio_postgres::error::SqlState;
 use tokio_postgres::Transaction;
 use uuid::Uuid;
 
@@ -68,9 +76,12 @@ pub(crate) const READ_ONLY_WORKSPACE_MODE: &str = crate::dispatch::WORKSPACE_MOD
 /// automation's read-only `plan_only`.
 const EXECUTION_MODE_PLAN_ONLY: &str = "plan_only";
 /// The controller's stamp on a lane turn's run, messages, job and reply:
-/// `{"version": 1}`. A client's copy never survives intake.
+/// `{"version": 1}`, with `"loginId": "<uuid>"` where a Claude Code login is
+/// known (11.19, [`stamp`]). A client's copy never survives intake.
 pub(crate) const STAMP_KEY: &str = "claudeCode";
 const STAMP_VERSION: u64 = 1;
+/// The Claude Code login a stamp or a lane conversation state names.
+const LOGIN_ID_KEY: &str = "loginId";
 /// The failure code the controller copies onto a lane turn's failure message.
 /// Only the controller writes it.
 pub(crate) const FAILURE_KEY: &str = "claudeCodeFailure";
@@ -86,13 +97,12 @@ const CONTROLLER_KEYS: [&str; 6] = [
 ];
 /// Nested copies of a message's metadata a client could also fill in.
 const NESTED_METADATA_KEYS: [&str; 3] = ["prompt_metadata", "promptMetadata", "details"];
-/// The partial unique index that lets one lane turn run at a time for each
-/// person (11.7): any number may wait.
-pub(crate) const ONE_RUNNING_TURN_INDEX: &str = "agent_jobs_one_running_claude_code_turn_idx";
 /// The runtime capability that registration attests for a lane-capable
-/// runtime, and its one version.
+/// runtime, its one version (runtime-contracts' `CAPABILITY_VERSION`), and
+/// the key of the Claude Code logins it attests (11.19).
 const CAPABILITY_KEY: &str = "claudeCode";
-const CAPABILITY_VERSION: f64 = 1.0;
+const CAPABILITY_VERSION: u64 = runtime_contracts::claude_code_lane::CAPABILITY_VERSION;
+const CAPABILITY_LOGINS_KEY: &str = "logins";
 /// The controller's attestation of a private self-hosted runtime's owner, as
 /// registration writes it (`runtime::set_self_hosted_access_attestation`) and
 /// the lease reads it.
@@ -159,12 +169,13 @@ pub(crate) const MACHINE_STOPPED_MESSAGE: &str = "Instafy Desktop stopped on thi
      computer, so the turn ended and won't run again. Send it again to run it.";
 
 /// The keys a lane job's payload metadata keeps from dispatch's own
-/// (docs/Local-Engine-Turns.md 2.5, 11.12), beside the stamps and the turn's
-/// execution mode: the controller's `agent`, `writeScope`,
-/// `conversationVisibility`, `runtimePreference` and `groupParticipation` (an
-/// evaluation's marker, which completion reads to take a decline), and the
-/// client's `input` and `writeIntent`. Nothing else a client sent, such as a
-/// `userId` of its choosing, reaches the runtime.
+/// (docs/Local-Engine-Turns.md 2.5, 11.12), beside the stamps, the turn's
+/// execution mode and its goal's keys ([`payload_metadata`]): the
+/// controller's `agent`, `writeScope`, `conversationVisibility`,
+/// `runtimePreference` and `groupParticipation` (an evaluation's marker,
+/// which completion reads to take a decline), and the client's `input` and
+/// `writeIntent`. Nothing else a client sent, such as a `userId` of its
+/// choosing, reaches the runtime.
 const PAYLOAD_METADATA_KEYS: [&str; 7] = [
     "agent",
     "writeScope",
@@ -174,6 +185,23 @@ const PAYLOAD_METADATA_KEYS: [&str; 7] = [
     "input",
     "writeIntent",
 ];
+/// The turn's binding to its conversation's goal, which only dispatch writes
+/// (`conversation_goals::bind_dispatch`; every dispatch first drops a
+/// caller's copy, `conversation_goals::strip_job_claims`). Completion reads it
+/// from the job's payload to record the goal's next step
+/// (`conversation_goals::state::settle_job`), so a goal whose turn runs on
+/// Claude Code goes on after it as after any turn.
+const GOAL_BINDING_KEY: &str = "_controllerGoal";
+/// The conversation's goal as dispatch read it when it bound the turn
+/// (`conversation_goals::bind_dispatch`), present only while the
+/// conversation has one. A lane job keeps only its `id`, which the goal
+/// counts its turns by across its revisions (`conversation_goals::prepare_request`).
+const GOAL_KEY: &str = "goal";
+/// A goal's next step's turn number and source, which its wake-up's request
+/// carries (`conversation_goals::prepare_request`), and the goal counts its
+/// turns by to stop at its most. Kept only on a wake-up's job: a send's copy
+/// is a client's.
+const GOAL_CONTINUATION_KEY: &str = "goalContinuation";
 
 /// Marks a dispatch request, or one target's copy of it, whose job runs on
 /// its person's own Claude Code (`agent_jobs.engine`, 11.6). Only dispatch
@@ -181,7 +209,12 @@ const PAYLOAD_METADATA_KEYS: [&str; 7] = [
 /// on the dispatch's own request when every target is one. Never from a
 /// request body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LaneAdmission;
+pub(crate) struct LaneAdmission {
+    /// The Claude Code login the stamps of what it marks name (11.19): a
+    /// target's first login, or, on the dispatch's own request, the first
+    /// login every target shares. None when there is no such login.
+    pub(crate) login_id: Option<Uuid>,
+}
 
 /// What dispatch knows of a target that is a Claude Code agent when
 /// [`check_target`] runs.
@@ -224,20 +257,25 @@ fn unsupported(reason: &str, message: &str) -> Refusal {
 
 /// Removes every key only the controller may write from a client's
 /// `metadata`: the `claudeCode` stamp, the failure code and the skip marker,
-/// at the top level and in its nested copies. Sends and recorded messages go
-/// through this for every caller, the service role included
+/// and the stamps of the sign-in a turn ran on and the agent's next one
+/// (`aiSignIn`, `aiSignInNext`, crate::sign_in_room), at the top level and in
+/// its nested copies. Sends and recorded messages go through this for every
+/// caller, the service role included
 /// (`conversations::sanitize_client_recorded_message_metadata`).
 pub(crate) fn strip_client_marks(metadata: &mut JsonValue) {
     let Some(map) = metadata.as_object_mut() else {
         return;
     };
-    for key in CONTROLLER_KEYS {
-        map.remove(key);
+    let controller_keys = CONTROLLER_KEYS
+        .iter()
+        .chain(crate::sign_in_room::CONTROLLER_KEYS.iter());
+    for key in controller_keys.clone() {
+        map.remove(*key);
     }
     for nested_key in NESTED_METADATA_KEYS {
         if let Some(nested) = map.get_mut(nested_key).and_then(JsonValue::as_object_mut) {
-            for key in CONTROLLER_KEYS {
-                nested.remove(key);
+            for key in controller_keys.clone() {
+                nested.remove(*key);
             }
         }
     }
@@ -275,6 +313,26 @@ pub(crate) fn check_target(
     // L3.
     check_turn_shape(request, target.uses_browser)?;
     check_prompt_text(target.prompt_text)
+}
+
+/// Whether L1-L3 would refuse `request` on Claude Code for one of its targets
+/// whose words are `prompt_text` (11.6), the target's own saved agent aside:
+/// dispatch passes over a Claude Code login it reaches only as a backup for
+/// such a turn, and goes on to the agent's next AI
+/// (crate::sign_in_room::LoginUse).
+pub(crate) fn refuses_turn(
+    config: &AppConfig,
+    context: &RequestContext,
+    request: &DispatchPromptNormalized,
+    uses_browser: bool,
+    prompt_text: &str,
+) -> bool {
+    let Some(owner) = context.user_id else {
+        return true;
+    };
+    !config.claude_code_lane.allow(owner)
+        || check_turn_shape(request, uses_browser).is_err()
+        || check_prompt_text(prompt_text).is_err()
 }
 
 /// L3 (11.4): what a Claude Code agent's turn cannot ask for. Each refusal
@@ -350,9 +408,14 @@ pub(crate) fn not_from_an_agents_job() -> Refusal {
     )
 }
 
-/// Whether any agent a dispatch with `metadata` reaches, for `person`, is a
-/// Claude Code agent: its handles as dispatch resolves them, against that
-/// person's own saved agents.
+/// Whether any agent a dispatch with `metadata` reaches, for `person`, may
+/// run a turn on Claude Code: a Claude Code agent, or one whose backups list
+/// one of its owner's Claude Code logins, which takes its turns once its
+/// first AI reaches its plan's limit (docs/Local-Engine-Turns.md 11.20). Its
+/// handles as dispatch resolves them, against that person's own saved agents.
+/// What an agent's job starts never runs on Claude Code (11.5), and dispatch
+/// chooses among an agent's AIs only later, by their room, so such a send is
+/// refused whichever AI would take it.
 pub(crate) async fn selects_a_claude_code_agent(
     client: &(impl tokio_postgres::GenericClient + Sync),
     person: Uuid,
@@ -361,14 +424,20 @@ pub(crate) async fn selects_a_claude_code_agent(
     let handles = crate::dispatch::agent_selection_handles(metadata);
     client
         .query_one(
-            "select exists (
-                 select 1 from user_agents
-                  where user_id = $1
-                    and lower(handle) = any($2::text[])
-                    and deleted_at is null
-                    and provider = $3
-                    and credential_id is null
-             )",
+            concat!(
+                "select exists (
+                     select 1 from user_agents ua
+                      where ua.user_id = $1
+                        and lower(ua.handle) = any($2::text[])
+                        and ua.deleted_at is null
+                        and (
+                            (ua.provider = $3 and ua.credential_id is null)
+                            or ",
+                crate::sign_in_room::lists_a_login!("ua"),
+                "
+                        )
+                 )"
+            ),
             &[&person, &handles, &PROVIDER],
         )
         .await
@@ -415,16 +484,23 @@ fn check_prompt_text(prompt_text: &str) -> Result<(), Refusal> {
 }
 
 /// Whether one of `person`'s own runtimes in `project_id` could take a lane
-/// turn now, by the lease clause's runtime conditions: private self-hosted,
-/// attested as theirs, without a Personal Browser, dispatch-ready, and with
-/// an attested `claudeCode` capability that is ready. An ambient evaluation
-/// that none could take is never queued (11.7).
+/// turn on `login` now, by the lease clause's runtime conditions: private
+/// self-hosted, attested as theirs, without a Personal Browser,
+/// dispatch-ready, and with an attested `claudeCode` capability of version 2
+/// whose entry for `login` is ready. `login` is the one the turn's job would
+/// take, the login dispatch chose for it (11.19, 11.20): a person with none
+/// has no computer that could. An ambient evaluation that none could take is
+/// never queued (11.7).
 pub(crate) async fn a_computer_is_ready(
     state: &AppState,
     transaction: &Transaction<'_>,
     project_id: &Uuid,
     person: Uuid,
+    login: Option<Uuid>,
 ) -> Result<bool, Refusal> {
+    let Some(login) = login else {
+        return Ok(false);
+    };
     let rows = transaction
         .query(
             "select id, project_id, provider, status, idle_ttl_seconds, last_seen_at,
@@ -433,8 +509,8 @@ pub(crate) async fn a_computer_is_ready(
               where project_id = $1
                 and capabilities #>> '{_instafySelfHostedAccess,mode}' = 'private'
                 and capabilities #>> '{_instafySelfHostedAccess,ownerUserId}' = $2
-                and capabilities #> '{claudeCode,ready}' = 'true'::jsonb",
-            &[project_id, &person.to_string()],
+                and capabilities #> array['claudeCode', 'logins', $3, 'ready'] = 'true'::jsonb",
+            &[project_id, &person.to_string(), &login.to_string()],
         )
         .await
         .map_err(|error| {
@@ -464,7 +540,7 @@ pub(crate) async fn a_computer_is_ready(
             idle_ttl_seconds: record.idle_ttl_seconds,
             display_name: record.display_name.clone(),
         };
-        runtime_takes_lane_turns(state, &record, person)
+        runtime_takes_lane_turns(state, &record, person, login)
             && crate::dispatch::runtime_not_dispatch_ready_detail(&record, Some(&candidate), now)
                 .is_none()
     }))
@@ -473,11 +549,14 @@ pub(crate) async fn a_computer_is_ready(
 /// The lease clause's runtime conditions over a runtime row, apart from
 /// readiness to take jobs: private self-hosted, its attested owner `person`
 /// and never the service runtime user, no Personal Browser, and an attested
-/// `claudeCode` capability of version 1 that is ready.
+/// `claudeCode` capability of version 2, ready, whose entry for `login` is
+/// ready (11.19). Registration never attests a login ready while the program
+/// is not, so the program's `ready` only repeats what the login's says.
 fn runtime_takes_lane_turns(
     state: &AppState,
     record: &runtime::RuntimeRecord,
     person: Uuid,
+    login: Uuid,
 ) -> bool {
     let capabilities = &record.capabilities;
     if !runtime::runtime_is_private_self_hosted(state, &record.provider, capabilities) {
@@ -500,23 +579,45 @@ fn runtime_takes_lane_turns(
     {
         return false;
     }
-    let capability = capabilities.get(CAPABILITY_KEY);
+    let Some(capability) = capabilities.get(CAPABILITY_KEY) else {
+        return false;
+    };
+    let ready = |value: Option<&JsonValue>| {
+        value.and_then(|value| value.get("ready")) == Some(&JsonValue::Bool(true))
+    };
+    // As the lease reads it: a JSON number equal to 2, as `'2'::jsonb` is.
     capability
-        .and_then(|capability| capability.get("version"))
+        .get("version")
         .and_then(JsonValue::as_f64)
-        .is_some_and(|version| version == CAPABILITY_VERSION)
-        && capability.and_then(|capability| capability.get("ready")) == Some(&JsonValue::Bool(true))
+        .is_some_and(|version| version == CAPABILITY_VERSION as f64)
+        && ready(Some(capability))
+        && ready(
+            capability
+                .get(CAPABILITY_LOGINS_KEY)
+                .and_then(|logins| logins.get(login.to_string())),
+        )
 }
 
 /// Stamps a lane turn's metadata as only the controller does:
-/// `claudeCode: {"version": 1}`, `aiAccessMode: "claude-code"` and
-/// `managedAiUsed: false`. Dispatch stamps each Claude Code target's run, and
-/// the person's message and prompt when every target is one; the job payload
-/// ([`payload_metadata`]) and the reply
-/// (`agent::stamp_ai_access_mode_from_job_payload`) are stamped again by their
-/// own builders.
-pub(crate) fn stamp(map: &mut JsonMap<String, JsonValue>) {
-    map.insert(STAMP_KEY.to_string(), json!({ "version": STAMP_VERSION }));
+/// `claudeCode: {"version": 1, "loginId": "<uuid>"}`, `aiAccessMode:
+/// "claude-code"` and `managedAiUsed: false`. `login` is the Claude Code login
+/// the turn runs on (11.19), and the stamp names none without one. Dispatch
+/// stamps each Claude Code target's run with the login it chose (11.20), and
+/// the person's message and prompt when every target is one; the reply
+/// (`agent::stamp_ai_access_mode_from_job_payload`) and a failure message
+/// ([`stamp_failure`]) are stamped with the login the turn's lease took. The
+/// job payload ([`payload_metadata`]) names none: its runtime is told the
+/// login with the lease.
+pub(crate) fn stamp(map: &mut JsonMap<String, JsonValue>, login: Option<Uuid>) {
+    let mut stamp = JsonMap::new();
+    stamp.insert("version".to_string(), json!(STAMP_VERSION));
+    if let Some(login) = login {
+        stamp.insert(
+            LOGIN_ID_KEY.to_string(),
+            JsonValue::String(login.to_string()),
+        );
+    }
+    map.insert(STAMP_KEY.to_string(), JsonValue::Object(stamp));
     map.insert(
         "aiAccessMode".to_string(),
         JsonValue::String(AI_ACCESS_MODE.to_string()),
@@ -528,15 +629,33 @@ pub(crate) fn stamp(map: &mut JsonMap<String, JsonValue>) {
 /// only [`PAYLOAD_METADATA_KEYS`] of dispatch's `metadata`, the stamps, and,
 /// for a read-only turn, its `execution_mode`, where the runtime reads it
 /// for any job. An `apply` turn names none, which the runtime reads as
-/// `apply`.
+/// `apply`. A turn in a conversation with a goal keeps its binding to it
+/// ([`GOAL_BINDING_KEY`]), which dispatch writes on every person's turn and
+/// matters only there, and a goal's wake-up (`goal_wakeup`) its
+/// [`GOAL_CONTINUATION_KEY`] too, so the goal's turn count holds across turns
+/// on Claude Code.
 pub(crate) fn payload_metadata(
     metadata: &JsonValue,
     execution_mode: &str,
+    goal_wakeup: bool,
 ) -> JsonMap<String, JsonValue> {
     let mut map = JsonMap::new();
     for key in PAYLOAD_METADATA_KEYS {
         if let Some(value) = metadata.get(key) {
             map.insert(key.to_string(), value.clone());
+        }
+    }
+    if let Some(goal) = metadata.get(GOAL_KEY).filter(|goal| !goal.is_null()) {
+        if let Some(binding) = metadata.get(GOAL_BINDING_KEY) {
+            map.insert(GOAL_BINDING_KEY.to_string(), binding.clone());
+            if let Some(id) = goal.get("id").filter(|id| id.is_string()) {
+                map.insert(GOAL_KEY.to_string(), json!({ "id": id }));
+            }
+        }
+    }
+    if goal_wakeup {
+        if let Some(value) = metadata.get(GOAL_CONTINUATION_KEY) {
+            map.insert(GOAL_CONTINUATION_KEY.to_string(), value.clone());
         }
     }
     if execution_mode == EXECUTION_MODE_PLAN_ONLY {
@@ -545,7 +664,7 @@ pub(crate) fn payload_metadata(
             JsonValue::String(EXECUTION_MODE_PLAN_ONLY.to_string()),
         );
     }
-    stamp(&mut map);
+    stamp(&mut map, None);
     map
 }
 
@@ -592,16 +711,171 @@ pub(crate) async fn a_turn_waits_in(
         .get(0))
 }
 
-/// Whether `error`, from leasing a lane job, is the one-running-turn index
-/// refusing a person's second running turn: 23505 on
-/// [`ONE_RUNNING_TURN_INDEX`]. That lease takes nothing.
-pub(crate) fn is_second_running_turn(error: &tokio_postgres::Error) -> bool {
-    error.code() == Some(&SqlState::UNIQUE_VIOLATION)
-        && error
-            .as_db_error()
-            .and_then(|error| error.constraint())
-            .is_some_and(|constraint| constraint == ONE_RUNNING_TURN_INDEX)
+/// The Claude Code login a lane job takes when a lease takes it
+/// (docs/Local-Engine-Turns.md 11.19, 11.20), as `job_login.lane_login_id`:
+/// the first of its `claude_code_login_ids` that is still one of its
+/// person's logins and has room (crate::sign_in_room::login_has_room), so a
+/// waiting turn moves from a login that reached its plan's limit to the next
+/// of its stretch; none when none of those has room, and the job waits for
+/// the first reset; and, when none of them is still the person's, or the job
+/// names none, their oldest login with room. None for a person with no login,
+/// whose turns wait, and for every job that is not a lane job. A login of
+/// anyone else's never counts. A `left join lateral` on the `agent_jobs` row
+/// `aj`: the lease and the idle poll read the job's login alike
+/// ([`lane_turn_runs_on`]).
+macro_rules! lane_job_login {
+    () => {
+        concat!(
+            "left join lateral (
+            select lane_login.id as lane_login_id
+              from claude_code_logins lane_login
+              left join unnest(aj.claude_code_login_ids) with ordinality
+                   as wanted_login(id, position)
+                on wanted_login.id = lane_login.id
+             where lane_login.user_id = case
+                       when aj.engine is not null
+                        and aj.payload #>> '{user_id}'
+                            ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                       then (aj.payload #>> '{user_id}')::uuid
+                   end
+               and ",
+            crate::sign_in_room::login_has_room!("lane_login"),
+            "
+               and (
+                     wanted_login.id is not null
+                     or not exists (
+                         select 1 from claude_code_logins listed_login
+                          where listed_login.user_id = lane_login.user_id
+                            and listed_login.id = any(aj.claude_code_login_ids)
+                     )
+               )
+             order by wanted_login.position nulls last,
+                      lane_login.created_at,
+                      lane_login.id
+             limit 1
+        ) job_login on true"
+        )
+    };
 }
+pub(crate) use lane_job_login;
+
+/// Whether the runtime row `$runtime` (an alias of `runtimes`) takes the lane
+/// job `aj` now, on the login [`lane_job_login`] picks for it
+/// (docs/Local-Engine-Turns.md 11.7, 11.19, 11.23): the job has a login; the
+/// runtime is private, attested as the job's person's own, with a
+/// `claudeCode` capability of version 2 whose program is ready and whose
+/// entry for that login is ready; and the runtime holds fewer leased lane
+/// jobs than it attests it runs at once ([`turns_at_once`], D54). A runtime
+/// that runs lane turns while other work pinned to it waits takes no further
+/// one, so that work runs once they end: a computer runs no other work beside
+/// its Claude Code turns ([`holds_a_lane_turn`]), and a run of them never
+/// starves it. A login runs as many turns at once as the computers running
+/// them allow (D56). A
+/// SQL condition: the lease and the idle poll read it alike, so a poll idles
+/// while every lane job of the space waits for what this runtime cannot give
+/// it.
+macro_rules! lane_turn_runs_on {
+    ($runtime:literal) => {
+        concat!(
+            "(job_login.lane_login_id is not null
+              and ",
+            $runtime,
+            ".capabilities #>> '{_instafySelfHostedAccess,mode}' = 'private'
+              and ",
+            $runtime,
+            ".capabilities #>> '{_instafySelfHostedAccess,ownerUserId}'
+                  = aj.payload #>> '{user_id}'
+              and ",
+            $runtime,
+            ".capabilities #> '{claudeCode,version}' = '2'::jsonb
+              and ",
+            $runtime,
+            ".capabilities #> '{claudeCode,ready}' = 'true'::jsonb
+              and ",
+            $runtime,
+            ".capabilities
+                  #> array['claudeCode', 'logins', job_login.lane_login_id::text, 'ready']
+                  = 'true'::jsonb
+              and (
+                  select count(*) from agent_jobs held_lane_turn
+                   where held_lane_turn.engine = 'claude-code'
+                     and held_lane_turn.status = 'leased'
+                     and held_lane_turn.leased_by_runtime_id = ",
+            $runtime,
+            ".id
+              ) < ",
+            $crate::claude_code_lane::turns_at_once!($runtime),
+            "
+              and not (
+                  exists (
+                      select 1 from agent_jobs draining_lane_turn
+                       where draining_lane_turn.engine = 'claude-code'
+                         and draining_lane_turn.status = 'leased'
+                         and draining_lane_turn.leased_by_runtime_id = ",
+            $runtime,
+            ".id
+                  )
+                  and exists (
+                      select 1 from agent_jobs pinned_work
+                       where pinned_work.target_runtime_id = ",
+            $runtime,
+            ".id
+                         and pinned_work.status = 'queued'
+                         and pinned_work.engine is null
+                         and not ",
+            $crate::message_turns::waits_for_an_earlier_turn!("pinned_work"),
+            "
+                  )
+              ))"
+        )
+    };
+}
+pub(crate) use lane_turn_runs_on;
+
+/// How many lane turns the runtime row `$runtime` attests it runs at once
+/// (`claudeCode.turnsAtOnce`, 11.23): 1 to runtime-contracts'
+/// `MAX_TURNS_AT_ONCE`, and 1 for a capability without it, from a runtime
+/// older than turns at once, or with anything else there. A SQL expression.
+macro_rules! turns_at_once {
+    ($runtime:literal) => {
+        concat!(
+            "(case when jsonb_typeof(",
+            $runtime,
+            ".capabilities #> '{claudeCode,turnsAtOnce}') = 'number'
+                    and ",
+            $runtime,
+            ".capabilities #>> '{claudeCode,turnsAtOnce}' in ('1', '2', '3')
+                   then (",
+            $runtime,
+            ".capabilities #>> '{claudeCode,turnsAtOnce}')::int
+                   else 1
+              end)"
+        )
+    };
+}
+pub(crate) use turns_at_once;
+
+/// Whether the runtime whose id is the SQL expression `$runtime_id` holds a
+/// leased lane job. A computer runs either its Claude Code turns or other
+/// work, never both at once (D54, 11.23): other work keeps the space's folder
+/// and the process environment to itself, so the lease and the idle poll
+/// pass over any other job for such a runtime. A runtime running other work
+/// does not poll meanwhile, so no lane job reaches it then either.
+macro_rules! holds_a_lane_turn {
+    ($runtime_id:literal) => {
+        concat!(
+            "exists (
+                select 1 from agent_jobs held_lane_turn
+                 where held_lane_turn.engine = 'claude-code'
+                   and held_lane_turn.status = 'leased'
+                   and held_lane_turn.leased_by_runtime_id = ",
+            $runtime_id,
+            "
+            )"
+        )
+    };
+}
+pub(crate) use holds_a_lane_turn;
 
 /// The refusal of a steer into a running lane turn, for everyone, its author
 /// included: nothing can deliver words into a running `claude -p`. Queueing a
@@ -818,16 +1092,19 @@ pub(crate) fn without_lane_claims(proxy_metadata: &Option<JsonValue>) -> Option<
 /// The conversation state a completion keeps (docs/Local-Engine-Turns.md
 /// 2.6). For a lane job, only the lane's two shapes, rebuilt from their known
 /// fields: a session `{"provider": "claude-code", "version": 1, "sessionId":
-/// <uuid>, "runtimeId": <uuid>}` on the runtime that ran it
-/// (`leased_runtime`), or the reset `{"provider": "claude-code", "version": 1,
-/// "reset": true}`. For any other job, everything but a state that names the
-/// lane's provider: Codex writes a `provider` of its own and never checks it
-/// on resume, so the controller is where the engines are kept apart.
+/// <uuid>, "runtimeId": <uuid>, "loginId": <uuid>}` on the runtime that ran it
+/// (`leased_runtime`), whose `loginId` is the Claude Code login its lease took
+/// (`leased_login`, the job's column, 11.19) and never one the runtime
+/// reports, or the reset `{"provider": "claude-code", "version": 1, "reset":
+/// true}`. For any other job, everything but a state that names the lane's
+/// provider: Codex writes a `provider` of its own and never checks it on
+/// resume, so the controller is where the engines are kept apart.
 pub(crate) fn completion_conversation_state(
     job_id: &Uuid,
     lane: bool,
     state: Option<JsonValue>,
     leased_runtime: Option<Uuid>,
+    leased_login: Option<Uuid>,
 ) -> Option<JsonValue> {
     let state = state?;
     if lane {
@@ -835,9 +1112,11 @@ pub(crate) fn completion_conversation_state(
             LaneState::Session {
                 session_id,
                 runtime_id,
+                ..
             } if Some(runtime_id) == leased_runtime => Some(LaneState::Session {
                 session_id,
                 runtime_id,
+                login_id: leased_login,
             }),
             LaneState::Session { .. } => None,
             LaneState::Reset => Some(LaneState::Reset),
@@ -862,9 +1141,15 @@ pub(crate) fn completion_conversation_state(
 }
 
 /// A lane conversation state, as [`completion_conversation_state`] keeps it.
+/// A session's `login_id` is the Claude Code login whose folder holds it
+/// (11.19); a session a job saved before its lease named a login has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LaneState {
-    Session { session_id: Uuid, runtime_id: Uuid },
+    Session {
+        session_id: Uuid,
+        runtime_id: Uuid,
+        login_id: Option<Uuid>,
+    },
     Reset,
 }
 
@@ -874,12 +1159,19 @@ impl LaneState {
             Self::Session {
                 session_id,
                 runtime_id,
-            } => json!({
-                "provider": PROVIDER,
-                "version": CONVERSATION_STATE_VERSION,
-                "sessionId": session_id.to_string(),
-                "runtimeId": runtime_id.to_string(),
-            }),
+                login_id,
+            } => {
+                let mut state = json!({
+                    "provider": PROVIDER,
+                    "version": CONVERSATION_STATE_VERSION,
+                    "sessionId": session_id.to_string(),
+                    "runtimeId": runtime_id.to_string(),
+                });
+                if let Some(login_id) = login_id {
+                    state[LOGIN_ID_KEY] = JsonValue::String(login_id.to_string());
+                }
+                state
+            }
             Self::Reset => json!({
                 "provider": PROVIDER,
                 "version": CONVERSATION_STATE_VERSION,
@@ -890,7 +1182,8 @@ impl LaneState {
 }
 
 /// `state` when it is exactly one of the lane's two shapes: no other key, the
-/// lane's provider, version 1, and either two UUIDs or `reset: true`.
+/// lane's provider, version 1, and either a session's two UUIDs, with a
+/// login's third or without it, or `reset: true`.
 fn lane_state(state: &JsonValue) -> Option<LaneState> {
     let map = state.as_object()?;
     if map.get("provider").and_then(JsonValue::as_str) != Some(PROVIDER)
@@ -898,19 +1191,22 @@ fn lane_state(state: &JsonValue) -> Option<LaneState> {
     {
         return None;
     }
-    let uuid = |key: &str| {
-        map.get(key)
-            .and_then(JsonValue::as_str)
-            .and_then(|value| Uuid::parse_str(value).ok())
-    };
-    match map.len() {
-        3 if map.get("reset") == Some(&JsonValue::Bool(true)) => Some(LaneState::Reset),
-        4 => Some(LaneState::Session {
-            session_id: uuid("sessionId")?,
-            runtime_id: uuid("runtimeId")?,
-        }),
-        _ => None,
+    let uuid = |value: &JsonValue| value.as_str().and_then(|value| Uuid::parse_str(value).ok());
+    if map.len() == 3 && map.get("reset") == Some(&JsonValue::Bool(true)) {
+        return Some(LaneState::Reset);
     }
+    let login_id = match map.get(LOGIN_ID_KEY) {
+        Some(value) => Some(uuid(value)?),
+        None => None,
+    };
+    if map.len() != 4 + usize::from(login_id.is_some()) {
+        return None;
+    }
+    Some(LaneState::Session {
+        session_id: uuid(map.get("sessionId")?)?,
+        runtime_id: uuid(map.get("runtimeId")?)?,
+        login_id,
+    })
 }
 
 /// Drops every Codex run log from a lane job's `artifacts`, the only artifact
@@ -1030,34 +1326,39 @@ pub(crate) fn reported_failure_code(artifacts: &JsonValue) -> Option<&'static st
 
 /// Stamps the failure message of a lane turn with what its author's Studio
 /// words it by (docs/Local-Engine-Turns.md 5.5): the controller's own stamps
-/// ([`stamp`]: `claudeCode`, `aiAccessMode: "claude-code"` and
-/// `managedAiUsed: false`) and the failure code as [`FAILURE_KEY`]. Every
-/// writer of such a message stamps it so, the sweeps and a runtime stop
-/// included: a message a member records keeps only `aiAccessMode`, so
-/// Studio, which shows a lane failure only for a message with the
-/// controller's stamp, never takes one for a turn's failure.
-pub(crate) fn stamp_failure(map: &mut JsonMap<String, JsonValue>, code: &str) {
-    stamp(map);
+/// ([`stamp`]: `claudeCode`, with `login`, the Claude Code login the turn's
+/// lease took, `aiAccessMode: "claude-code"` and `managedAiUsed: false`) and
+/// the failure code as [`FAILURE_KEY`]. Every writer of such a message stamps
+/// it so, the sweeps and a runtime stop included: a message a member records
+/// keeps only `aiAccessMode`, so Studio, which shows a lane failure only for
+/// a message with the controller's stamp, never takes one for a turn's
+/// failure.
+pub(crate) fn stamp_failure(map: &mut JsonMap<String, JsonValue>, code: &str, login: Option<Uuid>) {
+    stamp(map, login);
     map.insert(FAILURE_KEY.to_string(), JsonValue::String(code.to_string()));
 }
 
 /// The conversation state the next lane turn resumes
-/// (docs/Local-Engine-Turns.md 2.7, 11.9): that of the latest lane job, of
-/// those that saved a lane-shaped one, in `conversation_id` of `project_id`,
-/// for `agent_id` and of `person` (`payload.user_id`), whichever computer ran
-/// it. A job that saved none, such as a stopped turn or one a sweep or runtime
-/// stop failed, is passed over. None when there is no such job, or when its
-/// state is the reset: the next turn then starts a new session. The runtime
-/// resumes the session where its computer holds it, and starts a new one in
-/// the same turn where it does not.
+/// (docs/Local-Engine-Turns.md 2.7, 11.9, 11.19): that of the latest lane
+/// job, of those that saved a lane-shaped one, in `conversation_id` of
+/// `project_id`, for `agent_id`, of `person` (`payload.user_id`) and on
+/// `login`, the Claude Code login the next turn's job expects (its first),
+/// whichever computer ran it. A session lives in one login's folder, so
+/// another login never resumes it, and a turn whose job names no login has
+/// none to resume. A job that saved none, such as a stopped turn or one a
+/// sweep or runtime stop failed, is passed over. None when there is no such
+/// job, or when its state is the reset: the next turn then starts a new
+/// session. The runtime resumes the session where its computer holds it, and
+/// starts a new one in the same turn where it does not.
 pub(crate) async fn load_session(
     transaction: &Transaction<'_>,
     project_id: &Uuid,
     conversation_id: &Uuid,
     person: &Uuid,
     agent_id: Option<&Uuid>,
+    login: Option<&Uuid>,
 ) -> Result<Option<JsonValue>, Refusal> {
-    let Some(agent_id) = agent_id else {
+    let (Some(agent_id), Some(login)) = (agent_id, login) else {
         return Ok(None);
     };
     let row = transaction
@@ -1069,6 +1370,7 @@ pub(crate) async fn load_session(
                 and j.engine = 'claude-code'
                 and (j.payload ->> 'user_id') = $3
                 and (j.payload #>> '{metadata,agent,id}') = $4
+                and j.claude_code_login_id = $6
                 and j.proxy_metadata -> 'conversation' is not null
                 and j.proxy_metadata -> 'conversation' <> 'null'::jsonb
                 and (j.proxy_metadata #>> '{conversation,provider}') = $5
@@ -1080,6 +1382,7 @@ pub(crate) async fn load_session(
                 &person.to_string(),
                 &agent_id.to_string(),
                 &PROVIDER,
+                login,
             ],
         )
         .await
@@ -1316,14 +1619,25 @@ mod tests {
             "claude_code": {},
             "claude_code_failure": "x",
             "claude_code_skipped": {},
-            "prompt_metadata": { "claudeCode": { "version": 1 }, "keep": 1 },
-            "details": { "claudeCodeFailure": "not_signed_in" },
+            // The sign-in stamps (crate::sign_in_room), in both spellings.
+            "aiSignIn": { "credentialId": Uuid::new_v4().to_string(), "backup": true },
+            "ai_sign_in": {},
+            "aiSignInNext": { "claudeCodeLoginId": Uuid::new_v4().to_string() },
+            "ai_sign_in_next": {},
+            "prompt_metadata": { "claudeCode": { "version": 1 }, "aiSignIn": {}, "keep": 1 },
+            "promptMetadata": { "aiSignInNext": {} },
+            "details": { "claudeCodeFailure": "not_signed_in", "aiSignIn": {} },
             "keep": true,
         });
         strip_client_marks(&mut metadata);
         assert_eq!(
             metadata,
-            json!({ "prompt_metadata": { "keep": 1 }, "details": {}, "keep": true })
+            json!({
+                "prompt_metadata": { "keep": 1 },
+                "promptMetadata": {},
+                "details": {},
+                "keep": true,
+            })
         );
         strip_client_marks(&mut JsonValue::Null);
     }
@@ -1353,9 +1667,9 @@ mod tests {
             READ_ONLY_WORKSPACE_MODE
         );
         let metadata = json!({ "execution_mode": "apply", "input": { "kind": "person" } });
-        let apply = payload_metadata(&metadata, "apply");
+        let apply = payload_metadata(&metadata, "apply", false);
         assert!(!apply.contains_key("execution_mode"));
-        let read_only = payload_metadata(&metadata, EXECUTION_MODE_PLAN_ONLY);
+        let read_only = payload_metadata(&metadata, EXECUTION_MODE_PLAN_ONLY, false);
         assert_eq!(read_only["execution_mode"], json!(EXECUTION_MODE_PLAN_ONLY));
     }
 
@@ -1505,26 +1819,51 @@ mod tests {
     }
 
     /// A lane job keeps only a well-formed session on the runtime that ran
-    /// it, or the reset, rebuilt from its known fields; any other job keeps
-    /// its state unless it names the lane's provider.
+    /// it, with the login its lease took whatever login the runtime names, or
+    /// the reset, rebuilt from their known fields; any other job keeps its
+    /// state unless it names the lane's provider.
     #[test]
     fn only_well_formed_lane_states_are_kept() {
         let (job, runtime, session) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let login = Uuid::new_v4();
         let lane_session = json!({
             "provider": "claude-code",
             "version": 1,
             "sessionId": session.to_string(),
             "runtimeId": runtime.to_string(),
         });
+        let kept_session = with_key(&lane_session, "loginId", json!(login.to_string()));
         let reset = json!({ "provider": "claude-code", "version": 1, "reset": true });
         let keep = |lane: bool, state: JsonValue| {
-            completion_conversation_state(&job, lane, Some(state), Some(runtime))
+            completion_conversation_state(&job, lane, Some(state), Some(runtime), Some(login))
         };
-        assert_eq!(keep(true, lane_session.clone()), Some(lane_session.clone()));
+        assert_eq!(keep(true, lane_session.clone()), Some(kept_session.clone()));
         assert_eq!(keep(true, reset.clone()), Some(reset.clone()));
+        // The login is the lease's, never the runtime's.
+        assert_eq!(
+            keep(
+                true,
+                with_key(&lane_session, "loginId", json!(Uuid::new_v4().to_string()))
+            ),
+            Some(kept_session.clone())
+        );
+        // A lease that took no login keeps a session without one.
+        assert_eq!(
+            completion_conversation_state(
+                &job,
+                true,
+                Some(lane_session.clone()),
+                Some(runtime),
+                None
+            ),
+            Some(lane_session.clone())
+        );
         for malformed in [
             with_key(&lane_session, "extra", json!(true)),
             with_key(&lane_session, "sessionId", json!("not-a-uuid")),
+            with_key(&lane_session, "loginId", json!("not-a-uuid")),
+            with_key(&lane_session, "loginId", JsonValue::Null),
+            with_key(&kept_session, "extra", json!(true)),
             with_key(
                 &lane_session,
                 "runtimeId",
@@ -1534,6 +1873,7 @@ mod tests {
             with_key(&lane_session, "provider", json!("codex")),
             with_key(&reset, "reset", json!(false)),
             with_key(&reset, "sessionId", json!(session.to_string())),
+            with_key(&reset, "loginId", json!(login.to_string())),
             json!({ "provider": "codex", "threadId": "t" }),
             json!("claude-code"),
             JsonValue::Null,
@@ -1541,13 +1881,24 @@ mod tests {
             assert_eq!(keep(true, malformed.clone()), None, "{malformed}");
         }
         assert_eq!(
-            completion_conversation_state(&job, true, Some(lane_session.clone()), None),
+            completion_conversation_state(
+                &job,
+                true,
+                Some(lane_session.clone()),
+                None,
+                Some(login)
+            ),
             None,
             "a session on no runtime"
         );
         assert_eq!(
-            completion_conversation_state(&job, true, None, Some(runtime)),
+            completion_conversation_state(&job, true, None, Some(runtime), Some(login)),
             None
+        );
+        // What the loader reads back is what completion kept.
+        assert_eq!(
+            lane_state(&kept_session).map(LaneState::to_json),
+            Some(kept_session.clone())
         );
 
         let codex = json!({ "provider": "codex", "threadId": "thread-1" });
@@ -1679,22 +2030,29 @@ mod tests {
         );
 
         // A failure message carries the controller's stamps beside its code,
-        // over anything the message's own metadata said.
+        // the login its lease took among them, over anything the message's
+        // own metadata said.
+        let login = Uuid::new_v4();
         let mut map = JsonMap::new();
         map.insert("source".to_string(), json!("controller"));
         map.insert("aiAccessMode".to_string(), json!("managed"));
         map.insert("managedAiUsed".to_string(), json!(true));
-        stamp_failure(&mut map, MACHINE_STOPPED);
+        map.insert("claudeCode".to_string(), json!({ "version": 9 }));
+        stamp_failure(&mut map, MACHINE_STOPPED, Some(login));
         assert_eq!(
             JsonValue::Object(map),
             json!({
                 "source": "controller",
-                "claudeCode": { "version": 1 },
+                "claudeCode": { "version": 1, "loginId": login.to_string() },
                 "aiAccessMode": "claude-code",
                 "managedAiUsed": false,
                 "claudeCodeFailure": MACHINE_STOPPED,
             })
         );
+        // Without a login, the stamp names none.
+        let mut map = JsonMap::new();
+        stamp_failure(&mut map, MACHINE_STOPPED, None);
+        assert_eq!(map["claudeCode"], json!({ "version": 1 }));
     }
 
     /// The codes only the controller writes, a runtime stop's and the
@@ -1731,25 +2089,49 @@ mod tests {
             "aiAccessMode": "managed",
             "managedAiUsed": true,
             "claudeCode": { "version": 2 },
-            "goal": { "text": "x" },
+            "goal": { "id": "goal-1", "objective": "Ship it", "progressSummary": "Half done." },
             "groupParticipation": { "reason": "skill_mode_ambient" },
             "groupAiParticipants": [{ "handle": "helper" }],
             "managedAiBillingDeferred": true,
+            "_controllerGoal": { "revision": "r1", "ownerUserId": "u1", "userTurn": true },
+            "goalContinuation": { "goalId": "g", "turn": 2, "source": "controller" },
+        });
+        let kept = json!({
+            "agent": { "handle": "octo" },
+            "writeScope": { "mode": "unscoped" },
+            "conversationVisibility": "public",
+            "runtimePreference": { "runtimeId": "r" },
+            "groupParticipation": { "reason": "skill_mode_ambient" },
+            "_controllerGoal": { "revision": "r1", "ownerUserId": "u1", "userTurn": true },
+            // Only the goal's id, which its turns are counted by.
+            "goal": { "id": "goal-1" },
+            "input": { "kind": "person" },
+            "writeIntent": true,
+            "claudeCode": { "version": 1 },
+            "aiAccessMode": "claude-code",
+            "managedAiUsed": false,
         });
         assert_eq!(
-            JsonValue::Object(payload_metadata(&metadata, "apply")),
-            json!({
-                "agent": { "handle": "octo" },
-                "writeScope": { "mode": "unscoped" },
-                "conversationVisibility": "public",
-                "runtimePreference": { "runtimeId": "r" },
-                "groupParticipation": { "reason": "skill_mode_ambient" },
-                "input": { "kind": "person" },
-                "writeIntent": true,
-                "claudeCode": { "version": 1 },
-                "aiAccessMode": "claude-code",
-                "managedAiUsed": false,
-            })
+            JsonValue::Object(payload_metadata(&metadata, "apply", false)),
+            kept
+        );
+        // A goal's wake-up keeps its turn number too.
+        let mut wakeup = kept.clone();
+        wakeup["goalContinuation"] = metadata["goalContinuation"].clone();
+        assert_eq!(
+            JsonValue::Object(payload_metadata(&metadata, "apply", true)),
+            wakeup
+        );
+        // A turn in a conversation with no goal keeps no binding to one.
+        let mut no_goal = metadata.clone();
+        no_goal.as_object_mut().expect("metadata").remove("goal");
+        let mut unbound = kept.clone();
+        let unbound_map = unbound.as_object_mut().expect("kept");
+        unbound_map.remove("_controllerGoal");
+        unbound_map.remove("goal");
+        assert_eq!(
+            JsonValue::Object(payload_metadata(&no_goal, "apply", false)),
+            unbound
         );
     }
 }

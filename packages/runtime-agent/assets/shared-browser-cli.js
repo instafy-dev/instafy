@@ -204,6 +204,13 @@ function createStepClock(limitMs) {
     // Resolves when the step's time is up; never while a prompt waits.
     expired,
     isUp: () => up,
+    // How much of the step's time is left: all of it before the step starts,
+    // what was left while a prompt waits, and none once it answered or its
+    // time is up.
+    timeLeft: () => {
+      if (up || state === "over") return 0;
+      return Math.max(0, state === "running" ? left - (Date.now() - startedAt) : left);
+    },
     start() {
       if (state === "idle") run();
     },
@@ -234,6 +241,14 @@ let resolvedPage = null;
 // The controls of the reading this step last gave (snapshot), in its order,
 // for a step that names some of them in its answer (fieldListLine).
 let readingControls = null;
+// Whether that reading showed only the page's menu, header and footer, or
+// none of its controls (notDrawnOf), or nothing while the page hides
+// controls (addressOnly): a click or an open then waits for the rest and
+// reads once more by itself (readOnceDrawn).
+let readingNotDrawn = false;
+// How long the step has waited for such a page when it reads it again, for
+// that reading's words; null for a reading that waited for nothing.
+let notDrawnLookMs = null;
 // The page this command acts on: the page the person chose for the run
 // (EXPECTED_BROWSER_PAGE_ID), or one of the tabs Octo opened in this run and
 // selected (tabs.json). Snapshots, targets, approvals and the action feed are
@@ -522,8 +537,20 @@ function refuseUnlessReadingStep(readingStep, step = null) {
   }
 }
 
-async function allowStepOnce(details, options) {
+async function allowStepOnce(stepDetails, options) {
   assertStepOnTime();
+  // Only a site's own search leads its label with SITE_SEARCH_TITLE. A form
+  // step's label of the page's own words that would lead with it (Enter on a
+  // link named "Search this site") is led by "Change something", which Studio
+  // shows as nothing, so no page's words read as a search. The label is
+  // judged as the prompt shows it (displayLabel), whose spacing a page could
+  // otherwise use: "Search", U+0085 and "this site" shows as "Search this site".
+  const label = approvalProtocol.displayLabel({ label: stepDetails.label });
+  const details = !stepDetails.categoryTitle && !inAgentTab() &&
+    ["form-submit", "press-enter"].includes(stepDetails.operation) &&
+    (label === SITE_SEARCH_TITLE || label.startsWith(`${SITE_SEARCH_TITLE}:`))
+    ? { ...stepDetails, categoryTitle: actionPolicy.categoryTitle("change") }
+    : stepDetails;
   // Routine browsing takes a routine step without a prompt; every other step
   // waits for the person's answer.
   const prompts = !(options?.routine === true && approvalProtocol.routineBrowsingAllowed());
@@ -590,6 +617,10 @@ function emitAction(event) {
         viewportW: event.viewportW ?? null,
         viewportH: event.viewportH ?? null,
         pageId: activePageId,
+        // A step that sends the page's own search says so as it acts:
+        // runtime-agent reads the mark while the step runs, and its line
+        // reads "Searching <site>" from then on, not "Browsing <site>".
+        ...(event.step === "search" ? { step: "search" } : {}),
         ...(event.type === "human_input" ? { humanInputRequest: event.humanInputRequest } : {}),
       })}\n`,
     );
@@ -906,7 +937,47 @@ function shownRuleInPage() {
     }
     return true;
   };
-  return { styleOf, isElement, flatParent, hiddenFromPeople, reachable, textRendered, elementShown, optionOffered };
+  // Why a person cannot see `element`, for a reading's count of the controls
+  // the page hides: "" when they can; "marked" when it is under
+  // aria-hidden="true" or inert; "unrendered" when it is not rendered or is
+  // transparent; else "unreachable" (no size, clipped to nothing, or where
+  // the page cannot be scrolled to).
+  const hiddenWhy = (element) => {
+    if (elementShown(element)) return "";
+    for (let node = element; isElement(node); node = flatParent(node)) {
+      if (hiddenFromPeople(node)) return "marked";
+    }
+    return rendered(element) ? "unreachable" : "unrendered";
+  };
+  // Whether `node` is itself the page's menu, header or footer, by the
+  // landmarks a reading's `area` reads (describeInPage): a nav, or a header
+  // or footer that is the page's own.
+  const frameLandmark = (node) => {
+    const tag = String(node.tagName).toUpperCase();
+    const role = String(node.getAttribute("role") || "").trim().toLowerCase();
+    if (tag === "NAV" || role === "navigation" || role === "banner" || role === "contentinfo") return true;
+    return (tag === "HEADER" || tag === "FOOTER") && !(node.parentElement && node.parentElement.closest(
+      "article, aside, main, nav, section, [role='article'], [role='complementary'], [role='main'], [role='navigation'], [role='region']",
+    ));
+  };
+  const mainLandmark = (node) =>
+    String(node.tagName).toUpperCase() === "MAIN" ||
+    String(node.getAttribute("role") || "").trim().toLowerCase() === "main";
+  // Whether `start` sits in the page's menu, header or footer and not in its
+  // main part: a list of links a page's main part holds as a nav is that
+  // page's content.
+  const framed = (start) => {
+    let found = false;
+    for (let node = start, depth = 0; isElement(node) && depth < 64; node = flatParent(node), depth += 1) {
+      if (mainLandmark(node)) return false;
+      found = found || frameLandmark(node);
+    }
+    return found;
+  };
+  return {
+    styleOf, isElement, flatParent, hiddenFromPeople, reachable, textRendered, elementShown, optionOffered, hiddenWhy,
+    frameLandmark, mainLandmark, framed,
+  };
 }
 
 // Runs inside the page (see withShownRule). The text a person can see, in
@@ -1365,7 +1436,27 @@ function describeInPage(rule, forms, names, element, sources, mode, pass) {
       4_000,
     );
   };
-  if (mode === "name") return { name: checkedName() };
+  // The first name a reading would show the control by (describeElement), for
+  // one a full list leaves out (leftOutOf): its labels before its own text,
+  // never what a field holds. Its text is the text it draws, as a listed
+  // control's (shownText): never words its hidden parts, scripts or styles
+  // hold, which a list's last links named run into their own (a local test,
+  // Nov 22).
+  const leftLabel = () => {
+    const field = ["INPUT", "SELECT", "TEXTAREA"].includes(String(element.tagName).toUpperCase());
+    const drawnText = () => {
+      try {
+        return names.shownTextOf(element, 240);
+      } catch (_) {
+        return "";
+      }
+    };
+    return [
+      element.getAttribute("aria-label"), ariaLabelledByText, labels, element.getAttribute("placeholder"),
+      element.getAttribute("title"), field ? "" : drawnText(), element.getAttribute("name"),
+    ].map((value) => bounded(value, 240)).find(Boolean) || "";
+  };
+  if (mode === "name") return { name: checkedName(), label: leftLabel() };
   let shown = true;
   try {
     shown = rule.elementShown(element);
@@ -2134,11 +2225,52 @@ function listInPage(rule, rules, describe, request) {
   // What the parts of the page around the listed controls answer for a
   // card's heading, shared between them for this one list (cardHeadingOf).
   const pass = new Map();
+  // What a reading says of the controls it leaves out (leftOutOf): whether
+  // one is a form field, and whether it sits in the page's menu, header or
+  // footer, as it says of the ones it lists.
+  const fieldKind = (element) => {
+    try {
+      const tag = String(element.tagName).toUpperCase();
+      if (tag === "TEXTAREA" || tag === "SELECT") return true;
+      if (tag === "INPUT") return !["button", "submit", "reset", "image"].includes(String(element.type).toLowerCase());
+      return ["combobox", "searchbox", "textbox", "spinbutton"].includes(
+        String(element.getAttribute("role") || "").trim().toLowerCase(),
+      );
+    } catch (_) {
+      return false;
+    }
+  };
+  const framedIn = (element) => {
+    try {
+      return rule.framed(element);
+    } catch (_) {
+      return false;
+    }
+  };
+  const whyHidden = (element) => {
+    try {
+      return rule.hiddenWhy(element);
+    } catch (_) {
+      return "";
+    }
+  };
   return elements.map((element, ordinal) => {
     try {
-      if (listed.has(ordinal)) return describe(element, request.sources, undefined, pass);
-      const { name } = describe(element, request.sources, "name");
-      return glances[ordinal].shown ? { shown: true, left: true, name } : { shown: false, name };
+      if (listed.has(ordinal)) {
+        const described = describe(element, request.sources, undefined, pass);
+        if (described && typeof described === "object") {
+          described.framed = framedIn(element);
+          if (described.shown === false) {
+            described.field = fieldKind(element);
+            described.why = whyHidden(element);
+          }
+        }
+        return described;
+      }
+      const { name, label } = describe(element, request.sources, "name");
+      const facts = { name, label, field: fieldKind(element), framed: framedIn(element) };
+      if (glances[ordinal].shown) return { shown: true, left: true, ...facts };
+      return { shown: false, why: whyHidden(element), ...facts };
     } catch (_) {
       return null;
     }
@@ -2152,15 +2284,78 @@ const DESCRIBE_ALL_IN_PAGE = new Function(
   `const describe = ${DESCRIBE_IN_PAGE};
   return (${listInPage})((${shownRuleInPage})(), (${fieldListRulesInPage})(), describe, request);`,
 );
-// Runs inside the page through Playwright, so it must not use anything from
-// this file's scope. Where a click on `element` lands: Playwright clicks the
-// middle of its first part in view, and what is drawn there takes the click.
+// Runs inside the page, joined in front of the page functions that name a
+// part of it (a click's cover, clickLandingInPage; what covers a page's main
+// part, mainPartInPage), so it must not use anything from this file's scope.
+// What `hit` is, for the browser's words: the tag, role and label of the
+// nearest element around it that has a role, a label or is a control, else
+// its own. Its label is what the page gives it as one (aria-label,
+// aria-labelledby, title, alt); one with no role, or one that says it has
+// none, and no label is named by its first words a person sees.
+function partNameInPage(doc, hit, selector) {
+  const roots = [doc.body, doc.documentElement];
+  const up = (node) => node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host) || null;
+  let cover = hit;
+  for (let node = hit, depth = 0; node && node.nodeType === 1 && !roots.includes(node) && depth < 8; node = up(node), depth += 1) {
+    if (node.getAttribute("role") || node.matches(selector) ||
+      ["aria-label", "aria-labelledby", "title", "alt"].some((name) => node.getAttribute(name))) {
+      cover = node;
+      break;
+    }
+  }
+  const squeeze = (value) => String(value || "").replace(/\s+/g, " ").trim().slice(0, 120);
+  const labelledText = String(cover.getAttribute("aria-labelledby") || "")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 8)
+    .map((id) => (doc.getElementById(id) && doc.getElementById(id).textContent) || "")
+    .join(" ");
+  const coverRole = squeeze(cover.getAttribute("role")).split(" ")[0];
+  const coverLabel = [
+    cover.getAttribute("aria-label"),
+    labelledText,
+    cover.getAttribute("title"),
+    cover.getAttribute("alt"),
+  ].map(squeeze).find(Boolean) || "";
+  const FIRST_WORDS = 8;
+  const unseenTags = ["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TEXTAREA"];
+  const seen = (parent) => {
+    for (let node = parent, depth = 0; node && node.nodeType === 1 && depth < 512; node = up(node), depth += 1) {
+      if (unseenTags.includes(String(node.tagName).toUpperCase()) ||
+        String(node.getAttribute("aria-hidden") || "").trim().toLowerCase() === "true" || node.hasAttribute("inert")) {
+        return false;
+      }
+    }
+    return typeof parent.checkVisibility !== "function" ||
+      parent.checkVisibility({ checkOpacity: true, opacityProperty: true, checkVisibilityCSS: true, visibilityProperty: true });
+  };
+  const firstWords = () => {
+    const words = [];
+    const walker = doc.createTreeWalker(cover, 4);
+    for (let node = walker.nextNode(), count = 0; node && words.length <= FIRST_WORDS && count < 400; node = walker.nextNode(), count += 1) {
+      if (node.parentElement && seen(node.parentElement)) words.push(...String(node.nodeValue || "").split(/\s+/).filter(Boolean));
+    }
+    return words.length > FIRST_WORDS ? `${words.slice(0, FIRST_WORDS).join(" ")}\u2026` : words.join(" ");
+  };
+  const roleless = !coverRole || coverRole === "presentation" || coverRole === "none";
+  const coverName = roots.includes(cover) ? "" : coverLabel || (roleless ? squeeze(firstWords()) : "");
+  return { tag: String(cover.tagName || "").toLowerCase(), role: coverRole, name: coverName };
+}
+// Runs inside the page through Playwright, with the shown rule and
+// partNameInPage joined in front (CLICK_LANDING_IN_PAGE), so it must not use
+// anything from this file's scope. Where a click on `element` lands:
+// Playwright clicks the middle of its first part in view, and what is drawn
+// there takes the click.
 // `other` is true when that is inside another control within this one (a
 // form's button in a section, an item of a list or menu it holds), or inside
 // a frame within it, which a reading never reads: the click would act on
 // something the step was not judged for. `covered` is true when it is
 // something outside the control (a notice, a dialog, a pinned bar), which
-// the click would go to instead; its own label is the control's. `consent`
+// the click would go to instead; its own label is the control's. `own` says
+// that what is there is the menu, header or footer the control itself sits
+// in, or a box of it around the control (the page gives the control no
+// pointer there, or lays that part's own backdrop over it): nothing else
+// covers it. `consent`
 // says that cover is a cookie or consent notice: a container whose id, class,
 // label or title names it (`request.consent`, the describer's words), or a
 // small one close by whose text speaks of cookies. `cover` names what is
@@ -2171,8 +2366,8 @@ const DESCRIBE_ALL_IN_PAGE = new Function(
 // (or one that says it has none: "presentation", "none") and no label is
 // named by its first words a person sees instead (a bare `<ol>` read as no
 // name at all): never text in a style sheet, a script or a part hidden from
-// people, which no reading shows either.
-function clickLandingInPage(element, request) {
+// people, which no reading shows either (partNameInPage).
+function clickLandingInPage(rule, nameOf, element, request) {
   const view = element.ownerDocument.defaultView;
   let point = null;
   for (const rect of Array.from(element.getClientRects())) {
@@ -2244,61 +2439,195 @@ function clickLandingInPage(element, request) {
     const text = depth < 6 && typeof node.textContent === "string" ? node.textContent : "";
     consent = names.test(named) || names.test(labelledBy) || (text.length <= 1_500 && /\bcookies?\b/i.test(text));
   }
-  let cover = hit;
-  for (let node = hit, depth = 0; node && node.nodeType === 1 && !roots.includes(node) && depth < 8; node = up(node), depth += 1) {
-    if (node.getAttribute("role") || node.matches(request.selector) ||
-      ["aria-label", "aria-labelledby", "title", "alt"].some((name) => node.getAttribute(name))) {
-      cover = node;
-      break;
-    }
+  // The part the control sits in takes the click itself only where that part
+  // is the page's menu, header or footer around the control, or a box inside
+  // it (rule.framed): never the page's body or root, nor a box that holds the
+  // page's main part, which a page-wide dim behind an open dialog is drawn on.
+  // Taken for the control's own part, a link under such a dim opened its
+  // address past the dialog (a local test, Nov 22).
+  let own = false;
+  if (!roots.includes(hit) && rule.framed(hit) && !hit.querySelector("main, [role='main']")) {
+    for (let node = up(element), depth = 0; node && depth < 512 && !own; node = up(node), depth += 1) own = node === hit;
   }
-  const squeeze = (value) => String(value || "").replace(/\s+/g, " ").trim().slice(0, 120);
-  const labelledText = String(cover.getAttribute("aria-labelledby") || "")
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 8)
-    .map((id) => (doc.getElementById(id) && doc.getElementById(id).textContent) || "")
-    .join(" ");
-  const coverRole = squeeze(cover.getAttribute("role")).split(" ")[0];
-  const coverLabel = [
-    cover.getAttribute("aria-label"),
-    labelledText,
-    cover.getAttribute("title"),
-    cover.getAttribute("alt"),
-  ].map(squeeze).find(Boolean) || "";
-  const FIRST_WORDS = 8;
-  const unseenTags = ["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TEXTAREA"];
-  const seen = (parent) => {
-    for (let node = parent, depth = 0; node && node.nodeType === 1 && depth < 512; node = up(node), depth += 1) {
-      if (unseenTags.includes(String(node.tagName).toUpperCase()) ||
-        String(node.getAttribute("aria-hidden") || "").trim().toLowerCase() === "true" || node.hasAttribute("inert")) {
-        return false;
+  return { other: false, covered: true, own, consent, cover: nameOf(doc, hit, request.selector) };
+}
+const CLICK_LANDING_IN_PAGE = new Function(
+  "...args",
+  `return (${clickLandingInPage})((${shownRuleInPage})(), (${partNameInPage}), ...args);`,
+);
+// Runs inside the page, with the shown rule and partNameInPage joined in
+// front (MAIN_PART_IN_PAGE), so it must not use anything from this file's
+// scope. What a page shows in its main part (its main landmark, else all of it
+// outside its menu, header and footer), asked only of a reading that lists no
+// control outside those (notDrawnOf): whether a person sees anything in that
+// part (`shows`: text, a picture, a frame or a canvas, judged as the reading's
+// text is; true too when the page is too large to say), so a chat button or a
+// notice the page lays beside an empty main part is none of it; what
+// is laid over the middle of the main part (`cover`, named as a click's cover
+// is), the box that hides it or the first control it holds (`hider`: its tag
+// and role, never its label, which no person sees, and how it is hidden),
+// and how many form fields the page hides in it (`fields`).
+function mainPartInPage(rule, nameOf, request) {
+  const doc = document;
+  if (!doc.body) return null;
+  const view = doc.defaultView;
+  const up = rule.flatParent;
+  const skipped = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TEXTAREA", "INPUT", "SELECT"]);
+  const pictures = new Set(["IMG", "SVG", "VIDEO", "CANVAS", "IFRAME", "FRAME", "OBJECT", "EMBED"]);
+  const range = doc.createRange();
+  let budget = 20_000;
+  let shows = false;
+  const shownText = (node) => {
+    const parent = up(node);
+    if (!rule.isElement(parent) || !/\S/.test(node.nodeValue || "")) return false;
+    if (rule.styleOf(parent).visibility !== "visible" || !rule.textRendered(parent)) return false;
+    range.selectNodeContents(node);
+    return rule.reachable(range.getBoundingClientRect(), parent, "static", doc);
+  };
+  const walk = (node, inMain, depth) => {
+    if (shows || depth > 512) return;
+    budget -= 1;
+    if (budget <= 0) {
+      shows = true;
+      return;
+    }
+    if (node.nodeType === 3) {
+      shows = shownText(node);
+      return;
+    }
+    if (!rule.isElement(node)) return;
+    const tag = String(node.tagName).toUpperCase();
+    if (skipped.has(tag)) return;
+    if (pictures.has(tag)) {
+      const rect = node.getBoundingClientRect();
+      shows = rect.width >= 40 && rect.height >= 40 && rule.elementShown(node);
+      return;
+    }
+    const main = inMain || rule.mainLandmark(node);
+    if (!main && rule.frameLandmark(node)) return;
+    const style = rule.styleOf(node);
+    if (style.display === "none" || rule.hiddenFromPeople(node) || Number.parseFloat(style.opacity) === 0 ||
+      style.contentVisibility === "hidden") {
+      return;
+    }
+    const children = node.shadowRoot
+      ? node.shadowRoot.childNodes
+      : tag === "SLOT"
+        ? node.assignedNodes({ flatten: true })
+        : node.childNodes;
+    for (const child of children) walk(child, main, depth + 1);
+  };
+  // The page's main landmark: the first one it renders, as a page may keep
+  // others hidden beside it (an ordinary page read as not drawn by the hidden
+  // one ahead of it, a local test, Nov 22), else its first, which then hides
+  // the part.
+  const mains = Array.from(doc.querySelectorAll("main, [role='main']")).slice(0, 16);
+  const rendered = (node) => {
+    try {
+      return rule.hiddenWhy(node) !== "unrendered";
+    } catch (_) {
+      return true;
+    }
+  };
+  const main = mains.find(rendered) || mains[0] || null;
+  walk(main || doc.body, Boolean(main), 0);
+  const inside = (node, container) => {
+    for (let current = node, depth = 0; current && depth < 512; current = up(current), depth += 1) {
+      if (current === container) return true;
+    }
+    return false;
+  };
+  // The middle of the main part where it is in view, else of the view.
+  let point = { x: view.innerWidth / 2, y: view.innerHeight / 2 };
+  if (main) {
+    const box = main.getBoundingClientRect();
+    const left = Math.max(box.left, 0);
+    const top = Math.max(box.top, 0);
+    const right = Math.min(box.right, view.innerWidth);
+    const bottom = Math.min(box.bottom, view.innerHeight);
+    if (right - left >= 1 && bottom - top >= 1) point = { x: (left + right) / 2, y: (top + bottom) / 2 };
+  }
+  let hit = doc.elementFromPoint(point.x, point.y);
+  for (let depth = 0; hit && hit.shadowRoot && depth < 32; depth += 1) {
+    const inner = hit.shadowRoot.elementFromPoint(point.x, point.y);
+    if (!inner || inner === hit) break;
+    hit = inner;
+  }
+  // Only what the page lays over itself covers it: a box that is fixed,
+  // absolute or sticky, or one inside such a box, that neither holds the main
+  // part nor sits in it.
+  let cover = null;
+  const roots = [doc.body, doc.documentElement];
+  if (hit && rule.isElement(hit) && !roots.includes(hit) && !(main && (inside(hit, main) || inside(main, hit)))) {
+    for (let node = hit, depth = 0; rule.isElement(node) && !roots.includes(node) && depth < 64; node = up(node), depth += 1) {
+      if (main && inside(main, node)) break;
+      if (["fixed", "absolute", "sticky"].includes(rule.styleOf(node).position)) {
+        cover = nameOf(doc, hit, request.selector);
+        break;
       }
     }
-    return typeof parent.checkVisibility !== "function" ||
-      parent.checkVisibility({ checkOpacity: true, opacityProperty: true, checkVisibilityCSS: true, visibilityProperty: true });
-  };
-  const firstWords = () => {
-    const words = [];
-    const walker = doc.createTreeWalker(cover, 4);
-    for (let node = walker.nextNode(), count = 0; node && words.length <= FIRST_WORDS && count < 400; node = walker.nextNode(), count += 1) {
-      if (node.parentElement && seen(node.parentElement)) words.push(...String(node.nodeValue || "").split(/\s+/).filter(Boolean));
+  }
+  // What hides `start`: the nearest box at or around it that the page turned
+  // off, hid from people, does not display, or drew transparent.
+  const hiderOf = (start) => {
+    for (let node = start, depth = 0; rule.isElement(node) && !roots.includes(node) && depth < 64; node = up(node), depth += 1) {
+      let how = "";
+      const style = rule.styleOf(node);
+      if (node.hasAttribute("inert")) how = "inert";
+      else if (String(node.getAttribute("aria-hidden") || "").trim().toLowerCase() === "true") how = "aria-hidden";
+      else if (style.display === "none") how = "display";
+      else if (Number.parseFloat(style.opacity) === 0) how = "opacity";
+      else if (style.visibility !== "visible") how = "visibility";
+      if (how) {
+        let box = node;
+        // Visibility is inherited: the outermost box that has it hides the part.
+        if (how === "visibility") {
+          for (let parent = up(box), levels = 0;
+            rule.isElement(parent) && !roots.includes(parent) && rule.styleOf(parent).visibility !== "visible" && levels < 64;
+            parent = up(parent), levels += 1) {
+            box = parent;
+          }
+        }
+        return {
+          tag: String(box.tagName || "").toLowerCase(),
+          role: String(box.getAttribute("role") || "").trim().toLowerCase().split(/\s+/)[0],
+          how,
+        };
+      }
     }
-    return words.length > FIRST_WORDS ? `${words.slice(0, FIRST_WORDS).join(" ")}\u2026` : words.join(" ");
+    return null;
   };
-  const roleless = !coverRole || coverRole === "presentation" || coverRole === "none";
-  const coverName = roots.includes(cover) ? "" : coverLabel || (roleless ? squeeze(firstWords()) : "");
-  return {
-    other: false,
-    covered: true,
-    consent,
-    cover: {
-      tag: String(cover.tagName || "").toLowerCase(),
-      role: coverRole,
-      name: coverName,
-    },
-  };
+  // The main part itself, or else the first control in it that the page
+  // hides, a form field before any other; and how many form fields the page
+  // hides in it. A dialog the page keeps closed elsewhere is no part of it.
+  let hider = main ? hiderOf(main) : null;
+  let fields = 0;
+  if (main) {
+    let first = null;
+    let firstIsField = false;
+    for (const control of Array.from(main.querySelectorAll(request.selector)).slice(0, 2_000)) {
+      let hidden = false;
+      try {
+        hidden = ["marked", "unrendered"].includes(rule.hiddenWhy(control));
+      } catch (_) {
+        hidden = false;
+      }
+      if (!hidden) continue;
+      const field = ["INPUT", "TEXTAREA", "SELECT"].includes(String(control.tagName).toUpperCase());
+      if (field) fields += 1;
+      if (!first || (field && !firstIsField)) {
+        first = control;
+        firstIsField = field;
+      }
+    }
+    if (!hider && first) hider = hiderOf(first);
+  }
+  return { kind: "main-part", shows, cover, hider, fields };
 }
+const MAIN_PART_IN_PAGE = new Function(
+  "...args",
+  `return (${mainPartInPage})((${shownRuleInPage})(), (${partNameInPage}), ...args);`,
+);
 const SHOWN_TEXT_IN_PAGE = withShownRule(shownTextInPage);
 const AREA_NAMES = new Set(["dialog", "menu", "tabs", "nav", "search", "header", "footer", "aside"]);
 
@@ -2306,8 +2635,10 @@ const AREA_NAMES = new Set(["dialog", "menu", "tabs", "nav", "search", "header",
 // person cannot see; they are left out of the observation but still count for
 // the secret-screen check, and their number tells the model some are left out.
 // `described`: what DESCRIBE_ALL_IN_PAGE said of this control, when it was
-// read with the rest of the page.
-async function describeElement(locator, index, hiddenNames, described = undefined) {
+// read with the rest of the page. `left`: the reading's record of the
+// controls it leaves out (leftOutRecord), which takes this one when the page
+// hides it.
+async function describeElement(locator, index, hiddenNames, described = undefined, left = null) {
   const attributes = described !== undefined
     ? described
     : await locator.evaluate(DESCRIBE_IN_PAGE, PAGE_POLICY_SOURCES).catch(() => null);
@@ -2315,6 +2646,7 @@ async function describeElement(locator, index, hiddenNames, described = undefine
     if (hiddenNames) {
       hiddenNames.push(typeof attributes.name === "string" ? attributes.name.slice(0, 4_000) : "");
     }
+    if (left) left.hidden.push(leftOutFacts(attributes));
     return null;
   }
   // The box the page gave with the rest of the control's facts, when it gave
@@ -2401,6 +2733,9 @@ async function describeElement(locator, index, hiddenNames, described = undefine
     nameHints,
     expanded: typeof attributes.expanded === "boolean" ? attributes.expanded : null,
     area: AREA_NAMES.has(attributes.area) ? attributes.area : "",
+    // Whether it sits in the page's menu, header or footer (the shown rule's
+    // `framed`), for a reading that shows nothing else (notDrawnOf).
+    framed: attributes.framed === true,
     optionCount: Number.isSafeInteger(attributes.optionCount) && attributes.optionCount >= 0
       ? Math.min(attributes.optionCount, MAX_SELECT_OPTIONS)
       : null,
@@ -2566,6 +2901,16 @@ function routineCovers(classification, description, { consequential = true } = {
 function approvalCategoryTitle(classification) {
   return actionPolicy.categoryTitle(classification.category) || "";
 }
+
+// What leads the label of a site's own search that asks, in place of a
+// category: Enter in a search field, or typing into it with submit, that the
+// policy puts in its search category and whose form makes it a search by its
+// structure (siteSearchLabel). Studio then asks "Octo wants to search
+// visitlisboa.com." (`SITE_SEARCH_TITLE` in browserApprovalLabel.ts). A search box
+// whose field had no name asked as "send the form “Enter a search term” …
+// Sends: Enter a search term", the field's words twice and no search (a local
+// test, Nov 20). It changes no step's answer: a search that asked still asks.
+const SITE_SEARCH_TITLE = "Search this site";
 
 // A control's masked names: the text it shows, then its other name when the
 // two differ ("Agree and close", also called "Agree and close: Agree to our
@@ -2757,7 +3102,11 @@ const MAX_FIELD_LIST_NAME_CHARS = 80;
 // there shares the start of a word with what the field holds. So a calendar a
 // date field opens or names is no list of its stops, and neither is a list of
 // the page's own that a filter box names. `listOf(field, true)` leaves that
-// last check out: what stood at the field before a step typed.
+// last check out: what stood at the field before a step typed. It answers too
+// whether the field, or the combobox it sits in, says its list is open now
+// (`expanded`: aria-expanded is "true", for a popup that is no dialog or grid,
+// and no list it names is one or holds a grid or a table: a day field's
+// calendar).
 // `focusedField` is the focused element when a person types text into it (a
 // box that is ticked is none, whatever it names). `standIns(rows, elements,
 // fields)` gives, for each row, the element of `elements` that stands for it:
@@ -2851,7 +3200,7 @@ function fieldListRulesInPage() {
   };
   const listOf = (field, before = false) => {
     const doc = field.ownerDocument;
-    const answer = { named: false, lists: [], rows: [] };
+    const answer = { named: false, expanded: false, lists: [], rows: [] };
     const combobox = field.closest("[role=combobox]");
     const named = [];
     for (const node of [field, combobox]) {
@@ -2860,6 +3209,11 @@ function fieldListRulesInPage() {
       if (attribute("role") === "combobox" || ["list", "both", "inline"].includes(attribute("aria-autocomplete")) ||
         (attribute("aria-haspopup") !== "" && attribute("aria-haspopup") !== "false") || node.hasAttribute("aria-expanded")) {
         answer.named = true;
+      }
+      // A popup it says is a dialog or a grid (a day field's calendar) is no
+      // list of suggestions, open or not.
+      if (attribute("aria-expanded") === "true" && !["dialog", "grid"].includes(attribute("aria-haspopup"))) {
+        answer.expanded = true;
       }
       const root = node.getRootNode();
       const byId = (id) => typeof root.getElementById === "function" ? root.getElementById(id) : doc.getElementById(id);
@@ -2876,6 +3230,14 @@ function fieldListRulesInPage() {
       const active = activeId ? byId(activeId) : null;
       if (active) named.push(active.closest("[role=listbox], [role=grid], [role=tree], [role=menu]") || active);
       if (node === combobox && combobox !== field) answer.lists.push(combobox);
+    }
+    // Nor is a list it names that is a dialog or a grid, or holds a grid or a
+    // table: a day field's calendar, where the field says only that it opens
+    // something.
+    if (answer.expanded && named.some((list) =>
+      ["dialog", "alertdialog", "grid"].includes(String(list.getAttribute("role") || "").toLowerCase().trim()) ||
+      list.querySelector("[role=grid], table") !== null)) {
+      answer.expanded = false;
     }
     answer.lists.unshift(...named);
     const plain = (list) => {
@@ -2928,7 +3290,31 @@ function fieldListRulesInPage() {
     }
     return found;
   };
-  return { listOf, focusedField, standIns, inside, MAX_ROWS };
+  // Whether the list a field says is open (listOf's `expanded`, with its
+  // `lists`) shows anything a person could pick now, whatever its words: an
+  // option turned on in a list the field names, in the combobox around it or
+  // in a list drawn against it, looked for even when it names one; else a
+  // plain row of the list, else a link, a button or a cell with words (a
+  // calendar's days). The rows a type step names must share the start of a
+  // word with what was typed, which a time's, a postcode's or a line's ("U2")
+  // never do: a list showing them read as one that opened and stayed empty.
+  const showsAt = (field, list) => {
+    const on = (row) => !row.matches(":disabled") && !row.closest("[aria-disabled=true]");
+    const combobox = field.closest("[role=combobox]");
+    const picks = (popup) => {
+      const options = optionsOf(popup);
+      if (options.length) return options;
+      const rows = plainRowsOf(popup);
+      if (rows.length) return rows;
+      return Array.from(popup.querySelectorAll("a[href], button, [role=button], [role=link], [role=gridcell], td"))
+        .slice(0, MAX_NODES)
+        .filter((control) => shown(control) && /[\p{L}\p{N}]/u.test(wordsOf(control)));
+    };
+    const drawn = drawnAgainst(field);
+    return [...list.lists, ...(drawn ? [drawn] : [])].some((popup) =>
+      (popup === combobox && combobox !== field ? optionsOf(popup) : picks(popup)).some(on));
+  };
+  return { listOf, showsAt, focusedField, standIns, inside, MAX_ROWS };
 }
 
 // Runs inside the page through Playwright, with fieldListRulesInPage's rules
@@ -2947,14 +3333,18 @@ function fieldListRulesInPage() {
 // "No matches" row) is none. Once the step typed (`request.typed`), the field
 // counts with the one the page moved the focus to (a planner that opens its
 // search in a field of its own). Answers too whether a field says it opens a
-// list (`named`), the words of each set (`ownWords`, `freshWords`, with the
-// rows nothing in `request.elements` stands for, whose number is `unlisted`)
-// and of every option shown (`shown`), a row's own words for the control that
-// stands for it. Those words never leave the step: it only compares them.
+// list (`named`) and says it is open now (`expanded`), whether anything a
+// person could pick shows once it typed (`showing`: in the list it says is
+// open, whatever its words (fieldListRulesInPage's showsAt), or an option
+// turned on anywhere that didn't show before), the words of each set
+// (`ownWords`, `freshWords`, with the rows nothing in `request.elements`
+// stands for, whose number is `unlisted`) and of every option shown
+// (`shown`), a row's own words for the control that stands for it. Those
+// words never leave the step: it only compares them.
 function fieldListInPage(rules, field, request) {
   const answer = {
-    kind: "field-list", named: false, own: false, listed: [], fresh: [], ownWords: [], freshWords: [], shown: [],
-    unlisted: { own: 0, fresh: 0 },
+    kind: "field-list", named: false, expanded: false, showing: false, own: false, listed: [], fresh: [], ownWords: [],
+    freshWords: [], shown: [], unlisted: { own: 0, fresh: 0 },
   };
   try {
     const elements = Array.isArray(request && request.elements) ? request.elements.slice(0, 400) : [];
@@ -2981,6 +3371,8 @@ function fieldListInPage(rules, field, request) {
     for (const each of fields) {
       const list = rules.listOf(each, !typed);
       if (list.named) answer.named = true;
+      if (list.expanded) answer.expanded = true;
+      if (typed && list.expanded && rules.showsAt(each, list)) answer.showing = true;
       lists.push(...list.lists);
       rows.push(...list.rows);
     }
@@ -3011,11 +3403,15 @@ function fieldListInPage(rules, field, request) {
     answer.freshWords = [...fresh, ...freshLoose].map(said);
     answer.unlisted = { own: ownLoose.length, fresh: freshLoose.length };
     answer.shown = [...options, ...loose].map(said);
+    // A list the field doesn't name may be the one it opened.
+    if (typed && usable.some((option) => option.matches("[role=option]") && !before.has(said(option)))) {
+      answer.showing = true;
+    }
     return answer;
   } catch (_) {
     return {
-      kind: "field-list", named: false, own: false, listed: [], fresh: [], ownWords: [], freshWords: [], shown: [],
-      unlisted: { own: 0, fresh: 0 },
+      kind: "field-list", named: false, expanded: false, showing: false, own: false, listed: [], fresh: [], ownWords: [],
+      freshWords: [], shown: [], unlisted: { own: 0, fresh: 0 },
     };
   }
 }
@@ -3054,27 +3450,143 @@ async function optionsShownBefore(page, target) {
 // its own list's options once they differ from what it showed before the
 // step (one it narrowed is named whole), or else the options that came
 // (fieldListInPage), until they stop changing, for up to FIELD_LIST_WAIT_MS
-// when the field says it opens one or options came, and FIELD_LIST_QUIET_MS
-// otherwise. While only rows turned off show (a list's "Searching…"), it
-// keeps looking. Answers which of fieldListInPage's sets the step names
-// ("listed" or "fresh"), or null when no list came.
+// when the field says it opens one, says it is open or options came, and
+// FIELD_LIST_QUIET_MS otherwise. While only rows turned off show (a list's
+// "Searching…"), it keeps looking. Answers which of fieldListInPage's sets the
+// step names (`set`: "listed" or "fresh", or null when no list came) and, when
+// none came, whether the field's list opened and stayed empty (`empty`): the
+// field, or the combobox it sits in, still said it was open after the whole
+// FIELD_LIST_WAIT_MS, while nothing a person could pick showed
+// (openedEmpty). A planner's start field opened its list as its stop was
+// typed and showed nothing, the step said only that nothing was sent, and the
+// turn wrote that the planner did not accept its step (a local test, Nov 23).
 async function fieldListAfterTyping(page, target, before) {
   const started = Date.now();
   let last = null;
   for (;;) {
     const now = await fieldListOf(target, await shownOptions(page), before.shown, true);
-    if (!now) return null;
+    if (!now) return { set: null, empty: false };
     const set = now.own ? "listed" : "fresh";
     const words = (now.own ? now.ownWords : now.freshWords).join("\n");
     const came = words !== "" && words !== (now.own ? before.own.join("\n") : "");
-    if (came && last === words) return set;
+    if (came && last === words) return { set, empty: false };
     const waited = Date.now() - started;
-    if (waited >= (now.named || came ? FIELD_LIST_WAIT_MS : FIELD_LIST_QUIET_MS) || stepClock.isUp()) {
-      return came ? set : null;
+    if (waited >= (now.named || now.expanded || came ? FIELD_LIST_WAIT_MS : FIELD_LIST_QUIET_MS) || stepClock.isUp()) {
+      if (came) return { set, empty: false };
+      return { set: null, empty: waited >= FIELD_LIST_WAIT_MS && openedEmpty(now) };
     }
     last = came ? words : null;
     await page.waitForTimeout(FIELD_LIST_EVERY_MS).catch(() => {});
   }
+}
+
+// Whether fieldListInPage's answer, once the step typed, reads as a list that
+// opened and is empty: the field, or the combobox it sits in, says its list
+// is open, and nothing a person could pick shows, whatever its words
+// (`showing`). Rows that share no word with what was typed (a time's, a
+// postcode's), a list the field doesn't name and a calendar's days show.
+function openedEmpty(list) {
+  return list.expanded === true && list.showing === false && list.ownWords.length === 0 &&
+    list.freshWords.length === 0;
+}
+
+// Whether a type step's field's list that opened and stayed empty
+// (fieldListAfterTyping) still reads so as the step answers: what came after
+// the look, which its reading may list, is no list that stayed empty.
+async function stillOpenedEmpty(page, target, before) {
+  const now = await fieldListOf(target, await shownOptions(page), before.shown, true);
+  return Boolean(now) && openedEmpty(now);
+}
+
+// What a type step says when its field's list opened and stayed empty
+// (fieldListAfterTyping): that no suggestion came in the wait, then the
+// page's requests that failed meanwhile (`failed`, none for a withheld page),
+// by kind and site (failedRequestsOf), the browser's reason beside each.
+function emptyListLine(failed) {
+  const opened = `Its list opened, but no suggestion came within ${FIELD_LIST_WAIT_MS / 1000} s.`;
+  return failed.length ? `${opened} Meanwhile, these failed: ${loadsListed(failed)}.` : opened;
+}
+
+// The kinds of request a page makes that a list's suggestions can come by:
+// what its own code asks for (fetch, XHR, an event stream, a socket), a
+// script (a site's answer as code) and a frame's page (a "document" of a
+// frame, named a frame). Pictures, styles, fonts and media bring none.
+const LIST_REQUEST_KINDS = new Set(["fetch", "xhr", "eventsource", "websocket", "other", "script", "document"]);
+
+// Watches, from now on, the requests of the page that fail (failedLoadsOf
+// looks only at its scripts and frames, and only once a reading shows no main
+// part), and answers a function that stops watching and gives them: each by
+// its kind (LIST_REQUEST_KINDS), its site and, where the browser gives one,
+// its reason (a network error's code, or the error status the site answered
+// with), as failedLoadsOf gives them. The tab's own page loading is no part of
+// it, and a request the page cancelled itself (net::ERR_ABORTED: a list's
+// search for the text so far, dropped for the next key's) failed nothing.
+// A socket is no request to the browser: one that fails to open says so by
+// its own error. Only the site is kept, never the path or query. What the
+// browser itself kept from loading (its ad blocker) comes last.
+function failedRequestsOf(page) {
+  const loads = [];
+  let watching = true;
+  const keep = (kind, address, error) => {
+    const site = loadSiteOf(address);
+    if (watching && site && !loads.some((load) => load.kind === kind && load.site === site)) {
+      loads.push({ kind, site, ...(error ? { error } : {}) });
+    }
+  };
+  const add = (request, error) => {
+    try {
+      const type = request.resourceType();
+      if (!LIST_REQUEST_KINDS.has(type) || (type === "document" && request.frame() === page.mainFrame())) return;
+      keep(type === "document" ? "frame" : type, request.url(), error);
+    } catch (_) {
+      // A request the browser can no longer say anything of failed nothing.
+    }
+  };
+  const failed = (request) => {
+    let reason = "";
+    try {
+      reason = String((request.failure() && request.failure().errorText) || "");
+    } catch (_) {
+      reason = "";
+    }
+    const code = /net::ERR_[A-Z0-9_]{1,60}/.exec(reason);
+    if (code && code[0] === "net::ERR_ABORTED") return;
+    add(request, code ? code[0] : "");
+  };
+  const answered = (response) => {
+    let status = 0;
+    try {
+      status = response.status();
+    } catch (_) {
+      return;
+    }
+    if (Number.isSafeInteger(status) && status >= 400 && status <= 599) add(response.request(), `HTTP ${status}`);
+  };
+  // "Error in connection establishment: net::ERR_NAME_NOT_RESOLVED", or
+  // "Error during WebSocket handshake: Unexpected response code: 403".
+  const socket = (webSocket) => {
+    webSocket.on("socketerror", (message) => {
+      const said = String(message || "");
+      const code = /net::ERR_[A-Z0-9_]{1,60}/.exec(said);
+      const status = /response code: ([45][0-9]{2})\b/.exec(said);
+      try {
+        keep("websocket", webSocket.url().replace(/^ws(s?):/i, "http$1:"), code ? code[0] : status ? `HTTP ${status[1]}` : "");
+      } catch (_) {
+        // A socket the browser can no longer say anything of failed nothing.
+      }
+    });
+  };
+  page.on("requestfailed", failed);
+  page.on("response", answered);
+  page.on("websocket", socket);
+  return () => {
+    watching = false;
+    page.off("requestfailed", failed);
+    page.off("response", answered);
+    page.off("websocket", socket);
+    const blocked = (load) => load.error === "net::ERR_BLOCKED_BY_CLIENT";
+    return [...loads.filter((load) => !blocked(load)), ...loads.filter(blocked)].slice(0, FAILED_LOADS_LISTED);
+  };
 }
 
 // The words of the list a field opened as it was typed into, from the reading
@@ -3493,6 +4005,31 @@ async function fieldRowsOf(page) {
   }
 }
 
+// A reading's record of the controls it leaves out: the ones the page hides
+// (`hidden`: each with its names for the secret-screen check, why the shown
+// rule left it out, whether it is a form field and whether it sits in the
+// page's menu, header or footer), the
+// ones a person can see that the full list has no room for (`full`: each also
+// with the name a reading would list it by), how many
+// lie past the controls a reading judges (`unjudged`), and how many are a
+// cookie notice's accept (`accepts`). Before it a reading gave one number for
+// all of them, and a planner page whose reading listed its menu's 11 controls
+// with "95 left out" could not say whether the planner's fields were among
+// the 95 (a local test, Nov 20).
+function leftOutRecord() {
+  return { hidden: [], full: [], unjudged: 0, accepts: 0 };
+}
+const HIDDEN_WHYS = new Set(["marked", "unrendered", "unreachable"]);
+function leftOutFacts(entry) {
+  return {
+    name: entry && typeof entry.name === "string" ? entry.name.slice(0, 4_000) : "",
+    label: entry && typeof entry.label === "string" ? entry.label.slice(0, MAX_LABEL_CHARS) : "",
+    why: entry && HIDDEN_WHYS.has(entry.why) ? entry.why : "",
+    field: Boolean(entry && entry.field === true),
+    framed: Boolean(entry && entry.framed === true),
+  };
+}
+
 // The controls a person can see, in document order. Snapshots and actions
 // both index this list, so an index means the same control in both. The page
 // is asked once for its controls and once to judge and describe them all
@@ -3506,17 +4043,26 @@ async function fieldRowsOf(page) {
 // left out too, so no step can target it: Octo never accepts cookies, and a
 // turn that saw one listed pressed it, was refused, and stopped there.
 // `accepts` collects them, for the browser's own decline of the notice
-// (declineCookieBanner), which looks for its refusal beside them.
-async function collectInteractiveElements(page, hiddenNames = null, leftNames = null, accepts = null) {
-  const matches = await page.locator(INTERACTIVE_SELECTOR).elementHandles();
+// (declineCookieBanner), which looks for its refusal beside them. `left`
+// (leftOutRecord) takes what each control left out is and why, for the
+// reading's split of that count. `within`, a handle on a part of the page,
+// reads that part's controls alone, with no rows of a field's list: the
+// browser's own decline reads a notice's settings so (declineCookieBanner),
+// where the page's controls before the notice could take all of the list's
+// room. Its entries' indices are its own, never a snapshot's.
+async function collectInteractiveElements(page, hiddenNames = null, leftNames = null, accepts = null, left = null, within = null) {
+  const matches = within
+    ? await (async () => within.$$(INTERACTIVE_SELECTOR))().catch(() => [])
+    : await page.locator(INTERACTIVE_SELECTOR).elementHandles();
   const judged = matches.slice(0, MAX_JUDGED_CONTROLS);
   if (leftNames) {
     for (let ordinal = judged.length; ordinal < matches.length; ordinal += 1) leftNames.push("");
   }
+  if (left) left.unjudged = matches.length - judged.length;
   // The rows of the list the focused field opened that are no controls of
   // their own (a planner's stops drawn as plain rows) come after the page's
   // controls: a type step names them, and a click takes them.
-  const handles = [...judged, ...(await fieldRowsOf(page))];
+  const handles = [...judged, ...(within ? [] : await fieldRowsOf(page))];
   const described = await page
     .evaluate(DESCRIBE_ALL_IN_PAGE, { elements: handles, sources: PAGE_POLICY_SOURCES, limit: MAX_INTERACTIVE_ELEMENTS })
     .catch(() => null);
@@ -3529,23 +4075,26 @@ async function collectInteractiveElements(page, hiddenNames = null, leftNames = 
     const name = entry && typeof entry.name === "string" ? entry.name.slice(0, 4_000) : "";
     if (entry && entry.shown === false) {
       if (hiddenNames) hiddenNames.push(name);
+      if (left) left.hidden.push(leftOutFacts(entry));
       continue;
     }
     // The list holds at most MAX_INTERACTIVE_ELEMENTS, whatever the page answered.
     if ((entry && entry.left === true) || elements.length >= MAX_INTERACTIVE_ELEMENTS) {
       if (leftNames) leftNames.push(name);
+      if (left) left.full.push(leftOutFacts(entry));
       continue;
     }
     const locator = handles[ordinal];
     // The shown rule in describeInPage covers what Playwright's isVisible
     // checks (rendered, visibility visible, a box with a size).
-    const description = await describeElement(locator, elements.length, hiddenNames, entry);
+    const description = await describeElement(locator, elements.length, hiddenNames, entry, left);
     if (!description) {
       continue;
     }
     if (isConsentAccept(description, page.url())) {
       if (leftNames) leftNames.push(name || description.label);
       if (accepts) accepts.push({ locator, description });
+      if (left) left.accepts += 1;
       continue;
     }
     elements.push({ locator, description });
@@ -4056,12 +4605,21 @@ const DECLINE_CLICK_TIMEOUT_MS = 2_000;
 // this file's scope. Whether `element` and one of `request.others` sit in one
 // cookie banner: the nearest container that holds both, below the page's
 // body, is a small part of the page, never a section that only happens to
-// hold two, and that banner speaks of cookies. It, or a container around it,
-// is named after them (its id, class, label or test id, or a dialog's title),
-// or its own text says "cookie": its text and that of the small containers
-// around it, up to its dialog. A dialog that speaks only of privacy or
-// consent (a policy to accept, a consent form) is no cookie banner, though
-// its buttons are judged as a banner's (the describer's consent context).
+// hold two, and that banner speaks of cookies or of tracking. It, or a
+// container around it, is named after cookies (its id, class, label or test
+// id, or a dialog's title), or its own words name cookies or tracking as a
+// site's technology ("Website-Tracking-Technologien", in a notice that never
+// says "cookie"): its text and that of the small containers around it, up to
+// its dialog. A dialog that speaks only of privacy or consent (a policy to
+// accept, a consent form) is no cookie banner, though its buttons are judged
+// as a banner's (the describer's consent context), nor is one about a tracker
+// or a tool that tracks. In a notice's own settings, which the browser showed
+// by pressing the settings button of a banner found so (`request.settings`),
+// that container sits in the notice those settings belong to
+// (`request.root`, which held them hidden before the press:
+// noticeSettingsInPage), whatever its size: the banner's words were read
+// already, and the settings hold every purpose's text. A dialog the press
+// showed outside that notice is never its settings.
 function cookieBannerInPage(element, request) {
   const doc = element.ownerDocument;
   const roots = [doc.body, doc.documentElement];
@@ -4080,9 +4638,17 @@ function cookieBannerInPage(element, request) {
       break;
     }
   }
+  if (request && request.settings === true) {
+    const root = request.root;
+    return Boolean(banner && root && root.nodeType === 1 && holds(root, banner));
+  }
   if (!banner || typeof banner.textContent !== "string" || banner.textContent.length > 4_000) return false;
   const cookieName = /cookie/i;
-  const cookieText = /\bcookies?\b/i;
+  // Tracking named as a site's technology ("tracking technologies",
+  // "Website-Tracking-Technologien", "tracking pixels"): never a tracker a
+  // person owns, a tool or service that tracks time or a parcel, or a
+  // parcel's tracking number.
+  const cookieText = /\bcookies?\b|\btracking[\s-]*(?:technolog|pixel)/i;
   const labelledText = (node) => String(node.getAttribute("aria-labelledby") || "")
     .split(/\s+/)
     .filter(Boolean)
@@ -4116,6 +4682,93 @@ function cookieBannerInPage(element, request) {
     }
   }
   return false;
+}
+
+// Runs inside the page through Playwright, so it must not use anything from
+// this file's scope. Where a notice's settings button (`element`) keeps the
+// settings it shows, when the page holds them already, hidden, as a consent
+// manager draws them. Its banner is the nearest container around it that
+// holds one of `request.others` (the notice's accepts); each container around
+// that banner, below the page's body, named after a notice (its id, class,
+// label or test id, by `request.names`) is a place they may be. For each,
+// nearest first: the names of the hidden buttons it holds outside the banner,
+// and whether it holds a sign-in, password, code or payment field. With
+// `request.level`, the container at that place instead, or null. Only names
+// and attributes are read, never a field's value.
+function noticeSettingsInPage(element, request) {
+  const doc = element.ownerDocument;
+  const roots = [doc.body, doc.documentElement];
+  const up = (node) => node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host) || null;
+  const holds = (container, node) => {
+    for (let current = node, depth = 0; current && depth < 512; current = up(current), depth += 1) {
+      if (current === container) return true;
+    }
+    return false;
+  };
+  const others = Array.isArray(request && request.others) ? request.others : [];
+  const level = request && Number.isInteger(request.level) ? request.level : null;
+  const places = [];
+  let banner = null;
+  for (let node = up(element), depth = 0; node && node.nodeType === 1 && !roots.includes(node) && depth < 16; node = up(node), depth += 1) {
+    if (others.some((other) => other && holds(node, other))) {
+      banner = node;
+      break;
+    }
+  }
+  if (!banner) return level === null ? places : null;
+  const noticeName = new RegExp(String(request.names), "i");
+  const buttons = "button, [role=button], input[type=button], input[type=submit]";
+  const personalFields = "input[type=password], input[type=email], [autocomplete*=password], [autocomplete~=username], " +
+    "[autocomplete~=email], [autocomplete~=one-time-code], [autocomplete^=cc-], [autocomplete*=' cc-']";
+  const hidden = (node) => {
+    try {
+      return !node.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true, opacityProperty: true });
+    } catch (_) {
+      return false;
+    }
+  };
+  for (let node = up(banner), depth = 0; node && node.nodeType === 1 && !roots.includes(node) && depth < 16; node = up(node), depth += 1) {
+    const named = ["id", "class", "aria-label", "data-testid"].map((name) => node.getAttribute(name) || "").join(" ").slice(0, 800);
+    if (!noticeName.test(named)) continue;
+    if (level !== null && places.length === level) return node;
+    places.push({
+      names: Array.from(node.querySelectorAll(buttons))
+        .filter((button) => !holds(banner, button) && !button.closest("a[href]") && button.disabled !== true && hidden(button))
+        .slice(0, 100)
+        .map((button) => String(button.getAttribute("aria-label") || button.textContent || button.value || "").replace(/\s+/g, " ").trim().slice(0, 200))
+        .filter(Boolean),
+      personal: node.querySelector(personalFields) !== null,
+    });
+  }
+  return level === null ? places : null;
+}
+
+// Runs inside the page through Playwright, so it must not use anything from
+// this file's scope. Which of `request.elements` sit outside the banner of a
+// notice's settings button (`element`): the nearest container around it that
+// holds one of `request.others` (the notice's accepts), as
+// noticeSettingsInPage finds it. Under the notice's container, those are its
+// settings' own. None when the button has no such banner.
+function outsideNoticeBannerInPage(element, request) {
+  const doc = element.ownerDocument;
+  const roots = [doc.body, doc.documentElement];
+  const up = (node) => node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host) || null;
+  const holds = (container, node) => {
+    for (let current = node, depth = 0; current && depth < 512; current = up(current), depth += 1) {
+      if (current === container) return true;
+    }
+    return false;
+  };
+  const others = Array.isArray(request && request.others) ? request.others : [];
+  const elements = Array.isArray(request && request.elements) ? request.elements : [];
+  let banner = null;
+  for (let node = up(element), depth = 0; node && node.nodeType === 1 && !roots.includes(node) && depth < 16; node = up(node), depth += 1) {
+    if (others.some((other) => other && holds(node, other))) {
+      banner = node;
+      break;
+    }
+  }
+  return elements.map((other) => Boolean(banner && other && !holds(banner, other)));
 }
 
 // Words that name a field whose value is a payment detail, a password or a
@@ -4193,93 +4846,663 @@ function holdsPersonalFields(interactive) {
     actionPolicy.isSignInField(policyTarget(description)));
 }
 
-// Before Octo reads a page, the browser declines its cookie banner itself:
-// the banner's own refusal ("Reject all", "Reject", "Only necessary",
-// "Decline"), as the action policy tells a banner's refusal from its accept
-// (`consentRejection`), only beside a button of the same banner that accepts
-// (`step_refused_consent`), in a banner that speaks of cookies
-// (cookieBannerInPage). Never the accept, the settings or anything else on
-// it, never a link or a form's button, never one turned off or covered, and
-// never in a frame: a reading lists the page's own controls only. The caller
-// has ruled out a page that may show a secret or holds a sign-in or payment
-// field, and a page whose frame holds a payment, password or code field
-// (sensitiveFrameInPage) is left alone too. It shares nothing, so it asks
-// nobody in any mode, as Octo's own press of it never did, and no form may
-// leave the tab while it runs. The step says the banner was declined only
-// once its refusal is gone. True when it pressed one, so the page is read
-// again; a banner it could not press stays up. `leftOut`: the accepts the
-// reading leaves out of its list (collectInteractiveElements).
-async function declineCookieBanner(page, interactive, leftOut = []) {
-  const pageUrl = page.url();
-  // Only a control the describer found in a consent banner can be its
-  // refusal or its accept.
+// What the browser may press on a notice by itself: a control that is on,
+// leads to no address and sends no form.
+function pressesNothingElse(description, pageUrl) {
+  return description.disabled !== true &&
+    !resolvedTargetDestination(description, pageUrl) &&
+    !stepFormSubmission(description, "click") &&
+    !isFormSubmissionControl(description);
+}
+
+// A notice's controls among those a reading lists: only a control the
+// describer found in a consent banner can be one, each with the action
+// policy's step for a click on it. Its accepts are those the reading leaves
+// out of its list (`leftOut`, collectInteractiveElements) and any the policy
+// refuses as one (`step_refused_consent`); its refusals are those the policy
+// tells from an accept (`consentRejection`) that press nothing else.
+function noticeControls(interactive, leftOut, pageUrl) {
   const judged = interactive
     .filter((entry) => entry.description.policy?.consentContext === true)
     .map((entry) => ({
       entry,
       step: classifyStep("click", entry.description, { pageUrl }),
     }));
-  const accepts = [
-    ...leftOut.map(({ locator }) => locator),
-    ...judged
-      .filter(({ step }) => step.verdict === "refuse" && step.category === "consent")
-      .map(({ entry }) => entry.locator),
-  ];
-  if (!accepts.length) return false;
-  const refusals = judged.filter(({ entry, step }) =>
-    step.verdict === "allow" &&
-    step.consentRejection === true &&
-    entry.description.disabled !== true &&
-    !resolvedTargetDestination(entry.description, pageUrl) &&
-    !stepFormSubmission(entry.description, "click") &&
-    !isFormSubmissionControl(entry.description));
-  if (!refusals.length) return false;
+  return {
+    judged,
+    accepts: [
+      ...leftOut.map(({ locator }) => locator),
+      ...judged
+        .filter(({ step }) => step.verdict === "refuse" && step.category === "consent")
+        .map(({ entry }) => entry.locator),
+    ],
+    refusals: judged.filter(({ entry, step }) =>
+      step.verdict === "allow" && step.consentRejection === true && pressesNothingElse(entry.description, pageUrl)),
+  };
+}
+
+// A settings word inside a longer name, beside a word that names the notice
+// (NOTICE_NAMED): "Your privacy choices", "Cookie-Einstellungen".
+const NOTICE_SETTINGS_WORD =
+  /(?<![\p{L}\p{N}])(?:customi[sz]e|settings|preferences|choices|options|manage|einstellungen|anpassen|verwalten|param[èe]tres|personnaliser|configurar|configuraci[óo]n|preferencias|personalizar|gestionar|impostazioni|personalizza|preferenze|defini[çc][õo]es|prefer[êe]ncias|instellingen|aanpassen|voorkeuren)(?![\p{L}\p{N}])/iu;
+
+// A notice's own settings button, which only shows its settings: a button
+// named by them alone (NOTICE_SETTINGS_EXACT: "Customize", "Manage
+// preferences") or by the notice and them ("Your privacy choices", "Cookie
+// settings"). Never an accept, a refusal, a limited accept, a save or another
+// commit ("Confirm my choices"), a switch or a box, a link or a form's button.
+function isNoticeSettingsButton({ entry, step }, pageUrl) {
+  const { description } = entry;
+  const tag = String(description.tag || "").toLowerCase();
+  const role = String(description.role || "").toLowerCase();
+  const button = role === "button" || (tag === "button" && !role) ||
+    (tag === "input" && String(description.inputType || "").toLowerCase() === "button");
+  if (!button || description.checked === true) return false;
+  if (step.verdict === "refuse" || step.consentRejection === true || step.consentLimited === true ||
+    step.commit === true || !["change", "navigation", "disclosure"].includes(step.category)) return false;
+  if (!pressesNothingElse(description, pageUrl)) return false;
+  const labels = actionPolicy.stepLabels(policyTarget(description));
+  return [labels.visible, labels.accessible, description.label]
+    .map((name) => String(name || "").replace(/\s+/g, " ").trim())
+    .some((name) => name && (NOTICE_SETTINGS_EXACT.test(name) || (NOTICE_NAMED.test(name) && NOTICE_SETTINGS_WORD.test(name))));
+}
+
+// Whether no frame of the page names a payment, password or code field
+// (sensitiveFrameInPage); a page that cannot say holds one.
+async function framesHoldNoSecretField(page) {
   const framed = await page
     .evaluate(sensitiveFrameInPage, { kind: "sensitive-frames", pattern: SENSITIVE_FRAME_SOURCE })
     .catch(() => null);
-  if (framed !== false) return false;
+  return framed === false;
+}
+
+// The container that keeps the settings a notice's settings button shows,
+// as a handle, when the page holds them already, hidden, with a refusal
+// (noticeSettingsInPage): the nearest one, named after a notice, whose hidden
+// buttons outside the button's banner include one the action policy reads as
+// a refusal by its words, and that holds no sign-in, password, code or
+// payment field. Null otherwise: settings a press would only draw, or ones
+// with no refusal, are never shown, so none is left open over the page. The
+// refusal pressed in them must sit in it (cookieBannerInPage).
+async function noticeSettingsOf(entry, accepts, pageUrl) {
+  const request = { kind: "notice-settings", others: accepts, names: CONSENT_NAMES_SOURCE };
+  const places = await entry.locator.evaluate(noticeSettingsInPage, request).catch(() => null);
+  if (!Array.isArray(places)) return null;
+  const refuses = (name) =>
+    classifyStep("click", { tag: "button", text: name, policy: { consentContext: true } }, { pageUrl }).consentRejection === true;
+  const level = places.findIndex((place) => Array.isArray(place?.names) && place.names.some(refuses));
+  if (level < 0 || places[level].personal !== false) return null;
+  const handle = await (async () => entry.locator.evaluateHandle(noticeSettingsInPage, { ...request, level }))().catch(() => null);
+  const root = typeof handle?.asElement === "function" ? handle.asElement() : null;
+  if (!root) await (async () => handle?.dispose())().catch(() => {});
+  return root;
+}
+
+// A notice's own refusal before a purpose's: settings that give each purpose
+// a refusal of its own repeat its name ("Reject" beside every purpose's
+// "Accept"), while the notice's own ("Reject All") is named once there.
+function noticeRefusalFirst(refusals) {
+  const nameOf = ({ entry }) => String(entry.description.label || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const named = new Map();
+  for (const refusal of refusals) named.set(nameOf(refusal), (named.get(nameOf(refusal)) || 0) + 1);
+  const once = refusals.filter((refusal) => named.get(nameOf(refusal)) === 1);
+  return [...once, ...refusals.filter((refusal) => !once.includes(refusal))];
+}
+
+// Marks a page whose notice's settings the browser showed, as a covered
+// control's mark is (coveredBeforeInPage): the document's, gone with it.
+const NOTICE_SETTINGS_KEY = "instafy.sharedBrowser.noticeSettingsShown";
+
+// The browser's own press of a notice's button: one whose middle it reaches,
+// under the step's guard, which lets no form post leave the tab, shown in the
+// action feed by `label`. `once`: the press is made only the first time on the
+// page. `after` runs once the page settled, under the guard. Null when nothing
+// was pressed, false when the press failed, else true.
+async function pressOnNotice(page, entry, pageUrl, { once = false, label = "Decline cookies", after = async () => {} } = {}) {
+  const landing = await clickLanding(entry);
+  if (!landing || landing.other || landing.covered) return null;
+  if (once) {
+    const before = await page
+      .evaluate(coveredBeforeInPage, { kind: "covered-mark", key: NOTICE_SETTINGS_KEY })
+      .catch(() => true);
+    if (before === true) return null;
+  }
+  const box = entry.description.box;
+  return await guardedNoticePress(
+    page,
+    async () => ({
+      type: "click",
+      label,
+      url: pageUrl,
+      x: box.x + box.width / 2,
+      y: box.y + box.height / 2,
+      ...(await viewport(page)),
+    }),
+    () => entry.locator.click({ timeout: DECLINE_CLICK_TIMEOUT_MS }),
+    after,
+  );
+}
+
+// The browser's own press on a notice (`press`), shown in the action feed as
+// `action` says, under the step's guard, which lets no form post leave the
+// tab. `after` runs once the page settled, under the guard. False when the
+// press failed, else true.
+async function guardedNoticePress(page, action, press, after = async () => {}) {
+  // A reading step's own guard holds the press; a look at the page has
+  // none, so one is set up for it.
+  const own = runningStepGuard === null;
+  const guard = own ? await guardStepDocuments(page) : runningStepGuard;
+  try {
+    approvalProtocol.authority();
+    assertStepOnTime();
+    guard.limitFormPosts([]);
+    emitAction(await action());
+    const pressed = await (async () => press())().then(() => true, () => false);
+    if (!pressed) return false;
+    await settleAfterAction(page);
+    if (own) guard.assertNoneBlocked();
+    await after();
+    return true;
+  } finally {
+    if (own) await guard.release();
+  }
+}
+
+// Closes a notice's settings the browser showed and pressed no refusal in
+// (declineCookieBanner), as a person closes them with nothing chosen, so they
+// never stay open over the page: open, they would cover every control the
+// page has under them, as no first layer of the notice did. `controls` are
+// those shown in the notice's container (`within`, collectInteractiveElements);
+// the settings' own are those outside the banner around its settings button
+// (`button`), beside its accepts (`accepts`, outsideNoticeBannerInPage). They
+// are closed with the first of their own dismissals ("Close", "×": the action
+// policy's privacy-preserving dismissal, which presses nothing else), and
+// when they have none, or it leaves them up, with Escape on one of their
+// controls, as a person would close a dialog. Never an accept, a refusal, a
+// save or anything else in them. Settings that show nothing of their own
+// (a press that showed nothing) are left as they are.
+async function closeNoticeSettings(page, button, accepts, controls, pageUrl) {
+  if (!controls.length) return;
+  const outside = await button.locator
+    .evaluate(outsideNoticeBannerInPage, {
+      kind: "notice-settings-controls",
+      others: accepts,
+      elements: controls.map(({ locator }) => locator),
+    })
+    .catch(() => null);
+  if (!Array.isArray(outside) || outside.length !== controls.length) return;
+  const settings = controls.filter((_, ordinal) => outside[ordinal] === true);
+  if (!settings.length) return;
+  const dismissal = settings.find(({ description }) => {
+    const step = classifyStep("click", description, { pageUrl });
+    return step.verdict === "allow" && step.category === "dismiss" && step.consentRejection !== true &&
+      pressesNothingElse(description, pageUrl);
+  });
+  if (dismissal) {
+    const closed = await pressOnNotice(page, dismissal, pageUrl, { label: "Close cookie settings" });
+    if (closed === true) {
+      const gone = await dismissal.locator
+        .evaluate(controlGoneInPage, { kind: "control-gone" })
+        .catch(() => false);
+      if (gone === true) return;
+    }
+  }
+  if (addressWithoutFragment(page.url()) !== addressWithoutFragment(pageUrl)) return;
+  const [first] = settings;
+  await guardedNoticePress(
+    page,
+    async () => ({ type: "type", label: "Close cookie settings", url: pageUrl }),
+    () => first.locator.press("Escape", { timeout: DECLINE_CLICK_TIMEOUT_MS }),
+  );
+}
+
+// Presses the first of a notice's refusals that sits in its banner beside one
+// of `others` (cookieBannerInPage, with `request`). True when it pressed one;
+// a banner whose button took no press (its script not ready yet) is still up,
+// and is not said to be declined.
+async function refuseNotice(page, refusals, others, pageUrl, request = {}) {
   for (const { entry } of refusals) {
     const beside = await entry.locator
-      .evaluate(cookieBannerInPage, { kind: "cookie-banner", others: accepts })
+      .evaluate(cookieBannerInPage, { kind: "cookie-banner", others, ...request })
       .catch(() => false);
     if (beside !== true) continue;
-    const landing = await clickLanding(entry);
-    if (!landing || landing.other || landing.covered) return false;
-    // A reading step's own guard holds the press; a look at the page has
-    // none, so one is set up for it.
-    const own = runningStepGuard === null;
-    const guard = own ? await guardStepDocuments(page) : runningStepGuard;
+    const pressed = await pressOnNotice(page, entry, pageUrl, {
+      after: async () => {
+        const gone = await entry.locator
+          .evaluate(controlGoneInPage, { kind: "control-gone" })
+          .catch(() => true);
+        if (gone === true) declinedCookies = true;
+      },
+    });
+    return pressed === true;
+  }
+  return false;
+}
+
+// Before Octo reads a page, the browser declines its cookie banner itself:
+// the banner's own refusal ("Reject all", "Reject", "Only necessary",
+// "Decline"), as the action policy tells a banner's refusal from its accept
+// (`consentRejection`), only beside a button of the same banner that accepts
+// (`step_refused_consent`), in a banner that speaks of cookies or tracking
+// (cookieBannerInPage). A banner whose own buttons hold no refusal is refused
+// in its own settings when the page holds them already, hidden, with a
+// refusal and no sign-in or payment field (noticeSettingsOf): its settings
+// button beside its accept (isNoticeSettingsButton) is pressed once on the
+// page, only to show them, then a refusal they show ("Reject all", "Only
+// necessary"), the notice's own before a purpose's (noticeRefusalFirst),
+// beside an accept or that button, in that notice: read in the notice's
+// container alone, so no number of the page's own controls before it leaves
+// that refusal out. Settings it pressed no refusal in (none shown, or they
+// showed a sign-in, password, code or payment field) are closed again with
+// their own "Close" or Escape (closeNoticeSettings), never with a choice, so
+// they never stay open over the page. Never an accept, a save, a switch or
+// anything else on it, never a link or a form's button, never one turned off
+// or covered, and never in a frame: a reading lists the page's own controls
+// only. The caller has ruled out a page that may show a secret or holds a
+// sign-in or payment field, and a page whose frame holds a payment, password
+// or code field (sensitiveFrameInPage) is left alone too. It shares nothing
+// and switches nothing on, so it asks nobody in any mode, as Octo's own press
+// of a refusal never did, and no form may leave the tab while it runs. The
+// step says the banner was declined only once its refusal is gone. True when
+// it pressed something, so the page is read again; a banner it could not
+// press stays up.
+// `leftOut`: the accepts the reading leaves out of its list
+// (collectInteractiveElements). Notices that stayed up in local tests (Nov 22)
+// stopped at no accept among the controls a reading lists (one drawn in a
+// frame, or past the list's room), at a banner whose refusal was only in its
+// settings, and at one whose words named tracking, never cookies.
+async function declineCookieBanner(page, interactive, leftOut = []) {
+  const pageUrl = page.url();
+  const notice = noticeControls(interactive, leftOut, pageUrl);
+  if (!notice.accepts.length) return false;
+  const settings = notice.refusals.length
+    ? []
+    : notice.judged.filter((control) => isNoticeSettingsButton(control, pageUrl));
+  if (!notice.refusals.length && !settings.length) return false;
+  if (!(await framesHoldNoSecretField(page))) return false;
+  if (notice.refusals.length) return await refuseNotice(page, notice.refusals, notice.accepts, pageUrl);
+  for (const { entry } of settings) {
+    const beside = await entry.locator
+      .evaluate(cookieBannerInPage, { kind: "cookie-banner", others: notice.accepts })
+      .catch(() => false);
+    if (beside !== true) continue;
+    const root = await noticeSettingsOf(entry, notice.accepts, pageUrl);
+    if (!root) continue;
     try {
-      approvalProtocol.authority();
-      assertStepOnTime();
-      guard.limitFormPosts([]);
-      const box = entry.description.box;
-      emitAction({
-        type: "click",
-        label: "Decline cookies",
-        url: pageUrl,
-        x: box.x + box.width / 2,
-        y: box.y + box.height / 2,
-        ...(await viewport(page)),
-      });
-      const pressed = await entry.locator
-        .click({ timeout: DECLINE_CLICK_TIMEOUT_MS })
-        .then(() => true, () => false);
-      if (!pressed) return false;
-      await settleAfterAction(page);
-      if (own) guard.assertNoneBlocked();
-      // A banner whose button took no press (its script not ready yet) is
-      // still up, and is not said to be declined.
-      const gone = await entry.locator
-        .evaluate(controlGoneInPage, { kind: "control-gone" })
-        .catch(() => true);
-      if (gone === true) declinedCookies = true;
+      const shown = await pressOnNotice(page, entry, pageUrl, { once: true, label: "Open cookie settings" });
+      if (shown !== true) return false;
+      // A press that took the tab to another page leaves it there, to be read
+      // as it is.
+      if (addressWithoutFragment(page.url()) !== addressWithoutFragment(pageUrl)) return true;
+      // The settings are read in the notice's container alone: a page that
+      // holds nearly as many controls as a reading lists before its notice
+      // leaves the settings' refusal, past their purposes, out of a reading
+      // of the whole page.
+      const accepts = [];
+      const settingsControls = await collectInteractiveElements(page, null, null, accepts, null, root);
+      const shownControls = await collectInteractiveElements(page);
+      let refused = false;
+      if (!holdsPersonalFields(shownControls) && !holdsPersonalFields(settingsControls) &&
+        (await framesHoldNoSecretField(page))) {
+        const inSettings = noticeControls(settingsControls, accepts, pageUrl);
+        refused = await refuseNotice(page, noticeRefusalFirst(inSettings.refusals), [...inSettings.accepts, entry.locator], pageUrl, {
+          settings: true,
+          root,
+        });
+      }
+      // Settings with nothing pressed in them are closed again, so they
+      // leave the page as their notice's first layer did.
+      if (!refused) await closeNoticeSettings(page, entry, notice.accepts, settingsControls, pageUrl);
       return true;
     } finally {
-      if (own) await guard.release();
+      await (async () => root.dispose())().catch(() => {});
     }
   }
   return false;
+}
+
+// What a reading says of the controls it leaves out, beside their number
+// (`omittedControls`): how many the page hides (`hiddenByPage`: in a closed
+// menu or drawer, or not drawn yet) and how many of those are form fields
+// (`hiddenFields`), how many a person can see that the full list has no room
+// for (`listFull`: scrolling reaches them), with the names of the first of
+// those, form fields before the rest (`listFullNames`), and how many are a
+// cookie notice's accept, which is never listed (`cookieAccept`). A control
+// the page hides is never named: its name is nothing a person can see.
+// Nothing for a reading that leaves none out.
+const LEFT_OUT_NAMES = 8;
+const LEFT_OUT_NAME_CHARS = 80;
+function leftOutOf(left, withheld) {
+  const full = left.full.length + left.unjudged;
+  if (!left.hidden.length && !full && !left.accepts) return null;
+  const names = [];
+  if (!withheld) {
+    for (const entry of [...left.full.filter((each) => each.field), ...left.full.filter((each) => !each.field)]) {
+      const name = Array.from(strictlyMasked(entry.label.replace(/\s+/g, " ").trim())).slice(0, LEFT_OUT_NAME_CHARS).join("");
+      if (name && !names.includes(name)) names.push(name);
+      if (names.length >= LEFT_OUT_NAMES) break;
+    }
+  }
+  const hiddenFields = left.hidden.filter((entry) => entry.field).length;
+  return {
+    hiddenByPage: left.hidden.length,
+    ...(hiddenFields ? { hiddenFields } : {}),
+    listFull: full,
+    ...(names.length ? { listFullNames: names } : {}),
+    ...(left.accepts ? { cookieAccept: left.accepts } : {}),
+  };
+}
+
+// What mainPartInPage says of the page, or null when the page cannot say in
+// time or answers anything else.
+async function mainPartOf(page) {
+  const part = await within(
+    FIELD_READ_MS,
+    page.evaluate(MAIN_PART_IN_PAGE, { kind: "main-part", selector: INTERACTIVE_SELECTOR }).catch(() => null),
+    null,
+  );
+  return part && part.kind === "main-part" && typeof part.shows === "boolean" ? part : null;
+}
+
+// Whether a reading's text names controls the page hides: two of their names
+// (one, when it hides one) are lines of it. A page read while it was drawing
+// reads so, its words shown and its controls not yet.
+function textNamesHidden(hidden, text) {
+  const lines = new Set(
+    String(text || "").split("\n").map((line) => line.replace(/\s+/g, " ").trim().toLowerCase()).filter(Boolean),
+  );
+  const named = new Set();
+  for (const entry of hidden) {
+    const name = entry.name.replace(/\s+/g, " ").trim().toLowerCase();
+    if (name.length >= 3 && lines.has(name)) named.add(name);
+    if (named.size >= 2) return true;
+  }
+  return named.size >= 1 && hidden.length === 1;
+}
+
+// A reading that shows only a page's frame is no reading of the page: a
+// journey planner read as its site's menu alone, 11 controls listed and 95
+// left out, in all 11 readings of five turns, and each turn said the planner
+// showed no route; a help article's click answered with no control, 42 left
+// out and the site's shell, and the turn ended on it (a local test, Nov 20).
+// So when every control a reading lists sits in the page's menu, header or
+// footer, or it lists none, and the page hides more controls than it lists,
+// the reading says so: when nothing else shows either (no text, picture or
+// frame outside those parts: mainPartInPage), only the page's menu shows; and
+// when it lists none while its text names some of them, none of its controls
+// shows yet. Null for every other reading, and for a page that cannot say.
+async function notDrawnOf(page, interactive, left, text) {
+  if (left.hidden.length <= interactive.length) return null;
+  if (!interactive.every(({ description }) => description.framed === true)) return null;
+  const part = await mainPartOf(page);
+  if (!part) return null;
+  if (part.shows && !(interactive.length === 0 && textNamesHidden(left.hidden, text))) return null;
+  return { part, onlyMenu: !part.shows };
+}
+
+// Runs inside the page. The addresses of the scripts and frames the page
+// itself holds, each with the status its site answered with where the page
+// may know it (its own site's, or one that lets it), for telling which of
+// them did not load (failedLoadsOf).
+function pagePartsInPage(request) {
+  const statuses = new Map();
+  try {
+    for (const entry of performance.getEntriesByType("resource").slice(0, 2_000)) {
+      if (Number.isSafeInteger(entry.responseStatus)) statuses.set(entry.name, entry.responseStatus);
+    }
+  } catch (_) {
+    statuses.clear();
+  }
+  const parts = [];
+  const add = (kind, address) => {
+    const url = String(address || "");
+    if (url) parts.push({ kind, url, status: statuses.get(url) || 0 });
+  };
+  for (const script of Array.from(document.scripts).slice(0, request.limit)) add("script", script.src);
+  for (const frame of Array.from(document.querySelectorAll("iframe[src], frame[src]")).slice(0, request.limit)) {
+    add("frame", frame.src);
+  }
+  return { kind: "page-parts", parts };
+}
+
+// The scripts and frames of the page that did not load, each as its kind,
+// its site and, where the browser gives one, its reason (a network error's
+// code, or the status the site answered with): a page whose main part a
+// script draws stays empty when that script never came, and no reading could
+// tell that from a page still drawing. Four things say so, whether or not
+// anything watched the page load. The browser marks each script the page
+// asked for that failed, an error status from another site's server too
+// (Page.getResourceTree); it keeps a log of the requests that failed on the
+// network, with the error, and hands it over when asked (Log.enable); the
+// page knows the status of what its own site answered; and a frame whose
+// page did not load holds the browser's own error page. Only a script or a
+// frame the page itself holds counts, and only its site is kept, never its
+// path or query. Empty when the browser or the page cannot say.
+const FAILED_LOADS_LISTED = 4;
+
+// The site of a load's address, as a failed load names it: an http(s) host
+// name, never its path or query; "" for any other address.
+function loadSiteOf(address) {
+  try {
+    const url = new URL(address);
+    return ["http:", "https:"].includes(url.protocol) && /^[a-z0-9.-]{1,253}$/i.test(url.hostname) ? url.hostname : "";
+  } catch (_) {
+    return "";
+  }
+}
+
+// Failed loads in a reading's or a step's words: each by its kind and site
+// ("a script from cdn.example", "a request to api.example": what a page's own
+// code asks for, of any kind), with the browser's reason where it gave one,
+// each said once.
+function loadsListed(loads) {
+  const said = loads.map((load) => `${load.kind === "script" || load.kind === "frame" ? `a ${load.kind} from` : "a request to"} ${
+    load.site}${load.error ? ` (${load.error === "net::ERR_BLOCKED_BY_CLIENT" ? "blocked by the browser" : load.error})` : ""}`);
+  return [...new Set(said)].join(", ");
+}
+
+async function failedLoadsOf(page) {
+  const failed = new Map();
+  const failedScripts = new Set();
+  let session = null;
+  try {
+    session = await page.context().newCDPSession(page);
+    session.on("Log.entryAdded", (event) => {
+      const entry = event && event.entry;
+      if (!entry || entry.source !== "network" || entry.level !== "error" || typeof entry.url !== "string") return;
+      const error = /net::ERR_[A-Z0-9_]{1,60}/.exec(String(entry.text || ""));
+      if (error && !failed.has(entry.url)) failed.set(entry.url, error[0]);
+    });
+    // The entries kept so far come before the answer.
+    await within(FIELD_READ_MS, session.send("Log.enable"), null);
+    await session.send("Log.disable").catch(() => {});
+    const tree = await within(FIELD_READ_MS, session.send("Page.getResourceTree").catch(() => null), null);
+    const resources = tree && tree.frameTree && Array.isArray(tree.frameTree.resources) ? tree.frameTree.resources : [];
+    for (const resource of resources.slice(0, 2_000)) {
+      if (resource && resource.type === "Script" && resource.failed === true && typeof resource.url === "string") {
+        failedScripts.add(resource.url);
+      }
+    }
+  } catch (_) {
+    failed.clear();
+    failedScripts.clear();
+  } finally {
+    if (session) await session.detach().catch(() => {});
+  }
+  const answer = await within(
+    FIELD_READ_MS,
+    page.evaluate(pagePartsInPage, { kind: "page-parts", limit: 400 }).catch(() => null),
+    null,
+  );
+  const parts = answer && answer.kind === "page-parts" && Array.isArray(answer.parts) ? answer.parts : [];
+  const loads = [];
+  const add = (kind, address, error) => {
+    const site = loadSiteOf(address);
+    if (site && !loads.some((load) => load.kind === kind && load.site === site)) {
+      loads.push({ kind, site, ...(error ? { error } : {}) });
+    }
+  };
+  for (const part of parts) {
+    if (!part || !["script", "frame"].includes(part.kind) || typeof part.url !== "string") continue;
+    const error = failed.get(part.url) ||
+      (Number.isSafeInteger(part.status) && part.status >= 400 && part.status <= 599 ? `HTTP ${part.status}` : "");
+    // Another site's error status is the page's to know only when that site
+    // lets it, so such a script is named without a reason.
+    if (error || (part.kind === "script" && failedScripts.has(part.url))) add(part.kind, part.url, error);
+  }
+  try {
+    for (const frame of page.mainFrame().childFrames().slice(0, 50)) {
+      if (!frame.url().startsWith("chrome-error://")) continue;
+      const element = await within(FIELD_READ_MS, frame.frameElement().catch(() => null), null);
+      const address = element ? await element.evaluate((node) => String(node.src || "")).catch(() => "") : "";
+      add("frame", address, "");
+    }
+  } catch (_) {
+    // The frames the page holds could not be asked.
+  }
+  // What the browser itself kept from loading (its ad blocker) comes last.
+  const blocked = (load) => load.error === "net::ERR_BLOCKED_BY_CLIENT";
+  return [...loads.filter((load) => !blocked(load)), ...loads.filter(blocked)].slice(0, FAILED_LOADS_LISTED);
+}
+
+// The words of a reading that shows only a page's frame (notDrawnOf): what
+// covers the page's main part, by its tag and role (partTagWords), or that it
+// is not drawn; the box that hides it and how; and the scripts and frames of
+// the page that did not load. A reading a click or an open came back to after
+// waiting says how long that was. They are the browser's own words, and the
+// runtime reads why a step stopped from them (shared_browser_activity.rs,
+// step_stop): a cover's name is the page's, so it is the reading's record's
+// (coverRecordOf), never these words'. Named in them, a cover called "We
+// couldn't reach that site" made a covered page read as one the browser could
+// not reach, and a key in a cover's name went out unmasked (a local test,
+// Nov 22).
+const HIDDEN_HOW = {
+  inert: "turned off",
+  "aria-hidden": "marked as hidden",
+  display: "not displayed",
+  visibility: "not visible",
+  opacity: "transparent",
+};
+const PART_TAG_PATTERN = /^[a-z][a-z0-9-]{0,40}$/;
+const PART_ROLE_PATTERN = /^[a-z]{2,24}$/;
+// A part of the page by its tag and role alone (" (<div role=\"status\">)"),
+// or "" when the page gave no tag a reading names.
+function partTagWords(part) {
+  const tag = typeof part?.tag === "string" && PART_TAG_PATTERN.test(part.tag) ? part.tag : "";
+  if (!tag) return "";
+  const role = typeof part.role === "string" && PART_ROLE_PATTERN.test(part.role) ? part.role : "";
+  return ` (<${tag}${role ? ` role="${role}"` : ""}>)`;
+}
+// What covers a page's main part, for the reading's record (`notDrawn.cover`):
+// its tag, role and name, the name masked as the reading's text is and left
+// out where the page's text may not be named (pageTextMayBeNamed), as a
+// covered click's words leave it out. Null when the page gave no tag.
+async function coverRecordOf(page, cover) {
+  const tag = typeof cover?.tag === "string" && PART_TAG_PATTERN.test(cover.tag) ? cover.tag : "";
+  if (!tag) return null;
+  const role = typeof cover.role === "string" && PART_ROLE_PATTERN.test(cover.role) ? cover.role : "";
+  const raw = typeof cover.name === "string" ? cover.name.replace(/\s+/g, " ").trim() : "";
+  const name = raw && (await pageTextMayBeNamed(page))
+    ? Array.from(strictlyMasked(raw)).slice(0, MAX_LABEL_CHARS).join("")
+    : "";
+  return { tag, ...(role ? { role } : {}), ...(name ? { name } : {}) };
+}
+function notDrawnMessage(state, notLoaded) {
+  const { part, onlyMenu } = state;
+  const what = onlyMenu ? "only its menu" : "none of its controls";
+  const said = [];
+  if (part.cover) {
+    said.push(`Something else on the page covers its main part${partTagWords(part.cover)}, so ${what} could be read.`);
+  } else if (onlyMenu) {
+    said.push("The page is still busy: only its menu shows so far, and its main part is not drawn.");
+  } else {
+    said.push("The page is still busy: none of its controls shows yet, though its text names some of them.");
+  }
+  const hider = part.hider;
+  if (hider && PART_TAG_PATTERN.test(String(hider.tag || "")) && HIDDEN_HOW[hider.how]) {
+    const role = typeof hider.role === "string" && PART_ROLE_PATTERN.test(hider.role) ? ` role="${hider.role}"` : "";
+    const fields = Number.isSafeInteger(part.fields) && part.fields > 0 ? part.fields : 0;
+    said.push(
+      `The page hides ${onlyMenu ? "that part" : "them"} (<${hider.tag}${role}>, ${HIDDEN_HOW[hider.how]})${
+        fields ? `, with ${fields} form field${fields === 1 ? "" : "s"}` : ""}.`,
+    );
+  }
+  if (notLoaded.length) {
+    said.push(`Part of this page did not load: ${loadsListed(notLoaded)}.`);
+  }
+  const waited = notDrawnLookMs === null ? 0 : Math.max(1, Math.round(notDrawnLookMs / 1000));
+  said.push(notDrawnLookMs === null
+    ? "Take a snapshot in a moment."
+    : `It still read so ${waited} second${waited === 1 ? "" : "s"} after this step: this result is the page as it is now.`);
+  return said.join(" ");
+}
+
+// How long a click or an open whose own reading shows only its page's frame,
+// or nothing while the page hides controls (notDrawnOf, addressOnly), waits
+// for the rest before it reads the page once more by itself: as long as a
+// step looks at a page that still reads as before it (UNCHANGED_LOOK_MS). It
+// reads again as soon as the page reads otherwise, and, while the page goes
+// on drawing in that time, at most twice more; its last reading says how long
+// the step waited (notDrawnMessage). A click whose own look already found its
+// page reading as before it (settleAfterAction) waits no more: `looked`.
+// Left to the turn, the second look never came: each turn took the first
+// reading for the page. The wait is the step's own time, never more: it
+// leaves the step room for one more reading and its answer
+// (notDrawnReserveMs), and no reading starts once that room is gone, so the
+// last reading stands. A step that waited past its time lost its own answer
+// to the late one (pageAsItIs): a page that answered after 14 seconds was
+// said not to answer, and its address was refused for 10 minutes (a local
+// test, Nov 22).
+const NOT_DRAWN_LOOK_MS = 6_000;
+const NOT_DRAWN_READS = 3;
+// What a page that drew something takes to settle before it is read.
+const NOT_DRAWN_SETTLE_MS = 1_250;
+// The step's time a reading again needs, with the step's answer after it: at
+// least NOT_DRAWN_READ_RESERVE_MS, and twice what the step's first reading of
+// the page took.
+const NOT_DRAWN_READ_RESERVE_MS = 3_000;
+function notDrawnReserveMs(firstReadMs) {
+  return Math.max(NOT_DRAWN_READ_RESERVE_MS, 2 * Math.max(0, firstReadMs));
+}
+async function readOnceDrawn(page, read, { looked = false } = {}) {
+  readingNotDrawn = false;
+  // A click that looked has waited already, and its reading says so.
+  notDrawnLookMs = looked ? UNCHANGED_LOOK_MS : null;
+  try {
+    const firstAt = Date.now();
+    let result = await read();
+    if (!readingNotDrawn || looked) return result;
+    const reserve = notDrawnReserveMs(Date.now() - firstAt);
+    // Whether the step's time still holds a wait of `ms` and a reading after it.
+    const holds = (ms = 0) => stepClock.timeLeft() - reserve >= ms;
+    if (!holds(UNCHANGED_EVERY_MS)) return result;
+    const startedAt = Date.now();
+    let seen = await readingOf(page);
+    for (let reads = 1; reads <= NOT_DRAWN_READS && readingNotDrawn; reads += 1) {
+      // Past the window, the last reading is the page as it is.
+      if (reads > 1 && Date.now() - startedAt >= NOT_DRAWN_LOOK_MS) break;
+      let changed = false;
+      while (!changed && Date.now() - startedAt < NOT_DRAWN_LOOK_MS && holds(UNCHANGED_EVERY_MS + NOT_DRAWN_SETTLE_MS)) {
+        await page.waitForTimeout(UNCHANGED_EVERY_MS).catch(() => {});
+        const now = await readingOf(page);
+        changed = now !== seen;
+        seen = now;
+      }
+      if (changed) {
+        // What the page drew is read once it has settled.
+        await page.waitForTimeout(250).catch(() => {});
+        await page.evaluate(animationsSettledInPage, { kind: "animations-settled", timeoutMs: 1_000 }).catch(() => {});
+      }
+      if (!holds()) break;
+      notDrawnLookMs = Date.now() - startedAt;
+      readingNotDrawn = false;
+      result = await read();
+      if (!changed) break;
+    }
+    return result;
+  } finally {
+    notDrawnLookMs = null;
+  }
 }
 
 // The model-facing view of the page: what a person can see of it. Text,
@@ -4288,16 +5511,18 @@ async function declineCookieBanner(page, interactive, leftOut = []) {
 // withheld until a new page loads. Whether a page is a secret screen is still
 // judged on all of its rendered text and every control's name, seen or not.
 // `decline`: the browser first declines the page's own cookie banner, once,
-// when it lists a refusal beside an accept (declineCookieBanner), and reads
-// the page again after it.
+// when it lists a refusal beside an accept, or a banner's settings that hold
+// one (declineCookieBanner), and reads the page again after it.
 async function snapshot(page, { withhold = false, decline = false } = {}) {
   readingControls = null;
+  readingNotDrawn = false;
   const startUrl = page.url();
   refuseLinkOnlyPage(page);
   const hiddenNames = [];
   const leftNames = [];
   const accepts = [];
-  const interactive = await collectInteractiveElements(page, hiddenNames, leftNames, accepts);
+  const left = leftOutRecord();
+  const interactive = await collectInteractiveElements(page, hiddenNames, leftNames, accepts, left);
   const rawUrl = page.url();
   const renderedText = await page
     .locator("body")
@@ -4374,10 +5599,22 @@ async function snapshot(page, { withhold = false, decline = false } = {}) {
   // A page that is not blank but reads with no text and no controls has not
   // drawn yet (still loading, or hidden while it loads). It is answered as
   // busy, never as an empty page, so Octo reads it again instead of taking
-  // "nothing" for what the page says.
+  // "nothing" for what the page says; a click or an open does so itself when
+  // the page hides controls it will show (readOnceDrawn).
   if (!view.secretScreen && !view.text.trim() && interactive.length === 0) {
+    readingNotDrawn = left.hidden.length > 0;
     return addressOnly(page);
   }
+  // A page that shows only its menu, header and footer, or none of its
+  // controls, has not drawn the rest: its reading says so, with what covers
+  // or hides the rest and what of the page did not load. A withheld page says
+  // nothing of what it holds.
+  const notDrawn = view.secretScreen ? null : await notDrawnOf(page, interactive, left, visibleText);
+  const notLoaded = notDrawn ? await failedLoadsOf(page) : [];
+  const notDrawnWords = notDrawn ? notDrawnMessage(notDrawn, notLoaded) : "";
+  const notDrawnCover = notDrawn && notDrawn.part.cover ? await coverRecordOf(page, notDrawn.part.cover) : null;
+  readingNotDrawn = Boolean(notDrawn);
+  const leftOut = leftOutOf(left, view.secretScreen);
   const pageOrigin = pageOriginOf(rawUrl);
   const maskLink = (href) => {
     if (!href) return href;
@@ -4406,7 +5643,7 @@ async function snapshot(page, { withhold = false, decline = false } = {}) {
         url: rawUrl, title, text, names: shownNames, signals, withhold: false,
       }).text), shownText),
     secretScreen: view.secretScreen,
-    ...(view.message ? { message: view.message } : {}),
+    ...(view.message || notDrawnWords ? { message: view.message || notDrawnWords } : {}),
     interactiveElements: interactive.map(({ description }, index) =>
       publicElementDescription({
         ...description,
@@ -4432,8 +5669,27 @@ async function snapshot(page, { withhold = false, decline = false } = {}) {
     ),
     // How many controls were left out, because a person cannot see them yet,
     // the list is full or one is a cookie notice's accept, so a cut list does
-    // not read as the whole page.
+    // not read as the whole page, and how many for each reason (leftOutOf).
     ...(hiddenNames.length + leftNames.length ? { omittedControls: hiddenNames.length + leftNames.length } : {}),
+    ...(leftOut ? { leftOut } : {}),
+    // For a reading that shows only the page's frame: why the shown rule left
+    // out the controls the page hides, how many of them sit outside its menu,
+    // header and footer, what covers its main part (its name masked), and the
+    // scripts and frames that did not load.
+    ...(notDrawn
+      ? {
+        notDrawn: {
+          hidden: {
+            notDisplayed: left.hidden.filter((entry) => entry.why === "unrendered").length,
+            markedHidden: left.hidden.filter((entry) => entry.why === "marked").length,
+            outOfReach: left.hidden.filter((entry) => entry.why === "unreachable").length,
+          },
+          hiddenOutsideMenu: left.hidden.filter((entry) => !entry.framed).length,
+          ...(notDrawnCover ? { cover: notDrawnCover } : {}),
+          ...(notLoaded.length ? { notLoaded } : {}),
+        },
+      }
+      : {}),
     ...(signInHint ? { signIn: signInHint } : {}),
   };
 }
@@ -4563,6 +5819,9 @@ async function targetLocator(page, body) {
   if (body.snapshotId !== snapshotFingerprint(page.url(), interactive)) {
     const reading = recordedReading(page, body);
     if (!reading) {
+      // An earlier reading's id, or one this browser never gave: only
+      // runtime-agent, which keeps the ids it gave the turn, tells them apart,
+      // by these words (STALE_SNAPSHOT_WORDS in shared_browser.rs).
       pageChangedUnderStep = true;
       throw new Error(
         "Shared Browser snapshot is stale; take a fresh snapshot before acting",
@@ -4758,7 +6017,8 @@ const COVER_SETTLE_MS = 600;
 const COVER_LOOK_MS = 100;
 // The browser presses a cookie notice's own reject button once a page settles
 // (declineCookieBanner). A notice still over a control is one it could not
-// decline: one with no reject button, one on a page it presses nothing on,
+// decline: one with no reject button on it or in its settings, one in a
+// frame or past the reading's list, one on a page it presses nothing on,
 // or one that came after the page was read, which the next look declines
 // when it can. Only a notice that really covers the control says it covers
 // the page. A notice is never the person's step: nobody is asked to answer
@@ -4779,7 +6039,7 @@ class CoveredByNotice extends Error {
 
 async function clickLanding(target) {
   const landing = await target.locator
-    .evaluate(clickLandingInPage, { kind: "click-landing", selector: INTERACTIVE_SELECTOR, consent: CONSENT_NAMES_SOURCE })
+    .evaluate(CLICK_LANDING_IN_PAGE, { kind: "click-landing", selector: INTERACTIVE_SELECTOR, consent: CONSENT_NAMES_SOURCE })
     .catch(() => null);
   return landing && typeof landing.other === "boolean" ? landing : null;
 }
@@ -4803,8 +6063,12 @@ async function clickLanding(target) {
 // link's LINK_CLICK_MS), bounds how long the page has to take the click, in
 // view and still, before the click is made; the click's own wait for the
 // load it starts is the click's as ever. A page that does not take it in
-// that time throws ClickNotTaken.
-async function clickControlItself(page, target, wait = {}, { keepFocus = false } = {}) {
+// that time throws ClickNotTaken. `shown` writes the click to the action feed
+// (its pointer, ripple and ticker line), and runs only once the click is
+// known to land, right before it is made: written before this look, a click a
+// cover kept from its control drew a pointer and a ripple on the control and
+// was listed as a click, though nothing was clicked (Nov 22).
+async function clickControlItself(page, target, wait = {}, { keepFocus = false, shown = () => {} } = {}) {
   await refuseUnlandableClick(page, target, wait);
   await pointAtControl(target, { keepFocus });
   const before = await readingBefore(page);
@@ -4813,6 +6077,7 @@ async function clickControlItself(page, target, wait = {}, { keepFocus = false }
       throw notTaken(error);
     });
   }
+  shown(target);
   await target.locator.click();
   return before;
 }
@@ -4952,18 +6217,27 @@ async function settledLanding(page, target, wait = {}) {
 // cover takes a control on its page, they say to try once more, and the page
 // keeps a mark of it (coveredBefore); the next time, the step is left to the
 // person. Told only to try again, a turn would ask the person again at every
-// try under a cover that stays.
+// try under a cover that stays. When what takes the click is the part the
+// control itself sits in (TakenByOwnPart), a plain link's address opens
+// instead (openLinkInstead).
 async function refuseCovered(page, target, landing) {
   if (landing.covered !== true) return;
   if (landing.consent === true) throw new CoveredByNotice();
   const control = quotedControlLabel(target.description);
   const cover = await coverWords(page, landing.cover);
-  throw new Error(
-    (await coveredBefore(page, target))
-      ? `Something else on the page still covers ${control}${cover}, so nothing was clicked. Leave this step to the person and tell them what covers it.`
-      : `Something else on the page covers ${control}${cover}, so nothing was clicked. Take a fresh snapshot and try once more.`,
-  );
+  const words = (await coveredBefore(page, target))
+    ? `Something else on the page still covers ${control}${cover}, so nothing was clicked. Leave this step to the person and tell them what covers it.`
+    : `Something else on the page covers ${control}${cover}, so nothing was clicked. Take a fresh snapshot and try once more.`;
+  throw landing.own === true ? new TakenByOwnPart(words) : new Error(words);
 }
+
+// What a click throws when the page gives it to the part its control sits
+// in, not to the control: a menu that takes its links' pointer, or lays its
+// own backdrop over them. Nothing else is in the way, and the refusal named
+// that part as the cover: a menu's link was said to be covered by the menu's
+// own nav (a local test, Nov 20). A plain link has an address, which opens
+// instead; any other control keeps a covered click's words.
+class TakenByOwnPart extends Error {}
 
 // Runs inside the page. Whether a cover took the control on this page before,
 // marking it now. The mark is the document's, like the withheld mark
@@ -5254,8 +6528,11 @@ function stepPostOrigins(readingStep, sourceOrigin, submission, destination) {
 // would run the page's formdata handlers, and through HTMLFormElement's own
 // `elements`, which a control named "elements" shadows on the form. A form
 // the rules cannot read in full (a file chooser, a form-associated custom
-// element, too many entries), or a field that sends nothing of its own (no
-// name), is reported incomplete, and the step asks.
+// element, too many entries) is reported incomplete, and the step asks. A
+// field that sends nothing of its own (no name) is at `own` -1, beside every
+// other entry of its form: the page's own script sends its text, so the step
+// asks too (freeSearchEntries), and its prompt reads those entries
+// (siteSearchLabel).
 function formEntriesInPage(forms, element, request) {
   const MAX_ENTRIES = 64;
   const MAX_CHARS = 4_097;
@@ -5299,7 +6576,7 @@ function formEntriesInPage(forms, element, request) {
     }
     for (const value of values) entries.push([name, bounded(value)]);
   }
-  if (entries.length > MAX_ENTRIES || own < 0) return incomplete;
+  if (entries.length > MAX_ENTRIES) return incomplete;
   return { kind: "form-entries", complete: true, entries, own };
 }
 
@@ -5434,6 +6711,52 @@ async function freeSiteSearch(page, target, typed) {
     .catch(() => null);
   const entries = freeSearchEntries(answer, typed);
   return entries !== null && actionPolicy.isFreeSiteSearch(facts, pageUrl, entries);
+}
+
+// The entries a site search that asks sends, for its prompt's words
+// (siteSearchLabel): those freeSearchEntries reads, or, for a field with no
+// name (`own` -1), every other entry of its form, read in full. Null when the
+// answer is not exactly that shape.
+function searchEntries(answer, typed) {
+  if (!answer || answer.kind !== "form-entries" || answer.complete !== true || answer.own !== -1) {
+    return freeSearchEntries(answer, typed);
+  }
+  if (!Array.isArray(answer.entries) || !answer.entries.every((entry) =>
+    Array.isArray(entry) && entry.length === 2 && typeof entry[0] === "string" && typeof entry[1] === "string")) {
+    return null;
+  }
+  return answer.entries.map(([name, value]) => [name, value]);
+}
+
+// The label of a site search that asks, which SITE_SEARCH_TITLE leads, or
+// null when it asks as the form it is. A step reads as a search only by its
+// form's structure, never by its words: what its form sends, read in full,
+// passes the free site search's own test (actionPolicy.isFreeSiteSearch), a
+// GET of the page's own origin the browser sends on Enter, with no value that
+// looks like a key and no address a navigation there would ask for (an
+// export, a sign-out). It asks only outside routine browsing, or because its
+// field has no name, so the page's own script sends the text; the rest of its
+// form is read and tested all the same. A field in no form, which the policy
+// takes for a search by its words or its type alone, and whose Enter does
+// whatever the page's script does, asks as before, naming the field; so does
+// a form that cannot be read in full, and a form that posts or goes to
+// another site, never in that category whatever its words ("Find…"). After
+// the title: nothing when the search is all the form sends of the person's;
+// else the control and the fields it sends, as any form step says them (a
+// box ticked beside it). `typed` is as freeSiteSearch's.
+async function siteSearchLabel(page, target, typed, sent) {
+  const answer = await target.locator
+    .evaluate(FORM_ENTRIES_IN_PAGE, { kind: "form-entries", keepOwn: typed === null })
+    .catch(() => null);
+  const entries = searchEntries(answer, typed);
+  const facts = policyTarget(target.description);
+  if (entries === null || !actionPolicy.isFreeSiteSearch(facts, page.url(), entries)) return null;
+  // A field searched in that sends no text of its own (Enter in an empty
+  // box) leaves every field the form sends something else.
+  const ownEmpty = typed !== null ? typed === "" : answer.own >= 0 && entries[answer.own][1] === "";
+  return facts.formFieldCount <= 1 && sent.count <= (ownEmpty ? 0 : 1)
+    ? ""
+    : promptLabel(target.description, "Submit this form", sent, SITE_SEARCH_TITLE);
 }
 
 // A free site search sends a GET of the page's own origin, so while it runs
@@ -6250,6 +7573,177 @@ function assertSameTarget(
   }
 }
 
+// Runs inside the page, before a scroll's wheel in the middle of the view and
+// again after it (`settle`, two frames on, so the answer is the page's own).
+// `offsets` is where the document and every box around the middle that can
+// be scrolled stand, also one that hides its overflow and is scrolled by its
+// page's script. `shows` is what the view shows at its middle and halfway
+// from there to each edge: which element, where its box is, and its
+// picture's address or the first 64 characters of its text, the text of the
+// elements inside it included (a terminal's row of spans, an editor's line,
+// a calendar's day). A part that moves what it shows without scrolling, like
+// an editor or a carousel that shifts its content or a terminal that draws
+// its rows anew, changes one of those. Neither changes when something in the
+// middle took the wheel and moved nothing, like a map that zooms or a list
+// at its end that keeps scrolls to itself. `corner` is where a wheel reaches
+// the document itself then: the first corner of the view that is outside
+// what the middle shows (a wheel there goes the way the first one went),
+// with no frame around it, no box that scrolls that way by itself or keeps
+// a scroll from passing on, and not on the field the focus is in (a wheel
+// steps a number field). It is null when no second wheel is to be made: the
+// document cannot scroll that way (down or up it needs room left that way,
+// sideways any room, and the page must not hide that overflow), the middle
+// shows a frame or something the page laid over itself (a dialog, a pane of
+// its own), the view is zoomed in (a pinch, whose own scroll the offsets do
+// not show), or every corner is taken. The body's overflow is the page's
+// when the root leaves its own visible.
+function wheelReachInPage({ x, y, at, settle }) {
+  const read = () => {
+    const root = document.scrollingElement;
+    if (!root) return { kind: "wheel-reach", offsets: [], shows: [], corner: null };
+    const rootStyle = getComputedStyle(document.documentElement);
+    const bodyStyle = document.body ? getComputedStyle(document.body) : null;
+    const bodyIsPage = rootStyle.overflowX === "visible" && rootStyle.overflowY === "visible" && bodyStyle !== null;
+    const page = bodyIsPage ? bodyStyle : rootStyle;
+    const isPage = (node) => node === document.documentElement || (bodyIsPage && node === document.body);
+    const open = (overflow) => overflow !== "hidden" && overflow !== "clip";
+    const scrolls = (overflow) => overflow === "auto" || overflow === "scroll" || overflow === "overlay";
+    const roomY = (node) =>
+      y > 0 ? node.scrollTop + node.clientHeight < node.scrollHeight - 1 : y < 0 && node.scrollTop > 1;
+    const roomX = (node) => x !== 0 && node.scrollWidth > node.clientWidth + 1;
+    const isFrame = (node) => ["IFRAME", "FRAME", "EMBED", "OBJECT"].includes(String(node.tagName).toUpperCase());
+    const up = (node) => node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host) || null;
+    const hitAt = (left, top) => {
+      let hit = document.elementFromPoint(left, top);
+      for (let depth = 0; hit && hit.shadowRoot && depth < 32; depth += 1) {
+        const inner = hit.shadowRoot.elementFromPoint(left, top);
+        if (!inner || inner === hit) break;
+        hit = inner;
+      }
+      return hit;
+    };
+    // Whether `visit` stopped the way up from what is at a point, short of
+    // the page itself.
+    const around = (left, top, visit) => {
+      for (
+        let node = hitAt(left, top), depth = 0;
+        node && node.nodeType === 1 && depth < 512 && !isPage(node);
+        node = up(node), depth += 1
+      ) {
+        if (visit(node, getComputedStyle(node))) return true;
+      }
+      return false;
+    };
+    const offsets = [root.scrollLeft, root.scrollTop];
+    let overPage = false;
+    around(at.x, at.y, (node, style) => {
+      if (isFrame(node) || style.position === "fixed") overPage = true;
+      if ((style.overflowX !== "visible" || style.overflowY !== "visible") && offsets.length < 256) {
+        offsets.push(node.scrollLeft, node.scrollTop);
+      }
+      return false;
+    });
+    // The first 64 characters of the text inside `node`, read no further.
+    const textOf = (node) => {
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      let text = "";
+      while (text.length < 64 && walker.nextNode()) text += walker.currentNode.nodeValue.replace(/\s+/g, " ");
+      return text.slice(0, 64);
+    };
+    const shows = [
+      [at.x, at.y],
+      [at.x, at.y / 2],
+      [at.x, at.y * 1.5],
+      [at.x / 2, at.y],
+      [at.x * 1.5, at.y],
+    ].map(([left, top]) => {
+      const hit = hitAt(left, top);
+      if (!hit) return "";
+      const box = hit.getBoundingClientRect();
+      return [
+        hit.tagName,
+        Math.round(box.left),
+        Math.round(box.top),
+        Math.round(box.width),
+        Math.round(box.height),
+        hit.currentSrc ? String(hit.currentSrc).slice(-80) : textOf(hit),
+      ].join(" ");
+    });
+    const pinched = Boolean(window.visualViewport) && window.visualViewport.scale !== 1;
+    if (overPage || pinched || !((open(page.overflowY) && roomY(root)) || (open(page.overflowX) && roomX(root)))) {
+      return { kind: "wheel-reach", offsets, shows, corner: null };
+    }
+    const takes = (overflow, room, chaining) => scrolls(overflow) && (room || chaining === "contain" || chaining === "none");
+    const takesWheel = (node, style) =>
+      isFrame(node) ||
+      (y !== 0 && takes(style.overflowY, roomY(node), style.overscrollBehaviorY)) ||
+      (x !== 0 && takes(style.overflowX, roomX(node), style.overscrollBehaviorX));
+    const shown = hitAt(at.x, at.y);
+    const insideShown = (node) => {
+      for (let depth = 0; node && depth < 512; node = up(node), depth += 1) {
+        if (node === shown) return true;
+      }
+      return false;
+    };
+    let focused = document.activeElement;
+    for (let depth = 0; focused && focused.shadowRoot && focused.shadowRoot.activeElement && depth < 32; depth += 1) {
+      focused = focused.shadowRoot.activeElement;
+    }
+    const typedIn = focused && (["INPUT", "SELECT", "TEXTAREA"].includes(focused.tagName) || focused.isContentEditable);
+    const right = root.clientWidth - 1;
+    const bottom = root.clientHeight - 1;
+    const corner = [
+      [0, 0],
+      [right, 0],
+      [right, bottom],
+      [0, bottom],
+    ].find(([left, top]) => {
+      const hit = hitAt(left, top);
+      return hit && !insideShown(hit) && !(typedIn && focused.contains(hit)) && !around(left, top, takesWheel);
+    });
+    return { kind: "wheel-reach", offsets, shows, corner: corner ? { x: corner[0], y: corner[1] } : null };
+  };
+  if (!settle) return read();
+  // A page nobody sees draws no frame: it is not waited for, and its answer
+  // is not taken for settled. Nor is that of a page that drew none in time.
+  if (document.visibilityState !== "visible") return { ...read(), settled: false };
+  return new Promise((resolve) => {
+    const late = setTimeout(() => resolve({ ...read(), settled: false }), 500);
+    let frames = 0;
+    const frame = () => {
+      frames += 1;
+      if (frames < 2) {
+        requestAnimationFrame(frame);
+        return;
+      }
+      clearTimeout(late);
+      resolve({ ...read(), settled: true });
+    };
+    requestAnimationFrame(frame);
+  });
+}
+
+// What the page answered wheelReachInPage, or null when it did not say.
+function wheelReach(answer) {
+  if (
+    !answer ||
+    answer.kind !== "wheel-reach" ||
+    !Array.isArray(answer.offsets) ||
+    !answer.offsets.every(Number.isFinite) ||
+    !Array.isArray(answer.shows) ||
+    !answer.shows.every((shown) => typeof shown === "string" && shown.length < 512)
+  ) {
+    return null;
+  }
+  const corner = answer.corner;
+  return {
+    offsets: answer.offsets.slice(0, 256),
+    shows: answer.shows.slice(0, 8),
+    corner: corner && Number.isFinite(corner.x) && Number.isFinite(corner.y) ? { x: corner.x, y: corner.y } : null,
+    settled: answer.settled === true,
+  };
+}
+
 async function viewport(page) {
   const size =
     page.viewportSize() ||
@@ -6309,11 +7803,22 @@ function requireOnlyKeys(body, allowed) {
   }
 }
 
+// A step's control: one index of a reading, and that reading's snapshotId. An
+// id that is no reading's at all (missing, or not 64 hex characters) is one
+// this browser never gave, and nothing is done on the page. runtime-agent
+// refuses such an id before this script runs, in the same words with the
+// latest reading's id (snapshot_not_given_words in shared_browser.rs), which
+// an error here could not carry: its words are masked.
 function validateTarget(body) {
-  const hasIndex = Number.isInteger(body.index) && body.index >= 0 && body.index < 200;
   const hasSnapshotId =
     typeof body.snapshotId === "string" && SNAPSHOT_ID_PATTERN.test(body.snapshotId);
-  if (!hasIndex || !hasSnapshotId) {
+  if (!hasSnapshotId) {
+    throw new Error(
+      "This snapshotId isn't one this browser gave in this run; use the latest reading's. Nothing was done on the page.",
+    );
+  }
+  const hasIndex = Number.isInteger(body.index) && body.index >= 0 && body.index < 200;
+  if (!hasIndex) {
     throw new Error(
       "Shared Browser action requires one valid index and its fresh snapshotId",
     );
@@ -6707,7 +8212,7 @@ async function executeTabCommand(browser, method, requestPath, body, tabs) {
       const settled = await resolveExpectedPage(browser);
       await emitNavigationResult(settled);
       return withActivity(
-        { openedTab: true, ...(await snapshotForResult(settled, { decline: true })) },
+        { openedTab: true, ...(await readOnceDrawn(settled, () => snapshotForResult(settled, { decline: true }))) },
         stepActivity(settled, "open_tab", stepApproval()),
       );
     } catch (error) {
@@ -7123,19 +8628,28 @@ function refuseUnansweredAddress(url) {
 // search, which they refused (a local test, Nov 8); a guessed path on a site
 // nobody gave, told only of the generic way on, ended the turn with no hours,
 // though the bookshop's home page would have opened (a local test, Nov 9).
+// A search nobody gave (an address with a query) on a site nobody gave is told
+// of no home page: told one always opens, a turn refused a search engine's
+// results address opened that engine's home page, typed the search there and
+// left the person a prompt for a search nobody asked for (a local test,
+// Nov 20). The home page itself still opens, a reviewer's own site included.
 // Where to go next is the generic step fact (NEXT_SOURCE). A refused address
 // was never opened, so the turn writes no finding line for it: runtime-agent
 // reads the refusal by its words (`shared_browser::address_not_given`) and
 // leaves out one it wrote anyway.
 function refuseUngivenAddress(url) {
-  if (!actionPolicy.isPublicHost(new URL(url).hostname) || !approvalProtocol.addressNotGiven(url)) {
+  const asked = new URL(url);
+  if (!actionPolicy.isPublicHost(asked.hostname) || !approvalProtocol.addressNotGiven(url)) {
     return;
   }
   const home = approvalProtocol.siteGiven(url)
-    ? `this site's home page, ${new URL(url).origin}/,`
-    : "a site's home page";
+    ? `this site's home page, ${asked.origin}/,`
+    : asked.search.length > 1
+      ? ""
+      : "a site's home page";
+  const opens = home ? `, and ${home} always opens` : "";
   throw new Error(
-    `No message and no page Octo read gave this address, so it was not opened and gets no finding line: Octo opens only addresses it was given, and ${home} always opens. ${NEXT_SOURCE}`,
+    `No message and no page Octo read gave this address, so it was not opened and gets no finding line: Octo opens only addresses it was given${opens}. ${NEXT_SOURCE}`,
   );
 }
 
@@ -7169,7 +8683,12 @@ function rememberGivenAddresses(rawUrl, interactive, text) {
 // The addresses a text spells out, read as runtime-agent reads a task's
 // (`given_addresses_in_text`): each http(s) address, and each site name with a
 // path written without a scheme ("visitporto.travel/en/lello"), read as https.
-const ADDRESS_WORD_DELIMITERS = /[\s<>"'`[\]{}“”‘’«»]+/u;
+// A word ends at a space, a quote or a bracket, and at a mark no address holds
+// as it is typed: the punctuation of Chinese, Japanese and Korean sentences
+// (。、「」【】…), its full-width forms (，：；！？（）…), an ellipsis and a dash.
+// "營業時間：https://news.example.org/museum/hours。謝謝" names the hours page.
+const ADDRESS_WORD_DELIMITERS =
+  /[\s<>"'`[\]{}“”‘’«»\u2014\u2026\u3001-\u3003\u3008-\u3011\u3014-\u301f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65]+/u;
 const SITE_NAME_LABEL = /^[A-Za-z0-9-]+$/u;
 function addressesInText(text) {
   const addresses = [];
@@ -7178,7 +8697,7 @@ function addressesInText(text) {
     if (start >= 0) {
       addresses.push(addressEnd(word.slice(start)));
     } else if (!word.includes("://")) {
-      const address = addressEnd(word.replace(/^\(+/u, ""));
+      const address = addressEnd(word.replace(/^[(*]+/u, ""));
       const slash = address.indexOf("/");
       const labels = slash > 0 ? address.slice(0, slash).split(".") : [];
       if (
@@ -7196,10 +8715,11 @@ function addressesInText(text) {
 // An address as a sentence holds it, less the sentence's own marks after it
 // and a closing parenthesis it does not open itself: "(see
 // https://example.org/a)", but "https://en.wikipedia.org/wiki/Mercury_(planet)".
+// The asterisks of emphasis around it go too: "**https://example.org/a**".
 function addressEnd(word) {
-  let address = word.replace(/[.,;:!?]+$/u, "");
+  let address = word.replace(/[.,;:!?*]+$/u, "");
   while (address.endsWith(")") && address.split(")").length > address.split("(").length) {
-    address = address.slice(0, -1).replace(/[.,;:!?]+$/u, "");
+    address = address.slice(0, -1).replace(/[.,;:!?*]+$/u, "");
   }
   return address;
 }
@@ -7623,7 +9143,10 @@ async function openPageStep(browser, page, rawUrl) {
   await settleAfterAction(page);
   page = await resolveExpectedPage(browser);
   await emitNavigationResult(page);
-  return withActivity(await snapshotForResult(page, { decline: true }), stepActivity(page, "navigate", stepApproval()));
+  return withActivity(
+    await readOnceDrawn(page, () => snapshotForResult(page, { decline: true })),
+    stepActivity(page, "navigate", stepApproval()),
+  );
 }
 
 // A click on a plain link that a cookie notice the browser could not decline
@@ -7715,6 +9238,8 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
       !selected.every(Boolean) ||
       (fields.length && !humanInputFieldsAsObserved(page.url(), interactive, { ...body, indices: fields }))
     ) {
+      // runtime-agent reads these words as targetLocator's stale ones
+      // (STALE_SNAPSHOT_WORDS in shared_browser.rs).
       pageChangedUnderStep = true;
       throw new Error("The page changed; take a fresh snapshot before requesting human input");
     }
@@ -7851,7 +9376,8 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
     // within the page, ran nothing, and the step said its address was opened.
     // So does a plain link the page does not take a click on in time
     // (ClickNotTaken: one that keeps moving, or whose events something else
-    // takes): a museum's "Opening hours" link timed out after 17 seconds, the
+    // takes), and one the page gives no click of its own (TakenByOwnPart):
+    // a museum's "Opening hours" link timed out after 17 seconds, the
     // turn said that page did not finish loading, and the next message read
     // the hours at the link's address (a local test, Nov 17). A link whose
     // click began a load its site does not answer fails as such a load does,
@@ -7868,6 +9394,9 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
       }
       if (error instanceof ClickNotTaken) {
         return await openLinkInstead(browser, page, rawDestination, `${quotedControlLabel(target.description)} did not take the click in time`);
+      }
+      if (error instanceof TakenByOwnPart) {
+        return await openLinkInstead(browser, page, rawDestination, `The page gives a click on ${quotedControlLabel(target.description)} to the part it sits in, not to the link`);
       }
       return null;
     };
@@ -7930,30 +9459,40 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
     documents?.limitFormPosts(consentRejection || freeSearch
       ? FREE_SEARCH_POST_ORIGINS
       : stepPostOrigins(readingStep, sourceOrigin, clickSubmission, destination));
-    const box = target.description.box;
     const size = await viewport(page);
     assertStepOnTime();
-    emitAction({
-      type: "click",
-      label: `Click ${quotedControlLabel(target.description)}`,
-      url: page.url(),
-      x: box.x + box.width / 2,
-      y: box.y + box.height / 2,
-      ...size,
-    });
     const beforeUrl = page.url();
     // The field whose own suggestions the control is one of: the click
     // leaves the focus there (pointAtControl), and answers with them when the
     // option is gone before the click comes (goneSuggestionResult). Looked
     // at before the pointer moves, which may redraw the list.
     const suggestionField = await suggestionFieldOf(target);
-    const keepFocus = { keepFocus: suggestionField !== null };
+    // The click is written to the action feed by the control it is made on,
+    // once it is known to land (clickControlItself), and only once: a click
+    // made again on a control the page drew anew (below) is still one click,
+    // and was listed twice, with two pointers and two ripples.
+    let clickShown = false;
+    const clicking = {
+      keepFocus: suggestionField !== null,
+      shown: ({ description }) => {
+        if (clickShown) return;
+        clickShown = true;
+        emitAction({
+          type: "click",
+          label: `Click ${quotedControlLabel(description)}`,
+          url: page.url(),
+          x: description.box.x + description.box.width / 2,
+          y: description.box.y + description.box.height / 2,
+          ...size,
+        });
+      },
+    };
     // The dialogs and lists a person sees before the click, for what its
     // result says opened (clickedLine).
     const partsBefore = await shownPartsOf(page);
     let before;
     try {
-      before = await clickControlItself(page, target, linkWait, keepFocus);
+      before = await clickControlItself(page, target, linkWait, clicking);
     } catch (error) {
       const opened = await openedInstead(error);
       if (opened) return opened;
@@ -7974,7 +9513,7 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
       approvalProtocol.authority();
       assertStepOnTime();
       try {
-        before = await clickControlItself(page, target, linkWait, keepFocus);
+        before = await clickControlItself(page, target, linkWait, clicking);
       } catch (retryError) {
         if (suggestionField && (await controlLeftThePage(target, retryError))) {
           return await goneSuggestionResult(page, target, suggestionField, withholding);
@@ -7996,7 +9535,7 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
     // A click that checks or unchecks a box, a radio button or a switch on the
     // page it was on chooses an option: Details name it with the form's typing.
     const chose = !moved && isCheckableDescription(target.description);
-    const reading = await snapshotAfterStep(page, withholding);
+    const reading = await readOnceDrawn(page, () => snapshotAfterStep(page, withholding), { looked: unchanged });
     const withheld = reading.secretScreen === true;
     // Every click says what it hit and what it was seen to change
     // (clickedLine), or that the page reads as before, and names a field it
@@ -8075,17 +9614,17 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
     if (submitting) {
       stepKind = step.category === "search" ? "search" : "submit";
     }
+    const sent = submitting && !readingStep ? await sentFields(target, typeSubmission, body.text) : NO_SENT_FIELDS;
+    // A site's own search asks as one (SITE_SEARCH_TITLE).
+    const searchLabel = stepKind === "search" && !readingStep
+      ? await siteSearchLabel(page, target, body.text, sent)
+      : null;
     await allowStepOnce({
       operation: submitting ? "form-submit" : "type",
-      label: submitting
-        ? promptLabel(
-          target.description,
-          "Submit this form",
-          readingStep ? NO_SENT_FIELDS : await sentFields(target, typeSubmission, body.text),
-          approvalCategoryTitle(step),
-        )
-        : promptLabel(target.description, "Type into this field"),
-      categoryTitle: approvalCategoryTitle(step),
+      label: searchLabel ?? (submitting
+        ? promptLabel(target.description, "Submit this form", sent, approvalCategoryTitle(step))
+        : promptLabel(target.description, "Type into this field")),
+      categoryTitle: searchLabel !== null ? SITE_SEARCH_TITLE : approvalCategoryTitle(step),
       sourceOrigin,
       ...destination,
       snapshotId: body.snapshotId,
@@ -8110,6 +9649,8 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
       type: "type",
       label: `Type into ${quotedControlLabel(target.description)}`,
       url: page.url(),
+      // Marked a search as its prompt reads, or as one that needs none.
+      step: freeSearch || searchLabel !== null ? "search" : null,
     });
     await target.locator.focus();
     page = await resolveExpectedPage(browser);
@@ -8134,7 +9675,10 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
     // the field opens (fieldListAfterTyping).
     const optionsBefore = submitting ? null : await optionsShownBefore(page, target);
     const typedOn = submitting ? null : { url: page.url(), documentId: await documentOf(page) };
-    let listed = null;
+    let listed = { set: null, empty: false };
+    // The page's requests that fail from the first key to the end of the
+    // look, which a list that stays empty names (emptyListLine).
+    let failedRequests = null;
     // The field keeps a mark of the step, so a step that sends the page's
     // form names it first (sentFields), whatever its form sends of it. A
     // page busy with a load the typing started is not waited on for it.
@@ -8147,9 +9691,14 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
       await target.locator.fill(body.text);
       await markTyped();
     } else {
-      await typeLikeAPerson(page, target, body.text);
-      await markTyped();
-      listed = await fieldListAfterTyping(page, target, optionsBefore);
+      const stopWatching = failedRequestsOf(page);
+      try {
+        await typeLikeAPerson(page, target, body.text);
+        await markTyped();
+        listed = await fieldListAfterTyping(page, target, optionsBefore);
+      } finally {
+        failedRequests = stopWatching();
+      }
     }
     // A page that went on by itself while the step looked for its list (a
     // search that runs as it is typed) sent what it sends: the step then says
@@ -8162,7 +9711,7 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
     // what was typed and none of them is chosen (typedFieldsLeftLine). One
     // that was sent, that no suggestions came for or whose page went on by
     // itself keeps none.
-    await markTypedList(target, held, !submitting && listed !== null && !wentOn);
+    await markTypedList(target, held, !submitting && listed.set !== null && !wentOn);
     // Text typed into a site's own search box searched nothing yet: a turn
     // read the list the page still showed as no result. Only where Enter in
     // the box, as it holds the text now, goes without a prompt (the press
@@ -8184,18 +9733,25 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
     // into any other field it sends a form.
     const typeKind = submitting ? (step.category === "search" ? "search" : "submit") : "type";
     const reading = await snapshotAfterStep(page, withholding);
+    // A list that opened and stayed empty, and still reads so, says so, with
+    // the page's requests that failed meanwhile, which its result keeps too
+    // (`emptyList`), by kind, site and reason; a withheld page names none.
+    const emptyList = listed.empty && !wentOn && await stillOpenedEmpty(page, target, optionsBefore)
+      ? { notLoaded: reading.secretScreen === true ? [] : failedRequests || [] }
+      : null;
     const typed = typedLine(
       target.description,
       body.text,
       held,
       submitting,
       wentOn ? null : searchNotSent ? SEARCH_NOT_SENT : typingStep.category === "search" ? NOT_SEARCHED : NOT_SENT,
-      await fieldListLine(target, reading, optionsBefore, listed),
+      emptyList ? emptyListLine(emptyList.notLoaded) : await fieldListLine(target, reading, optionsBefore, listed.set),
     );
     return withActivity(
       {
         ...reading,
         done: (await stillAsBefore(page, before, unchanged)) ? `${typed} ${PAGE_UNCHANGED}` : typed,
+        ...(emptyList ? { emptyList } : {}),
       },
       stepActivity(page, typeKind, freeSearch ? "free" : stepApproval()),
     );
@@ -8376,21 +9932,21 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
     if (pressKey === "Enter" && step.category === "search") {
       stepKind = "search";
     }
+    const sent = activationKey && !readingStep ? await sentFields(target, pressSubmission) : NO_SENT_FIELDS;
+    // A site's own search asks as one (SITE_SEARCH_TITLE).
+    const searchLabel = stepKind === "search" && !readingStep
+      ? await siteSearchLabel(page, target, null, sent)
+      : null;
     await allowStepOnce({
       operation: activationKey
         ? pressKey === "Enter"
           ? "press-enter"
           : "press-space"
         : "press-key",
-      label: activationKey
-        ? promptLabel(
-          target.description,
-          "Activate this control",
-          readingStep ? NO_SENT_FIELDS : await sentFields(target, pressSubmission),
-          approvalCategoryTitle(step),
-        )
-        : `Press ${pressKey} on ${promptLabel(target.description, "this field")}`,
-      categoryTitle: approvalCategoryTitle(step),
+      label: searchLabel ?? (activationKey
+        ? promptLabel(target.description, "Activate this control", sent, approvalCategoryTitle(step))
+        : `Press ${pressKey} on ${promptLabel(target.description, "this field")}`),
+      categoryTitle: searchLabel !== null ? SITE_SEARCH_TITLE : approvalCategoryTitle(step),
       sourceOrigin,
       ...destination,
       snapshotId: body.snapshotId,
@@ -8417,6 +9973,8 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
       type: "type",
       label: `Press ${pressKey}`,
       url: page.url(),
+      // Marked a search as its prompt reads, or as one that needs none.
+      step: freeSearch || searchLabel !== null ? "search" : null,
     });
     await pointAtControl(target, { hover: false });
     // A key pressed in a field may choose one of its suggestions or send it:
@@ -8444,10 +10002,81 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
     assertSameOrigin(page.url(), sourceOrigin);
     const x = Number.isFinite(body.x) ? body.x : 0;
     const y = Number.isFinite(body.y) ? body.y : 0;
+    const { viewportW, viewportH } = await viewport(page);
     assertStepOnTime();
     emitAction({ type: "scroll", label: "Scroll", url: page.url() });
+    // A wheel goes to what is under the pointer, and each command's pointer
+    // starts at the view's top-left corner. Over a page that scrolls in a
+    // pane of its own, with a pinned side bar or header in that corner, the
+    // wheel went to the bar and scrolled nothing, and the reading still said
+    // to scroll down to read on. The pointer is put in the middle of the
+    // view first, over what a person reads.
+    const middle = viewportW && viewportH ? { x: viewportW / 2, y: viewportH / 2 } : null;
+    if (middle) {
+      await page.mouse.move(middle.x, middle.y);
+    }
+    // What the page says of itself (wheelReachInPage), or null when it does
+    // not say in time: the scroll is then the one wheel in the middle.
+    const reach = (settle) =>
+      within(
+        FIELD_READ_MS,
+        page.evaluate(wheelReachInPage, { kind: "wheel-reach", x, y, at: middle, settle }).then(wheelReach, () => null),
+      );
+    // The document the wheel is made in (documentOf), read with that answer.
+    // A move to another site that the page began as the pointer came can
+    // commit while these are read: in Playwright's Chromium 149 the reads
+    // ended only once it had, and the wheel went to that site. So the
+    // address is checked again after them.
+    const [before, documentBefore] = middle ? await Promise.all([reach(false), documentOf(page)]) : [null, null];
+    assertSameOrigin(page.url(), sourceOrigin);
     await page.mouse.wheel(x, y);
     await page.waitForTimeout(200);
+    // In the middle a map that zooms, or a list at its end that keeps scrolls
+    // to itself, takes the wheel and moves nothing, on a page whose document
+    // has room to scroll: every scroll then left the page where it was. When
+    // nothing the page told of moved, the wheel is made once more where the
+    // page says it reaches the document. That one is the browser's own wheel
+    // event at that corner: the pointer stays in the middle, so nothing the
+    // corner shows under a pointer (a menu) opens. It is meant only for the
+    // document the first wheel was made in, on the site this step was
+    // approved for: a page that moved on at the wheel, to another site or to
+    // another page of its own that looks the same, gets no second wheel. A
+    // move can also begin while the document is read for this. In
+    // Playwright's Chromium 149, on loopback, the read then named the
+    // document the page was leaving, and ended only after the move had
+    // committed. So the address is read after the document, and shows the
+    // site such a move went to. Two moves can still get the wheel: one to
+    // another page of the same site that begins during the read, and one to
+    // another site that commits after the address is read and before the
+    // browser takes the wheel. That gap was 1 to 2 ms on loopback, but a page
+    // restored from the back/forward cache could fit in it. A page that is
+    // gone by then is resolveExpectedPage's to tell.
+    if (before && before.corner) {
+      const after = await reach(true);
+      const still =
+        after !== null &&
+        after.settled &&
+        after.offsets.length === before.offsets.length &&
+        after.offsets.every((offset, index) => Math.abs(offset - before.offsets[index]) < 1) &&
+        after.shows.length === before.shows.length &&
+        after.shows.every((shown, index) => shown === before.shows[index]);
+      if (still) {
+        assertStepOnTime();
+        const stayed =
+          documentBefore !== null &&
+          (await documentOf(page)) === documentBefore &&
+          approvalProtocol.normalizedOrigin(page.url()) === sourceOrigin;
+        const session = stayed ? await page.context().newCDPSession(page).catch(() => null) : null;
+        if (session) {
+          const corner = before.corner;
+          await session
+            .send("Input.dispatchMouseEvent", { type: "mouseWheel", x: corner.x, y: corner.y, deltaX: x, deltaY: y })
+            .catch(() => {});
+          await session.detach().catch(() => {});
+          await page.waitForTimeout(200);
+        }
+      }
+    }
     page = await resolveExpectedPage(browser);
     return withActivity(await snapshotForResult(page), stepActivity(page, "scroll", readingApproval()));
   }

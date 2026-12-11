@@ -299,11 +299,14 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   the answer again (a retry), the answer shown stays until the retry's first words replace it
   there; it is not taken away first. Only an answer the runtime found untrue goes as its retry
   begins: words written for a browser card it refused, or a list of files that were never
-  written. A turn whose browser step
+  written. And a first answer written before a command or a lookup its turn must run is not
+  drafted at all, so no retry changes it in front of the person. A turn whose browser step
   ended its run on the approval lane (a step the person said no to or left, or a page waiting for
-  their input) shows no draft: the runtime replies with its own sentence ("You said no, so that
-  step didn't happen, and nothing from it was sent. Tell Octo what to try instead."), never the
-  model's words before it. The file
+  their input) shows no draft until its reply lands: the runtime settles that reply, with its
+  own sentence for a prompt left to run out ("Your OK didn't come in time, so I didn't do that
+  step. Send a message when you're ready and I'll ask again."), or, after a no in a turn with
+  no build after it, the turn's own words alone, which say once that nothing was sent and ask
+  what to try instead, as the step asked them to. The file
   changes stay under the reply and its cards. Run traces keep their full view.
 - Octo is not asked for replies the person could send next, and none is shown or sent for them:
   Enter in an empty composer sends nothing, and the composer's own completion, when the person
@@ -691,10 +694,23 @@ ends (an error, an abort, or the turn's end) ends as one that was tried too, so 
 "Searching the web…" on through a retry's run, nor "Didn't finish searching the web" after a turn
 that ended.
 
-`instafy web search` exits 0 only when it found results. With no search key in the space
-(`no_provider`), no results or no search available, it exits 2: that step was tried, so the line
-never says "searched the web" for it, and a search after it that found results is the one the line
-counts.
+`instafy web search` exits 0 only when it found results. A search that was sent and found nothing,
+or that no provider answered, exits 2: that step was tried, so the line never says "searched the
+web" for it, and a search after it that found results is the one the line counts.
+
+A call of the command that sent nothing is no step, as a call of the AI's own search that searched
+nothing is none. With no search key in the space (`no_provider`), or with the turn's searches used
+up, the command exits 3, and a call it refused (bad options, a refused query, a link-only site)
+exits 64. The runtime ends such a step `declined` when the one thing it names in the step is one
+`instafy web search` and that command is the last thing the step runs, alone, so the step's exit
+status is its own (`activity_labels.rs`, `search_command_sent_nothing`: from the step's argv and its
+exit code, never its output). A command Codex itself refused arrives `declined` already. Studio
+shows no step for a `declined` command whose only label is the web search: the line reads
+"Searching the web…" while the call runs, as for any call of the command, and then nothing of it,
+never "Tried searching the web" for a search there was nothing to send to. A step that also names
+something else (a page read in the same script), or whose exit may be another command's, reads as
+before: a command after the search (`instafy web search … > r.json && jq … r.json` exits 3 when jq
+can't read its filter), or one beside it in a pipeline.
 
 Whose words the step shows depends on who searched. For Instafy AI the proxy's search bridge says
 which queries it searched, as it sent them (`searched_queries` in the answer's `results`, which
@@ -756,7 +772,12 @@ runs, then "Searched visitlisboa.com, read 2 pages" in the turn's line.
   the step then sends one update that names the site ("Opening {host}"). A path on the tab's
   own site names the site of the page the tab is on. A refused address
   never reads "Opening {host}" while its step runs; the step's end names the site as before,
-  so Details still read "Tried opening {host}". The browser on the person's device says
+  so Details still read "Tried opening {host}". Typing with submit, or Enter, reads as browsing
+  when it starts, since only the browser knows whether it sends the site's own search: as the
+  step acts (after the person's yes, when it asked) the controller marks its action in the log
+  `"step": "search"` when its prompt asked as a search, or when it went without a prompt as the
+  site's own search, and the step then sends one update that reads "Searching {host}" on its
+  own site. The browser on the person's device says
   nothing before its answer, so there the step takes the host from the address Octo asked for
   when it starts. Any other step, and a step
   whose result names no page, uses the last host the turn's browser steps named. A step the
@@ -791,7 +812,7 @@ runs, then "Searched visitlisboa.com, read 2 pages" in the turn's line.
   |---|---|---|---|
   | `navigate`, `open_tab` | Opening {host} | opened {host} / opened {n} pages on {host} / opened pages on {host} | content |
   | `snapshot` | Reading {host} | read a page on {host} / read {n} pages on {host} / read pages on {host} | content |
-  | `search` (typing with submit, or Enter, in a search field) | Searching {host} | searched {host} / searched {host} {n} times / searched {host} | content |
+  | `search` (typing with submit, or Enter, in a search field; while it runs, from the browser's mark in its action log) | Searching {host} | searched {host} / searched {host} {n} times / searched {host} | content |
   | `type` into the site's own search box, not sent yet (the reading it targets lists the field as a `search` field, the `searchbox` role, or a field in the page's search area) | Searching {host} | typed a search on {host} (Details only) | quiet |
   | `type`, `choose` (and a click that checks a box or a radio button) | Filling in a form on {host} | filled in a form on {host} (Details only) | quiet |
   | `submit`, `click`, `press`, `scroll`, `tabs`, `status` | Browsing {host} | browsed {host} (Details only) | quiet |
@@ -853,12 +874,24 @@ activity line, to the person who started the run only, and the line says `Waitin
 - **The row** (`BrowserApprovalRow.tsx`) names the step in one sentence: `Octo wants to use
   {host}.` (or `to open {page}.` when the site prompt names the page it loads), `to open {page}.`,
   `to click “{label}” on {host}.`, `to type into “{label}” on {host}.`, `to send the form
-  “{label}” on {host}.`, `to press Enter on “{label}” on {host}.` and `to press {key} on {host}.`,
+  “{label}” on {host}.`, `to press Enter on “{label}” on {host}.`, `to press {key} on {host}.`
+  and `to search {host}.`,
   plus `It goes to {site}.` when the step sends a form to another site (a form, or a step whose
   sentence lists what it sends), and `It may go to {site}.` for any other step bound to another
   site: a link, or a choice in a form (Space on a toggle, a click on a box), which the runtime binds
   to the form's address though only the page's own script would send it. A step that stays on the
-  site says nothing of where it goes. The browser view's sheet asks in this same sentence. `{label}` is the runtime's
+  site says nothing of where it goes. `to search {host}.` is a site's own search: typing with
+  submit, or Enter, in a field the browser's policy puts in its search category, whose form makes
+  it a search by its structure (a GET of the page's own origin that the browser sends on Enter,
+  everything else it sends read in full, none of it key-like, and no export or sign-out address),
+  whose label the runtime leads with `Search this site` in place of a category. It names no
+  field, and a form that sends anything else of the person's (another field, a ticked box) still
+  says what it sends. A box with no form, a form that cannot be read in full, one that sends a
+  key-like value or makes an export or sign-out address, and a form that posts or goes to another
+  site, whatever its words say ("Find…"), ask as before, by their own names. The runtime leads a
+  form step's label of the page's own words that would show as that title, however they are
+  spaced, with `Change something`. Only the words change: such a search asks exactly when it
+  did. The browser view's sheet asks in this same sentence. `{label}` is the runtime's
   already-masked name of the control, cut at 40 characters: the page's own words appear only
   here, where the person needs them to decide, never in the line. The runtime leads its label
   with the step's category (`Delete, cancel or sign out: Delete account`); the row quotes only

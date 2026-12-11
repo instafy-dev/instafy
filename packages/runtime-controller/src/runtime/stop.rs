@@ -168,11 +168,14 @@ pub(crate) struct FailedClaudeCodeTurn {
     pub(crate) prompt_id: Option<Uuid>,
     /// The job's payload: whose @octo ran the turn, and for whom.
     pub(crate) payload: JsonValue,
+    /// The Claude Code login the turn's lease took, which its failure
+    /// message names (docs/Local-Engine-Turns.md 11.19).
+    pub(crate) claude_code_login_id: Option<Uuid>,
 }
 
 impl FailedClaudeCodeTurn {
     /// The turn of a failed job's row, which carries `id, project_id, run_id,
-    /// conversation_id, session_id, prompt_id, payload`.
+    /// conversation_id, session_id, prompt_id, payload, claude_code_login_id`.
     pub(super) fn from_job_row(row: &tokio_postgres::Row) -> Self {
         Self {
             job_id: row.get("id"),
@@ -184,6 +187,7 @@ impl FailedClaudeCodeTurn {
             payload: row
                 .get::<_, tokio_postgres::types::Json<JsonValue>>("payload")
                 .0,
+            claude_code_login_id: row.get("claude_code_login_id"),
         }
     }
 }
@@ -2679,6 +2683,7 @@ pub(crate) async fn record_failed_claude_code_turn(
                 crate::claude_code_lane::stamp_failure(
                     map,
                     crate::claude_code_lane::MACHINE_STOPPED,
+                    turn.claude_code_login_id,
                 );
             }
             Some(
@@ -2708,8 +2713,9 @@ pub(crate) async fn record_failed_claude_code_turn(
     })
 }
 
-/// Fails the local-engine turn (crate::claude_code_lane) `runtime` leased as
-/// `claude_code_machine_stopped`: such a turn runs once, on its person's own
+/// Fails the local-engine turns (crate::claude_code_lane) `runtime` leased, as
+/// many as it ran at once (11.23), as `claude_code_machine_stopped`: such a
+/// turn runs once, on its person's own
 /// computer, so a stop never requeues or moves it. Waiting ones have no pin
 /// and keep waiting for a computer of their person's (11.7); one still pinned
 /// to the stopped runtime, which version 2 never queues, is failed too. Only
@@ -2743,7 +2749,7 @@ async fn fail_claude_code_jobs_for_unavailable_runtime(
                )
                and engine is not null
              returning id, project_id, run_id, conversation_id, session_id, prompt_id,
-                       payload",
+                       payload, claude_code_login_id",
             &[&runtime.id, &runtime.project_id, &message],
         )
         .await
@@ -3072,10 +3078,21 @@ pub(super) async fn resolve_jobs_for_unavailable_runtime(
                      active_input_ready_turn_id = null,
                      heartbeat_at = null,
                      target_runtime_id = null,
-                     payload = payload || jsonb_build_object(
-                         'requeuedAt', to_jsonb(now()),
-                         'requeuedReason', $3::text
-                     ),
+                     -- A turn that never started and still waits for an
+                     -- earlier agent's turn of its message was not
+                     -- interrupted (`message_turns`): it keeps waiting,
+                     -- unpinned and without a stamp of its own. The requeue
+                     -- expiry fails it only with a turn it waits for.
+                     payload = case
+                         when status = 'queued'
+                              and lease_attempts = 0
+                              and {waits_for_an_earlier_turn}
+                         then payload
+                         else payload || jsonb_build_object(
+                             'requeuedAt', to_jsonb(now()),
+                             'requeuedReason', $3::text
+                         )
+                     end,
                      updated_at = now()
                  where project_id = $2
                    and (
@@ -3084,7 +3101,9 @@ pub(super) async fn resolve_jobs_for_unavailable_runtime(
                    )
                    and {BROWSER_TRANSPORT_SQL} not in ('desktop-personal', 'shared')
                    and engine is null
-                 returning id"
+                 returning id",
+                waits_for_an_earlier_turn =
+                    crate::message_turns::waits_for_an_earlier_turn!("agent_jobs"),
             ),
             &[&runtime.id, &runtime.project_id, &requeue_reason],
         )

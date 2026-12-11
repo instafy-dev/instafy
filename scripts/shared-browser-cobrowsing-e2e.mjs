@@ -990,6 +990,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     // (scripts/shared-browser-page-reading-e2e.mjs).
     const { runSharedBrowserPageReadingFixture } = await import("./shared-browser-page-reading-e2e.mjs");
     console.log(JSON.stringify(await runSharedBrowserPageReadingFixture(), null, 2));
+    // And that a scroll over a part that took the wheel and moved nothing
+    // scrolls the page, and only the page it was made in
+    // (scripts/shared-browser-scroll-e2e.mjs).
+    const { runSharedBrowserScrollFixture } = await import("./shared-browser-scroll-e2e.mjs");
+    console.log(JSON.stringify(await runSharedBrowserScrollFixture(), null, 2));
   }).catch((error) => {
     fs.mkdirSync(resultDirectory, { recursive: true });
     fs.writeFileSync(path.join(resultDirectory, "result.json"), `${JSON.stringify({ status: "failed", fixtureVersion: 1 })}\n`);

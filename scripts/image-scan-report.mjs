@@ -13,7 +13,10 @@
 // HOST_SMOKE_REQUIRED, FINDINGS_FILE and RESULT_FILE.
 // It appends to GITHUB_STEP_SUMMARY and, for a failed cell only, writes a JSON
 // record to RESULT_FILE; the workflow names each record's artifact after the
-// run attempt so the report reads only the current attempt's failures. issue and comment read REPOSITORY_URL, RUN_URL and
+// run attempt so the report reads only the current attempt's failures. When the
+// scan ran, the summary also says how many dated exceptions it read from this
+// checkout's docker/image-scan-exceptions.yaml and when the next one ends.
+// issue and comment read REPOSITORY_URL, RUN_URL and
 // SOURCE_SHA, plus the run's jobs as listed by the Actions API.
 
 import fs from "node:fs";
@@ -26,6 +29,8 @@ export const SUMMARY_ROW_LIMIT = 100;
 export const ISSUE_ROW_LIMIT = 10;
 export const ISSUE_BODY_LIMIT = 60_000;
 export const ISSUE_MARKER = "<!-- instafy-image-scan-tracking -->";
+// The dated exceptions every scan step passes to Trivy as its ignore file.
+export const SCAN_EXCEPTIONS_FILE = "docker/image-scan-exceptions.yaml";
 
 const severityRank = { CRITICAL: 0, HIGH: 1 };
 
@@ -165,6 +170,27 @@ export function cellMarkdown(result, rowLimit = SUMMARY_ROW_LIMIT, level = 3) {
   return `${lines.join("\n")}\n`;
 }
 
+// What a cell summary says about the dated scan exceptions: how many Trivy
+// still honours and the next date one ends, and how many it has dropped. The
+// file keeps one key per line (scripts/check-image-scan-exceptions.test.mjs),
+// so the dates are read without a YAML parser. text is null when the file
+// could not be read; today is a UTC date, YYYY-MM-DD.
+export function exceptionsNote(text, today) {
+  const file = code(SCAN_EXCEPTIONS_FILE);
+  if (text === null) return `\nThe scan exception file ${file} could not be read from this checkout; the scan step refuses to run without it.\n`;
+  const dates = [...text.matchAll(/^ {4}expired_at: (\d{4}-\d{2}-\d{2})$/gmu)].map((match) => match[1]).sort();
+  // Trivy drops an entry once its expired_at date has begun.
+  const live = dates.filter((date) => date > today);
+  const notes = [];
+  if (live.length) {
+    notes.push(`Dated scan exceptions in force: ${live.length}, read from ${file}. The scan does not report the findings listed there. Next expiry: ${live[0]}; from that day Trivy reports the finding again.`);
+  }
+  if (dates.length > live.length) {
+    notes.push(`Expired scan exceptions: ${dates.length - live.length}. Trivy no longer honours them; remove them from ${file}.`);
+  }
+  return notes.length ? `\n${notes.join("\n\n")}\n` : "";
+}
+
 function failedJobs(jobs) {
   const list = Array.isArray(jobs?.jobs) ? jobs.jobs : [];
   return list
@@ -237,6 +263,16 @@ function readFindings(file) {
   }
 }
 
+// The exception file of the checkout this script runs from, the one the scan
+// steps of the same job passed to Trivy.
+function readExceptions() {
+  try {
+    return fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", SCAN_EXCEPTIONS_FILE), "utf8");
+  } catch {
+    return null;
+  }
+}
+
 function runCell(env) {
   const result = cellResult({
     image: env.CELL_IMAGE ?? "unknown image",
@@ -251,7 +287,9 @@ function runCell(env) {
     hostSmokeRequired: env.HOST_SMOKE_REQUIRED === "true",
     findings: env.SCAN_OUTCOME === "failure" ? readFindings(env.FINDINGS_FILE) : [],
   });
-  const markdown = cellMarkdown(result);
+  // Only a scan that ran read the exception file.
+  const scanned = env.SCAN_OUTCOME === "success" || env.SCAN_OUTCOME === "failure";
+  const markdown = cellMarkdown(result) + (scanned ? exceptionsNote(readExceptions(), new Date().toISOString().slice(0, 10)) : "");
   if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, markdown);
   process.stdout.write(markdown);
   if (!result.passed) {

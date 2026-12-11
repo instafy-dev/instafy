@@ -150,7 +150,9 @@ Providers that omit the phase still deliver their durable plain-text reply norma
 turns, worker/internal conversations, commentary, raw JSON fields and runtime sentinels are not
 shown, nor is a browser turn whose findings go back to the building turn, which posts no words
 of its own. Ambient evaluation/declined turns withhold drafts until that run has durable visible
-assistant speech, preserving the participation and billing decision.
+assistant speech, preserving the participation and billing decision. The first run of a turn that
+must run a command or a lookup drafts nothing until it has run one the runtime accepts: without
+it, the runtime asks for the answer again, and the next one may say something else.
 
 Studio shows a draft inside its turn's row, in the place the turn's reply takes, under the turn's
 activity line and above its cards, so a turn stays one row while its reply is written and the
@@ -364,8 +366,10 @@ any user id goes into it.
   `engine = 'claude-code'`.
 - The job holds no credential, device grant, plan role or runtime pin. It waits, queued, with no
   start window, until a private runtime its person owns in the space, with the attested
-  `claudeCode` capability ready, leases it; one such turn runs at a time for each person. It is
-  leased once, and gets no proxy token, model-facing controller token, project secret or history.
+  `claudeCode` capability ready, leases it. A computer runs as many such turns at once as its
+  capability attests, and no other work beside them. A computer that runs several gives each a
+  copy-on-write clone of the space's folder whose save merges into the folder
+  ([Local-Engine-Turns.md](Local-Engine-Turns.md) 11.23). It is leased once, and gets no proxy token, model-facing controller token, project secret or history.
   Only the runtime that leased it can complete it or post its steps, as only the runtime that
   leased any job can, while the job is leased
   ([Self-hosted runtime security](Self-Hosted-Runtime-Security.md)). It costs no credits. Nobody

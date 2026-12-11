@@ -401,6 +401,8 @@ const LEGACY_AUTOMATIONS_SHA256: &[&str] = &[
     "641567ce895132d95f6692eac9ae17e0981d9c9f308a5cfe06497b2148ba59f9", // v1
     "fb512bdc31d281fba67c1ed78031b706de67013b0afb0a07477458aba460b54b", // v2
     "25d0f32caaf2bcbe5ae64f0398745f52eac955507468322e7ba603955629b881", // v3
+    // From before it named the fastest repeat, a source for each result and the daily prompts.
+    "e1cddf3f688c1945fcc8325d0dcb1d8426e53fccc848cf97878eec3326efa64d", // v4
 ];
 const PERSISTENT_CONTEXTS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -537,6 +539,14 @@ const LEGACY_INTERACTIVE_ARTIFACTS_SHA256: &[&str] = &[
     // one on the subject (the hub said nothing of it), a reply's first line said only what the
     // page has, and a value whose page couldn't be read said so in plain words.
     "bd05f625780168ea3207457768eb115e10af54cd705d23676b4b4c582dbb0dd2", // v23
+    // From before a typed "checked <date>" held a page's card, as files from outside its folder
+    // do, a tool nobody ran was captioned "not run" with no day, a page never said "I", and an
+    // edit was followed by the check.
+    "b067fc91eaf469f41628d5e6d8be9cda0e0012a423da782bae58226c8ff6110d", // v24
+    // From before a reply's first line said what the page has as `instafy bind check`'s last
+    // line counts it, and a value nobody read was "not checked", never "not stated in the page
+    // read".
+    "0c479d1a685a86b4258950d66dd3452134bb2bcd2e8dbd18336ae10b972eabc3", // v25
 ];
 const LEGACY_RESEARCH_TEAM_SHA256: &[&str] = &[
     "0855d10b442722d484f3c9fec42ba0f149fcf5102e55a6868170b0e0ab8d8fd2", // v1
@@ -750,6 +760,11 @@ const LEGACY_BROWSER_AUTOMATION_SHA256: &[&str] = &[
     // and the person's own steps named the final button that pays or books and a sign-in their
     // request needs.
     "b3a2cf3065fc8baa1150eaa850a2db58017f5e8e62da86fe32d82fd3fc59c92c", // v48
+    // From before the routing section put in braces the words that hold only until research
+    // that ends in a page searches first (where it does, the routing step reads the section
+    // without them), a page that reads as only its menu ended that page, and a browser turn's
+    // reply gave each fact its page's link and the day it was read, and a status its time.
+    "81901158dd35ed874b51ceb50194ef7f6e7e0818e3a69fcea62ff6dd479b8641", // v49
 ];
 /// What a turn with a shell reads of the browser skill only when it needs it: how to write a
 /// learned block for a site and the cues a run reports for one, the owner-local `observe` tool,
@@ -840,6 +855,14 @@ const LEGACY_WEB_RESEARCH_SHA256: &[&str] = &[
     // price below all others, news or a score with no search came from the subject's own page, and
     // the key card came from `instafy web search-key` for a person who asks to set up search.
     "2b9977b774663276901a2b05ad802a748a3172ec8b17fd590ba201d801fcf943", // v23
+    // From before "checked <date>" was a reply's words and a page's helpers' to draw (never
+    // typed), news or a score read its subject's own page before any search, a status or news
+    // page was read without `--find` and a cut read again, and a page the reader couldn't read
+    // ended in a few plain words, its link and one card, never how the reader was stopped.
+    "72511d5584747120c02884281993ba896c3ffd3f335356e225a5d143788f04c7", // v24
+    // From before news or a score read its subject's own page first and searched only for what
+    // that page doesn't show, not only before saying it doesn't show it.
+    "f46a0a94d9372f25358976fd656a9835ada840f0a46062cd891c04611163f682", // v25
 ];
 /// How Octo compares items, for every reader and browser: which items, each one's own page, its
 /// values and the reviews asked for, and what a value nobody found says. A topic of the browser,
@@ -858,6 +881,16 @@ const LEGACY_COMPARING_SHA256: &[&str] = &[
     // item's own page stayed beside another page's figure, and a price came from the product
     // page, or for dates from the place's own booking form.
     "ce1087c66c678cb4fcf2c07693b7aaa02f0ec79f6a3d17ce5dcf8f999ce82143", // v2
+    // From before a review no page links to was looked for on up to two reviewers' own sites,
+    // with no search, and counted as not found only once a reviewer's page was read, one no
+    // reviewer's page could be read for was "not checked", and "I didn't find" was only for a
+    // value looked for.
+    "68e895d6befa87ac4f44e96f3822478037d3b4a11d39eb364e63f89ce4167906", // v3
+    // From before a reviewer's home page with no review of the model was no look (its own search
+    // box or reviews section was), two reviewers were tried in the same pass before a review was
+    // missing, one a notice covered was "not checked", a spec toggle was opened before a spec was
+    // missing, a page's part of a value filled its cell, and a sibling's page was no item's source.
+    "5fa35c1d6eecce3ce207cfecdb2a9c611c39b790fba8cdb48ffe402ef79907cc", // v4
 ];
 /// How Octo finds and gives a route between places, for every reader and browser. A topic of the
 /// browser, research and page skills, under them in the skills tree.
@@ -876,6 +909,17 @@ const LEGACY_GETTING_AROUND_SHA256: &[&str] = &[
     // highlighted for them, and a planner nobody sent was "not run", with the last step taken
     // said and "again" only for a step of the same turn.
     "867ef76cbe062683760a4cc911c22648cccd47085f4c5f221a0adb67a94c1179", // v2
+    // From before a planner whose fields never show, or one of whose fields is the person's,
+    // gave way to the place's own getting-there lines in its words, a planner that showed no
+    // fields in the chat was linked with the values to type instead of opened again, and a
+    // click's answer that a field still holds what was typed meant a suggestion to click.
+    "6a9f1c67e61de65a86dde32096e797d4931099c207c7719df1a25d7bf3a94173", // v3
+    // From before a planner whose list opened with no suggestion was opened once from the
+    // operator's own planner page or linked instead of typed into again, a step that didn't work
+    // was said as the turn's own, the lines given when no stop could be chosen were each page's
+    // own words (a city or tourism page's never the place's), with every line, stop and closure
+    // it names, and a page asked for after a route turn carried that turn's lines.
+    "cb6a748770dc88b2ebc1a25dd1d6e9fcd43a258abcacf75894e9c2dc7b8d5e5e", // v4
 ];
 const WEB_RESEARCH_LINK_ONLY_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -904,6 +948,10 @@ const LEGACY_SKILL_READING_SHA256: &[&str] = &[
     // carried them read the map skill's trip reference cut at 1,400 or 4,000 tokens, or never,
     // and built no plan (local tests, Nov 1 and Nov 4); one without them read it whole.
     "d701a2dd4f1c24b2ca5f9e597b079d89ec6a135b1004f9d19e1e385ce3013489", // v1
+    // From before a turn read each skill it picks on its own and whole: turns read two or more
+    // skills in one command under an output cap below their size, and the reads came back cut in
+    // their middle, without the rules past the cut (local tests, Nov 23).
+    "7cf60853350e52eee03ec478a9f0111220c9ab125019036a2326ba472999e8ca", // v2
 ];
 const LEARNED_INDEX_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -1347,6 +1395,90 @@ const _: () = assert!(EARLIER_COPY_READ_CAP >= LONGEST_EARLIER_COPY_BYTES);
 /// Whether `bytes` are exactly one of the earlier bundled copies whose SHA-256 (lowercase hex, as
 /// `sha256_hex` gives it) `earlier` lists: the digest is of the bytes as they are, so a copy that
 /// differs by a space or a line ending is not one.
+/// Clears a space's folder that holds nothing but the bundled Instafy files, as this runtime's
+/// scaffold writes them, and says whether it did.
+///
+/// A Desktop runtime that starts a space with no git remote seeds its folder with the bundled
+/// files: the controller advertises a remote only with `GIT_REMOTE_PUBLIC_BASE_URL`. Once a
+/// remote is advertised, the origin's first checkout refuses any folder with files in it
+/// (`origin-http-server`, "workspace root is not empty"), so that runtime could never register
+/// again (a local trial, Nov 20).
+///
+/// The bundled files are first brought up to date, as any turn in the folder would do. When
+/// every file then matches a fresh scaffold byte for byte, removing them loses nothing: the
+/// checkout brings the space's own copies, and the scaffold keeps them current.
+///
+/// A folder with anything else in it is left as it is, and the refusal stands: a file the person
+/// or a turn wrote, an edited bundled file, or a symlink. A folder with a checkout
+/// (`.instafy/.git`) is never touched.
+pub fn clear_scaffold_only_folder(workspace_dir: &Path) -> std::io::Result<bool> {
+    if workspace_dir.join(".instafy").join(".git").exists() {
+        return Ok(false);
+    }
+    let own_entries = || -> std::io::Result<Vec<std::ffi::OsString>> {
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(workspace_dir)? {
+            let name = entry?.file_name();
+            // What the origin's emptiness check skips (`workspace_dir_empty`).
+            if name != ".instafy" && name != ".git" && name != ".DS_Store" {
+                names.push(name);
+            }
+        }
+        Ok(names)
+    };
+    if own_entries()?.is_empty() {
+        return Ok(false);
+    }
+    ensure_project_memory_scaffold_in(workspace_dir, ScaffoldScope::Local);
+    let reference = tempfile::tempdir()?;
+    ensure_project_memory_scaffold_in(reference.path(), ScaffoldScope::Local);
+    let names = own_entries()?;
+    for name in &names {
+        if !same_as_scaffold(&workspace_dir.join(name), &reference.path().join(name))? {
+            return Ok(false);
+        }
+    }
+    for name in &names {
+        let path = workspace_dir.join(name);
+        if std::fs::symlink_metadata(&path)?.is_dir() {
+            std::fs::remove_dir_all(&path)?;
+        } else {
+            std::fs::remove_file(&path)?;
+        }
+    }
+    Ok(true)
+}
+
+/// Whether `path` is exactly what the scaffold wrote at `reference`: a file with the same bytes,
+/// or a directory every entry of which is (Finder's `.DS_Store` aside). A symlink never is.
+fn same_as_scaffold(path: &Path, reference: &Path) -> std::io::Result<bool> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    let Ok(reference_metadata) = std::fs::symlink_metadata(reference) else {
+        return Ok(false);
+    };
+    if metadata.file_type().is_symlink() || reference_metadata.file_type().is_symlink() {
+        return Ok(false);
+    }
+    if metadata.is_dir() {
+        if !reference_metadata.is_dir() {
+            return Ok(false);
+        }
+        for entry in std::fs::read_dir(path)? {
+            let name = entry?.file_name();
+            if name == ".DS_Store" {
+                continue;
+            }
+            if !same_as_scaffold(&path.join(&name), &reference.join(&name))? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    Ok(metadata.is_file()
+        && reference_metadata.is_file()
+        && std::fs::read(path)? == std::fs::read(reference)?)
+}
+
 fn is_earlier_copy(bytes: &[u8], earlier: &[&str]) -> bool {
     earlier.contains(&sha256_hex(bytes).as_str())
 }
@@ -3823,6 +3955,23 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), SKILL_READING_TEMPLATE);
     }
 
+    /// Turns read two or more skills in one command, under an output cap below their size, and
+    /// the reads came back cut in their middle: a page went out without the page skill's reply
+    /// rules past the cut, who can open it among them (local tests, Nov 23). The skill-reading
+    /// rules, in every turn's context, say to read each skill a turn picks on its own and whole.
+    #[test]
+    fn a_turn_reads_each_skill_it_picks_on_its_own_and_whole() {
+        let flat = SKILL_READING_TEMPLATE
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(flat.contains(
+            "- **Whole reads**: Read each skill you pick on its own and whole: one SKILL.md per command, with no output cap below its size; a read cut in its middle misses its rules."
+        ));
+        assert!(SKILL_READING_TEMPLATE.contains("always_include: true"));
+        assert!(SKILL_READING_TEMPLATE.len() <= super::super::PROJECT_MEMORY_MAX_FILE_BYTES);
+    }
+
     /// A page the person wants to share: its reply says in one line who can open it and how to get
     /// a link anyone can open, not as an assumption. For "a small page I can share", a reply said
     /// "Assumed: you wanted a simple visit-info page, not a public link." and never said either (a
@@ -4169,6 +4318,101 @@ mod tests {
                 "{request}"
             );
         }
+    }
+
+    /// "flip a coin every minute and tell me heads or tails" heard nothing of the limit (a live
+    /// test, Dec 10): Octo opened the skill, which named none, and said only that it could not
+    /// keep sending results. The skills index of every turn names it now, whatever the pace.
+    #[test]
+    fn every_turn_is_told_how_often_a_schedule_can_repeat() {
+        let workspace = tempdir().expect("workspace");
+        ensure_project_memory_scaffold(workspace.path());
+        for request in [
+            "flip a coin every minute and tell me heads or tails",
+            "check the shop's price every 20 minutes",
+            "ok, then do it every hour",
+        ] {
+            let snapshot = super::super::format_project_memory_snapshot(workspace.path(), request)
+                .expect("repeat memory snapshot");
+            assert!(
+                snapshot.text.contains(
+                    "create or update Instafy schedules, once an hour at most, from natural-language"
+                ),
+                "{request}"
+            );
+            assert_eq!(
+                snapshot.text.contains(AUTOMATIONS_TEMPLATE.trim()),
+                request.contains("every hour"),
+                "{request}"
+            );
+        }
+    }
+
+    /// A page or a program that repeats something by itself is no schedule of Octo's. With
+    /// "every minute" and "every 5 minutes" among the automation skill's keywords, such a request
+    /// lost the skill it is about: skills that tie are taken in the order of their names.
+    #[test]
+    fn a_page_that_refreshes_every_few_minutes_still_gets_the_page_skill() {
+        const PAGES_HEADING: &str = "\n# Interactive artifacts\n";
+        assert!(INTERACTIVE_ARTIFACTS_TEMPLATE.contains(PAGES_HEADING));
+        let workspace = tempdir().expect("workspace");
+        ensure_project_memory_scaffold(workspace.path());
+        for request in [
+            "make a status dashboard page that refreshes every minute",
+            "make a status dashboard page that refreshes every 5 minutes",
+            "compare two bus lines, one every 10 minutes and one every 30 minutes",
+        ] {
+            let snapshot = super::super::format_project_memory_snapshot(workspace.path(), request)
+                .expect("paced memory snapshot");
+            assert!(snapshot.text.contains(PAGES_HEADING), "{request}");
+        }
+    }
+
+    /// What the live test of Dec 10 missed: the fastest repeat and what to offer instead, a real
+    /// source for anything random (three scheduled flips in a row were made up), what every hour
+    /// does to Instafy AI's daily prompts, and a run by hand that leaves a paused schedule paused.
+    #[test]
+    fn the_automation_workflow_names_its_limits() {
+        let flat = AUTOMATIONS_TEMPLATE
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for needle in [
+            "every hour is the fastest repeat",
+            "create nothing until the person picks",
+            "a run must never make one up",
+            "every hour (24 runs a day) can use all of it",
+            "never resumes a paused schedule",
+            "Unless it is a space review, also say that each result appears in the automation's own chat",
+        ] {
+            assert!(flat.contains(needle), "{needle}");
+        }
+        assert!(!flat.contains("activates the schedule"), "{flat}");
+        assert!(AUTOMATIONS_TEMPLATE.len() <= super::super::PROJECT_MEMORY_MAX_FILE_BYTES);
+
+        // The flip it writes into a prompt is one the runtime takes as proof that a command ran
+        // (`routing_evidence`), so a run that follows it isn't sent back to do it again. It is
+        // written without backticks: in a double-quoted `--prompt`, the shell would flip once as
+        // the automation is saved, and every run would report that one result.
+        let example = "shuf -n 1 -e Heads Tails";
+        assert!(flat.contains(&format!("such as {example}, and report")));
+        assert!(!flat.contains(&format!("`{example}`")));
+        let ran = super::super::extract_codex_messages(&[serde_json::json!({
+            "type": "item.completed",
+            "item": {
+                "id": "flip",
+                "type": "command_execution",
+                "command": example,
+                "command_argv": ["/bin/bash", "-lc", example],
+                "status": "completed",
+                "exit_code": 0,
+            },
+        })]);
+        assert!(
+            super::super::routing_evidence::routing_evidence_progress(None, &ran)
+                .command_observation,
+            "{example}"
+        );
     }
 
     #[test]
@@ -4796,5 +5040,107 @@ fn find_first_model_string(value: &JsonValue, depth: usize) -> Option<String> {
             None
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod clear_scaffold_only_folder_tests {
+    use super::*;
+
+    fn scaffolded() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        ensure_project_memory_scaffold_in(dir.path(), ScaffoldScope::Local);
+        dir
+    }
+
+    fn own_entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .expect("read dir")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|name| name != ".instafy" && name != ".DS_Store")
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The trial's folder (Nov 20): what a runtime seeded before the space had a git remote, and
+    /// nothing else. It is cleared, so the origin's first checkout can go ahead.
+    #[test]
+    fn a_folder_with_only_the_bundled_files_is_cleared_for_the_checkout() {
+        let dir = scaffolded();
+        assert!(own_entries(dir.path()).contains(&AGENTS_DOC_FILENAME.to_string()));
+        assert!(clear_scaffold_only_folder(dir.path()).expect("clear"));
+        assert!(
+            own_entries(dir.path()).is_empty(),
+            "{:?}",
+            own_entries(dir.path())
+        );
+    }
+
+    #[test]
+    fn a_file_of_the_persons_keeps_the_folder_as_it_is() {
+        let dir = scaffolded();
+        fs::write(dir.path().join("notes.txt"), "mine\n").expect("write");
+        let before = own_entries(dir.path());
+        assert!(!clear_scaffold_only_folder(dir.path()).expect("clear"));
+        assert_eq!(own_entries(dir.path()), before);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("notes.txt")).expect("read"),
+            "mine\n"
+        );
+    }
+
+    #[test]
+    fn an_edited_bundled_file_keeps_the_folder_as_it_is() {
+        let dir = scaffolded();
+        let agents = dir.path().join(AGENTS_DOC_FILENAME);
+        let edited = format!(
+            "{}\nMy own rule.\n",
+            fs::read_to_string(&agents).expect("read")
+        );
+        fs::write(&agents, &edited).expect("write");
+        assert!(!clear_scaffold_only_folder(dir.path()).expect("clear"));
+        assert_eq!(fs::read_to_string(&agents).expect("read"), edited);
+    }
+
+    #[test]
+    fn a_file_inside_a_bundled_folder_keeps_the_folder_as_it_is() {
+        let dir = scaffolded();
+        let skill = dir.path().join(SKILLS_ROOT_RELATIVE_PATH).join("my-skill");
+        fs::create_dir_all(&skill).expect("mkdir");
+        fs::write(skill.join("SKILL.md"), "# Mine\n").expect("write");
+        assert!(!clear_scaffold_only_folder(dir.path()).expect("clear"));
+        assert!(skill.join("SKILL.md").exists());
+        assert!(dir.path().join(AGENTS_DOC_FILENAME).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_keeps_the_folder_as_it_is() {
+        let dir = scaffolded();
+        std::os::unix::fs::symlink("/etc/hosts", dir.path().join("hosts")).expect("symlink");
+        assert!(!clear_scaffold_only_folder(dir.path()).expect("clear"));
+        assert!(dir.path().join("hosts").symlink_metadata().is_ok());
+    }
+
+    #[test]
+    fn a_folder_with_a_checkout_is_never_touched() {
+        let dir = scaffolded();
+        fs::create_dir_all(dir.path().join(".instafy").join(".git")).expect("mkdir");
+        assert!(!clear_scaffold_only_folder(dir.path()).expect("clear"));
+        assert!(dir.path().join(AGENTS_DOC_FILENAME).exists());
+    }
+
+    #[test]
+    fn an_empty_folder_is_left_as_it_is() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(!clear_scaffold_only_folder(dir.path()).expect("clear"));
+        assert!(own_entries(dir.path()).is_empty());
     }
 }

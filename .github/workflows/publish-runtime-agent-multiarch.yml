@@ -482,15 +482,21 @@ jobs:
         run: |
           set -euo pipefail
           empty_config="$RUNNER_TEMP/trivy.empty.yaml"
-          empty_ignore="$RUNNER_TEMP/trivy.empty-ignore"
           printf '{}\n' > "$empty_config"
-          : > "$empty_ignore"
+          # The only ignore file is the dated exception list of the commit being
+          # scanned. Trivy silently treats a file it cannot find as empty, so a
+          # missing or unreadable one fails here instead.
+          scan_exceptions="docker/image-scan-exceptions.yaml"
+          if [[ ! -f "$scan_exceptions" || ! -r "$scan_exceptions" ]]; then
+            echo "::error::The image scan exception file ${scan_exceptions} is missing or unreadable."
+            exit 1
+          fi
           trivy image \
             --config "$empty_config" \
             --scanners vuln,secret \
             --severity HIGH,CRITICAL \
             --ignore-unfixed \
-            --ignorefile "$empty_ignore" \
+            --ignorefile "$scan_exceptions" \
             --exit-code 1 \
             --skip-version-check \
             --no-progress \
@@ -738,11 +744,24 @@ jobs:
           sudo install -m 0755 "$RUNNER_TEMP/trivy" /usr/local/bin/trivy
           test "$(trivy --version | awk 'NR == 1 { print $2 }')" = "$TRIVY_VERSION"
 
+      # The re-scan reads the dated scan exceptions of the commit the sealed
+      # images were built from. Only that one file is checked out: this job
+      # runs no repository code.
+      - name: Checkout the scan exceptions of the exact protected-main commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          ref: ${{ needs.authorize.outputs.commit_sha }}
+          sparse-checkout: docker/image-scan-exceptions.yaml
+          sparse-checkout-cone-mode: false
+
       # The amd64 halves were scanned when production sealed them, possibly
       # hours ago. Scan those exact digests again straight from the registry,
       # anonymously (an empty Docker config, before any login), with the same
-      # pinned Trivy and the same blocking flags, so no index joins an amd64
-      # image that today's vulnerability database would refuse.
+      # pinned Trivy, the same blocking flags and that commit's dated
+      # exceptions, so no index joins an amd64 image that today's
+      # vulnerability database would refuse.
       - name: Re-scan the sealed amd64 images from the registry
         env:
           BASE_AMD64_IMAGE: ${{ needs.bind-production-manifest.outputs.base_amd64 }}
@@ -752,9 +771,15 @@ jobs:
           export DOCKER_CONFIG="$RUNNER_TEMP/anonymous-docker-config"
           mkdir -p "$DOCKER_CONFIG"
           empty_config="$RUNNER_TEMP/trivy.empty.yaml"
-          empty_ignore="$RUNNER_TEMP/trivy.empty-ignore"
           printf '{}\n' > "$empty_config"
-          : > "$empty_ignore"
+          # The only ignore file is the dated exception list of the commit being
+          # scanned. Trivy silently treats a file it cannot find as empty, so a
+          # missing or unreadable one fails here instead.
+          scan_exceptions="docker/image-scan-exceptions.yaml"
+          if [[ ! -f "$scan_exceptions" || ! -r "$scan_exceptions" ]]; then
+            echo "::error::The image scan exception file ${scan_exceptions} is missing or unreadable."
+            exit 1
+          fi
           for image in "$BASE_AMD64_IMAGE" "$WEBDEV_AMD64_IMAGE"; do
             if [[ ! "$image" =~ ^ghcr\.io/instafy-dev/instafy-runtime-agent@sha256:[0-9a-f]{64}$ ]]; then
               echo "::error::Refusing to re-scan an image that is not an exact production digest."
@@ -767,7 +792,7 @@ jobs:
               --scanners vuln,secret \
               --severity HIGH,CRITICAL \
               --ignore-unfixed \
-              --ignorefile "$empty_ignore" \
+              --ignorefile "$scan_exceptions" \
               --exit-code 1 \
               --skip-version-check \
               --no-progress \

@@ -8,6 +8,7 @@ import "./check-public-control-ci.test.mjs";
 import "./check-merge-queue-ci.test.mjs";
 import "./check-image-build-routing.test.mjs";
 import "./check-image-scan-workflow.test.mjs";
+import "./check-image-scan-exceptions.test.mjs";
 import "./check-runtime-multiarch-workflow.test.mjs";
 import "./check-npm-release-daily.test.mjs";
 

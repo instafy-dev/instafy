@@ -45,8 +45,10 @@ import {
   turnEngineStartingLine,
 } from "../../../conversations/runFailurePresentation";
 import { isInProgressRunStale, isQueuedRunStale } from "../../../conversations/runLiveness";
+import { earlierTurnWaitingLine } from "../../../conversations/messageTurns";
 import { readTurnReplyDraft } from "../../../conversations/replyDrafts";
 import { useRunFailureRetry } from "./RunFailureNotice";
+import { isRecord } from "../../../utils/isRecord";
 
 const CHAT_SPINE_GUTTER_PX = 26;
 // Steps are the activity line's and Details'; they are never update rows.
@@ -55,10 +57,6 @@ const STEP_MESSAGE_TYPES = new Set(["command_execution", "mcp_tool_call", "web_s
 // the turn's default view, never behind Details.
 const CARD_MESSAGE_TYPES = new Set([...THREAD_ACTION_CARD_TYPES, "multi_agent_plan"]);
 const CANCELLED_STATUSES = new Set(["canceled", "cancelled"]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 type ConversationMessagesLike = { messages?: readonly ChatMessage[] } | null | undefined;
 
@@ -177,8 +175,8 @@ function jobIdOf(message: ChatMessage): string | null {
 /**
  * A browser step whose result ended its run on the approval lane
  * (`terminalConsent` blocked: a step the person said no to or left, or a
- * page that waits for their input). The runtime then replaces the turn's
- * reply with its own sentence.
+ * page that waits for their input). The runtime then settles the turn's
+ * reply, with its own sentence or the turn's words that say it.
  */
 function endsTheRunOnItsApprovalLane(message: ChatMessage): boolean {
   if (message.role !== "assistant" || messageType(message) !== "mcp_tool_call") {
@@ -417,7 +415,7 @@ export function useAgentJobThreadPreviewState({
     // for a build Continue sent again. It goes quiet only as its run does.
     if (handBackPending) {
       const run = pendingHandBackRunId ? runs?.[pendingHandBackRunId] : undefined;
-      return !run || !(isQueuedRunStale(run) || isInProgressRunStale(run));
+      return !run || !(isQueuedRunStale(run, Date.now(), runs) || isInProgressRunStale(run));
     }
     if (!jobId) {
       return false;
@@ -735,6 +733,12 @@ export function useAgentJobThreadPreviewState({
     const run = jobId
       ? Object.values(runs ?? {}).find((candidate) => runMatchesThreadJobId(candidate, jobId)) ?? null
       : null;
+    // One of the agents a message names waits for the one named before it
+    // (docs/Local-Engine-Turns.md 11.22), whatever AI it uses.
+    const waitsForEarlierTurn = earlierTurnWaitingLine(run, runs);
+    if (waitsForEarlierTurn) {
+      return waitsForEarlierTurn;
+    }
     const firstMessage = runMessages[0] ?? threadMessages[0] ?? null;
     const prompt = firstMessage
       ? resolveRunFailureRetrySource({
@@ -796,9 +800,10 @@ export function useAgentJobThreadPreviewState({
     workspaceStarting,
   ]);
   // A browser step that ended the run on its approval lane (the person said
-  // no, or left it, or the page asked for their input): the runtime answers
-  // with its own sentence ("You said no, so that step didn't happen…"), so
-  // what the model drafts until then is never the reply.
+  // no, or left it, or the page asked for their input): the runtime settles
+  // the reply, with its own sentence ("Your OK didn't come in time…") or the
+  // turn's own words where they say it (after a no), so what the model drafts
+  // until then is never shown.
   const replyIsTheRuntimes = useMemo(() => threadMessages.some(endsTheRunOnItsApprovalLane), [threadMessages]);
 
   useEffect(() => {

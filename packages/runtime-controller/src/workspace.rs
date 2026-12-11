@@ -925,7 +925,7 @@ async fn resolve_local_runtime_preference(
             *project_id,
             &candidate,
             viewer_user_id,
-            "workspace",
+            crate::state::RUNTIME_PREFERENCE_WORKSPACE,
             false,
         )
         .await?;
@@ -945,7 +945,7 @@ async fn resolve_local_runtime_preference(
             *project_id,
             &candidate,
             viewer_user_id,
-            "auto",
+            crate::state::RUNTIME_PREFERENCE_AUTO,
             true,
         )
         .await?;

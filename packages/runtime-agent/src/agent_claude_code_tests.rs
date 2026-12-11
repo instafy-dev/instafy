@@ -35,6 +35,38 @@ const FIXTURES: &str = concat!(
 );
 /// The session id the scenarios print.
 const SESSION: &str = "5d2a8c4e-1f3b-4c6d-9e7a-0b1c2d3e4f50";
+/// The person's login in a folder of its own, `home/.claude-work`: the one a space's jobs run on
+/// unless a test says otherwise (11.19).
+const WORK: &str = "6f1c2a43-7b7e-4c51-9a0e-2d4b1f6a8c01";
+/// The person's login in Claude Code's usual folder.
+const USUAL: &str = "0b8e5d27-91a4-4f6c-b3d2-5e7a9c1f4e02";
+
+fn login(id: &str) -> Uuid {
+    Uuid::parse_str(id).unwrap()
+}
+
+/// The capability of a space's lane whose two logins were signed in with a Claude plan when last
+/// probed: ready, or not ready for the program's `reason`, which each login then carries.
+fn capability(reason: Option<&str>) -> Value {
+    let of_a_login = || match reason {
+        None => json!({ "ready": true, "planSignIn": true, "signedIn": true }),
+        Some(reason) => {
+            json!({ "ready": false, "reason": reason, "planSignIn": true, "signedIn": true })
+        }
+    };
+    let mut capability = match reason {
+        None => json!({
+            "version": 2,
+            "ready": true,
+            "cli": "2.1.325",
+            "verified": true,
+            "partialMessages": true,
+        }),
+        Some(reason) => json!({ "version": 2, "ready": false, "reason": reason }),
+    };
+    capability["logins"] = json!({ WORK: of_a_login(), USUAL: of_a_login() });
+    capability
+}
 /// The person's recorded message, with the spaces and line end it was typed with.
 const PROMPT: &str = "  Rename the project in README.md\n";
 const KEY_ID: &str = "claude-code-lane-tests";
@@ -116,6 +148,7 @@ fn git(folder: &Path, home: &Path, args: &[&str]) {
 #[derive(Clone, Default)]
 struct StandIn {
     jwks: Arc<Mutex<Value>>,
+    origin_id: Uuid,
     origin: Arc<Mutex<String>>,
     /// Every request, as its path and its JSON body (null when it had none), in order.
     requests: Arc<Mutex<Vec<(String, Value)>>>,
@@ -147,7 +180,7 @@ async fn controller(
             None => Json(json!({ "leaseId": Uuid::new_v4() })).into_response(),
         },
         "/access_token" => Json(json!({
-            "originId": Uuid::new_v4(),
+            "originId": stand_in.origin_id,
             "endpoint": stand_in.origin.lock().clone(),
             "mode": "hosted",
             "token": "origin-token",
@@ -257,6 +290,7 @@ impl Space {
         for (name, mode) in [
             ("bin", 0o755),
             ("home", 0o700),
+            ("home/.claude-work", 0o700),
             ("tmp", 0o700),
             ("record", 0o700),
             ("workspace", 0o755),
@@ -298,6 +332,14 @@ impl Space {
                 path: None,
                 user_id: Some(person.to_string().into()),
                 env_json: None,
+                logins_json: Some(
+                    json!([
+                        { "id": WORK, "configDir": root.join("home/.claude-work") },
+                        { "id": USUAL, "configDir": null },
+                    ])
+                    .to_string()
+                    .into(),
+                ),
             },
             snapshot,
             Confinement::new([root.join("workspace")]),
@@ -315,7 +357,10 @@ impl Space {
             .as_ref()
             .to_vec();
         let pair = Ed25519KeyPair::from_pkcs8(&pkcs8).unwrap();
-        let stand_in = StandIn::default();
+        let stand_in = StandIn {
+            origin_id: Uuid::new_v4(),
+            ..StandIn::default()
+        };
         *stand_in.jwks.lock() = json!({ "keys": [{
             "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig",
             "kid": KEY_ID, "x": URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
@@ -497,7 +542,15 @@ impl Space {
         }
     }
 
-    /// The job the controller leases for the person's message: a lane job as 2.5 says it is.
+    /// The job the controller leases for the person's message on `login`.
+    fn job_on(&self, login_id: &str) -> LeaseJob {
+        let mut job = self.job();
+        job.claude_code_login_id = Some(login(login_id));
+        job
+    }
+
+    /// The job the controller leases for the person's message: a lane job as 2.5 says it is, on
+    /// the login its lease took, [`WORK`] (11.19).
     fn job(&self) -> LeaseJob {
         let run_id = Uuid::new_v4();
         let token = self.sign(&self.claims(
@@ -512,6 +565,7 @@ impl Space {
             "run_id": run_id,
             "conversation_id": Uuid::new_v4(),
             "engine": "claude-code",
+            "claude_code_login_id": WORK,
             "lease_attempts": 1,
             "workspace_token": token,
             "workspace_token_scopes": ["workspace.lease.write", "origin.token.mint"],
@@ -532,6 +586,58 @@ impl Space {
             },
         }))
         .unwrap()
+    }
+
+    /// Turns of folders of their own, as on a Mac whose runtime runs its own origin (11.23): an
+    /// origin of this space's folder runs in this process, and the runtime holds it.
+    #[cfg(target_os = "macos")]
+    async fn turn_folders_on(&self) -> origin_http_server::server::OriginHttpServer {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut server = origin_http_server::server::OriginHttpServer::new(
+            origin_http_server::config::ServerConfig {
+                project_id: self.config.project_id,
+                origin_id: Uuid::new_v4(),
+                workspace_root: self.folder.clone(),
+                git_remote_url: None,
+                git_remote_base_url: None,
+                git_branch: "main".into(),
+                git_remote_name: "origin".into(),
+                git_author_name: "Instafy Origin".into(),
+                git_author_email: "origin@instafy.dev".into(),
+                bind_host: "127.0.0.1".into(),
+                bind_port: port,
+                controller_base_url: self.config.controller_base_url.clone(),
+                controller_internal_token: None,
+                controller_token_source: None,
+                jwks_url: self.config.controller_jwks_url.clone(),
+                skip_auth: false,
+                enable_presence_heartbeat: false,
+                presence_interval: Duration::from_secs(60),
+                max_archive_bytes: 1024 * 1024,
+                staging_base: None,
+                multi_tenant: false,
+                hosted_checkout: false,
+            },
+        )
+        .unwrap();
+        server.start().await.unwrap();
+        self.executor.set_turn_folders(server.turn_folders());
+        server
+    }
+
+    /// How many turn folders and records the place of this space's turn folders holds (11.23).
+    #[cfg(target_os = "macos")]
+    fn turn_folders_made(&self) -> usize {
+        let place = self
+            .root
+            .join("workspace")
+            .join(crate::jobs::turn_folder::PLACE)
+            .join(self.config.project_id.to_string());
+        std::fs::read_dir(place).map_or(0, |entries| entries.count())
     }
 
     /// The job loop's handling of `job`, as the lease loop runs it.
@@ -603,6 +709,53 @@ impl Space {
             .into_iter()
             .filter(|(argv, _)| argv.first().map(String::as_str) == Some("--print"))
             .collect()
+    }
+
+    /// The folder each of the turns' calls ran in, in order.
+    fn print_folders(&self) -> Vec<String> {
+        (0..)
+            .map(|n| self.root.join(format!("record/call-{n}")))
+            .take_while(|call| call.join("done").exists())
+            .filter(|call| {
+                std::fs::read(call.join("argv"))
+                    .unwrap()
+                    .starts_with(b"--print\0")
+            })
+            .map(|call| {
+                std::fs::read_to_string(call.join("cwd"))
+                    .unwrap()
+                    .trim()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// The `CLAUDE_CONFIG_DIR` each of the turns' calls ran with, in order: its login's folder,
+    /// or none for Claude Code's usual folder.
+    fn print_config_dirs(&self) -> Vec<Option<String>> {
+        let mut folders = Vec::new();
+        for n in 0.. {
+            let call = self.root.join(format!("record/call-{n}"));
+            if !call.join("done").exists() {
+                break;
+            }
+            let argv = std::fs::read(call.join("argv")).unwrap();
+            if !argv.starts_with(b"--print\0") {
+                continue;
+            }
+            let env = std::fs::read_to_string(call.join("env")).unwrap();
+            folders.push(
+                env.lines()
+                    .find_map(|line| line.strip_prefix("CLAUDE_CONFIG_DIR="))
+                    .map(str::to_string),
+            );
+        }
+        folders
+    }
+
+    /// The folder of the [`WORK`] login.
+    fn work_folder(&self) -> PathBuf {
+        self.root.join("home/.claude-work")
     }
 
     /// The pid a scenario step recorded as `name`, in any call.
@@ -737,6 +890,11 @@ fn a_lane_turn_runs_on_the_persons_claude_code_and_saves_through_the_lane_filter
         let (argv, stdin) = &print_calls[0];
         assert_eq!(stdin.as_slice(), PROMPT.as_bytes());
         assert!(!argv.iter().any(|arg| arg == "--resume"), "{argv:?}");
+        // On the login its lease took, with that login's own folder (11.19).
+        assert_eq!(
+            space.print_config_dirs(),
+            [Some(space.work_folder().display().to_string())]
+        );
 
         // What was saved, and what stayed on this computer.
         let saved: Vec<&str> =
@@ -892,9 +1050,9 @@ fn a_failed_turn_saves_nothing_and_reports_its_code() {
                 completion["proxy_metadata"]["conversation"].is_null(),
                 "{completion:#}"
             );
-            // The plan's limit said it reset at a time that has passed: nothing holds the lane,
+            // The plan's limit said it reset at a time that has passed: nothing holds the login,
             // and the next turn runs (11.11).
-            assert_eq!(space.lane.plan_limit_hold(), None);
+            assert_eq!(space.lane.plan_limit_hold(login(WORK)), None);
         }
         assert!(space.requests_to("/lease/acquire").is_empty());
         assert!(space.origin_requests.lock().is_empty());
@@ -1059,18 +1217,21 @@ fn a_plan_only_turn_runs_in_plan_mode_and_saves_nothing() {
     });
 }
 
-/// A turn that fails at the Claude plan's limit holds the lane until the limit resets (11.11):
-/// the runtime registers again saying it is not ready, as `plan_limit` with the reset time; a
-/// turn leased meanwhile fails as `plan_limit` at its probe, before Claude Code starts; and at the
-/// reset time the runtime probes again, registers again as ready, and turns run.
+/// A turn on a login that fails at its Claude plan's limit holds that login until the limit
+/// resets (11.11, 11.19): the runtime registers again saying that login is not ready, as
+/// `plan_limit` with the reset time, while the person's other login stays ready; a turn leased on
+/// the held login meanwhile fails as `plan_limit` at its probe, before Claude Code starts, while a
+/// turn on the other login runs, in that login's own folder; and at the reset time the runtime
+/// probes the held login again, registers again with it ready, and its turns run.
 #[test]
-fn a_plan_limit_holds_the_lane_until_it_resets() {
+fn a_plan_limit_holds_its_login_until_it_resets_and_the_other_login_takes_turns() {
     static LATCH: AtomicBool = AtomicBool::new(false);
     on_a_worker_stack(async {
         let space = Space::new(&LATCH).await;
         space.answer_registrations();
-        assert!(space.lane.probe_and_publish().await.readiness.is_ready());
+        assert!(space.lane.probe_and_publish_all().await);
         let ready = space.lane.capability().expect("published");
+        assert_eq!(ready, capability(None));
         let mut registration = space.registration.clone();
         registration.agent_token_expires_at =
             Some((chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339());
@@ -1079,11 +1240,11 @@ fn a_plan_limit_holds_the_lane_until_it_resets() {
             claude_code: Some(ready.clone()),
         });
 
-        // A turn reaches the limit, which resets in an hour.
+        // A turn on the work login reaches the limit, which resets in an hour.
         let resets_at = chrono::Utc::now().timestamp() + 3_600;
         space.set("FAKE_CLAUDE_RESETS_AT", &resets_at.to_string());
         space.scenario("plan-limit-resets");
-        let limited = space.job();
+        let limited = space.job_on(WORK);
         space.handle(limited.clone(), 0).await;
         let completion = space.completion(limited.id);
         assert_eq!(
@@ -1098,17 +1259,22 @@ fn a_plan_limit_holds_the_lane_until_it_resets() {
         let reset = chrono::DateTime::from_timestamp(resets_at, 0)
             .unwrap()
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        assert_eq!(
-            space.registered_capability(),
-            json!({ "version": 1, "ready": false, "reason": "plan_limit", "resetsAt": reset })
-        );
+        let mut held = ready.clone();
+        held["logins"][WORK] = json!({
+            "ready": false,
+            "reason": "plan_limit",
+            "resetsAt": reset,
+            "planSignIn": true,
+            "signedIn": true,
+        });
+        assert_eq!(space.registered_capability(), held);
 
-        // A turn leased meanwhile fails at its probe, and Claude Code never starts.
+        // A turn on that login leased meanwhile fails at its probe, and Claude Code never starts.
         space.scenario("success");
         let starts = space.print_calls().len();
-        let held = space.job();
-        space.handle(held.clone(), 0).await;
-        let completion = space.completion(held.id);
+        let on_hold = space.job_on(WORK);
+        space.handle(on_hold.clone(), 0).await;
+        let completion = space.completion(on_hold.id);
         assert_eq!(completion["outcome"], "failed", "{completion:#}");
         assert_eq!(failure_code(&completion), Some("plan_limit"));
         assert!(
@@ -1120,30 +1286,47 @@ fn a_plan_limit_holds_the_lane_until_it_resets() {
         );
         assert_eq!(space.print_calls().len(), starts);
 
-        // The limit resets sooner than it said: at that time the lane probes again, and this
-        // runtime registers again as ready.
+        // The person's other login keeps taking turns, in its own folder: Claude Code's usual one.
+        let other = space.job_on(USUAL);
+        space.handle(other.clone(), 0).await;
+        assert_eq!(
+            space.completion(other.id)["outcome"],
+            "succeeded",
+            "{:#}",
+            space.completion(other.id)
+        );
+        assert_eq!(space.print_calls().len(), starts + 1);
+        assert_eq!(space.print_config_dirs().last(), Some(&None));
+        assert_eq!(space.registered_capability(), held);
+
+        // The limit resets sooner than it said: at that time the lane probes the login again, and
+        // this runtime registers again with it ready.
         let reprobe = tokio::spawn(space.lane.reprobe_while_not_ready(Duration::from_secs(600)));
         let sooner = space
             .lane
-            .hold_for_plan_limit(Some(chrono::Utc::now().timestamp() + 2))
+            .hold_for_plan_limit(login(WORK), Some(chrono::Utc::now().timestamp() + 2))
             .expect("a hold");
         tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 renewed.changed().await.unwrap();
-                if space.registered_capability()["ready"] == true {
+                if space.registered_capability()["logins"][WORK]["ready"] == true {
                     break;
                 }
             }
         })
         .await
-        .expect("registered again as ready");
+        .expect("registered again with the login ready");
         assert!(chrono::Utc::now() >= sooner.resets_at());
         assert_eq!(space.registered_capability(), ready);
         reprobe.abort();
 
-        let next = space.job();
+        let next = space.job_on(WORK);
         space.handle(next.clone(), 0).await;
         assert_eq!(space.completion(next.id)["outcome"], "succeeded");
+        assert_eq!(
+            space.print_config_dirs().last(),
+            Some(&Some(space.work_folder().display().to_string()))
+        );
         renewal.abort().await;
         assert!(!LATCH.load(Ordering::SeqCst));
     });
@@ -1159,7 +1342,8 @@ fn held_page_edit_streamed(space: &Space) -> bool {
 
 /// A Stop: SIGTERM, then the kill path. The turn sends no completion, and its stopped-turn report
 /// names what it changed by folder-relative paths, without Claude Code's own files. Another chat's
-/// page it changed is put back first.
+/// page it changed is put back first. The turn runs in the space's folder, alone there as long as it
+/// runs.
 #[test]
 fn a_stopped_turn_sends_its_report_without_claude_codes_files_and_no_completion() {
     static LATCH: AtomicBool = AtomicBool::new(false);
@@ -1179,6 +1363,8 @@ fn a_stopped_turn_sends_its_report_without_claude_codes_files_and_no_completion(
         })
         .await;
         assert_ne!(space.read(HELD_PAGE).as_deref(), Some(HELD_PAGE_TEXT));
+        let turns = space.executor.processor().space_folder_turns();
+        assert!(turns.try_read().is_err(), "no other turn shares the folder");
         let child = space.pid("child").unwrap();
         // The person presses Stop: the next heartbeat hears of it.
         space.stand_in.stopped.store(true, Ordering::SeqCst);
@@ -1212,7 +1398,49 @@ fn a_stopped_turn_sends_its_report_without_claude_codes_files_and_no_completion(
         assert!(space.read("CLAUDE.local.md").is_some());
         assert_eq!(space.read(HELD_PAGE).as_deref(), Some(HELD_PAGE_TEXT));
         eventually("the helper the turn started is gone", || !alive(child)).await;
+        assert!(turns.try_read().is_ok(), "the folder is free again");
         assert!(!LATCH.load(Ordering::SeqCst));
+    });
+}
+
+/// A turn of a folder of its own shares the space's folder with the others until it ends, so no turn
+/// has that folder alone meanwhile. A Stop's report names what it changed, which is in the space's
+/// folder by then, unsaved, and another chat's page is as it was (11.23).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_turn_of_a_folder_of_its_own_shares_the_spaces_folder_until_it_ends() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    on_a_worker_stack(async {
+        let space = Arc::new(Space::new(&LATCH).await);
+        space.scenario("stop-after-edits");
+        let _origin = space.turn_folders_on().await;
+        let running = tokio::spawn({
+            let space = space.clone();
+            async move { space.handle(space.job(), 60).await }
+        });
+        eventually("the turn edited its files and started a helper", || {
+            space.pid("child").is_some() && held_page_edit_streamed(&space)
+        })
+        .await;
+        assert_eq!(space.read("README.md").as_deref(), Some("# Demo\n"));
+        let turns = space.executor.processor().space_folder_turns();
+        assert!(turns.try_read().is_ok(), "such turns share the folder");
+        assert!(turns.try_write().is_err(), "and no turn has it alone");
+        // The person presses Stop: the next heartbeat hears of it.
+        space.stand_in.stopped.store(true, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(60), running)
+            .await
+            .expect("the turn stopped")
+            .unwrap();
+        assert!(turns.try_write().is_ok(), "the folder is free again");
+        let reports = space.requests_to("/agent/stopped");
+        assert_eq!(reports.len(), 1, "{reports:#?}");
+        assert_eq!(reports[0]["metadata"]["paths"], json!(["README.md"]));
+        assert_eq!(
+            space.read("README.md").as_deref(),
+            Some("# Demo, half renamed\n")
+        );
+        assert_eq!(space.read(HELD_PAGE).as_deref(), Some(HELD_PAGE_TEXT));
     });
 }
 
@@ -1415,45 +1643,55 @@ fn a_preflight_failure_names_the_folder_only_relative_to_itself() {
 
 /// A run that went well whose folder's `git status` cannot be read at its end saves nothing: its
 /// reply is delivered, with a note under it that its changes stayed on this computer (3.8,
-/// step 1).
+/// step 1). So does one of a folder of its own, whose changes go into the space's folder then
+/// (11.23).
 #[test]
 fn a_turn_whose_changes_cannot_be_read_saves_nothing_and_says_so() {
     static LATCH: AtomicBool = AtomicBool::new(false);
     on_a_worker_stack(async {
-        let space = Space::new(&LATCH).await;
-        space.scenario("status-unreadable");
-        let job = space.job();
-        space.handle(job.clone(), 0).await;
+        for of_its_own in [false, cfg!(target_os = "macos")] {
+            let space = Space::new(&LATCH).await;
+            space.scenario("status-unreadable");
+            #[cfg(target_os = "macos")]
+            let _origin = match of_its_own {
+                true => Some(space.turn_folders_on().await),
+                false => None,
+            };
+            let job = space.job();
+            space.handle(job.clone(), 0).await;
 
-        let completion = space.completion(job.id);
-        assert_eq!(completion["outcome"], "succeeded", "{completion:#}");
-        assert_eq!(completion["summary"], "Renamed the project in README.md.");
-        let files = artifact(&completion, "apply/files").expect("the turn's files");
-        assert_eq!(files["files"], json!([]), "{files:#}");
-        assert!(artifact(&completion, "origin/apply").is_none());
-        assert!(space.origin_requests.lock().is_empty());
-        assert!(space.requests_to("/lease/acquire").is_empty());
-        let steps = space.requests_to("/agent/message");
-        let note = steps
-            .iter()
-            .find(|step| step["metadata"]["kind"] == "claude_code_changes_not_saved")
-            .expect("a note that the changes stayed on this computer");
-        assert_eq!(note["metadata"]["reason"], "status_unreadable");
-        assert_eq!(
-            note["metadata"]["presentation"],
-            json!({ "placement": "reply_note" })
-        );
-        assert!(
-            note["content"]
-                .as_str()
-                .unwrap()
-                .starts_with("Claude Code's changes stayed on this computer"),
-            "{note:#}"
-        );
-        assert_eq!(
-            space.read("README.md").as_deref(),
-            Some("# Demo, renamed\n")
-        );
+            let completion = space.completion(job.id);
+            assert_eq!(completion["outcome"], "succeeded", "{completion:#}");
+            assert_eq!(completion["summary"], "Renamed the project in README.md.");
+            let ran_there = space.print_folders() == [space.folder.display().to_string()];
+            assert_eq!(ran_there, !of_its_own);
+            let files = artifact(&completion, "apply/files").expect("the turn's files");
+            assert_eq!(files["files"], json!([]), "{files:#}");
+            assert!(artifact(&completion, "origin/apply").is_none());
+            assert!(space.origin_requests.lock().is_empty());
+            assert!(space.requests_to("/lease/acquire").is_empty());
+            let steps = space.requests_to("/agent/message");
+            let note = steps
+                .iter()
+                .find(|step| step["metadata"]["kind"] == "claude_code_changes_not_saved")
+                .expect("a note that the changes stayed on this computer");
+            assert_eq!(note["metadata"]["reason"], "status_unreadable");
+            assert_eq!(
+                note["metadata"]["presentation"],
+                json!({ "placement": "reply_note" })
+            );
+            assert!(
+                note["content"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Claude Code's changes stayed on this computer"),
+                "{note:#}"
+            );
+            assert_eq!(
+                space.read("README.md").as_deref(),
+                Some("# Demo, renamed\n")
+            );
+        }
     });
 }
 
@@ -1524,6 +1762,571 @@ fn a_save_that_fails_after_a_good_run_delivers_the_reply_with_a_note() {
     });
 }
 
+/// A turn whose folder of its own cannot be cloned, for an entry of the space's folder that cannot
+/// be read, runs in the space's folder as a turn did before turn folders: alone there, so it waits
+/// while a turn of a folder of its own runs or brings its changes in, and a note names the entry
+/// (11.23).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_turn_whose_folder_cannot_be_cloned_runs_in_the_spaces_folder_alone_and_says_why() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    on_a_worker_stack(async {
+        use std::os::unix::fs::PermissionsExt;
+        let space = Arc::new(Space::new(&LATCH).await);
+        space.scenario("success");
+        let _origin = space.turn_folders_on().await;
+        let closed = space.folder.join("fixtures/closed");
+        std::fs::create_dir_all(&closed).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Another turn, of a folder of its own, still running.
+        let turns = space.executor.processor().space_folder_turns();
+        let another_turn = turns.clone().read_owned().await;
+        let job = space.job();
+        let running = tokio::spawn({
+            let space = space.clone();
+            let job = job.clone();
+            async move { space.handle(job, 0).await }
+        });
+        eventually("the turn waits for the space's folder", || {
+            turns.try_read().is_err()
+        })
+        .await;
+        assert!(space.calls().is_empty(), "nothing of Claude Code started");
+        drop(another_turn);
+        tokio::time::timeout(Duration::from_secs(60), running)
+            .await
+            .expect("the turn ended")
+            .unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let completion = space.completion(job.id);
+        assert_eq!(completion["outcome"], "succeeded", "{completion:#}");
+        assert_eq!(
+            space.read("README.md").as_deref(),
+            Some("# Demo, renamed\n")
+        );
+        assert_eq!(space.print_folders(), [space.folder.display().to_string()]);
+        let steps = space.requests_to("/agent/message");
+        let note = steps
+            .iter()
+            .find(|step| step["metadata"]["kind"] == "claude_code_no_turn_folder")
+            .expect("a note that the turn had no folder of its own");
+        assert_eq!(
+            note["content"],
+            "Instafy can't read fixtures/closed, so this turn had no folder of its own: Claude Code worked in the space's folder, one turn at a time."
+        );
+        assert_eq!(note["metadata"]["path"], "fixtures/closed");
+        assert_eq!(
+            note["metadata"]["presentation"],
+            json!({ "placement": "reply_note" })
+        );
+        let place = space
+            .root
+            .join("workspace")
+            .join(crate::jobs::turn_folder::PLACE)
+            .join(space.config.project_id.to_string());
+        assert_eq!(
+            std::fs::read_dir(place).unwrap().count(),
+            0,
+            "no turn folder"
+        );
+    });
+}
+
+/// A turn whose start git cannot read, here for a file that is not in the encoding its
+/// `.gitattributes` names, runs in the space's folder too: no state of a space keeps Claude Code
+/// from starting only because it would have had a folder of its own (11.23).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_turn_whose_start_git_cannot_read_runs_in_the_spaces_folder() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    on_a_worker_stack(async {
+        let space = Space::new(&LATCH).await;
+        space.scenario("success");
+        let _origin = space.turn_folders_on().await;
+        for (path, content) in [
+            (".gitattributes", "*.utf16 working-tree-encoding=UTF-16\n"),
+            ("broken.utf16", "no byte order mark\n"),
+        ] {
+            std::fs::write(space.folder.join(path), content).unwrap();
+        }
+        let job = space.job();
+        space.handle(job.clone(), 0).await;
+
+        let completion = space.completion(job.id);
+        assert_eq!(completion["outcome"], "succeeded", "{completion:#}");
+        assert_eq!(space.print_folders(), [space.folder.display().to_string()]);
+        assert_eq!(
+            space.read("README.md").as_deref(),
+            Some("# Demo, renamed\n")
+        );
+        let steps = space.requests_to("/agent/message");
+        let note = steps
+            .iter()
+            .find(|step| step["metadata"]["kind"] == "claude_code_no_turn_folder")
+            .expect("a note that the turn had no folder of its own");
+        assert_eq!(
+            note["content"],
+            "Instafy couldn't make this turn a folder of its own, so Claude Code worked in the space's folder, one turn at a time."
+        );
+    });
+}
+
+/// A turn whose clone fails waits for the space's folder as long as the turns there run, so its
+/// token is checked and the folder brought up to date again once it has it: what it made ready
+/// before the wait can be too old by then.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_turn_that_waited_for_the_spaces_folder_is_made_ready_again() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    on_a_worker_stack(async {
+        use std::os::unix::fs::PermissionsExt;
+        let space =
+            Arc::new(Space::with_origin(&LATCH, Some(desktop_origin_with_a_remote())).await);
+        space
+            .executor
+            .set_local_origin_sync(Some(crate::origin::LocalOriginSync {
+                origin_id: Uuid::new_v4(),
+                endpoint: space.stand_in.origin.lock().clone(),
+                read_only_refresh: None,
+                working_state: None,
+            }));
+        space.scenario("success");
+        let _origin = space.turn_folders_on().await;
+        let closed = space.folder.join("closed");
+        std::fs::create_dir_all(&closed).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Another turn, of a folder of its own, still running.
+        let turns = space.executor.processor().space_folder_turns();
+        let another_turn = turns.clone().read_owned().await;
+        // No heartbeat runs: only the check right before the spawn hears of the Stop, so the turn
+        // ends there once it goes on.
+        space.stand_in.stopped.store(true, Ordering::SeqCst);
+        let running = tokio::spawn({
+            let space = space.clone();
+            async move { space.handle(space.job(), 0).await }
+        });
+        eventually("the turn waits for the space's folder", || {
+            turns.try_read().is_err()
+        })
+        .await;
+        let refreshes = || space.requests_to("/lease/acquire").len();
+        assert_eq!(refreshes(), 1, "the refresh before its clone");
+        drop(another_turn);
+        tokio::time::timeout(Duration::from_secs(60), running)
+            .await
+            .expect("the turn went on")
+            .unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(refreshes(), 2, "and one once it had the folder");
+        assert!(space.print_calls().is_empty(), "claude never started");
+    });
+}
+
+/// A turn whose token got too old while it waited for the space's folder ends before Claude Code
+/// starts, with the words of one whose token was too old before the wait, and leaves the folder free.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_turn_whose_token_got_too_old_in_the_wait_starts_no_claude() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    on_a_worker_stack(async {
+        use std::os::unix::fs::PermissionsExt;
+        let space = Arc::new(Space::new(&LATCH).await);
+        space.scenario("success");
+        let _origin = space.turn_folders_on().await;
+        let closed = space.folder.join("closed");
+        std::fs::create_dir_all(&closed).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let turns = space.executor.processor().space_folder_turns();
+        let another_turn = turns.clone().read_owned().await;
+        // A check takes a token up to a minute past its end: this one for five seconds more.
+        let mut job = space.job();
+        let mut claims = space.claims(
+            space.registration.runtime_id,
+            &["workspace.lease.write", "origin.token.mint"],
+            job.run_id,
+        );
+        claims.exp = chrono::Utc::now().timestamp() - 55;
+        job.workspace_token = Some(space.sign(&claims));
+        let running = tokio::spawn({
+            let space = space.clone();
+            let job = job.clone();
+            async move { space.handle(job, 0).await }
+        });
+        eventually("the turn waits for the space's folder", || {
+            turns.try_read().is_err()
+        })
+        .await;
+        eventually("its token is too old", || {
+            chrono::Utc::now().timestamp() > claims.exp + 60
+        })
+        .await;
+        drop(another_turn);
+        tokio::time::timeout(Duration::from_secs(60), running)
+            .await
+            .expect("the turn ended")
+            .unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(turns.try_write().is_ok(), "the space's folder is free");
+
+        let mut too_old = space.job();
+        claims.run_id = too_old.run_id.map(|run| run.to_string());
+        too_old.workspace_token = Some(space.sign(&claims));
+        space.handle(too_old.clone(), 0).await;
+        let [waited, at_once] = [job.id, too_old.id].map(|job| space.completion(job));
+        assert_eq!(waited["outcome"], "failed", "{waited:#}");
+        assert!(
+            waited["error_message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Instafy couldn't confirm this turn may save to the space"),
+            "{waited:#}"
+        );
+        assert_eq!(waited["error_message"], at_once["error_message"]);
+        assert!(space.calls().is_empty(), "nothing of Claude Code started");
+    });
+}
+
+/// A turn made ready twice, since its clone failed, says what its first refresh could not bring
+/// onto the saved version: the second refresh finds that kept already and names nothing.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_turn_made_ready_twice_says_what_its_first_refresh_did_not_save() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    on_a_worker_stack(async {
+        use std::os::unix::fs::PermissionsExt;
+        let space = Space::with_origin(&LATCH, Some(desktop_origin_with_a_remote())).await;
+        space.scenario("success");
+        let _origin = space.turn_folders_on().await;
+        // The origin the turn refreshes and saves through keeps a file aside once.
+        let first = Arc::new(AtomicBool::new(true));
+        let (origin, _serving) = serve(Router::new().fallback({
+            move || {
+                let keeps_aside = first.swap(false, Ordering::SeqCst);
+                async move {
+                    Json(if keeps_aside {
+                        json!({
+                            "conflictedPaths": ["plan.md"],
+                            "recoveryRef": "refs/instafy/recovery/o/x-conflict-1",
+                        })
+                    } else {
+                        json!({ "rev": "applied", "baseRev": "base" })
+                    })
+                }
+            }
+        }))
+        .await;
+        let endpoint = origin.as_str().trim_end_matches('/').to_string();
+        *space.stand_in.origin.lock() = endpoint.clone();
+        space
+            .executor
+            .set_local_origin_sync(Some(crate::origin::LocalOriginSync {
+                origin_id: space.stand_in.origin_id,
+                endpoint,
+                read_only_refresh: None,
+                working_state: None,
+            }));
+        let closed = space.folder.join("closed");
+        std::fs::create_dir_all(&closed).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let job = space.job();
+        space.handle(job.clone(), 0).await;
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let completion = space.completion(job.id);
+        assert_eq!(completion["outcome"], "succeeded", "{completion:#}");
+        assert_eq!(
+            space.requests_to("/lease/acquire").len(),
+            3,
+            "two refreshes and the save"
+        );
+        let steps = space.requests_to("/agent/message");
+        let notes: Vec<&Value> = steps
+            .iter()
+            .filter(|step| step["metadata"]["kind"] == "claude_code_save_not_saved")
+            .map(|step| &step["content"])
+            .collect();
+        assert_eq!(
+            notes,
+            [&json!(
+                "Not saved: plan.md (kept at refs/instafy/recovery/o/x-conflict-1)."
+            )]
+        );
+    });
+}
+
+/// A Stop that reaches a turn of a folder of its own at the check right before the spawn, after
+/// its folder began, leaves nothing behind: the folder, its record and its name go, however many
+/// such turns there are (11.23).
+#[cfg(target_os = "macos")]
+#[test]
+fn turns_stopped_before_the_spawn_leave_no_turn_folder() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    on_a_worker_stack(async {
+        let space = Space::new(&LATCH).await;
+        space.scenario("success");
+        let _origin = space.turn_folders_on().await;
+        // No heartbeat runs: only the check before the spawn hears of the Stop.
+        space.stand_in.stopped.store(true, Ordering::SeqCst);
+        let place = space
+            .root
+            .join("workspace")
+            .join(crate::jobs::turn_folder::PLACE)
+            .join(space.config.project_id.to_string());
+        let changed = || {
+            std::fs::metadata(&place)
+                .and_then(|place| place.modified())
+                .ok()
+        };
+        for _ in 0..10 {
+            let before = changed();
+            space.handle(space.job(), 0).await;
+            eventually("the turn's folder and record are gone", || {
+                std::fs::read_dir(&place).is_ok_and(|entries| entries.count() == 0)
+            })
+            .await;
+            assert_ne!(changed(), before, "a folder was made there");
+        }
+        assert!(
+            !space.calls().is_empty(),
+            "the probe ran, after the folder began"
+        );
+        assert!(space.print_calls().is_empty(), "claude never started");
+        assert!(space.requests_to("/agent/complete").is_empty());
+    });
+}
+
+/// A turn that may have a folder of its own shares the space's folder with the runtime's other
+/// Claude Code turns from its first step. While a turn runs in the space's folder, it brings
+/// nothing in there (no pre-turn refresh, scaffold or pages) and starts nothing of Claude Code.
+/// Once that turn ends, it goes on (11.23).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_turn_of_a_folder_of_its_own_refreshes_nothing_while_a_turn_runs_in_the_spaces_folder() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    on_a_worker_stack(async {
+        let space =
+            Arc::new(Space::with_origin(&LATCH, Some(desktop_origin_with_a_remote())).await);
+        space
+            .executor
+            .set_local_origin_sync(Some(crate::origin::LocalOriginSync {
+                origin_id: Uuid::new_v4(),
+                endpoint: space.stand_in.origin.lock().clone(),
+                read_only_refresh: None,
+                working_state: None,
+            }));
+        space.scenario("success");
+        let _origin = space.turn_folders_on().await;
+        // A turn that runs in the space's folder, alone there.
+        let turns = space.executor.processor().space_folder_turns();
+        let in_the_space_folder = turns.clone().write_owned().await;
+        // No heartbeat runs: only the check right before the spawn hears of the Stop, so the turn
+        // ends there once it goes on.
+        space.stand_in.stopped.store(true, Ordering::SeqCst);
+        let running = tokio::spawn({
+            let space = space.clone();
+            async move { space.handle(space.job(), 0).await }
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(
+            !running.is_finished(),
+            "the turn waits for the space's folder"
+        );
+        assert!(
+            space.requests_to("/lease/acquire").is_empty(),
+            "no pre-turn refresh"
+        );
+        assert!(space.origin_requests.lock().is_empty());
+        assert!(space.calls().is_empty(), "nothing of Claude Code started");
+        assert_eq!(space.turn_folders_made(), 0, "no turn folder");
+        drop(in_the_space_folder);
+        tokio::time::timeout(Duration::from_secs(60), running)
+            .await
+            .expect("the turn went on")
+            .unwrap();
+        assert_eq!(
+            space.requests_to("/lease/acquire").len(),
+            1,
+            "the pre-turn refresh ran"
+        );
+        assert!(!space.calls().is_empty(), "the probe ran");
+        assert!(space.print_calls().is_empty(), "claude never started");
+        assert!(space.requests_to("/agent/complete").is_empty());
+    });
+}
+
+/// A turn that waits for the space's folder ends at a Stop, as a Stop during the pre-flight ends
+/// it: at once, before it makes a folder of its own or starts anything of Claude Code, with no
+/// completion and no report (11.23).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_turn_stopped_while_it_waits_for_the_spaces_folder_ends_without_a_clone() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    on_a_worker_stack(async {
+        let space = Arc::new(Space::new(&LATCH).await);
+        space.scenario("success");
+        let _origin = space.turn_folders_on().await;
+        // A turn that runs in the space's folder, alone there, for as long as this test holds it.
+        let turns = space.executor.processor().space_folder_turns();
+        let in_the_space_folder = turns.clone().write_owned().await;
+        let job = space.job();
+        let running = tokio::spawn({
+            let space = space.clone();
+            async move { space.handle(job, 60).await }
+        });
+        eventually("the job's first heartbeat", || {
+            !space.requests_to("/agent/heartbeat").is_empty()
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(
+            space.requests_to("/.well-known/jwks.json").is_empty(),
+            "the turn waits before it verifies its workspace token"
+        );
+        // The person presses Stop: the next heartbeat hears of it.
+        space.stand_in.stopped.store(true, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(15), running)
+            .await
+            .expect("the turn ended at the Stop")
+            .unwrap();
+        assert!(
+            turns.try_read().is_err(),
+            "the other turn still runs in the space's folder"
+        );
+        drop(in_the_space_folder);
+        assert!(space.requests_to("/agent/complete").is_empty());
+        assert!(space.requests_to("/agent/stopped").is_empty());
+        assert!(space.calls().is_empty(), "not even a probe");
+        assert_eq!(space.turn_folders_made(), 0, "no turn folder");
+    });
+}
+
+/// A turn without a folder of its own has the space's folder to itself from its first step: while
+/// a turn of a folder of its own shares it, the turn waits and starts nothing, not even the probe,
+/// and once that turn ends, it runs and saves (11.23).
+#[test]
+fn a_turn_without_a_folder_of_its_own_waits_while_turns_of_folders_of_their_own_run() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    on_a_worker_stack(async {
+        let space = Arc::new(Space::new(&LATCH).await);
+        space.scenario("success");
+        // A turn of a folder of its own, still running.
+        let turns = space.executor.processor().space_folder_turns();
+        let another_turn = turns.clone().read_owned().await;
+        let job = space.job();
+        let running = tokio::spawn({
+            let space = space.clone();
+            let job = job.clone();
+            async move { space.handle(job, 0).await }
+        });
+        eventually("the turn waits for the space's folder", || {
+            turns.try_read().is_err()
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(space.calls().is_empty(), "nothing of Claude Code started");
+        assert!(
+            space.requests_to("/.well-known/jwks.json").is_empty(),
+            "the turn waits before it verifies its workspace token"
+        );
+        drop(another_turn);
+        tokio::time::timeout(Duration::from_secs(60), running)
+            .await
+            .expect("the turn ran")
+            .unwrap();
+        let completion = space.completion(job.id);
+        assert_eq!(completion["outcome"], "succeeded", "{completion:#}");
+        assert_eq!(
+            space.read("README.md").as_deref(),
+            Some("# Demo, renamed\n")
+        );
+    });
+}
+
+/// The runtime's shutdown ends a turn that waits for the space's folder at once, and the turn
+/// reports nothing, as when the shutdown ends a running turn (11.23).
+#[test]
+fn a_turn_that_waits_for_the_spaces_folder_ends_at_the_shutdown() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    on_a_worker_stack(async {
+        let space = Arc::new(Space::new(&LATCH).await);
+        let shutdown = ShutdownSignal::new();
+        space
+            .executor
+            .processor()
+            .set_shutdown_signal(shutdown.clone());
+        space.scenario("success");
+        // A turn of a folder of its own, still running.
+        let turns = space.executor.processor().space_folder_turns();
+        let another_turn = turns.clone().read_owned().await;
+        let running = tokio::spawn({
+            let space = space.clone();
+            async move { space.handle(space.job(), 0).await }
+        });
+        eventually("the turn waits for the space's folder", || {
+            turns.try_read().is_err()
+        })
+        .await;
+        shutdown.cancel();
+        tokio::time::timeout(Duration::from_secs(15), running)
+            .await
+            .expect("the turn ended at the shutdown")
+            .unwrap();
+        assert!(
+            turns.try_read().is_ok(),
+            "the turn no longer waits for the space's folder"
+        );
+        drop(another_turn);
+        assert!(space.requests_to("/agent/complete").is_empty());
+        assert!(space.requests_to("/agent/stopped").is_empty());
+        assert!(space.calls().is_empty(), "not even a probe");
+    });
+}
+
+/// A clone refused for want of permission keeps the runtime to one turn at a time: it no longer
+/// attests `turnsAtOnce`, so the controller holds further turns rather than lease turns that
+/// could only wait on this computer. The next clone that is made attests turns at once again
+/// (11.23).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_refused_clone_takes_turns_one_at_a_time_until_a_clone_is_made() {
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    on_a_worker_stack(async {
+        use std::os::unix::fs::PermissionsExt;
+        let at_once = runtime_contracts::claude_code_lane::MAX_TURNS_AT_ONCE;
+        let space = Space::new(&LATCH).await;
+        space.scenario("success");
+        let _origin = space.turn_folders_on().await;
+        let processor = space.executor.processor();
+        assert_eq!(processor.turns_at_once(), at_once);
+        // As the executor says it on the lane once the runtime's own origin runs.
+        space.lane.set_turns_at_once(processor.turns_at_once());
+
+        let closed = space.folder.join("fixtures/closed");
+        std::fs::create_dir_all(&closed).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let job = space.job();
+        space.handle(job.clone(), 0).await;
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let completion = space.completion(job.id);
+        assert_eq!(completion["outcome"], "succeeded", "{completion:#}");
+        assert_eq!(processor.turns_at_once(), 1);
+        let capability = space
+            .lane
+            .capability()
+            .expect("the turn's probe published it");
+        assert!(capability.get("turnsAtOnce").is_none(), "{capability:#}");
+
+        // Once the entry can be read, the next turn's clone is made. That turn stops right before
+        // the spawn: no heartbeat runs, so only the check there hears of the Stop.
+        space.stand_in.stopped.store(true, Ordering::SeqCst);
+        space.handle(space.job(), 0).await;
+        assert_eq!(processor.turns_at_once(), at_once);
+        let capability = space.lane.capability().expect("published");
+        assert_eq!(capability["turnsAtOnce"], json!(at_once), "{capability:#}");
+    });
+}
+
 /// The refusals before spawning: a job the job loop refuses runs nothing at all (no heartbeat,
 /// no secrets, no probe), and one the turn refuses starts no `claude -p`.
 #[test]
@@ -1556,6 +2359,12 @@ fn a_refused_turn_starts_no_claude() {
             json!({ "mode": "coordination_required" });
         let mut command = space.job();
         command.payload["prompt_text"] = json!("/terminal ls");
+        // A lease names the login it took; one that names none, or a login not set up on this
+        // computer, runs nothing (11.19).
+        let mut no_login = space.job();
+        no_login.claude_code_login_id = None;
+        let mut another_login = space.job();
+        another_login.claude_code_login_id = Some(Uuid::new_v4());
         for job in [
             &someone_else,
             &unknown,
@@ -1567,6 +2376,8 @@ fn a_refused_turn_starts_no_claude() {
             &owned,
             &coordination,
             &command,
+            &no_login,
+            &another_login,
         ] {
             space.handle(job.clone(), 60).await;
             let completion = space.completion(job.id);
@@ -1619,7 +2430,25 @@ fn a_refused_turn_starts_no_claude() {
         );
         std::fs::rename(space.folder.join("git-away"), space.folder.join(".git")).unwrap();
 
-        // The per-turn probe decides: a `claude` that is too old now fails the turn.
+        // The per-turn probe decides. A login whose folder others can now change fails the turn
+        // as `binary_unsafe`, and only that login is not ready (11.19), after the startup probe
+        // found both ready.
+        assert!(space.lane.probe_and_publish_all().await);
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(space.work_folder(), std::fs::Permissions::from_mode(0o770))
+            .unwrap();
+        let unsafe_folder = space.job_on(WORK);
+        space.handle(unsafe_folder.clone(), 0).await;
+        assert_eq!(
+            failure_code(&space.completion(unsafe_folder.id)),
+            Some("binary_unsafe")
+        );
+        let capability = space.lane.capability().unwrap();
+        assert_eq!(capability["logins"][WORK]["reason"], "binary_unsafe");
+        assert_eq!(capability["logins"][USUAL]["ready"], true);
+        std::fs::set_permissions(space.work_folder(), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        // A `claude` that is too old now fails the turn.
         space.set("FAKE_CLAUDE_VERSION", "old");
         let outdated = space.job();
         space.handle(outdated.clone(), 0).await;
@@ -1726,7 +2555,8 @@ fn a_probe_that_changes_the_capability_registers_again() {
         let space = Space::new(&LATCH).await;
         space.answer_registrations();
         // Registered as ready: the startup probe.
-        assert!(space.lane.probe_and_publish().await.readiness.is_ready());
+        assert!(space.lane.probe_and_publish_all().await);
+        assert_eq!(space.lane.capability(), Some(capability(None)));
         let mut registration = space.registration.clone();
         registration.agent_token_expires_at =
             Some((chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339());
@@ -1737,7 +2567,7 @@ fn a_probe_that_changes_the_capability_registers_again() {
 
         // A turn's probe disagrees: Claude Code was replaced by an older one.
         space.set("FAKE_CLAUDE_VERSION", "old");
-        let probe = space.lane.probe_and_publish().await;
+        let probe = space.lane.probe_and_publish(login(WORK)).await;
         assert!(probe.capability_changed);
         tokio::time::timeout(Duration::from_secs(30), renewed.changed())
             .await
@@ -1745,7 +2575,7 @@ fn a_probe_that_changes_the_capability_registers_again() {
             .unwrap();
         assert_eq!(
             space.registered_capability(),
-            json!({ "version": 1, "ready": false, "reason": "unsupported_version" })
+            capability(Some("unsupported_version"))
         );
         assert_eq!(
             space.requests_to("/runtime/register").last().unwrap()["capabilities"]["agent"],
@@ -1763,9 +2593,7 @@ fn a_probe_that_changes_the_capability_registers_again() {
             .await
             .expect("registered again")
             .unwrap();
-        let capability = space.registered_capability();
-        assert_eq!(capability["ready"], true, "{capability}");
-        assert_eq!(capability["cli"], "2.1.325");
+        assert_eq!(space.registered_capability(), capability(None));
         reprobe.abort();
         renewal.abort().await;
         assert_eq!(space.requests_to("/runtime/register").len(), 2);
@@ -1783,10 +2611,10 @@ fn a_capability_published_before_the_renewal_task_starts_registers_again() {
     on_a_worker_stack(async {
         let space = Space::new(&LATCH).await;
         space.answer_registrations();
-        let not_ready = json!({ "version": 1, "ready": false, "reason": "unsupported_version" });
+        let not_ready = capability(Some("unsupported_version"));
 
         // A cycle registers as ready.
-        assert!(space.lane.probe_and_publish().await.readiness.is_ready());
+        assert!(space.lane.probe_and_publish_all().await);
         let ready = space.lane.capability().expect("published");
         let registered = Registered::register(&space.client, &space.config, Some(space.lane))
             .await
@@ -1796,7 +2624,7 @@ fn a_capability_published_before_the_renewal_task_starts_registers_again() {
 
         // While it starts its origin and tunnel, a probe finds an older Claude Code.
         space.set("FAKE_CLAUDE_VERSION", "old");
-        assert!(space.lane.probe_and_publish().await.capability_changed);
+        assert!(space.lane.probe_and_publish_all().await);
         let (renewal, mut renewed) = space.renewal_task(registered);
         tokio::time::timeout(Duration::from_secs(30), renewed.changed())
             .await
@@ -1809,7 +2637,7 @@ fn a_capability_published_before_the_renewal_task_starts_registers_again() {
 
         // The next cycle adopts that renewal; before its task starts, the person updates Claude Code.
         space.set("FAKE_CLAUDE_VERSION", "supported");
-        assert!(space.lane.probe_and_publish().await.capability_changed);
+        assert!(space.lane.probe_and_publish_all().await);
         let (renewal, mut renewed) = space.renewal_task(adopted);
         tokio::time::timeout(Duration::from_secs(30), renewed.changed())
             .await

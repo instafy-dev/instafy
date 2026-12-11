@@ -152,7 +152,7 @@ pub fn file_holds_claude_token(path: &Path) -> io::Result<bool> {
 }
 
 #[cfg(unix)]
-fn open_without_following(path: &Path) -> io::Result<File> {
+pub(crate) fn open_without_following(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .read(true)
@@ -161,7 +161,7 @@ fn open_without_following(path: &Path) -> io::Result<File> {
 }
 
 #[cfg(not(unix))]
-fn open_without_following(path: &Path) -> io::Result<File> {
+pub(crate) fn open_without_following(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 

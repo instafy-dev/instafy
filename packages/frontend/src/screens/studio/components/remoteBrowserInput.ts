@@ -48,8 +48,12 @@ export type RemoteBrowserVirtualInputMessage = Extract<
 
 const REMOTE_BROWSER_VIRTUAL_INPUT_EVENT = "instafy:remote-browser-virtual-input";
 const TOUCH_SCROLL_THRESHOLD_PX = 8;
+// How soon and how near a mouse press must follow the last one to count as
+// the same double or triple click, as an operating system counts them.
+const MULTI_CLICK_INTERVAL_MS = 500;
+const MULTI_CLICK_DISTANCE_PX = 5;
 
-export function remoteBrowserKeyDownText(key: string, modifiers = 0, altGraph = false): string {
+export function remoteBrowserKeyDownText(key: string, modifiers = 0, composed = false): string {
   // CDP modifiers: Alt=1, Control=2, Meta=4, Shift=8. Shift changes the
   // character supplied by the keyboard; ordinary shortcuts must not type.
   const shortcutModifiers = modifiers & 7;
@@ -58,9 +62,23 @@ export function remoteBrowserKeyDownText(key: string, modifiers = 0, altGraph = 
     // and software keyboards need the carriage return for submit/newline.
     return shortcutModifiers === 0 ? "\r" : "";
   }
-  return key.length === 1 && !(modifiers & 4) && (altGraph || shortcutModifiers === 0)
+  return key.length === 1 && !(modifiers & 4) && (composed || shortcutModifiers === 0)
     ? key
     : "";
+}
+
+/**
+ * How Alt composed this key's character, when it did and is not making a
+ * shortcut of it. "option" is Option on a Mac, an iPad or an iPhone, where a
+ * Swedish keyboard types "@" as Option+2 and a German one as Option+L, and
+ * which Chromium and WebKit report as a plain Alt. "altgr" is AltGr on
+ * Windows and Linux.
+ */
+function altComposition(event: KeyboardEvent): "option" | "altgr" | null {
+  if (/Mac|iPhone|iPad|iPod/i.test(navigator.platform)) {
+    return event.altKey && !event.ctrlKey && !event.metaKey ? "option" : null;
+  }
+  return event.getModifierState("AltGraph") ? "altgr" : null;
 }
 
 /**
@@ -131,6 +149,14 @@ export function attachRemoteBrowserInput(
   let pendingPointerMove: PointerEvent | null = null;
   let pressedPointerId: number | null = null;
   let pressedButton: RemoteBrowserMouseButton = "none";
+  let pressedClickCount = 1;
+  let lastPress: {
+    button: RemoteBrowserMouseButton;
+    time: number;
+    clientX: number;
+    clientY: number;
+    clickCount: number;
+  } | null = null;
   let lastRemotePoint: { x: number; y: number } | null = null;
   let touchGesture: RemoteBrowserTouchGesture | null = null;
   let pendingBeforeInputText: string | null = null;
@@ -195,6 +221,33 @@ export function attachRemoteBrowserInput(
       : null;
   };
 
+  // A pointer event carries no click count: its `detail` is always 0. So the
+  // lane counts a mouse's presses itself, and the remote page gets the double
+  // click that selects a word and the triple click that selects a paragraph.
+  // A touch tap stays one click.
+  const countPress = (event: PointerEvent, button: RemoteBrowserMouseButton): number => {
+    if (event.pointerType === "touch") {
+      return 1;
+    }
+    const previous = lastPress;
+    const clickCount =
+      previous !== null &&
+      previous.button === button &&
+      event.timeStamp - previous.time <= MULTI_CLICK_INTERVAL_MS &&
+      Math.abs(event.clientX - previous.clientX) <= MULTI_CLICK_DISTANCE_PX &&
+      Math.abs(event.clientY - previous.clientY) <= MULTI_CLICK_DISTANCE_PX
+        ? Math.min(previous.clickCount + 1, 3)
+        : 1;
+    lastPress = {
+      button,
+      time: event.timeStamp,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      clickCount,
+    };
+    return clickCount;
+  };
+
   const sendPointer = (
     event: PointerEvent,
     kind: "mousePressed" | "mouseReleased" | "mouseMoved",
@@ -209,14 +262,19 @@ export function attachRemoteBrowserInput(
       return false;
     }
     lastRemotePoint = point;
+    const button = buttonOverride ?? cdpScreencastMouseButton(event.button);
+    if (kind === "mousePressed") {
+      pressedClickCount = countPress(event, button);
+    }
     send({
       type: "mouse",
       kind,
       ...point,
-      button: buttonOverride ?? cdpScreencastMouseButton(event.button),
+      button,
       buttons: Math.min(Math.max(buttonsOverride ?? event.buttons, 0), 31),
       modifiers: cdpScreencastModifiers(event),
-      clickCount: Math.min(Math.max(event.detail || 1, 1), 3),
+      // A release ends the press it follows, so it carries that press's count.
+      clickCount: kind === "mouseMoved" ? 1 : pressedClickCount,
     });
     return true;
   };
@@ -232,7 +290,7 @@ export function attachRemoteBrowserInput(
       button: pressedButton,
       buttons: 0,
       modifiers: cdpScreencastModifiers(event),
-      clickCount: Math.min(Math.max(event.detail || 1, 1), 3),
+      clickCount: pressedClickCount,
     });
     return true;
   };
@@ -307,6 +365,7 @@ export function attachRemoteBrowserInput(
     }
     pressedPointerId = null;
     pressedButton = "none";
+    pressedClickCount = 1;
     lastRemotePoint = null;
     if (element.hasPointerCapture?.(event.pointerId)) {
       element.releasePointerCapture?.(event.pointerId);
@@ -327,6 +386,7 @@ export function attachRemoteBrowserInput(
       }
       pressedPointerId = null;
       pressedButton = "none";
+      pressedClickCount = 1;
       lastRemotePoint = null;
     }
   };
@@ -400,12 +460,31 @@ export function attachRemoteBrowserInput(
     });
     event.preventDefault();
   };
+  const keyTextAndModifiers = (event: KeyboardEvent) => {
+    const modifiers = cdpScreencastModifiers(event);
+    const composition = altComposition(event);
+    const text = remoteBrowserKeyDownText(event.key, modifiers, composition !== null);
+    if (!text || composition === null) {
+      return { text, modifiers };
+    }
+    if (composition === "altgr") {
+      // Windows reports AltGr as Control+Alt, and the remote browser, on
+      // Linux, types nothing while Control is held. Its own AltGr holds
+      // neither, so the character goes alone.
+      return { text, modifiers: modifiers & ~3 };
+    }
+    // An ASCII character on Option ("@", "[", "|") is one its layout types no
+    // other way, so it goes alone: the remote page takes Alt and a digit or a
+    // letter for a shortcut. Any other one (Option+Z is "Ω" on a US keyboard)
+    // keeps Alt, so the page still gets Alt+Z, and types the character when it
+    // has no use for the shortcut, as a page on the Mac itself would.
+    return { text, modifiers: text.charCodeAt(0) < 0x80 ? modifiers & ~1 : modifiers };
+  };
   const onKeyDown = (event: KeyboardEvent) => {
     if (!enabled() || event.isComposing || event.key === "Process") {
       return;
     }
-    const modifiers = cdpScreencastModifiers(event);
-    const text = remoteBrowserKeyDownText(event.key, modifiers, event.getModifierState("AltGraph"));
+    const { text, modifiers } = keyTextAndModifiers(event);
     send({
       type: "key",
       kind: text ? "keyDown" : "rawKeyDown",
@@ -436,7 +515,7 @@ export function attachRemoteBrowserInput(
       key: event.key.slice(0, 128),
       code: event.code.slice(0, 128),
       text: "",
-      modifiers: cdpScreencastModifiers(event),
+      modifiers: keyTextAndModifiers(event).modifiers,
       autoRepeat: false,
       ...(keyCode(event) === undefined
         ? {}

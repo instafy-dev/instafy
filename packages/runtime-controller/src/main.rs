@@ -31,6 +31,7 @@ mod change_undone;
 mod chat_activity;
 mod chat_attachments;
 mod claude_code_lane;
+mod claude_code_logins;
 mod claude_material;
 mod config;
 mod connection_limit;
@@ -39,6 +40,7 @@ mod conversation_stop;
 mod conversations;
 mod cors;
 mod credential_keys;
+mod credential_labels;
 mod credential_rotation;
 mod credentials;
 mod credits;
@@ -62,6 +64,7 @@ mod jwks;
 mod managed_web_search;
 mod message_search;
 mod message_stashes;
+mod message_turns;
 mod model_defaults;
 mod multi_agent_plan;
 mod multi_agent_settings;
@@ -93,6 +96,7 @@ mod runtime;
 mod secrets;
 mod send_intents;
 mod send_queue;
+mod sign_in_room;
 mod site_intent;
 mod skills_discovery;
 mod speech_proxy;
@@ -147,9 +151,9 @@ mod tests_provider_request_lifecycle;
 #[cfg(test)]
 mod tests_provider_space;
 #[cfg(test)]
-mod tests_runtime_stop_fence;
+mod tests_round_trips;
 #[cfg(test)]
-mod tests_send_round_trips;
+mod tests_runtime_stop_fence;
 #[cfg(test)]
 mod tests_stopped_turn_report;
 #[cfg(test)]
@@ -574,6 +578,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(agent::router())
         .merge(agent_contexts::router())
         .merge(ai_agents::router())
+        .merge(claude_code_logins::router())
         .merge(origins::router())
         .merge(speech_proxy::router())
         .merge(credits::router())

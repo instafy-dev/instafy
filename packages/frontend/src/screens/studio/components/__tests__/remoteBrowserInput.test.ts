@@ -19,8 +19,77 @@ function touchPointerEvent(
   return event as unknown as PointerEvent;
 }
 
+/** A mouse's pointer event at `timeStamp`, with the `detail` of 0 every pointer event has. */
+function mousePointerEvent(type: string, timeStamp: number, options: MouseEventInit): PointerEvent {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...options });
+  Object.defineProperty(event, "timeStamp", { configurable: true, value: timeStamp });
+  return event as unknown as PointerEvent;
+}
+
+/**
+ * A Shared Browser surface under one mouse, which can be switched off, and
+ * what it sent since the last look, as `kind:clickCount`.
+ */
+function mouseClickSurface() {
+  const element = document.createElement("canvas");
+  element.tabIndex = 0;
+  element.getBoundingClientRect = () =>
+    ({ left: 10, top: 20, width: 400, height: 400 }) as DOMRect;
+  setRemoteBrowserSurfaceContentSize(element, 1280, 720);
+  document.body.append(element);
+  const send = vi.fn();
+  let active = true;
+  const binding = attachRemoteBrowserInput(element, {
+    enabled: () => active,
+    getViewport: () => ({
+      width: 1280,
+      height: 720,
+      dpr: 1,
+      deviceWidth: 1280,
+      deviceHeight: 720,
+    }),
+    send,
+  });
+  const dispatch = (type: string, time: number, buttons: number, options: MouseEventInit) => {
+    const event = mousePointerEvent(type, time, {
+      button: 0,
+      buttons,
+      clientX: 210,
+      clientY: 220,
+      ...options,
+    });
+    Object.defineProperty(event, "pointerId", { configurable: true, value: 1 });
+    element.dispatchEvent(event);
+  };
+  const press = (time: number, options: MouseEventInit = {}) =>
+    dispatch("pointerdown", time, 1, options);
+  const release = (time: number, options: MouseEventInit = {}) =>
+    dispatch("pointerup", time, 0, options);
+  return {
+    press,
+    release,
+    move: (time: number, options: MouseEventInit = {}) => dispatch("pointermove", time, 1, options),
+    cancel: (time: number, options: MouseEventInit = {}) =>
+      dispatch("pointercancel", time, 0, options),
+    click: (time: number, options: MouseEventInit = {}) => {
+      press(time, options);
+      release(time + 60, options);
+    },
+    setActive: (next: boolean) => {
+      active = next;
+    },
+    sent: () => {
+      const messages = send.mock.calls.map(([message]) => `${message.kind}:${message.clickCount}`);
+      send.mockClear();
+      return messages;
+    },
+    dispose: () => binding.dispose(),
+  };
+}
+
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   document.body.innerHTML = "";
 });
 
@@ -342,7 +411,60 @@ describe("attachRemoteBrowserInput", () => {
         key: "@",
         code: "Digit2",
         text: "@",
+        // Windows reports AltGr as Control+Alt, and a Linux browser types
+        // nothing while Control is held: the character goes alone.
+        modifiers: 0,
       }),
+    );
+    binding.dispose();
+  });
+
+  it.each<{ label: string; init: KeyboardEventInit; modifiers: number }>([
+    { label: "Option+2 (a Swedish @)", init: { key: "@", code: "Digit2", altKey: true }, modifiers: 0 },
+    { label: "Option+L (a German @)", init: { key: "@", code: "KeyL", altKey: true }, modifiers: 0 },
+    {
+      label: "Shift+Option+7 (a Swedish backslash)",
+      init: { key: "\\", code: "Digit7", altKey: true, shiftKey: true },
+      modifiers: 8,
+    },
+    // Not ASCII: Alt stays, so the remote page can still take Alt+Z.
+    { label: "Option+Z (a US Ω)", init: { key: "Ω", code: "KeyZ", altKey: true }, modifiers: 1 },
+  ])("types the character a Mac keyboard composes with $label", ({ init, modifiers }) => {
+    vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
+    const element = document.createElement("canvas");
+    const send = vi.fn();
+    const binding = attachRemoteBrowserInput(element, { getViewport: () => null, send });
+
+    element.dispatchEvent(new KeyboardEvent("keydown", { ...init, keyCode: 50, cancelable: true }));
+    element.dispatchEvent(new KeyboardEvent("keyup", { ...init, keyCode: 50, cancelable: true }));
+
+    expect(send.mock.calls.map(([message]) => message)).toEqual([
+      {
+        type: "key", kind: "keyDown", key: init.key, code: init.code,
+        text: init.key, modifiers, autoRepeat: false, windowsVirtualKeyCode: 50, nativeVirtualKeyCode: 50,
+      },
+      {
+        type: "key", kind: "keyUp", key: init.key, code: init.code,
+        text: "", modifiers, autoRepeat: false, windowsVirtualKeyCode: 50, nativeVirtualKeyCode: 50,
+      },
+    ]);
+    binding.dispose();
+  });
+
+  it.each<{ label: string; init: KeyboardEventInit; modifiers: number }>([
+    { label: "Control+Option+x", init: { key: "≈", code: "KeyX", altKey: true, ctrlKey: true }, modifiers: 3 },
+    { label: "Command+Option+x", init: { key: "≈", code: "KeyX", altKey: true, metaKey: true }, modifiers: 5 },
+    { label: "Option+ArrowLeft", init: { key: "ArrowLeft", code: "ArrowLeft", altKey: true }, modifiers: 1 },
+  ])("keeps $label a shortcut on a Mac", ({ init, modifiers }) => {
+    vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
+    const element = document.createElement("canvas");
+    const send = vi.fn();
+    const binding = attachRemoteBrowserInput(element, { getViewport: () => null, send });
+
+    element.dispatchEvent(new KeyboardEvent("keydown", { ...init, cancelable: true }));
+
+    expect(send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: "rawKeyDown", key: init.key, text: "", modifiers }),
     );
     binding.dispose();
   });
@@ -603,6 +725,223 @@ describe("attachRemoteBrowserInput", () => {
     expect(gutterMove.defaultPrevented).toBe(true);
     expect(send).not.toHaveBeenCalled();
     binding.dispose();
+  });
+
+  it("counts a mouse's presses, so a double click and a triple click reach the remote page", () => {
+    const element = document.createElement("canvas");
+    element.tabIndex = 0;
+    element.getBoundingClientRect = () =>
+      ({ left: 10, top: 20, width: 400, height: 400 }) as DOMRect;
+    setRemoteBrowserSurfaceContentSize(element, 1280, 720);
+    document.body.append(element);
+    const send = vi.fn();
+    const binding = attachRemoteBrowserInput(element, {
+      getViewport: () => ({
+        width: 1280,
+        height: 720,
+        dpr: 1,
+        deviceWidth: 1280,
+        deviceHeight: 720,
+      }),
+      send,
+    });
+    const press = (time: number, options: MouseEventInit = {}) =>
+      element.dispatchEvent(
+        mousePointerEvent("pointerdown", time, {
+          button: 0,
+          buttons: 1,
+          clientX: 210,
+          clientY: 220,
+          ...options,
+        }),
+      );
+    const release = (time: number, options: MouseEventInit = {}) =>
+      element.dispatchEvent(
+        mousePointerEvent("pointerup", time, {
+          button: 0,
+          buttons: 0,
+          clientX: 210,
+          clientY: 220,
+          ...options,
+        }),
+      );
+    const click = (time: number, options: MouseEventInit = {}) => {
+      press(time, options);
+      release(time + 60, options);
+    };
+    const sentClicks = () => {
+      const clicks = send.mock.calls.map(([message]) => `${message.kind}:${message.clickCount}`);
+      send.mockClear();
+      return clicks;
+    };
+
+    // The same button again, soon and near: a double click, then a triple
+    // click, which is as far as the count goes.
+    click(1_000);
+    click(1_300);
+    click(1_600);
+    click(1_900);
+    expect(sentClicks()).toEqual([
+      "mousePressed:1",
+      "mouseReleased:1",
+      "mousePressed:2",
+      "mouseReleased:2",
+      "mousePressed:3",
+      "mouseReleased:3",
+      "mousePressed:3",
+      "mouseReleased:3",
+    ]);
+
+    // A pause, a move away and another button each start over.
+    click(5_000);
+    click(5_501);
+    click(5_600, { clientX: 230 });
+    click(5_700, { clientX: 230, button: 2 });
+    click(5_800, { clientX: 232, button: 2 });
+    expect(sentClicks()).toEqual([
+      "mousePressed:1",
+      "mouseReleased:1",
+      "mousePressed:1",
+      "mouseReleased:1",
+      "mousePressed:1",
+      "mouseReleased:1",
+      "mousePressed:1",
+      "mouseReleased:1",
+      "mousePressed:2",
+      "mouseReleased:2",
+    ]);
+
+    // A double click whose release lands in the gutter still ends as one, at
+    // the press's own point.
+    click(9_000);
+    press(9_200);
+    release(9_300, { clientY: 60 });
+    expect(send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: "mouseReleased", x: 640, y: 360, clickCount: 2 }),
+    );
+    expect(sentClicks()).toEqual([
+      "mousePressed:1",
+      "mouseReleased:1",
+      "mousePressed:2",
+      "mouseReleased:2",
+    ]);
+
+    // A touch tap is one click, however soon the next one follows.
+    for (const pointerId of [1, 2]) {
+      for (const type of ["pointerdown", "pointerup"]) {
+        element.dispatchEvent(
+          touchPointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            clientX: 210,
+            clientY: 220,
+            pointerId,
+          }),
+        );
+      }
+    }
+    expect(sentClicks()).toEqual([
+      "mousePressed:1",
+      "mouseReleased:1",
+      "mousePressed:1",
+      "mouseReleased:1",
+    ]);
+    binding.dispose();
+  });
+
+  it("starts a click over when a press is more than 5 px away, up, down or sideways, or more than 500 ms later", () => {
+    const surface = mouseClickSurface();
+    const pressCounts = () =>
+      surface
+        .sent()
+        .filter((message) => message.startsWith("mousePressed:"))
+        .map((message) => message.slice("mousePressed:".length));
+
+    // Only the height differs, by more than the distance: two single clicks.
+    surface.click(1_000);
+    surface.click(1_200, { clientY: 226 });
+    surface.click(3_000);
+    surface.click(3_200, { clientY: 214 });
+    expect(pressCounts()).toEqual(["1", "1", "1", "1"]);
+
+    // At the distance itself it is still the same click, in both directions,
+    // and one pixel further it is not.
+    surface.click(5_000);
+    surface.click(5_200, { clientY: 225 });
+    surface.click(7_000);
+    surface.click(7_200, { clientX: 215 });
+    surface.click(9_000);
+    surface.click(9_200, { clientX: 216 });
+    expect(pressCounts()).toEqual(["1", "2", "1", "2", "1", "1"]);
+
+    // The same for the time between two presses.
+    surface.click(11_000);
+    surface.click(11_500);
+    surface.click(13_000);
+    surface.click(13_501);
+    expect(pressCounts()).toEqual(["1", "2", "1", "1"]);
+    surface.dispose();
+  });
+
+  it("sends a move between a double click's press and its release as one click", () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    const surface = mouseClickSurface();
+
+    surface.click(1_000);
+    surface.press(1_200);
+    surface.move(1_230, { clientX: 212 });
+    expect(frames).toHaveLength(1);
+    frames.splice(0).forEach((frame) => frame(0));
+    surface.release(1_260, { clientX: 212 });
+
+    expect(surface.sent()).toEqual([
+      "mousePressed:1",
+      "mouseReleased:1",
+      "mousePressed:2",
+      "mouseMoved:1",
+      "mouseReleased:2",
+    ]);
+    surface.dispose();
+  });
+
+  it("ends a double click's count with its press, by a release and by a cancel", () => {
+    const surface = mouseClickSurface();
+    // A press the surface does not take while it is off counts nothing, so
+    // the release after it shows what the last press left behind.
+    const releaseWithoutPress = (time: number) => {
+      surface.setActive(false);
+      surface.press(time);
+      surface.setActive(true);
+      surface.release(time + 60);
+    };
+
+    surface.click(1_000);
+    surface.click(1_200);
+    releaseWithoutPress(1_400);
+    expect(surface.sent()).toEqual([
+      "mousePressed:1",
+      "mouseReleased:1",
+      "mousePressed:2",
+      "mouseReleased:2",
+      "mouseReleased:1",
+    ]);
+
+    surface.click(5_000);
+    surface.press(5_200);
+    surface.cancel(5_230);
+    releaseWithoutPress(5_400);
+    expect(surface.sent()).toEqual([
+      "mousePressed:1",
+      "mouseReleased:1",
+      "mousePressed:2",
+      "mouseReleased:2",
+      "mouseReleased:1",
+    ]);
+    surface.dispose();
   });
 
   it("rejects mouse, wheel, and touch input in aspect-fit gutters", () => {

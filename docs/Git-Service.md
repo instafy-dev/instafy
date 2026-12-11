@@ -221,7 +221,7 @@ Studio picks how the Files editor saves from the space's default origin (the con
 
 ### Embedded repositories and protected checkpoints
 
-A model turn may edit a repository nested inside the canonical workspace. The model-facing job token must not mint origin write tokens or run `instafy git sync`. After the turn, the trusted runtime hands changed path descriptors to the protected checkpoint. The origin temporarily excludes nested `.git` metadata while staging those paths, restores it on every success/error path, then commits and pushes through the normal canonical credentials.
+A model turn may edit a repository nested inside the canonical workspace. The model-facing job token must not mint origin write tokens or run `instafy git sync`. After the turn, the trusted runtime hands changed path descriptors to the protected checkpoint. The origin temporarily excludes nested `.git` metadata while staging those paths, restores it on every success/error path, then commits and pushes through the normal canonical credentials. It stages a path inside a nested repository even when nothing of that repository was saved before, though `git status` lists only the repository's folder until then.
 
 Which paths the checkpoint receives:
 

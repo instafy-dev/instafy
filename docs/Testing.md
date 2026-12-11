@@ -395,6 +395,13 @@ unrelated package does not refresh every vulnerable base package. Bookworm
 services enforce the PCRE2 and Perl-base floors; Trixie services additionally
 enforce gzip and SQLite floors. `node --test scripts/check-production-image-inputs.test.mjs`
 checks every Debian publisher cell plus the standalone speech-host image.
+The Alpine provider-service image installs musl, zlib, OpenSSL and the Docker CLI
+toolchain at minimum versions (`"name>=${*_MIN_VERSION}"`), never exact pins:
+Alpine drops a package's previous `-rN` build from its index when it rebuilds
+the package, so an exact pin stops resolving and fails every publish. The same
+test requires a floor for every package that stage installs, rejects exact and
+fuzzy pins, and holds each floor at the last known-fixed version, so lowering
+one fails too.
 These source checks do not replace the unchanged scan-before-publication gate.
 
 Self-hosted amd64 image cells select the digest-pinned **amd64** BuildKit
@@ -622,7 +629,9 @@ coverage and aggregate regressions; these are not live workload qualification.
 five-minute aggregates. The first requires all five compile-check children;
 the second requires all six test children. Each child is independent, uses
 the same exact event commit and recursive submodules, and has a 30-minute
-limit. Missing, skipped, cancelled or failed children fail the corresponding
+limit, except `Rust test runtime agent`, which has 45 minutes: its setup,
+code-mode host build and 17 to 21 minute suite take 24 to 30 minutes.
+Missing, skipped, cancelled or failed children fail the corresponding
 aggregate. Aggregates have no repository permissions or checkout and are
 scheduled only after their children finish; they do not hold a worker while
 waiting for other workers. Only the canceled-main exception above skips them;
@@ -705,17 +714,22 @@ broker workspace and, like the check children, needs no pnpm install or hosted
 disk cleanup.
 Stable native Rust and debug-info settings are unchanged. Each child has its
 own target directory; Cargo caches are partitioned by job, operating system,
-CPU architecture and the exact workspace Cargo lockfiles, with no cross-arch
-or old-lock fallback. Self-hosted Rust compile/test children restore these caches
+CPU architecture, the exact workspace Cargo lockfiles and the installed
+compiler, with no cross-arch, old-lock or other-compiler fallback.
+Self-hosted Rust compile/test children restore these caches
 with the pinned restore-only action; they do not upload caches in a post-job step.
 This keeps an optional large cache save from exhausting the job after its Cargo
 checks pass. A cache miss still runs every command cold and must fit the same
-30-minute limit. GitHub-hosted children save only from `refs/heads/main` (pushes
+job limit. GitHub-hosted children save only from `refs/heads/main` (pushes
 and manual dispatches); pull requests and other refs use the restore-only step
 and read main's entries, because PR-scoped entries would use the shared cache
 budget yet serve only that PR. Keys include every `packages/*/Cargo.lock` with
 no fallback, so a pull request that changes a lockfile compiles cold on each push
-until it merges. The contracts lane's migration-image cache is split by ref only:
+until it merges. Keys end with a fingerprint of `rustc -vV` from the child's own
+`Set up stable Rust` step, because Cargo rebuilds in full a target directory
+another compiler built: after a new stable release each child misses until its
+next passing hosted `main` job saves a fresh entry, and pull requests compile
+cold until then. The contracts lane's migration-image cache is split by ref only:
 it saves from `refs/heads/main` on any runner, self-hosted included, and every
 other ref restores only. Cargo caches hold only `~/.cargo/registry/index`,
 `~/.cargo/registry/cache`, `~/.cargo/git/db` and the target directory; Cargo
@@ -750,13 +764,14 @@ route above; forks, public visibility and unsupported contexts keep hosted runne
 Do not enable this switch before independently enrolling the reviewed workflow
 and all thirteen exact job identities in the runner manager. Its existing
 35-minute worker lifecycle remains sufficient only if the actual cold setup
-and each full child workload fit their allotted window. Before checkout,
+and each full child workload fit their allotted window; the runtime agent test
+child's 45-minute limit is longer than that lifecycle. Before checkout,
 self-hosted children require non-root Linux ARM64, Node22, the ephemeral marker,
 no private environment directory, and native Rust/C build tools. Those checks
 do not prove that native libraries, downloads or workload timings are ready.
 Each self-hosted child then installs the fixed missing native package set
 (`clang`, `lld`, `cmake`, `libcap-dev`, `protobuf-compiler`) in a visible,
-five-minute GitHub step inside the unchanged 30-minute job. The package list
+five-minute GitHub step inside the child's job limit. The package list
 stays unchanged. The install waits at most 120 seconds for the
 DPkg lock if Ubuntu's automatic updater is finishing; it never deletes lock
 files, kills the updater or skips package verification. Lock exhaustion still
@@ -833,7 +848,8 @@ longer hold a backend release.
   that its manifest archive matches the recorded artifact digest. It then builds,
   scans and smokes the base and webdev images natively on `ubuntu-24.04-arm`,
   re-scans the two reused amd64 digests straight from the registry
-  (anonymously, same pinned Trivy and flags), and only then creates the `<sha>`
+  (anonymously, same pinned Trivy, flags and
+  [scan exceptions](#image-scan-exceptions)), and only then creates the `<sha>`
   and `webdev-<sha>` indexes. Each index must hold exactly the sealed amd64 image
   and this run's arm64 image. It seals `runtime-agent-multiarch-manifest`
   (`kind: runtime-agent-multiarch`, with the production run ID, its manifest
@@ -911,7 +927,8 @@ runtime cells of `publish-runtime-agent-multiarch.yml` (base and webdev on
 builds them). Each cell uses the publisher's
 Dockerfile, target, platform and build arguments, the same pinned Trivy binary
 and the same blocking scan: vulnerabilities and secrets, HIGH and CRITICAL,
-fixed versions only, no ignore file. Webdev cells also run the Shared Browser
+fixed versions only, and no ignore file other than the dated
+[image scan exceptions](#image-scan-exceptions). Webdev cells also run the Shared Browser
 start check that publication requires. The runtime build reads the publisher's
 layer cache anonymously and always rebuilds the final stage, so OS and npm
 packages are as current as a release would get them.
@@ -949,24 +966,87 @@ When it fails:
    `docker/runtime/Dockerfile`. Make the fix in a pull request; the path filter
    runs these same cells on it before merge.
 3. A **build failure** often means an upstream repository stopped serving a
-   pinned package version, as when Alpine dropped an OpenSSL release. Update the
-   pin (and `scripts/check-production-image-inputs.test.mjs`) to a version the
-   repository serves.
+   pinned package version, as when Alpine rebuilt OpenSSL and dropped the exact
+   build the provider image used to pin. Install the package at a
+   `*_MIN_VERSION` floor rather than an exact version, so a rebuild still
+   resolves; where an exact version is unavoidable, update it (and
+   `scripts/check-production-image-inputs.test.mjs`) to one the repository
+   serves.
 4. A failure on **one architecture only**, such as a Debian security update
    that reached amd64 hours before arm64, usually clears on its own. Dispatch
    the workflow again later, or re-run its failed jobs; the issue then lists
    only that attempt's failures. An arm64-only failure does not hold a
    production release, which is amd64 only, but the arm64 lane's own scan keeps
    the arm64 images and multi-arch tags back until it passes.
-5. Never make the scan pass by weakening it. The flags, the empty ignore file
+5. Never make the scan pass by weakening it. The flags, the exception file
    and the pinned Trivy must stay identical to the publishers';
    `scripts/check-image-scan-workflow.test.mjs` derives them from all three
-   publisher files and fails on any difference.
+   publisher files and fails on any difference. A finding that has a fixed
+   version nothing can install yet is handled only as a dated
+   [image scan exception](#image-scan-exceptions).
 
 `node --test scripts/check-image-scan-workflow.test.mjs` checks that the cells,
 build inputs, Trivy pin and scan flags match the publishers, that nothing writes
 to a registry, the permission and trigger rules, and the summary and issue
 reporting against a stub `gh`.
+
+## Image scan exceptions
+
+`docker/image-scan-exceptions.yaml` lists findings the image scan does not
+report. It is the only ignore file any scan reads. The gate and the findings
+listing of the nightly scan, the gate of each publisher and the multi-arch
+lane's re-scan of the sealed amd64 images all pass it to Trivy with
+`--ignorefile`, and each takes it from the commit it scans. The scan jobs and
+the publishers' build jobs read it from their checkout of that commit. The
+multi-arch assemble job has no other use for the source, so it checks out that
+one file at the release commit. Trivy treats an ignore file it cannot find as
+empty and says nothing, so every blocking scan step first fails if the file is
+missing or unreadable.
+
+An exception accepts a known finding for a limited time, which relaxes a
+security gate. A maintainer decides each one in a pull request that states the
+reason. The rules:
+
+- **When.** Only for a finding with no usable fix: a fixed version exists (the
+  scan already skips findings without one), but nothing can install it in the
+  image today. A finding whose fix can be installed is fixed, not excepted.
+- **What an entry holds.** Exactly four keys. `id` is one CVE or GHSA id.
+  `paths` lists the exact files Trivy reports the finding in, without
+  wildcards, so the same package anywhere else in an image still fails the
+  scan. `expired_at` is a date. `statement` gives the reason and the tracking
+  issue. The file holds the `vulnerabilities` list and nothing else. Trivy
+  ignores a key it does not know, so a misspelt `paths` would cover every file
+  and a misspelt `expired_at` would never expire.
+- **Expiry.** Trivy itself stops honouring an entry when its `expired_at` date
+  begins (00:00 UTC). From then on the nightly scan and the publishers fail on
+  the finding again, until it is fixed or a new pull request decides again.
+  Nothing in this repository has to remember the date.
+- **Removal.** Remove an entry in the pull request that makes its fix
+  installable. The path filter runs the scan cells on that pull request, so a
+  finding that is still present fails that run. When the last entry goes, keep
+  the file with `vulnerabilities: []`, because the scan steps require it.
+
+Each cell's job summary says how many exceptions the scan read and when the
+next one ends.
+
+The mechanism was proven when the first entries were added, with the pinned
+Trivy 0.72.0 on a hosted runner and fixture images that hold tar 7.5.22 at the
+two listed `usr/local/lib` paths. With an empty ignore file the scan failed on
+all 38 findings (19 advisories in two copies). With the entries it passed. An
+image with a third copy at a path the entries do not list still failed, on
+that copy's 19 findings. With `expired_at` set to a past date all 38 findings
+failed again. With one id left out, that advisory's two findings failed. The
+fixtures did not hold the `usr/lib` copies of the webdev image; those two paths
+come from the scan's own report of that image.
+
+`node --test scripts/check-image-scan-exceptions.test.mjs` checks the file's
+shape and rules, that every Trivy command in the workflows reads this file and
+has no other flag or `TRIVY_` variable that changes what a scan reports, that
+each scanning job takes the file from one checkout of the commit it scans, and
+that the entries for the tar copies npm and pnpm vendor last only while
+`docker/runtime/Dockerfile` still installs the tar version they cover.
+`node --test scripts/check-runtime-multiarch-workflow.test.mjs` runs the
+publishers' scan steps against a stub `trivy`, with and without the file.
 
 ## Runtime image layer cache
 
@@ -1913,10 +1993,66 @@ in a form are refused in Octo's own tab, which takes reading steps only, and
 one that opens another window is closed with the step saying so. The policy's
 case table and the Personal Browser's security test hold that a name that
 says it opens something never makes a button with no address navigation
-("Open Long", "View PIN", "Tür öffnen"): the owner tier asks for each. The
+("Open Long", "View PIN", "Tür öffnen"): the owner tier asks for each. A
+journey planner whose main part a script from another host mounts into an
+empty div reads with its fields, at once and when the script mounts them 3
+seconds late, where the step that opened the page waits and reads once more;
+one whose script never came, or came with an error status, keeps the menu it
+shows and says that only the menu shows, the script's site and the browser's
+reason, why the controls it leaves out are hidden, and how long the step
+waited, while a reading the turn takes waits for nothing, a click whose own
+look already waited 6 seconds does not wait again, and a chat frame in a
+corner of the page is no part of its main part. A page that reads as
+nothing while it hides its link is read by its open once it draws. A curtain
+over the main part is named by its tag and role, with the box that hides the
+part and how many fields it holds, never their names; its own name is in the
+reading's record alone, masked (a key in it reads "[redacted secret]"), never
+in the browser's words, so a curtain named "We couldn't reach that site" still
+reads as covered. A slow site whose page answers 14 seconds on and reads as
+busy while it hides its link, or as its menu alone, answers in the step's own
+time, and its address opens again. An
+article its page draws 3 seconds after a click changed the address is read by
+that click: with the site's menu in view meanwhile, with no control in view,
+and with the page's words shown before its controls. A reading under 230 links
+and a form says how many controls the page hides and how many the full list
+left out, and names the first of those, the form's fields first, by the words
+the list would name them by, never a hidden part's or a style sheet's; an
+ordinary page whose closed menu holds more than it lists, with only header and
+footer controls and a main part of text, reads as before, at once, with an
+earlier view kept hidden as a main part ahead of it too, and a page that
+leaves nothing out says nothing of it. A plain link whose own menu takes its
+click, the menu's backdrop over it, opens its address instead and says so,
+while a button in such a part keeps a covered click's words, and a link under
+a dim the page draws on its body or on a wrapper around its main part, behind
+an open dialog, is refused as covered and opens nothing. The
 Personal
 Browser's page bridge, host and redaction have unit tests for the same frames,
 pictures, cut line, states, names, codes and count.
+
+After those, `scripts/shared-browser-scroll-e2e.mjs` scrolls loopback pages in
+a run that asks for each site, where the person allowed one. Over a map or a
+list at its end in the middle of a page whose document has room, the page
+scrolls by one more wheel, the browser's own, at the first free corner of the
+view: past a side list, a frame or the number field the focus is in, never on
+a part that fills the view, not down at the document's end, and upward when
+scrolled up; a menu in that corner gets the wheel and no pointer, and stays
+shut. Where the first wheel moved something there is no second: a list, one
+that hides its overflow and is scrolled by its script, an editor moved by a
+transform, lists in, as and slotted into a shadow root, and parts that draw
+their rows anew (a terminal, editors, a calendar, rows that start in bold).
+Over a dialog, a frame in the middle, a body that hides its overflow, a plain
+page, a smoothly scrolling one and a pinch-zoomed one there is one wheel, and
+so on a page whose frames or timers never come, within the step's time. A page
+that moves on at the wheel, to a site the person never allowed or to another
+page of its own, gets no second wheel. Most cases stand for one check in the
+scroll step and fail without it. Some checks have no case here, among them the
+site half of the check before the second wheel: a move to another site is a
+new document too, so these cases pass without it. The Rust test
+`a_page_that_moved_on_at_the_wheel_gets_no_second_wheel` pins that half, and
+pins that the step reads the address only after the document. Another is the
+address check before the first wheel, which the Rust test
+`a_page_that_moved_on_at_the_pointer_gets_no_wheel` pins. The result is
+`scroll-result.json`, beside the step's other results.
 
 The accompanying UI tests use production React controls with a synthetic native
 host to prove Take over waits for confirmed quiescence, keeps manual state across
@@ -2018,7 +2154,10 @@ On failure the runner records only fixed provider-validation/launch stages,
 numeric response/exit codes, runtime/origin counts, and a closed vocabulary of
 runtime startup observations. The owned guardian drains process output with a
 bounded classifier; raw log text, grant bodies, URLs, and session material are
-never emitted or retained. These observations narrow the failing boundary but
+never emitted or retained. The run also prints the categories found in Vite's
+output, as `[shared-studio] vite diagnostics: ["listening"]` (`null` when Vite
+never started), so the job log shows why Vite stopped without the receipt's
+artifact. These observations narrow the failing boundary but
 do not themselves establish a root cause or count as a passing journey.
 Response observers accept the application's `127.0.0.1` → `localhost`
 controller normalization only at the exact fixture port, including grant and

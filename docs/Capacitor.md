@@ -443,6 +443,16 @@ containing build reporting before it can receive guarded OTA; do not weaken the 
 The guard does not replace native bridge/config/dependency compatibility evidence or embedded
 public-key verification. Channel configuration and stable-promotion policy are unchanged.
 
+The updater inside a web bundle has to be the one the installed shell was built with. Treat
+`packages/frontend/src/mobile/ota/` (its tests included) and `packages/ota-contracts/` as part of the
+native release, together with every line in `packages/frontend/src/main.tsx` and
+`packages/frontend/src/router.tsx` that references the updater. A pipeline that sends a web-only
+bundle to existing native builds should compare them with the native build's commit and refuse the
+bundle when any of them differs. Under such a pipeline any edit there, even a refactor that only
+moves a helper, holds back web-only OTA until the next native build ships. That is why
+`src/mobile/ota/state.ts` keeps its own small storage helpers instead of importing
+`src/utils/trimmedLocalStorage.ts`.
+
 Vite compiles the normalized channel into `instafy-native-ota-channel:<channel>`; the runtime
 resolver derives its channel from that literal. Archive inspection can therefore check the
 reachable entry JavaScript against the packaged native `LiveUpdate.defaultChannel`, rather than

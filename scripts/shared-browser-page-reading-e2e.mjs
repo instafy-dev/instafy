@@ -48,10 +48,21 @@ import { fixtureEnvironment, policyScriptNames } from "./shared-browser-cobrowsi
 //    inside the control is refused, sending and asking nothing.
 // 8. A cookie banner is the browser's: once a page settles, the browser
 //    presses the banner's own reject button itself, in a banner that speaks of
-//    cookies, never its accept or its settings, and the step says so once the
-//    banner is gone; never one with no reject button, one in a frame, one on
-//    a page with a sign-in field or a frame holding card fields, or a dialog
-//    about a privacy policy that never speaks of cookies. A click that
+//    cookies or of tracking technologies, never its accept, and the step says
+//    so once the banner is gone. A banner whose own buttons hold no refusal is
+//    refused in its own settings, which its settings button shows once when
+//    the page holds them hidden with a refusal: their refusal of the whole
+//    notice, never an accept, a purpose's box or button, the save there, or a
+//    dialog the press showed outside the notice, after 192 of the page's own
+//    controls too. Settings with no refusal or with a sign-in field are never
+//    shown, so the page under them still clicks, and settings shown with no
+//    refusal pressed (it stayed hidden, or a sign-in form showed with them)
+//    are closed with their own "Close" or Escape, so it clicks there too.
+//    Never one with no reject button anywhere, one in a frame, one on
+//    a page with a sign-in field or a frame holding card fields, a notice that
+//    names neither cookies nor tracking, a dialog about a privacy policy that
+//    never speaks of cookies, about a tracker or a tool or service that
+//    tracks, or a parcel's dialog whose tracking is its number. A click that
 //    something outside its control covers is refused at once, in words (a
 //    cookie notice the browser could not decline says so, and any other cover
 //    is named by its role and label, or the first words a person sees on it
@@ -84,7 +95,11 @@ import { fixtureEnvironment, policyScriptNames } from "./shared-browser-cobrowsi
 //    sent yet. A type step types as a person does, ending on a key press (one
 //    a US keyboard has no key for too), and names the first options of the
 //    list its field opens then, sending nothing: its own list whole once it
-//    changed, never another list on the page nor a row turned off. A page that
+//    changed, never another list on the page nor a row turned off. A field
+//    whose list opened and stayed empty says so after the whole wait, with
+//    the page's requests that failed meanwhile by site and reason; one whose
+//    list shows rows, whatever their words, never does. A step
+//    whose snapshotId the browser never gave runs nowhere. A page that
 //    moves the focus, opens a field of its own or replaces the field as text
 //    goes in keeps the whole text, in order. A click on a plain link the page
 //    does not take in time opens the link's address in the tab.
@@ -126,6 +141,34 @@ import { fixtureEnvironment, policyScriptNames } from "./shared-browser-cobrowsi
 //    without a prompt, in Octo's own tab too, while one whose name books
 //    asks, it and one in a form are refused in Octo's own tab, and one that
 //    opens another window is closed and the step says so.
+// 17. A reading that shows only a page's frame says so, and a click or an
+//    open reads once more by itself. A journey planner whose main part a
+//    script from another host mounts into an empty div reads with its fields,
+//    at once and when the script mounts them 3 seconds late; one whose script
+//    never came, or came with an error status, reads as its menu alone and
+//    says that, with the script's site and the browser's reason, how many
+//    controls the page hides and why, and how long the step waited, while a
+//    click whose own look already waited does not wait again, and a chat
+//    frame in a corner of the page is no part of its main part; one whose main
+//    part a curtain covers names the curtain by its tag and role and what
+//    hides the part, and gives the curtain's name, masked, in its record
+//    alone: never in the browser's words, which the runtime reads. A page
+//    that reads as nothing while it hides its link is read by its open once
+//    it draws 3 seconds later. A slow site whose page answers 14 seconds on
+//    and reads so still answers in its step's own time, and its address opens
+//    again. An article a click's page draws 3
+//    seconds after its address changed is read by that click, with its menu
+//    in view, with no control in view, and when the page's words show before
+//    its controls do. A reading says how many of the controls it leaves out
+//    the page hides and how many the full list has no room for, and names the
+//    first of those, form fields before the rest, by the words the list would
+//    name them by, never one the page hides. An ordinary page whose closed
+//    menu holds more than it lists reads as before, at once, an earlier view
+//    it keeps hidden as a main part too. A plain link whose own menu takes its
+//    click (the menu's backdrop lies over it) is not said to be covered by
+//    that menu: its address opens instead, while a button in such a part
+//    keeps a covered click's words, and a link under a dim the page draws on
+//    its body or a wrapper behind an open dialog is refused as covered.
 // Every site is a loopback fixture; Chromium resolves no other host.
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const frontendRequire = createRequire(path.join(repositoryRoot, "packages/frontend/package.json"));
@@ -179,6 +222,105 @@ const KEY_LIKE = ["a8Fk2LmQ", "9zXw7Rt4", "Yb6Nc1Vd"].join("");
 const RECOVERY_CODES = ["4821 7730", "9912 0045"].join(" ");
 // A random-looking site, as an ad server's frames often have.
 const AD_SITE = `${["5f3c2a1b9e8d7c6b", "5a4f3e2d1c0b9a8f"].join("")}.ads.test`;
+
+// A site's header: three links a person sees, and a closed menu of twelve.
+const SITE_HEADER = `<header style="height:40px"><nav aria-label="Main">
+<a href="/tickets">Tickets</a> <a href="/timetable">Timetable</a> <a href="/service">Service</a>
+<ul hidden>${Array.from({ length: 12 }, (_, index) => `<li><a href="/menu/${index + 1}">Menu item ${index + 1}</a></li>`).join("")}</ul>
+</nav></header>`;
+// A journey planner whose main part a script from another host mounts into an
+// empty div, the script ahead of the div as on the planner page a turn read as
+// its menu alone: `script` is that script's address, and `footer` what the
+// page's footer holds.
+const MOUNTED = (script, footer = "") => `${SITE_HEADER}<main><div class="planner">
+<script src="${script}"></script>
+<div id="planner-root" data-language="en"></div>
+</div></main><footer>${footer}</footer>`;
+// A chat frame a page lays in a corner, beside its main part.
+const CHAT_BESIDE = `<div style="position:fixed;right:8px;bottom:8px"><iframe title="Chat" src="{frame}/chat" width="120" height="80"></iframe></div>`;
+// A page whose whole body draws 3 seconds after it loaded, its link hidden
+// until then, as a page's is while its script still builds it.
+const LATE_BODY = `<style>body { visibility: hidden }</style><h1>Opening hours</h1><p>Open daily from 9 to 17.</p>
+<p><a href="/reading/visit">Plan your visit</a></p>
+<script>setTimeout(() => { document.body.style.visibility = "visible"; }, 3000);</script>`;
+// The planner's script: it mounts the form once the page has parsed, or
+// `delay` ms after that.
+const MOUNT_SCRIPT = (delay) => `(() => {
+  const mount = () => {
+    document.getElementById("planner-root").innerHTML = '<form action="/route" method="post"><label>From <input name="from"></label> <label>To <input name="to"></label> <button type="button">Search connections</button></form><p>Enter two stops to see connections.</p>';
+  };
+  const start = () => (${delay} ? setTimeout(mount, ${delay}) : mount());
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
+})();`;
+// A page that never shows its body while it hides its link: a reading has no
+// text and no control, and the page hides one.
+const HIDDEN_BODY = `<style>body { visibility: hidden }</style><h1>Opening hours</h1><p>Open daily from 9 to 17.</p>
+<p><a href="/reading/visit">Plan your visit</a></p>`;
+// How long a slow site takes to answer the first time a page of it is asked
+// for: a step that reads such a page has 6 of its 20 seconds left.
+const SLOW_ANSWER_MS = 14_000;
+// A key of a known format a curtain's label holds. Assembled at run time so
+// the source holds no key-shaped literal.
+const COVER_KEY = ["sk", "test", "CoverCanary0123456789abcdef"].join("_");
+// The planner drawn and turned off under a curtain that says nothing, whose
+// label is `label`.
+const CURTAIN = (label) => `${SITE_HEADER}<div role="status" aria-label="${label}" style="position:fixed;left:0;right:0;top:48px;bottom:0;background:#fff"></div>
+<main inert><form action="/route" method="post"><label>From <input name="from"></label> <label>To <input name="to"></label> <button type="button">Search connections</button></form></main>`;
+// A help site whose article link changes the address at once and draws the
+// article 3 seconds later. `shell` is what the page shows meanwhile: its
+// header ("menu"), no control at all ("bare": a header of words alone), or
+// its links' words with no control a reading lists ("words": each link is
+// drawn through its words alone until the article comes).
+const LATE_ARTICLE = (shell) => `${shell === "bare"
+  ? `<header style="height:40px">City Transit help<nav aria-label="Main" hidden><a href="/tickets">Tickets</a> <a href="/timetable">Timetable</a></nav></header>`
+  : SITE_HEADER}
+<main id="view"><h1>Returns and warranty</h1><p><a id="policy" href="/reading/warranty-policy">Limited Warranty Policy</a></p></main>
+${shell === "words" ? `<style>body.loading a { display: contents }</style><aside><h2>Related articles</h2><p><a href="/reading/returns">How to return a device</a></p><p><a href="/reading/repairs">Repairs</a></p></aside>` : ""}
+<script>
+document.getElementById("policy").addEventListener("click", (event) => {
+  event.preventDefault();
+  history.pushState({}, "", "/reading/warranty-policy");
+  const view = document.getElementById("view");
+  view.innerHTML = ${shell === "words" ? `"<p>Did you find this page helpful?</p>"` : `""`};
+  document.body.classList.add("loading");
+  setTimeout(() => {
+    document.body.classList.remove("loading");
+    view.innerHTML = "<h1>Limited Warranty Policy</h1><p>The warranty covers the device for two years.</p>";
+  }, 3000);
+});
+</script>`;
+// An ordinary page: its closed menu holds more controls than it lists, every
+// control it lists sits in its header or footer, and its main part is text.
+const PLAIN_VISIT = `${SITE_HEADER}<main><h1>Opening hours</h1><p>Monday to Friday 09:00 - 19:00. Closed on public holidays.</p></main>
+<footer><a href="/imprint">Imprint</a></footer>`;
+// The same page keeping an earlier view hidden as a main part of its own,
+// ahead of the one it shows.
+const TWO_MAINS = `${SITE_HEADER}<main hidden><h1>Old view</h1></main><main><h1>Opening hours</h1><p>Monday to Friday 09:00 - 19:00. Closed on public holidays.</p></main>
+<footer><a href="/imprint">Imprint</a></footer>`;
+// A region dialog a page opens over a dim it draws across all of it, on its
+// body or on a wrapper around its menu and main part: the dim covers every
+// link outside the dialog, the main part's too.
+const DIMMED_DIALOG = (wrapper) => `<style>${wrapper ? "#page" : "body"}.dimmed::after { content: ""; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.6); z-index: 10 }</style>
+${wrapper ? '<div id="page" class="dimmed">' : ""}${SITE_HEADER}<main><h1>Visit</h1><p><a href="/reading/visit">Plan your visit</a></p></main>
+<div role="dialog" aria-label="Choose your region" style="position: fixed; top: 200px; left: 600px; z-index: 20; background: #fff"><button type="button">Switzerland</button> <button type="button">Germany</button></div>${wrapper ? "</div>" : '<script>document.body.classList.add("dimmed");</script>'}`;
+// A menu and a card that each lay a backdrop of their own over what they
+// hold, so the pointer over the menu's link, or the card's button, is theirs.
+const OWN_BACKDROP = `<style>.menu, .card { position: relative } .menu::after, .card::after { content: ""; position: absolute; inset: 0 }</style>
+<header><nav class="menu" aria-label="Main"><a href="/reading/visit">Timetable & Information</a> <a href="/reading/long">Service</a></nav></header>
+<main><h1>Timetable</h1><div class="card"><button type="button" onclick="document.title = 'Map shown'">Show map</button></div></main>`;
+// More links than the list holds ahead of a form's fields.
+// Some of its links hold words no person sees, a listed one and ones the list
+// has no room for: a part the page does not display, a style sheet, and a
+// part it draws invisible.
+const UNSEEN_IN_STOP = {
+  5: '<span style="display:none">Unseen words</span>',
+  6: '<span style="visibility:hidden">Unseen words</span>',
+  198: '<span style="display:none">Unseen words</span>',
+  199: "<style>.stop-199 { color: #123456 }</style>",
+  200: '<span style="visibility:hidden">Unseen words</span>',
+};
+const LONG_FORM = `${SITE_HEADER}<main><h1>Stops</h1>${Array.from({ length: 230 }, (_, index) => `<p><a href="/stop/${index + 1}">${UNSEEN_IN_STOP[index + 1] || ""}Stop ${index + 1}</a></p>`).join("")}
+<form action="/order" method="post"><label>Email <input name="email"></label><label>Notes <textarea name="notes"></textarea></label><button type="submit">Place order</button></form></main>`;
 
 function writeProtectedJson(destination, value) {
   const temporary = `${destination}.${randomUUID()}.tmp`;
@@ -362,16 +504,136 @@ const BANNER_IN_TEXT = `<h1>Bookshop</h1><p><a href="/reading/visit">Plan your v
 // The person's own account page, signed in, under a dialog about a privacy
 // policy that never speaks of cookies, whose "Decline" would close the
 // account: its buttons are judged as a consent banner's, and it is no cookie
-// banner.
-const POLICY = `<h1>Your account</h1><p>Signed in as Ana.</p><p><a href="/reading/visit">Orders</a></p>
+// banner. `words` is its sentence: one about a fitness tracker, a time
+// tracking tool or a parcel tracking service names no tracking technology.
+const POLICY_DIALOG = (words = "Accept it to keep using your account, or decline and we will close it.") => `<h1>Your account</h1><p>Signed in as Ana.</p><p><a href="/reading/visit">Orders</a></p>
 <div role="dialog" aria-label="Updated privacy policy" style="position:fixed;left:0;right:0;bottom:0;padding:16px;background:#fff">
-<p>Accept it to keep using your account, or decline and we will close it.</p>
+<p>${words}</p>
 <button type="button" onclick="window.consentAnswer = 'declined policy'">Decline</button> <button type="button" onclick="window.consentAnswer = 'accepted policy'">Accept</button>
 </div>`;
+const POLICY = POLICY_DIALOG();
 // A checkout whose card fields sit in a payment provider's frame, which a
 // reading never reads, under a cookie banner.
 const CHECKOUT = `<p>Total 140 euros</p><form method="post" action="/pay">
 <iframe src="{frame}/card" title="Secure card payment input frame" width="420" height="60"></iframe><button>Pay</button></form>`;
+// A magazine's notice in two layers, as a consent manager draws one. Its
+// banner has an accept, its settings ("Your Privacy Choices"), its partners'
+// count and two policy links, and no refusal; its settings, in the page from
+// the start and hidden, are a dialog of their own, longer than a banner, with
+// an "Allow All", every purpose's box unticked, and "Reject All" beside
+// "Confirm My Choices" (`refusal: false`: a save alone; `"hidden"`: one that
+// stays hidden when they show, as in a part of them still closed). `pairs`
+// gives each purpose an "Accept" and a "Reject" button of its own instead of
+// its box, `inSettings` adds to the settings (a sign-in form), and what
+// `extra` marks `data-with-settings` shows with them, as a late dialog would.
+// `purposes` names the purposes the settings list. `close` lets a person close
+// the settings as they are, with nothing chosen: "button" with an icon button
+// named "Close" at their top, "escape" with the Escape key.
+// The page records the answer, how many purposes were on then, how often its
+// settings were shown and any other press. `words` and `label` are the
+// banner's: a notice that names neither cookies nor tracking is no cookie
+// banner.
+const SETTINGS_PURPOSES = ["Store and/or access information on a device", "Use limited data to select advertising",
+  "Create profiles for personalised advertising", "Measure advertising performance", "Measure content performance",
+  "Understand audiences through statistics", "Develop and improve services"];
+const TWO_LAYER_NOTICE = ({
+  extra = "",
+  words = `We, and our 226 partners use cookies and similar methods to recognize visitors and remember their preferences. <a href="/reading/visit">Cookie Policy</a>`,
+  label = "Cookie banner",
+  refusal = true,
+  pairs = false,
+  inSettings = "",
+  purposes = SETTINGS_PURPOSES,
+  close = "",
+} = {}) => `<h1>Magazine</h1><p><a href="/reading/visit">Reviews</a> · <a href="/reading/visit">Gear</a></p>${extra}
+<div id="consent-sdk">
+<div role="region" aria-label="${label}" style="position:fixed;left:0;right:0;bottom:0;padding:16px;background:#fff;z-index:10"><div role="dialog" aria-label="Privacy">
+<h2>We Care About Your Privacy</h2><p>${words}</p>
+<button type="button" id="partners">226</button> <button type="button" id="choices">Your Privacy Choices</button> <button type="button" id="accept">I Accept</button> <a href="/reading/visit">Privacy Policy</a>
+</div></div>
+<div id="preference-center" style="display:none;position:fixed;left:40px;right:40px;top:20px;height:440px;background:#fff;z-index:20">
+<div role="dialog" aria-modal="true" aria-label="Privacy Preference Center" style="display:flex;flex-direction:column;height:100%"><div style="flex:1;overflow:auto;padding:16px">
+${close === "button" ? `<button type="button" id="close-settings" aria-label="Close" style="float:right;width:24px;height:24px"></button>` : ""}<h2>Privacy Preference Center</h2><p>When you visit any website, it may store or retrieve information on your browser, mostly in the form of cookies.</p>${inSettings}
+<button type="button" id="allow-all">Allow All</button><h3>Manage Consent Preferences</h3>
+${purposes.map((name, index) => `<div><h4 id="purpose-${index}">${name}</h4><p>${"Partners can use this purpose to keep and read information on your device, measure what was shown and learn how the service is used, across sessions and devices. ".repeat(4)}</p>${pairs
+    ? `<button type="button" class="purpose-button">Accept</button> <button type="button" class="purpose-button">Reject</button>`
+    : `<input type="checkbox" class="purpose" aria-labelledby="purpose-${index}">`}</div>`).join("\n")}
+</div><div style="padding:16px;border-top:1px solid #94a3b8">${refusal ? `<button type="button" id="reject-all"${refusal === "hidden" ? " hidden" : ""}>Reject All</button> ` : ""}<button type="button" id="confirm">Confirm My Choices</button></div>
+</div></div></div>
+<script>
+const answer = (choice) => { window.consentAnswer = choice; window.switchedOn = document.querySelectorAll(".purpose:checked").length; document.getElementById("consent-sdk").remove(); };
+document.getElementById("choices").onclick = () => {
+  window.settingsShown = (window.settingsShown || 0) + 1;
+  const center = document.getElementById("preference-center");
+  center.style.display = center.style.display === "block" ? "none" : "block";
+  for (const late of document.querySelectorAll("[data-with-settings]")) late.hidden = false;
+};
+document.getElementById("partners").onclick = () => { window.pressed = "partners"; };
+for (const box of document.querySelectorAll(".purpose")) box.onchange = () => { window.pressed = "purpose"; };
+for (const button of document.querySelectorAll(".purpose-button")) button.onclick = () => { window.pressed = "purpose"; };
+document.getElementById("accept").onclick = () => answer("accepted");
+document.getElementById("allow-all").onclick = () => answer("accepted");
+document.getElementById("confirm").onclick = () => answer("saved");
+const reject = document.getElementById("reject-all");
+if (reject) reject.onclick = () => answer("rejected");
+const closeSettings = () => { document.getElementById("preference-center").style.display = "none"; };
+const closeButton = document.getElementById("close-settings");
+if (closeButton) closeButton.onclick = closeSettings;
+${close === "escape" ? `document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeSettings(); });` : ""}
+</script>`;
+// A transport operator's privacy settings in a shadow root, as a consent
+// manager draws them: a line that names its tracking technologies and never
+// says "cookie", two purposes' switches and a third one turned off, policy
+// links, and "Einstellungen speichern", "Ablehnen" and "Alles akzeptieren"
+// in its footer.
+const TRACKING_NOTICE = (extra = "") => `<h1>Journey planner</h1><p><a href="/reading/visit">Plan a journey</a></p>${extra}
+<div id="cmp-root"></div>
+<template id="cmp"><aside class="consent-banner" style="position:fixed;left:0;right:0;bottom:0;background:#fff;z-index:10"><div role="dialog" aria-modal="true" aria-labelledby="privacy-title">
+<header><h2 id="privacy-title">Privatsphäre-Einstellungen</h2><button type="button">Sprache auswählen</button></header>
+<p>Diese Seite nutzt Website-Tracking-Technologien von Dritten, um ihre Dienste anzubieten, stetig zu verbessern und Werbung entsprechend den Interessen der Nutzer anzuzeigen.</p>
+<div><span>Marketing</span> <button type="button" role="switch" aria-checked="false"></button> <span>Funktionell</span> <button type="button" role="switch" aria-checked="false"></button> <span>Essenziell</span> <button type="button" role="switch" aria-checked="true" disabled></button></div>
+<nav><a href="/reading/visit">Datenschutzerklärung</a> <a href="/reading/visit">Impressum</a> <a role="button" tabindex="0">Mehr Informationen</a></nav>
+<footer><a href="/reading/visit">Powered by Consent Management</a> <button id="save">Einstellungen speichern</button> <button id="deny">Ablehnen</button> <button id="accept">Alles akzeptieren</button></footer>
+</div></aside></template>
+<script>
+const root = document.getElementById("cmp-root").attachShadow({ mode: "open" });
+root.append(document.getElementById("cmp").content.cloneNode(true));
+const answer = (choice) => { window.consentAnswer = choice; root.replaceChildren(); };
+root.getElementById("save").onclick = () => answer("saved");
+root.getElementById("deny").onclick = () => answer("rejected");
+root.getElementById("accept").onclick = () => answer("accepted");
+</script>`;
+// A sign-in form a page holds below its notice.
+const SIGN_IN_FORM = `<form method="post" action="/session"><label>Email <input type="email" name="email" autocomplete="username"></label>
+<label>Password <input type="password" name="password" autocomplete="current-password"></label><button>Sign in</button></form>`;
+// A button of the page's own, where a notice's settings would open over it.
+const UNDER_SETTINGS = `<p style="margin-top:120px"><button type="button" onclick="window.pageButton = (window.pageButton || 0) + 1">Show prices</button></p>`;
+// A dialog about the account's privacy policy, whose "Decline" would close
+// the account, that the page shows with a notice's settings, outside the
+// notice, as a late dialog would arrive while they open.
+const POLICY_WITH_SETTINGS = `<div data-with-settings hidden><div role="dialog" aria-modal="true" aria-label="Privacy policy update" style="position:fixed;left:20px;right:20px;top:480px;padding:16px;background:#fff;z-index:30">
+<p>Please accept the new policy to keep your account. If you decline, your account will be closed.</p>
+<button type="button" onclick="window.policyAnswer = 'declined'">Decline</button> <button type="button" onclick="window.policyAnswer = 'accepted'">Accept</button></div></div>`;
+// A sign-in form the page shows with a notice's settings, outside the notice.
+const SIGN_IN_WITH_SETTINGS = `<div data-with-settings hidden>${SIGN_IN_FORM}</div>`;
+// A news page's headlines, as many controls as a page holds before a consent
+// manager's notice at its end: with them, the notice's banner and the start
+// of its settings fill the 200 controls a reading lists, and their purposes
+// push its "Reject All" past them.
+const HEADLINES = (count) => `<ul>${Array.from({ length: count }, (_, index) =>
+  `<li><a href="/reading/visit">Headline ${index + 1}</a></li>`).join("")}</ul>`;
+const MANY_PURPOSES = [...SETTINGS_PURPOSES, "Use precise geolocation data", "Actively scan device characteristics for identification",
+  "Ensure security, prevent and detect fraud", "Deliver and present advertising and content", "Save and communicate privacy choices"];
+// A parcel's delivery dialog whose "tracking" is its tracking number: its
+// "Accept" and "Decline" are the person's. Named "Delivery", it is in no
+// notice; named after privacy (`named`), its buttons are judged as a
+// notice's, and its words still name no tracking technology.
+const PARCEL_TRACKING_DIALOG = ({ named = false } = {}) => `<h1>Your parcel</h1><p><a href="/reading/visit">Orders</a></p>
+<div role="dialog" aria-label="${named ? "Delivery privacy" : "Delivery"}" style="position:fixed;left:0;right:0;bottom:0;padding:16px;background:#fff">
+<p>Tracking number 4471 0093: your parcel can come tomorrow between 9:00 and 13:00.</p>
+<button type="button" onclick="window.consentAnswer = 'declined delivery'">Decline</button> <button type="button" onclick="window.consentAnswer = 'accepted delivery'">Accept</button>
+</div>`;
+const PARCEL_TRACKING = PARCEL_TRACKING_DIALOG();
 // A tourism site's consent notice over the whole page, with an accept and its
 // settings and no reject button, over a link and a button of the page's own
 // and a link to the page itself that only runs its script (`href="#"`), and a
@@ -896,6 +1158,9 @@ day.addEventListener("input", () => {
 });
 calendar.addEventListener("mousedown", (event) => event.preventDefault());
 </script>`;
+// The same day field saying only that it opens something
+// (aria-haspopup="true"), as many do, while it names its calendar.
+const PLAIN_NAMED_CALENDAR = NAMED_CALENDAR.replace('aria-haspopup="dialog"', 'aria-haspopup="true"');
 // A box that names the list it filters (aria-controls), 50 rows of plain
 // text, over 170 links and a form. Once the box was ticked and kept the
 // focus, every reading listed the rows as controls, first, and left the
@@ -948,6 +1213,115 @@ stop.addEventListener("keyup", () => {
       ? found.map((name) => '<li role="option">' + name + '</li>').join("")
       : '<li role="option" aria-disabled="true">No matching stops</li>';
   }, 1000);
+});
+</script>`;
+// A planner whose start field sits in a combobox that says its list is open
+// at the first key and asks `source` for the stops that match, drawing them
+// when the answer comes, as a site's own script does. Meanwhile it loads a
+// picture from a site that doesn't answer, and asks its own site for
+// something it drops 0.1 s later. Asked of a site that doesn't answer, its
+// list stays open and empty, and 0.3 s on it opens a socket to another site
+// that doesn't answer either.
+const ASKED_LIST = (source) => `<h1>Journey planner</h1>
+<form action="/reading/journey" method="get">
+<div role="combobox" aria-expanded="false" aria-haspopup="listbox" aria-owns="start-stops">
+<input id="start" name="start" aria-label="Start" aria-autocomplete="list" aria-controls="start-stops" autocomplete="off">
+</div>
+<ul id="start-stops" role="listbox"></ul>
+<p><button>Plan journey</button></p></form>
+<script>
+const box = document.querySelector("[role=combobox]");
+const start = document.getElementById("start");
+const list = document.getElementById("start-stops");
+start.addEventListener("keyup", () => {
+  box.setAttribute("aria-expanded", "true");
+  new Image().src = "{dead}/pixel.gif";
+  const dropped = new AbortController();
+  fetch("/reading/slow-stops", { signal: dropped.signal }).catch(() => {});
+  setTimeout(() => dropped.abort(), 100);
+  fetch("${source}/stops?q=" + encodeURIComponent(start.value))
+    .then((answer) => answer.json())
+    .then((stops) => { list.innerHTML = stops.map((stop) => '<li role="option">' + stop + '</li>').join(""); })
+    .catch(() => setTimeout(() => new WebSocket("ws://live.dead.test/stops"), 300));
+});
+</script>`;
+// Lists a field opened that show rows, which a step said opened with no
+// suggestion: a combobox's own list of plain rows that share no word with
+// the postcode typed; a time field that opens, from its focus, times drawn
+// under it as links it doesn't name; a day field that says only that it
+// opens something and draws its days as buttons under it; and a combobox
+// that names an empty list while its stops are drawn under it in a list it
+// doesn't name.
+const ROW_LIST = `<h1>Journey planner</h1>
+<form action="/reading/journey" method="get">
+<div role="combobox" aria-expanded="false" aria-haspopup="listbox" aria-owns="start-rows">
+<input id="start" name="start" aria-label="Start" aria-autocomplete="list" aria-controls="start-rows" autocomplete="off">
+</div>
+<ul id="start-rows" role="listbox" style="list-style:none;margin:0;padding:0"></ul>
+<p><button>Plan journey</button></p></form>
+<script>
+const box = document.querySelector("[role=combobox]");
+const start = document.getElementById("start");
+start.addEventListener("keyup", () => {
+  box.setAttribute("aria-expanded", "true");
+  document.getElementById("start-rows").innerHTML = ["12345 Old Town", "12346 Harbour"]
+    .filter((row) => row.startsWith(start.value)).map((row) => "<li>" + row + "</li>").join("");
+});
+</script>`;
+const TIME_LINKS = `<h1>Journey planner</h1>
+<form action="/reading/journey" method="get">
+<p><input id="time" name="time" aria-label="Time" aria-haspopup="true" aria-expanded="false" autocomplete="off"></p>
+<p><button>Plan journey</button></p></form>
+<div id="times" style="position:absolute;display:none;background:#fff">${["09:30", "09:45", "10:00", "10:15"]
+  .map((time) => `<a href="#t${time.replace(":", "")}">${time}</a>`).join(" ")}</div>
+<script>
+const time = document.getElementById("time");
+const times = document.getElementById("times");
+time.addEventListener("focus", () => {
+  const box = time.getBoundingClientRect();
+  times.style.top = (box.bottom + scrollY) + "px";
+  times.style.left = (box.left + scrollX) + "px";
+  times.style.display = "block";
+  time.setAttribute("aria-expanded", "true");
+});
+times.addEventListener("mousedown", (event) => event.preventDefault());
+</script>`;
+const DAY_BUTTONS = `<h1>Journey planner</h1>
+<p><input id="day" aria-label="Day" aria-haspopup="true" aria-expanded="false" autocomplete="off"></p>
+<p><button type="button">Plan journey</button></p>
+<div id="days" style="position:absolute;display:none;grid-template-columns:repeat(7,2.5em);background:#fff">${
+  Array.from({ length: 28 }, (_, day) => `<button type="button">${day + 1}</button>`).join("")}</div>
+<script>
+const day = document.getElementById("day");
+const days = document.getElementById("days");
+day.addEventListener("input", () => {
+  const box = day.getBoundingClientRect();
+  days.style.top = (box.bottom + scrollY) + "px";
+  days.style.left = (box.left + scrollX) + "px";
+  days.style.display = "grid";
+  day.setAttribute("aria-expanded", "true");
+});
+days.addEventListener("mousedown", (event) => event.preventDefault());
+</script>`;
+const UNNAMED_STOPS = `<h1>Journey planner</h1>
+<form action="/reading/journey" method="get">
+<div role="combobox" aria-expanded="false" aria-haspopup="listbox" aria-owns="start-stops">
+<input id="start" name="start" aria-label="Start" aria-autocomplete="list" aria-controls="start-stops" autocomplete="off">
+</div>
+<ul id="start-stops" role="listbox"></ul>
+<p><button>Plan journey</button></p></form>
+<div id="drawn" role="listbox" style="position:absolute;display:none;background:#fff"></div>
+<script>
+const box = document.querySelector("[role=combobox]");
+const start = document.getElementById("start");
+const drawn = document.getElementById("drawn");
+start.addEventListener("keyup", () => {
+  box.setAttribute("aria-expanded", "true");
+  const rect = start.getBoundingClientRect();
+  drawn.style.top = (rect.bottom + scrollY) + "px";
+  drawn.style.left = (rect.left + scrollX) + "px";
+  drawn.style.display = "block";
+  drawn.innerHTML = ["Central Station", "Central Square"].map((stop) => '<div role="option">' + stop + "</div>").join("");
 });
 </script>`;
 // A search that says it opens a list and never does, beside a list of its
@@ -1025,8 +1399,10 @@ export async function runSharedBrowserPageReadingFixture() {
   try {
     // One server answers for both fixture sites and records each request.
     const requests = [];
+    const answeredLate = new Set();
     let port = 0;
-    const sites = () => ({ site: `http://site.test:${port}`, frame: `http://frame.test:${port}` });
+    // `dead` is a host that does not resolve, as every host but the two fixtures.
+    const sites = () => ({ site: `http://site.test:${port}`, frame: `http://frame.test:${port}`, dead: `http://cdn.dead.test:${port}` });
     // Key-shaped values for ROW_KEYS and WITHHELD_ROWS, made here so the
     // source holds none: random-looking ones longer and shorter than a name
     // holds, a long hex one and one of a known format.
@@ -1088,6 +1464,38 @@ export async function runSharedBrowserPageReadingFixture() {
       "site.test /reading/learn-more-wall": page("Museum", LEARN_MORE_WALL),
       "site.test /reading/settings-link": page("Museum", SETTINGS_LINK_NOTICE),
       "site.test /reading/disagree-notice": page("Visit the city", DISAGREE_NOTICE),
+      "site.test /reading/two-layer-notice": page("Magazine", TWO_LAYER_NOTICE()),
+      "site.test /reading/two-layer-no-refusal": page("Magazine", TWO_LAYER_NOTICE({ refusal: false, extra: UNDER_SETTINGS })),
+      "site.test /reading/two-layer-pairs": page("Magazine", TWO_LAYER_NOTICE({ pairs: true })),
+      "site.test /reading/two-layer-refusal-hidden": page("Magazine", TWO_LAYER_NOTICE({ refusal: "hidden", extra: UNDER_SETTINGS, close: "escape" })),
+      // 189 headlines and the page's own button before a two-layer notice
+      // whose settings list 12 purposes' boxes before their "Reject All".
+      "site.test /reading/two-layer-crowded": page("Magazine", TWO_LAYER_NOTICE({
+        extra: `${UNDER_SETTINGS}${HEADLINES(189)}`,
+        purposes: MANY_PURPOSES,
+      })),
+      "site.test /reading/two-layer-shows-sign-in": page("Magazine", TWO_LAYER_NOTICE({
+        extra: `${UNDER_SETTINGS}${SIGN_IN_WITH_SETTINGS}`,
+        close: "button",
+      })),
+      "site.test /reading/two-layer-settings-sign-in": page("Magazine", TWO_LAYER_NOTICE({
+        extra: UNDER_SETTINGS,
+        inSettings: `<p>Sign in to keep your choices on every device.</p>${SIGN_IN_FORM}`,
+      })),
+      "site.test /reading/two-layer-late-policy": page("Magazine", TWO_LAYER_NOTICE({ extra: POLICY_WITH_SETTINGS })),
+      "site.test /reading/two-layer-sign-in": page("Magazine", TWO_LAYER_NOTICE({ extra: SIGN_IN_FORM })),
+      "site.test /reading/two-layer-checkout": page("Checkout", TWO_LAYER_NOTICE({ extra: CHECKOUT })),
+      "site.test /reading/two-layer-privacy": page("Magazine", TWO_LAYER_NOTICE({
+        words: `We and our partners store and read data on your device. <a href="/reading/visit">Privacy Policy</a>`,
+        label: "Privacy notice",
+      })),
+      "site.test /reading/tracking-notice": page("Journey planner", TRACKING_NOTICE()),
+      "site.test /reading/tracking-sign-in": page("Journey planner", TRACKING_NOTICE(SIGN_IN_FORM)),
+      "site.test /reading/parcel-tracking": page("Your parcel", PARCEL_TRACKING),
+      "site.test /reading/parcel-tracking-privacy": page("Your parcel", PARCEL_TRACKING_DIALOG({ named: true })),
+      "site.test /reading/policy-fitness-tracker": page("Your account", POLICY_DIALOG("Accept it to keep using your fitness tracker's account, or decline and we will close it.")),
+      "site.test /reading/policy-time-tracking": page("Your account", POLICY_DIALOG("Our time tracking tool has a new privacy policy. Accept it to keep using your account, or decline and we will close it.")),
+      "site.test /reading/policy-parcel-tracking": page("Your account", POLICY_DIALOG("Our parcel tracking service has a new privacy policy. Accept it to keep using your account, or decline and we will close it.")),
       "site.test /reading/book-below": page("Book a table", BOOK_BELOW),
       "site.test /reading/covered": page("Timetable", COVERED),
       "site.test /reading/draws": page("Journey planner", DRAWS),
@@ -1102,11 +1510,20 @@ export async function runSharedBrowserPageReadingFixture() {
       "site.test /reading/plain-rows": page("Journey planner", PLAIN_ROWS),
       "site.test /reading/row-controls": page("Journey planner", ROW_CONTROLS),
       "site.test /reading/named-calendar": page("Journey planner", NAMED_CALENDAR),
+      "site.test /reading/plain-named-calendar": page("Journey planner", PLAIN_NAMED_CALENDAR),
       "site.test /reading/ticked-list": page("Stops", TICKED_LIST),
       "site.test /reading/filtered-list": page("Stations", FILTERED_LIST),
       "site.test /reading/moving-link": page("Museum", MOVING_LINK),
       "site.test /reading/key-only-list": page("Find a stop", KEY_ONLY_LIST),
       "site.test /reading/sorted-search": page("Museums", SORTED_SEARCH),
+      "site.test /reading/asked-list-empty": page("Journey planner", ASKED_LIST("{dead}")),
+      "site.test /reading/asked-list": page("Journey planner", ASKED_LIST("/reading")),
+      "site.test /reading/stops": { type: "application/json; charset=utf-8", body: JSON.stringify(["Central Station", "Central Square"]) },
+      "site.test /reading/slow-stops": { type: "application/json; charset=utf-8", body: "[]", lateOnceMs: 5_000 },
+      "site.test /reading/row-list": page("Journey planner", ROW_LIST),
+      "site.test /reading/time-links": page("Journey planner", TIME_LINKS),
+      "site.test /reading/day-buttons": page("Journey planner", DAY_BUTTONS),
+      "site.test /reading/unnamed-stops": page("Journey planner", UNNAMED_STOPS),
       "site.test /reading/moving-fields": page("Find a place", MOVING_FIELDS),
       "site.test /reading/presentation-cover": page("Timetable", PRESENTATION_COVER),
       "site.test /reading/blur-list": page("Journey planner", SUGGESTION_LIST('field.addEventListener("blur", () => draw([]));')),
@@ -1129,6 +1546,28 @@ export async function runSharedBrowserPageReadingFixture() {
       "site.test /reading/click-effects": page("Exhibitions", CLICK_EFFECTS(fragmentPass)),
       "site.test /reading/typed-then-click": page("Journey planner", TYPED_THEN_CLICK),
       "site.test /reading/event-cards": page("This weekend", EVENT_CARDS),
+      "site.test /reading/mounted": page("Timetable", MOUNTED("{frame}/planner.js")),
+      "site.test /reading/mounted-late": page("Timetable", MOUNTED("{frame}/planner-late.js")),
+      "site.test /reading/mounted-never": page("Timetable", MOUNTED("{dead}/planner.js")),
+      "site.test /reading/mounted-missing": page("Timetable", MOUNTED("{frame}/missing.js")),
+      "site.test /reading/mounted-never-help": page("Timetable", MOUNTED("{dead}/planner.js", '<button type="button">Help</button>')),
+      "site.test /reading/mounted-never-chat": page("Timetable", `${MOUNTED("{dead}/planner.js")}${CHAT_BESIDE}`),
+      "frame.test /chat": page("Chat", "<p>Chat with us</p>"),
+      "site.test /reading/late-body": page("Opening hours", LATE_BODY),
+      "frame.test /planner.js": { type: "text/javascript; charset=utf-8", body: MOUNT_SCRIPT(0) },
+      "frame.test /planner-late.js": { type: "text/javascript; charset=utf-8", body: MOUNT_SCRIPT(3000) },
+      "site.test /reading/curtain": page("Timetable", CURTAIN("Loading the planner")),
+      "site.test /reading/curtain-unreachable": page("Timetable", CURTAIN("We couldn't reach that site")),
+      "site.test /reading/curtain-key": page("Timetable", CURTAIN(`Session ${COVER_KEY}`)),
+      "site.test /reading/slow-hidden": { type: "text/html; charset=utf-8", body: page("Opening hours", HIDDEN_BODY), lateOnceMs: SLOW_ANSWER_MS },
+      "site.test /reading/slow-menu-only": { type: "text/html; charset=utf-8", body: page("Timetable", MOUNTED("{dead}/planner.js")), lateOnceMs: SLOW_ANSWER_MS },
+      "site.test /reading/two-mains": page("Visit", TWO_MAINS),
+      "site.test /reading/dimmed-body": page("Visit", DIMMED_DIALOG(false)),
+      "site.test /reading/dimmed-wrapper": page("Visit", DIMMED_DIALOG(true)),
+      ...Object.fromEntries(["menu", "bare", "words"].map((shell) => [`site.test /reading/late-article-${shell}`, page("Help", LATE_ARTICLE(shell))])),
+      "site.test /reading/plain-visit": page("Visit", PLAIN_VISIT),
+      "site.test /reading/long-form": page("Stops", LONG_FORM),
+      "site.test /reading/own-backdrop": page("Timetable", OWN_BACKDROP),
       "frame.test /guided-cards": page("Tickets", `${GUIDED_CARDS_HTML("button")}${GUIDED_COMPONENTS}`),
       "site.test /reading/visit": page("Visit", "<h1>Plan your visit</h1>"),
       "frame.test /banner": page("Cookies", BANNER("frame_consent")),
@@ -1147,9 +1586,19 @@ export async function runSharedBrowserPageReadingFixture() {
         response.writeHead(404, { "content-type": "text/html; charset=utf-8" }).end(page("Not found", "<p>Not found</p>"));
         return;
       }
-      const { type, body } = typeof entry === "string" ? { type: "text/html; charset=utf-8", body: entry } : entry;
-      response.writeHead(200, { "content-type": type, "cache-control": "no-store" });
-      response.end(body.replaceAll("{frame}", sites().frame));
+      const { type, body, lateOnceMs } = typeof entry === "string" ? { type: "text/html; charset=utf-8", body: entry } : entry;
+      const answer = () => {
+        response.writeHead(200, { "content-type": type, "cache-control": "no-store" });
+        response.end(body.replaceAll("{frame}", sites().frame).replaceAll("{dead}", sites().dead));
+      };
+      // A slow site's page answers `lateOnceMs` after it is first asked for,
+      // and at once after that.
+      if (lateOnceMs && !answeredLate.has(url.pathname)) {
+        answeredLate.add(url.pathname);
+        setTimeout(answer, lateOnceMs);
+        return;
+      }
+      answer();
     });
     await new Promise((resolve, reject) => {
       server.once("error", reject);
@@ -1548,6 +1997,126 @@ export async function runSharedBrowserPageReadingFixture() {
     assert.ok(frame, "the banner's frame loaded");
     assert.equal(await frame.evaluate(() => window.consentAnswer ?? null), null, "a banner in a frame was answered");
     assert.equal(reading.activity.declined, undefined);
+    // A notice whose own buttons hold no refusal is refused in its own
+    // settings, when the page holds them hidden with a refusal: the browser
+    // shows them with its settings button and presses their "Reject All",
+    // never an accept, the partners' count, a purpose's box or button, the
+    // save, or a dialog the press showed outside the notice, asking nobody,
+    // and the step says so. A notice whose words name tracking technologies
+    // and never cookies is a cookie banner. Neither is pressed on a page with
+    // a sign-in field or a frame holding card fields. Settings with no
+    // refusal, or with a sign-in field, are never shown, so a button of the
+    // page's own under where they open still clicks; settings whose refusal
+    // stays hidden are shown once, and a second look never presses their
+    // button again. A notice that names neither cookies nor tracking, a
+    // privacy dialog about a tracker or a tool or service that tracks, and a
+    // parcel's dialog whose "tracking" is its tracking number, in a notice or
+    // not, are left as they are.
+    const noticeState = () => runPage.evaluate(() => ({
+      answer: window.consentAnswer ?? null,
+      shown: window.settingsShown ?? 0,
+      on: window.switchedOn ?? document.querySelectorAll(".purpose:checked").length,
+      pressed: window.pressed ?? null,
+    }));
+    const settingsActions = (since) => (fs.readFileSync(actionsPath, "utf8").slice(since).match(/"type":"click","label":"[^"]*"/gu) || [])
+      .map((action) => action.slice(action.lastIndexOf(":") + 2, -1));
+    let actionsBeforeSettings = fs.readFileSync(actionsPath, "utf8").length;
+    promptsBeforeBanner = prompts.length;
+    reading = await read("/reading/two-layer-notice");
+    assert.deepEqual(await noticeState(), { answer: "rejected", shown: 1, on: 0, pressed: null }, "the notice was not refused in its own settings");
+    assert.equal(reading.activity.declined, "cookies");
+    for (const label of ["Your Privacy Choices", "226", "Reject All", "Confirm My Choices"]) {
+      assert.ok(!labels(reading).includes(label), `${label} is still on the page Octo read`);
+    }
+    assert.ok(labels(reading).includes("Reviews"));
+    assert.deepEqual(settingsActions(actionsBeforeSettings), ["Open cookie settings", "Decline cookies"], "the settings and their refusal were not the two presses");
+    actionsBeforeSettings = fs.readFileSync(actionsPath, "utf8").length;
+    reading = await read("/reading/two-layer-pairs");
+    assert.deepEqual(await noticeState(), { answer: "rejected", shown: 1, on: 0, pressed: null }, "a purpose's own refusal was pressed, not the notice's");
+    assert.equal(reading.activity.declined, "cookies");
+    assert.deepEqual(settingsActions(actionsBeforeSettings), ["Open cookie settings", "Decline cookies"]);
+    reading = await read("/reading/two-layer-late-policy");
+    assert.deepEqual(await noticeState(), { answer: "rejected", shown: 1, on: 0, pressed: null }, "the notice was not refused in its own settings");
+    assert.equal(await runPage.evaluate(() => window.policyAnswer ?? null), null, "a dialog the settings press showed outside the notice was answered");
+    assert.ok(labels(reading).includes("Decline"), "the policy's own buttons are not listed");
+    reading = await read("/reading/tracking-notice");
+    assert.equal(await consentAnswer(), "rejected", "a notice that names tracking technologies was left up");
+    assert.equal(reading.activity.declined, "cookies");
+    assert.equal(prompts.length, promptsBeforeBanner, "declining asked");
+    for (const [where, what, under = false] of [
+      ["/reading/two-layer-sign-in", "a two-layer notice on a sign-in page"],
+      ["/reading/two-layer-checkout", "a two-layer notice on a checkout with a card frame"],
+      ["/reading/two-layer-privacy", "a notice that names neither cookies nor tracking"],
+      ["/reading/two-layer-no-refusal", "a notice whose settings hold no refusal", true],
+      ["/reading/two-layer-settings-sign-in", "a notice whose settings hold a sign-in form", true],
+    ]) {
+      reading = await read(where);
+      assert.deepEqual(await noticeState(), { answer: null, shown: 0, on: 0, pressed: null }, `${what} was pressed on`);
+      assert.ok(labels(reading).includes("Your Privacy Choices"), what);
+      assert.equal(reading.activity.declined, undefined, what);
+      if (!under) continue;
+      const clicked = await ok("POST", "/v1/click", { index: control(reading, "Show prices").index, snapshotId: reading.snapshotId });
+      assert.equal(await runPage.evaluate(() => window.pageButton ?? 0), 1, `under ${what}, a button of the page's own did not click`);
+      assert.deepEqual(await noticeState(), { answer: null, shown: 0, on: 0, pressed: null }, what);
+      assert.equal(clicked.activity.declined, undefined, what);
+    }
+    // A page with 192 controls of its own before its notice, whose settings'
+    // 12 purposes put their "Reject All" past the 200 controls a reading of
+    // the page lists: the settings are read in the notice alone, and the
+    // notice is refused there.
+    const settingsOpen = () => runPage.evaluate(() => getComputedStyle(document.getElementById("preference-center")).display !== "none");
+    const pageButtonClicks = async (shown, what) => {
+      await ok("POST", "/v1/click", { index: control(shown, "Show prices").index, snapshotId: shown.snapshotId });
+      assert.equal(await runPage.evaluate(() => window.pageButton ?? 0), 1, `${what}: a button of the page's own did not click`);
+    };
+    actionsBeforeSettings = fs.readFileSync(actionsPath, "utf8").length;
+    reading = await read("/reading/two-layer-crowded");
+    assert.deepEqual(await noticeState(), { answer: "rejected", shown: 1, on: 0, pressed: null }, "a notice after 192 of the page's controls was not refused in its own settings");
+    assert.equal(reading.activity.declined, "cookies");
+    assert.deepEqual(settingsActions(actionsBeforeSettings), ["Open cookie settings", "Decline cookies"]);
+    await pageButtonClicks(reading, "after a crowded page's notice was refused");
+    // Settings the browser showed and pressed no refusal in are closed as a
+    // person closes them, with nothing chosen: with their own "Close", or
+    // with Escape when they have none. A button of the page's own under them
+    // still clicks. Settings that showed a sign-in form outside the notice
+    // have nothing else pressed in them.
+    actionsBeforeSettings = fs.readFileSync(actionsPath, "utf8").length;
+    reading = await read("/reading/two-layer-shows-sign-in");
+    assert.deepEqual(await noticeState(), { answer: null, shown: 1, on: 0, pressed: null }, "settings that showed a sign-in form were pressed in");
+    assert.equal(await settingsOpen(), false, "settings that showed a sign-in form were left open over the page");
+    assert.deepEqual(settingsActions(actionsBeforeSettings), ["Open cookie settings", "Close cookie settings"]);
+    assert.equal(reading.activity.declined, undefined);
+    assert.ok(labels(reading).includes("Your Privacy Choices"));
+    await pageButtonClicks(reading, "under settings that showed a sign-in form");
+    actionsBeforeSettings = fs.readFileSync(actionsPath, "utf8").length;
+    reading = await read("/reading/two-layer-refusal-hidden");
+    assert.deepEqual(await noticeState(), { answer: null, shown: 1, on: 0, pressed: null }, "settings whose refusal stayed hidden were pressed in");
+    assert.equal(await settingsOpen(), false, "settings whose refusal stayed hidden were left open over the page");
+    assert.deepEqual(settingsActions(actionsBeforeSettings), ["Open cookie settings"]);
+    assert.match(fs.readFileSync(actionsPath, "utf8").slice(actionsBeforeSettings), /"type":"type","label":"Close cookie settings"/u);
+    assert.equal(reading.activity.declined, undefined);
+    reading = await ok("GET", "/v1/snapshot");
+    assert.deepEqual(await noticeState(), { answer: null, shown: 1, on: 0, pressed: null }, "a second look pressed the settings button again");
+    await pageButtonClicks(reading, "under settings whose refusal stayed hidden");
+    reading = await read("/reading/tracking-sign-in");
+    assert.equal(await consentAnswer(), null, "a tracking notice on a sign-in page was answered");
+    assert.ok(labels(reading).includes("Ablehnen"));
+    assert.equal(reading.activity.declined, undefined);
+    // Each dialog but the plain parcel's is judged as a notice's (its accept
+    // is left out), so the browser's own decline weighs its words.
+    for (const [where, what, judged = true] of [
+      ["/reading/policy-fitness-tracker", "a privacy dialog about a fitness tracker"],
+      ["/reading/policy-time-tracking", "a privacy dialog about a time tracking tool"],
+      ["/reading/policy-parcel-tracking", "a privacy dialog about a parcel tracking service"],
+      ["/reading/parcel-tracking-privacy", "a parcel's delivery in a privacy dialog"],
+      ["/reading/parcel-tracking", "a parcel's delivery", false],
+    ]) {
+      reading = await read(where);
+      assert.equal(await consentAnswer(), null, `${what} was answered`);
+      assert.ok(labels(reading).includes("Decline"), what);
+      assert.equal(labels(reading).includes("Accept"), !judged, `${what}: its accept is ${judged ? "" : "not "}listed`);
+      assert.equal(reading.activity.declined, undefined, what);
+    }
     // A banner whose button takes no press yet (its script still loading) is
     // pressed and stays up: the step does not say it was declined.
     const actionsBeforeLate = fs.readFileSync(actionsPath, "utf8").length;
@@ -1933,13 +2502,15 @@ export async function runSharedBrowserPageReadingFixture() {
     const typedNewLine = await ok("POST", "/v1/type", { index: control(typedToStop, "To").index, snapshotId: typedToStop.snapshotId, text: "Harbour\n" });
     assert.match(typedNewLine.done, /^Typed 8 characters into "To", and the field holds 7 characters now\./u, typedNewLine.done);
     // A field whose own list shows nothing names nothing, though another
-    // field's list still shows: those are not its suggestions.
+    // field's list still shows: those are not its suggestions. Its list
+    // stayed open and empty, which it says.
     const typedNoStop = await ok("POST", "/v1/type", { index: control(typedNewLine, "From").index, snapshotId: typedNewLine.snapshotId, text: "Zzzz" });
     assert.equal(
       typedNoStop.done,
-      `Typed 4 characters into "From". A page's reading never shows typed text. Nothing was sent yet.`,
+      `Typed 4 characters into "From". A page's reading never shows typed text. Its list opened, but no suggestion came within 3 s. Nothing was sent yet.`,
       "another field's options were named as this field's suggestions",
     );
+    assert.deepEqual(typedNoStop.emptyList, { notLoaded: [] });
     assert.equal(new URL(runPage.url()).pathname, "/reading/key-lists", "typing sent the planner's form");
     assert.deepEqual(requests, [], "typing sent something");
     // A field whose list fills only on a key opens it for a text that ends on
@@ -1966,7 +2537,7 @@ export async function runSharedBrowserPageReadingFixture() {
     const typedUnmatched = await ok("POST", "/v1/type", { index: control(typedLoading, "Stop").index, snapshotId: typedLoading.snapshotId, text: "Zzzz" });
     assert.equal(
       typedUnmatched.done,
-      `Typed 4 characters into "Stop". A page's reading never shows typed text. Nothing was sent yet.`,
+      `Typed 4 characters into "Stop". A page's reading never shows typed text. Its list opened, but no suggestion came within 3 s. Nothing was sent yet.`,
       "a row turned off was named as a suggestion",
     );
     assert.deepEqual(requests, [], "typing sent something");
@@ -1976,6 +2547,96 @@ export async function runSharedBrowserPageReadingFixture() {
     const typedSorted = await ok("POST", "/v1/type", { index: control(reading, "Search museums").index, snapshotId: reading.snapshotId, text: "modern art" });
     assert.match(typedSorted.done, /^Typed 10 characters into "Search museums"\. /u, typedSorted.done);
     assert.doesNotMatch(typedSorted.done, /suggestion/u, "a list the field never opened was named as its suggestions");
+    assert.equal(typedSorted.emptyList, undefined, "a list the field never opened was said to have opened");
+    // A field whose combobox says its list opened at the first key, and whose
+    // stops never come because the site the page asks for them doesn't
+    // answer, is looked at for the whole 3 s, and the step says the list
+    // opened with no suggestion, then what failed meanwhile by its site and
+    // the browser's reason, which its result keeps too: a socket that never
+    // opened among them, never a picture that failed, nor what the page
+    // dropped itself. A planner's list opened so and the step said only that
+    // nothing was sent (a local test, Nov 23). Typing still sends nothing.
+    reading = await read("/reading/asked-list-empty");
+    requests.length = 0;
+    started = Date.now();
+    const typedAsked = await ok("POST", "/v1/type", { index: control(reading, "Start").index, snapshotId: reading.snapshotId, text: "Central" });
+    measurements.typeEmptyListMs = Date.now() - started;
+    assert.ok(measurements.typeEmptyListMs >= 3_000, `the step looked for ${measurements.typeEmptyListMs} ms`);
+    assert.equal(
+      typedAsked.done,
+      `Typed 7 characters into "Start". A page's reading never shows typed text. Its list opened, but no suggestion came within 3 s. Meanwhile, these failed: a request to cdn.dead.test (net::ERR_NAME_NOT_RESOLVED), a request to live.dead.test (net::ERR_NAME_NOT_RESOLVED). Nothing was sent yet.`,
+    );
+    assert.deepEqual(typedAsked.emptyList, { notLoaded: [
+      { kind: "fetch", site: "cdn.dead.test", error: "net::ERR_NAME_NOT_RESOLVED" },
+      { kind: "websocket", site: "live.dead.test", error: "net::ERR_NAME_NOT_RESOLVED" },
+    ] });
+    assert.equal(new URL(runPage.url()).pathname, "/reading/asked-list-empty", "typing sent the planner's form");
+    assert.ok(!requests.some((entry) => entry.includes("/reading/journey")), `typing sent something: ${requests.join(", ")}`);
+    // The same planner whose stops come names them as before, and nothing of
+    // what failed meanwhile.
+    reading = await read("/reading/asked-list");
+    const typedFilled = await ok("POST", "/v1/type", { index: control(reading, "Start").index, snapshotId: reading.snapshotId, text: "Central" });
+    const askedStops = typedFilled.interactiveElements.filter((entry) => entry.role === "option");
+    assert.deepEqual(askedStops.map((entry) => entry.label), ["Central Station", "Central Square"]);
+    assert.equal(
+      typedFilled.done,
+      `Typed 7 characters into "Start". A page's reading never shows typed text. 2 suggestions under "Start": ${askedStops.map((entry) => `"${entry.label}" (index ${entry.index})`).join(", ")}. Click one. Nothing was sent yet.`,
+    );
+    assert.equal(typedFilled.emptyList, undefined);
+    // A list that opened and shows rows never reads as one that stayed empty,
+    // though its rows share no word with what was typed (a postcode), the
+    // field doesn't name them (times drawn under it as links, stops drawn
+    // under a combobox that names another list) or they are a calendar's
+    // days: those steps said that no suggestion came while the rows showed,
+    // which a route turn reads as a planner to leave. Each says what it said
+    // before.
+    for (const [pathname, name, text, rows] of [
+      ["/reading/row-list", "Start", "12345", "#start-rows li"],
+      ["/reading/time-links", "Time", "10:00", "#times a"],
+      ["/reading/day-buttons", "Day", "20.11.2026", "#days button"],
+      ["/reading/unnamed-stops", "Start", "Central", "#drawn [role=option]"],
+    ]) {
+      reading = await read(pathname);
+      const typedShown = await ok("POST", "/v1/type", { index: control(reading, name).index, snapshotId: reading.snapshotId, text });
+      assert.ok(
+        await runPage.evaluate((selector) => document.querySelector("[aria-expanded=true]") !== null &&
+          Array.from(document.querySelectorAll(selector)).some((row) => row.getBoundingClientRect().height > 0), rows),
+        `${pathname}: its list never opened with rows`,
+      );
+      assert.equal(
+        typedShown.done,
+        `Typed ${text.length} characters into "${name}". A page's reading never shows typed text. Nothing was sent yet.`,
+        `${pathname}: a list that shows rows was said to have stayed empty`,
+      );
+      assert.equal(typedShown.emptyList, undefined, `${pathname}: a list that shows rows was said to have stayed empty`);
+    }
+    // A step whose snapshotId this browser never gave runs nowhere: one cut
+    // short (a turn mis-copied a reading's 64 characters as 61) is refused in
+    // words that say so and that nothing was done on the page, and one of the
+    // right shape that no reading has is refused as stale, which
+    // runtime-agent, keeping the ids it gave the turn, answers in the same
+    // words with the latest reading's id (shared_browser.rs). Nothing is
+    // typed, clicked, sent or asked.
+    reading = await read("/reading/asked-list");
+    requests.length = 0;
+    const promptsBeforeIds = prompts.length;
+    const NOT_GIVEN = "This snapshotId isn't one this browser gave in this run; use the latest reading's. Nothing was done on the page.";
+    for (const [tool, body] of [
+      ["/v1/type", { index: control(reading, "Start").index, text: "Central" }],
+      ["/v1/click", { index: control(reading, "Plan journey").index }],
+    ]) {
+      const cut = await runTool("POST", tool, { ...body, snapshotId: reading.snapshotId.slice(0, 61) });
+      assert.equal(cut.code, 1, `${tool} with a cut snapshotId ran: ${cut.stdout}`);
+      assert.ok(cut.stderr.includes(NOT_GIVEN), cut.stderr);
+      const madeUp = await runTool("POST", tool, { ...body, snapshotId: "f".repeat(64) });
+      assert.equal(madeUp.code, 1, `${tool} with a made-up snapshotId ran: ${madeUp.stdout}`);
+      assert.match(madeUp.stderr, /Shared Browser snapshot is stale; take a fresh snapshot before acting/u);
+      assert.deepEqual(JSON.parse(madeUp.stdout), { ok: false, pageChanged: true });
+    }
+    assert.equal(await runPage.evaluate(() => document.getElementById("start").value), "", "a step whose snapshotId the browser never gave typed");
+    assert.equal(new URL(runPage.url()).pathname, "/reading/asked-list", "a step whose snapshotId the browser never gave clicked");
+    assert.deepEqual(requests, [], "a step whose snapshotId the browser never gave sent something");
+    assert.equal(prompts.length, promptsBeforeIds, "a step whose snapshotId the browser never gave asked");
     // A page that moves the focus to a suggestion, opens a search field of its
     // own with the words, or replaces the field as text goes in keeps the
     // whole text, in order, as setting it left it: no key goes in before the
@@ -2047,10 +2708,19 @@ export async function runSharedBrowserPageReadingFixture() {
     const typedNamedDay = await ok("POST", "/v1/type", { index: control(reading, "Day").index, snapshotId: reading.snapshotId, text: "20.11.2026" });
     assert.equal(await runPage.evaluate(() => getComputedStyle(document.getElementById("calendar")).display), "block", "the named calendar never opened");
     assert.doesNotMatch(typedNamedDay.done, /suggestion/u, `a named calendar's weeks were named as the field's suggestions: ${typedNamedDay.done}`);
+    assert.equal(typedNamedDay.emptyList, undefined, "an open calendar was said to be a list that opened");
     assert.deepEqual(
       typedNamedDay.interactiveElements.map((entry) => entry.label), ["Day", "Plan journey"],
       "a named calendar's weeks were listed as controls",
     );
+    // The calendar of a day field that says only that it opens something is
+    // no list that opened empty either: a route turn would read those words
+    // as a planner's stop list that failed.
+    reading = await read("/reading/plain-named-calendar");
+    const typedPlainDay = await ok("POST", "/v1/type", { index: control(reading, "Day").index, snapshotId: reading.snapshotId, text: "20.11.2026" });
+    assert.equal(await runPage.evaluate(() => document.getElementById("day").getAttribute("aria-expanded")), "true", "the calendar never said it opened");
+    assert.doesNotMatch(typedPlainDay.done, /suggestion/u, `a named calendar was said to be a list with no suggestion: ${typedPlainDay.done}`);
+    assert.equal(typedPlainDay.emptyList, undefined, "an open calendar was said to be a list that opened");
     // A stop's row that holds two controls is named by the one that draws
     // the stop, not the "Save" before it, with the index a click takes: the
     // stop is chosen once, with the focus left in the field, and nothing is
@@ -2484,6 +3154,256 @@ export async function runSharedBrowserPageReadingFixture() {
     assert.ok(jazz.stderr.includes("The step opened another window, which Octo never uses, so it was closed before it loaded anything."), jazz.stderr);
     assert.equal(context.pages().length, pagesBeforeJazz, "the card's window stayed open");
 
+    // 17. A reading that shows only a page's frame. A planner page read as its
+    // site's menu alone, 11 controls and "95 left out", in every reading of
+    // five turns, and a help article's click answered with the site's shell
+    // (a local test, Nov 20). The planner fixture is that page's shape: its
+    // main part is mounted by a script from another host into an empty div.
+    {
+      const openPage = async (pathname) => {
+        const startedAt = Date.now();
+        const result = await ok("POST", "/v1/navigate", { url: `${sites().site}${pathname}` });
+        return { ...result, ms: Date.now() - startedAt };
+      };
+      const menuLabels = ["Tickets", "Timetable", "Service"];
+      const plannerLabels = [...menuLabels, "From", "To", "Search connections"];
+      const HIDDEN_MENU = { hiddenByPage: 12, listFull: 0 };
+      // The script from another host is neither blocked nor failed by the
+      // browser's own guard of a step: the planner reads with its fields, and
+      // the record says the twelve controls left out are the closed menu's.
+      requests.length = 0;
+      let mounted = await openPage("/reading/mounted");
+      assert.ok(requests.includes(`GET ${sites().frame}/planner.js`), `the other host's script was not asked for: ${requests.join(", ")}`);
+      assert.deepEqual(labels(mounted), plannerLabels);
+      assert.deepEqual(mounted.interactiveElements.map((entry) => entry.area || ""), ["nav", "nav", "nav", "", "", ""]);
+      assert.equal(mounted.message, undefined);
+      assert.equal(mounted.notDrawn, undefined);
+      assert.equal(mounted.omittedControls, 12);
+      assert.deepEqual(mounted.leftOut, HIDDEN_MENU);
+      measurements.mountedOpenMs = mounted.ms;
+      // Mounted 3 seconds late, the fields are named by the step that opened
+      // the page: its first reading showed the menu alone, so it waited.
+      mounted = await openPage("/reading/mounted-late");
+      assert.deepEqual(labels(mounted), plannerLabels, "a planner mounted late was read before it drew");
+      assert.match(mounted.visibleText, /Enter two stops to see connections\./u);
+      assert.equal(mounted.message, undefined);
+      assert.ok(mounted.ms >= 3_000, `the late planner's step did not wait: ${mounted.ms} ms`);
+      measurements.lateMountOpenMs = mounted.ms;
+      // A script that never came: the reading keeps the menu it can show and
+      // says that nothing else is drawn, which part of the page did not load,
+      // why the controls it leaves out are hidden, and how long the step waited.
+      const NOT_DRAWN = "The page is still busy: only its menu shows so far, and its main part is not drawn.";
+      const NEVER_CAME = "Part of this page did not load: a script from cdn.dead.test (net::ERR_NAME_NOT_RESOLVED).";
+      const WAITED = "It still read so 6 seconds after this step: this result is the page as it is now.";
+      const never = await openPage("/reading/mounted-never");
+      assert.deepEqual(labels(never), menuLabels);
+      assert.equal(never.visibleText, "Tickets Timetable Service");
+      assert.equal(never.message, `${NOT_DRAWN} ${NEVER_CAME} ${WAITED}`);
+      assert.deepEqual(never.notDrawn, {
+        hidden: { notDisplayed: 12, markedHidden: 0, outOfReach: 0 },
+        hiddenOutsideMenu: 0,
+        notLoaded: [{ kind: "script", site: "cdn.dead.test", error: "net::ERR_NAME_NOT_RESOLVED" }],
+      });
+      assert.deepEqual(never.leftOut, HIDDEN_MENU);
+      assert.ok(never.ms >= 6_000, `a page that never drew was not waited for: ${never.ms} ms`);
+      // A reading the turn takes itself waits for nothing and says the same.
+      let startedReading = Date.now();
+      let again = await ok("GET", "/v1/snapshot");
+      assert.equal(again.message, `${NOT_DRAWN} ${NEVER_CAME} Take a snapshot in a moment.`);
+      assert.ok(Date.now() - startedReading < 5_000, "a reading of its own waited");
+      assert.deepEqual(again.notDrawn, never.notDrawn);
+      // A chat frame in a corner of the page is no part of its main part.
+      const chat = await openPage("/reading/mounted-never-chat");
+      assert.deepEqual(labels(chat), menuLabels);
+      assert.equal(chat.visibleText, "Tickets Timetable Service\n[frame not read: frame.test]");
+      assert.equal(chat.message, `${NOT_DRAWN} ${NEVER_CAME} ${WAITED}`);
+      // A script another site answered with an error status is named too,
+      // with no reason: the page cannot know another site's status.
+      const missing = await openPage("/reading/mounted-missing");
+      assert.deepEqual(labels(missing), menuLabels);
+      assert.equal(missing.message, `${NOT_DRAWN} Part of this page did not load: a script from frame.test. ${WAITED}`);
+      assert.deepEqual(missing.notDrawn.notLoaded, [{ kind: "script", site: "frame.test" }]);
+      // A click whose own look found its page reading as before for 6 seconds
+      // waits no more, and says so.
+      reading = await read("/reading/mounted-never-help");
+      const startedHelp = Date.now();
+      const helped = await ok("POST", "/v1/click", { index: control(reading, "Help").index, snapshotId: reading.snapshotId });
+      const helpMs = Date.now() - startedHelp;
+      assert.equal(helped.done, `Clicked "Help". ${UNCHANGED_WORDS}`);
+      assert.equal(helped.message, `${NOT_DRAWN} ${NEVER_CAME} ${WAITED}`);
+      assert.ok(helpMs < 11_000, `a click that looked waited again: ${helpMs} ms`);
+      measurements.lookedClickMs = helpMs;
+      // A page that reads as nothing while it hides the link it will show:
+      // the open waits, and reads it once it is drawn.
+      const lateBody = await openPage("/reading/late-body");
+      assert.deepEqual(labels(lateBody), ["Plan your visit"]);
+      assert.match(lateBody.visibleText, /Open daily from 9 to 17\./u);
+      assert.equal(lateBody.message, undefined);
+      assert.ok(lateBody.ms >= 2_500, `the late page's step did not wait: ${lateBody.ms} ms`);
+      measurements.lateBodyOpenMs = lateBody.ms;
+      // A curtain over the main part is named by its tag and role, with the
+      // box that hides the part and how many form fields it holds: never their
+      // names, which no person sees. The curtain's own name, the page's words,
+      // is the reading's record's, apart from the browser's words, which the
+      // runtime reads why a step stopped from.
+      const curtain = await openPage("/reading/curtain");
+      assert.deepEqual(labels(curtain), menuLabels);
+      assert.equal(
+        curtain.message,
+        `Something else on the page covers its main part (<div role="status">), so only its menu could be read. The page hides that part (<main>, turned off), with 2 form fields. ${WAITED}`,
+      );
+      assert.deepEqual(curtain.leftOut, { hiddenByPage: 15, hiddenFields: 2, listFull: 0 });
+      assert.deepEqual(curtain.notDrawn, {
+        hidden: { notDisplayed: 12, markedHidden: 3, outOfReach: 0 },
+        hiddenOutsideMenu: 3,
+        cover: { tag: "div", role: "status", name: "Loading the planner" },
+      });
+      assert.ok(!JSON.stringify(curtain).includes("From"), "a field the page hides was named");
+      // A curtain whose label speaks as the browser does never puts its words
+      // in the browser's: a covered page does not read as one the browser
+      // could not reach.
+      const sayingUnreachable = await read("/reading/curtain-unreachable");
+      assert.equal(
+        sayingUnreachable.message,
+        'Something else on the page covers its main part (<div role="status">), so only its menu could be read. The page hides that part (<main>, turned off), with 2 form fields. Take a snapshot in a moment.',
+      );
+      assert.equal(sayingUnreachable.notDrawn.cover.name, "We couldn't reach that site");
+      // A key in a curtain's label is masked as the reading's text is.
+      const keyed = await read("/reading/curtain-key");
+      assert.ok(!JSON.stringify(keyed).includes(COVER_KEY), "a key in a curtain's label reached the reading");
+      assert.equal(keyed.notDrawn.cover.name, "Session [redacted secret]");
+      assert.ok(keyed.message.startsWith('Something else on the page covers its main part (<div role="status">), so only its menu could be read.'), keyed.message);
+      // An article its page draws 3 seconds after the click changed the
+      // address is read by that click: with the site's menu in view meanwhile,
+      // with no control in view, and with the page's words shown before its
+      // controls.
+      for (const shell of ["menu", "bare", "words"]) {
+        reading = await read(`/reading/late-article-${shell}`);
+        const startedClick = Date.now();
+        const article = await ok("POST", "/v1/click", { index: control(reading, "Limited Warranty Policy").index, snapshotId: reading.snapshotId });
+        const clickMs = Date.now() - startedClick;
+        assert.match(article.visibleText, /The warranty covers the device for two years\./u, `${shell}: the article was read before it drew`);
+        assert.equal(article.done, 'Clicked "Limited Warranty Policy": the page changed, and so did its address.', shell);
+        assert.equal(article.message, undefined, shell);
+        assert.ok(article.url.endsWith("/reading/warranty-policy"), `${shell}: ${article.url}`);
+        assert.ok(clickMs >= 2_500, `${shell}: the click did not wait for the article: ${clickMs} ms`);
+        measurements[`lateArticle${shell[0].toUpperCase()}${shell.slice(1)}ClickMs`] = clickMs;
+      }
+      // The page between the click and the article, read by the turn itself:
+      // its words show and none of its controls does.
+      reading = await read("/reading/late-article-words");
+      await runPage.evaluate(() => document.getElementById("policy").click());
+      again = await ok("GET", "/v1/snapshot");
+      assert.deepEqual(labels(again), []);
+      assert.match(again.visibleText, /How to return a device/u);
+      assert.equal(again.message, "The page is still busy: none of its controls shows yet, though its text names some of them. Take a snapshot in a moment.");
+      assert.deepEqual(again.notDrawn, { hidden: { notDisplayed: 17, markedHidden: 0, outOfReach: 0 }, hiddenOutsideMenu: 2 });
+      // A capped reading says how many controls the page hides and how many
+      // the full list left out, and names the first of those: the form's fields
+      // before the links, by the words they draw, as the list names a link,
+      // never words a part the page does not display or a style sheet holds.
+      const capped = await openPage("/reading/long-form");
+      assert.equal(capped.interactiveElements.length, 200);
+      assert.equal(capped.omittedControls, 12 + 36);
+      // The words the list names a listed stop by ahead of its own.
+      const drawnName = (number) => {
+        const link = capped.interactiveElements.find((entry) => entry.href === `/stop/${number}`);
+        assert.ok(link, `Stop ${number} is not listed`);
+        return link.label.replace(`Stop ${number}`, "");
+      };
+      assert.equal(drawnName(5), "", "a listed link was named by words it does not display");
+      assert.deepEqual(capped.leftOut, {
+        hiddenByPage: 12,
+        listFull: 36,
+        listFullNames: ["Email", "Notes", "Stop 198", "Stop 199", `${drawnName(6)}Stop 200`, "Stop 201", "Stop 202", "Stop 203"],
+      });
+      assert.equal(capped.message, undefined);
+      // An ordinary page reads as it did, at once: its closed menu holds more
+      // than it lists and every control it lists is in its header or footer,
+      // but its main part shows its text.
+      const plain = await openPage("/reading/plain-visit");
+      assert.deepEqual(
+        plain.interactiveElements.map(({ label, tag, area, href }) => ({ label, tag, area, href })),
+        [
+          { label: "Tickets", tag: "a", area: "nav", href: "/tickets" },
+          { label: "Timetable", tag: "a", area: "nav", href: "/timetable" },
+          { label: "Service", tag: "a", area: "nav", href: "/service" },
+          { label: "Imprint", tag: "a", area: "footer", href: "/imprint" },
+        ],
+      );
+      assert.equal(plain.visibleText, "Tickets Timetable Service\nOpening hours\nMonday to Friday 09:00 - 19:00. Closed on public holidays.\nImprint");
+      assert.deepEqual(
+        Object.keys(plain).filter((key) => !["ms", "snapshotId", "browserPageId", "activity", "ok"].includes(key)).sort(),
+        ["interactiveElements", "leftOut", "omittedControls", "secretScreen", "title", "url", "visibleText"],
+      );
+      assert.equal(plain.omittedControls, 12);
+      assert.deepEqual(plain.leftOut, HIDDEN_MENU);
+      assert.ok(plain.ms < 5_000, `an ordinary page's step waited: ${plain.ms} ms`);
+      // So does one that keeps an earlier view hidden as a main part of its
+      // own, ahead of the main part it shows.
+      const twoMains = await openPage("/reading/two-mains");
+      assert.equal(twoMains.visibleText, plain.visibleText);
+      assert.equal(twoMains.message, undefined);
+      assert.equal(twoMains.notDrawn, undefined);
+      assert.ok(twoMains.ms < 5_000, `a page with a hidden main part ahead of its own waited: ${twoMains.ms} ms`);
+      // A page that leaves nothing out says nothing of it.
+      reading = await read("/reading/visit");
+      assert.equal(reading.omittedControls, undefined);
+      assert.equal(reading.leftOut, undefined);
+      assert.equal(reading.message, undefined);
+      // A menu whose own backdrop lies over its links takes their click:
+      // nothing else covers the link, and the refusal named the menu's own
+      // nav as its cover. A plain link's address opens instead; a button in
+      // such a part has no address, and keeps a covered click's words.
+      reading = await read("/reading/own-backdrop");
+      const promptsBeforeOwn = prompts.length;
+      const taken = await runTool("POST", "/v1/click", { index: control(reading, "Show map").index, snapshotId: reading.snapshotId });
+      assert.equal(taken.code, 1, taken.stdout);
+      assert.match(taken.stderr, /Something else on the page covers "Show map" \(<div> named "Show map"\), so nothing was clicked\. Take a fresh snapshot and try once more\./u);
+      assert.equal(await runPage.title(), "Timetable", "the card's button was pressed");
+      reading = await ok("GET", "/v1/snapshot");
+      const followed = await ok("POST", "/v1/click", { index: control(reading, "Timetable & Information").index, snapshotId: reading.snapshotId });
+      assert.equal(followed.done, 'The page gives a click on "Timetable & Information" to the part it sits in, not to the link, so its address was opened in this tab instead.');
+      assert.ok(followed.url.endsWith("/reading/visit"), followed.url);
+      assert.match(followed.visibleText, /Plan your visit/u);
+      assert.equal(prompts.length, promptsBeforeOwn, "a link whose menu takes its click asked");
+      // A dim the page draws across all of it behind an open dialog, on its
+      // body or on a wrapper that holds its main part, is no part a link sits
+      // in: it covers the link, so the click is refused, and nothing opens.
+      for (const [pathname, cover] of [
+        ["/reading/dimmed-body", /\(<body>\)/u],
+        ["/reading/dimmed-wrapper", /\(<div>(?: named "[^"]*")?\)/u],
+      ]) {
+        reading = await read(pathname);
+        const dimmed = await runTool("POST", "/v1/click", { index: control(reading, "Plan your visit").index, snapshotId: reading.snapshotId });
+        assert.equal(dimmed.code, 1, `${pathname}: ${dimmed.stdout}`);
+        assert.match(dimmed.stderr, /Something else on the page covers "Plan your visit" \(.*\), so nothing was clicked\. Take a fresh snapshot and try once more\./u, pathname);
+        assert.match(dimmed.stderr, cover, pathname);
+        assert.ok(runPage.url().endsWith(pathname), `${pathname}: the link's address opened under the dim: ${runPage.url()}`);
+      }
+      assert.equal(prompts.length, promptsBeforeOwn, "a click under a dim asked");
+      // A slow site whose page answers 14 seconds on, then reads as busy while
+      // it hides its link, or as its menu alone, still answers in its step's
+      // own time: the wait leaves room for one more reading and the answer, so
+      // the site is not said to have not answered, nor its address refused.
+      for (const [pathname, words] of [
+        ["/reading/slow-hidden", /^The page is still busy, so it could not be read yet\. Take a snapshot in a moment\.$/u],
+        ["/reading/slow-menu-only", /^The page is still busy: only its menu shows so far, and its main part is not drawn\. /u],
+      ]) {
+        const startedSlow = Date.now();
+        const slow = await runTool("POST", "/v1/navigate", { url: `${sites().site}${pathname}` });
+        const slowMs = Date.now() - startedSlow;
+        assert.equal(slow.code, 0, `${pathname}: ${slow.stderr}`);
+        assert.equal(slow.payload.stepTimedOut, undefined, `${pathname}: ${slow.payload.message}`);
+        assert.match(slow.payload.message, words, pathname);
+        assert.ok(slowMs >= SLOW_ANSWER_MS, `${pathname} answered at once: ${slowMs} ms`);
+        measurements[`slow${pathname.endsWith("hidden") ? "Hidden" : "MenuOnly"}OpenMs`] = slowMs;
+        const again = await runTool("POST", "/v1/navigate", { url: `${sites().site}${pathname}` });
+        assert.equal(again.code, 0, `${pathname} was refused the second time: ${again.stderr}`);
+        assert.ok(again.payload.url.endsWith(pathname), again.payload.url);
+      }
+    }
+
     for (const [name, ms] of [
       ["a click that changed the page", measurements.changedClickMs],
       ["a click that scrolled the page", measurements.scrolledClickMs],
@@ -2508,20 +3428,21 @@ export async function runSharedBrowserPageReadingFixture() {
         "a long page's text says where it is cut and how far to scroll, and scrolling reads all of it within the reading's cap, past a skip link and a pinned header, on a plain-text page and in a long paragraph; a view out of reach says so; past 200 controls those scrolled past are left out and counted, past 600 matches too, and a closed list's options never crowd out a form",
         "password, card and code fields in a frame or a shadow root carry no value into the reading, a frame's fields are never listed, a key in a shadow root's read-only field or in a control's name the list leaves out still makes a secret screen, and a code in boxes of its own is masked",
         "a section marked open is no control, and a click whose middle lands on a form's button or a frame inside the control is refused, sending and asking nothing",
-        "once a page settles the browser presses a cookie banner's own reject button itself, in a banner that speaks of cookies in its names or its text, never its accept or settings, and the step says so once the banner is gone; never a banner with no reject button, one in a frame, one on a page with a sign-in field or a frame holding card fields, or a dialog about a privacy policy that never speaks of cookies; a click a cookie notice or another cover keeps from its control is refused at once in words with no call log, while a plain link under a cookie notice opens its address in the same tab and says so (a link to the page itself is refused as a button is), a cover with no role, or one that says it has none, named by the first words a person sees on it, and a cover that goes within a moment is waited for",
+        "once a page settles the browser presses a cookie banner's own reject button itself, in a banner that speaks of cookies in its names or its text, or of tracking technologies and never cookies, never its accept, and the step says so once the banner is gone; a banner whose own buttons hold no refusal is refused in its own settings when the page holds them hidden with a refusal, shown once by its settings button, by their refusal of the whole notice, with no accept, purpose's box or button, save or dialog the press showed outside the notice pressed, after 192 of the page's own controls too, while settings with no refusal or with a sign-in field are never shown, so the page under them still clicks, and settings shown with no refusal pressed are closed with their own Close or Escape, so it clicks there too; never a banner on a page with a sign-in field or a frame holding card fields, one in a frame, a notice that names neither cookies nor tracking, a dialog about a privacy policy that never speaks of cookies, about a tracker or a tool or service that tracks, or a parcel's dialog whose tracking is its number, in a notice or not; a click a cookie notice or another cover keeps from its control is refused at once in words with no call log, while a plain link under a cookie notice opens its address in the same tab and says so (a link to the page itself is refused as a button is), a cover with no role, or one that says it has none, named by the first words a person sees on it, and a cover that goes within a moment is waited for",
         "a cookie notice is never Octo's step: its accept is never listed, as a button, a link, an Allow all or an Agree and close, and is counted among the controls left out, while its settings, a limited accept, a refusal no list knows and a button dressed up beside it stay listed, and the policy's refusal of an accept keeps its words; a click under a notice the browser could not decline never pauses on it: a plain link's address opens instead; a pause on a notice's settings or limited accept is a cookie notice's pause, while one on a refusal no list knows or a booking's button in small print that speaks of cookies is a step of the person's, the booking's button scrolled into view, each outlined and published with fixed labels and nothing pressed; a pause on an account's deletion dressed up as a notice is refused, outlining and publishing nothing, as is any pause in Octo's own tab; under a bar whose only button accepts the planner's own button works with no prompt",
         "a click whose result the page draws in place 1.5 s later reads it, after a hidden field, a tip on hover, a suggestion a field drops as it loses focus or the address changed first, and one whose result comes 5 s later reads it too; one whose page still reads as before 6 s on says so and that its reading is the page as it is now, leaving no snapshot to take; a click that changes the page, scrolls it, shows a section, menu, drawer or carousel item in place, turns a switch or toggle on, opens another page or loads the same one again, a type step, a choice and a choice of the option already chosen answer at once, while a link to a part of the page already in view is read with the words the page draws for it 1.2 s later; a search typed and not sent says nothing was searched yet, and another field that nothing was sent yet",
-        "a type step types as a person does, ending on a key press, so a field whose list opens only as keys are pressed opens it, for a text ending on a letter a US keyboard has no key for too, and names its first options with their indices, for a combobox the site fills 1.2 s on, a list the text narrowed (whole) and a field that names no list, sending nothing; it names no other field's list, no list a field that opens none sits beside and no row turned off, waiting past a \"Searching…\" row for the stops; a field the page moves the focus from, opens a field of its own for or replaces keeps the whole text, in order; on a page with more controls than a reading holds, the options a field opened, and the plain rows of a list drawn under a field that names none (marked against autofill alone), are listed first and named with the indices a click then takes to choose one, a row that holds two controls by the one that draws the stop, while a calendar under a day field, one the field names, a list a ticked box names and a list of the page's own a search box filters are no list of its stops; a click on a plain link that keeps moving opens the link's address in the tab, once",
+        "a type step types as a person does, ending on a key press, so a field whose list opens only as keys are pressed opens it, for a text ending on a letter a US keyboard has no key for too, and names its first options with their indices, for a combobox the site fills 1.2 s on, a list the text narrowed (whole) and a field that names no list, sending nothing; it names no other field's list, no list a field that opens none sits beside and no row turned off, waiting past a \"Searching…\" row for the stops; a field whose list opened and stayed empty says so after the whole 3 s, with the page's requests that failed meanwhile by site and reason, a socket that never opened too (never a picture, nor a request the page dropped itself), while the same field whose stops came names them as before, and a list that shows rows the text shares no word with, that the field doesn't name or that are a calendar's days never reads as empty; a step whose snapshotId the browser never gave, cut short or made up, types, clicks, sends and asks nothing; a field the page moves the focus from, opens a field of its own for or replaces keeps the whole text, in order; on a page with more controls than a reading holds, the options a field opened, and the plain rows of a list drawn under a field that names none (marked against autofill alone), are listed first and named with the indices a click then takes to choose one, a row that holds two controls by the one that draws the stop, while a calendar under a day field, one the field names, a list a ticked box names and a list of the page's own a search box filters are no list of its stops; a click on a plain link that keeps moving opens the link's address in the tab, once",
         "a field's own suggestion is chosen by a click that leaves the focus in the field, from a list that closes as the field loses it and from one that draws its stops anew under the pointer, found again by the reading's record and clicked once; a stop the list no longer shows is not clicked, and the step answers with the field's suggestions as they read now",
         "a ticket shop's controls with no name of their own are named by their row or card (\"+ beside “Adult”\"), listed and highlighted by that name, while the same rows in a frame are named by the frame's site and none is listed or counted",
         "a row's words only tell its controls apart where they are named: reading steps in rows that speak of deleting, booking or saving go without a prompt, in Octo's own tab too, a pause on a booking's icon button under a line about cookies is the person's step, a key beside an icon button names no control, whole or in part, a withheld page's controls are named without their rows' words in its reading and a step's words, and a stop drawn anew for a field that names no list of its own names no other list's options",
         "every click says which control it hit and what it was seen to change (a new page, the page loaded again, its address or fragment, a dialog or a list opened, a dialog closed, the page changed), and nothing of a page too busy to be read; the first click after a field showed suggestions, on no option, says the field still holds what was typed with none of them chosen, once, and never after one was chosen (a stop that reads as it was typed too), after a key pressed in the field, or of a field that showed none",
         "a guided ticket page's cards read as a reading that listed three unnamed buttons and no card's control saw them only when each card's control sits across a shadow root, never in a frame, hidden or of no control kind; those controls are named by their cards' headings, a card larger than a row's too, and are clicked and highlighted by that name, while the words slotted into such a button reach a step's checks: one that deletes is refused in Octo's own tab, and a card that is a control around one is not clicked through to it",
         "a control named as opening in a new tab is no commit button and goes without a prompt, in Octo's own tab too, while one whose name books asks, it and one in a form are refused in Octo's own tab, and one that opens another window is closed and the step says so",
+        "a planner whose main part a script from another host mounts into an empty div reads with its fields, at once and when they are mounted 3 s late; one whose script never came, or came with an error status, keeps the menu it shows and says that nothing else is drawn, the script's site and the browser's reason, why the controls it leaves out are hidden and how long the step waited, while a reading the turn takes waits for nothing, a click whose own look already waited does not wait again and a chat frame in a corner is no part of the main part; a page that reads as nothing while it hides its link is read by its open once drawn; a slow site whose page answers 14 s on and reads as busy or as its menu alone answers in its step's own time and opens again; a curtain over the main part is named by its tag and role with the box that hides the part and how many fields it holds, never their names, its own name masked and in the reading's record alone, never in the browser's words; an article drawn 3 s after a click changed the address is read by that click, with the menu in view, with no control in view and with the page's words shown before its controls; a capped reading says how many controls the page hides and how many the full list left out and names the first of those, form fields first, by the words the list names them by; an ordinary page whose closed menu holds more than it lists reads as before, at once, an earlier view kept hidden as a main part too, and a page that leaves nothing out says nothing of it; a plain link whose own menu takes its click opens its address instead and says so, while a button in such a part keeps a covered click's words and a link under a dim drawn on the body or a wrapper behind an open dialog is refused as covered",
       ],
       limitations: [
         "No model, Studio UI, origin or runtime shutdown guard; those are unit-tested.",
-        "A closed shadow root is read by neither the text nor the controls, and says nothing.",
+        "A closed shadow root is read by neither the text nor the controls, and a main part drawn only in one reads as not drawn yet.",
       ],
     };
     fs.writeFileSync(resultFile, `${JSON.stringify(result, null, 2)}\n`);

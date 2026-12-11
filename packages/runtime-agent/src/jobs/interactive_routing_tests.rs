@@ -281,6 +281,32 @@ fn a_pages_card_comes_from_its_check_and_never_waits_for_one_that_fails() {
     }
 }
 
+/// A page to share went out saying a journey planner nobody ran was "checked 20 Nov 2026" (a local
+/// test, Nov 20). Its check had named that line twice and ended with the card's command each
+/// time, as the hub said a failing check does: the turn reworded the caption, then ran the check
+/// and the card's command joined by ";". A later turn changed the page and ran no check, and
+/// left "…; I didn't find a confirmed route." on it. A failing check still never holds the card
+/// back (the test above): the hub now names the two findings that do, says a typed "checked" is
+/// deleted, never reworded (a day that is the page's own goes in a cell of its own, as the check
+/// says), what a tool nobody ran is captioned, that a page never says "I", and that an edit is
+/// followed by the check.
+#[test]
+fn a_typed_checked_holds_the_card_and_a_tool_nobody_ran_says_not_run() {
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let hub = flat(include_str!(
+        "../../assets/instafy/.agents/skills/instafy-interactive-artifacts/SKILL.md"
+    ));
+    for needle in [
+        "A failing check never holds the card back: it names the card's command. Only two findings hold it until they are fixed: files loaded from outside the page's folder, and a typed \"checked <date>\" or \"seen <date>\": delete those words, never reword them (a day that is the page's own content goes in a cell of its own). Until then the card's own command posts no card either.",
+        "A tool or step nobody ran (a planner whose form was never sent) gets a caption that links it by its name and says \"not run\", with no day.",
+        "A page says what it shows, never \"I\".",
+        "4. After any edit, check again. No new card is needed: once your change is saved, every open view of the page loads it again by itself.",
+    ] {
+        assert!(hub.contains(needle), "{needle}");
+    }
+    assert!(hub.len() <= PROJECT_MEMORY_MAX_FILE_BYTES);
+}
+
 /// A comparison looked right on a laptop and cramped on a phone, and the hub said only
 /// "Phone-first". It says what that means for a page Octo writes itself (the starters already do
 /// it): never wider than the screen, one column when narrow.
@@ -957,7 +983,12 @@ fn a_pages_captions_come_from_the_starter_never_typed() {
 /// cells each read "<maker>'s warranty support page builds its text with JavaScript, so the
 /// warranty details could not be read." (local tests, Nov 20). A reply's first line says what the
 /// page has; a value whose page couldn't be read is not checked, in plain words, and the reply
-/// names such values once and offers Instafy's browser.
+/// names such values once and offers Instafy's browser. A reply still opened "The comparison page
+/// covers location, reviewer comments and date-specific prices for all three hotels" over one of
+/// those nine values, and a value only a web search gave read "Weeks; exact duration not stated in
+/// the page read" (local tests, Nov 23): the first line says what the page has, on a comparison
+/// as `instafy bind check`'s last line counts it (only a comparison's check prints that count),
+/// and what nobody read is "not checked".
 #[test]
 fn a_reply_leads_with_what_the_page_has_and_an_unread_value_is_not_checked() {
     let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -965,16 +996,18 @@ fn a_reply_leads_with_what_the_page_has_and_an_unread_value_is_not_checked() {
         include_str!("../../assets/instafy/.agents/skills/instafy-interactive-artifacts/SKILL.md");
     let reply = flat(hub.split("## 4. Reply").nth(1).expect("reply section"));
     for needle in [
-        "2-5 lines in the user's terms: the verdict, what the page lets them do and what is unverified. The first line says what the page has, never something it lacks (prices, reviews, a route it doesn't show).",
+        "2-5 lines in the user's terms: the verdict, what the page lets them do and what is unverified. The first line says what the page has, on a comparison as `instafy bind check`'s last line counts it (\"The page shows 1 of 9 values: …\"), never something it lacks (prices, reviews, a route it doesn't show).",
         "Values whose page couldn't be read are named once, as not checked, with an offer to look in Instafy's browser.",
     ] {
         assert!(reply.contains(needle), "{needle}");
     }
     let build = flat(hub.split("## 4. Reply").next().expect("before the reply"));
-    assert!(
-        build.contains("A value whose page you couldn't read is not checked: only its `\"url\"` (where to check) and `\"note\": \"its page couldn't be read\"`, never a sentence about how that page is built."),
-        "{build}"
-    );
+    for needle in [
+        "A value whose page you couldn't read is not checked: only its `\"url\"` (where to check) and `\"note\": \"its page couldn't be read\"`, never a sentence about how that page is built.",
+        "A value says only what its page or search result says: what nobody read is \"not checked\", never \"not stated in the page read\".",
+    ] {
+        assert!(build.contains(needle), "{needle}");
+    }
     assert!(
         hub.len() <= PROJECT_MEMORY_MAX_FILE_BYTES,
         "{} bytes",

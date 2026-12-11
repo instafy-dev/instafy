@@ -5,13 +5,20 @@
 # The lane starts `claude` with a cleared environment, so tests start this script through a
 # wrapper they write, which sets these variables and execs it:
 #   FAKE_CLAUDE_RECORD_DIR  each call records its argv, stdin, environment and cwd in a new
-#                           call-N folder here: argv (NUL-separated), stdin, env (`env` output)
-#                           and cwd (`pwd -P`), then an empty `done`. Unset: nothing is recorded.
+#                           call-N folder here, its own once it created an empty `claim` there:
+#                           argv (NUL-separated), stdin, env (`env` output) and cwd (`pwd -P`),
+#                           then an empty `done`. Unset: nothing is recorded.
 #   FAKE_CLAUDE_FIXTURES    the fixture folder (default: fake-claude-fixtures beside this script)
 #   FAKE_CLAUDE_VERSION     the `--version` answer: version/<name>.txt (default: supported)
 #   FAKE_CLAUDE_HELP        the `--help` answer: help/<name>.txt (default: full)
 #   FAKE_CLAUDE_AUTH        the `auth status` answer: auth/<name>.json (default: claude-ai)
 #   FAKE_CLAUDE_PROBE_DELAY seconds each of those three answers waits first (default: none)
+#
+# A Claude Code login is a CLAUDE_CONFIG_DIR, so `auth status` can answer for each login apart:
+# with CLAUDE_CONFIG_DIR set, a file fake-claude-auth in that folder names that login's answer in
+# place of FAKE_CLAUDE_AUTH, and a file fake-claude-auth-delay there holds the seconds its answer
+# waits first, in place of FAKE_CLAUDE_PROBE_DELAY. Without CLAUDE_CONFIG_DIR (Claude Code's usual
+# folder) the variables answer; the fake never looks in a usual folder.
 #   FAKE_CLAUDE_SCENARIO    the `--print` run: scenarios/<name>.jsonl (default: record-only,
 #                           which only records the call)
 #   FAKE_CLAUDE_RESUME_SCENARIO
@@ -64,7 +71,15 @@ record_call() {
   [ -n "$record_dir" ] || return 0
   [ -d "$record_dir" ] || fail "no record folder $record_dir"
   n=0
-  while ! /bin/mkdir "$record_dir/call-$n" 2>/dev/null; do
+  # Calls that run at once, such as the logins' `auth status`, each need a folder of their own,
+  # and mkdir's exit status is no lock: uutils' mkdir before 0.11.0, Ubuntu 26.04's, exits 0 when
+  # another call created the folder between its own check and its mkdir(2). The `claim` decides:
+  # noclobber opens it with O_EXCL, so one call alone creates it. A call moves on only past a
+  # folder another call has claimed: a claim that fails for any other reason fails the call.
+  while :; do
+    /bin/mkdir "$record_dir/call-$n" 2>/dev/null
+    (set -C; : >"$record_dir/call-$n/claim") 2>/dev/null && break
+    [ -e "$record_dir/call-$n/claim" ] || fail "cannot claim $record_dir/call-$n"
     n=$((n + 1))
     [ "$n" -lt 1000 ] || fail "too many recorded calls"
   done
@@ -83,8 +98,9 @@ respond() {
   kind="$1"
   name="$2"
   extension="$3"
-  if [ -n "${FAKE_CLAUDE_PROBE_DELAY:-}" ]; then
-    /bin/sleep "$FAKE_CLAUDE_PROBE_DELAY" </dev/null >/dev/null 2>&1
+  delay="${4:-${FAKE_CLAUDE_PROBE_DELAY:-}}"
+  if [ -n "$delay" ]; then
+    /bin/sleep "$delay" </dev/null >/dev/null 2>&1
   fi
   case "$name" in
     hang) exec /bin/sleep 60 ;;
@@ -247,7 +263,16 @@ case "${1:-}" in
     ;;
   auth)
     [ "$#" -eq 2 ] && [ "$2" = status ] || fail "the only auth command is auth status"
-    respond auth "${FAKE_CLAUDE_AUTH:-claude-ai}" json
+    answer="${FAKE_CLAUDE_AUTH:-claude-ai}"
+    delay=''
+    login="${CLAUDE_CONFIG_DIR:-}"
+    if [ -n "$login" ] && [ -f "$login/fake-claude-auth" ]; then
+      answer=$(/bin/cat "$login/fake-claude-auth")
+    fi
+    if [ -n "$login" ] && [ -f "$login/fake-claude-auth-delay" ]; then
+      delay=$(/bin/cat "$login/fake-claude-auth-delay")
+    fi
+    respond auth "$answer" json "$delay"
     ;;
   --print)
     # Like `claude -p`, read the prompt to its end first (recording read it already).
