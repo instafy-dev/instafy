@@ -171,7 +171,10 @@ so the second one waits and finds the first one's record instead of adding
 its own. A runtime recorded without a name is the space's own machine, which
 the Studio calls "Hosted Runtime", so the Studio's ensure by that name finds
 it too and names it. Explicit runtime ids (a Desktop machine, a webdev switch,
-a team worker slot) are separate machines, as before.
+a team worker slot) are separate machines, as before. With a hosted machine
+picked for the space, the Studio's start names that one, as each message does.
+Only the browser dock's request never names a picked browser session: Instafy's
+browser opens on the space's own machine.
 
 When Octo asks for Instafy's browser, Studio never opens the hosted browser
 by itself (see [Browser Profiles](Browser-Profiles.md)). It never starts a
@@ -359,10 +362,11 @@ weigh what the turn itself produced.
 When the expiry gives a turn up, its run fails with `run.completed`
 (`outcome` `expired`, `failureCode` `interrupted_run_expired`) and its
 conversation gets a controller error message (`kind`
-`interrupted_run_expired`, `interruptionReason` the stop's reason). The later
-turns of the same message that never started and still waited for it are
-given up with it, each with a `run.completed` and a message of its own; a
-Claude Code agent's waiting turn stays queued
+`interrupted_run_expired`, `interruptionReason` the stop's reason). The turns
+that still waited for it, had never started and were queued before the stop are
+given up with it, each with a `run.completed` and a message of its own: the
+later turns of its message, its agent's part of a later message, and what
+waited for those. A Claude Code agent's waiting turn stays queued
 ([Local-engine turns](Local-Engine-Turns.md), 11.22). The
 failure of a turn that a person stopped sends nothing that could start the
 machine they stopped. A person's stop is a Stop or Remove (`user_stop`,
@@ -469,20 +473,27 @@ picked machine up for it. A person's own computer holds nothing back, as only th
 there.
 
 - A message asks for the picked hosted machine when it finds it off. Until that start is accepted or
-  refused, the controller counts the machine as starting, also while the machine's old generation is
-  still being released, which can take minutes. A start that failed at the provider counts no longer,
-  also while the provider still cleans up after it. Once a start is accepted, the controller
-  publishes `runtime.requested`, so open pages read their machines again at once.
+  refused, the controller counts the machine as starting, also while a generation that had come up is
+  released first, which can take minutes. The release of one that never came up, because its start
+  failed or somebody stopped it on the way, holds nothing back: meanwhile other machines take the
+  work. Once a start is accepted, the controller publishes `runtime.requested`, so open pages read
+  their machines again at once.
 - A person's pick stays through all of this, and the next message asks for that machine again, unless
   the failed start left a lease that still reads as a start: then the pick ends, as work would wait
   for that machine until the launch times out. A pick can also be made while the machine is off. Both
   need a machine that a message can start: a hosted one whose provider the controller can call. Any
   other pick ends with the first message that finds its machine missing or not started.
-- The Studio shows a pick only until ten minutes after its machine stopped, when the controller's
-  clean-up takes the machine off the list.
+- Ten minutes after a machine stopped, the controller's clean-up takes it off the list, except the
+  one picked for the space: the Studio goes on showing that pick. Work that is still pinned to the
+  machine by then is let go either way, so that another one can take it.
+- While the picked machine is off, a page in a visible tab reads the machine list again and again
+  (`resolvePreferredRuntimePoll`), as a start by Machines or by an automation publishes no
+  `runtime.requested`. It does so about once a minute for a hosted machine that waits for someone to
+  start it, every 15 seconds while another machine stands in, and every five seconds while the machine
+  starts and for a person's own computer, which wakes up by itself.
 - When the start is refused and other machines take all of the message's work, the notice in the chat
-  says so, not that the message waits: "The hosted machine couldn't start, so this runs on the
-  sender's computer." or "The hosted machine couldn't start, so this runs on another machine." A
+  says so, not that the message waits: "The hosted machine couldn't start, so the sender's computer
+  runs this while it's on." or "The hosted machine couldn't start, so this runs on another machine." A
   computer that is asleep, or that only controls its Personal Browser, takes none. The notice's
   `runsOn` (`{"kind": "computer", "ownerUserId": "..."}` or `{"kind": "machine"}`), which the run's
   `runtimeAlert` and the `runtime.unavailable` event carry too, lets the Studio tell the sender in the
@@ -497,7 +508,9 @@ there.
 - Each machine in the status answer says whether it is up or starting (`isUpOrStarting`), by the rule
   the lease poll goes by (`runtime_is_up_or_starting`). The lease poll also counts a start that a
   message is still asking for; the status answer does not.
-- A pick, like a start being asked for, is held in the memory of the controller that took it.
+- A pick, like a start being asked for, is held in the memory of the controller that took it. It
+  ends when that controller restarts, and the clean-up of any other one takes the picked machine off
+  the list too.
 
 ## Waiting on the runtime limit
 
@@ -519,7 +532,7 @@ presses Start, so the controller retries for them (`runtime/limit_waits.rs`):
 - A sweep on every controller (every 10 s) replays the refused request through
   the ordinary ensure path for spaces that still have queued agent work a
   hosted machine would run (unpinned, or pinned to the space's own hosted
-  runtime) and no live runtime that would run it (see the last point). The
+  runtime) and no live runtime that would run it (see the last two points). The
   organization limit, the credit precheck and the reclaim apply unchanged, so
   it never launches a machine a user's own ensure could not.
 - Retries back off per space: 30 s after the refusal, then 60 s, 120 s,
@@ -571,21 +584,26 @@ presses Start, so the controller retries for them (`runtime/limit_waits.rs`):
   are then dispatched as after any finished turn, and when the failed job was
   the last live worker of a multi-agent plan, the plan's lead checkpoint runs
   first, once per plan, as for a canceled worker.
-- The wait ends when a live runtime (an unreleased lease or a recent
-  heartbeat) would run the waiting work: a hosted runtime of the space, the
-  machine a job is pinned to (unless that machine is private and the job is a
-  platform AI job, which it never takes), or, for unpinned work, a machine
-  that would lease it. A heartbeating desktop that never takes work pinned to
-  the hosted runtime, or only takes its owner's own-key work and terminal
-  commands (never a platform AI job), does not end it, and the give-up still
-  applies to that work. The `requested` row
-  dispatch leaves behind does not count, and neither does a generation
-  quarantined as `cleanup_pending`. The sweep cannot see which machine is
-  picked for the space and need not: that one only keeps work from the others
-  while it is a live runtime itself (see
-  [above](#a-picked-machine-that-is-off)). A wait with no queued work is
-  dropped once it has been quiet (no refusal and no retry) for 30 minutes; a
-  refusal after that starts a new wait.
+- The wait ends when the space has a live hosted runtime (an unreleased lease
+  or a heartbeat from the last 90 seconds), or when all of the waiting work
+  has other live machines that would lease it. The `requested` row dispatch
+  leaves behind does not count, and neither does a generation quarantined as
+  `cleanup_pending`. The sweep cannot see which machine is picked for the
+  space and need not: that one only keeps work from the others while it is a
+  live runtime itself (see [above](#a-picked-machine-that-is-off)). A wait
+  with no queued work is dropped once it has been quiet (no refusal and no
+  retry) for 30 minutes; a refusal after that starts a new wait.
+- A private computer never ends the wait. It only holds it up: the work that it
+  would lease is neither retried nor given up on. That is its owner's own work
+  that is pinned to no machine, on their own AI key or a terminal command. A
+  platform AI job, work of somebody else and work pinned to the hosted runtime
+  wait on as if the computer weren't there. It counts only with a heartbeat
+  from the last 90 seconds, and one that only controls its Personal Browser
+  never does. When it goes to sleep before it has taken the work, the wait
+  starts over: the launch is asked for again at once, and the work has the full
+  30 minutes. Only when other work in the space has been waiting for a hosted
+  machine meanwhile does the wait go on as it was, with what is left of its 30
+  minutes.
 
 The table ships in migration `20260924120000_hosted_runtime_limit_waits.sql`.
 A controller running before it is applied logs one warning and does not

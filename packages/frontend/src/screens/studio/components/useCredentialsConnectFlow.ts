@@ -28,7 +28,7 @@ import {
 } from "./device-auth/deviceAuthCompletion";
 import { useDeviceAuthFlow } from "./device-auth/useDeviceAuthFlow";
 import { checkCredentialLabel, savableCredentialLabel } from "../../../utils/credentialLabelRules";
-import { isRefusedCredentialTest } from "./proxyError";
+import { describeFailedCredentialTest, isRefusedCredentialTest } from "./proxyError";
 
 const {
   createCodex: createCodexCredential,
@@ -73,7 +73,6 @@ type UseCredentialsConnectFlowOptions = {
     durationMs?: number,
     options?: { actionLabel?: string; onAction?: () => void; presentation?: "confirmation" },
   ) => void;
-  formatCredentialTestFailureMessage: (raw: string | null | undefined) => string | null;
   /** Surfaces outside AI Manager pass this so a completion warning can jump there. */
   onOpenAiManager?: () => void;
   /**
@@ -118,7 +117,6 @@ export function useCredentialsConnectFlow({
   loadCredentials,
   notifyAiConfigChanged,
   showStatus,
-  formatCredentialTestFailureMessage,
   onOpenAiManager,
   isCredentialDefault,
   newConnectionDefault,
@@ -776,7 +774,7 @@ export function useCredentialsConnectFlow({
           createdCredentialId = null;
           await reportUnverifiedCredential(
             result.credentialId,
-            formatCredentialTestFailureMessage(testResult.error) ?? "Unable to test credential.",
+            describeFailedCredentialTest(testResult.error) ?? "Unable to test credential.",
             6500,
           );
           return false;
@@ -786,7 +784,7 @@ export function useCredentialsConnectFlow({
           // one speaks of an upstream provider.
           const detail = isRefusedCredentialTest(testResult.output ?? "")
             ? null
-            : formatCredentialTestFailureMessage(testResult.output);
+            : describeFailedCredentialTest(testResult.output);
           createdCredentialId = null;
           await reportUnverifiedCredential(
             result.credentialId,
@@ -836,7 +834,6 @@ export function useCredentialsConnectFlow({
       apiKeyPendingProvider,
       deepseekApiKeyDraft,
       deepseekLabelDraft,
-      formatCredentialTestFailureMessage,
       geminiApiKeyDraft,
       geminiLabelDraft,
       loadCredentials,

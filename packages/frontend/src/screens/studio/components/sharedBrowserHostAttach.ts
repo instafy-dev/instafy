@@ -391,6 +391,19 @@ export function runtimeEntryIsSpaceMachine(
     !runtimeEntryLooksLikeBrowserSession(entry);
 }
 
+/**
+ * The machine picked for the space when it is not the space's own kind, such
+ * as a separate browser session. Instafy's browser never opens on it, so the
+ * request for the browser's machine does not name it.
+ */
+export function pickedMachineWithoutBrowser(
+  entries: readonly ControllerRuntimeStatusEntry[],
+): string | undefined {
+  return entries.find(
+    (entry): boolean => entry.isPreferred && !runtimeEntryIsSpaceMachine(entry),
+  )?.runtimeId;
+}
+
 /** The space's own machine has a launch on its way (hostedLaunchIsOnItsWay). */
 export function spaceMachineLaunchOnItsWay(
   entry: ControllerRuntimeStatusEntry | null | undefined,
@@ -414,9 +427,11 @@ export type SpaceMachineColdStartResult =
 /**
  * The cold path for a press: start the space's machine, then wait until it
  * is dispatchable. The target is the pinned machine, else the conversation's
- * machine, each only when it is listed and is the space's own machine (never
- * a Desktop, self-hosted or browser session machine). Otherwise it is the
- * first live lazy host. A target that comes up without `sharedBrowserHost`
+ * machine, each only when it is the space's own machine (never a Desktop,
+ * self-hosted or browser session machine) and is up or has a launch on its
+ * way: one that is off says nothing of the machine that was asked for, which
+ * is the one picked for the space. Otherwise it is the first live lazy host.
+ * A target that comes up without `sharedBrowserHost`
  * (an image or lease that is not attested for it) goes back to the legacy
  * path at once; registration writes status and capabilities together, so
  * there is nothing to wait for.
@@ -489,11 +504,14 @@ export async function startSpaceMachineForBrowser(params: {
     if (cancelled()) break;
     const read = Array.isArray(status?.runtimes);
     const entries = read ? status!.runtimes : [];
-    const listedSpaceMachine = (runtimeId: string | null) => {
+    const liveSpaceMachine = (runtimeId: string | null) => {
       const entry = runtimeId ? entries.find((item) => item.runtimeId === runtimeId) : undefined;
-      return runtimeEntryIsSpaceMachine(entry) ? entry : null;
+      return runtimeEntryIsSpaceMachine(entry) &&
+        (runtimeEntryIsDispatchable(entry) || hostedLaunchIsOnItsWay(entry))
+        ? entry
+        : null;
     };
-    const named = listedSpaceMachine(params.pinnedRuntimeId) ?? listedSpaceMachine(params.conversationRuntimeId);
+    const named = liveSpaceMachine(params.pinnedRuntimeId) ?? liveSpaceMachine(params.conversationRuntimeId);
     const target =
       named ??
       entries.find((entry) =>

@@ -1489,6 +1489,16 @@ pub(crate) async fn recover_send_queue_batch(
     })
 }
 
+/// Runs the conversation's queue drain now and waits for it, as a turn's end
+/// starts it in the background.
+#[cfg(test)]
+pub(crate) async fn drain_now_for_test(
+    state: &AppState,
+    conversation_id: Uuid,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    drain_send_queue(state, conversation_id).await
+}
+
 async fn drain_send_queue(
     state: &AppState,
     conversation_id: Uuid,
@@ -1749,10 +1759,16 @@ async fn claim_next_send_queue_entry_with_reclaim_after(
         })?;
 
     let ActiveAgentHandles {
-        handles: mut lane_blocked,
+        handles: busy,
         has_untargeted: mut has_untargeted_active,
         waiting_for_a_computer,
     } = load_active_agent_handles(&transaction, conversation_id).await?;
+    // The agents a message on its way out of the queue holds, and then those
+    // of each queued message that still waits: a later message to one of them
+    // waits behind it. One that waits aside holds its agents only for its own
+    // person's later messages.
+    let mut held = HashSet::new();
+    let mut held_aside: HashSet<(Uuid, String)> = HashSet::new();
     let reservations = transaction
         .query(
             "select request, dispatched_at
@@ -1768,7 +1784,7 @@ async fn claim_next_send_queue_entry_with_reclaim_after(
     for row in &reservations {
         let request = row.get::<_, PgJson<JsonValue>>("request").0;
         match canonical_target_handles_from_value(&request) {
-            Ok(targets) => lane_blocked.extend(targets),
+            Ok(targets) => held.extend(targets),
             Err(_) => has_untargeted_active = true,
         }
     }
@@ -1798,35 +1814,40 @@ async fn claim_next_send_queue_entry_with_reclaim_after(
         for row in &entries {
             let request = row.get::<_, PgJson<JsonValue>>("request").0;
             let targets = canonical_target_handles_from_value(&request).unwrap_or_default();
-            // An entry behind its own person's local-engine turn that still
-            // waits for their computer waits with it, and holds up nobody
-            // else's entries (crate::claude_code_lane). One with no target
-            // goes to @octo.
-            if let Some(person) = row.get::<_, Option<Uuid>>("user_id") {
-                let parked = if targets.is_empty() {
-                    waiting_for_a_computer.contains(&(person, "octo".to_string()))
-                } else {
-                    targets
-                        .iter()
-                        .any(|handle| waiting_for_a_computer.contains(&(person, handle.clone())))
-                };
-                if parked {
+            // Whether its own person's turn of an agent waits for their
+            // computer (crate::claude_code_lane) or for an earlier turn
+            // (crate::message_turns).
+            let person = row.get::<_, Option<Uuid>>("user_id");
+            let parked = |handle: &str| {
+                person.is_some_and(|person| {
+                    waiting_for_a_computer.contains(&(person, handle.to_string()))
+                })
+            };
+            // One with no target goes to @octo, into an idle chat alone.
+            if targets.is_empty() {
+                if parked("octo") {
                     continue;
                 }
+                if busy.is_empty() && held.is_empty() {
+                    candidate_id = Some(row.get::<_, Uuid>("id"));
+                }
+                break;
             }
-            let eligible = if targets.is_empty() {
-                lane_blocked.is_empty()
-            } else {
-                targets.iter().all(|handle| !lane_blocked.contains(handle))
+            let held_for_its_person = |handle: &str| {
+                person.is_some_and(|person| held_aside.contains(&(person, handle.to_string())))
             };
-            if eligible {
-                candidate_id = Some(row.get::<_, Uuid>("id"));
-                break;
+            match queued_message_fate(&targets, &busy, &held, held_for_its_person, parked) {
+                QueuedMessageFate::GoesOut => {
+                    candidate_id = Some(row.get::<_, Uuid>("id"));
+                    break;
+                }
+                QueuedMessageFate::WaitsAside => {
+                    if let Some(person) = person {
+                        held_aside.extend(targets.into_iter().map(|handle| (person, handle)));
+                    }
+                }
+                QueuedMessageFate::Waits => held.extend(targets),
             }
-            if targets.is_empty() {
-                break;
-            }
-            lane_blocked.extend(targets);
         }
     }
 
@@ -1937,6 +1958,58 @@ fn active_agent_handle_from_job_payload(payload: &JsonValue) -> Option<String> {
         .and_then(normalize_agent_handle)
 }
 
+/// What the queue's drain does with a queued message, in queue order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueuedMessageFate {
+    /// It goes out now, with dispatch's own busy check (`expected_lane_idle`).
+    GoesOut,
+    /// It waits, and holds the agents it names: no later message to one of
+    /// them goes ahead of it.
+    Waits,
+    /// It waits with its own person's turn of an agent it names, which waits
+    /// for their computer or for an earlier turn, or behind their own message
+    /// that does. It holds its agents only for its person's later messages,
+    /// and holds up nobody else's meanwhile.
+    WaitsAside,
+}
+
+/// What the drain does with a queued message that names `targets`, by the
+/// agents busy with a turn of the conversation (`busy`), the agents a
+/// message ahead of it holds (`held`) or holds for its own person's messages
+/// alone (`held_for_its_person`), and whether its own person's turn of an
+/// agent waits for their computer or an earlier turn (`parked`):
+/// - it waits aside when every agent it names waits, one of them with such a
+///   turn of its person's;
+/// - otherwise it waits behind a message ahead that holds an agent it names,
+///   aside when only its own person's message does;
+/// - otherwise it goes out when an agent it names is idle, and dispatch makes
+///   each busy agent's turn wait for the turns that agent already has
+///   (crate::message_turns::waits_for_busy_agents,
+///   docs/Local-Engine-Turns.md 11.22, D61);
+/// - and it waits while every agent it names is busy.
+fn queued_message_fate(
+    targets: &[String],
+    busy: &HashSet<String>,
+    held: &HashSet<String>,
+    held_for_its_person: impl Fn(&str) -> bool,
+    parked: impl Fn(&str) -> bool,
+) -> QueuedMessageFate {
+    let waits = |handle: &String| busy.contains(handle) || parked(handle);
+    if targets.iter().all(waits) && targets.iter().any(|handle| parked(handle)) {
+        return QueuedMessageFate::WaitsAside;
+    }
+    if targets.iter().any(|handle| held.contains(handle)) {
+        return QueuedMessageFate::Waits;
+    }
+    if targets.iter().any(|handle| held_for_its_person(handle)) {
+        return QueuedMessageFate::WaitsAside;
+    }
+    if targets.iter().any(|handle| !waits(handle)) {
+        return QueuedMessageFate::GoesOut;
+    }
+    QueuedMessageFate::Waits
+}
+
 /// What keeps a conversation's agents busy for its queue's drain.
 struct ActiveAgentHandles {
     /// The handles of the conversation's active jobs.
@@ -1947,10 +2020,10 @@ struct ActiveAgentHandles {
     /// The person and handle of each local-engine turn that still waits for
     /// its person's own computer (crate::claude_code_lane), possibly for
     /// days, and of each turn that has not started and still waits for an
-    /// earlier agent's turn of its message (crate::message_turns), which may
-    /// itself wait for that computer. Such a turn keeps only its own person's
-    /// agent busy: it is not in `handles`, and only that person's entries wait
-    /// behind it.
+    /// earlier turn (crate::message_turns): an earlier agent's of its message,
+    /// or one its busy agent already had (D61), which may itself wait for
+    /// that computer. Such a turn keeps only its own person's agent busy: it
+    /// is not in `handles`, and only that person's entries wait behind it.
     waiting_for_a_computer: HashSet<(Uuid, String)>,
 }
 
@@ -2162,6 +2235,74 @@ mod tests {
             "metadata": { "agentSelection": { "active": ["octo"] } }
         });
         assert_eq!(active_agent_handle_from_job_payload(&selection_only), None);
+    }
+
+    #[test]
+    fn a_queued_message_goes_out_once_one_of_its_agents_is_idle() {
+        let set = |names: &[&str]| -> HashSet<String> {
+            names.iter().map(|name| name.to_string()).collect()
+        };
+        let targets =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|name| name.to_string()).collect() };
+        let busy = set(&["claudy"]);
+        let none = set(&[]);
+        let nothing_parked = |_: &str| false;
+        let fate = |names: &[&str], held: &HashSet<String>, parked: &dyn Fn(&str) -> bool| {
+            queued_message_fate(&targets(names), &busy, held, |_: &str| false, parked)
+        };
+
+        // "@clara …, @claudy …" while @claudy works: the message goes out (D61).
+        assert_eq!(
+            fate(&["clara", "claudy"], &none, &nothing_parked),
+            QueuedMessageFate::GoesOut
+        );
+        assert_eq!(
+            fate(&["clara"], &none, &nothing_parked),
+            QueuedMessageFate::GoesOut
+        );
+        // Every agent it names is busy: it waits, as before.
+        assert_eq!(
+            fate(&["claudy"], &none, &nothing_parked),
+            QueuedMessageFate::Waits
+        );
+        // A message ahead holds an agent it names, busy or idle: it waits
+        // behind that message.
+        assert_eq!(
+            fate(&["clara", "claudy"], &set(&["claudy"]), &nothing_parked),
+            QueuedMessageFate::Waits
+        );
+        assert_eq!(
+            fate(&["clara", "claudy"], &set(&["clara"]), &nothing_parked),
+            QueuedMessageFate::Waits
+        );
+        // Its person's own turn of @codey waits for their computer: alone
+        // it waits aside, holding up nobody else's messages; beside an idle
+        // agent it goes out, and @codey's turn waits for that one.
+        let codey_parked = |handle: &str| handle == "codey";
+        assert_eq!(
+            fate(&["codey"], &none, &codey_parked),
+            QueuedMessageFate::WaitsAside
+        );
+        assert_eq!(
+            fate(&["codey", "claudy"], &none, &codey_parked),
+            QueuedMessageFate::WaitsAside
+        );
+        assert_eq!(
+            fate(&["codey", "clara"], &none, &codey_parked),
+            QueuedMessageFate::GoesOut
+        );
+        // Behind its own person's message that waits aside, it waits aside
+        // too, though @clara is idle: it never goes ahead of that message.
+        assert_eq!(
+            queued_message_fate(
+                &targets(&["clara", "octo"]),
+                &busy,
+                &none,
+                |handle: &str| handle == "clara",
+                nothing_parked,
+            ),
+            QueuedMessageFate::WaitsAside
+        );
     }
 
     fn normalized_test_dispatch(
@@ -2972,6 +3113,161 @@ mod tests {
             .execute("delete from projects where id = $1", &[&project_id])
             .await?;
         Ok(())
+    }
+
+    /// A queued message that names a busy agent and an idle one goes out as
+    /// soon as nothing queued ahead holds its agents: the idle agent's turn
+    /// starts, and the busy agent's waits for the turn that agent already has,
+    /// whose run its own names (docs/Local-Engine-Turns.md 11.22, D61).
+    #[tokio::test]
+    async fn a_queued_message_to_a_busy_and_an_idle_agent_goes_out() -> anyhow::Result<()> {
+        let Some(pool) = crate::tests::setup_origin_test_pool().await? else {
+            eprintln!("skipping busy agent queue test: TEST_DATABASE_URL not set");
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let conversation_id = Uuid::new_v4();
+        insert_service_queue_fixture(&pool, project_id, conversation_id).await?;
+        let state = crate::tests::build_test_state(
+            pool.clone(),
+            crate::tests::build_app_config(
+                crate::tests::test_origin_private_key(),
+                crate::tests::test_origin_public_key(),
+                "queued-busy-agent-waits",
+            ),
+        );
+        let context = RequestContext {
+            user_id: None,
+            is_service_role: true,
+            scoped_claims: None,
+        };
+        let result = async {
+            // @reviewer is at work in the chat.
+            let busy = crate::dispatch::process_dispatch_prompt(
+                &state,
+                &context,
+                normalized_test_dispatch(
+                    project_id,
+                    conversation_id,
+                    "review the change",
+                    "reviewer",
+                    "busy-reviewer",
+                ),
+            )
+            .await
+            .map_err(|(status, Json(error))| {
+                anyhow::anyhow!("busy dispatch failed ({status}): {}", error.message)
+            })?;
+            let busy_job = busy.job_id.expect("busy job");
+            let busy_run = busy.run_id.expect("busy run");
+
+            // A message to @reviewer alone, queued first, then one to @octo
+            // and @reviewer.
+            let to = |handles: &[&str]| {
+                PgJson(prompt_with_metadata(json!({
+                    "agentSelection": { "active": handles, "mentions": handles }
+                })))
+            };
+            let (reviewer_alone, both) = (Uuid::new_v4(), Uuid::new_v4());
+            for (id, request) in [
+                (reviewer_alone, to(&["reviewer"])),
+                (both, to(&["octo", "reviewer"])),
+            ] {
+                pool.get()
+                    .await?
+                    .execute(
+                        "insert into conversation_send_queue (
+                             id, project_id, conversation_id, status, request
+                         ) values ($1, $2, $3, 'queued', $4)",
+                        &[&id, &project_id, &conversation_id, &request],
+                    )
+                    .await?;
+            }
+            // The one ahead holds @reviewer, so the second waits behind it,
+            // though @octo is idle.
+            anyhow::ensure!(
+                !matches!(
+                    claim_for_test(&state, conversation_id).await?,
+                    QueueClaimAttempt::Claimed(_)
+                ),
+                "a message went ahead of the one queued first"
+            );
+
+            // Without it, the second goes out now.
+            pool.get()
+                .await?
+                .execute(
+                    "delete from conversation_send_queue where id = $1",
+                    &[&reviewer_alone],
+                )
+                .await?;
+            let claim = match claim_for_test(&state, conversation_id).await? {
+                QueueClaimAttempt::Claimed(claim) => claim,
+                _ => anyhow::bail!("a message with an idle agent should go out"),
+            };
+            anyhow::ensure!(claim.entry_id == both, "claimed {}", claim.entry_id);
+            let response = dispatch_stored_message(
+                &state,
+                &context,
+                project_id,
+                conversation_id,
+                None,
+                claim.entry_id,
+                claim.message,
+                true,
+                None,
+            )
+            .await
+            .map_err(|(status, Json(error))| {
+                anyhow::anyhow!("queued dispatch failed ({status}): {}", error.message)
+            })?;
+            record_dispatch_outcome(&state, both, &response).await;
+
+            let rows = pool
+                .get()
+                .await?
+                .query(
+                    "select job.payload #>> '{metadata,agent,handle}' as handle,
+                            job.after_job_ids, run.metadata -> 'takesTurns' as stamp
+                       from agent_jobs job join runs run on run.id = job.run_id
+                      where job.conversation_id = $1 and job.id <> $2",
+                    &[&conversation_id, &busy_job],
+                )
+                .await?;
+            let mut turns: Vec<(String, Option<Vec<Uuid>>, Option<JsonValue>)> = rows
+                .iter()
+                .map(|row| {
+                    (
+                        row.get("handle"),
+                        row.get("after_job_ids"),
+                        row.get::<_, Option<PgJson<JsonValue>>>("stamp")
+                            .map(|stamp| stamp.0),
+                    )
+                })
+                .collect();
+            turns.sort_by(|left, right| left.0.cmp(&right.0));
+            assert_eq!(
+                turns,
+                vec![
+                    ("octo".to_string(), None, None),
+                    (
+                        "reviewer".to_string(),
+                        Some(vec![busy_job]),
+                        Some(json!({
+                            "version": 1,
+                            "after": [{ "runId": busy_run, "agent": "reviewer" }],
+                        })),
+                    ),
+                ]
+            );
+            anyhow::Ok(())
+        }
+        .await;
+        pool.get()
+            .await?
+            .execute("delete from projects where id = $1", &[&project_id])
+            .await?;
+        result
     }
 
     #[tokio::test]

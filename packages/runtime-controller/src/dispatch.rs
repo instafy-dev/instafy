@@ -1937,6 +1937,11 @@ pub(crate) async fn process_dispatch_prompt_timed(
         }
     }
 
+    // The turns that keep an agent this send names busy, by its handle, when
+    // the send expects its agents idle and goes out all the same because
+    // another agent it names is idle: that agent's turn waits for them
+    // (crate::message_turns::waits_for_busy_agents, 11.22, D61).
+    let mut busy_agent_turns: HashMap<String, Vec<crate::message_turns::BusyTurn>> = HashMap::new();
     // Idempotent retries must win before the optimistic lane comparison. A
     // retry of a successfully admitted message naturally finds its own active
     // job and must return that run, never enqueue a duplicate follow-up.
@@ -1947,12 +1952,12 @@ pub(crate) async fn process_dispatch_prompt_timed(
         // handle names their agent, not this person's
         // (crate::claude_code_lane, docs/Local-Engine-Turns.md 11.7). Nor does
         // a teammate's turn that has not started and still waits for an
-        // earlier agent's turn of its message (crate::message_turns, 11.22),
-        // which may itself wait for their computer.
+        // earlier turn (crate::message_turns, 11.22), which may itself wait
+        // for their computer.
         let rows = transaction
             .query(
                 concat!(
-                    "select payload from agent_jobs
+                    "select id, run_id, payload from agent_jobs
                  where conversation_id = $1
                    and status in ('queued','leased')
                    and not (
@@ -1965,7 +1970,8 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     crate::message_turns::waits_for_an_earlier_turn!("agent_jobs"),
                     "
                        )
-                   )"
+                   )
+                 order by created_at, id"
                 ),
                 &[
                     &conversation.id,
@@ -1978,7 +1984,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     "failed to verify dispatch lane availability: {error}"
                 ))
             })?;
-        let mut active_handles = HashSet::new();
+        let mut active_turns: HashMap<String, Vec<crate::message_turns::BusyTurn>> = HashMap::new();
         let mut has_unknown_active_lane = false;
         for row in rows {
             let payload = row.get::<_, PgJson<JsonValue>>("payload").0;
@@ -1991,7 +1997,13 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 .and_then(JsonValue::as_str)
                 .and_then(normalize_agent_handle);
             if let Some(handle) = handle {
-                active_handles.insert(handle);
+                active_turns
+                    .entry(handle)
+                    .or_default()
+                    .push(crate::message_turns::BusyTurn {
+                        job_id: row.get("id"),
+                        run_id: row.get("run_id"),
+                    });
             } else {
                 has_unknown_active_lane = true;
             }
@@ -2038,19 +2050,39 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     "failed to verify queued lane reservations: {error}"
                 ))
             })?;
+        let mut held_handles = HashSet::new();
         for row in reservation_rows {
             let queued_request = row.get::<_, PgJson<JsonValue>>("request").0;
             let metadata = queued_request
                 .get("metadata")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            active_handles.extend(extract_agent_selection_handles(&metadata));
+            held_handles.extend(extract_agent_selection_handles(&metadata));
         }
-        if has_unknown_active_lane
-            || requested_handles
-                .iter()
-                .any(|handle| active_handles.contains(handle))
-        {
+        // A send whose agents are all busy, or one of whose agents a queued
+        // message holds, waits whole in the send queue, as before. One that
+        // also names an idle agent goes out now, and each busy one's turn
+        // waits for the turns that agent already has (11.22, D61). A goal's
+        // wake-up still needs every agent it names idle, so it never adds a
+        // turn behind another (11.7).
+        let busy_agents = if request.goal_wakeup.is_some() {
+            crate::message_turns::BusyAgents::Refuse
+        } else {
+            crate::message_turns::BusyAgents::Wait
+        };
+        let waits = if has_unknown_active_lane {
+            None
+        } else {
+            crate::message_turns::waits_for_busy_agents(
+                &requested_handles,
+                &active_turns,
+                &held_handles,
+                busy_agents,
+            )
+        };
+        if let Some(waits) = waits {
+            busy_agent_turns = waits;
+        } else {
             return Err((
                 StatusCode::CONFLICT,
                 Json(ApiError::with_details(
@@ -2810,18 +2842,25 @@ pub(crate) async fn process_dispatch_prompt_timed(
         let mut run_request = request.clone();
         apply_agent_prompt_segment(&mut run_request, &prompt_segments, target, &message_handles);
         inject_agent_target_metadata(&mut run_request.metadata, target);
+        // A busy agent's turn waits for the turns its agent already has
+        // (D61), and then, while the agents take turns, for the message's
+        // earlier ones: its run names them all, in that order.
+        let mut waited_for: Vec<(Uuid, &str)> = busy_agent_turns
+            .get(&target.handle)
+            .into_iter()
+            .flatten()
+            .filter_map(|turn| turn.run_id)
+            .map(|busy_run_id| (busy_run_id, target.handle.as_str()))
+            .collect();
         if takes_turns {
-            let waited_for = crate::message_turns::waited_for(
+            waited_for.extend(crate::message_turns::waited_for(
                 &earlier_turn_runs,
                 target.claude_code && !follows_on_earlier(&follow_on, &target.handle),
-            );
-            if !waited_for.is_empty() {
-                crate::message_turns::stamp_run(
-                    ensure_object(&mut run_request.metadata),
-                    &waited_for,
-                );
-            }
+            ));
             earlier_turn_runs.push(((*run_id, target.handle.as_str()), target.claude_code));
+        }
+        if !waited_for.is_empty() {
+            crate::message_turns::stamp_run(ensure_object(&mut run_request.metadata), &waited_for);
         }
         if target.claude_code {
             crate::claude_code_lane::stamp(
@@ -3752,25 +3791,31 @@ pub(crate) async fn process_dispatch_prompt_timed(
         )
         .await?;
         if let Some(job_uuid) = job_id {
-            // Each agent's turn after the first waits, queued, until the turns
-            // of every agent named before it have ended, and a Claude Code
-            // agent's until those of the agents on other AIs have
-            // (crate::message_turns).
+            // A busy agent's turn waits, queued, until every turn its agent
+            // already has in the conversation has ended, so it never runs
+            // beside one of them (D61): two turns of one Claude Code agent at
+            // once would resume one session, or each start one. Its lease
+            // reads the session or thread again, which those turns save as
+            // they end. While the agents take turns, each agent's turn after
+            // the first also waits until the turns of every agent named
+            // before it have ended, and a Claude Code agent's until those of
+            // the agents on other AIs have (crate::message_turns).
+            let mut waited_for: Vec<Uuid> = busy_agent_turns
+                .get(&target.handle)
+                .into_iter()
+                .flatten()
+                .map(|turn| turn.job_id)
+                .collect();
             if takes_turns {
-                let waited_for = crate::message_turns::waited_for(
+                waited_for.extend(crate::message_turns::waited_for(
                     &earlier_turn_jobs,
                     target.claude_code && !follows_on_earlier(&follow_on, &target.handle),
-                );
-                if !waited_for.is_empty() {
-                    crate::message_turns::wait_for(
-                        &transaction,
-                        &project.id,
-                        &job_uuid,
-                        &waited_for,
-                    )
-                    .await?;
-                }
+                ));
                 earlier_turn_jobs.push((job_uuid, target.claude_code));
+            }
+            if !waited_for.is_empty() {
+                crate::message_turns::wait_for(&transaction, &project.id, &job_uuid, &waited_for)
+                    .await?;
             }
             research_dispatch_parent.get_or_insert(job_uuid);
             // The run is the frontend's authoritative live-activity record,
@@ -4080,46 +4125,24 @@ pub(crate) async fn process_dispatch_prompt_timed(
                     .as_ref()
                     .and_then(|entry| entry.runtime_id)
                     == runtime_id;
+            let is_starting = reason == "runtime_not_ready"
+                && detail_message.is_some_and(|detail| {
+                    detail.contains("status=requested") && detail.contains("lastSeen=unknown")
+                });
+            // An automation has its runtime started before it sends, and its
+            // jobs wait for that one unless it cannot start (below).
+            let waits_for_the_start = is_starting
+                && starts_on_request
+                && request.runtime_source.as_deref() == Some(AUTOMATION_RUNTIME_SOURCE);
             if let Some(target_runtime_id) = runtime_id {
-                for job_id in &job_ids {
-                    match connection
-                        .query_opt(
-                            "update agent_jobs
-                             set target_runtime_id = null,
-                                 updated_at = now()
-                             where id = $1
-                               and project_id = $2
-                               and status = 'queued'
-                               and target_runtime_id = $3
-                               and engine is null
-                             returning id",
-                            &[job_id, &project.id, &target_runtime_id],
-                        )
-                        .await
-                    {
-                        Ok(Some(row)) => retargeted_job_ids.push(row.get::<_, Uuid>("id")),
-                        Ok(None) => {}
-                        Err(error) => {
-                            warn!(
-                                project_id = %project.id,
-                                run_id = %primary_run_id,
-                                job_id = %job_id,
-                                runtime_id = %target_runtime_id,
-                                %error,
-                                "dispatch prompt failed to unpin queued job runtime target"
-                            );
-                        }
-                    }
+                if !waits_for_the_start {
+                    retargeted_job_ids.extend(
+                        unpin_queued_jobs(&*connection, &project.id, &target_runtime_id, &job_ids)
+                            .await,
+                    );
                 }
 
-                let should_clear_preference = reason == "runtime_unavailable"
-                    || (reason == "runtime_not_ready"
-                        && detail_message
-                            .map(|detail| {
-                                detail.contains("status=requested")
-                                    && detail.contains("lastSeen=unknown")
-                            })
-                            .unwrap_or(false));
+                let should_clear_preference = reason == "runtime_unavailable" || is_starting;
                 // A runtime that a person picked and a message can start stays
                 // picked: while it is off it keeps no other runtime from the
                 // space's jobs, and the next message asks for it again.
@@ -4190,6 +4213,12 @@ pub(crate) async fn process_dispatch_prompt_timed(
                             live_lease.as_ref(),
                             Utc::now(),
                         );
+                        if reconnect["status"] == "failed" && waits_for_the_start {
+                            retargeted_job_ids.extend(
+                                unpin_queued_jobs(&*connection, &project.id, &record.id, &job_ids)
+                                    .await,
+                            );
+                        }
                         if reconnect["status"] == "failed"
                             && !runtime::runtime_is_private_self_hosted(
                                 state,
@@ -5771,6 +5800,47 @@ fn should_retarget_unavailable_runtime(
         && strict_browser_runtime_id.is_none()
 }
 
+/// Leave the jobs among `job_ids` that are queued for `runtime_id`, which
+/// cannot run them, to any runtime that can. Returns them.
+async fn unpin_queued_jobs(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    project_id: &Uuid,
+    runtime_id: &Uuid,
+    job_ids: &[Uuid],
+) -> Vec<Uuid> {
+    let mut unpinned = Vec::new();
+    for job_id in job_ids {
+        match client
+            .query_opt(
+                "update agent_jobs
+                 set target_runtime_id = null,
+                     updated_at = now()
+                 where id = $1
+                   and project_id = $2
+                   and status = 'queued'
+                   and target_runtime_id = $3
+                   and engine is null
+                 returning id",
+                &[job_id, project_id, runtime_id],
+            )
+            .await
+        {
+            Ok(Some(row)) => unpinned.push(row.get("id")),
+            Ok(None) => {}
+            Err(error) => {
+                warn!(
+                    %project_id,
+                    %job_id,
+                    %runtime_id,
+                    %error,
+                    "dispatch prompt failed to unpin queued job runtime target"
+                );
+            }
+        }
+    }
+    unpinned
+}
+
 /// End the selection of a runtime that cannot run the space's jobs, or
 /// `user_id`'s own selection of one, and tell the apps.
 async fn clear_unavailable_runtime_preference(
@@ -5852,7 +5922,8 @@ pub(crate) fn runtime_not_dispatch_ready_detail(
 /// it committed pinned and unpinned only by the alert after the commit, a
 /// restart, a failed runtime read or a heartbeat in between would leave it
 /// pinned to a runtime that never leases it. Every other job keeps its
-/// target, and the alert still unpins it as before.
+/// target until the alert unpins it, an automation's only when the runtime
+/// cannot start.
 fn queued_job_runtime_id(
     target_runtime_id: Option<Uuid>,
     credential_id: Option<Uuid>,
@@ -5991,14 +6062,15 @@ async fn load_live_runtime_lease(
 /// The reconnect can also lose to another start of the same runtime. The
 /// studio's own ensure, for example, holds the runtime row through its
 /// provider call, and this duplicate attempt then errors while that launch
-/// is still in flight. The queued job has already been unpinned, so it runs
-/// once that start registers. While the runtime's live lease is such a start
-/// (see [`LiveRuntimeLease::is_live_start`]), the refusal is recorded as a
-/// start in progress, so no terminal "Workspace startup failed" message is
-/// written, whatever the error's status or code. The record names that lease
-/// so a later failure of the start can be matched to this prompt. The error
-/// and its code stay in the metadata. A failed lease is not starting
-/// anything, and it stays terminal like a runtime with no live lease.
+/// is still in flight. The queued job is unpinned by now, or an automation's
+/// and pinned to this runtime, so it runs once that start registers. While
+/// the runtime's live lease is such a start (see
+/// [`LiveRuntimeLease::is_live_start`]), the refusal is recorded as a start in
+/// progress, so no terminal "Workspace startup failed" message is written,
+/// whatever the error's status or code. The record names that lease so a
+/// later failure of the start can be matched to this prompt. The error and
+/// its code stay in the metadata. A failed lease is not starting anything,
+/// and it stays terminal like a runtime with no live lease.
 ///
 /// A reconnect that arrives while another stop, such as the idle sweep, is
 /// releasing the runtime usually does not end up here. Its stale-generation
@@ -8107,7 +8179,7 @@ mod tests {
             for (runs_instead, message, runs_on) in [
                 (
                     ON_THEIR_COMPUTER,
-                    "The hosted machine couldn't start, so this runs on the sender's computer.",
+                    "The hosted machine couldn't start, so the sender's computer runs this while it's on.",
                     json!({ "kind": "computer", "ownerUserId": Uuid::nil() }),
                 ),
                 (

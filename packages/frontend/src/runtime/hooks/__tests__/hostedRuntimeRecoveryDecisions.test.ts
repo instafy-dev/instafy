@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
 import {
-  resolveHostedStatusPollInterval,
+  resolvePreferredRuntimePoll,
   shouldAutoEnsureHostedForEmptyState,
   shouldAutoEnsureHostedForFallback,
   shouldAutoEnsurePreferredHostedRuntime,
@@ -40,23 +40,29 @@ describe("hostedRuntimeRecoveryDecisions", () => {
         runtimeReady: false,
       }),
     ).toBe(true);
+  });
 
+  const off: Partial<ControllerRuntimeStatusEntry> = { status: "stopped", health: "offline" };
+  const computer = { provider: "self-hosted", isPrivateSelfHosted: true };
+  it.each([
+    ["a hosted machine that is off", off, {}, { fast: false, slowMs: 60_000 }],
+    ["one whose start failed", { ...off, status: "failed" }, {}, { fast: false, slowMs: 60_000 }],
+    ["one that is off while another machine stands in", off, { waitingForPreferredRuntime: false }, { fast: false, slowMs: 15_000 }],
+    ["one that is being asked for", off, { hostedRuntimeEnsuring: true }, { fast: true }],
+    ["one that is starting", { ...off, isUpOrStarting: true }, {}, { fast: true }],
+    ["one that has a start on record", { ...off, status: "requested" }, {}, { fast: true }],
+    ["a person's own computer", { ...off, ...computer }, {}, { fast: true }],
+    ["a computer while another machine stands in", { ...off, ...computer }, { waitingForPreferredRuntime: false }, { fast: false, slowMs: 15_000 }],
+    ["a machine that is not on the list", null, {}, { fast: true }],
+  ])("reads the machines as often as %s can come up", (_label, picked, state, poll) => {
     expect(
-      resolveHostedStatusPollInterval({
+      resolvePreferredRuntimePoll({
         hostedRuntimeEnsuring: false,
-        waitingForPreferredRuntime: false,
+        waitingForPreferredRuntime: true,
+        preferredRuntimeEntry: picked && createRuntimeEntry(picked),
+        ...state,
       }),
-    ).toBe(15_000);
-
-    for (const hurry of [{ hostedRuntimeEnsuring: true }, { waitingForPreferredRuntime: true }]) {
-      expect(
-        resolveHostedStatusPollInterval({
-          hostedRuntimeEnsuring: false,
-          waitingForPreferredRuntime: false,
-          ...hurry,
-        }),
-      ).toBe(5_000);
-    }
+    ).toMatchObject(poll);
   });
 
   it("auto-ensures a hosted runtime for empty fallback states only when allowed", () => {

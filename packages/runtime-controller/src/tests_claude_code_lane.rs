@@ -2778,6 +2778,381 @@ async fn a_teammates_turn_that_waits_for_an_earlier_agent_keeps_no_one_elses_age
     .await
 }
 
+/// A message that names a busy agent and an idle one starts the idle one at
+/// once where a computer has room for it (docs/Local-Engine-Turns.md 11.22,
+/// D61). Sent expecting its agents idle, as Studio sends it, it is admitted
+/// rather than queued: the idle @worker's turn starts beside @claude's, and
+/// @claude's new turn waits for the one @claude already has, which its run
+/// names. No computer takes it meanwhile, not even one with room for more
+/// Claude Code turns, so @claude's turns never run at once. Once the first has
+/// ended, it goes, and resumes the session that turn saved as it ended, which
+/// dispatch could not know when it queued the second.
+///
+/// A message naming an agent that a message queued before it holds goes into
+/// the send queue instead, and leaves it only after that message, even with
+/// an idle agent of its own: its busy agent's turn then waits for that
+/// message's. A message whose agents are all busy is queued whole, as before.
+#[tokio::test]
+async fn an_idle_agent_starts_while_a_busy_ones_turn_waits_for_its_own() -> anyhow::Result<()> {
+    with_lane(
+        "lane-busy-agent-waits",
+        |_, _| {},
+        |lane| async move {
+            let space = lane.space();
+            let first_login = first_login_of(space.owner);
+            let second_login = Uuid::new_v4();
+            sql(
+                lane.pool(),
+                "insert into claude_code_logins (id, user_id, label) values ($1, $2, 'Work')",
+                &[&second_login, &space.owner],
+            )
+            .await?;
+            let worker = lane.claude_code_agent(space.owner, "worker").await?;
+            sql(
+                lane.pool(),
+                "update user_agents set claude_code_login_id = $2 where id = $1",
+                &[&worker, &second_login],
+            )
+            .await?;
+            // The second desktop runs up to three turns at once, on both
+            // logins; the first only @claude's login, one at a time.
+            lane.set_capabilities(
+                lane.second_desktop,
+                capabilities(
+                    Some(space.owner),
+                    lane_ready_at_once(&[first_login, second_login], json!(3)),
+                ),
+            )
+            .await?;
+            let chat = lane.chat().await?;
+            let send = |words: &str, handles: &[&str]| {
+                json!({
+                    "promptText": words,
+                    "intent": "feature",
+                    "expectedLaneIdle": true,
+                    "metadata": metadata_for(handles, json!({})),
+                })
+            };
+            // A send the busy chat's check refuses goes into the send queue,
+            // with nothing else written, and stays there through a drain.
+            let queued_whole = |body: JsonValue, what: &'static str| {
+                let lane = &lane;
+                async move {
+                    let before = lane.written().await?;
+                    let (status, response) = lane.send(&lane.owner(), chat, &body).await?;
+                    anyhow::ensure!(
+                        status == StatusCode::OK
+                            && response["status"] == json!("queued")
+                            && response["jobId"].is_null(),
+                        "{what}: {status} {response}"
+                    );
+                    crate::send_queue::drain_now_for_test(&lane.harness.state, chat)
+                        .await
+                        .map_err(|(status, error)| {
+                            anyhow::anyhow!("{what}: drain {status} {}", error.message)
+                        })?;
+                    anyhow::ensure!(
+                        lane.written().await?
+                            == Written {
+                                queued: before.queued + 1,
+                                ..before
+                            },
+                        "{what}: more than the queued message was written"
+                    );
+                    anyhow::Ok(())
+                }
+            };
+            let queue_states = || async {
+                Ok::<_, anyhow::Error>(
+                    lane.pool()
+                        .get()
+                        .await?
+                        .query(
+                            "select status from conversation_send_queue
+                              where conversation_id = $1 order by queue_position",
+                            &[&chat],
+                        )
+                        .await?
+                        .iter()
+                        .map(|row| row.get::<_, String>(0))
+                        .collect::<Vec<_>>(),
+                )
+            };
+
+            // @claude is at work on the second desktop.
+            let first_turn = lane
+                .admitted(chat, &send("@claude fix the build", &[CLAUDE]))
+                .await?;
+            lane.lease_one(lane.second_desktop, first_turn).await?;
+            let first_run = lane.job(first_turn).await?.run_id.expect("run");
+
+            // A message to @worker and @claude goes out now.
+            let (status, response) = lane
+                .send(
+                    &lane.owner(),
+                    chat,
+                    &send(
+                        "@worker update the docs, @claude add a test",
+                        &["worker", CLAUDE],
+                    ),
+                )
+                .await?;
+            anyhow::ensure!(status == StatusCode::OK, "{status} {response}");
+            assert_eq!(queue_states().await?, Vec::<String>::new(), "{response}");
+            let (lane_jobs, others) = lane.jobs_of(&response).await?;
+            assert_eq!((lane_jobs.len(), others.len()), (2, 0), "{response}");
+            let run_on = |jobs: &[Job], login: Uuid| {
+                jobs.iter()
+                    .find(|job| job.claude_code_login_ids == Some(vec![login]))
+                    .and_then(|job| job.run_id)
+                    .expect("a job on the login")
+            };
+            let (worker_run, claude_run) = (
+                run_on(&lane_jobs, second_login),
+                run_on(&lane_jobs, first_login),
+            );
+            let (worker_turn, worker_waits_for) = lane.turn_of(worker_run).await?;
+            let (claude_turn, claude_waits_for) = lane.turn_of(claude_run).await?;
+            assert_eq!(worker_waits_for, None);
+            assert_eq!(claude_waits_for, Some(vec![first_turn]));
+            let run_metadata = "select metadata from runs where id = $1";
+            let worker_stamp = lane.metadata_of(run_metadata, worker_run).await?;
+            assert!(worker_stamp.get("takesTurns").is_none(), "{worker_stamp}");
+            let claude_stamp = lane.metadata_of(run_metadata, claude_run).await?;
+            assert_eq!(
+                claude_stamp["takesTurns"],
+                json!({ "version": 1, "after": [{ "runId": first_run, "agent": CLAUDE }] }),
+                "{claude_stamp}"
+            );
+
+            // @worker starts beside @claude's first turn, and @claude's
+            // second waits, though the second desktop has room for it.
+            lane.lease_one(lane.second_desktop, worker_turn).await?;
+            lane.leases_nothing(lane.second_desktop, "@claude's second turn waits")
+                .await?;
+            lane.leases_nothing(lane.desktop, "@claude's second turn waits")
+                .await?;
+            lane.idles(lane.desktop, "@claude's second turn waits")
+                .await?;
+
+            // Meanwhile the person queues a message to @claude, then sends
+            // one to @helper and @claude: it is queued behind theirs, though
+            // @helper is idle. The drain keeps both: the first waits with
+            // @claude's waiting turn, and holds @claude for the person's
+            // later messages, so the second never goes ahead of it.
+            let (status, queued) = lane
+                .harness
+                .call(
+                    "POST",
+                    format!("/conversations/{chat}/send-queue"),
+                    Some(&lane.owner()),
+                    Some(json!({
+                        "message": {
+                            "promptText": "@claude then run the linter",
+                            "intent": "feature",
+                            "metadata": metadata_for(&[CLAUDE], json!({})),
+                        },
+                        "clientSendId": "queued-behind-claude",
+                    })),
+                )
+                .await?;
+            anyhow::ensure!(status == StatusCode::OK, "queue: {status} {queued}");
+            queued_whole(
+                send(
+                    "@helper review the docs, @claude add a changelog line",
+                    &["helper", CLAUDE],
+                ),
+                "behind a queued message",
+            )
+            .await?;
+            assert_eq!(queue_states().await?, vec!["queued", "queued"]);
+
+            // Once @claude's first turn has ended, its second goes, and the
+            // lease hands it the session the first one saved. The payload
+            // dispatch built before that turn ended names none, and stays so.
+            let session = Uuid::new_v4();
+            lane.harness
+                .complete(
+                    lane.second_desktop,
+                    first_turn,
+                    json!({
+                        "outcome": "succeeded",
+                        "summary": "Fixed the build.",
+                        "proxy_metadata": {
+                            "conversation": lane_session(lane.second_desktop, session),
+                        },
+                    }),
+                )
+                .await?;
+            let leased = lane.lease_one(lane.desktop, claude_turn).await?;
+            assert_eq!(
+                leased["payload"]["provider_conversation_state"],
+                kept_session(lane.second_desktop, session, first_login),
+                "{leased}"
+            );
+            let stored = lane.job(claude_turn).await?.payload;
+            assert!(
+                stored.get("provider_conversation_state").is_none(),
+                "{stored}"
+            );
+            // Once that has ended too, the drain sends the first queued
+            // message, then the second: @helper starts, and @claude's turn
+            // waits for the first message's, then, as its message's agents
+            // take turns, for @helper's, an agent on another AI named before
+            // it (D57).
+            lane.end_job(claude_turn).await?;
+            crate::send_queue::drain_now_for_test(&lane.harness.state, chat)
+                .await
+                .map_err(|(status, error)| anyhow::anyhow!("drain {status} {}", error.message))?;
+            assert_eq!(queue_states().await?, vec!["dispatched", "dispatched"]);
+            let rows = lane
+                .pool()
+                .get()
+                .await?
+                .query(
+                    "select job.id, job.after_job_ids, entry.queue_position,
+                            job.payload #>> '{metadata,agent,handle}' as handle
+                       from conversation_send_queue entry
+                       join runs run on run.id = entry.dispatched_run_id
+                       join agent_jobs job on job.prompt_id = run.prompt_id
+                      where entry.conversation_id = $1
+                      order by entry.queue_position, handle",
+                    &[&chat],
+                )
+                .await?;
+            let turns: Vec<(Uuid, Option<Vec<Uuid>>, String)> = rows
+                .iter()
+                .map(|row| (row.get("id"), row.get("after_job_ids"), row.get("handle")))
+                .collect();
+            assert_eq!(turns.len(), 3, "{turns:?}");
+            let (first_queued, helper_turn) = (turns[0].0, turns[2].0);
+            assert_eq!(turns[0].1, None, "@claude was idle: {turns:?}");
+            assert_eq!(turns[0].2, CLAUDE);
+            assert_eq!(
+                (turns[1].1.clone(), turns[1].2.as_str()),
+                (Some(vec![first_queued, helper_turn]), CLAUDE),
+                "{turns:?}"
+            );
+            assert_eq!(
+                (turns[2].1.clone(), turns[2].2.as_str()),
+                (None, "helper"),
+                "{turns:?}"
+            );
+
+            // A message whose agents are all busy is queued whole, as before.
+            queued_whole(
+                send("@claude and @worker check the tests", &[CLAUDE, "worker"]),
+                "all busy",
+            )
+            .await?;
+            Ok(())
+        },
+    )
+    .await
+}
+
+/// A busy agent's part on any other AI resumes its thread as the turn it
+/// waited for left it (docs/Local-Engine-Turns.md 11.22, D61): dispatch
+/// queued it with the thread as it was while that turn ran, and the lease
+/// hands out what that turn saved, leaving the stored payload as it was.
+#[tokio::test]
+async fn a_busy_agents_part_resumes_the_thread_the_turn_it_waited_for_left() -> anyhow::Result<()> {
+    with_lane(
+        "lane-busy-agent-thread",
+        |_, _| {},
+        |lane| async move {
+            let space = lane.space();
+            let chat = lane.chat().await?;
+            // The owner's own machine keeps threads; @helper, on the owner's
+            // connection, works there.
+            lane.set_capabilities(
+                space.runtime,
+                capabilities(Some(space.owner), json!({ "statefulConversation": true })),
+            )
+            .await?;
+            let send = |words: &str, handles: &[&str]| {
+                json!({
+                    "promptText": words,
+                    "intent": "feature",
+                    "runtimeId": space.runtime.to_string(),
+                    "expectedLaneIdle": true,
+                    "metadata": metadata_for(handles, json!({})),
+                })
+            };
+            let thread = |id: &str| json!({ "defaultThreadId": id });
+            let ends_leaving = |job: Uuid, state: JsonValue| {
+                let lane = &lane;
+                async move {
+                    lane.harness
+                        .complete(
+                            lane.space().runtime,
+                            job,
+                            json!({
+                                "outcome": "succeeded",
+                                "summary": "Done.",
+                                "proxy_metadata": { "conversation": state },
+                            }),
+                        )
+                        .await
+                }
+            };
+            let first = lane
+                .admitted(chat, &send("@helper read the logs", &["helper"]))
+                .await?;
+            lane.lease_one(space.runtime, first).await?;
+            ends_leaving(first, thread("after-the-first-turn")).await?;
+
+            // @helper works again, on that thread, when a message to it and
+            // the idle @claude goes out.
+            let second = lane
+                .admitted(chat, &send("@helper fix what they show", &["helper"]))
+                .await?;
+            let leased = lane.lease_one(space.runtime, second).await?;
+            assert_eq!(
+                leased["payload"]["provider_conversation_state"],
+                thread("after-the-first-turn"),
+                "{leased}"
+            );
+            let (status, response) = lane
+                .send(
+                    &lane.owner(),
+                    chat,
+                    &send(
+                        "@helper add a test, @claude update the docs",
+                        &["helper", CLAUDE],
+                    ),
+                )
+                .await?;
+            anyhow::ensure!(status == StatusCode::OK, "{status} {response}");
+            let (_, others) = lane.jobs_of(&response).await?;
+            assert_eq!(others.len(), 1, "{response}");
+            let (part, waits_for) = lane.turn_of(others[0].run_id.expect("run")).await?;
+            assert_eq!(waits_for, Some(vec![second]));
+            assert_eq!(
+                others[0].payload["provider_conversation_state"],
+                thread("after-the-first-turn"),
+                "{}",
+                others[0].payload
+            );
+
+            ends_leaving(second, thread("after-the-second-turn")).await?;
+            let leased = lane.lease_one(space.runtime, part).await?;
+            assert_eq!(
+                leased["payload"]["provider_conversation_state"],
+                thread("after-the-second-turn"),
+                "{leased}"
+            );
+            assert_eq!(
+                lane.job(part).await?.payload["provider_conversation_state"],
+                thread("after-the-first-turn"),
+                "the stored payload stays as dispatch built it"
+            );
+            Ok(())
+        },
+    )
+    .await
+}
+
 /// A runtime's stop never counts a turn that waits for an earlier agent as
 /// interrupted (11.22): the turn is unpinned and keeps waiting, with no
 /// `requeuedAt`, so the requeue expiry never fails a turn that never had
@@ -7011,9 +7386,12 @@ async fn a_chat_granted_to_someone_else_records_a_send_to_a_claude_code_agent_an
 /// owner's own Claude Code agent in the automation's thread, waiting for
 /// their computer. A due run while that turn still waits is skipped, with no
 /// error or notice and its next run set, and adds no turn. While the turn
-/// runs, a due run is a turn again, which waits behind it. An automation
-/// that may report nothing gives Claude Code its "nothing to report"
-/// instruction in front of its words.
+/// runs, a due run is a turn again, which waits behind it, also when a
+/// message its person sent there waits for that turn: the busy @claude's part,
+/// @helper's after it, and @worker's after @helper's (11.22, D61). They wait
+/// for the turn, not for the computer. An automation that may report nothing
+/// gives Claude Code its "nothing to report" instruction in front of its
+/// words.
 #[tokio::test]
 async fn an_automation_of_claude_code_agents_waits_for_its_persons_computer_and_never_piles_up(
 ) -> anyhow::Result<()> {
@@ -7076,17 +7454,72 @@ async fn an_automation_of_claude_code_agents_waits_for_its_persons_computer_and_
             assert_eq!(lane.jobs_in(thread).await?, jobs, "no turn more");
             assert_eq!(lane.written().await?.messages, messages, "no notice");
 
-            // While the turn runs, a due run is a turn again, which waits.
+            // While the turn runs, a due run is a turn again, which waits,
+            // though the turns of the person's message there wait too:
+            // @claude's for the running one, @helper's, on another AI, for
+            // @claude's, and @worker's for @helper's alone.
             lane.lease_one(lane.desktop, jobs[0]).await?;
+            lane.claude_code_agent(space.owner, "worker").await?;
+            let (status, response) = lane
+                .send(
+                    &lane.owner(),
+                    thread,
+                    &json!({
+                        "promptText": "@claude add a test, @helper run it, @worker document it",
+                        "intent": "feature",
+                        "runtimeId": space.runtime.to_string(),
+                        "expectedLaneIdle": true,
+                        "metadata": metadata_for(&[CLAUDE, "helper", "worker"], json!({})),
+                    }),
+                )
+                .await?;
+            anyhow::ensure!(status == StatusCode::OK, "{status} {response}");
+            let (parts, others) = lane.jobs_of(&response).await?;
+            let run_of = |handle: &str| {
+                parts
+                    .iter()
+                    .chain(&others)
+                    .find(|job| job.payload["metadata"]["agent"]["handle"] == json!(handle))
+                    .and_then(|job| job.run_id)
+                    .expect("the agent's part")
+            };
+            let (claude_part, claude_waits_for) = lane.turn_of(run_of(CLAUDE)).await?;
+            let (helper_part, helper_waits_for) = lane.turn_of(run_of("helper")).await?;
+            let (_, worker_waits_for) = lane.turn_of(run_of("worker")).await?;
+            assert_eq!(claude_waits_for, Some(vec![jobs[0]]), "{response}");
+            assert_eq!(helper_waits_for, Some(vec![claude_part]), "{response}");
+            assert_eq!(worker_waits_for, Some(vec![helper_part]), "{response}");
             lane.run_automation(automation).await?;
             let after = lane.jobs_in(thread).await?;
-            assert_eq!(after.len(), 2, "{after:?}");
+            assert_eq!(after.len(), 5, "{after:?}");
             assert_lane_job(
-                &lane.job(after[1]).await?,
+                &lane.job(after[4]).await?,
                 space.owner,
                 lane.owner_claude,
                 "the next run's turn",
             );
+            // That run's turn waits for the computer, so the next is skipped.
+            lane.run_automation(automation).await?;
+            assert_eq!(lane.jobs_in(thread).await?, after, "no turn more");
+
+            // An automation whose agents take turns: while @helper's turn of
+            // its last run has not ended, and @claude's waits for it, a due
+            // run is skipped too.
+            let (in_turns, turns_thread) = lane
+                .automation(json!({
+                    "metadata": {
+                        "agentSelection": {
+                            "active": ["helper", CLAUDE],
+                            "mentions": ["helper", CLAUDE],
+                        },
+                    },
+                }))
+                .await?;
+            lane.run_automation(in_turns).await?;
+            let turns = lane.jobs_in(turns_thread).await?;
+            assert_eq!(turns.len(), 2, "{turns:?}");
+            lane.run_automation(in_turns).await?;
+            assert_eq!(lane.jobs_in(turns_thread).await?, turns, "no turn more");
 
             // An automation that may report nothing.
             let (quiet, quiet_thread) = lane

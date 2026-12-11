@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 // Registers the Claude Code turn engine, as the app does.
 import "../../../../features/applicationFrontendFeatureComposition";
 import {
+  messageWaitsForBusyAgents,
   requireExpectedJobForSteer,
   resolveComposerPrimaryActionMode,
   resolveExpectedSteerJobId,
   resolveSteerableComposerRuns,
+  resolveSteerTargetRun,
   runTakesSteering,
 } from "../composerSendMode";
 
@@ -98,6 +100,112 @@ describe("resolveComposerPrimaryActionMode", () => {
         activeAgentHandles: new Set(["octo"]),
       }),
     ).toBe("send");
+  });
+
+  it("sends a message that also names an idle agent", () => {
+    // "@clara …, @codey …" while @codey works: a steer would hand @clara's
+    // part to @codey's turn.
+    expect(
+      resolveComposerPrimaryActionMode({
+        isAssistantActive: true,
+        targetAgentHandles: ["clara", "codey"],
+        activeAgentHandles: new Set(["codey"]),
+      }),
+    ).toBe("send");
+    expect(
+      resolveComposerPrimaryActionMode({
+        isAssistantActive: true,
+        targetAgentHandles: ["clara", "codey"],
+        activeAgentHandles: new Set(["clara", "codey"]),
+      }),
+    ).toBe("steer");
+  });
+});
+
+describe("messageWaitsForBusyAgents", () => {
+  const waits = (
+    targetAgentHandles: string[],
+    active: string[],
+    queued: string[] = [],
+    isAssistantActive = true,
+  ) =>
+    messageWaitsForBusyAgents({
+      isAssistantActive,
+      targetAgentHandles,
+      activeAgentHandles: new Set(active),
+      queuedAgentHandles: new Set(queued),
+    });
+
+  it("sends a message that names an idle agent beside a busy one", () => {
+    // "@clara …, @claudy …" while @claudy works: the message goes out, and
+    // the controller has @claudy's part wait for @claudy's turn.
+    expect(waits(["clara", "claudy"], ["claudy"])).toBe(false);
+    expect(waits(["clara"], ["claudy"])).toBe(false);
+  });
+
+  it("holds a message whose agents are all at work", () => {
+    expect(waits(["claudy"], ["claudy"])).toBe(true);
+    expect(waits(["clara", "claudy"], ["clara", "claudy", "codey"])).toBe(true);
+  });
+
+  it("holds a message behind one queued before it for one of its agents", () => {
+    expect(waits(["clara", "claudy"], ["claudy"], ["claudy"])).toBe(true);
+    expect(waits(["clara", "claudy"], ["claudy"], ["clara"])).toBe(true);
+    // A queued message to other agents holds none of its own.
+    expect(waits(["clara", "claudy"], ["claudy"], ["codey"])).toBe(false);
+  });
+
+  it("holds while it cannot tell which agents are at work, and never in an idle chat", () => {
+    expect(waits(["clara", "claudy"], [])).toBe(true);
+    expect(waits([], ["claudy"])).toBe(true);
+    expect(waits(["claudy"], ["claudy"], ["claudy"], false)).toBe(false);
+  });
+});
+
+describe("resolveSteerTargetRun", () => {
+  const RUNNING = "11111111-1111-4111-8111-111111111111";
+  const WAITING = "22222222-2222-4222-8222-222222222222";
+  const OTHER = "33333333-3333-4333-8333-333333333333";
+  const running = { id: RUNNING, status: "in_progress" as const, metadata: { agent: { handle: "codey" } } };
+  // @codey's part of a later message, which waits for @codey's running turn
+  // (D61), and another agent's running turn.
+  const waiting = {
+    id: WAITING,
+    status: "queued" as const,
+    metadata: {
+      agent: { handle: "codey" },
+      takesTurns: { version: 1, after: [{ runId: RUNNING, agent: "codey" }] },
+    },
+  };
+  const other = { id: OTHER, status: "in_progress" as const, metadata: { agent: { handle: "clara" } } };
+  const pageRuns = { [RUNNING]: running, [WAITING]: waiting, [OTHER]: other };
+  const target = (targetAgentHandles: string[], steeringRuns = [running, waiting, other]) =>
+    resolveSteerTargetRun({
+      steeringRuns,
+      targetAgentHandles,
+      steerableAgentHandles: new Set(["codey", "clara"]),
+      runs: pageRuns,
+    });
+
+  it("steers a busy agent's running turn, not its part that waits behind it", () => {
+    expect(target(["codey"])).toBe(running);
+  });
+
+  it("steers none when several turns could be meant, or none", () => {
+    expect(target(["codey", "clara"])).toBeNull();
+    expect(target(["octo"])).toBeNull();
+  });
+
+  it("steers the waiting turn once the turn it waited for has ended", () => {
+    const ended = { ...pageRuns, [RUNNING]: { ...running, status: "success" as const } };
+    expect(
+      resolveSteerTargetRun({
+        steeringRuns: [waiting],
+        targetAgentHandles: ["codey"],
+        steerableAgentHandles: new Set(["codey"]),
+        runs: ended,
+      }),
+    ).toBe(waiting);
   });
 });
 

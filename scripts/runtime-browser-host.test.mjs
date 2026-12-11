@@ -74,7 +74,10 @@ exit 7`);
   return bin;
 }
 
-let nextPort = 47100 + Math.floor(Math.random() * 400) * 10;
+// Below the ports that Linux and macOS hand out to connections and to servers that ask for any
+// port. The host's check connects to each of its ports, so one that another test file holds, or
+// that Linux gives to the check's own connection, reads as taken (`port_in_use`).
+let nextPort = 11_000 + Math.floor(Math.random() * 900) * 10;
 
 function hostEnvironment(fixture, bin, overrides = {}) {
   // Chromium runs with an allowlisted environment, so its fake reads its

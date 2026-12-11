@@ -767,6 +767,10 @@ const LEGACY_BROWSER_AUTOMATION_SHA256: &[&str] = &[
     // without them), a page that reads as only its menu ended that page, and a browser turn's
     // reply gave each fact its page's link and the day it was read, and a status its time.
     "81901158dd35ed874b51ceb50194ef7f6e7e0818e3a69fcea62ff6dd479b8641", // v49
+    // From before a reply said only what a step did, availability kept with Octo or sent to the
+    // browser was at a place taking bookings (a town is none), and a browser finding's fact was
+    // written briefly.
+    "2a72c18d9ce8526aa13491e8fc6f3c3043eecd0b50355ada7541908a0d12b55d", // v50
 ];
 /// What a turn with a shell reads of the browser skill only when it needs it: how to write a
 /// learned block for a site and the cues a run reports for one, the owner-local `observe` tool,

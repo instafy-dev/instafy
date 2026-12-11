@@ -110,6 +110,8 @@ interface HarnessProps {
    * went to sleep: the controller no longer counts it as up.
    */
   asleep?: boolean;
+  /** The picked machine is a person's own computer. */
+  computer?: boolean;
   /**
    * The stopped machine as a stop's provider release leaves it: `requested`,
    * offline and never seen, on the old launch. The ensure hook reads that
@@ -155,6 +157,7 @@ describe("useHostedRuntimeRecoveryEffects after a stop", () => {
     hasPendingProjectWork,
     otherReady = false,
     asleep = false,
+    computer = false,
     releasing = false,
     launchRequestedAtMs,
     lastStop,
@@ -168,6 +171,7 @@ describe("useHostedRuntimeRecoveryEffects after a stop", () => {
     const entry = {
       ...withLastStop(hostedEntry(status, RUNTIME_ID, launchRequestedAtMs), stopped ? lastStop : undefined),
       ...(asleep ? { isUpOrStarting: false } : {}),
+      ...(computer ? { provider: "self-hosted", isPrivateSelfHosted: true } : {}),
     };
     const statuses = otherReady
       ? [entry, hostedEntry("ready", OTHER_RUNTIME_ID)]
@@ -223,6 +227,22 @@ describe("useHostedRuntimeRecoveryEffects after a stop", () => {
   async function render(props: HarnessProps) {
     await act(async () => {
       root.render(<Harness {...props} />);
+    });
+  }
+
+  /** How often the machines are read in the next `ms`. */
+  async function readsIn(ms: number) {
+    refreshRuntimeStatuses.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+    return refreshRuntimeStatuses.mock.calls.length;
+  }
+
+  async function setVisibility(state: "visible" | "hidden") {
+    await act(async () => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+      document.dispatchEvent(new Event("visibilitychange"));
     });
   }
 
@@ -308,13 +328,6 @@ describe("useHostedRuntimeRecoveryEffects after a stop", () => {
     vi.useFakeTimers();
     try {
       const picked = { preferred: true, hasPendingProjectWork: false };
-      const readsIn = async (ms: number) => {
-        refreshRuntimeStatuses.mockClear();
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(ms);
-        });
-        return refreshRuntimeStatuses.mock.calls.length;
-      };
       const anotherStandsIn = [
         { ...picked, stopped: true, otherReady: true },
         { ...picked, stopped: false, asleep: true, otherReady: true },
@@ -330,6 +343,50 @@ describe("useHostedRuntimeRecoveryEffects after a stop", () => {
       await render({ ...picked, preferred: false, stopped: true, otherReady: true });
       expect(await readsIn(60_000)).toBe(0);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["it waits for someone to start it", {}, 1],
+    ["this tab asks for it", { ensuring: true }, 12],
+    ["it has a start on record", { releasing: true }, 12],
+    ["it is a person's own computer", { computer: true }, 12],
+  ])("reads the machines as often as the picked one can come up: %s", async (_label, state, readsAMinute) => {
+    vi.useFakeTimers();
+    try {
+      await render({ preferred: true, hasPendingProjectWork: false, stopped: true, ...state });
+      expect(await readsIn(60_000)).toBe(readsAMinute);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads nothing while the tab is hidden, and once when the person comes back", async () => {
+    vi.useFakeTimers();
+    try {
+      await render({ preferred: true, hasPendingProjectWork: false, stopped: true, computer: true });
+      await setVisibility("hidden");
+      expect(await readsIn(600_000)).toBe(0);
+      await setVisibility("visible");
+      expect(refreshRuntimeStatuses).toHaveBeenCalledTimes(1);
+    } finally {
+      await setVisibility("visible");
+      vi.useRealTimers();
+    }
+  });
+
+  // A new read cancels the one before it.
+  it("waits for a slow answer before it reads the machines again", async () => {
+    vi.useFakeTimers();
+    refreshRuntimeStatuses.mockImplementation(
+      () => new Promise((resolve) => setTimeout(resolve, 12_000)),
+    );
+    try {
+      await render({ preferred: true, hasPendingProjectWork: false, stopped: true, computer: true });
+      expect(await readsIn(60_000)).toBe(4);
+    } finally {
+      refreshRuntimeStatuses.mockImplementation(async () => {});
       vi.useRealTimers();
     }
   });

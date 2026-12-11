@@ -28,11 +28,21 @@
 //!   started and still waited for it are given up too, except a Claude Code
 //!   agent's. Nothing but a runtime that happened to start later would run
 //!   them, after their sender was told to send the message again.
+//!
+//! A message that names a busy agent waits the same way (11.22, D61). A send
+//! that expects its agents idle goes out when one of the agents it names is
+//! idle ([`waits_for_busy_agents`]): each busy agent's turn waits, queued,
+//! for that agent's turns in the conversation and never runs beside them,
+//! and the idle agents need not wait for them. Its lease reads again which
+//! session or thread it resumes ([`resume_after_waiting`]): the turns it
+//! waited for save theirs only as they end.
+
+use std::collections::{HashMap, HashSet};
 
 use axum::http::StatusCode;
 use axum::Json;
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
-use tokio_postgres::Transaction;
+use tokio_postgres::{Row, Transaction};
 use uuid::Uuid;
 
 use crate::{internal_error, ApiError};
@@ -368,9 +378,65 @@ pub(crate) fn waited_for<T: Copy>(earlier: &[(T, bool)], claude_code: bool) -> V
         .collect()
 }
 
+/// A turn that keeps its agent busy in a conversation, for a send that
+/// expects its agents idle: its queued or leased job, and the job's run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BusyTurn {
+    pub(crate) job_id: Uuid,
+    pub(crate) run_id: Option<Uuid>,
+}
+
+/// Whether a send that expects its agents idle may go out while some of the
+/// agents it names are busy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BusyAgents {
+    /// It goes out when one of them is idle, and each busy one's turn waits
+    /// for that agent's turns (D61): a person's message, or the send queue's.
+    Wait,
+    /// It is refused while any of them is busy: a goal's wake-up, which never
+    /// adds a turn behind another (11.7).
+    Refuse,
+}
+
+/// What a send that expects its agents idle (`expected_lane_idle`) does when
+/// some of the agents it names are busy (11.22, D61), by the agents it names
+/// (`requested`, normalized), the turns that keep an agent busy (`busy`, by
+/// handle, in the order they were queued) and the agents a message queued
+/// ahead of it, or one on its way out of the queue, holds (`held`):
+/// - None, so it is refused as busy, when every agent it names is busy, when
+///   one of them is held, as no turn can wait for a queued message and going
+///   first would take that agent's turn ahead of it, and when any is busy and
+///   the send must not wait for one (`BusyAgents::Refuse`);
+/// - otherwise the turns each busy agent it names waits for, all of those
+///   under its handle, the chat's lane for it, so a busy agent's turn starts
+///   after the turns it already has, never beside them, and an idle one's
+///   does not wait for them. Empty when none of them is busy.
+pub(crate) fn waits_for_busy_agents(
+    requested: &[String],
+    busy: &HashMap<String, Vec<BusyTurn>>,
+    held: &HashSet<String>,
+    busy_agents: BusyAgents,
+) -> Option<HashMap<String, Vec<BusyTurn>>> {
+    if requested.iter().any(|handle| held.contains(handle)) {
+        return None;
+    }
+    let waits: HashMap<String, Vec<BusyTurn>> = requested
+        .iter()
+        .filter_map(|handle| {
+            busy.get(handle)
+                .filter(|turns| !turns.is_empty())
+                .map(|turns| (handle.clone(), turns.clone()))
+        })
+        .collect();
+    if !waits.is_empty() && (busy_agents == BusyAgents::Refuse || waits.len() == requested.len()) {
+        return None;
+    }
+    Some(waits)
+}
+
 /// Records that `job_id`'s turn waits for those of `earlier_job_ids`, in
-/// the dispatch transaction that queued them all, so no lease sees the later
-/// job before it waits.
+/// the dispatch transaction that queued `job_id`, so no lease sees it before
+/// it waits.
 pub(crate) async fn wait_for(
     transaction: &Transaction<'_>,
     project_id: &Uuid,
@@ -400,9 +466,86 @@ pub(crate) async fn wait_for(
     Ok(())
 }
 
+/// Gives a turn that waited ([`wait_for`]) the conversation state its agent
+/// last saved, in `payload`, the copy that its lease of `job`, the leased
+/// row, hands out; the stored payload stays as dispatch wrote it. Dispatch
+/// read that state when it queued the turn, before the turns it waits for had
+/// ended, and a turn saves its state only as it ends. So a busy agent's part
+/// (D61) would resume its session or thread without the turn it waited for.
+/// The lease takes a turn only once those have ended, and reads what they
+/// saved in its own transaction.
+///
+/// - A Claude Code agent's turn resumes the agent's session on the login the
+///   lease took, or starts one when it has none there
+///   ([`crate::claude_code_lane::load_session`]).
+/// - Any other turn resumes a thread only when dispatch gave it one: a
+///   granted turn never resumes one, nor does a turn sent to a runtime that
+///   keeps none.
+///
+/// A turn that waited for none keeps the payload dispatch built.
+pub(crate) async fn resume_after_waiting(
+    transaction: &Transaction<'_>,
+    project_id: &Uuid,
+    job: &Row,
+    payload: &mut JsonValue,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    const STATE: &str = "provider_conversation_state";
+    let waited = job
+        .get::<_, Option<Vec<Uuid>>>("after_job_ids")
+        .is_some_and(|earlier| !earlier.is_empty());
+    let claude_code = job.get::<_, Option<String>>("engine").is_some();
+    if !waited || !(claude_code || payload.get(STATE).is_some()) {
+        return Ok(());
+    }
+    let Some(conversation_id) = job.get::<_, Option<Uuid>>("conversation_id") else {
+        return Ok(());
+    };
+    let text = |pointer: &str| payload.pointer(pointer).and_then(JsonValue::as_str);
+    let id = |pointer: &str| text(pointer).and_then(|value| Uuid::parse_str(value.trim()).ok());
+    let agent_id = id("/metadata/agent/id");
+    let state = if claude_code {
+        let login: Option<Uuid> = job.get("claude_code_login_id");
+        match id("/user_id") {
+            Some(person) => {
+                crate::claude_code_lane::load_session(
+                    transaction,
+                    project_id,
+                    &conversation_id,
+                    &person,
+                    agent_id.as_ref(),
+                    login.as_ref(),
+                )
+                .await?
+            }
+            None => None,
+        }
+    } else {
+        let credential_id: Option<Uuid> = job.get("credential_id");
+        crate::dispatch::load_provider_conversation_state_for_job(
+            transaction,
+            project_id,
+            &conversation_id,
+            credential_id.as_ref(),
+            agent_id.as_ref(),
+            text("/metadata/agent/handle"),
+            None,
+        )
+        .await?
+    };
+    if let Some(map) = payload.as_object_mut() {
+        match state {
+            Some(state) => map.insert(STATE.to_string(), state),
+            None => map.remove(STATE),
+        };
+    }
+    Ok(())
+}
+
 /// Stamps a run's metadata with the runs and the agents whose turns it waits
-/// for, in the order the message names them, which Studio words while it
-/// waits: "Waiting for @a to finish…", by the latest of them still running.
+/// for, which Studio words while it waits: "Waiting for @a to finish…", by
+/// the latest of them still running. Its own agent's turns come first, when
+/// the message found that agent busy (D61), then those of its message, in the
+/// order the message names them.
 pub(crate) fn stamp_run(metadata: &mut JsonMap<String, JsonValue>, earlier: &[(Uuid, &str)]) {
     let after: Vec<JsonValue> = earlier
         .iter()
@@ -494,6 +637,58 @@ mod tests {
         assert_eq!(waited_for(&earlier, false), vec![1, 2, 3]);
         assert!(waited_for(&[(1, true)], true).is_empty());
         assert!(waited_for::<u8>(&[], false).is_empty());
+    }
+
+    #[test]
+    fn a_send_waits_only_for_its_busy_agents_turns() {
+        let handles =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|name| name.to_string()).collect() };
+        let turn = |job: u128, run: Option<u128>| BusyTurn {
+            job_id: Uuid::from_u128(job),
+            run_id: run.map(Uuid::from_u128),
+        };
+        let busy = HashMap::from([
+            ("claudy".to_string(), vec![turn(1, Some(11)), turn(2, None)]),
+            ("codey".to_string(), vec![turn(3, Some(13))]),
+        ]);
+        let none_held = HashSet::new();
+        let waits = |names: &[&str], held: &HashSet<String>| {
+            waits_for_busy_agents(&handles(names), &busy, held, BusyAgents::Wait)
+        };
+
+        // "@clara …, @claudy …" while @claudy works: @clara starts, and
+        // @claudy's turn waits for every turn @claudy has.
+        assert_eq!(
+            waits(&["clara", "claudy"], &none_held),
+            Some(HashMap::from([(
+                "claudy".to_string(),
+                vec![turn(1, Some(11)), turn(2, None)]
+            )]))
+        );
+        // Nobody it names is busy: nothing to wait for.
+        assert_eq!(waits(&["clara", "octo"], &none_held), Some(HashMap::new()));
+        // Every agent it names is busy: it is refused, as before, and waits
+        // in the send queue.
+        assert_eq!(waits(&["claudy"], &none_held), None);
+        assert_eq!(waits(&["codey", "claudy"], &none_held), None);
+        // A message queued ahead holds an agent it names, busy or idle: it
+        // is refused, so it never goes ahead of that message.
+        for held in ["claudy", "clara"] {
+            assert_eq!(
+                waits(&["clara", "claudy"], &HashSet::from([held.to_string()])),
+                None,
+                "{held} held"
+            );
+        }
+        // One held only for an agent it does not name holds nothing of it.
+        assert!(waits(&["clara", "claudy"], &HashSet::from(["codey".to_string()])).is_some());
+        // A goal's wake-up never waits for a busy agent: refused while any
+        // agent it names is busy, admitted while none is.
+        let wake_up = |names: &[&str]| {
+            waits_for_busy_agents(&handles(names), &busy, &none_held, BusyAgents::Refuse)
+        };
+        assert_eq!(wake_up(&["clara", "claudy"]), None);
+        assert_eq!(wake_up(&["clara", "octo"]), Some(HashMap::new()));
     }
 
     #[test]

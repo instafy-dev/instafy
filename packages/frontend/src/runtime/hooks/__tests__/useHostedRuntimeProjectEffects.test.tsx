@@ -175,14 +175,13 @@ describe("opening a space does not start its machine", () => {
   });
 
   it.each([
-    ["no machine yet (empty state)", [], true, false],
-    ["statuses still loading (fallback)", [], false, false],
-    ["a stopped machine and no preference (fallback)", [hostedEntry("stopped")], true, false],
-    ["a stopped preferred machine", [hostedEntry("stopped")], true, true],
+    ["no machine yet (empty state)", [], false],
+    ["a stopped machine and no preference (fallback)", [hostedEntry("stopped")], false],
+    ["a stopped preferred machine", [hostedEntry("stopped")], true],
   ] as const)(
     "waits for intent with %s",
-    async (_label, statuses, statusesResolved, preferred) => {
-      const props = { projectId: SPACE_A, statuses: [...statuses], statusesResolved, preferred };
+    async (_label, statuses, preferred) => {
+      const props = { projectId: SPACE_A, statuses: [...statuses], statusesResolved: true, preferred };
       await render(props);
 
       expect(ensureHostedRuntime).not.toHaveBeenCalled();
@@ -197,6 +196,24 @@ describe("opening a space does not start its machine", () => {
         clearRestoredAwaitingIntent(SPACE_A);
       });
       expect(ensureHostedRuntime).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ["no machine", [], 1],
+    ["a machine that is off", [hostedEntry("stopped")], 1],
+    ["a machine that is up", [hostedEntry("ready")], 0],
+  ] as const)(
+    "asks for no machine before it knows the space's, which then shows %s",
+    async (_label, statuses, requests) => {
+      await render({ projectId: SPACE_A, statuses: [], statusesResolved: false });
+      await act(async () => {
+        clearRestoredAwaitingIntent(SPACE_A);
+      });
+      expect(ensureHostedRuntime).not.toHaveBeenCalled();
+
+      await render({ projectId: SPACE_A, statuses: [...statuses], statusesResolved: true });
+      expect(ensureHostedRuntime).toHaveBeenCalledTimes(requests);
     },
   );
 

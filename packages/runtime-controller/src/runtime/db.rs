@@ -272,6 +272,8 @@ pub(crate) async fn ensure_runtime_record(
                case
                  when status in ('ready', 'running') then 0
                  when status = 'requested' then 1
+                 -- Off the machine list, which its removal stamped.
+                 when status = 'removed' then 3
                  else 2
                end,
                updated_at desc

@@ -49,7 +49,7 @@ function createParams(overrides: Partial<Parameters<typeof runChatSubmitPrefligh
     showCredentialsGate: vi.fn(),
     showStatus: vi.fn(),
     targetAgentHandles: ["octo"],
-    targetsOverlapActiveRuns: vi.fn(() => false),
+    targetsWaitForBusyAgents: vi.fn(() => false),
     trimmed: "Ask Octo to inspect the repo.",
     ...overrides,
   } satisfies Parameters<typeof runChatSubmitPreflight>[0];
@@ -188,7 +188,7 @@ describe("chatSubmitPreflight", () => {
       isAssistantTyping: true,
       queueMessageToServer: vi.fn(async () => true),
       resolveRuntimeAvailable: vi.fn(async () => true),
-      targetsOverlapActiveRuns: vi.fn(() => true),
+      targetsWaitForBusyAgents: vi.fn(() => true),
     });
 
     // Queued, not refused: the message goes out once the agent is free.
@@ -210,7 +210,7 @@ describe("chatSubmitPreflight", () => {
       isAssistantTyping: true,
       queueMessageToServer: vi.fn(async () => false),
       resolveRuntimeAvailable: vi.fn(async () => true),
-      targetsOverlapActiveRuns: vi.fn(() => true),
+      targetsWaitForBusyAgents: vi.fn(() => true),
     });
 
     // Queued, not refused: the message goes out once the agent is free.

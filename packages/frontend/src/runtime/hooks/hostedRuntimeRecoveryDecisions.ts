@@ -1,5 +1,9 @@
 import type { ControllerRuntimeStatusEntry } from "../../sdk/instafy";
-import { isHostedRuntime, runtimeEntryIsBooting } from "../utils/runtimeEntry";
+import {
+  isHostedRuntime,
+  runtimeEntryIsBooting,
+  runtimeEntryIsUpOrStarting,
+} from "../utils/runtimeEntry";
 
 export function shouldPollHostedBootingRuntime(args: {
   runtimeControllerEnabled: boolean;
@@ -25,12 +29,27 @@ export function shouldPollHostedBootingRuntime(args: {
   );
 }
 
-export function resolveHostedStatusPollInterval(args: {
+/**
+ * How often the machines are read while the picked one is off: every few
+ * seconds (`fast`) while it starts, and for a person's own computer, which
+ * wakes up by itself. A hosted one that is off waits for someone to start it.
+ */
+export function resolvePreferredRuntimePoll(args: {
   hostedRuntimeEnsuring: boolean;
+  /** The page goes by the picked machine: no other one stands in for it. */
   waitingForPreferredRuntime: boolean;
-}) {
-  const { hostedRuntimeEnsuring, waitingForPreferredRuntime } = args;
-  return hostedRuntimeEnsuring || waitingForPreferredRuntime ? 5_000 : 15_000;
+  preferredRuntimeEntry: ControllerRuntimeStatusEntry | null;
+}): { fast: boolean; slowMs: number } {
+  const { hostedRuntimeEnsuring, waitingForPreferredRuntime, preferredRuntimeEntry } = args;
+  const waitsForSomeone =
+    preferredRuntimeEntry !== null &&
+    isHostedRuntime(preferredRuntimeEntry) &&
+    !runtimeEntryIsUpOrStarting(preferredRuntimeEntry) &&
+    (preferredRuntimeEntry.status ?? "").toLowerCase() !== "requested";
+  return {
+    fast: hostedRuntimeEnsuring || (waitingForPreferredRuntime && !waitsForSomeone),
+    slowMs: waitingForPreferredRuntime ? 60_000 : 15_000,
+  };
 }
 
 export function shouldAutoEnsureHostedForFallback(args: {
@@ -74,7 +93,8 @@ export function shouldAutoEnsureHostedForFallback(args: {
   if (!canEnsure) {
     return false;
   }
-  return readyRuntimeCount === 0 || !runtimeStatusesResolved;
+  // Until the list is there, a machine may be up, or another one picked.
+  return runtimeStatusesResolved && readyRuntimeCount === 0;
 }
 
 // Deliberately does NOT wait for projectInitialized: a brand-new project

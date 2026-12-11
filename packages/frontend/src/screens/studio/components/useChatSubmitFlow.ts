@@ -238,6 +238,7 @@ export function useChatSubmitFlow({
   skillSetupConversation = false,
   submitSendIntent,
   targetsOverlapActiveRuns,
+  targetsWaitForBusyAgents,
 }: {
   activeConversationEntry: ConversationEntryLike;
   activeConversationId: string | null;
@@ -375,6 +376,12 @@ export function useChatSubmitFlow({
     expectedActiveJobId: string | null;
   }) => Promise<boolean>;
   targetsOverlapActiveRuns: (targetAgentHandles: string[]) => boolean;
+  /**
+   * Whether a message to these agents waits whole in the send queue while a
+   * turn runs, rather than going out now (composerSendMode
+   * messageWaitsForBusyAgents, docs/Local-Engine-Turns.md 11.22, D61).
+   */
+  targetsWaitForBusyAgents: (targetAgentHandles: string[]) => boolean;
 }) {
   const personalBrowserActive = personalBrowserShown && !skillSetupConversation;
   const sharedBrowserActive = sharedBrowserShown && !skillSetupConversation;
@@ -835,7 +842,7 @@ export function useChatSubmitFlow({
       },
       showStatus,
       targetAgentHandles: effectiveTargetAgentHandles,
-      targetsOverlapActiveRuns,
+      targetsWaitForBusyAgents,
       trimmed,
     });
     if (preflight.status === "handled") {
@@ -969,6 +976,7 @@ export function useChatSubmitFlow({
     skillSetupConversation,
     submitSendIntent,
     targetsOverlapActiveRuns,
+    targetsWaitForBusyAgents,
   ]);
 
   const submitMessage = useCallback<SubmitMessageFn>(async (override, options) => {

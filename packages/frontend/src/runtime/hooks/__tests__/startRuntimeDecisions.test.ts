@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
-import { resolveStartRuntimeParams } from "../startRuntimeDecisions";
+import { resolveHostedMachineToStart, resolveStartRuntimeParams } from "../startRuntimeDecisions";
 
 const REQUESTED_AT = "2026-10-05T12:00:00.000Z";
 const MINUTE = 60_000;
@@ -52,5 +52,41 @@ describe("resolveStartRuntimeParams", () => {
       expect(params).toEqual(base);
       expect(params).not.toHaveProperty("replaceStalledLaunch");
     }
+  });
+});
+
+describe("resolveHostedMachineToStart", () => {
+  const sixMinutesIn = Date.parse(REQUESTED_AT) + 6 * MINUTE;
+  const named = (
+    entries: ControllerRuntimeStatusEntry[],
+    options: Partial<Parameters<typeof resolveHostedMachineToStart>[1]> = {},
+  ) =>
+    resolveHostedMachineToStart(
+      entries,
+      { replaceStalledLaunch: false, insteadOf: null, ...options },
+      sixMinutesIn,
+    )?.runtimeId ?? null;
+  const other = entry({ runtimeId: "other", status: "stopped", isPreferred: false });
+  const picked = entry({ runtimeId: "picked", status: "stopped" });
+
+  it("names the machine picked for the space, and none without a pick", () => {
+    expect(named([other, picked])).toBe("picked");
+    expect(named([other])).toBeNull();
+    // Nothing starts a computer but itself.
+    expect(named([other, entry({ runtimeId: "computer", provider: "self-hosted" })])).toBeNull();
+  });
+
+  it("names the machine whose start hangs on a person's retry", () => {
+    const hanging = entry({ runtimeId: "hanging", isPreferred: false });
+    const pickedHangs = entry({ runtimeId: "picked" });
+    expect(named([hanging, picked], { replaceStalledLaunch: true })).toBe("hanging");
+    expect(named([hanging, pickedHangs], { replaceStalledLaunch: true })).toBe("picked");
+    expect(named([other, picked], { replaceStalledLaunch: true })).toBe("picked");
+    expect(named([hanging, picked])).toBe("picked");
+  });
+
+  it("does not name the machine whose start just failed", () => {
+    expect(named([other, picked], { insteadOf: "picked" })).toBeNull();
+    expect(named([other, picked], { insteadOf: "other" })).toBe("picked");
   });
 });

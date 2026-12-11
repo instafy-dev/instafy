@@ -68,7 +68,7 @@ import {
 import { CredentialsConnectionChoices } from "./CredentialsConnectionChoices";
 import { useCredentialsConnectFlow } from "./useCredentialsConnectFlow";
 import { CredentialNameField } from "./CredentialNameField";
-import { isRefusedCredentialTest } from "./proxyError";
+import { AI_SERVICE_UNREACHABLE, describeFailedCredentialTest, isRefusedCredentialTest } from "./proxyError";
 import { canChooseManagedAi, describeManagedAiUnavailable } from "./managedAiAllowance";
 import { APPLICATION_FRONTEND_FEATURES } from "../../../features/applicationFrontendFeatureComposition";
 import {
@@ -244,7 +244,6 @@ function resolveCredentialProviderId(
   return "openai";
 }
 
-const CREDENTIAL_TEST_FAILURE_MAX_CHARS = 220;
 const AI_MODE_ERROR_MAX_CHARS = 150;
 const AI_MANAGER_ROW_CLASS_NAME =
   "rounded-none border-0 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-900/45";
@@ -278,7 +277,7 @@ function formatAiModeErrorDetail(raw: string | null | undefined): string {
     lowered.includes("connection refused") ||
     lowered.includes("/healthz")
   ) {
-    return "Instafy can't reach its AI service right now.";
+    return AI_SERVICE_UNREACHABLE;
   }
 
   const compact = normalized.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
@@ -286,48 +285,6 @@ function formatAiModeErrorDetail(raw: string | null | undefined): string {
     return compact;
   }
   return `${compact.slice(0, AI_MODE_ERROR_MAX_CHARS - 1).trimEnd()}…`;
-}
-
-function formatCredentialTestFailureMessage(raw: string | null | undefined): string | null {
-  const normalized = typeof raw === "string" ? raw.replace(/\s+/g, " ").trim() : "";
-  if (!normalized) {
-    return null;
-  }
-
-  const lowered = normalized.toLowerCase();
-
-  if (
-    lowered.includes("cloudcode-pa.googleapis.com/") &&
-    (lowered.includes("404") || lowered.includes("requested url <code>/</code>"))
-  ) {
-    return "Gemini endpoint returned 404. Update and restart the backend stack, then retry.";
-  }
-  if (
-    lowered.includes("access_token_scope_insufficient") ||
-    lowered.includes("insufficient authentication scopes")
-  ) {
-    return "This Gemini connection used Google login, which is no longer supported. Replace it with a Gemini API key.";
-  }
-  if (
-    lowered.includes("service_disabled") ||
-    lowered.includes("accessnotconfigured") ||
-    lowered.includes("cloud code private api has not been used")
-  ) {
-    return "Gemini Code Assist API is not enabled for this Google project/account.";
-  }
-  if (lowered.includes("permission_denied") || lowered.includes("insufficientpermissions")) {
-    return "Google account is connected but does not have Gemini Code Assist access.";
-  }
-  if (lowered.includes("usage_limit_reached") || lowered.includes("rate limit") || lowered.includes("429")) {
-    return "Provider rate limit reached. Try again shortly.";
-  }
-
-  const withoutHtml = normalized.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-  const compact = withoutHtml || normalized;
-  if (compact.length <= CREDENTIAL_TEST_FAILURE_MAX_CHARS) {
-    return compact;
-  }
-  return `${compact.slice(0, CREDENTIAL_TEST_FAILURE_MAX_CHARS - 1).trimEnd()}…`;
 }
 
 /**
@@ -386,7 +343,7 @@ function resolveCredentialTestFailureFeedback(
   if (raw && isRefusedCredentialTest(raw)) {
     return { status: "needs_reconnect", detail: describeRefusedCredential(credential) };
   }
-  return { status: "fail", detail: formatCredentialTestFailureMessage(raw) };
+  return { status: "fail", detail: describeFailedCredentialTest(raw) };
 }
 
 function resolveAgentAvatarUrlDraftFromSeed(seed: string | null | undefined): string {
@@ -623,7 +580,6 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     loadCredentials,
     notifyAiConfigChanged,
     showStatus,
-    formatCredentialTestFailureMessage,
     // Read at finalize time, not when the button was pressed: the default can
     // move while the connect modal is open.
     isCredentialDefault: (credentialId: string) =>

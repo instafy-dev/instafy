@@ -1970,9 +1970,11 @@ async fn repair_stopped_browser_turns(
 /// owner can send it now or remove it. A message queued after the Stop asks
 /// again and goes out as usual.
 ///
-/// A later turn of the same message that never started and still waited for
-/// an expired one (`agent_jobs.after_job_ids`, [`crate::message_turns`]) is
-/// given up with it, in the same transaction and with the same words. A stop
+/// A later turn that never started and still waited for an expired one
+/// (`agent_jobs.after_job_ids`, [`crate::message_turns`]), of the same
+/// message or a later message's turn of the same busy agent (D61), and was
+/// queued before that one was interrupted, is given up with it, in the same
+/// transaction and with the same words. A stop
 /// leaves such a turn without a stamp of its own, so nothing else would end
 /// it: it would start by itself whenever a runtime next appeared, after its
 /// sender was told to send the message again. It takes the stamp of the turn
@@ -2059,16 +2061,21 @@ pub(crate) async fn expire_stale_requeued_jobs(
         return Ok(());
     }
 
-    // The later turns of the same message that never started and still waited
-    // for one given up above. One pass reaches them all: such a turn waits
-    // for every earlier turn of its message, not only for the one before it
-    // (crate::message_turns). Each takes the stamp of the turn it waited
-    // for, the latest if several were given up, so everything below treats
-    // it as that turn. A Claude Code turn is the lane's to end, not this
-    // sweep's.
-    let given_up: Vec<Uuid> = rows.iter().map(|row| row.get("id")).collect();
-    rows.extend(
-        transaction
+    // The later turns that never started and still waited for one given up
+    // above, and then for one given up with it, until none is left: a later
+    // turn of the same message waits for every earlier turn of its message,
+    // and a busy agent's turn of a later message for every turn its agent
+    // had (D61), but a later turn of that later message waits only for that
+    // message's own earlier turns (crate::message_turns). Only a turn queued
+    // before the one it waited for was interrupted goes: one sent after the
+    // stop asked again, as a message queued after a stop does, and starts
+    // once its wait is over. Each takes the stamp of the turn it waited for,
+    // the latest if several were given up, so everything below treats it as
+    // that turn. A Claude Code turn is the lane's to end, not this sweep's,
+    // so nothing waits through it here.
+    let mut given_up: Vec<Uuid> = rows.iter().map(|row| row.get("id")).collect();
+    while !given_up.is_empty() {
+        let waited = transaction
             .query(
                 "update agent_jobs
                  set status = 'failed',
@@ -2087,6 +2094,8 @@ pub(crate) async fn expire_stale_requeued_jobs(
                              from agent_jobs earlier
                              where earlier.id = any(agent_jobs.after_job_ids)
                                and earlier.id = any($1::uuid[])
+                               and agent_jobs.created_at
+                                   <= (earlier.payload ->> 'requeuedAt')::timestamptz
                              order by (earlier.payload ->> 'requeuedAt')::timestamptz desc,
                                       earlier.id
                              limit 1
@@ -2097,15 +2106,23 @@ pub(crate) async fn expire_stale_requeued_jobs(
                  where status = 'queued'
                    and lease_attempts = 0
                    and engine is null
-                   and after_job_ids && $1::uuid[]
+                   and exists (
+                       select 1 from agent_jobs earlier
+                        where earlier.id = any(agent_jobs.after_job_ids)
+                          and earlier.id = any($1::uuid[])
+                          and agent_jobs.created_at
+                              <= (earlier.payload ->> 'requeuedAt')::timestamptz
+                   )
                  returning id, project_id, run_id, conversation_id, session_id, prompt_id,
                            payload, error_message, lease_attempts, grant_ids,
                            (payload ->> 'requeuedAt')::timestamptz as requeued_at",
                 &[&given_up, &REQUEUED_JOB_EXPIRED_MESSAGE],
             )
             .await
-            .context("failed to expire the turns that waited for a stale requeued job")?,
-    );
+            .context("failed to expire the turns that waited for a stale requeued job")?;
+        given_up = waited.iter().map(|row| row.get("id")).collect();
+        rows.extend(waited);
+    }
 
     let mut failed = settle_failed_queued_jobs_with_message(
         &mut transaction,
@@ -3465,23 +3482,42 @@ async fn auto_stop_orphan_requested_runtimes(
     Ok(())
 }
 
+/// Take the machines that have been off for a while off their spaces' lists,
+/// and let go of the jobs that are still pinned to them.
+///
+/// One that a person picked for the space stays on its list, as the next
+/// message starts it. It is taken only for the jobs pinned to it, and not at
+/// once: a job's own message may be about to start the machine.
 async fn cleanup_terminal_runtime_records(
     state: &AppState,
     tick: &mut TickConnection<'_>,
 ) -> AnyResult<()> {
+    let picked = state.runtime_preferences.picked_for_spaces().await;
     let rows = tick
         .client("failed to acquire connection for terminal runtime cleanup")
         .await?
         .query(
-            "select id
-             from runtimes
-             where status in ('stopped', 'offline')
-               and updated_at < now() - ($1::bigint * interval '1 second')
-             order by updated_at asc
+            "select r.id, r.id = any($3::uuid[]) as picked
+             from runtimes r
+             where r.status in ('stopped', 'offline')
+               and r.updated_at < now() - ($1::bigint * interval '1 second')
+               and (
+                 r.id <> all($3::uuid[])
+                 or exists (
+                   select 1
+                   from agent_jobs j
+                   where j.target_runtime_id = r.id
+                     and j.status = 'queued'
+                     and j.engine is null
+                     and j.created_at < now() - interval '30 seconds'
+                 )
+               )
+             order by r.updated_at asc
              limit $2",
             &[
                 &TERMINAL_RUNTIME_RETENTION_SECONDS,
                 &TERMINAL_RUNTIME_CLEANUP_BATCH_SIZE,
+                &picked,
             ],
         )
         .await
@@ -3527,7 +3563,7 @@ async fn cleanup_terminal_runtime_records(
                 project_id = %stopped.runtime.project_id,
                 requeued_job_count = stopped.outcome.requeued_jobs.len(),
                 requeued_job_ids = ?stopped.outcome.requeued_jobs,
-                "cleared stale job bindings while removing terminal runtime"
+                "cleared stale job bindings of a terminal runtime"
             );
         }
         if !stopped.outcome.failed_personal_browser_jobs.is_empty() {
@@ -3536,8 +3572,11 @@ async fn cleanup_terminal_runtime_records(
                 project_id = %stopped.runtime.project_id,
                 failed_job_count = stopped.outcome.failed_personal_browser_jobs.len(),
                 failed_job_ids = ?stopped.outcome.failed_personal_browser_jobs,
-                "failed Personal Browser jobs while removing disconnected desktop runtime"
+                "failed Personal Browser jobs of a disconnected desktop runtime"
             );
+        }
+        if row.get("picked") {
+            continue;
         }
 
         let mut connection = state
@@ -5192,7 +5231,8 @@ mod tests {
     /// A turn queued with its run in `conversation_id` that waits for the
     /// turns of `earlier` (`crate::message_turns`): its job and its run. With
     /// `prompt_id` it is a later turn of that message on Instafy AI, which
-    /// shares the message's one reserve.
+    /// shares the message's one reserve. It was queued an hour ago, before
+    /// any stop a test backdates.
     async fn queue_a_turn_that_waits_for(
         connection: &tokio_postgres::Client,
         project_id: Uuid,
@@ -5212,14 +5252,15 @@ mod tests {
             .execute(
                 "insert into agent_jobs
                      (id, project_id, run_id, conversation_id, prompt_id, status, payload,
-                      after_job_ids)
+                      after_job_ids, created_at)
                  values ($1, $2, $3, $4, $5, 'queued',
                          case when $5::uuid is null then '{}'::jsonb
                               else jsonb_build_object(
                                        'prompt_id', $5::uuid,
                                        'metadata', jsonb_build_object('managedAiUsed', true))
                          end,
-                         nullif($6::uuid[], '{}'))",
+                         nullif($6::uuid[], '{}'),
+                         now() - interval '1 hour')",
                 &[
                     &job_id,
                     &project_id,
@@ -5238,8 +5279,11 @@ mod tests {
     /// and the expiry gives it up, the turns that waited for it are given up
     /// with it, for the same reason. Left queued, they would start by
     /// themselves whenever a runtime next appeared, after their sender was
-    /// told to send the message again. Each takes the stamp of the turn it
-    /// waited for, not that of another turn the same sweep gives up. A Claude
+    /// told to send the message again. So are the turns that waited for one
+    /// of those, as a later message's turn waits for its busy agent's (D61),
+    /// but not a turn queued after the stop, which asked again. Each takes
+    /// the stamp of the turn it waited for, not that of another
+    /// turn the same sweep gives up. A Claude
     /// Code turn that waited for it stays queued for its person's computer,
     /// and queued work that waited for none of them is not the expiry's. Nor
     /// is a turn that waited for it and has ended already, or had started
@@ -5303,6 +5347,43 @@ mod tests {
                      set engine = 'claude-code', trigger_received_at = now()
                      where id = $1",
                     &[&lane_job],
+                )
+                .await?;
+            // A busy agent's turn of a later message, which waits for the
+            // turn its agent already had, the interrupted one, and that
+            // message's later turn, which waits only for it (D61): given up
+            // through it.
+            let (busy_part_job, busy_part_run) = queue_a_turn_that_waits_for(
+                &connection,
+                fixture.project_id,
+                conversation_id,
+                None,
+                &[fixture.job_id],
+            )
+            .await?;
+            let (busy_later_job, busy_later_run) = queue_a_turn_that_waits_for(
+                &connection,
+                fixture.project_id,
+                conversation_id,
+                None,
+                &[busy_part_job],
+            )
+            .await?;
+            // A busy agent's turn of a message sent after the stop, which
+            // waits for the interrupted turn too: that message asked again,
+            // so it is not given up, and starts once its wait is over.
+            let (sent_after_job, sent_after_run) = queue_a_turn_that_waits_for(
+                &connection,
+                fixture.project_id,
+                conversation_id,
+                None,
+                &[fixture.job_id],
+            )
+            .await?;
+            connection
+                .execute(
+                    "update agent_jobs set created_at = now() where id = $1",
+                    &[&sent_after_job],
                 )
                 .await?;
             // Another message's turn, which waits for none of them, and that
@@ -5456,6 +5537,18 @@ mod tests {
                     idle_run,
                     "idle",
                 ),
+                (
+                    "a busy agent's turn of a later message",
+                    busy_part_job,
+                    busy_part_run,
+                    "user_stop",
+                ),
+                (
+                    "that message's later turn, which waited only for it",
+                    busy_later_job,
+                    busy_later_run,
+                    "user_stop",
+                ),
             ] {
                 let job = connection
                     .query_one(
@@ -5522,6 +5615,11 @@ mod tests {
             }
             for (what, job_id, run_id) in [
                 ("the Claude Code turn", lane_job, lane_run),
+                (
+                    "a busy agent's turn sent after the stop",
+                    sent_after_job,
+                    sent_after_run,
+                ),
                 ("another message's turn", other_job, other_run),
                 (
                     "another message's later turn",
@@ -5624,6 +5722,8 @@ mod tests {
                 Some(second_run),
                 Some(third_run),
                 Some(idle_run),
+                Some(busy_part_run),
+                Some(busy_later_run),
             ];
             expected.sort();
             assert_eq!(failed_runs, expected);

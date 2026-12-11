@@ -776,7 +776,7 @@ fn the_browser_skill_routing_section_sits_after_the_carried_bytes_and_fits_its_b
         "the site runs here",
         "says not to use the browser",
         "or it carries on browser work this chat started, whether or not that found the answer.",
-        "Research whose answer is a reply (facts, a price, opening hours, reviews, a rule or policy, even beside an order number or email;",
+        "Research whose answer is a reply (facts, prices, hours, reviews, policies, even beside an order number or email;",
         "stays `direct` unless the message names the browser, it carries on this chat's browser work or a site must be used first",
     ] {
         assert!(section.contains(words), "{words}");
@@ -2037,7 +2037,7 @@ fn the_browser_skill_says_how_to_find_a_page_and_the_research_skill_points_to_it
     let finding = flat(&BROWSER_SKILL[start..end]);
     assert!(
         finding.contains(
-            "- A page's own tab or link named for a value (its hours, its warranty) is a page to read before calling the value not found. Say \"nothing found\" or \"covered\" only when a step said so."
+            "- A page's own tab or link named for a value (its hours, its warranty) is a page to read before calling the value not found. Say only what a step did (\"I typed the city; nothing was searched\"), and \"nothing found\" or \"covered\" only when a step said so."
         ),
         "{finding}"
     );
@@ -3721,7 +3721,7 @@ fn a_change_that_needs_a_web_page_browses_first_and_a_map_is_a_change_of_files()
     };
     let reply = line("- Research whose answer is a reply");
     assert!(
-        reply.ends_with("an order's own status or items, a form or planner)."),
+        reply.ends_with("an order's status, a form or planner)."),
         "{reply}"
     );
     assert!(!section.contains("opening the browser itself"), "{section}");
@@ -4336,14 +4336,17 @@ fn a_page_with_values_the_chats_replies_did_not_confirm_browses_first() {
 /// change of files whose building turn can't ask for the browser (`browser_choice_applies`), and
 /// on an AI with no web search of its own it reads only pages whose addresses it already knows.
 /// When Octo can search the web for the message, which its routing input then says in one line
-/// above the section, availability for dates at places nobody named is research answered in a
-/// reply, which stays `direct` and searches first; put on a page, it is research that ends in a
-/// page, which stays `direct` only where it searches first, which a second line says, or that it
-/// doesn't. A site that must be
-/// used first (availability at a place named, a sign-in or their account, an order's own status
-/// or items, a form or a planner) keeps each of them out of it, with search or without: the rule
-/// comes first, so its exception is the whole rule's, and a rule or policy beside an order
-/// number is research while that order's own status is the person's account's. Without the
+/// above the section, availability at a place taking bookings nobody named (a town is none) is
+/// research answered in a reply, which stays `direct` and searches first; put on a page, it is
+/// research that ends in a page, which stays `direct` only where it searches first, which a
+/// second line says, or that it doesn't. A site that must be used first (availability at a place
+/// taking bookings that is named, their account, an order's status, a form or a planner)
+/// keeps each of them out of it, with search or without: the rule comes first, so its exception
+/// is the whole rule's, and a policy beside an order number is research while that order's own
+/// status is the person's account's. A hotel search for dates in a town nobody named a hotel in
+/// went to the browser, its routing reason "Hotel availability for dates at a place the user
+/// named requires using the browser first" (a local test, Nov 25): a town is no place taking
+/// bookings. Without the
 /// lines the routing input is as it was. Both are the first rule's, ahead of the routes: with
 /// search on, a comparison page whose input said so went to the browser, its reason that the
 /// answer ends in a page, the rule's exception sitting mid-sentence in the `browser_then_build`
@@ -4371,7 +4374,7 @@ fn news_on_a_page_browses_first_and_the_persons_account_is_the_browsers() {
     let research = line("- Research whose answer is a reply");
     assert_eq!(
         research,
-        "- Research whose answer is a reply (facts, a price, opening hours, reviews, a rule or policy, even beside an order number or email; when Octo can search the web, availability for dates at places nobody named), or that ends in a page when it searches first, stays `direct` unless the message names the browser, it carries on this chat's browser work or a site must be used first (availability at a place named, a sign-in or their account, an order's own status or items, a form or planner)."
+        "- Research whose answer is a reply (facts, prices, hours, reviews, policies, even beside an order number or email; when Octo can search the web, availability at a place taking bookings nobody named (a town is none)), or that ends in a page when it searches first, stays `direct` unless the message names the browser, it carries on this chat's browser work or a site must be used first (availability at a place taking bookings that is named, their account, an order's status, a form or planner)."
     );
     assert_eq!(section.matches("can search the web").count(), 1);
     // No sentence keeps news put on a page apart from the rest of that research.
@@ -4695,7 +4698,7 @@ fn where_research_pages_search_first_the_routing_step_reads_only_that_states_wor
     };
     assert_eq!(
         line(&plain, "- Research whose answer is a reply"),
-        "- Research whose answer is a reply (facts, a price, opening hours, reviews, a rule or policy, even beside an order number or email; when Octo can search the web, availability for dates at places nobody named), or that ends in a page, stays `direct` unless the message names the browser, it carries on this chat's browser work or a site must be used first (availability at a place named, a sign-in or their account, an order's own status or items, a form or planner)."
+        "- Research whose answer is a reply (facts, prices, hours, reviews, policies, even beside an order number or email; when Octo can search the web, availability at a place taking bookings nobody named (a town is none)), or that ends in a page, stays `direct` unless the message names the browser, it carries on this chat's browser work or a site must be used first (availability at a place taking bookings that is named, their account, an order's status, a form or planner)."
     );
     assert_eq!(
         line(&plain, "- `browser_then_build`:"),
@@ -4790,7 +4793,7 @@ fn where_research_pages_search_first_the_routing_step_reads_only_that_states_wor
         // research searches first: the rule's exception is read whole there.
         assert!(
             searches_first.prompt.contains(
-                "or a site must be used first (availability at a place named, a sign-in or their account, an order's own status or items, a form or planner)."
+                "or a site must be used first (availability at a place taking bookings that is named, their account, an order's status, a form or planner)."
             ),
             "{request}"
         );
