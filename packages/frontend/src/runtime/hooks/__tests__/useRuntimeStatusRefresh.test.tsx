@@ -84,6 +84,8 @@ interface HarnessProps {
 
 interface Probe {
   refresh: () => Promise<void>;
+  read: () => Promise<ControllerRuntimeStatusEntry[] | null>;
+  resolved: boolean;
   statuses: ControllerRuntimeStatusEntry[];
   answer: RuntimeStatusAnswer | null;
   visibleRevs: string[];
@@ -111,7 +113,13 @@ function Harness({ projectId, ready }: HarnessProps) {
   const latestReadyHostedRuntimeRef = useRef<{ projectId: string; runtimeId: string } | null>(null);
   const pendingHostedRuntimeRecoveryRef = useRef<unknown>(null);
 
-  const { setRuntimeStatusesResolved, runtimeStatusAnswer, refreshRuntimeStatuses } = useRuntimeStatusRefresh({
+  const {
+    runtimeStatusesResolved,
+    setRuntimeStatusesResolved,
+    runtimeStatusAnswer,
+    refreshRuntimeStatuses,
+    readRuntimeStatuses,
+  } = useRuntimeStatusRefresh({
     activeProjectId: projectId,
     projectReadyForRuntime: ready,
     dispatch,
@@ -125,6 +133,7 @@ function Harness({ projectId, ready }: HarnessProps) {
   usePublishUnsavedWorkLiveOrigins({ projectId, answer: runtimeStatusAnswer });
   useHostedRuntimeProjectEffects({
     activeProjectId: projectId,
+    projectAccessResolved: ready,
     projectReadyForRuntime: ready,
     runtimeControllerEnabled: true,
     state,
@@ -153,6 +162,8 @@ function Harness({ projectId, ready }: HarnessProps) {
   const unsavedWork = useUnsavedWork({ projectId, originId: LIST_ORIGIN, enabled: true });
   probe = {
     refresh: refreshRuntimeStatuses,
+    read: readRuntimeStatuses,
+    resolved: runtimeStatusesResolved,
     statuses: state.runtimeStatuses,
     answer: runtimeStatusAnswer,
     visibleRevs: unsavedWork.visibleEntries.map((item) => item.rev),
@@ -432,7 +443,7 @@ describe("live origins come only from a status answer for the current project", 
     expect(getRollingSaveScope(SPACE_A).known).toBe(true);
 
     // Back to B: its access is checked again first. The not-ready path
-    // publishes [] and resolved, which is not B's answer.
+    // publishes [], which is not B's answer.
     mocks.fetchRecovery.mockResolvedValue(list(rollingSave("1")));
     await render({ projectId: SPACE_B, ready: false });
     expect(current().statuses).toEqual([]);
@@ -450,6 +461,40 @@ describe("live origins come only from a status answer for the current project", 
     await settle();
     expect(getRollingSaveScope(SPACE_B).known).toBe(true);
     expect(current().visibleRevs).toEqual([]);
+  });
+
+  it("counts a list as read only once it was, and a read resolves with the list it got", async () => {
+    mocks.fetchRecovery.mockResolvedValue(list());
+    // The space's access is still checked: its machines are not known yet.
+    await render({ projectId: SPACE_A, ready: false });
+    expect(current().resolved).toBe(false);
+    expect(mocks.fetchStatus).not.toHaveBeenCalled();
+
+    mocks.fetchStatus.mockResolvedValueOnce(answer(running(LIVE)));
+    await render({ projectId: SPACE_A, ready: true });
+    expect(current().resolved).toBe(true);
+
+    // A caller that awaits a read gets that read's list, also before the
+    // page has rendered it.
+    mocks.fetchStatus.mockResolvedValueOnce(answer());
+    let read: ControllerRuntimeStatusEntry[] | null | undefined;
+    await act(async () => {
+      read = await current().read();
+    });
+    expect(read).toEqual([]);
+    expect(current().statuses).toEqual([]);
+
+    // A read that fails, or is skipped, got no list.
+    mocks.fetchStatus.mockResolvedValueOnce(null);
+    await act(async () => {
+      read = await current().read();
+    });
+    expect(read).toBeNull();
+    await act(async () => {
+      read = await current().read();
+    });
+    expect(read).toBeNull();
+    expect(mocks.fetchStatus).toHaveBeenCalledTimes(3);
   });
 
   it("drops an answer that lands after the switch away from its space", async () => {

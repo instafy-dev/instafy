@@ -170,7 +170,10 @@ export function useRuntimeStatusRefresh({
     return null;
   }, [activeProjectId]);
 
-  const refreshRuntimeStatuses = useCallback(async () => {
+  // Resolves with the list this read got, or null when it read none. The
+  // runtime store has it once React renders the dispatch, which is after a
+  // caller's `await` has gone on.
+  const readRuntimeStatuses = useCallback(async (): Promise<ControllerRuntimeStatusEntry[] | null> => {
     runtimeStatusAbortRef.current?.abort();
     const abortController = new AbortController();
     runtimeStatusAbortRef.current = abortController;
@@ -190,8 +193,9 @@ export function useRuntimeStatusRefresh({
         projectReadyForRuntime,
       });
       runtimeStatusAbortRef.current = null;
-      return;
+      return null;
     }
+    let read: ControllerRuntimeStatusEntry[] | null = null;
     try {
       debugLog("runtime-status:start", {
         projectId: effectiveProjectId,
@@ -205,7 +209,7 @@ export function useRuntimeStatusRefresh({
         scheduleRefresh(lastFailure.at + STATUS_FAILURE_BACKOFF_MS);
         setRuntimeStatusesResolved(true);
         runtimeStatusAbortRef.current = null;
-        return;
+        return null;
       }
       const result = await controllerClient.runtimes.fetchStatus({
         projectId: effectiveProjectId,
@@ -213,7 +217,7 @@ export function useRuntimeStatusRefresh({
         quietOnAbort: true,
       });
       if (abortController.signal.aborted) {
-        return;
+        return null;
       }
       if (result) {
         const rawStatuses = Array.isArray(result.runtimes)
@@ -275,6 +279,7 @@ export function useRuntimeStatusRefresh({
         });
         lastRuntimeStatusFailureRef.current = { projectId: null, at: 0, failures: 0 };
         cancelScheduledRefresh();
+        read = rawStatuses;
       } else {
         dispatch({
           type: "setRuntimeStatuses",
@@ -323,7 +328,7 @@ export function useRuntimeStatusRefresh({
           controllerUnavailable: false,
         }));
         setRuntimeStatusesResolved(true);
-        return;
+        return null;
       }
       markControllerUnavailable();
       setRuntimeStatusesResolved(true);
@@ -332,6 +337,7 @@ export function useRuntimeStatusRefresh({
         runtimeStatusAbortRef.current = null;
       }
     }
+    return read;
   }, [
     activeProjectId,
     allowPreferenceMutation,
@@ -347,6 +353,10 @@ export function useRuntimeStatusRefresh({
     updateRuntime,
   ]);
 
+  const refreshRuntimeStatuses = useCallback(async () => {
+    await readRuntimeStatuses();
+  }, [readRuntimeStatuses]);
+
   useLayoutEffect(() => {
     refreshRuntimeStatusesRef.current = refreshRuntimeStatuses;
   }, [refreshRuntimeStatuses]);
@@ -358,5 +368,6 @@ export function useRuntimeStatusRefresh({
     markControllerUnavailable,
     resolveProjectId,
     refreshRuntimeStatuses,
+    readRuntimeStatuses,
   };
 }

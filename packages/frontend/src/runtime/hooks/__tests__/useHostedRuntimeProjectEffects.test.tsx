@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, useMemo, useRef } from "react";
+import { act, useMemo, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
@@ -39,7 +39,14 @@ function hostedEntry(status: "ready" | "stopped"): ControllerRuntimeStatusEntry 
 interface HarnessProps {
   projectId: string;
   statuses: ControllerRuntimeStatusEntry[];
-  statusesResolved: boolean;
+  /** Left out: the project effects keep it, as RuntimeOperationsProvider does. */
+  statusesResolved?: boolean;
+  /**
+   * False while the space's access is looked up. The page doesn't know yet
+   * whether the person may change the space, so it passes the controller as
+   * off as well.
+   */
+  accessKnown?: boolean;
   preferred?: boolean;
   /** The pick the page's store holds (`state.preferredRuntimeId`). */
   pick?: string | null;
@@ -54,11 +61,24 @@ describe("opening a space does not start its machine", () => {
   const setPreferredRuntime = vi.fn<(runtimeId: string | null) => Promise<boolean>>(async () => true);
   const setRuntimeEnsureError = vi.fn();
   const setRuntimeEnsureLimit = vi.fn();
+  const refreshRuntimeStatuses = vi.fn(async () => {});
   const noop = () => {};
+  // The end of the read the project effects asked for.
+  let markListRead: () => void = noop;
 
   // The two hooks useHostedRuntimePolicy composes, in the same order, so the
   // project-change layout effect and the auto-start effects share a commit.
-  function Harness({ projectId, statuses, statusesResolved, preferred = false, pick = null }: HarnessProps) {
+  function Harness({
+    projectId,
+    statuses,
+    statusesResolved,
+    accessKnown = true,
+    preferred = false,
+    pick = null,
+  }: HarnessProps) {
+    const [listRead, setListRead] = useState(false);
+    markListRead = () => setListRead(true);
+    const resolved = statusesResolved ?? listRead;
     const state = useMemo(
       () => ({ ...createInitialRuntimeStoreState(), runtimeStatuses: statuses, preferredRuntimeId: pick }),
       [pick, statuses],
@@ -83,15 +103,15 @@ describe("opening a space does not start its machine", () => {
     useHostedRuntimeRecoveryEffects({
       activeProjectId: projectId,
       projectInitialized: true,
-      projectAccessResolved: true,
+      projectAccessResolved: accessKnown,
       // A switch commits the new space while access still reads ready from
       // the space being left.
-      projectReadyForRuntime: true,
-      runtimeControllerEnabled: true,
+      projectReadyForRuntime: accessKnown,
+      runtimeControllerEnabled: accessKnown,
       runtimeStatuses: statuses,
       runtimeReady: readyRuntimeCount > 0,
       readyRuntimeCount,
-      runtimeStatusesResolved: statusesResolved,
+      runtimeStatusesResolved: resolved,
       waitingForPreferredRuntime: Boolean(preferredEntry) && readyRuntimeCount === 0,
       preferredRuntimeEntry: preferredEntry,
       hostedRuntimeEnsuring: false,
@@ -109,8 +129,9 @@ describe("opening a space does not start its machine", () => {
     });
     useHostedRuntimeProjectEffects({
       activeProjectId: projectId,
-      projectReadyForRuntime: true,
-      runtimeControllerEnabled: true,
+      projectAccessResolved: accessKnown,
+      projectReadyForRuntime: accessKnown,
+      runtimeControllerEnabled: accessKnown,
       state,
       dispatch,
       runtimeReady: readyRuntimeCount > 0,
@@ -119,7 +140,7 @@ describe("opening a space does not start its machine", () => {
       shouldPromptCloudFallback: false,
       resolvedPreferredRuntimeId: preferredEntry?.runtimeId ?? null,
       preferredRuntimeEntry: preferredEntry,
-      refreshRuntimeStatuses: async () => {},
+      refreshRuntimeStatuses,
       setPreferredRuntime,
       showStatus,
       previousPreferredRuntimeIdRef,
@@ -132,7 +153,7 @@ describe("opening a space does not start its machine", () => {
       pendingHostedRuntimeRecoveryRef,
       setRuntimeEnsureError,
       setRuntimeEnsureLimit,
-      setRuntimeStatusesResolved: noop,
+      setRuntimeStatusesResolved: statusesResolved === undefined ? setListRead : noop,
     });
     return null;
   }
@@ -159,6 +180,8 @@ describe("opening a space does not start its machine", () => {
     setPreferredRuntime.mockClear();
     setRuntimeEnsureError.mockClear();
     setRuntimeEnsureLimit.mockClear();
+    refreshRuntimeStatuses.mockClear();
+    markListRead = noop;
     clearHolds();
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -216,6 +239,27 @@ describe("opening a space does not start its machine", () => {
       expect(ensureHostedRuntime).toHaveBeenCalledTimes(requests);
     },
   );
+
+  it("asks for no machine until the list of a space whose access was looked up is read", async () => {
+    // The person writes in the composer while the space's access is looked up.
+    await render({ projectId: SPACE_A, statuses: [], accessKnown: false });
+    await act(async () => {
+      clearRestoredAwaitingIntent(SPACE_A);
+    });
+    expect(refreshRuntimeStatuses).not.toHaveBeenCalled();
+
+    // Access is known: the list is asked for, and nothing starts before it
+    // is there. It used to go out by the name of the space's own machine.
+    await render({ projectId: SPACE_A, statuses: [], accessKnown: true });
+    expect(refreshRuntimeStatuses).toHaveBeenCalledTimes(1);
+    expect(ensureHostedRuntime).not.toHaveBeenCalled();
+
+    await act(async () => {
+      root.render(<Harness projectId={SPACE_A} statuses={[hostedEntry("stopped")]} />);
+      markListRead();
+    });
+    expect(ensureHostedRuntime).toHaveBeenCalledTimes(1);
+  });
 
   it("does not start the machine of the space switched to", async () => {
     await render({ projectId: SPACE_A, statuses: [hostedEntry("ready")], statusesResolved: true });

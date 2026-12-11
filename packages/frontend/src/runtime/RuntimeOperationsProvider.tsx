@@ -160,6 +160,7 @@ export function RuntimeOperationsProvider({
     markControllerUnavailable,
     resolveProjectId,
     refreshRuntimeStatuses,
+    readRuntimeStatuses,
   } = useRuntimeStatusRefresh({
     activeProjectId,
     projectReadyForRuntime,
@@ -213,7 +214,7 @@ export function RuntimeOperationsProvider({
     projectId: activeProjectId ?? null,
     runtimeStatuses: state.runtimeStatuses,
     runtimeStatusesResolved,
-    refreshRuntimeStatuses,
+    refreshRuntimeStatuses: readRuntimeStatuses,
     showStatus,
     setRuntimeEnsureError,
     setRuntimeEnsureLimit,
