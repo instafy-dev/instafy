@@ -248,6 +248,49 @@ describe("useHostedRuntimeEnsure force", () => {
     );
   });
 
+  it("asks for the machine picked for the space, and for the space's own without a pick", async () => {
+    const off = { ...staleRequestedRow(), status: "stopped" };
+    const picked: ControllerRuntimeStatusEntry = {
+      ...off,
+      runtimeId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+      provider: "instafy_cloud",
+      displayName: "Build machine",
+      isPreferred: true,
+    };
+    const asked = async (
+      statuses: ControllerRuntimeStatusEntry[],
+      options?: Parameters<NonNullable<typeof ensureHostedRuntime>>[0],
+    ) => {
+      await act(async () => {
+        root.render(<Harness statuses={statuses} />);
+      });
+      ensure.mockClear();
+      await act(async () => {
+        await ensureHostedRuntime!(options);
+      });
+      const { runtimeId, provider, displayName } = ensure.mock.lastCall![0];
+      return { runtimeId, provider, displayName };
+    };
+
+    const theSpacesOwn = { runtimeId: undefined, provider: "instafy-cloud", displayName: "Hosted Runtime" };
+    expect(await asked([off, picked])).toEqual({
+      runtimeId: picked.runtimeId,
+      provider: "instafy_cloud",
+      displayName: "Build machine",
+    });
+    expect(await asked([off])).toEqual(theSpacesOwn);
+    // Machines' Start on the picked one failed: another one is to stand in.
+    expect(await asked([off, picked], { insteadOf: picked.runtimeId })).toEqual(theSpacesOwn);
+    // Try again on a start that hangs replaces that one.
+    const sixMinutesAgo = new Date(Date.now() - 6 * 60_000).toISOString();
+    const hanging = { ...startingRow(), createdAt: sixMinutesAgo, launchRequestedAt: sixMinutesAgo };
+    expect(await asked([hanging, picked], { force: true, replaceStalledLaunch: true })).toEqual({
+      runtimeId: hanging.runtimeId,
+      provider: "instafy-cloud",
+      displayName: undefined,
+    });
+  });
+
   it("answers a second request for the space with the one already on its way", async () => {
     // Send in a held space lifts the holds, which wakes the auto-start; it
     // calls back in before the first request has asked the controller.

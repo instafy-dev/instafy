@@ -3465,10 +3465,13 @@ async fn auto_stop_orphan_requested_runtimes(
     Ok(())
 }
 
+/// Take the machines that have been off for a while off their spaces' lists,
+/// except one that a person picked for the space: the next message starts it.
 async fn cleanup_terminal_runtime_records(
     state: &AppState,
     tick: &mut TickConnection<'_>,
 ) -> AnyResult<()> {
+    let picked = state.runtime_preferences.picked_for_spaces().await;
     let rows = tick
         .client("failed to acquire connection for terminal runtime cleanup")
         .await?
@@ -3477,11 +3480,13 @@ async fn cleanup_terminal_runtime_records(
              from runtimes
              where status in ('stopped', 'offline')
                and updated_at < now() - ($1::bigint * interval '1 second')
+               and id <> all($3::uuid[])
              order by updated_at asc
              limit $2",
             &[
                 &TERMINAL_RUNTIME_RETENTION_SECONDS,
                 &TERMINAL_RUNTIME_CLEANUP_BATCH_SIZE,
+                &picked,
             ],
         )
         .await

@@ -473,6 +473,17 @@ impl RuntimePreferenceRegistry {
         let guard = self.inner.read().await;
         guard.get(project_id).cloned()
     }
+
+    /// The machines that people picked for their spaces.
+    pub(crate) async fn picked_for_spaces(&self) -> Vec<Uuid> {
+        self.inner
+            .read()
+            .await
+            .values()
+            .filter(|entry| entry.chosen_by_a_person())
+            .filter_map(|entry| entry.runtime_id)
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1028,6 +1039,35 @@ mod tests {
             };
             assert_eq!(entry.chosen_by_a_person(), chosen, "{source:?}");
         }
+    }
+
+    /// A space's pick is the one a person made for everyone in it: neither
+    /// a computer that only connected nor one picked for oneself.
+    #[tokio::test]
+    async fn a_space_has_only_the_machine_that_a_person_picked_for_it() {
+        let preferences = RuntimePreferenceRegistry::new();
+        let picked = Uuid::new_v4();
+        for (runtime_id, source) in [
+            (Some(picked), "user"),
+            (Some(Uuid::new_v4()), RUNTIME_PREFERENCE_AUTO),
+            (Some(Uuid::new_v4()), RUNTIME_PREFERENCE_WORKSPACE),
+            (None, "user"),
+        ] {
+            preferences
+                .set(Uuid::new_v4(), runtime_id, Some(source.to_string()), None)
+                .await;
+        }
+        let (space, person, computer) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        preferences
+            .set_private(
+                space,
+                person,
+                Some(computer),
+                Some("user".to_string()),
+                None,
+            )
+            .await;
+        assert_eq!(preferences.picked_for_spaces().await, [picked]);
     }
 
     /// Two messages can ask for the same machine at once: it counts as

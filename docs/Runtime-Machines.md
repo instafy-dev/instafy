@@ -171,7 +171,8 @@ so the second one waits and finds the first one's record instead of adding
 its own. A runtime recorded without a name is the space's own machine, which
 the Studio calls "Hosted Runtime", so the Studio's ensure by that name finds
 it too and names it. Explicit runtime ids (a Desktop machine, a webdev switch,
-a team worker slot) are separate machines, as before.
+a team worker slot) are separate machines, as before. With a hosted machine
+picked for the space, the Studio's start names that one, as each message does.
 
 When Octo asks for Instafy's browser, Studio never opens the hosted browser
 by itself (see [Browser Profiles](Browser-Profiles.md)). It never starts a
@@ -478,8 +479,8 @@ there.
   for that machine until the launch times out. A pick can also be made while the machine is off. Both
   need a machine that a message can start: a hosted one whose provider the controller can call. Any
   other pick ends with the first message that finds its machine missing or not started.
-- The Studio shows a pick only until ten minutes after its machine stopped, when the controller's
-  clean-up takes the machine off the list.
+- Ten minutes after a machine stopped, the controller's clean-up takes it off the list, except the
+  one picked for the space: the Studio goes on showing that pick.
 - When the start is refused and other machines take all of the message's work, the notice in the chat
   says so, not that the message waits: "The hosted machine couldn't start, so this runs on the
   sender's computer." or "The hosted machine couldn't start, so this runs on another machine." A
@@ -497,7 +498,9 @@ there.
 - Each machine in the status answer says whether it is up or starting (`isUpOrStarting`), by the rule
   the lease poll goes by (`runtime_is_up_or_starting`). The lease poll also counts a start that a
   message is still asking for; the status answer does not.
-- A pick, like a start being asked for, is held in the memory of the controller that took it.
+- A pick, like a start being asked for, is held in the memory of the controller that took it. It
+  ends when that controller restarts, and the clean-up of any other one takes the picked machine off
+  the list too.
 
 ## Waiting on the runtime limit
 

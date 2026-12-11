@@ -557,7 +557,7 @@ export function RuntimeOperationsProvider({
         // If the hosted runtime could not be restarted (stale entry, bad compose state),
         // fall back to launching a fresh cloud runtime so the user can keep working.
         if (!entry.isLocal) {
-          const newRuntime = await ensureHostedRuntime();
+          const newRuntime = await ensureHostedRuntime({ insteadOf: runtimeId });
           if (newRuntime) {
             showStatus("Using a hosted machine instead.", "info", 3000);
             return true;

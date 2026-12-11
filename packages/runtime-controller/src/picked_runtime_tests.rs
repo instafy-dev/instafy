@@ -980,3 +980,128 @@ async fn a_machine_that_is_off_can_be_picked_when_a_message_starts_it() -> anyho
     test_result?;
     cleanup
 }
+
+/// A machine that has been off for ten minutes goes off the machine list. The
+/// one picked for the space stays on it, as the next message starts it, until
+/// another one is picked.
+#[tokio::test]
+async fn the_machine_list_keeps_the_picked_machine_while_it_is_off() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping listed pick test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let picked = PickedSpace::seed(pool, "listed-pick").await?;
+    let test_result: anyhow::Result<()> = async {
+        let state = &picked.space.state;
+        let project_id = picked.space.managed.project_id;
+        let (one, another) = (Uuid::new_v4(), Uuid::new_v4());
+        for runtime_id in [one, another] {
+            sql(
+                &picked.space.managed.pool,
+                "insert into runtimes
+                     (id, project_id, provider, status, idle_ttl_seconds, updated_at)
+                 values ($1, $2, $3, 'stopped', 600, now() - interval '1 day')",
+                &[
+                    &runtime_id,
+                    &project_id,
+                    &state.provider_registry.default_provider_id(),
+                ],
+            )
+            .await?;
+        }
+        // The picked machine, and for each of the two whether it is listed as
+        // the picked one, or not listed.
+        for (pick, listed) in [
+            (one, [Some(json!(true)), None]),
+            (picked.space.hosted(), [None, None]),
+        ] {
+            state
+                .runtime_preferences
+                .set(project_id, Some(pick), Some("user".to_string()), None)
+                .await;
+            runtime::sweep_idle_activity(state).await?;
+            let list = picked
+                .space
+                .request(runtime::router(), "GET", "runtime/status", json!(null))
+                .await?;
+            let machines = list["runtimes"].as_array().expect("a list of machines");
+            assert_eq!(
+                [one, another].map(|runtime_id| {
+                    machines
+                        .iter()
+                        .find(|entry| entry["runtimeId"] == json!(runtime_id))
+                        .map(|entry| entry["isPreferred"].clone())
+                }),
+                listed
+            );
+        }
+        Ok(())
+    }
+    .await;
+    let cleanup = picked.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+/// An automation set to the hosted machine has that one started for its run,
+/// which waits for it though the owner's computer is up. When the machine
+/// cannot start after all, the computer takes the run.
+#[tokio::test]
+async fn an_automations_run_waits_for_the_hosted_machine_it_started() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping hosted machine automation test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let picked = PickedSpace::seed(pool, "hosted-automation").await?;
+    let test_result: anyhow::Result<()> = async {
+        let (hosted, computer) = (picked.space.hosted(), picked.space.computer());
+        // Only the automation asks for the machine.
+        picked
+            .space
+            .state
+            .runtime_preferences
+            .clear(&picked.space.managed.project_id)
+            .await;
+
+        // The run's message, with the machine stopped again since its start and
+        // the team's limit reached.
+        let blocker = picked
+            .run_the_teams_one_machine_in(picked.other_space)
+            .await?;
+        let mut run = picked.space.turn(Uuid::new_v4(), &[OWN_AI], None);
+        run.runtime_id = Some(hosted);
+        run.runtime_source = Some(dispatch::AUTOMATION_RUNTIME_SOURCE.to_string());
+        run.prefer_runtime = true;
+        let sent = picked
+            .space
+            .send(run)
+            .await
+            .map_err(|error| controller_error("the run's message", error))?;
+        assert_eq!(picked.launches().await, 0, "the limit refuses the start");
+        assert_eq!(picked.notice(&sent).await?, picked.on_the_owners_computer());
+        assert_eq!(
+            picked.taken_by(computer).await?,
+            [sent.job_id.expect("a queued job")]
+        );
+
+        stop_runtime(&picked.space.managed.pool, &blocker).await?;
+        assert_eq!(
+            picked
+                .space
+                .run_automation("hosted", None, &[OWN_AI])
+                .await?,
+            Ok(vec![Some(hosted)])
+        );
+        assert_eq!(picked.launches().await, 1);
+        assert_eq!(
+            picked.taken_by(computer).await?,
+            NOTHING,
+            "the run waits for the hosted machine, which is starting"
+        );
+        Ok(())
+    }
+    .await;
+    let cleanup = picked.cleanup().await;
+    test_result?;
+    cleanup
+}

@@ -25,6 +25,7 @@ import {
 } from "../utils/runtimeEntry";
 import { getDefaultRuntimeMetadata } from "../utils/webdevRuntime";
 import type { RunRecord } from "../../types";
+import { resolveHostedMachineToStart } from "./startRuntimeDecisions";
 import type { ShowStatusFn } from "./types";
 
 export interface EnsureHostedRuntimeOptions {
@@ -35,6 +36,8 @@ export interface EnsureHostedRuntimeOptions {
    * minutes instead of handing it back. Sent only on the user's own retry.
    */
   replaceStalledLaunch?: boolean;
+  /** A machine whose start just failed, so that another one is asked for. */
+  insteadOf?: string;
 }
 
 /**
@@ -172,7 +175,7 @@ export function useHostedRuntimeEnsure({
   }, [resolveEffectiveProjectId]);
 
   const performHostedRuntimeEnsure = useCallback(async (
-    options?: Pick<EnsureHostedRuntimeOptions, "replaceStalledLaunch">,
+    options?: Pick<EnsureHostedRuntimeOptions, "replaceStalledLaunch" | "insteadOf">,
   ) => {
     const replaceStalledLaunch = options?.replaceStalledLaunch === true;
     const effectiveProjectId = resolveEffectiveProjectId();
@@ -218,7 +221,12 @@ export function useHostedRuntimeEnsure({
         return true;
       }
 
-      const ensureWithTimeout = async (runtimeId: string | null) => {
+      const machine = resolveHostedMachineToStart(
+        latestStatuses,
+        { replaceStalledLaunch, insteadOf: options?.insteadOf ?? null },
+        Date.now(),
+      );
+      const ensureWithTimeout = async () => {
         const controller = new AbortController();
         const timeoutId =
           typeof window !== "undefined"
@@ -227,8 +235,9 @@ export function useHostedRuntimeEnsure({
         try {
           return await controllerClient.runtimes.ensure({
             projectId: effectiveProjectId,
-            provider: "instafy-cloud",
-            displayName: "Hosted Runtime",
+            runtimeId: machine?.runtimeId,
+            provider: machine?.provider ?? "instafy-cloud",
+            displayName: machine ? machine.displayName : "Hosted Runtime",
             idleTtlSeconds: desiredIdleTtlSeconds,
             metadata: {
               ...getDefaultRuntimeMetadata("studio"),
@@ -236,7 +245,6 @@ export function useHostedRuntimeEnsure({
             },
             originMode: "hosted",
             originProtocols: ["http"],
-            runtimeId: runtimeId ?? undefined,
             signal: controller.signal,
             ...(replaceStalledLaunch ? { replaceStalledLaunch: true } : {}),
           });
@@ -249,7 +257,7 @@ export function useHostedRuntimeEnsure({
 
       let result: Awaited<ReturnType<typeof ensureWithTimeout>> = null;
       try {
-        result = await ensureWithTimeout(null);
+        result = await ensureWithTimeout();
       } catch (error) {
         // One press sends one replacement request; the user can press again.
         if (replaceStalledLaunch) {
@@ -259,7 +267,7 @@ export function useHostedRuntimeEnsure({
           projectId: effectiveProjectId,
           error: error instanceof Error ? error.message : String(error),
         });
-        result = await ensureWithTimeout(null);
+        result = await ensureWithTimeout();
       }
       if (!result) {
         showStatus("Couldn't start a hosted machine.", "error", 4000);
@@ -344,7 +352,10 @@ export function useHostedRuntimeEnsure({
 
   const requestHostedRuntime = useCallback(async (options?: EnsureHostedRuntimeOptions) => {
     const force = options?.force === true;
-    const launchOptions = { replaceStalledLaunch: options?.replaceStalledLaunch === true };
+    const launchOptions = {
+      replaceStalledLaunch: options?.replaceStalledLaunch === true,
+      insteadOf: options?.insteadOf,
+    };
     const effectiveProjectId = resolveEffectiveProjectId();
     // A new request starts with no recorded limit; only a launch that fails
     // with the limit below writes one.
