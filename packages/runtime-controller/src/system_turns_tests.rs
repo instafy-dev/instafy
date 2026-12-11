@@ -898,10 +898,10 @@ async fn a_stopped_browser_turns_reserve_comes_back_once_across_two_writers() ->
 }
 
 /// The end of a stopped browser turn never deadlocks with another turn in its
-/// chat that settles its credits before it writes into the chat, as a failing
-/// completion or an evaluation's first message does: that turn holds the
-/// org's credit balance, then bumps the chat, while the write holds the chat
-/// and waits for the balance. The write locks the chat only `for key share`,
+/// chat that settles its credits before it writes into the chat, as the sweep
+/// that expires a queued turn does: that turn holds the org's credit balance,
+/// then bumps the chat, while the write holds the chat and waits for the
+/// balance. The write locks the chat only `for key share`,
 /// which a bump never waits for, so both commit and the reserve comes back
 /// once. Before, the write's `for no key update` made the bump wait on it:
 /// Postgres ended one of the two as a deadlock, and when that was the write's

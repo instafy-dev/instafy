@@ -855,10 +855,9 @@ pub(crate) async fn give_back_reserve_of_lost_browser_turn(
         .await
     })
     .await;
-    // A turn in the chat that settles its credits and then locks the chat
-    // `for update`, as a completion bound to the chat's goal does, deadlocks
-    // with the write, which holds the chat and waits for the org's balance,
-    // and Postgres may end the write's refund to break it.
+    // A transaction that holds the org's balance and waits for the chat or the
+    // run, which the write holds, deadlocks with it, and Postgres may end the
+    // write's refund to break it.
     if let Some(sql_state) = sql_states.iter().find(|code| is_transient_sql_state(code)) {
         warn!(
             project_id = %project_id,
