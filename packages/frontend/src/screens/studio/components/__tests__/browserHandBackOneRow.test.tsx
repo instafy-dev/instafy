@@ -294,7 +294,12 @@ describe("a message Octo answers in its browser and then builds from what it fou
     return [...new Set(chat.flatMap((message) => [message.timestamp, message.timestamp + 150]))].sort((a, b) => a - b);
   }
 
-  it("shows the map request as one Octo row from the send to the card, with no line across the chat", async () => {
+  // A test that shows the chat at every moment renders it once per moment:
+  // about a second on its own, and past vitest's 5-second default in a full
+  // run on a busy machine.
+  const EVERY_MOMENT = { timeout: 30_000 };
+
+  it("shows the map request as one Octo row from the send to the card, with no line across the chat", EVERY_MOMENT, async () => {
     const chat = chatOf(CHATS.seville);
     const seen: Array<{ at: string; octoRows: number; faces: number; typingRow: boolean; notice: boolean }> = [];
     for (const now of moments(chat)) {
@@ -326,7 +331,7 @@ describe("a message Octo answers in its browser and then builds from what it fou
     expect(turn.textContent).toContain("Seville: first visit, 3 days");
   });
 
-  it("shows each comparison message as one Octo row", async () => {
+  it("shows each comparison message as one Octo row", EVERY_MOMENT, async () => {
     const chat = chatOf(CHATS.framework);
     // The person's own messages: not the prompts Studio sent for Octo.
     const asked = (now: number) =>
@@ -367,7 +372,7 @@ describe("a message Octo answers in its browser and then builds from what it fou
   // one row read as done ("Opened 4 pages on visitasevilla.es, ran 2
   // commands") while that turn went on, the browser turn's reply being the
   // newest end of a turn it held; and a Stop then never read "Stopped".
-  it("reads as at work from the hand-back until the building turn ends, never as done", async () => {
+  it("reads as at work from the hand-back until the building turn ends, never as done", EVERY_MOMENT, async () => {
     const builds = [
       { chat: chatOf(CHATS.seville), from: "08:11:53.593", to: "08:13:48.358" },
       { chat: chatOf(CHATS.framework), from: "08:18:28.378", to: "08:19:45.550" },

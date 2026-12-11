@@ -988,7 +988,10 @@ describe("Shared Browser view while Octo drives", () => {
     });
   });
 
-  it("ends a pause stopped from Chat, with the Browser view behind it, and shows no way on when the view comes back", async () => {
+  // Two pauses, each played through from the Browser view to Chat and back:
+  // about 2.5 seconds on a busy machine on its own, and past vitest's
+  // 5-second default in a full run there.
+  it("ends a pause stopped from Chat, with the Browser view behind it, and shows no way on when the view comes back", { timeout: 30_000 }, async () => {
     for (const ranOut of [false, true]) {
       mocks.endHumanInput.mockClear();
       const onContinue = vi.fn(async () => true);
