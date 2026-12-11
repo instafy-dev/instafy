@@ -500,7 +500,9 @@ Two steps never ask, in Ask too:
   (`consentAcceptBeside`), whether a reading left it out as an accept or
   lists it, and is pressed only beside an accept that stays one; alone, it is
   no refusal, and accepts with a word for nothing in them ("Alles akzeptieren
-  und nichts verpassen") are never pressed. That banner, or
+  und nichts verpassen") are never pressed. A refusal that sits in no banner
+  with an accept (one in another part of the page) presses nothing, and the
+  notice is refused in its settings as if it weren't there. That banner, or
   a container around it, is named after them (its id, class, label or test
   id, or a dialog's title), or its own text says "cookie" or names tracking
   as the site's technology ("tracking technologies",
@@ -521,19 +523,25 @@ Two steps never ask, in Ask too:
   shows "Open cookie settings"), and then a refusal they show ("Reject all",
   "Only necessary") beside an accept or that button, in that container,
   however long: the notice's own refusal before a purpose's, whose name
-  repeats beside every purpose. The settings are read in that container
+  repeats beside every purpose. In the settings of a banner with an accept
+  that stays one, a refusal worded with an accept's verb is one when they
+  name it once: a purpose's own ("Nicht akzeptieren" beside each purpose's
+  "Akzeptieren") refuses that purpose alone, so settings that hold only such
+  refusals are never shown. The settings are read in that container
   alone, so a page with nearly as many controls of its own before the notice
   as a reading lists never leaves their refusal out. A dialog the press shows
   outside that container is never pressed. Settings a press would only draw,
   or that hold no refusal or such a field, are never shown, so they never
   cover the page. Settings the browser showed and pressed no refusal in (none
-  shown, or they showed a sign-in, password, code or payment field) are closed
-  again, as a person closes them with nothing chosen: with their own "Close"
-  or "×" outside the banner, or else with Escape (the action feed shows "Close
-  cookie settings"), so the page under them clicks as it did under the
-  banner. Never the accept, a save, a switch or anything else on the banner
-  or in its settings, never a link, a form's button, a control turned off or
-  one something covers,
+  shown, or they showed a sign-in, password, code or payment field), or whose
+  refusal it pressed is still there after the press (a purpose's own, where
+  they hold no refusal of the whole notice), are closed again, as a person
+  closes them with nothing chosen: with their own "Close" or "×" outside the
+  banner, or else with Escape (the action feed shows "Close cookie
+  settings"), so the page under them clicks as it did under the banner.
+  Never the accept, a save, a switch or anything else on the banner or in its
+  settings, never a link, a form's button, a control turned off or one
+  something covers,
   never in a frame (a reading lists the page's own controls only), never on a
   page that may show a secret or holds a sign-in, password, code or payment
   field among the controls a reading lists, and never on a page with a frame
@@ -1233,8 +1241,10 @@ its stations chosen, for the day and time the person travels (a daytime hour
 when they gave none) and saying which, is `instafy-getting-around`'s, and so is
 what a turn gives when the planner can't be run (its fields never show, one
 is the person's, or no stop could be chosen, a cookie notice the browser
-couldn't decline over its list included, which is the person's to decline,
-highlighted after those lines): the lines the place's own
+couldn't decline over its list included, which is the person's to decline:
+after a fresh look, which declines what the browser can, it is named in words
+after those lines with the planner's link and never highlighted, since a
+pause's reply would replace them): the lines the place's own
 getting-there tab or question names, else an official city or tourism page's,
 every line and stop it names, closures too, each as the words of the page
 they're on, named by its site and linked (a city page's lines are never the
@@ -1246,8 +1256,8 @@ operator's own planner page is opened once from its menu, else it is linked
 with the start and stop. A step that didn't work is said as the turn's own,
 never as the planner refusing it, and a page asked for after a route turn
 carries that turn's lines and sources without running the planner again. A
-planner a notice covered isn't typed into again in the chat until the person
-has declined the notice. A
+planner a notice covered isn't typed into again in the chat while a notice
+the browser couldn't decline still covers it. A
 comparison's models, those a page's menu names included, each read on its own
 page, and its reviews are `instafy-comparing`'s: with no search, a review no
 page links to is looked for on up to two reviewers' own sites, and counts as not
