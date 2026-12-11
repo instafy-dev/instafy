@@ -43,7 +43,6 @@ use crate::tokens::{
     ScopedTokenRequest,
 };
 use crate::typed_sql::typed;
-use crate::workspace;
 
 #[path = "agent/planning_receipts.rs"]
 mod planning_receipts;
@@ -1020,20 +1019,15 @@ pub(crate) async fn agent_lease(
     let mut allow_untargeted_jobs = true;
     if let Some(preference) = state.runtime_preferences.get(&project_id).await {
         if let Some(preferred_runtime_id) = preference.runtime_id {
-            let preference_is_project_shareable = workspace::fetch_runtime_candidate_with_client(
-                &*connection,
-                &project_id,
-                &preferred_runtime_id,
-            )
-            .await?
-            .is_some_and(|candidate| {
-                !runtime::runtime_is_private_self_hosted(
+            if runtime_id != preferred_runtime_id
+                && runtime::picked_runtime_holds_unpinned_jobs(
                     &state,
-                    &candidate.provider,
-                    &candidate.capabilities,
+                    &*connection,
+                    &project_id,
+                    &preferred_runtime_id,
                 )
-            });
-            if preference_is_project_shareable && runtime_id != preferred_runtime_id {
+                .await?
+            {
                 publish_controller_event(
                     &state.events,
                     "runtime.dev_isolation",

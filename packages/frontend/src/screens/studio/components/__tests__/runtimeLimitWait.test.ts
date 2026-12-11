@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ControllerRuntimeStatusEntry } from "../../../../sdk/instafy";
 import type { RunRecord } from "../../../../types";
 import type { ChatMessage } from "../../types";
-import { resolveTurnRuntimeLimit, runIdsWaitingOnRuntimeLimit } from "../runtimeLimitWait";
+import { resolveTurnRuntimeLimit, runIdsWaitingOnRuntimeLimit, turnRunsOnAnotherMachine } from "../runtimeLimitWait";
 
 const SENT_AT = "2026-12-11T06:00:00.000Z";
 const at = (minutes: number) => new Date(Date.parse(SENT_AT) + minutes * 60_000).toISOString();
@@ -15,6 +15,8 @@ const refusal = (updatedAt: string | undefined = at(0)) => ({
   updatedAt,
   reconnect: { status: "failed", code: "runtime_limit_reached" },
 });
+// The same refusal while a machine that takes the message is up (RunsInstead in runtime/picked_runtime.rs).
+const refusalButRunsOn = (runsOn: Record<string, unknown>) => ({ ...refusal(), runsOn });
 
 function run(overrides: Partial<RunRecord> = {}): RunRecord {
   return {
@@ -107,6 +109,14 @@ describe("runIdsWaitingOnRuntimeLimit", () => {
     ).toEqual(["run-1"]);
   });
 
+  it("is nothing for a message that another machine runs", () => {
+    for (const runsOn of [{ kind: "computer", ownerUserId: "user-1" }, { kind: "machine" }]) {
+      const alert = refusalButRunsOn(runsOn);
+      expect(waiting({ messages: [card("run-1", alert)] }), runsOn.kind).toEqual([]);
+      expect(waiting({ runs: { "run-1": run({ metadata: { runtimeAlert: alert } }) }, messages: [] }), runsOn.kind).toEqual([]);
+    }
+  });
+
   it("is about this chat's own messages and about the limit only", () => {
     expect(waiting({ conversationId: "conversation-2" })).toEqual([]);
     expect(waiting({ conversationId: null })).toEqual([]);
@@ -120,6 +130,79 @@ describe("runIdsWaitingOnRuntimeLimit", () => {
         messages: [card("run-1"), card("run-2")],
       }),
     ).toEqual(["run-1", "run-2"]);
+  });
+});
+
+// The picked hosted machine is off, so the page itself waits for it. The
+// controller leaves the turns to the space's other machines then.
+describe("turnRunsOnAnotherMachine", () => {
+  const VIEWER = "user-1";
+  const onOwnAi = { aiAccessMode: "byoc", initiatingUserId: VIEWER };
+  const onInstafyAi = { aiAccessMode: "managed", initiatingUserId: VIEWER };
+  const runsOnComputer = refusalButRunsOn({ kind: "computer", ownerUserId: VIEWER });
+  const otherHosted = machine({ runtimeId: "other", status: "ready", health: "online" });
+  const starting = machine({ status: "requested", launchRequestedAt: at(0), lastSeenAt: null });
+  // What a person's Stop leaves on the turn it cut off (readRunInterruption).
+  const stopped = (metadata: Record<string, unknown>) =>
+    run({
+      progressStage: "requeued",
+      metadata: { ...metadata, interruption: { reason: "user_stop", jobId: "job-1", interruptedAt: at(1), resumeBy: at(16) } },
+    });
+
+  const elsewhere = (
+    activeRun: RunRecord,
+    runtimeStatuses: ControllerRuntimeStatusEntry[],
+    messages: ChatMessage[] = [],
+  ) => turnRunsOnAnotherMachine({ activeRuns: [activeRun], messages, runtimeStatuses, viewerUserId: VIEWER });
+
+  it("is a message whose start was refused, as its card says at once and its run later", () => {
+    const sent = run({ metadata: onOwnAi });
+    expect(elsewhere(sent, [machine({}), computer], [card("run-1", runsOnComputer)])).toBe(true);
+    expect(elsewhere(run({ metadata: { ...onOwnAi, runtimeAlert: runsOnComputer } }), [machine({}), computer])).toBe(true);
+    // Until the controller has said so, its start may still be accepted, or waits for a free machine.
+    expect(elsewhere(sent, [machine({}), computer])).toBe(false);
+    expect(elsewhere(sent, [machine({}), computer], [card("run-1")])).toBe(false);
+    expect(elsewhere(sent, [machine({}), computer], [card("run-2", runsOnComputer)])).toBe(false);
+  });
+
+  it("is a turn the picked machine's stop cut off, before and after it is back in the queue", () => {
+    for (const turn of [
+      run({ status: "in_progress", metadata: onOwnAi }),
+      stopped(onOwnAi),
+      run({ status: "awaiting_approval", metadata: onOwnAi }),
+    ]) {
+      expect(elsewhere(turn, [machine({}), computer]), turn.status).toBe(true);
+      // With no machine left the turn waits, and the chat says that it was stopped.
+      expect(elsewhere(turn, [machine({})]), turn.status).toBe(false);
+    }
+  });
+
+  it("waits while a hosted machine is on its way up, which the controller keeps queued turns for", () => {
+    const messages = [card("run-1", runsOnComputer)];
+    expect(elsewhere(run({ metadata: onOwnAi }), [starting, computer], messages)).toBe(false);
+    expect(elsewhere(stopped(onOwnAi), [starting, computer])).toBe(false);
+    expect(elsewhere(run({ status: "in_progress", metadata: onOwnAi }), [starting, computer])).toBe(true);
+  });
+
+  it("counts only a machine that takes the turn", () => {
+    // Instafy AI does not run on a person's own computer.
+    expect(elsewhere(stopped(onInstafyAi), [machine({}), computer])).toBe(false);
+    expect(elsewhere(run({ status: "in_progress", metadata: onInstafyAi }), [machine({}), computer])).toBe(false);
+    expect(elsewhere(stopped(onInstafyAi), [machine({}), computer, otherHosted])).toBe(true);
+    // Nor does a teammate's turn on the viewer's.
+    const teammates = { ...onOwnAi, initiatingUserId: "user-2" };
+    expect(elsewhere(stopped(teammates), [machine({}), computer])).toBe(false);
+    expect(elsewhere(stopped(teammates), [machine({}), otherHosted])).toBe(true);
+    // A page that has no word yet on whose turn it is takes it for the viewer's.
+    expect(elsewhere(stopped({ aiAccessMode: "byoc" }), [machine({}), computer])).toBe(true);
+  });
+
+  it("is one of several turns, or none", () => {
+    const base = { messages: [], runtimeStatuses: [machine({}), computer], viewerUserId: VIEWER };
+    const waitingRun = run({ id: "run-2", metadata: onInstafyAi });
+    expect(turnRunsOnAnotherMachine({ ...base, activeRuns: [waitingRun, stopped(onOwnAi)] })).toBe(true);
+    expect(turnRunsOnAnotherMachine({ ...base, activeRuns: [waitingRun] })).toBe(false);
+    expect(turnRunsOnAnotherMachine({ ...base, activeRuns: [] })).toBe(false);
   });
 });
 

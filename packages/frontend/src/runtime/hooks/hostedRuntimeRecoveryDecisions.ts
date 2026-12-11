@@ -27,13 +27,10 @@ export function shouldPollHostedBootingRuntime(args: {
 
 export function resolveHostedStatusPollInterval(args: {
   hostedRuntimeEnsuring: boolean;
-  hasHostedRuntimeInProgress: boolean;
   waitingForPreferredRuntime: boolean;
 }) {
-  const { hostedRuntimeEnsuring, hasHostedRuntimeInProgress, waitingForPreferredRuntime } = args;
-  return hostedRuntimeEnsuring || hasHostedRuntimeInProgress || waitingForPreferredRuntime
-    ? 5_000
-    : 15_000;
+  const { hostedRuntimeEnsuring, waitingForPreferredRuntime } = args;
+  return hostedRuntimeEnsuring || waitingForPreferredRuntime ? 5_000 : 15_000;
 }
 
 export function shouldAutoEnsureHostedForFallback(args: {

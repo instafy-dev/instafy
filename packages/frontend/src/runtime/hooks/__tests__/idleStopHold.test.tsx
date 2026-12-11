@@ -107,14 +107,17 @@ function Studio({ selection }: { selection: Selection }) {
     [statuses, sessionRuntimeId],
   );
   const readyRuntimeEntries = useMemo(() => resolveReadyRuntimeEntries(statuses), [statuses]);
-  const waitingForPreferredRuntime = resolveWaitingForPreferredRuntime({
-    preferredRuntimeId,
-    sessionRuntimeId,
-    preferredRuntimeEntry,
-  });
   const { effectiveRuntimeSource } = resolveEffectiveRuntimeSelection({
     sessionRuntimeId,
+    sessionRuntimeEntry,
     preferredRuntimeId,
+    preferredRuntimeEntry,
+    readyRuntimeEntries,
+    hostedRuntimeRefused: false,
+  });
+  const waitingForPreferredRuntime = resolveWaitingForPreferredRuntime({
+    effectiveRuntimeSource,
+    preferredRuntimeEntry,
   });
   const runtimeReady = resolveRuntimeReady({
     waitingForPreferredRuntime,

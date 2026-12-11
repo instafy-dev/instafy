@@ -5,11 +5,7 @@ import type {
   SharedBrowserHostPolicy,
 } from "../../../services/runtimeController";
 import type { SharedBrowserHostSnapshot } from "../../../services/runtimeController/browserSession";
-import {
-  runtimeEntryIsDispatchable,
-  runtimeEntryIsStopping,
-  stalledLaunchDeadlineMs,
-} from "../../../runtime/utils/runtimeEntry";
+import { hostedLaunchIsOnItsWay, runtimeEntryIsDispatchable } from "../../../runtime/utils/runtimeEntry";
 import { runtimeDebugLog } from "../../../runtime/utils/runtimeDebug";
 import type { HostedBrowserErrorKind } from "./hostedBrowserViewState";
 import {
@@ -395,20 +391,11 @@ export function runtimeEntryIsSpaceMachine(
     !runtimeEntryLooksLikeBrowserSession(entry);
 }
 
-/**
- * The space's own machine has a launch on its way: it is in a booting status,
- * has not been seen on this launch, and its lease says when the launch was
- * asked for (`launchRequestedAt`), with no person's stop newer than that.
- * A launch the controller replaced keeps the runtime id with a new
- * `launchRequestedAt`, so it still counts. Unlike runtimeEntryIsBooting, it
- * does not read a reused runtime's old `createdAt` as a stale boot.
- */
+/** The space's own machine has a launch on its way (hostedLaunchIsOnItsWay). */
 export function spaceMachineLaunchOnItsWay(
   entry: ControllerRuntimeStatusEntry | null | undefined,
 ): boolean {
-  return runtimeEntryIsSpaceMachine(entry) &&
-    stalledLaunchDeadlineMs(entry) !== null &&
-    !runtimeEntryIsStopping(entry, null);
+  return runtimeEntryIsSpaceMachine(entry) && hostedLaunchIsOnItsWay(entry);
 }
 
 /** A live lazy host to resume in place of a stale pin, when there is one. */
