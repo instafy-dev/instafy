@@ -1307,7 +1307,7 @@ mod tests {
         for line in [
             "it carries that on. So is a change that needs what a web page says.\n- Stay `direct` (`required`) for a map (its research too),",
             "the building turn reads it and answers with a card naming it,",
-            "an order's own status or items, a form or planner).\n- `browser`:",
+            "an order's status, a form or planner).\n- `browser`:",
         ] {
             assert!(input.prompt.contains(line), "{line}: {}", input.prompt);
         }
@@ -1521,9 +1521,9 @@ mod tests {
     fn the_routing_input_is_byte_identical_to_its_pinned_hashes() {
         use sha2::{Digest, Sha256};
         const SHARED_START_SHA256: &str =
-            "ae070fe68e8531847ddd9cfc92b81b3f6ceec61d8795c71d78a21508badc7885";
+            "41f96a93fdcd8de383f5b3e6e94de9725083abaff0483235e9dd9962169f9a05";
         const CASE_PROMPTS_SHA256: &str =
-            "f63a858d8d2b4e431aefe03d88cae17230402a16e2e7ef1d08c73333971ba61c";
+            "3318e04f2894060dcdce906bba2819c99e4efd4a5a5f757bab7b00914f2f6328";
         const COUNTS_LINE: &str = "History projection metadata (counts only):\n";
         let digest = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
         let without_counts = |prompt: &str| match prompt.split_once(COUNTS_LINE) {
@@ -1811,7 +1811,7 @@ mod tests {
                 ],
             ),
             (
-                "- Research whose answer is a reply (facts, a price, opening hours, reviews, a rule or policy, even beside an order number or email;",
+                "- Research whose answer is a reply (facts, prices, hours, reviews, policies, even beside an order number or email;",
                 "direct",
                 &[
                     "news-today",
@@ -1824,7 +1824,7 @@ mod tests {
                 ],
             ),
             (
-                "when Octo can search the web, availability for dates at places nobody named)",
+                "when Octo can search the web, availability at a place taking bookings nobody named (a town is none))",
                 "direct",
                 &["hotel-for-dates-nobody-named-searching"],
             ),
@@ -1839,12 +1839,12 @@ mod tests {
                 ],
             ),
             (
-                "unless the message names the browser, it carries on this chat's browser work or a site must be used first (availability at a place named, a sign-in or their account, an order's own status or items, a form or planner)",
+                "unless the message names the browser, it carries on this chat's browser work or a site must be used first (availability at a place taking bookings that is named, their account, an order's status, a form or planner)",
                 "browser",
                 &["order-status-beside-an-order-number"],
             ),
             (
-                "or a site must be used first (availability at a place named, a sign-in or their account, an order's own status or items, a form or planner)",
+                "or a site must be used first (availability at a place taking bookings that is named, their account, an order's status, a form or planner)",
                 "browser_then_build",
                 &["hotels-for-dates-page-searching", "route-page-searching"],
             ),

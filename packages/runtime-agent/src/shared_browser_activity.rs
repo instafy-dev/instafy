@@ -604,7 +604,8 @@ mod tests {
     /// out and a page still too busy to be read are `timed-out`; a click a notice or anything
     /// else covered, and a pause on a notice for the person, are `covered`; a page that reads as
     /// before, a link whose address opened in the tab when the page did not take its click, one
-    /// with no page, a page's own text and the labels a step's answer quotes from it are neither.
+    /// with no page, one still loading when the step read it, a page's own text and the labels a
+    /// step's answer quotes from it are neither.
     #[test]
     fn a_step_is_told_a_stop_only_by_the_browsers_own_words() {
         let failed = |reason: &str| json!({ "error": { "reason": reason } });
@@ -771,6 +772,24 @@ mod tests {
             (
                 false,
                 failed("This address has no page. Go on in this turn as \"Finding a page\" says."),
+                None,
+                None,
+            ),
+            // A step whose page went on to another document while it ran didn't run, or read
+            // nothing once it acted: the page stopped nothing.
+            (
+                false,
+                failed(
+                    "The page was still loading, so nothing was read or done. Read it again once its status shows it loaded.",
+                ),
+                None,
+                None,
+            ),
+            (
+                false,
+                failed(
+                    "The page was still loading as this step ended, so nothing was read. Read it again once its status shows it loaded, and check what the step did before you act again.",
+                ),
                 None,
                 None,
             ),

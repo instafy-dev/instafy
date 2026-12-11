@@ -39,6 +39,14 @@ const currentDocument = () => {
 // and that commits as the step next reads the page's document (the mouse and
 // the CDP session below).
 let moveOnAtRead = null;
+// A page that goes on to another document while it is read (a load, a reload
+// or a redirect): on "page-goes-on" every reading of the whole page and every
+// look at how far it has loaded fail with Playwright's own words for it, and
+// on "page-goes-on-after-open" only once the step opened an address
+// (`openedAnother`).
+const PAGE_WENT_ON = "Execution context was destroyed, most likely because of a navigation";
+let openedAnother = false;
+const pageGoesOnWhileRead = () => mode === "page-goes-on" || (mode === "page-goes-on-after-open" && openedAnother);
 const formButtonTypes = { "form-button": "button", "form-reset": "reset", "form-submit-button": "submit" };
 const formInputTypes = { "form-submit-input": "submit", "form-image-input": "image" };
 const isFormButton = Object.hasOwn(formButtonTypes, mode);
@@ -1158,6 +1166,12 @@ const makePage = (targetId, opened = null) => {
       if (arg && Array.isArray(arg.elements) && arg.sources && arg.sources.kind === "page-policy") {
         return Promise.all(arg.elements.map((element) => element.evaluate(undefined, arg.sources)));
       }
+      // How far the document has loaded: a page still going on to another
+      // document answers nothing, as Chromium's did.
+      if (arg && arg.kind === "load-state") {
+        if (pageGoesOnWhileRead()) throw new Error(PAGE_WENT_ON);
+        return "complete";
+      }
       // The walker's answer: the text read, all of it in the window.
       if (arg && arg.kind === "shown-text") {
         const text = shownTextFor(currentUrl, targetId);
@@ -1265,6 +1279,7 @@ const makePage = (targetId, opened = null) => {
         throw timeout;
       }
       currentUrl = String(url);
+      openedAnother = true;
       if (opened) {
         saveOpenedTabs(openedTabs().map((tab) => tab.targetId === targetId ? { ...tab, url: currentUrl } : tab));
       }
@@ -1293,7 +1308,10 @@ const makePage = (targetId, opened = null) => {
       : {
           count: async () => controlsFor(targetId).length,
           nth: (ordinal) => ({ elementHandle: async () => handleAt(ordinal) }),
-          elementHandles: async () => controlsFor(targetId).map((_, ordinal) => handleAt(ordinal)),
+          elementHandles: async () => {
+            if (pageGoesOnWhileRead()) throw new Error(`locator.elementHandles: ${PAGE_WENT_ON}`);
+            return controlsFor(targetId).map((_, ordinal) => handleAt(ordinal));
+          },
         },
     // The "scroll-" pages record where the pointer was put and what it
     // wheeled. At the wheel "scroll-moved-on" moves on to another site that
@@ -15114,6 +15132,227 @@ fn a_failed_step_never_carries_playwrights_call_log() {
             assert!(!stderr.contains(raw), "{mode}: {stderr}");
         }
     }
+}
+
+/// What a step answers whose page went on to another document before the step acted.
+const PAGE_STILL_LOADING_WORDS: &str = "The page was still loading, so nothing was read or done. Read it again once its status shows it loaded.";
+/// What a step answers whose page went on to another document once the step had begun to act.
+const PAGE_LOADING_AS_STEP_ENDED_WORDS: &str = "The page was still loading as this step ended, so nothing was read. Read it again once its status shows it loaded, and check what the step did before you act again.";
+
+/// A page that went on to another document while a step read it (a load, a reload or a
+/// redirect) gave the step Playwright's own words, "locator.elementHandles: Execution context was
+/// destroyed, most likely because of a navigation", and a turn told its person that a planner's
+/// page "kept reloading" (a local test, Nov 25). A step whose page goes on before the step acts,
+/// a look at the page or the reading a click takes before it clicks, says in words that the page
+/// was still loading and that nothing was read or done, and it didn't run: it clicked nothing,
+/// lists no action, says nothing of a page that changed under it and stops no page. The status
+/// says when the page has loaded, as those words send the turn to read it.
+#[test]
+fn a_step_whose_page_goes_on_before_it_acts_says_the_page_was_still_loading() {
+    let fixture = EmbeddedControllerFixture::new();
+    let snapshot = fixture.routine_snapshot("safe");
+    let click = json!({ "index": 0, "snapshotId": snapshot["snapshotId"] }).to_string();
+    for (step, output) in [
+        (
+            "snapshot",
+            fixture
+                .command_for("page-goes-on", "page-target", "GET", "/v1/snapshot", None)
+                .output()
+                .expect("look at the page"),
+        ),
+        ("click", routine_click(&fixture, "page-goes-on", &click)),
+    ] {
+        let stderr = failure_of(&output);
+        assert!(
+            stderr.contains(&format!(
+                "Shared Browser command failed: {PAGE_STILL_LOADING_WORDS}\n"
+            )),
+            "{step}: {stderr}"
+        );
+        for raw in ["Execution context", "navigation", "elementHandles"] {
+            assert!(!stderr.contains(raw), "{step}: {stderr}");
+        }
+        // Nothing on stdout: no page changed under it, so the runtime counts no such step.
+        assert!(
+            output.stdout.is_empty(),
+            "{step}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let failure = controller_failure(output.status, &output.stderr, &output.stdout);
+        let failure = failure
+            .downcast_ref::<ControllerFailure>()
+            .expect("a step's own failure");
+        assert_eq!(failure.message, PAGE_STILL_LOADING_WORDS, "{step}");
+        assert!(!failure.page_changed, "{step}");
+        assert_eq!(
+            crate::shared_browser_activity::step_stop(
+                false,
+                Some(&json!({ "error": { "reason": failure.message } })),
+                None
+            ),
+            None,
+            "{step}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        "",
+        "clicked"
+    );
+    assert!(
+        !fixture.action_log().contains("\"type\":\"click\""),
+        "{}",
+        fixture.action_log()
+    );
+    // The status says whether the page has loaded.
+    let loading = payload_of(
+        &fixture
+            .command_for("page-goes-on", "page-target", "GET", "/v1/status", None)
+            .output()
+            .expect("read the status"),
+    );
+    assert_eq!(loading["loaded"], false, "{loading}");
+    let loaded = payload_of(
+        &fixture
+            .command_for("safe", "page-target", "GET", "/v1/status", None)
+            .output()
+            .expect("read the status"),
+    );
+    assert_eq!(loaded["loaded"], true, "{loaded}");
+}
+
+/// A step that had begun to act when its page went on (here an open, whose own reading of the
+/// page it opened found the page going on again) never says nothing was done: what it did may
+/// have happened, and the turn checks it once the page has loaded. Playwright's words stay out.
+#[test]
+fn a_step_whose_page_goes_on_after_it_acted_never_says_nothing_was_done() {
+    let fixture = EmbeddedControllerFixture::new();
+    let body = json!({ "url": "https://example.test/" }).to_string();
+    let output = fixture.run(
+        "page-goes-on-after-open",
+        "POST",
+        "/v1/navigate",
+        Some(&body),
+    );
+    let stderr = failure_of(&output);
+    assert!(
+        stderr.contains(&format!(
+            "Shared Browser command failed: {PAGE_LOADING_AS_STEP_ENDED_WORDS}\n"
+        )),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("nothing was read or done"), "{stderr}");
+    for raw in ["Execution context", "navigation", "elementHandles"] {
+        assert!(!stderr.contains(raw), "{stderr}");
+    }
+    assert!(
+        fixture.action_log().contains("\"type\":\"navigate\""),
+        "{}",
+        fixture.action_log()
+    );
+    assert_eq!(
+        crate::shared_browser_activity::step_stop(
+            false,
+            Some(&json!({ "error": { "reason": PAGE_LOADING_AS_STEP_ENDED_WORDS } })),
+            None
+        ),
+        None
+    );
+}
+
+/// A step that failed for any other reason keeps the answer it had: a step Playwright gave up
+/// waiting on, a click something else covers, a control the page no longer holds and an index
+/// no control has. None of them says the page was still loading.
+#[test]
+fn a_step_that_failed_otherwise_keeps_its_own_answer() {
+    for (mode, index, words) in [
+        (
+            "click-times-out",
+            0,
+            "The page did not take this step in time, so it may not have happened. Take a fresh snapshot to see the page as it is now.",
+        ),
+        (
+            "click-covered",
+            0,
+            "Something else on the page covers \"Show details\", so nothing was clicked. Take a fresh snapshot and try once more.",
+        ),
+        (
+            "click-playwright-log",
+            0,
+            "elementHandle.click: Element is not attached to the DOM",
+        ),
+        (
+            "safe",
+            99,
+            "Shared Browser element index 99 is unavailable; take a fresh snapshot",
+        ),
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        let snapshot = fixture.routine_snapshot(mode);
+        let body = json!({ "index": index, "snapshotId": snapshot["snapshotId"] }).to_string();
+        let stderr = failure_of(&routine_click(&fixture, mode, &body));
+        assert!(
+            stderr.contains(&format!("Shared Browser command failed: {words}\n")),
+            "{mode}: {stderr}"
+        );
+        assert!(!stderr.contains("still loading"), "{mode}: {stderr}");
+    }
+}
+
+/// A step whose page was still loading didn't run, so two in a row are no page that keeps
+/// changing: each keeps its own words, and a step the page then changes under is the first of
+/// such steps, which is looked at again.
+#[tokio::test]
+async fn a_step_whose_page_was_still_loading_counts_as_one_that_did_not_run() {
+    use std::os::unix::process::ExitStatusExt;
+    let server = SharedBrowserMcpServer::new();
+    let click = SharedBrowserRequest {
+        method: "POST".to_string(),
+        path: "/v1/click".to_string(),
+        body: Some(json!({ "index": 2, "snapshotId": SNAPSHOT_ID })),
+    };
+    let still_loading = || async {
+        Err(controller_failure(
+            std::process::ExitStatus::from_raw(1 << 8),
+            format!("Shared Browser command failed: {PAGE_STILL_LOADING_WORDS}\n").as_bytes(),
+            b"",
+        ))
+    };
+    let words =
+        |result: &std::result::Result<JsonValue, SharedBrowserMcpExecutionFailure>| match result {
+            Err(SharedBrowserMcpExecutionFailure::Other(error)) => format!("{error:#}"),
+            other => panic!("not a step's own failure: {other:?}"),
+        };
+    for _ in 0..3 {
+        let result = server
+            .execute_with_failure_latch(&click, still_loading)
+            .await;
+        assert_eq!(words(&result), PAGE_STILL_LOADING_WORDS);
+    }
+    let changed = server
+        .execute_with_failure_latch(&click, || async {
+            Err(ControllerFailure {
+                message: "The page changed before this step ran, and the control it was for is not there as it was, so nothing was done. Take a fresh snapshot and do the step again if it still fits the request.".to_string(),
+                step: None,
+                approval: None,
+                refused: None,
+                changed_after_yes: false,
+                page_changed: true,
+            }
+            .into())
+        })
+        .await;
+    assert!(
+        words(&changed).contains("Take a fresh snapshot"),
+        "{}",
+        words(&changed)
+    );
+    assert!(
+        !words(&changed).contains("keeps changing"),
+        "{}",
+        words(&changed)
+    );
+    assert_eq!(*server.terminal_consent_failure.lock().await, None);
 }
 
 /// An accept limited to the necessary cookies ("Accept only necessary",

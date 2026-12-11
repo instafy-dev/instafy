@@ -601,7 +601,14 @@ function maskedUrl(value) {
   return value ? redaction.redactUrl(String(value)).text : null;
 }
 
+// Set once this step began to act on the page: its click, key, typing,
+// scroll or load, or the browser's own press on a cookie notice, goes to the
+// action feed (emitAction) right before it is made. A step that failed before
+// that did nothing on the page (stepFailureText).
+let stepActed = false;
+
 function emitAction(event) {
+  if (event.type !== "nav_result") stepActed = true;
   try {
     fs.mkdirSync(path.dirname(ACTIONS_FILE), { recursive: true });
     fs.appendFileSync(
@@ -635,6 +642,20 @@ function emitAction(event) {
 async function pageTitle(page) {
   const title = await page.title().catch(() => "");
   return typeof title === "string" && !actionPolicy.isPlaceholderName(title) ? title : "";
+}
+
+// Runs inside the page through Playwright: how far its document has loaded.
+function loadStateInPage() {
+  return document.readyState;
+}
+
+// Whether the page has loaded, for the status: its document is parsed. One
+// still loading, or whose document went away while it was asked (a load, a
+// reload or a redirect), has not, and a step that failed on such a page says
+// to read it again once the status says it has (stepFailureText).
+async function pageLoaded(page) {
+  const state = await within(FIELD_READ_MS, page.evaluate(loadStateInPage, { kind: "load-state" }).catch(() => null), null);
+  return state === "interactive" || state === "complete";
 }
 
 async function writeStdout(value) {
@@ -9188,6 +9209,7 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
       redacted: false,
       url: redaction.redactUrl(page.url()).text,
       title: redaction.redactText(title, { credentialContext: redaction.hasCredentialWord(title) }).text,
+      loaded: await pageLoaded(page),
       activity: stepActivity(page, "status"),
     };
   }
@@ -10098,18 +10120,48 @@ async function denyDownloads(browser) {
   return session;
 }
 
-// What a failed step says. A Playwright error carries its call log (each
-// retry, in terminal colours, naming the page's markup), which never reaches
-// Octo: only its first line does. An action Playwright gave up waiting on
-// says so in words.
-function stepFailureText(error) {
-  if (error && error.name === "TimeoutError") {
-    return "The page did not take this step in time, so it may not have happened. Take a fresh snapshot to see the page as it is now.";
-  }
+// What a step answers that failed because its page went on to another
+// document while the step ran (a load, a reload or a redirect). Playwright's
+// own words for it ("locator.elementHandles: Execution context was destroyed,
+// most likely because of a navigation") reached Octo as they were, and a reply
+// turned them into a planner page that "kept reloading" (a local test, Nov
+// 25). Nothing was read, and a step that had not begun to act (stepActed) did
+// nothing either: it didn't run, so it is no step the page changed under
+// (pageChangedUnderStep) and stops no page (`step_stop` in
+// shared_browser_activity.rs). The status says when the page has loaded
+// (pageLoaded).
+const PAGE_STILL_LOADING_MESSAGE =
+  "The page was still loading, so nothing was read or done. Read it again once its status shows it loaded.";
+// The same for a step that had begun to act: what it did may have happened,
+// so it is never said to be nothing.
+const PAGE_LOADING_AS_STEP_ENDED_MESSAGE =
+  "The page was still loading as this step ended, so nothing was read. Read it again once its status shows it loaded, and check what the step did before you act again.";
+// Playwright's words for a call whose document went away while it ran, after
+// the name of the call ("page.evaluate: ").
+const PAGE_WENT_ON_WORDS = /^(?:[A-Za-z]+\.[A-Za-z$]+: )?(?:Execution context was destroyed|Navigation interrupted the evaluation)/u;
+
+// The first line of a failed step's error, without the terminal colours of
+// Playwright's call log.
+function firstErrorLine(error) {
   const message = error && error.message ? String(error.message) : String(error);
   const log = message.indexOf("\nCall log:");
   // eslint-disable-next-line no-control-regex
   return (log >= 0 ? message.slice(0, log) : message).replace(/\u001b\[[0-9;]*m/gu, "").trim();
+}
+
+// What a failed step says. A Playwright error carries its call log (each
+// retry, in terminal colours, naming the page's markup), which never reaches
+// Octo: only its first line does. An action Playwright gave up waiting on
+// says so in words, and so does a step whose page went on to another document
+// while it ran, never in Playwright's.
+function stepFailureText(error, acted = stepActed) {
+  if (error && error.name === "TimeoutError") {
+    return "The page did not take this step in time, so it may not have happened. Take a fresh snapshot to see the page as it is now.";
+  }
+  if (!(error instanceof BrowserUnavailableError) && PAGE_WENT_ON_WORDS.test(firstErrorLine(error))) {
+    return acted ? PAGE_LOADING_AS_STEP_ENDED_MESSAGE : PAGE_STILL_LOADING_MESSAGE;
+  }
+  return firstErrorLine(error);
 }
 
 async function main() {
