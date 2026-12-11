@@ -135,6 +135,24 @@ try {
   console.log("PASS a run that can't be stopped is named");
   checks += 1;
   await goesOn.close();
+  for (const [width, height, theme] of [[1440, 900, "light"], [320, 568, "dark"]]) {
+    const unread = await browser.newPage({ viewport: { width, height }, hasTouch: width < 640 });
+    await load(unread, { theme, run: "working", history: "silent" });
+    await choose(unread, "Delete");
+    const confirm = unread.getByTestId("automation-delete-dialog-confirm");
+    await expect(confirm).toBeDisabled();
+    await expect(unread.getByTestId("automation-delete-run-check")).toHaveText("Checking for a run in progress…");
+    await expect(confirm).toBeEnabled({ timeout: 8_000 });
+    await expect(unread.getByTestId("automation-delete-run-check")).toContainText("Couldn't check whether a run is in progress.");
+    if (process.env.AUTOMATION_REVIEW_SHOTS) {
+      await unread.screenshot({ path: `${process.env.AUTOMATION_REVIEW_SHOTS}/delete-unread-${width}-${theme}.png` });
+    }
+    await confirm.click();
+    await expect(unread.getByTestId("automation-row-review-automation")).toHaveCount(0);
+    console.log(`PASS ${width}x${height} ${theme}: delete doesn't wait for a read that hangs`);
+    checks += 1;
+    await unread.close();
+  }
   const starting = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await load(starting, { run: "starting" });
   const startingRow = starting.getByTestId("automation-row-review-automation");
@@ -159,6 +177,14 @@ try {
   assert.equal(saved.name, "Review before the release");
   assert(!("status" in saved) && !("runAt" in saved), "An edit of the name must not schedule another run");
   console.log("PASS a finished one-time automation can be renamed and has no Resume");
+  checks += 1;
+  await choose(finished, "Edit");
+  await expect(finished.getByTestId("automation-enabled-checkbox")).not.toBeChecked();
+  await finished.getByTestId("automation-runat-input").fill("2099-01-06T09:00");
+  await expect(finished.getByTestId("automation-enabled-checkbox")).toBeChecked();
+  await finished.getByTestId("automation-save-button").click();
+  await expect(finishedRow).toContainText("Schedule active");
+  console.log("PASS a new time turns it back on");
   checks += 1;
   await finished.close();
   assert.deepEqual(errors, [], "Unexpected browser errors");

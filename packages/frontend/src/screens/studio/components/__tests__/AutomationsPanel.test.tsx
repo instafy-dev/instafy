@@ -12,7 +12,7 @@ import { StudioDraftsProvider, useStudioDraftStore } from "../../../../workspace
 import { AutomationsPanel } from "../AutomationsPanel";
 
 const mocks = vi.hoisted(() => ({
-  list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), stopJobs: vi.fn(), requirements: vi.fn(),
+  list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), stopJobs: vi.fn(), requirements: vi.fn(), agents: vi.fn(),
   openConversationTab: vi.fn(), requestUrlPush: vi.fn(),
   fetchRuns: vi.fn(), showStatus: vi.fn(), projectId: "project-a", userId: "user-a",
   runs: {} as Record<string, RunRecord>,
@@ -22,7 +22,11 @@ vi.mock("../../../../projects/useProjects", () => ({ useProjects: () => ({ activ
 vi.mock("../../../../runtime/RuntimeStateProvider", () => ({ useOptionalRuntimeState: () => ({ runs: mocks.runs }) }));
 vi.mock("../../../../status/useStatus", () => ({ useStatus: () => ({ showStatus: mocks.showStatus }) }));
 vi.mock("../../../../workspace/WorkspaceTabsProvider", () => ({ useWorkspaceTabs: () => ({ openConversationTab: mocks.openConversationTab, requestUrlPush: mocks.requestUrlPush }) }));
-vi.mock("../../../../sdk/instafy", () => ({ controllerClient: { automations: { listForProject: mocks.list, create: mocks.create, update: mocks.update, delete: mocks.remove }, runs: { fetch: mocks.fetchRuns } } }));
+vi.mock("../../../../sdk/instafy", () => ({ controllerClient: { automations: { listForProject: mocks.list, create: mocks.create, update: mocks.update, delete: mocks.remove }, runs: { fetch: mocks.fetchRuns }, agents: { list: mocks.agents } } }));
+vi.mock("../../../../features/turnEngineRegistry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../features/turnEngineRegistry")>()),
+  turnEngineAgentAiOf: (provider?: string | null) => (provider === "claude-code" ? { engineId: provider } : null),
+}));
 vi.mock("../../../../services/runtimeController/conversationStop", () => ({ stopConversationJobs: mocks.stopJobs }));
 vi.mock("../../../../services/runtimeController/credentials", () => ({ getCredentialRequirements: mocks.requirements }));
 vi.mock("../SettingsShell", () => ({ SettingsShell: ({ children, actions }: { children: ReactNode; actions: ReactNode }) => <div>{actions}{children}</div> }));
@@ -52,6 +56,9 @@ function fetchedRuns(runs: RunRecord[] = []): FetchControllerRunsResult {
   return { runs, notFound: false, unauthorized: false, forbidden: false };
 }
 
+const octo = { handle: "octo", credentialId: null as string | null, provider: "openai" };
+const reviewer = { handle: "reviewer", credentialId: "credential-b", provider: "openai" };
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => { resolve = done; });
@@ -79,6 +86,8 @@ describe("automation activity and thread navigation", () => {
     mocks.remove.mockReset().mockResolvedValue(true);
     mocks.stopJobs.mockReset().mockResolvedValue({ ok: true });
     mocks.requirements.mockReset().mockResolvedValue({ managedAi: { enabled: true, dailyPromptLimit: 20 }, hasDefaultCredential: false });
+    // Another agent's own connection says nothing of Octo, who does the runs.
+    mocks.agents.mockReset().mockResolvedValue({ success: true, agents: [reviewer, octo] });
     mocks.fetchRuns.mockReset().mockImplementation(async () => fetchedRuns(Object.values(mocks.runs)));
     // Like the app (main.tsx), where a query has to ask for a read on return.
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } });
@@ -136,6 +145,9 @@ describe("automation activity and thread navigation", () => {
     const item = (await openMenu()).find((entry) => entry.textContent === action)!;
     await act(async () => item.click());
   };
+  const chooseSchedule = (kind: ControllerAutomation["scheduleKind"]) => act(async () => {
+    container.querySelector<HTMLInputElement>(`input[type="radio"][value="${kind}"]`)!.click();
+  });
 
   it("keeps automation fields visibly labelled as the schedule changes", async () => {
     await render();
@@ -599,12 +611,16 @@ describe("automation activity and thread navigation", () => {
       metadata: { automation: { id: "automation-a" }, jobId: job(digit) }, ...overrides,
     });
 
+    const unchecked = "Couldn't check whether a run is in progress. One that works now finishes in its thread.";
+
     it("names it first, and Cancel keeps it", async () => {
-      await render();
+      mocks.fetchRuns.mockResolvedValue(fetchedRuns([completedRun]));
+      await render({ expectedStatus: "Turn completed" });
       await choose("Delete");
       expect(byTestId("automation-delete-dialog-detail")?.textContent).toBe("Check reports");
       // Nothing of it runs, so there is nothing to stop.
       expect(byTestId("automation-delete-stop-run")).toBeNull();
+      expect(byTestId("automation-delete-run-check")).toBeNull();
       await press("automation-delete-dialog-cancel");
       expect(byTestId("automation-delete-dialog-confirm")).toBeNull();
       expect(mocks.remove).not.toHaveBeenCalled();
@@ -646,6 +662,57 @@ describe("automation activity and thread navigation", () => {
       await act(async () => history.resolve(fetchedRuns([running(1)])));
       await vi.waitFor(() => expect(confirm.disabled).toBe(false));
       expect(byTestId<HTMLInputElement>("automation-delete-stop-run")?.checked).toBe(true);
+    });
+
+    it("waits a few seconds at most for that, and then says that it couldn't check", async () => {
+      vi.useFakeTimers();
+      const history = deferred<FetchControllerRunsResult>();
+      mocks.fetchRuns.mockReturnValue(history.promise);
+      await render({ pendingRunHistory: true });
+      await choose("Delete");
+      const confirm = byTestId<HTMLButtonElement>("automation-delete-dialog-confirm")!;
+      const note = () => byTestId("automation-delete-run-check")?.textContent ?? null;
+      // Most reads are quicker, and the dialog doesn't jump for them.
+      expect(note()).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(note()).toBe("Checking for a run in progress…");
+      expect(confirm.disabled).toBe(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+      expect(note()).toBe(unchecked);
+      expect(confirm.disabled).toBe(false);
+      // An answer that comes after all still counts.
+      await act(async () => history.resolve(fetchedRuns([running(1)])));
+      await vi.waitFor(() => expect(byTestId<HTMLInputElement>("automation-delete-stop-run")?.checked).toBe(true));
+      expect(note()).toBeNull();
+    });
+
+    it.each([
+      ["brings none", () => mocks.fetchRuns.mockResolvedValue(fetchedRuns())],
+      ["fails", () => mocks.fetchRuns.mockRejectedValue(new Error("Offline"))],
+      ["is refused", () => mocks.fetchRuns.mockResolvedValue({ ...fetchedRuns(), forbidden: true })],
+    ])("says that it couldn't check when the read %s, also after one that went well", async (_case, arrange) => {
+      const note = () => byTestId("automation-delete-run-check")?.textContent;
+      mocks.fetchRuns.mockResolvedValue(fetchedRuns([completedRun]));
+      await render({ expectedStatus: "Turn completed" });
+      arrange();
+      await choose("Delete");
+      await vi.waitFor(() => expect(note()).toBe(unchecked));
+      expect(byTestId<HTMLButtonElement>("automation-delete-dialog-confirm")?.disabled).toBe(false);
+      await press("automation-delete-dialog-cancel");
+      mocks.fetchRuns.mockResolvedValue(fetchedRuns([completedRun]));
+      await choose("Delete");
+      await vi.waitFor(() => expect(note()).toBeUndefined());
+    });
+
+    it("says nothing of a check for one that never ran", async () => {
+      mocks.list.mockResolvedValue([
+        { ...automation, lastRunAt: null, conversationId: null },
+        { ...automation, id: "automation-b", conversationId: "thread-b", createdAt: "2026-09-08T08:00:00Z" },
+      ]);
+      await render();
+      await choose("Delete");
+      await vi.waitFor(() => expect(byTestId<HTMLButtonElement>("automation-delete-dialog-confirm")?.disabled).toBe(false));
+      expect(byTestId("automation-delete-run-check")).toBeNull();
     });
 
     it.each([
@@ -699,6 +766,24 @@ describe("automation activity and thread navigation", () => {
       );
     });
 
+    it("takes the row away at once, and says that the run goes on when no answer to its stop comes, also on another screen", async () => {
+      vi.useFakeTimers();
+      mocks.stopJobs.mockReturnValue(new Promise(() => {}));
+      mocks.fetchRuns.mockResolvedValue(fetchedRuns([running(1)]));
+      await render({ expectedStatus: "Turn running" });
+      await choose("Delete");
+      await vi.waitFor(() => expect(byTestId<HTMLButtonElement>("automation-delete-dialog-confirm")?.disabled).toBe(false));
+      mocks.list.mockResolvedValue([]);
+      await press("automation-delete-dialog-confirm");
+      await vi.waitFor(() => expect(byTestId("automation-row-automation-a")).toBeNull());
+      await act(async () => root.render(null));
+      expect(mocks.showStatus).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      expect(mocks.showStatus).toHaveBeenCalledExactlyOnceWith(
+        "Automation deleted, but its run is still going. You can stop it in its thread.", "error", 6000,
+      );
+    });
+
     it("stops nothing when the automation couldn't be deleted", async () => {
       mocks.remove.mockResolvedValue(false);
       mocks.fetchRuns.mockResolvedValue(fetchedRuns([running(1)]));
@@ -730,12 +815,58 @@ describe("automation activity and thread navigation", () => {
     await type("automation-runat-input", "2099-01-10T09:00");
     await press("automation-save-button");
     expect(mocks.update.mock.calls[1][0]).toMatchObject({ runAt: "2099-01-10T09:00", status: "active" });
+  });
 
-    // With another kind of schedule, whether it runs is the editor's to say again.
+  // It is off since its run, so a new time alone was saved and never ran.
+  it("turns a one-time automation that is over back on with a new schedule, unless the person clears the box", async () => {
+    const enabled = () => byTestId<HTMLInputElement>("automation-enabled-checkbox")!.checked;
+    await render();
     await choose("Edit");
-    await act(async () => container.querySelector<HTMLInputElement>('input[type="radio"][value="hourly"]')!.click());
+    expect(enabled()).toBe(false);
+    await type("automation-runat-input", "2099-01-10T09:00");
+    expect(enabled()).toBe(true);
     await press("automation-save-button");
-    expect(mocks.update.mock.calls[2][0]).toMatchObject({ scheduleKind: "hourly", status: "paused" });
+    expect(mocks.update.mock.calls[0][0]).toMatchObject({ runAt: "2099-01-10T09:00", status: "active" });
+
+    await choose("Edit");
+    await chooseSchedule("hourly");
+    await press("automation-save-button");
+    expect(mocks.update.mock.calls[1][0]).toMatchObject({ scheduleKind: "hourly", status: "active" });
+
+    // With its old schedule again there is nothing to turn on, and a cleared box stays clear.
+    await choose("Edit");
+    await chooseSchedule("hourly");
+    await chooseSchedule("once");
+    expect(enabled()).toBe(false);
+    await type("automation-runat-input", "2099-01-10T09:00");
+    await press("automation-enabled-checkbox");
+    await type("automation-runat-input", "2099-01-10T10:00");
+    expect(enabled()).toBe(false);
+    await press("automation-save-button");
+    expect(mocks.update.mock.calls[2][0]).toMatchObject({ runAt: "2099-01-10T10:00", status: "paused" });
+  });
+
+  it("leaves one paused that the person paused before its time", async () => {
+    mocks.list.mockResolvedValue([{ ...automation, lastRunAt: null, conversationId: null, runAt: "2099-01-10T09:00:00Z" }]);
+    await render();
+    await choose("Edit");
+    await type("automation-runat-input", "2099-01-11T09:00");
+    expect(byTestId<HTMLInputElement>("automation-enabled-checkbox")?.checked).toBe(false);
+    await press("automation-save-button");
+    expect(mocks.update.mock.calls[0][0]).toMatchObject({ runAt: "2099-01-11T09:00", status: "paused" });
+  });
+
+  // Only a weekly automation has days, so the editor showed none of another.
+  it("starts a weekly schedule on the workdays, and asks for a day when there is none", async () => {
+    await render();
+    await choose("Edit");
+    await chooseSchedule("weekly");
+    const pressed = () => [...container.querySelectorAll<HTMLButtonElement>('fieldset button[aria-pressed="true"]')];
+    expect(pressed().map((button) => button.textContent)).toEqual(["Mo", "Tu", "We", "Th", "Fr"]);
+    for (const day of pressed()) await act(async () => day.click());
+    await press("automation-save-button");
+    expect(mocks.showStatus).toHaveBeenLastCalledWith("Choose at least one day.", "error", 5000);
+    expect(mocks.update).not.toHaveBeenCalled();
   });
 
   // The run pauses its one-time automation when it starts. The open editor
@@ -809,8 +940,17 @@ describe("automation activity and thread navigation", () => {
     expect(mocks.update.mock.calls[0][0]).toMatchObject({ scheduleKind: "hourly", intervalHours: 1 });
   });
 
-  it("says nothing of Instafy AI's prompts to a person whose automations use their own AI", async () => {
-    mocks.requirements.mockResolvedValue({ managedAi: { enabled: true, dailyPromptLimit: 20 }, hasDefaultCredential: true });
+  it.each([
+    ["the person's default connection", () => mocks.requirements.mockResolvedValue(
+      { managedAi: { enabled: true, dailyPromptLimit: 20 }, hasDefaultCredential: true },
+    )],
+    ["a connection chosen for Octo alone", () => mocks.agents.mockResolvedValue(
+      { success: true, agents: [reviewer, { ...octo, credentialId: "credential-a" }] },
+    )],
+    ["Claude Code", () => mocks.agents.mockResolvedValue({ success: true, agents: [{ ...octo, provider: "claude-code" }] })],
+    ["an AI it couldn't read", () => mocks.agents.mockResolvedValue({ success: false, agents: [], error: "Offline" })],
+  ])("says nothing of Instafy AI's prompts when the runs use %s", async (_case, arrange) => {
+    arrange();
     mocks.list.mockResolvedValue([{ ...automation, scheduleKind: "hourly", intervalHours: 1 }]);
     await render();
     await choose("Edit");

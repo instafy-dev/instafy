@@ -6,10 +6,17 @@ import { controllerClient, type ControllerAutomation } from "../../../sdk/instaf
 import type { RunRecord } from "../../../types";
 import { getAutomationLatestRun, getAutomationRunPresentation } from "./automationRunPresentation";
 
-type RunHistory = { status: "loading" | "available" | "denied" | "unavailable"; runs: RunRecord[] };
+type RunHistory = {
+  status: "loading" | "available" | "denied" | "unavailable";
+  runs: RunRecord[];
+  /** The last read brought none. These are from the one before. */
+  outdated?: boolean;
+};
 const NO_HISTORY: RunHistory = { status: "unavailable", runs: [] };
 const NO_LIVE_RUNS: Record<string, RunRecord> = {};
-const AutomationRunHistoryContext = createContext<RunHistory & { reading: boolean }>({ ...NO_HISTORY, reading: false });
+const AutomationRunHistoryContext = createContext<RunHistory & { reading: boolean; upToDate: boolean }>({
+  ...NO_HISTORY, reading: false, upToDate: false,
+});
 export const AUTOMATION_RECENT_RUN_LIMIT = 100;
 
 export function automationRunHistoryKey(userId: string | null, projectId: string | null) {
@@ -47,7 +54,7 @@ export function AutomationRunHistoryProvider({ projectId, userId, automations, c
       // that response nor a bounded recent page proves an automation never ran,
       // and it doesn't take back the runs an earlier read was allowed to see.
       const before = client.getQueryData<RunHistory>(queryKey);
-      return before?.status === "available" ? before : NO_HISTORY;
+      return before?.status === "available" ? { ...before, outdated: true } : NO_HISTORY;
     },
   });
   const snapshot = history.data;
@@ -90,12 +97,16 @@ export function AutomationRunHistoryProvider({ projectId, userId, automations, c
     };
   }, [hasRun, history.isError, projectId, runs, snapshot]);
   const reading = history.isFetching;
-  const context = useMemo(() => ({ ...value, reading }), [reading, value]);
+  const upToDate = !reading && !history.isError && snapshot?.status === "available" && !snapshot.outdated;
+  const context = useMemo(() => ({ ...value, reading, upToDate }), [reading, upToDate, value]);
   return <AutomationRunHistoryContext.Provider value={context}>{children}</AutomationRunHistoryContext.Provider>;
 }
 
-/** The recent runs this account may see, as far as they are loaded, and whether they are being read. */
-export function useAutomationRuns(): { runs: RunRecord[]; reading: boolean } {
+/**
+ * The recent runs this account may see, as far as they are loaded, whether they are being read, and
+ * whether the last read brought them. Without that, a run can be at work that isn't among them.
+ */
+export function useAutomationRuns(): { runs: RunRecord[]; reading: boolean; upToDate: boolean } {
   return useContext(AutomationRunHistoryContext);
 }
 

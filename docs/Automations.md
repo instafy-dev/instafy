@@ -94,19 +94,21 @@ private result conversations remain private.
 
 The list reads itself again while a run is being started, when the next one is due and when you come
 back to the page, so a new run shows up without a reload. Until then its row says **Starting a
-run…**. That can take a minute when a machine has to start first.
+run…**. That can take a minute when a machine has to start first. After three minutes without input
+the list rests, and the next click, key or scroll reads it again.
 
 **Delete** asks first. While a run of the automation works or waits, the dialog offers to stop it
 too. Otherwise that run finishes, and its result appears in the thread. It only ever stops the
 automation's own runs and the agents they started, not what somebody asked in the thread themselves.
-Like **Stop** in the chat, it also pauses a goal set in that thread.
+Like **Stop** in the chat, it also pauses a goal set in that thread. When the dialog can't learn
+within a few seconds whether a run is in progress, it says so, and you can delete all the same.
 
 The editor takes an interval in whole hours. When a repeat needs at least half of the prompts that
-Instafy AI includes each day, the editor says so.
+Instafy AI includes each day, the editor says so, unless Octo runs on an AI of your own.
 
 A one-time automation that has run can still be renamed or reworded, which doesn't run it again. Once
-its time has passed there is no **Resume**: **Run now** starts it at once, and turning it back on in
-**Edit** asks for a time that hasn't passed yet.
+its time has passed there is no **Resume**: **Run now** starts it at once, and a new time in **Edit**
+turns it back on.
 
 ## Share results with your team
 

@@ -79,6 +79,7 @@ const WEEK_DAYS: Array<{ code: string; label: string; name: string }> = [
   { code: "sa", label: "Sa", name: "Saturday" },
   { code: "su", label: "Su", name: "Sunday" },
 ];
+const WORKDAYS = ["mo", "tu", "we", "th", "fr"];
 
 // The machine an automation runs on (its runtime mode): the editor's
 // "Machine" choice and the automation's row. In automations.rs, auto takes a
@@ -231,7 +232,8 @@ function draftFromAutomation(automation: ControllerAutomation): AutomationDraft 
     scheduleKind: automation.scheduleKind,
     runAtLocal,
     intervalHours: automation.intervalHours ?? 24,
-    byDay: automation.byDay ?? ["mo", "tu", "we", "th", "fr"],
+    // Only a weekly automation has days.
+    byDay: automation.byDay.length > 0 ? automation.byDay : WORKDAYS,
     byHour: automation.byHour ?? 9,
     byMinute: automation.byMinute ?? 0,
     timezone,
@@ -250,7 +252,7 @@ function emptyDraft(): AutomationDraft {
     scheduleKind: "weekly",
     runAtLocal: formatDateTimeLocalInTimeZone(new Date(Date.now() + 60 * 60 * 1000), timezone),
     intervalHours: 24,
-    byDay: ["mo", "tu", "we", "th", "fr"],
+    byDay: WORKDAYS,
     byHour: 9,
     byMinute: 0,
     timezone,
@@ -259,6 +261,19 @@ function emptyDraft(): AutomationDraft {
     silentWhenNothingToReport: false,
     enabled: true,
   };
+}
+
+/** As long as the chat's own Stop waits for its answer (CHAT_RUN_STOP_TIMEOUT_MS). */
+const RUN_STOP_LIMIT_MS = 20_000;
+
+/** Stops the jobs and says whether it did. No answer in time counts as no. */
+function stopRunInTime(conversationId: string, jobIds: string[]): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), RUN_STOP_LIMIT_MS);
+  });
+  return Promise.race([stopConversationJobs(conversationId, jobIds).then(({ ok }) => ok, () => false), late])
+    .finally(() => clearTimeout(timer));
 }
 
 export function AutomationsPanel() {
@@ -361,6 +376,20 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
     setEditorOpen(true);
   };
 
+  // A one-time automation that is over is off, and its old time can't turn it on again. A new
+  // schedule does, so setting one ticks the box. The person can still clear it.
+  const changeSchedule = (change: Partial<Pick<AutomationDraft, "scheduleKind" | "runAtLocal">>) => {
+    const opened = initialDraft.current;
+    const isOver = opened.id !== undefined && opened.scheduleKind === "once" && !opened.enabled &&
+      opened.runAtLocal <= formatDateTimeLocalInTimeZone(new Date(), opened.timezone);
+    const hasOldTime = (edited: AutomationDraft) =>
+      edited.scheduleKind === "once" && edited.runAtLocal === opened.runAtLocal;
+    setDraft((prev) => {
+      const next = { ...prev, ...change };
+      return isOver && hasOldTime(next) !== hasOldTime(prev) ? { ...next, enabled: !hasOldTime(next) } : next;
+    });
+  };
+
   const openThread = (automation: ControllerAutomation) => {
     if (!automation.conversationId) return;
     // Explicit user navigation must supersede the currently routed panel.
@@ -384,6 +413,10 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
     }
     if (draft.scheduleKind === "hourly" && !isWholeHours(draft.intervalHours)) {
       showStatus(INTERVAL_HOURS_ERROR, "error", 5000);
+      return;
+    }
+    if (draft.scheduleKind === "weekly" && draft.byDay.length === 0) {
+      showStatus("Choose at least one day.", "error", 5000);
       return;
     }
     const timezone = draft.timezone.trim() || "UTC";
@@ -504,12 +537,16 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
       if (!await controllerClient.automations.delete({ automationId: automation.id })) {
         throw new Error("Couldn't delete the automation. Try again.");
       }
-      const stopped = jobIds.length === 0 || !automation.conversationId ||
-        await stopConversationJobs(automation.conversationId, jobIds).then(({ ok }) => ok, () => false);
-      await queryClient.invalidateQueries({ queryKey, exact: true });
+      // Its row goes now, however long the stop takes.
+      const refreshed = queryClient.invalidateQueries({ queryKey, exact: true });
+      if (jobIds.length > 0 && automation.conversationId && !await stopRunInTime(automation.conversationId, jobIds)) {
+        // Also on another screen: nothing else there says that the run goes on.
+        showStatus("Automation deleted, but its run is still going. You can stop it in its thread.", "error", 6000);
+        return;
+      }
+      await refreshed;
       if (!mountedRef.current) return;
-      if (stopped) showStatus("Automation deleted.", "success", 2500);
-      else showStatus("Automation deleted, but its run is still going. You can stop it in its thread.", "error", 6000);
+      showStatus("Automation deleted.", "success", 2500);
     } catch (error) {
       if (!mountedRef.current) return;
       const message = error instanceof Error ? error.message : String(error);
@@ -558,12 +595,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
             label="Schedule"
             isDisabled={saving}
             value={draft.scheduleKind}
-            onChange={(value) =>
-              setDraft((prev) => ({
-                ...prev,
-                scheduleKind: value,
-              }))
-            }
+            onChange={(value) => changeSchedule({ scheduleKind: value })}
             options={[
               { value: "once", label: "Once" },
               { value: "weekly", label: "Weekly" },
@@ -595,7 +627,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
               type="datetime-local"
               value={draft.runAtLocal}
               step={1}
-              onChange={(e) => setDraft((prev) => ({ ...prev, runAtLocal: e.target.value }))}
+              onChange={(e) => changeSchedule({ runAtLocal: e.target.value })}
               data-testid="automation-runat-input"
             />
           </Field>

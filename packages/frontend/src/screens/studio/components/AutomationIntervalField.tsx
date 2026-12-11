@@ -1,6 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { Field } from "../../../components/Field";
 import { Input } from "../../../components/Input";
+import { turnEngineAgentAiOf } from "../../../features/turnEngineRegistry";
+import { controllerClient } from "../../../sdk/instafy";
 import { getCredentialRequirements } from "../../../services/runtimeController/credentials";
 
 /** The controller repeats in whole hours: it refuses half an hour and reads 0 as 1. */
@@ -33,9 +35,14 @@ export function AutomationIntervalField({ id, userId, value, onChange }: {
     queryKey: ["automation-daily-prompts", userId],
     staleTime: 5 * 60_000,
     queryFn: async () => {
-      const { managedAi, hasDefaultCredential } = await getCredentialRequirements();
-      // The runs of a person with a default AI connection of their own use that one.
-      return managedAi?.enabled && !hasDefaultCredential ? managedAi.dailyPromptLimit : 0;
+      const [{ managedAi, hasDefaultCredential }, { success, agents }] = await Promise.all([
+        getCredentialRequirements(), controllerClient.agents.list(),
+      ]);
+      // Octo does the runs. They take none of these prompts when it has an AI of its own (a connection,
+      // or a turn engine) or the person has a default connection, and nothing is said while that is unknown.
+      const octo = agents.find(({ handle }) => handle.toLowerCase() === "octo");
+      const ownAi = hasDefaultCredential || octo?.credentialId || turnEngineAgentAiOf(octo?.provider);
+      return success && managedAi?.enabled && !ownAi ? managedAi.dailyPromptLimit : 0;
     },
   }).data ?? 0;
   const hint = describeDailyPrompts(value, dailyPrompts);

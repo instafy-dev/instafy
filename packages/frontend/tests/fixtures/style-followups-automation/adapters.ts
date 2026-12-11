@@ -34,7 +34,7 @@ const finished: ControllerAutomation = {
 let records = [run === "working" ? started : run === "finished" ? finished : automation];
 async function save(request: Partial<ControllerAutomation>) {
   // A field without a value is not sent, and the controller keeps what it has.
-  const input = JSON.parse(JSON.stringify(request)) as Partial<ControllerAutomation>;
+  const input = JSON.parse(JSON.stringify(request, (_, value) => value ?? undefined)) as Partial<ControllerAutomation>;
   window.dispatchEvent(new CustomEvent("review:save", { detail: input }));
   if (mode === "error") throw new Error("Could not save automation. Your changes are still here.");
   if (mode === "pending") await new Promise<void>(resolve => { settleSave = resolve; });
@@ -57,11 +57,12 @@ export const controllerClient = {
     runNow: async () => ({ success: true }),
   },
   runs: {
-    fetch: async () => ({
+    fetch: async () => params.get("history") === "silent" ? new Promise<never>(() => {}) : ({
       runs: !run ? [] : [run === "finished" ? { ...working, status: "success" as const, lastMessage: "Nothing needs attention." } : working],
       notFound: false, unauthorized: false, forbidden: false,
     }),
   },
+  agents: { list: async () => ({ success: true, agents: [] }) },
 };
 export async function stopConversationJobs(conversationId: string, jobIds: readonly string[]) {
   window.dispatchEvent(new CustomEvent("review:stop", { detail: { conversationId, jobIds } }));
