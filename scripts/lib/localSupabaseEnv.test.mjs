@@ -548,6 +548,34 @@ test("the auth email check signs its user up on the local stack only", async (t)
   assert.deepEqual(hosted.asked, []);
 });
 
+test("the live tunnel test signs its users up on the local stack only", (t) => {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-test-live-"));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  const log = path.join(bin, "calls");
+  // Every call answers as the running local stack and keeps the Supabase it was given.
+  fs.writeFileSync(
+    path.join(bin, "pnpm"),
+    `#!/bin/sh\necho "$* supabase=$SUPABASE_URL,$SUPABASE_ANON_KEY,$SUPABASE_SERVICE_ROLE_KEY" >> '${log}'\n${localStatus}\n`,
+    { mode: 0o755 },
+  );
+  const shell = { SUPABASE_URL: "hosted-url", SUPABASE_ANON_KEY: "hosted-anon", SUPABASE_SERVICE_ROLE_KEY: "hosted-service" };
+  const liveTest = (env) => {
+    fs.rmSync(log, { force: true });
+    const run = spawnSync(process.execPath, [scriptPath("test-live.mjs")], {
+      encoding: "utf8",
+      env: { PATH: bin, ...shell, ...env },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    return fs.readFileSync(log, "utf8").split("\n").find((call) => call.startsWith("-C packages/instafy-cli test:live "));
+  };
+  assert.equal(liveTest({}), "-C packages/instafy-cli test:live supabase=status-url,status-anon,status-service");
+  // A remote target is the shell's to name.
+  assert.equal(
+    liveTest({ LIVE_TARGET: "remote" }),
+    "-C packages/instafy-cli test:live supabase=hosted-url,hosted-anon,hosted-service",
+  );
+});
+
 test("a failed provider seed does not print the database URL it used", (t) => {
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-provider-seed-"));
   t.after(() => fs.rmSync(bin, { recursive: true, force: true }));

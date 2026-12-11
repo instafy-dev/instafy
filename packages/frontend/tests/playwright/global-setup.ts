@@ -30,7 +30,7 @@ import {
 } from "./utils/codexPreflightProxy.js";
 import { resolvePlaywrightControllerUrl } from "./utils/controllerUrl.js";
 import { e2eModelFromEnv } from "./utils/e2eModel.js";
-import { isLocalTargetUrl, isStackOnThisComputer } from "./utils/globalTeardownSafety.js";
+import { isLocalTargetUrl, isStackOnThisComputer, maySignUpUsersAt } from "./utils/globalTeardownSafety.js";
 import {
   ownedProjectIdsSql,
   ownedProjectLookup,
@@ -1567,6 +1567,12 @@ async function ensureTestUserDefaultCodexCredential(
 }
 
 export default async function globalSetup() {
+  if (!maySignUpUsersAt(SUPABASE_URL, process.env)) {
+    throw new Error(
+      "VITE_SUPABASE_URL or SUPABASE_URL names a Supabase that is not known to be on this computer, and the setup signs the suite's users up there and changes them. " +
+        "To test the local stack, unset both and SUPABASE_PROJECT_URL, which `pnpm test:e2e` copies into them. To test that project on purpose, set PLAYWRIGHT_ALLOW_HOSTED_SUPABASE=1.",
+    );
+  }
   process.env.PLAYWRIGHT_CONTROLLER_REUSED = "0";
   process.env.PLAYWRIGHT_STACK_MODE = USE_EXTERNAL_PLAYWRIGHT_TARGET ? "external" : "controller";
   process.env.PLAYWRIGHT_USE_EXISTING_STACK = "1";

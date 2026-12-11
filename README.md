@@ -124,7 +124,7 @@ To apply the same migrations to your own isolated, non-production hosted project
 ```bash
 npx supabase link --project-ref <ref>
 pnpm dev:supabase:release
-pnpm test:e2e            # proves the chat + filesystem loop against it
+PLAYWRIGHT_ALLOW_HOSTED_SUPABASE=1 pnpm test:e2e   # proves the chat + filesystem loop against it
 ```
 
 If that project needs hosted secrets, set them from an env file you keep outside the repository

@@ -222,9 +222,9 @@ Instafy Studio now always targets a real Supabase instance (hosted or local). Co
 3. Start the app with `pnpm dev` — the Studio will talk to the hosted project.
 4. Run Playwright against the hosted stack:
    ```bash
-   pnpm test:e2e
+   PLAYWRIGHT_ALLOW_HOSTED_SUPABASE=1 pnpm test:e2e
    ```
-   The helper expects `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` to be present in the environment when it runs.
+   The helper expects `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` to be present in the environment when it runs. Its setup signs the suite's users up, so without `PLAYWRIGHT_ALLOW_HOSTED_SUPABASE=1` it refuses a Supabase that is not on this computer.
 
 ### 4.2 Self-hosted Supabase (Docker)
 

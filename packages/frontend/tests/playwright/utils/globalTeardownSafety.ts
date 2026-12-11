@@ -35,6 +35,15 @@ export function isStackOnThisComputer(supabaseUrl: string, controllerUrl: string
 }
 
 /**
+ * Whether the setup may sign the suite's users up at `supabaseUrl` and change them: on a
+ * Supabase on this computer, or on another one that PLAYWRIGHT_ALLOW_HOSTED_SUPABASE=1 asks for
+ * (an external target sets it).
+ */
+export function maySignUpUsersAt(supabaseUrl: string, env: PlaywrightEnvironment): boolean {
+  return isLocalTargetUrl(supabaseUrl) || (env.PLAYWRIGHT_ALLOW_HOSTED_SUPABASE ?? "").trim() === "1";
+}
+
+/**
  * The shared touched-project log belongs to the local Playwright stack. An
  * external run can inherit stale project ids from another run, so generic
  * teardown must never use that file to mutate a hosted database.

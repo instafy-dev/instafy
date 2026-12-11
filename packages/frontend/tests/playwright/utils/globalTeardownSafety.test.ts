@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { stopHostedRuntimes } from "../global-teardown.js";
 import {
   isStackOnThisComputer,
+  maySignUpUsersAt,
   runGenericTunnelGrantCleanup,
   shouldSkipGenericTunnelGrantCleanup,
 } from "./globalTeardownSafety.js";
@@ -64,6 +65,13 @@ describe("the stack the setup and teardown may change", () => {
     expect(isStackOnThisComputer("http://127.0.0.1:54321", "https://controller.example.com")).toBe(false);
     expect(isStackOnThisComputer("http://127.0.0.1.example.com:54321", "http://127.0.0.1:8788")).toBe(false);
     expect(isStackOnThisComputer("", "http://127.0.0.1:8788")).toBe(false);
+  });
+
+  it("signs the suite's users up on another Supabase only when PLAYWRIGHT_ALLOW_HOSTED_SUPABASE=1 asks for it", () => {
+    expect(maySignUpUsersAt("http://127.0.0.1:54321", {})).toBe(true);
+    expect(maySignUpUsersAt("https://example.supabase.co", {})).toBe(false);
+    expect(maySignUpUsersAt("https://example.supabase.co", { PLAYWRIGHT_ALLOW_HOSTED_SUPABASE: "0" })).toBe(false);
+    expect(maySignUpUsersAt("https://example.supabase.co", { PLAYWRIGHT_ALLOW_HOSTED_SUPABASE: " 1 " })).toBe(true);
   });
 
   it("stops the suite's hosted runtimes only through a stack on this computer", async () => {
