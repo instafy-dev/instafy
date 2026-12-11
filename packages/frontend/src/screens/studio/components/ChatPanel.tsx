@@ -247,7 +247,6 @@ import {
   type OpenAgentProfileDetail,
 } from "./agentProfileOpen";
 import { emitAiConfigChanged } from "./aiConfigEvents";
-import { formatProxyUpstreamErrorSummary } from "./proxyError";
 import { useCredentialsConnectFlow } from "./useCredentialsConnectFlow";
 import { useChatAgentRoster } from "./useChatAgentRoster";
 import { useChatConversationInviteState } from "./useChatConversationInviteState";
@@ -510,56 +509,6 @@ type ChatPanelJobThread = {
   conversationId: string;
   jobId: string;
 };
-
-function formatCredentialConnectionFailure(raw: string | null | undefined): string | null {
-  const normalized = typeof raw === "string" ? raw.replace(/\s+/g, " ").trim() : "";
-  if (!normalized) {
-    return null;
-  }
-
-  const proxySummary = formatProxyUpstreamErrorSummary(normalized);
-  if (proxySummary) {
-    return proxySummary;
-  }
-
-  const lowered = normalized.toLowerCase();
-  if (
-    lowered.includes("cloudcode-pa.googleapis.com/") &&
-    (lowered.includes("404") || lowered.includes("requested url <code>/</code>"))
-  ) {
-    return "Gemini endpoint returned 404. Update and restart the backend stack, then retry.";
-  }
-  if (
-    lowered.includes("access_token_scope_insufficient") ||
-    lowered.includes("insufficient authentication scopes")
-  ) {
-    return "This Gemini connection used Google login, which is no longer supported. Replace it with a Gemini API key.";
-  }
-  if (
-    lowered.includes("service_disabled") ||
-    lowered.includes("accessnotconfigured") ||
-    lowered.includes("cloud code private api has not been used")
-  ) {
-    return "Gemini Code Assist API is not enabled for this Google project/account.";
-  }
-  if (lowered.includes("permission_denied") || lowered.includes("insufficientpermissions")) {
-    return "Google account is connected but does not have Gemini Code Assist access.";
-  }
-  if (
-    lowered.includes("usage_limit_reached") ||
-    lowered.includes("rate limit") ||
-    lowered.includes("429")
-  ) {
-    return "Provider rate limit reached. Try again shortly.";
-  }
-
-  const withoutHtml = normalized.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-  const compact = withoutHtml || normalized;
-  const maxChars = 220;
-  return compact.length <= maxChars
-    ? compact
-    : `${compact.slice(0, maxChars - 1).trimEnd()}…`;
-}
 
 function hasVisibleConversationAnchor(messages: ChatMessage[]): boolean {
   return messages.some((message) => {
@@ -4301,7 +4250,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     loadCredentials: refreshCredentials,
     notifyAiConfigChanged: emitAiConfigChanged,
     showStatus,
-    formatCredentialTestFailureMessage: formatCredentialConnectionFailure,
     onOpenAiManager: openAiManager,
     // Connecting from chat ("Connect your own AI", the AI gate) is choosing
     // that AI over Instafy AI. An existing own default keeps its old rules.
