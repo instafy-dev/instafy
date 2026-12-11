@@ -5139,7 +5139,9 @@ fn refused_browser_card(
 /// attempt's own thread with no new search or read, asked only for the card
 /// ([`no_card_retry_prompt`], [`refused_card_retry_options`]). Its words are a true account, so
 /// they are the turn's as they were, and stay shown while the retry runs: the runtime takes only
-/// the retry's card ([`keep_the_first_answer`]). A turn with a card, or one that changed files,
+/// the retry's card ([`keep_the_first_answer`]), also when that card opens by itself or a file
+/// changed while the retry ran, and a message the person sends meanwhile doesn't steer the retry,
+/// whose answer would never show. A turn with a card, or one that changed files,
 /// keeps its answer, and so does one that answers in plain text (`plain_text`: a plain-text
 /// report or write), which no card goes with. A card the retry writes opens a page the reader
 /// didn't read, so it waits for the person's press
@@ -10401,6 +10403,7 @@ impl JobProcessor {
                     &mut retry_codex_run_options,
                     output_provider_conversation_state.as_ref(),
                     first_attempt_searched_or_read,
+                    adds_a_missing_card,
                 );
             }
             let mut retry_prompt_context = prompt_context.clone();
@@ -10826,16 +10829,18 @@ impl JobProcessor {
             // own that the first answer does not describe, so it keeps its own.
             // The retry for a page's missing card was asked for that card alone: the first
             // answer, a true account, is the turn's as it was, with the card when the retry
-            // brings one, and with none, as with no retry, when it doesn't.
+            // brings one, and with none, as with no retry, when it doesn't. A file that changed
+            // while it ran, its own or not, stays among the turn's files and changes nothing of
+            // that: the retry's words never show.
             let card_retry_brought_a_card = adds_a_missing_card
                 && retry_outcome
                     .actions
                     .iter()
                     .any(|action| matches!(action, CodexAction::RequestBrowser(_)));
             let kept_first_attempt_answer = retry_shared_browser_terminal_consent_failure.is_none()
-                && retry_own_files_len == 0
                 && (adds_a_missing_card
-                    || (retry_outcome.actions.is_empty()
+                    || (retry_own_files_len == 0
+                        && retry_outcome.actions.is_empty()
                         && keep_first_attempt_answer(
                             &outcome.summary,
                             first_ran_command,
@@ -10852,7 +10857,7 @@ impl JobProcessor {
                     job_id = %job_id,
                     card_retry = adds_a_missing_card,
                     card_added = card_retry_brought_a_card,
-                    "keeping the first attempt's answer: the retry brought no answer of its own"
+                    "keeping the first attempt's answer: the retry brought no answer of its own, or was asked only for a card"
                 );
                 // The saved provider thread is still the retry's, so the next
                 // turn's history ends with the retry's reply while the person
@@ -11588,7 +11593,12 @@ impl JobProcessor {
                     streaming_active = streaming_active && progress.status.load(Ordering::SeqCst);
                 }
             }
-            post_only_the_card(job, &mut retry_outcome);
+            // The first answer a card retry keeps was written with no card, so none of its words
+            // promise what a card's browser hasn't done: they stay above the card, also one that
+            // Studio opens by itself. Cleared, a true account the person had read went with them.
+            if !(kept_first_attempt_answer && adds_a_missing_card) {
+                post_only_the_card(job, &mut retry_outcome);
+            }
             if retry_hands_the_message_to_the_building_turn {
                 // An empty reply is no reply: the building turn answers.
                 retry_outcome.summary.clear();
@@ -16569,13 +16579,20 @@ fn refused_card_retry_message(broken: &[&str]) -> &'static str {
 /// one found nothing the first hadn't. An attempt that looked nothing up is told to find the page
 /// first. A page whose address would be a guess, such as a shop's search page, is named by its
 /// site's home page, where the browser goes on from that site's own links and search box. No rule
-/// known names both. Its words are the first answer's, but for a sentence that hands a page to the
-/// browser or queues it, which was written for the card that was refused; each page it didn't
-/// read goes by its own title, and an address refused as not given, which was never opened, is
-/// "not opened". Told to say in a few plain words what it couldn't read, with its link, and never
-/// how the reader was stopped, retries rewrote true answers: three shops' search addresses refused
-/// as not given became "The search pages weren't readable", a home page's link read "[not
-/// read](…)", and two reviews' links both carried one review's title (a local test, Nov 25).
+/// known names both. After an attempt that searched or read, it keeps what the first answer said
+/// it found and couldn't read, with its links. After one that looked nothing up, every word of
+/// that answer was written for the refused card ("I can check the general return policy and the
+/// order-specific options on the shop's official site. If the order page needs sign-in, you'll
+/// sign in yourself.", a local test, Nov 25), so the retry answers from what its own read finds.
+/// Neither writes a sentence about a check still to come, or a page given to the browser, opened
+/// in it or queued, which is what such words were: told only to leave out a sentence that hands a
+/// page over or queues it, a retry would keep a promise to check ("I'll check the shop's official
+/// return policy.", Nov 22), which is no hand-over. Each page it didn't read goes by its own
+/// title, and an address refused as not given, which was never opened, is "not opened". Told to
+/// say in a few plain words what it couldn't read, with its link, and never how the reader was
+/// stopped, retries rewrote true answers: three shops' search addresses refused as not given
+/// became "The search pages weren't readable", a home page's link read "[not read](…)", and two
+/// reviews' links both carried one review's title (a local test, Nov 25).
 fn refused_card_retry_prompt(prompt: &str, broken: &[&str], searched_or_read: bool) -> String {
     let unknown = broken.is_empty();
     let mut rules = String::new();
@@ -16592,7 +16609,7 @@ fn refused_card_retry_prompt(prompt: &str, broken: &[&str], searched_or_read: bo
     let (fix, found) = if searched_or_read {
         (
             "Fix only the card:",
-            "\n- This turn's searches and reads are done: do not search or read any page again. Write the card from what they found, or answer from the pages you read with no card.",
+            "\n- This turn's searches and reads are done: do not search or read any page again. Write the card from what they found, or answer from the pages you read with no card.\n- Keep what your previous answer said it found and couldn't read, with its links.",
         )
     } else {
         (
@@ -16603,7 +16620,7 @@ fn refused_card_retry_prompt(prompt: &str, broken: &[&str], searched_or_read: bo
     format!(
         "{prompt}\n\nIMPORTANT RETRY REQUIREMENT:\n\
         - Your previous answer's `request_browser` card was refused for what its task says. {fix}{rules}{found}\n\
-        - Keep your previous answer's words, but leave out any sentence that hands a page to the browser or says it is queued: the card says what happens next.\n\
+        - Write no sentence about a check still to come, or about a page given to the browser, opened in it or queued: the card says what happens next.\n\
         - Name each page you didn't read by its own title, with its link if you were given it: never another page's title, and never \"not read\" as a link's words. An address the reader refused as not given was never opened: call it \"not opened\", never unreadable.\n\
         - Never put the person's details, such as an order number or an e-mail address, in a card. If this card is refused too, only your words show: make them stand alone.\n\
         - Do not send an interim progress/status update as the final assistant message.\n\
@@ -16652,11 +16669,17 @@ fn no_card_retry_prompt(prompt: &str, searched_or_read: bool) -> String {
 /// which held none of it, and ran the lookup again. After an attempt that looked nothing up it
 /// keeps them, to find the page its card names. A lane that keeps no thread starts its retry
 /// afresh, as any retry does, with what an Instafy AI turn's searches found in its prompt
-/// ([`findings_for_a_fresh_retry`]).
+/// ([`findings_for_a_fresh_retry`]). The retry that adds a page's missing card
+/// (`posts_only_its_card`, [`no_card_for_a_page_it_couldnt_read`]) takes no message the person
+/// sends while it runs: only its card is posted ([`keep_the_first_answer`]), so its answer to such
+/// a message would be taken and lost, as with the finding-lines pass
+/// ([`finding_lines_pass_options`]). Refused, the message stays the person's to send. The retry
+/// after a refused card takes one, as the turn's own run does: its words are posted.
 fn refused_card_retry_options(
     retry: &mut CodexRunOptions,
     first_attempt_thread: Option<&JsonValue>,
     searched_or_read: bool,
+    posts_only_its_card: bool,
 ) {
     if retry.persist_conversation_thread
         && let Some(thread) = first_attempt_thread
@@ -16668,6 +16691,9 @@ fn refused_card_retry_options(
         retry.disable_native_web_search = true;
         retry.disable_shell_tool = true;
         retry.disable_local_browser = true;
+    }
+    if posts_only_its_card {
+        retry.active_turn_input = None;
     }
 }
 
@@ -17330,7 +17356,8 @@ fn nothing_from_a_failed_retry(first_attempt: &CodexRunOutput) -> CodexRunOutput
 /// directly" into what that press room "has", linking the page its reader was refused, and a review
 /// question's retry dropped a paragraph that linked five reviews and an offer to read the pages
 /// the person shares (a local test, Nov 25). The first answer had no card, or it would not have
-/// been asked for one.
+/// been asked for one. A file that changed while the retry ran stays among the turn's files
+/// (`files`): it is in the folder either way.
 fn keep_the_first_answer(
     first: &CodexOutcome,
     retry: &mut CodexOutcome,
@@ -33664,7 +33691,8 @@ mod tests {
         let fix_only_the_card = [
             "card was refused for what its task says. Fix only the card:",
             "This turn's searches and reads are done: do not search or read any page again. Write the card from what they found, or answer from the pages you read with no card.",
-            REFUSED_CARD_RETRY_KEEPS_THE_WORDS,
+            REFUSED_CARD_RETRY_KEEPS_WHAT_IT_FOUND,
+            REFUSED_CARD_RETRY_SAYS_NO_CHECK_TO_COME,
             REFUSED_CARD_RETRY_NAMES_EACH_PAGE,
             "in a card. If this card is refused too, only your words show: make them stand alone.\n",
         ];
@@ -33737,23 +33765,32 @@ mod tests {
         );
     }
 
-    /// What the retry after a refused card says of its words: the first answer's, but for a
-    /// sentence that hands a page over or queues it.
-    const REFUSED_CARD_RETRY_KEEPS_THE_WORDS: &str = "- Keep your previous answer's words, but leave out any sentence that hands a page to the browser or says it is queued: the card says what happens next.\n";
+    /// What the retry after a refused card keeps of the first answer, after an attempt that
+    /// searched or read: what that answer said it found and couldn't read, with its links.
+    const REFUSED_CARD_RETRY_KEEPS_WHAT_IT_FOUND: &str =
+        "\n- Keep what your previous answer said it found and couldn't read, with its links.\n";
+    /// What it never writes, after any attempt: what a refused card's words were written for.
+    const REFUSED_CARD_RETRY_SAYS_NO_CHECK_TO_COME: &str = "- Write no sentence about a check still to come, or about a page given to the browser, opened in it or queued: the card says what happens next.\n";
     /// And of the pages it didn't read: each by its own title, and one never opened "not opened".
     const REFUSED_CARD_RETRY_NAMES_EACH_PAGE: &str = "- Name each page you didn't read by its own title, with its link if you were given it: never another page's title, and never \"not read\" as a link's words. An address the reader refused as not given was never opened: call it \"not opened\", never unreadable.\n";
 
-    /// The retry after a refused card keeps the first answer's words but for a sentence that
-    /// hands a page over or queues it, names each page it didn't read by that page's own title,
-    /// never "not read" as a link's words, and calls an address refused as not given, which was
-    /// never opened, "not opened", never unreadable. Told to say in a few plain words what it
-    /// couldn't read, with its link, and never how the reader was stopped, retries rewrote true
-    /// first answers: three shops' search addresses refused as not given became "The search
-    /// pages weren't readable", a home page's link read "[not read](…)", and two reviews' links
-    /// both carried one review's title (a local test, Nov 25). Whether it looked anything up or
-    /// not, it is told the same.
+    /// After an attempt that searched or read, the retry after a refused card keeps what the
+    /// first answer said it found and couldn't read, with its links; after one that looked nothing
+    /// up, it answers from what its own read finds, as every word of that answer was written for
+    /// the refused card ("I can check the general return policy and the order-specific options on
+    /// the shop's official site. If the order page needs sign-in, you'll sign in yourself.", a
+    /// local test, Nov 25). Neither writes a sentence about a check still to come or a page given
+    /// to the browser, opened in it or queued: such words were the refused card's, and a promise
+    /// to check isn't a hand-over ("I'll check the shop's official return policy.", Nov 22). Each
+    /// page it didn't read goes by that page's own title, never "not read" as a link's words, and
+    /// an address refused as not given, which was never opened, is "not opened", never
+    /// unreadable. Told to say in a few plain words what it couldn't read, with its link, and
+    /// never how the reader was stopped, retries rewrote true first answers: three shops' search
+    /// addresses refused as not given became "The search pages weren't readable", a home page's
+    /// link read "[not read](…)", and two reviews' links both carried one review's title (a local
+    /// test, Nov 25).
     #[test]
-    fn a_refused_cards_retry_keeps_the_first_words_and_names_each_unread_page_by_its_title() {
+    fn a_refused_cards_retry_keeps_what_was_found_and_names_each_unread_page_by_its_title() {
         let request = "Latest user request: the cheapest price at the three shops";
         for searched_or_read in [true, false] {
             for broken in [
@@ -33762,18 +33799,27 @@ mod tests {
                 Vec::new(),
             ] {
                 let retry = refused_card_retry_prompt(request, &broken, searched_or_read);
+                assert_eq!(
+                    retry
+                        .matches(REFUSED_CARD_RETRY_KEEPS_WHAT_IT_FOUND)
+                        .count(),
+                    usize::from(searched_or_read),
+                    "{searched_or_read}\n{retry}"
+                );
                 for words in [
-                    REFUSED_CARD_RETRY_KEEPS_THE_WORDS,
+                    REFUSED_CARD_RETRY_SAYS_NO_CHECK_TO_COME,
                     REFUSED_CARD_RETRY_NAMES_EACH_PAGE,
                 ] {
                     assert_eq!(retry.matches(words).count(), 1, "{words}\n{retry}");
                 }
                 // Nothing asks for words of its own about what it couldn't read, or reads as
-                // leave to drop a true "couldn't read" as how the reader was stopped.
+                // leave to drop a true "couldn't read" as how the reader was stopped, and nothing
+                // keeps a promise to check that isn't a hand-over.
                 let requirement = &retry[request.len()..];
                 for gone in [
                     "Say in a few plain words what you couldn't read",
                     "how the reader was stopped",
+                    "Keep your previous answer's words",
                 ] {
                     assert!(!requirement.contains(gone), "{gone}\n{retry}");
                 }
@@ -33869,7 +33915,9 @@ mod tests {
         assert_eq!(kind(&job, &no_card, &[], false), None);
 
         // The retry: "Working…", the first answer's words kept as it begins, only the card asked
-        // for, never "queued", and no new search or read after the attempt's read, with search on.
+        // for, and no new search or read after the attempt's read, with search on. Its words are
+        // never posted, so nothing asks it for any: a hand-over or "queued" line the first answer
+        // wrote itself stays as written, as with no retry (the research skill's Stops rule it out).
         let reason =
             codex_fallback_retry_reason(CodexFallbackSummaryKind::NoCardForAPageItCouldntRead);
         assert_eq!(reason, "no_card_for_a_page_it_couldnt_read");
@@ -33926,7 +33974,7 @@ mod tests {
         };
         assert!(attempt_searched_or_read(&first, &robots));
         let mut options = first.clone();
-        refused_card_retry_options(&mut options, None, true);
+        refused_card_retry_options(&mut options, None, true, true);
         assert!(
             options.disable_native_web_search
                 && options.disable_shell_tool
@@ -34058,6 +34106,32 @@ mod tests {
         }
     }
 
+    /// A message the person sends while the retry that adds a page's missing card runs never
+    /// steers it: only that retry's card is posted ([`keep_the_first_answer`]), so its answer to
+    /// the message would be taken and lost, as with the finding-lines pass. Refused, the message
+    /// stays the person's to send. The retry after a refused card, whose words are posted, still
+    /// takes one, whatever its first attempt looked up.
+    #[test]
+    fn a_message_sent_while_the_card_only_retry_runs_never_steers_it() {
+        let (_sender, receiver, _cancellation) =
+            crate::active_turn_input::active_turn_input_channel(1);
+        let first = CodexRunOptions {
+            active_turn_input: Some(receiver),
+            persist_conversation_thread: true,
+            ..Default::default()
+        };
+        let thread = json!({"defaultThreadId": "019a0000-0000-7000-8000-0000000000c2"});
+        for searched_or_read in [true, false] {
+            let mut card_only = first.clone();
+            refused_card_retry_options(&mut card_only, Some(&thread), searched_or_read, true);
+            assert!(card_only.active_turn_input.is_none(), "{searched_or_read}");
+            assert_eq!(card_only.provider_conversation_state, Some(thread.clone()));
+            let mut refused = first.clone();
+            refused_card_retry_options(&mut refused, Some(&thread), searched_or_read, false);
+            assert!(refused.active_turn_input.is_some(), "{searched_or_read}");
+        }
+    }
+
     /// The retry after a refused card runs on the first attempt's own thread, which holds what
     /// that attempt searched and read and the answer whose card was refused, with no web search
     /// of the AI's own and no shell for `instafy web read` or `instafy web search`: it adds no
@@ -34098,7 +34172,7 @@ mod tests {
 
         assert!(attempt_searched_or_read(&first, &read));
         let mut retry = first.clone();
-        refused_card_retry_options(&mut retry, Some(&first_thread), true);
+        refused_card_retry_options(&mut retry, Some(&first_thread), true, false);
         let (retry, prompt) = recovery_retry(&first, retry, None, "The request.".into(), &read);
         assert!(
             retry.resumes_provider_thread(),
@@ -34122,7 +34196,7 @@ mod tests {
         let mut unkept = first.clone();
         unkept.persist_conversation_thread = false;
         let mut retry = unkept.clone();
-        refused_card_retry_options(&mut retry, Some(&first_thread), true);
+        refused_card_retry_options(&mut retry, Some(&first_thread), true, false);
         let (retry, prompt) = recovery_retry(&unkept, retry, None, "The request.".into(), &read);
         assert!(!retry.resumes_provider_thread());
         assert_eq!(retry.provider_conversation_state, None);
@@ -34201,7 +34275,7 @@ mod tests {
             "defaultRolloutPath": rollout.display().to_string(),
         });
         let mut retry = first.clone();
-        refused_card_retry_options(&mut retry, Some(&first_thread), false);
+        refused_card_retry_options(&mut retry, Some(&first_thread), false, false);
         let (retry, prompt) = recovery_retry(&first, retry, None, "The request.".into(), &[]);
         assert!(
             retry.resumes_provider_thread(),
