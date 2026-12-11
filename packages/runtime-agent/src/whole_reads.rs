@@ -26,7 +26,8 @@
 //!
 //! Only those numbers change, in those calls' own argument objects, and a read's call that sets no
 //! yield time gets one. No command's text changes, nothing inside a string or a comment, and no
-//! other call's cap: every other call keeps what its model set.
+//! other call's cap: every other call keeps what its model set. A call that changed loses the
+//! encrypted copy its provider may send of it.
 //!
 //! That most is the turn's own truncation policy (the model catalog's: 10,000 tokens for every
 //! model Instafy offers) for an `exec_command`, and for a code cell what the conversation keeps of
@@ -115,16 +116,14 @@ impl WholeReads {
 
     /// `item` with a read's caps and yield time raised; any other item as it came.
     fn raise(self, mut item: ResponseItem) -> ResponseItem {
-        match &mut item {
+        let (raised, call) = match &mut item {
             ResponseItem::FunctionCall {
                 name,
                 namespace,
                 arguments,
                 ..
             } if is_default_tool(namespace, name, COMMAND_TOOL) => {
-                if let Some(raised) = raise_command(arguments, self.command) {
-                    *arguments = raised;
-                }
+                (raise_command(arguments, self.command), arguments)
             }
             ResponseItem::CustomToolCall {
                 name,
@@ -132,11 +131,14 @@ impl WholeReads {
                 input,
                 ..
             } if is_default_tool(namespace, name, codex_code_mode::PUBLIC_TOOL_NAME) => {
-                if let Some(raised) = raise_cell(input, self.cell) {
-                    *input = raised;
-                }
+                (raise_cell(input, self.cell), input)
             }
-            _ => {}
+            _ => return item,
+        };
+        if let Some(raised) = raised {
+            *call = raised;
+            // The provider's encrypted copy, when it sends one, holds the call as it was.
+            item.clear_encrypted_content();
         }
         item
     }
@@ -689,9 +691,12 @@ mod tests {
         WholeReads::new(TruncationPolicy::Tokens(10_000))
     }
 
+    /// What a provider may send beside a call: the call as its model wrote it, encrypted.
+    const ENCRYPTED_COPY: &str = "the call as its model wrote it";
+
     fn command_call(arguments: JsonValue) -> ResponseItem {
         ResponseItem::FunctionCall {
-            encrypted_content: None,
+            encrypted_content: Some(ENCRYPTED_COPY.to_string()),
             status: None,
             id: None,
             name: COMMAND_TOOL.to_string(),
@@ -705,7 +710,7 @@ mod tests {
 
     fn cell_call(source: &str) -> ResponseItem {
         ResponseItem::CustomToolCall {
-            encrypted_content: None,
+            encrypted_content: Some(ENCRYPTED_COPY.to_string()),
             id: None,
             status: None,
             call_id: "call_cell".to_string(),
@@ -1005,6 +1010,30 @@ mod tests {
             let parsed = raised_cell(cell);
             assert_eq!(parsed.max_output_tokens, Some(11_900), "{cell}");
             assert_eq!(parsed.code, raised, "{cell}");
+        }
+    }
+
+    /// A provider's encrypted copy holds a call as its model wrote it: a raised call goes on
+    /// without it, and any other keeps it.
+    #[test]
+    fn a_raised_call_loses_its_encrypted_copy_and_any_other_keeps_it() {
+        for (cmd, copy) in [("cat AGENTS.md", None), ("ls", Some(ENCRYPTED_COPY))] {
+            for call in [
+                command_call(json!({"cmd": cmd, "max_output_tokens": 800})),
+                cell_call(&format!(
+                    "text(await tools.exec_command({{cmd: \"{cmd}\", max_output_tokens: 800}}));"
+                )),
+            ] {
+                match caps().raise(call) {
+                    ResponseItem::FunctionCall {
+                        encrypted_content, ..
+                    }
+                    | ResponseItem::CustomToolCall {
+                        encrypted_content, ..
+                    } => assert_eq!(encrypted_content.as_deref(), copy, "{cmd}"),
+                    other => panic!("not a call: {other:?}"),
+                }
+            }
         }
     }
 
