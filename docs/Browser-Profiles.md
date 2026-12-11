@@ -73,7 +73,10 @@ starts a card by itself only:
   not parse;
 - once the tab is visible, once per card, at most one start that opens the browser per
   conversation in ten minutes, and never after the person closed, paused or stopped the
-  browser there. A card that continues in Instafy's browser while it is already open on
+  browser there. The person's own message that the routing step sent straight to the
+  browser does not wait for the tab to be visible: they just sent it from that tab, and,
+  as with any reply, its browser part goes on while they look elsewhere (a site's Ask
+  Octo still waits). A card that continues in Instafy's browser while it is already open on
   the conversation's machine opens nothing, so the ten-minute window does not hold it;
   every other check, and every check before the task goes out, still applies;
 - when no one else is using the browser and the composer holds no draft. The layout

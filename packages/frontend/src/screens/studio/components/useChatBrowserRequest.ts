@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   isRunFailurePromptFromThisClient,
   isRunFailureRecentForAutoRetry,
+  promptMetadataRecords,
 } from "../../../conversations/runFailurePresentation";
 import { findPromptSentFromThisPageForRun } from "../../../conversations/sentPromptRegistry";
 import type { ChatMessage } from "../types";
@@ -260,6 +261,16 @@ function isDocumentVisible() {
   return typeof document === "undefined" || document.visibilityState !== "hidden";
 }
 
+/**
+ * Whether the prompt that started a run is in the person's own words: not a
+ * site's Ask Octo, whose words and timing the page chose (`siteIntent`), nor
+ * an answer the controller wrote from Octo's question (`userInputRequestId`).
+ */
+function sentInPersonsOwnWords(metadata: unknown): boolean {
+  return !promptMetadataRecords(metadata).some((record) =>
+    record["siteIntent"] !== undefined || record["userInputRequestId"] !== undefined);
+}
+
 function sameCardState(a: BrowserRequestCardState | undefined, b: BrowserRequestCardState): boolean {
   if (!a || a.kind !== b.kind) return false;
   if (a.kind === "opening" && b.kind === "opening") return a.note === b.note;
@@ -344,7 +355,9 @@ function autoStartStillApplies(current: Options, key: string): boolean {
  * - for an address the person could have seen ({@link browserAutoStartAddressesSeen}),
  *   and never for a page Octo's own reader couldn't read in that turn
  *   (`waitsForThePerson`), whoever gave its address;
- * - once that run is finished, and once the tab is visible;
+ * - once that run is finished, and once the tab is visible, apart from the
+ *   person's own message the routing step sent straight to the browser,
+ *   which goes on with the tab hidden too (not a site's Ask Octo);
  * - once per card on this page, at most one start that opens the browser per
  *   conversation in ten minutes (a card that continues in Instafy's browser
  *   while it is open on the conversation's machine opens nothing, so the
@@ -786,8 +799,11 @@ export function useChatBrowserRequest(options: Options) {
     // Nor for a card a hand-back turn sent: one automatic hop only, so the
     // card stays a button for the person to press.
     if (browserHandBackOfPromptMetadata(sent.metadata)) return DECIDED;
-    // Wait for the person to see this tab.
-    if (!visible) return DECIDED;
+    // A card a building turn sent waits for the person to see this tab. The
+    // person's own message that the routing step sent straight to the browser
+    // goes on with the tab hidden too, as a direct turn does: they just sent
+    // it from this tab. A site's Ask Octo still waits.
+    if (!visible && !(request.routed && sentInPersonsOwnWords(sent.metadata))) return DECIDED;
     // And for that run to finish. A message Octo sent straight to the browser
     // is decided now all the same, with nothing done yet: when Studio would
     // open it, it reads as the turn's line from the moment it lands, not as

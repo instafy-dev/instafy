@@ -10,13 +10,23 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { requestOriginAccessTokenMock } = vi.hoisted(() => ({ requestOriginAccessTokenMock: vi.fn() }));
+vi.mock("../../../../services/runtimeController/origins", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../services/runtimeController/origins")>()),
+  requestOriginAccessToken: requestOriginAccessTokenMock,
+}));
+
 import {
   forgetPromptsSentFromThisPageForTests,
   recordRunsStartedByPromptSentFromThisPage,
   rememberPromptSentFromThisPage,
 } from "../../../../conversations/sentPromptRegistry";
 import type { ControllerRuntimeStatusEntry } from "../../../../services/runtimeController";
-import type { SharedBrowserHostSnapshot } from "../../../../services/runtimeController/browserSession";
+import {
+  openRuntimeBrowserSessionPage,
+  type SharedBrowserHostSnapshot,
+} from "../../../../services/runtimeController/browserSession";
 import type { RunRecord } from "../../../../types";
 import type { ChatMessage } from "../../types";
 import { browserAutoStartPlan, forgetBrowserAutoStartsForTests, type BrowserAutoStartPlan } from "../browserAutoStart";
@@ -103,22 +113,35 @@ describe("a browser card in a chat whose Browser view is never opened", () => {
   let props: HarnessProps;
   let snapshot: SharedBrowserHostSnapshot;
   let reading: SharedBrowserHostReading | null;
+  let visibility: DocumentVisibilityState;
 
   async function render() {
     await act(async () => root.render(<Harness {...props} auto={{ ...props.auto }} />));
   }
   async function advance(ms: number) { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); }
 
-  /** The person's prompt from this page, and the card its finished run sent. */
-  function cardArrives() {
+  /**
+   * The person's prompt from this page, and the card its finished run sent:
+   * `routed`, the routing step sent the message straight to the browser.
+   */
+  function cardArrives({ routed = false }: { routed?: boolean } = {}) {
     const prompt = { id: "prompt-job-1", metadata: { clientMessageId: "client-job-1", client: { sessionId: "session-1", userId: "user-1" } } };
     rememberPromptSentFromThisPage(prompt);
     recordRunsStartedByPromptSentFromThisPage({ metadata: { clientMessageId: "client-job-1" } }, ["run-job-1", "job-1"]);
     props.messages = [
       { id: prompt.id, role: "user", authorId: "user-1", content: TASK, timestamp: Date.now(), metadata: prompt.metadata },
       { id: "card-job-1", role: "assistant", content: "Continue this task in Instafy's browser.", timestamp: Date.now(),
-        metadata: { messageType: "action_request", jobId: "job-1", details: { browserRequest: { task: TASK, location: "auto" } } } },
+        metadata: { messageType: "action_request", jobId: "job-1",
+          details: { browserRequest: { task: TASK, location: "auto", ...(routed ? { routed: true } : {}) } } } },
     ];
+  }
+  /** Renders on, a tenth of a second at a time, until the card's turn goes out or `untilMs` passes; how long it took. */
+  async function runUntilSent(untilMs = 10_000): Promise<number> {
+    let waited = 0;
+    for (; waited < untilMs && props.sent.length === 0; waited += 100) {
+      await render(); await advance(100);
+    }
+    return waited;
   }
 
   beforeEach(() => {
@@ -128,7 +151,8 @@ describe("a browser card in a chat whose Browser view is never opened", () => {
     forgetPromptsSentFromThisPageForTests();
     forgetChatBrowserTabsForTests();
     chatTabNow = null;
-    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    visibility = "visible";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
     snapshot = { version: 1, mode: "lazy", state: "ready", generation: "gen-1", failure: null, startedByYou: false,
@@ -168,7 +192,7 @@ describe("a browser card in a chat whose Browser view is never opened", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
-    vi.restoreAllMocks(); vi.useRealTimers();
+    vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
@@ -211,5 +235,87 @@ describe("a browser card in a chat whose Browser view is never opened", () => {
     expect(props.sent).toHaveLength(1);
     expect(props.sent[0]!.tab).toMatchObject({ id: "PAGE-FIRST" });
     expect(props.openPage).not.toHaveBeenCalled();
+  });
+
+  // The person sends a message the routing step sends straight to the
+  // browser, then looks at another tab: its browser part still goes out
+  // within seconds of the routing step's end, as a direct turn would, in a
+  // tab of the chat's own.
+  it("starts the person's own message sent straight to the browser within seconds, with Studio's tab hidden", async () => {
+    visibility = "hidden";
+    await render(); await advance(5_000);
+    cardArrives({ routed: true });
+    await render();
+    expect(await runUntilSent()).toBeLessThanOrEqual(5_000);
+    expect(props.activate).toHaveBeenCalledExactlyOnceWith("shared", { kind: "attach", runtimeId: HOST });
+    expect(props.sent).toHaveLength(1);
+    expect(props.sent[0]!.extras.metadata).toMatchObject({ browserRequestOf: "job:job-1", browserAutoStarted: true });
+    expect(props.sent[0]!.tab).toMatchObject({ id: "PAGE-PORTO", url: "about:blank" });
+    expect(props.onError).not.toHaveBeenCalled();
+  });
+
+  it("leaves a card a building turn sent until Studio's tab is seen", async () => {
+    visibility = "hidden";
+    await render(); await advance(5_000);
+    cardArrives();
+    await render();
+    await runUntilSent();
+    expect(props.activate).not.toHaveBeenCalled();
+    expect(props.sent).toHaveLength(0);
+    visibility = "visible";
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await runUntilSent();
+    expect(props.sent).toHaveLength(1);
+    expect(props.sent[0]!.tab).toMatchObject({ id: "PAGE-PORTO" });
+  });
+
+  // Instafy's browser answers "not running yet, ask again in a second" while
+  // it starts. The chat's tab is asked for once more after that wait, so the
+  // turn goes out; only a second such answer says the tab could not open.
+  describe("when Instafy's browser answers that it is not running yet", () => {
+    let fetchMock: ReturnType<typeof vi.fn>;
+    const notRunningYet = () => new Response(
+      JSON.stringify({ error: "Instafy's browser is not running", code: "browser_host_not_ready" }),
+      { status: 503, headers: { "content-type": "application/json", "retry-after": "1" } },
+    );
+
+    beforeEach(() => {
+      requestOriginAccessTokenMock.mockReset();
+      requestOriginAccessTokenMock.mockResolvedValue({ originId: "origin-space", endpoint: "https://origin.test",
+        mode: "hosted", token: "origin-token", expiresIn: 60, scopes: ["browser.control"] });
+      fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      props.openPage = vi.fn(() => openRuntimeBrowserSessionPage({
+        projectId: "project-1", browserSessionId: "surface-1", preferRuntimeId: HOST,
+      }));
+      visibility = "hidden";
+    });
+
+    it("asks once more for the chat's tab after the wait it names, and the turn goes out there", async () => {
+      fetchMock
+        .mockResolvedValueOnce(notRunningYet())
+        .mockResolvedValueOnce(new Response(JSON.stringify({ id: "PAGE-PORTO" }), { status: 201 }));
+      await render(); await advance(5_000);
+      cardArrives({ routed: true });
+      await render();
+      await runUntilSent();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(props.sent).toHaveLength(1);
+      expect(props.sent[0]!.tab).toMatchObject({ id: "PAGE-PORTO", url: "about:blank" });
+      expect(props.onError).not.toHaveBeenCalled();
+    });
+
+    it("still says the chat's tab could not open, and to try again, when the second answer is the same", async () => {
+      fetchMock.mockImplementation(async () => notRunningYet());
+      await render(); await advance(5_000);
+      cardArrives({ routed: true });
+      await render();
+      for (let waited = 0; waited < 10_000 && !vi.mocked(props.onError).mock.calls.length; waited += 100) {
+        await render(); await advance(100);
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(props.sent).toHaveLength(0);
+      expect(props.onError).toHaveBeenCalledExactlyOnceWith("Instafy's browser could not open a tab for this chat. Try again.");
+    });
   });
 });

@@ -46,6 +46,8 @@ type UseChatComposerBrowserTargetingOptions = {
   sharedBrowserPagesPollFast?: boolean;
   /** The browser surface is on screen. */
   sharedBrowserSurfaceVisible?: boolean;
+  /** A card is opening the browser by itself: its tabs are read in a hidden page too. */
+  sharedBrowserPagesPollWhileHidden?: boolean;
 };
 
 export function useChatComposerBrowserTargeting({
@@ -66,6 +68,7 @@ export function useChatComposerBrowserTargeting({
   sharedBrowserPagesActive = true,
   sharedBrowserPagesPollFast = true,
   sharedBrowserSurfaceVisible = true,
+  sharedBrowserPagesPollWhileHidden = false,
 }: UseChatComposerBrowserTargetingOptions) {
   const sharedBrowserTargetingEnabled = browserTransport === "shared";
   const [pendingBrowserLaunchMode, setPendingBrowserLaunchMode] = useState<"new_page" | null>(null);
@@ -104,6 +107,7 @@ export function useChatComposerBrowserTargeting({
     pollPages: sharedBrowserPagesActive,
     pollFast: sharedBrowserPagesPollFast,
     surfaceVisible: sharedBrowserSurfaceVisible,
+    pollWhileHidden: sharedBrowserPagesPollWhileHidden,
   });
   // The person picks a tab: whether it is the tab on screen now (a browser
   // someone else drives refuses the pick, and says so).

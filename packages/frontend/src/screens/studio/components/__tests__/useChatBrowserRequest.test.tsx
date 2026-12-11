@@ -695,14 +695,57 @@ describe("Studio starting a request_browser card by itself", () => {
       return { ...card(jobId), metadata: { messageType: "action_request", jobId,
         details: { browserRequest: { task: TASK, location: "auto", routed: true } } } };
     }
-    async function routedCardLands() {
+    async function routedCardLands(promptMetadata: Record<string, unknown> = {}) {
       await render();
       await advance(5_000);
-      const prompt = sendPrompt({}, "job-1", TASK);
+      const prompt = sendPrompt(promptMetadata, "job-1", TASK);
       value.messages = [...value.messages, prompt, routedCard()];
       await render();
       await advance(10);
     }
+
+    // The person sent it from this tab a moment ago: like a direct turn, it
+    // goes on while they look at another tab, instead of waiting there with
+    // its button until they come back.
+    it("opens with the tab hidden, once its run has ended", async () => {
+      visibility = "hidden";
+      auto.activeRunIds = new Set(["run-job-1", "job-1"]);
+      await routedCardLands();
+      expect(lastState?.cardStates.get("job:job-1")).toEqual({ kind: "opening", note: null });
+      expect(value.activate).not.toHaveBeenCalled();
+      auto.activeRunIds = new Set();
+      await render();
+      expect(value.activate).toHaveBeenCalledExactlyOnceWith("personal", PERSONAL);
+      await becomeReady();
+      expect(value.continueTask).toHaveBeenCalledExactlyOnceWith("personal", TASK, {
+        display: "Octo opened Instafy's browser for app.example.test",
+        metadata: { browserRequestOf: "job:job-1", browserAutoStarted: true },
+        knownHosts: ["app.example.test"],
+      });
+      expect(lastState?.cardStates.get("job:job-1")).toEqual({ kind: "opened" });
+    });
+
+    // A site's Ask Octo is a message the page wrote and sent: its browser
+    // part still waits for the person to see this tab.
+    it("waits for a hidden tab to be seen for a site's Ask Octo", async () => {
+      visibility = "hidden";
+      await routedCardLands({ siteIntent: { previewId: "preview-1", askId: "ask-1", intent: "check_settings", label: "Check settings" } });
+      await advance(10_000);
+      expect(value.activate).not.toHaveBeenCalled();
+      expect(lastState?.cardStates.get("job:job-1")).toBeUndefined();
+      visibility = "visible";
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      expect(value.activate).toHaveBeenCalledExactlyOnceWith("personal", PERSONAL);
+    });
+
+    it("still never opens with the tab hidden for another tab's prompt", async () => {
+      visibility = "hidden";
+      await render(); await advance(5_000);
+      value.messages = [routedCard()];
+      await render(); await advance(1_000);
+      expect(value.activate).not.toHaveBeenCalled();
+      expect(lastState?.cardStates.get("job:job-1")).toBeUndefined();
+    });
 
     it("reads as opening from the moment it lands, and opens once its run has ended", async () => {
       auto.activeRunIds = new Set(["run-job-1", "job-1"]);
@@ -840,10 +883,15 @@ describe("Studio starting a request_browser card by itself", () => {
     expect(value.activate).not.toHaveBeenCalled();
   });
 
-  it("waits for a hidden tab to be seen", async () => {
+  // Only a card a building turn sent waits for the person to look: the
+  // person's own message the routing step sent straight to the browser goes
+  // on with the tab hidden ("a card the routing step sent", below).
+  it("waits for a hidden tab to be seen for a card a building turn sent", async () => {
     visibility = "hidden";
     await cardArrives();
+    await advance(10_000);
     expect(value.activate).not.toHaveBeenCalled();
+    expect(lastState?.cardStates.get("job:job-1")).toBeUndefined();
     visibility = "visible";
     await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
     expect(value.activate).toHaveBeenCalledExactlyOnceWith("personal", PERSONAL);

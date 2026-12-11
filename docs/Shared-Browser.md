@@ -1009,7 +1009,11 @@ read, so that page would go into this chat's reply and Details):
   sent for (the one tab of a browser that just started), or a new one Studio
   opens with `POST /browser/pages/new` (`browser.control`). That opens
   `about:blank` behind the tab on screen, so whoever watches or drives keeps
-  their page. The browser refuses it while Octo works in it for another task
+  their page. An answer that the browser is not running yet (`503` with
+  `Retry-After`, as while it starts) is asked once more after the seconds it
+  names (at most five); only a second such answer leaves the chat with
+  "Instafy's browser could not open a tab for this chat. Try again." The
+  browser refuses it while Octo works in it for another task
   (a page that appears during one of Octo's steps is closed as a window the
   step opened, and fails the step), when Studio says the browser is busy and
   sends nothing. Once it has 24 tabs, the tab used least recently makes room:
@@ -3679,7 +3683,9 @@ unless the policy is `"covered"`.
   `attachOnly`, so it may start the browser but never the machine, and sends
   the task only once the browser lists that machine's tabs (the turn takes the
   chat's own tab, or a blank one no chat uses, whether the chat's Browser view
-  is on screen or not; the tabs are read every 2.5 seconds meanwhile) and a fresh
+  is on screen or not; the tabs are read every 2.5 seconds meanwhile, also
+  while Studio's tab is hidden, as it may be for the person's own message
+  that the routing step sent straight to the browser) and a fresh
   `GET browser/host` read after the open says `ready` (and, while the Browser
   view is on screen, once its roster has connected). It waits for each of
   these within the two-minute bound, which also ends a read that has not

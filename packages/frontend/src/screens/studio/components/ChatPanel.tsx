@@ -1953,6 +1953,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       presence: sharedBrowserPresence,
     }),
     sharedBrowserSurfaceVisible: browserVisible,
+    // The person's own message sent straight to the browser opens with this
+    // tab hidden too (useChatBrowserRequest), and its turn waits on the tabs.
+    sharedBrowserPagesPollWhileHidden: browserCardOpening,
   });
   // This chat's own tab in Instafy's browser (chatBrowserTab.ts): its browser
   // turns go there, never to a page another chat left on screen.
@@ -5005,6 +5008,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     browserSessionId: sharedBrowserSurfaceSessionId,
     enabled: (browserAutoStartAllowed || sharedBrowserViewOff) && conversationBrowserHostRuntimeId !== null,
     poll: browserAutoWaiting || sharedBrowserViewOff,
+    pollWhileHidden: browserCardOpening,
   });
   // Studio asks the view to attach again by itself (see autoAttachToken),
   // also once when the machine a press gave up on comes up a little later.
