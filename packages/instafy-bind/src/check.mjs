@@ -268,8 +268,9 @@ const UNREAD_WHY = "(?:(?:\\s*[:·(,;]|\\s+[-–—]|\\s+(?:because|due to)\\b).
  *  403)"). */
 export const UNREAD_VALUE = new RegExp(`^\\s*(?:${UNREAD_NOT}${UNREAD_WHY}|${UNREAD_BY}${UNREAD_WHY}`
   + `|robots\\.txt (?:refused|refuses|disallows|blocked|blocks)\\b.*|${UNREAD_SUBJECT}\\s+${UNREAD_HOW}(?:\\s*\\([^)]*\\))?)\\s*[.!]?\\s*$`, "i");
-/** A note that says its fact's page wasn't read: the words anywhere in it. */
-export const UNREAD_NOTE = new RegExp([`\\b${UNREAD_NOT}\\b`, `\\b${UNREAD_BY}`, "\\brobots\\.txt\\b",
+/** A note that says its fact's page wasn't read: the words anywhere in it. Never "not checked", which a note says of
+ *  its value on a page that was read ("The homepage advertises rooms from £55 … Date-specific price not checked."). */
+export const UNREAD_NOTE = new RegExp(["\\bnot (?:yet )?read(?: yet)?\\b", `\\b${UNREAD_BY}`, "\\brobots\\.txt\\b",
   `\\b${UNREAD_SUBJECT}\\s+${UNREAD_HOW}(?![\\w'’-])`, "\\bdid(?: not|n['’]t) answer in time\\b", "\\btimed out\\b"].join("|"), "i");
 /** Does this fact say its page wasn't read: its value, when it has one, else its note (UNREAD_VALUE, UNREAD_NOTE)? Never
  *  a check's record, read by its status, nor a row or a page (an object that holds others): a row whose note said its

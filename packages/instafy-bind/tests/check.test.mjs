@@ -1943,6 +1943,8 @@ test("a value that says its page wasn't read is a note: it counts as none, cites
     { v: "EUR 399", src: "Shop", url: "https://shop.example/a", date: "2026-11-25", viewer: "server fetch", note: "the maker's page did not answer in time; this is the shop's price" },
     { v: "about 3 weeks", est: true, url: "https://maker.example/a", note: "its page could not be read, so this is estimated" },
     { note: "price not found on maker.example's page", ...read },
+    // a note that says its value wasn't checked on a page that was read: the page is still its source
+    { note: "The homepage advertises rooms from £55; this is not a price for 5–7 March. Date-specific price not checked.", ...read },
     // a row or a page, whose own note may say one of its pages didn't answer
     { name: "Tablet A", note: "Its product page did not answer in time", facts: { price: { v: "EUR 399", ...read } } },
     ...["Did not answer requests for comment", "Returns refused after 30 days", "Not readable in direct sun", "Up to 3 weeks", "Refused", "Refused after 30 days",

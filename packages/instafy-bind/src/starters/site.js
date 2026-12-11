@@ -257,7 +257,7 @@
   var UNREAD_WHY = "(?:(?:\\s*[:\u00b7(,;]|\\s+[-\u2013\u2014]|\\s+(?:because|due to)\\b).*)?";
   var UNREAD_VALUE = new RegExp("^\\s*(?:" + UNREAD_NOT + UNREAD_WHY + "|" + UNREAD_BY + UNREAD_WHY +
     "|robots\\.txt (?:refused|refuses|disallows|blocked|blocks)\\b.*|" + UNREAD_SUBJECT + "\\s+" + UNREAD_HOW + "(?:\\s*\\([^)]*\\))?)\\s*[.!]?\\s*$", "i");
-  var UNREAD_NOTE = new RegExp(["\\b" + UNREAD_NOT + "\\b", "\\b" + UNREAD_BY, "\\brobots\\.txt\\b",
+  var UNREAD_NOTE = new RegExp(["\\bnot (?:yet )?read(?: yet)?\\b", "\\b" + UNREAD_BY, "\\brobots\\.txt\\b",
     "\\b" + UNREAD_SUBJECT + "\\s+" + UNREAD_HOW + "(?![\\w'\u2019-])", "\\bdid(?: not|n['\u2019]t) answer in time\\b", "\\btimed out\\b"].join("|"), "i");
   /** A fact whose value, when it has one, else its note, says its page wasn't read (UNREAD_VALUE, UNREAD_NOTE): no
    * value but a note, so it counts as none and is never "checked" or "seen", whatever its source, day or reader say. A
