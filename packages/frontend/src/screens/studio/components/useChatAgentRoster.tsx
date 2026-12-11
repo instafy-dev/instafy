@@ -33,6 +33,7 @@ import {
   resolveObservedAgentIdentity,
 } from "./chatAssistantIdentity";
 import type { QueuedChatSendItem } from "./chatSendQueueStorage";
+import { resolveOwnMachine } from "./agentMachine";
 import { formatRuntimeResourcesSummary } from "./chatRuntimeResources";
 import { isRecord } from "../../../utils/isRecord";
 
@@ -41,7 +42,7 @@ const { list: listMyAgents } = controllerClient.agents;
 
 type ShowStatus = (message: string, intent: StatusIntent, durationMs?: number) => void;
 type RuntimeLike = { label: string; state: string; resources?: unknown | null };
-type RuntimeOptionLike = { label: string; state: string; resources?: unknown | null };
+type RuntimeOptionLike = RuntimeLike & { runsItsAgents?: boolean };
 
 export function useChatAgentRoster({
   activeConversationId,
@@ -262,8 +263,7 @@ export function useChatAgentRoster({
       const displayName =
         getBuiltInAssistantDisplayName(agentHandle) ??
         (agent?.displayName?.trim() ? agent.displayName.trim() : `@${agentHandle}`);
-      const pinnedRuntimeId = agent?.runtimeId ?? null;
-      const runtimeOption = pinnedRuntimeId ? runtimeOptionsById.get(pinnedRuntimeId) ?? null : null;
+      const ownMachine = resolveOwnMachine(agent?.runtimeId, runtimeOptionsById);
       return {
         projectId: activeProjectId,
         agentHandle,
@@ -271,11 +271,11 @@ export function useChatAgentRoster({
         canEditProfile: Boolean(agent),
         agentAvatarSeed,
         displayName,
-        pinnedRuntimeId,
-        runtimeLabel: agent ? runtimeOption?.label ?? currentRuntime.label : "Unknown",
-        runtimeState: agent ? runtimeOption?.state ?? currentRuntime.state : "unknown",
+        pinnedRuntimeId: ownMachine ? agent?.runtimeId ?? null : null,
+        runtimeLabel: agent ? ownMachine?.label ?? currentRuntime.label : "Unknown",
+        runtimeState: agent ? ownMachine?.state ?? currentRuntime.state : "unknown",
         resourcesSummary: agent
-          ? formatRuntimeResourcesSummary(runtimeOption?.resources ?? null) ??
+          ? formatRuntimeResourcesSummary(ownMachine?.resources ?? null) ??
             formatRuntimeResourcesSummary(currentRuntime.resources ?? null)
           : null,
         onOpenSettings: agent ? onOpenAgentProfileSettings : undefined,

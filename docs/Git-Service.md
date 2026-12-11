@@ -420,14 +420,14 @@ quarantine of its own, pushes it as a fast-forward of the `main` it built on (cr
 space without `main`), and moves its objects into the mirror only after the push landed, so a
 refused write leaves nothing behind.
 
-- `POST /apply` (multipart) and `POST /apply-json` take the single-tenant manifest plus `baseRev`,
-  the `X-Instafy-Rev` the client read at, and `expected: {path: blobId | null}`, the blob each path
-  held when read (`null`: absent). A path that changed since is 409 `head_moved {head, paths}`, and
-  nothing is saved. Without `baseRev` (other than for an import) only the paths named are changed,
-  and the save is logged under the target `origin_apply_no_base_rev` with the client's
-  `X-Instafy-Client` label. Deleting a folder needs `baseRev` (400
-  `delete_requires_base_rev`). The answer is `{rev, baseRev, committed, fileCount, bytesWritten}`,
-  with `committed: false` when the save would not change `main`'s tree.
+- `POST /apply` (multipart) and `POST /apply-json` take the single-tenant manifest (its
+  `keepChanged` is ignored here) plus `baseRev`, the `X-Instafy-Rev` the client read at, and
+  `expected: {path: blobId | null}`, the blob each path held when read (`null`: absent). A path
+  that changed since is 409 `head_moved {head, paths}`, and nothing is saved. Without `baseRev`
+  (other than for an import) only the paths named are changed, and the save is logged under the
+  target `origin_apply_no_base_rev` with the client's `X-Instafy-Client` label. Deleting a folder
+  needs `baseRev` (400 `delete_requires_base_rev`). The answer is `{rev, baseRev, committed,
+  fileCount, bytesWritten}`, with `committed: false` when the save would not change `main`'s tree.
 - Refused, with nothing saved: 400 `unsupported_entry` (a link or submodule written over), 409
   `path_type_conflict` (a file where a folder is, or the reverse), 409 `path_alias` (a new path
   `main` holds under another spelling a disk that ignores case or Unicode form takes for it, with

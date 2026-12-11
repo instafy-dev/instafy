@@ -512,6 +512,33 @@ there.
   ends when that controller restarts, and the clean-up of any other one takes the picked machine off
   the list too.
 
+## An agent's own machine
+
+In Machines, people can pin one of their agents to a machine of the space (**Pin agent**). The
+agent's turns run there while that machine is up or starting. While it is off, they go where those of
+an unpinned agent go: to the message's own machine or, when it has none, to the space's machines as
+above. The pin stays, so the machine gets the agent's turns again once it is back.
+
+- "Off" is a machine that is stopped, offline or removed, one that is being stopped or finishes its
+  last work before it quits, and one whose start was refused or failed (`runtime_runs_its_agents` in
+  `runtime/picked_runtime.rs`). A message that comes while the machine is starting waits for it. When
+  that start times out, the launch-timeout sweep stops the machine and leaves the message to the
+  others. When the provider fails it, the clean-up does so about ten minutes later.
+- A person's own computer that is off does not count as starting, even after a message or Reconnect
+  asked for it: only that person starts it.
+- An agent whose hosted machine has gone to sleep may run on its person's own computer, like any
+  other agent of theirs that isn't on Instafy AI.
+- Nothing starts a machine for the agents that are pinned to it. A hosted machine that went off when
+  it was idle comes back with a message of the space, or with Start in Machines while it is still
+  listed there.
+- A computer gets a new machine id with each start of the Desktop app, so a pin to one lasts until the
+  app's next start.
+- Each machine in the status answer says whether its agents run there (`runsItsAgents`), and the
+  Studio goes by that: Machines lists a pinned agent under the machine that runs its turns, with the
+  reason in the chip's title, and the chat's people list names that machine.
+- A Claude Code agent's turns go by their own rule, whatever it is pinned to
+  ([Local-engine turns](Local-Engine-Turns.md)).
+
 ## Waiting on the runtime limit
 
 When every hosted runtime an organization may run is in use, an ensure for
