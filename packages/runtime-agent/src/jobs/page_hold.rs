@@ -13,21 +13,30 @@
 //!
 //! - **Before a patch** (`PreToolUse`, on Codex's patch tool and on a command that is a patch Codex
 //!   applies itself, `apply_patch <<'EOF'`): a patch that names a file in a held page's folder is
-//!   refused whole, before it writes anything ([`refused_patch_words`]).
-//! - **As a command ends** (`PostToolUse`, on the call that sees it end): what it changed under a
-//!   held page's folder that it reached goes back as it was when the turn began, as the turn's own
-//!   put-back reads and restores it ([`HeldPages::put_back`]), and what the model reads of the
-//!   command is that, in place of what it printed of a page that is as it was
-//!   ([`put_back_words`]).
+//!   refused whole, before it writes anything ([`refused_patch_words`]). Its paths are read where
+//!   Codex writes them (a `..` that leaves the workspace and comes back into it), and as the folder
+//!   reads them (through a link, or in another letter case on a Mac).
+//! - **Before a command** (`PreToolUse`) that reaches a held page ([`TurnSteps`]: a path of it, in
+//!   the command's words or in a script file it runs), what the folder holds there is noted beside
+//!   the hold, by the command's call.
+//! - **As that command ends** (`PostToolUse`, on the call that sees it end): what changed there
+//!   since it began is the command's, and goes back as it was when the turn began, by the bytes the
+//!   space's latest save holds or the turn kept, never through the space's repository, whose index
+//!   the runtime alone writes. What the model reads of the command is that, in place of what it
+//!   printed of a page that is as it was ([`put_back_words`]). What changed there before the
+//!   command began (a viewer's click the page's own server saved) is not the command's: its words
+//!   and output stay as they were, and the turn's end reads that change as it always has.
 //!
-//! Each says where this chat's page goes, so the turn goes on and makes its own page. A hook that
-//! fails, or takes longer than its timeout, lets the step through, as Codex does with any hook: the
-//! turn's end puts back what that step changed, as before. So it does for a command whose writes go
-//! on after it ends (one it left running in the background), and for one that writes there only
-//! through a script file it runs, which names no path of the page. Each step the hooks refused or
-//! put back is written down beside the hold ([`HeldPages::take_down_held_steps`]), so the turn's
-//! record of the held write names it. A runtime on Windows, whose hooks Codex starts with another
-//! shell, has no such hooks: there the turn's end alone puts back.
+//! Each says where this chat's page is, or goes, so the turn goes on and makes or changes its own
+//! page. A hook that fails, or takes longer than its timeout, lets the step through, as Codex does
+//! with any hook: the turn's end puts back what that step changed, as before, when a step of the
+//! turn reached the page. What no step reached is never put back, at the step or at the end: a
+//! command whose writes go on after it ends (one it left running in the background) is read only at
+//! the turn's end, and a write through a path no command or script file spells out (a path a
+//! script builds from its parts) reaches nothing. Each step the hooks refused or put back is written
+//! down beside the hold ([`HeldPages::take_down_held_steps`]), so the turn's record of the held
+//! write names it. A runtime on Windows, whose hooks Codex starts with another shell, has no such
+//! hooks: there the turn's end alone puts back.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
@@ -36,12 +45,15 @@ use std::path::{Path, PathBuf};
 use codex_apply_patch::{ApplyPatchArgs, Hunk, MaybeApplyPatch};
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
+use origin_http_server::workspace_fs::WorkspaceDir;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
+use sha2::{Digest, Sha256};
 use tracing::warn;
 
 use super::{
-    GitStatusEntry, HeldPages, KeptFile, RecordedPage, Spellings, TurnSteps, workspace_path,
+    GitStatusEntry, HeldPages, KeptFile, RecordedPage, Spellings, TurnSteps, is_under, lexically,
+    put_unsaved_back,
 };
 
 /// The flag Codex's page hooks start runtime-agent's own executable with, before the turn's hold
@@ -56,6 +68,12 @@ const STEPS_FILE: &str = "steps.jsonl";
 
 /// The most hook input read: a patch and a few fields. Past it, nothing is refused at the step.
 const MAX_INPUT_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The skill a turn makes a page of its own with, which the words name to a chat that has none.
+const PAGE_SKILL: &str = "instafy-interactive-artifacts";
+
+/// How many of this chat's own pages the words name.
+const MAX_OWN_PAGES_NAMED: usize = 3;
 
 /// What the hooks read of a turn's hold, as the turn began.
 #[derive(Debug, Serialize, Deserialize)]
@@ -78,6 +96,35 @@ struct KeptOnDisk {
     file: String,
     executable: bool,
     modified: Option<std::time::SystemTime>,
+}
+
+/// What the folder held under the held pages a command reached, as the command began: the
+/// folders of those pages and the status of their paths then. Written beside the hold by the
+/// command's call, and taken away as it ends.
+#[derive(Debug, Serialize, Deserialize)]
+struct Before {
+    folders: Vec<String>,
+    status: HashMap<String, GitStatusEntry>,
+}
+
+impl Before {
+    /// The file of a command's call: named by the call's digest, so no id names a path.
+    fn file(dir: &Path, call: &str) -> PathBuf {
+        let digest: String = Sha256::digest(call.as_bytes())
+            .iter()
+            .take(16)
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        dir.join(format!("before-{digest}.json"))
+    }
+
+    /// Takes what was noted as the command of `call` began, or None when nothing was.
+    fn take(dir: &Path, call: &str) -> Option<Self> {
+        let file = Self::file(dir, call);
+        let text = std::fs::read(&file).ok()?;
+        let _ = std::fs::remove_file(&file);
+        serde_json::from_slice(&text).ok()
+    }
 }
 
 impl HeldPages {
@@ -217,14 +264,25 @@ impl Hold {
         }
     }
 
+    /// The pages this chat made, the most recently opened first.
+    fn own_pages(&self) -> Vec<&RecordedPage> {
+        self.pages
+            .iter()
+            .filter(|(page, held)| page.chat.is_some() && !held)
+            .map(|(page, _)| page)
+            .take(MAX_OWN_PAGES_NAMED)
+            .collect()
+    }
+
     /// The words that refuse `patch`, when a file it names (`cwd` being where it runs) is in a
     /// held page's folder, a file it moves one to included: the whole patch, so nothing of it is
-    /// written there or anywhere else.
+    /// written there or anywhere else. A path is read where Codex writes it, and as the folder
+    /// reads that ([`Spellings::on_disk`]).
     fn refuse(&self, dir: &Path, patch: &ApplyPatchArgs, cwd: &Path) -> Option<String> {
         let held = self.held_pages(dir, false);
         let from = match patch.workdir.as_deref() {
-            Some(workdir) => cwd.join(workdir),
-            None => cwd.to_path_buf(),
+            Some(workdir) => lexically(&cwd.join(workdir)),
+            None => lexically(cwd),
         };
         let spellings = Spellings::of(&self.workspace);
         let mut paths = BTreeSet::new();
@@ -239,32 +297,33 @@ impl Hold {
                 other => vec![other.path()],
             };
             for path in named {
-                let Some(path) = workspace_path(&spellings, &from.join(path).to_string_lossy())
-                else {
-                    continue;
-                };
-                let Some(page) = held.page_of(&path) else {
-                    continue;
-                };
-                if !pages.iter().any(|named| named.folder == page.folder) {
-                    pages.push(page.clone());
+                let written = lexically(&from.join(path));
+                let spelled = [spellings.inside(&written), spellings.on_disk(&written)];
+                for path in spelled
+                    .into_iter()
+                    .flatten()
+                    .filter(|parts| !parts.is_empty())
+                {
+                    let path = path.join("/");
+                    let Some(page) = held.page_of(&path) else {
+                        continue;
+                    };
+                    if !pages.iter().any(|named| named.folder == page.folder) {
+                        pages.push(page.clone());
+                    }
+                    paths.insert(path);
                 }
-                paths.insert(path);
             }
         }
         if pages.is_empty() {
             return None;
         }
         write_down(dir, &json!({ "refused": paths }));
-        Some(refused_patch_words(&pages))
+        Some(refused_patch_words(&pages, &self.own_pages()))
     }
 
-    /// Puts back what `command`, run in `cwd`, changed under a held page's folder that it reached,
-    /// as the turn's own put-back would once the turn is done, and returns the words the model
-    /// reads of it. Nothing when it reached no held page, changed nothing there, or nothing can
-    /// say what changed.
-    async fn put_back_command(&self, dir: &Path, command: &str, cwd: &Path) -> Option<String> {
-        let start = self.start.as_ref()?;
+    /// The folders of the held pages `command`, run in `cwd`, reaches ([`TurnSteps`]).
+    fn reached(&self, command: &str, cwd: &Path) -> Vec<String> {
         let steps = TurnSteps::of_events(
             &self.workspace,
             &[json!({"type": "item.completed", "item": {
@@ -272,27 +331,179 @@ impl Hold {
                 "command_argv": ["bash", "-lc", command], "cwd": cwd.to_string_lossy(),
             }})],
         );
-        if !self
-            .pages
+        self.pages
             .iter()
-            .any(|(page, held)| *held && steps.pointed_at(&page.folder))
-        {
+            .filter(|(page, held)| *held && steps.pointed_at(&page.folder))
+            .map(|(page, _)| page.folder.clone())
+            .collect()
+    }
+
+    /// The status of the paths under the held pages in `folders` now, or None when it can't be
+    /// read.
+    async fn status_in(
+        &self,
+        held: &HeldPages,
+        folders: &[String],
+    ) -> Option<HashMap<String, GitStatusEntry>> {
+        let status = super::super::collect_git_status_porcelain(&self.workspace).await?;
+        Some(
+            status
+                .into_iter()
+                .filter(|(path, _)| {
+                    held.holds(path) && folders.iter().any(|folder| is_under(path, folder))
+                })
+                .collect(),
+        )
+    }
+
+    /// Notes what the folder holds under the held pages `command` reaches, as it begins, by its
+    /// `call`: what changed there by the time it ends is the command's ([`Self::put_back_command`]).
+    async fn note_before(&self, dir: &Path, command: &str, cwd: &Path, call: &str) {
+        if self.start.is_none() {
+            return;
+        }
+        let folders = self.reached(command, cwd);
+        if folders.is_empty() {
+            return;
+        }
+        let held = self.held_pages(dir, false);
+        let Some(status) = self.status_in(&held, &folders).await else {
+            return;
+        };
+        let noted = serde_json::to_vec(&Before { folders, status })
+            .map_err(std::io::Error::other)
+            .and_then(|text| std::fs::write(Before::file(dir, call), text));
+        if let Err(error) = noted {
+            warn!(
+                ?error,
+                "could not note another chat's page as a command began: nothing is said of its change as it ends, and the turn's end reads it"
+            );
+        }
+    }
+
+    /// Puts back what the command of `call` changed under a held page it reached, as it was when
+    /// the turn began, and returns the words the model reads of it. What changed is what differs
+    /// from the folder as the command began ([`Self::note_before`]). Nothing when it reached no
+    /// held page, changed nothing there, or nothing can say what it changed: nothing was noted as
+    /// it began (that hook failed), and the turn's end reads it as it always has.
+    async fn put_back_command(&self, dir: &Path, call: Option<&str>) -> Option<String> {
+        let start = self.start.as_ref()?;
+        let Before {
+            folders,
+            status: since,
+        } = Before::take(dir, call?)?;
+        let held = self.held_pages(dir, true);
+        // A card the command opened may have written the record without the page: as the turn's
+        // own put-back does, its entry goes back.
+        held.keep_rows(&self.workspace);
+        let now = self.status_in(&held, &folders).await?;
+        let mut changed: BTreeSet<String> = super::super::git_status_delta_paths(&since, &now)
+            .into_iter()
+            .collect();
+        changed.extend(
+            since
+                .keys()
+                .filter(|path| !now.contains_key(*path))
+                .cloned(),
+        );
+        if changed.is_empty() {
             return None;
         }
-        let mut held = self.held_pages(dir, true);
-        held.put_back(&self.workspace, Some(start), steps).await;
-        if held.changed.is_empty() {
-            return None;
+        let mut restored = Vec::new();
+        for path in &changed {
+            let back = match held.unsaved.get(path) {
+                // Not saved when the turn began: to the bytes it held then.
+                Some(kept) => put_unsaved_back(&self.workspace, path, kept.as_ref()),
+                // Not saved then, and its bytes weren't kept: it can't go back.
+                None if start.contains_key(path) => false,
+                // Saved then: as the space's latest save holds it.
+                None => put_saved_back(&self.workspace, path).await,
+            };
+            if back {
+                restored.push(path.clone());
+            }
+        }
+        if restored.len() < changed.len() {
+            warn!(
+                paths = ?changed.iter().filter(|path| !restored.contains(path)).collect::<Vec<_>>(),
+                "a command's change under a page another chat made was not put back as it ended: the turn's end tries again"
+            );
         }
         let mut pages: Vec<RecordedPage> = Vec::new();
-        for page in held.changed.iter().filter_map(|path| held.page_of(path)) {
+        for page in changed.iter().filter_map(|path| held.page_of(path)) {
             if !pages.iter().any(|named| named.folder == page.folder) {
                 pages.push(page.clone());
             }
         }
-        write_down(dir, &json!({ "putBack": held.restored }));
-        Some(put_back_words(&pages, held.left().next().is_none()))
+        write_down(dir, &json!({ "putBack": restored }));
+        Some(put_back_words(
+            &pages,
+            &self.own_pages(),
+            restored.len() == changed.len(),
+        ))
     }
+}
+
+/// Puts `path`, a held path saved when the turn began, back as the space's latest save holds it:
+/// its bytes, as a checkout writes them, or no file when the save has none. True when it is back.
+///
+/// Only the file is written, never the space's repository: Codex ends a hook it stops (Stop, or
+/// its timeout) by killing it, and a `git restore` killed while it held the repository's index
+/// would leave the index locked, and every save after it failing. Whatever the command changed in
+/// the index itself, the turn's end puts back, in the runtime's own process.
+async fn put_saved_back(workspace: &Path, path: &str) -> bool {
+    let Some(listed) = read_from_the_save(
+        workspace,
+        &["ls-tree", "-z", "--full-tree", "HEAD", "--", path],
+    )
+    .await
+    else {
+        return false;
+    };
+    let Ok(workspace_dir) = WorkspaceDir::open(workspace) else {
+        return false;
+    };
+    // `<mode> <type> <object>\t<path>`, or nothing for a path the save doesn't hold.
+    let mode = listed
+        .split(|byte| *byte == b' ')
+        .next()
+        .filter(|_| !listed.is_empty());
+    let executable = match mode {
+        None => {
+            return match workspace_dir.remove_file(path) {
+                Ok(()) => true,
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            };
+        }
+        Some(b"100644") => false,
+        Some(b"100755") => true,
+        // A link or a nested repository: the turn's end puts it back.
+        Some(_) => return false,
+    };
+    let Some(bytes) = read_from_the_save(
+        workspace,
+        &["cat-file", "--filters", &format!("HEAD:{path}")],
+    )
+    .await
+    else {
+        return false;
+    };
+    workspace_dir
+        .replace_file(path, &mut bytes.as_slice(), executable)
+        .is_ok()
+}
+
+/// What a `git` command that only reads the space's repository prints, run as the runtime runs
+/// its own ([`super::super::workspace_git_command`]), or None when it fails.
+async fn read_from_the_save(workspace: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    super::super::workspace_git_command(workspace, args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .await
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| output.stdout)
 }
 
 /// Writes down a step the hooks refused or put back, beside the hold.
@@ -329,52 +540,56 @@ fn read_only(pages: &[RecordedPage]) -> String {
     }
 }
 
-/// Where this chat's page goes: a folder of its own, started as Instafy's page server starts one
-/// when that server serves every page named. A page another command serves (a map's host) is
-/// started as its own skill says.
-fn own_folder(pages: &[RecordedPage]) -> &'static str {
-    let served_by_the_page_server = |page: &RecordedPage| {
-        page.entry
-            .get("server")
-            .and_then(JsonValue::as_array)
-            .is_some_and(|server| {
-                server.first().and_then(JsonValue::as_str) == Some("instafy")
-                    && server.get(1).and_then(JsonValue::as_str) == Some("bind")
-            })
-    };
-    if pages.iter().all(served_by_the_page_server) {
-        "This chat's page goes in its own folder (`instafy bind init sites/<name>`)"
-    } else {
-        "This chat's page goes in its own folder"
+/// Where this chat's page is, or goes. A chat that made a page has it named, by its title and
+/// folder, as the turn's own list of the space's pages names it: a change it asks for goes there,
+/// and a new page still in a folder of its own. A chat that has made none makes its page in a
+/// folder of its own, with what the page skill picks for it (a map's skill for a map, a starter
+/// for a comparison), never by the other chat's page's kind.
+fn this_chats_page(own: &[&RecordedPage]) -> String {
+    let named: Vec<String> = own
+        .iter()
+        .map(|page| match &page.title {
+            Some(title) => format!("“{title}”, in `{}/`", page.folder),
+            None => format!("the page in `{}/`", page.folder),
+        })
+        .collect();
+    match named.as_slice() {
+        [] => format!("This chat's page goes in its own folder, made as `{PAGE_SKILL}` says"),
+        [page] => format!("This chat's page is {page}; a new page goes in its own folder"),
+        [first @ .., last] => format!(
+            "This chat's pages are {} and {last}; a new page goes in its own folder",
+            first.join(", ")
+        ),
     }
 }
 
 /// What a patch that would change a held page is refused with. Codex shows it as "Command blocked
 /// by PreToolUse hook: <this>. Command: <the patch>", so it has no full stop of its own.
-fn refused_patch_words(pages: &[RecordedPage]) -> String {
+fn refused_patch_words(pages: &[RecordedPage], own: &[&RecordedPage]) -> String {
     format!(
         "{}: nothing was written. {}",
         read_only(pages),
-        own_folder(pages)
+        this_chats_page(own)
     )
 }
 
 /// What the model reads of a command whose change to a held page went back as it ended, in place
 /// of what it printed, which told of a page that is as it was. When some of it could not go back
 /// (`all_back` false), it says so; the turn's end tries again, and its reply says what stayed.
-fn put_back_words(pages: &[RecordedPage], all_back: bool) -> String {
+fn put_back_words(pages: &[RecordedPage], own: &[&RecordedPage], all_back: bool) -> String {
     let what = if all_back {
         "what this command changed there is back as it was"
     } else {
         "this command changed it, and not all of that could be put back"
     };
-    format!("{}: {what}. {}.", read_only(pages), own_folder(pages))
+    format!("{}: {what}. {}.", read_only(pages), this_chats_page(own))
 }
 
 /// What Codex's page hook answers for one hook `input`, the turn's hold being `hold_file`: the
 /// words that refuse a patch, or that say a command's change went back as it ended, or nothing,
 /// which leaves the step as it is. Codex's input names the hook's event, the tool, its command
-/// (the patch, for the patch tool) and where it runs.
+/// (the patch, for the patch tool), where it runs and the step's call, the same before a command
+/// and as it ends.
 pub(super) async fn answer(hold_file: &Path, input: &[u8]) -> Option<String> {
     let input: JsonValue = serde_json::from_slice(input).ok()?;
     let event = input.get("hook_event_name").and_then(JsonValue::as_str)?;
@@ -382,6 +597,10 @@ pub(super) async fn answer(hold_file: &Path, input: &[u8]) -> Option<String> {
     let command = input
         .pointer("/tool_input/command")
         .and_then(JsonValue::as_str)?;
+    let call = input
+        .get("tool_use_id")
+        .and_then(JsonValue::as_str)
+        .filter(|call| !call.is_empty());
     let dir = hold_file.parent()?;
     let hold = Hold::read(hold_file)?;
     let cwd = input
@@ -394,19 +613,24 @@ pub(super) async fn answer(hold_file: &Path, input: &[u8]) -> Option<String> {
         ("PreToolUse", "apply_patch") => {
             hold.refuse(dir, &codex_apply_patch::parse_patch(command).ok()?, &cwd)
         }
-        // A command that is a patch Codex applies itself (`apply_patch <<'EOF'`): read only when
-        // its text could be one, since the shell grammar is slow on some scripts.
-        ("PreToolUse", "Bash")
-            if command.contains("apply_patch") || command.contains("applypatch") =>
-        {
-            let argv = ["bash", "-lc", command].map(str::to_string);
-            let at = PathUri::from_abs_path(&AbsolutePathBuf::from_absolute_path(&cwd).ok()?);
-            match codex_apply_patch::maybe_parse_apply_patch(&argv, &at) {
-                MaybeApplyPatch::Body(patch) => hold.refuse(dir, &patch, &cwd),
-                _ => None,
+        ("PreToolUse", "Bash") => {
+            // A command that is a patch Codex applies itself (`apply_patch <<'EOF'`): read only
+            // when its text could be one, since the shell grammar is slow on some scripts.
+            if command.contains("apply_patch") || command.contains("applypatch") {
+                let argv = ["bash", "-lc", command].map(str::to_string);
+                let patch = AbsolutePathBuf::from_absolute_path(&cwd).ok().map(|at| {
+                    codex_apply_patch::maybe_parse_apply_patch(&argv, &PathUri::from_abs_path(&at))
+                });
+                if let Some(MaybeApplyPatch::Body(patch)) = patch {
+                    return hold.refuse(dir, &patch, &cwd);
+                }
             }
+            if let Some(call) = call {
+                hold.note_before(dir, command, &cwd, call).await;
+            }
+            None
         }
-        ("PostToolUse", "Bash") => hold.put_back_command(dir, command, &cwd).await,
+        ("PostToolUse", "Bash") => hold.put_back_command(dir, call).await,
         _ => None,
     }
 }

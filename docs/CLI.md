@@ -687,14 +687,17 @@ runtime) every folder reads as there before. A server from before it kept the ro
 Every Octo turn that may write files is told the space's pages from this record, each made in its own chat, or in
 another and read-only there, or with no chat recorded; only a page Instafy's page server (`instafy bind serve`) or an
 installed skill's command serves is listed, never the person's own app. A step that would change a page another chat
-made fails at that step: an edit there is refused before it writes anything, and what a command changed there goes back
-as the command ends, each step saying so in its own output, with where this chat's page goes, so the turn goes on and
-makes its own page (on Linux and macOS; on Windows only the turn's end holds the page). What a step changed there anyway
-goes back as it was when the turn began, once the turn is done, and the reply says which page it didn't change, under the
-turn's own words, and that no page was made here when that change was all the turn made: that page changes in the chat
-that made it. A step reaches a page when an edit names a file in it, or a command refers to a path in it, to
-its folder or to a folder that holds it, or runs in it; a word a command only says (a search for the page's name) is no
-path, so what the page's own server saves meanwhile stays. A change that could not go back is said in the reply as
+made fails at that step: an edit there is refused before it writes anything, and what a command changed there while it
+ran goes back as the command ends, each step saying so in its own output, with this chat's own page or where a new one
+goes, so the turn goes on and makes or changes its own page (on Linux and macOS; on Windows only the turn's end holds the
+page). A turn told so at a step that then makes nothing of its own is not run again for its files: its answer stands,
+with "Nothing was changed." under it. What a step changed there anyway goes back as it was when the turn began, once
+the turn is done, and the reply says which page it didn't change, under the turn's own words, and, when that change was
+all the turn made, that no page was made here, or, in a chat with a page of its own, that nothing else changed: that
+page changes in the chat that made it. A step reaches a page when an edit names a file in it, or a command refers to a
+path in it, to its folder or to a folder that holds it, or runs in it, or runs a script file that names such a path; a
+path is read as the folder reads it, through a link or in another letter case on a Mac; a word a command only says (a
+search for the page's name) is no path, so what the page's own server saves meanwhile stays. A change that could not go back is said in the reply as
 well ("I changed … and couldn't put it back as it was"), and such a reply never ends "Nothing was changed." An edit step
 whose every file went back counts for nothing on the turn's line, as a declined step, and one that also changed a file
 the turn kept counts only that file: the line names only changes the turn kept, never "Edited a file" for a page that is

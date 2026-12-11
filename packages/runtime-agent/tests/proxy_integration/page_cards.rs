@@ -59,10 +59,10 @@ const THEIRS: &str = "Put the weights on the laptop comparison.";
 const THEIR_PAGE: &str = "sites/laptops";
 const THEIRS_REPLY: &str = "I put the weights on it.";
 /// Another chat's page is read-only here: the turn's change to it goes back, and as that was all
-/// the turn changed, the runtime's line under the turn's words says no page was made here. (This
-/// test's Codex hooks start the test's own binary, which does not know their flag: what holds the
-/// page here is the turn's end.)
-const NO_PAGE_MADE: &str = "I didn't change “Three latest Framework laptops”: it was made in another chat, and no page was made here.";
+/// the turn changed, the runtime's line under the turn's words says nothing else changed, in a
+/// chat whose own pages are in view above them. (This test's Codex hooks start the test's own
+/// binary, which does not know their flag: what holds the page here is the turn's end.)
+const NOTHING_ELSE: &str = "I didn't change “Three latest Framework laptops”: it was made in another chat, and nothing else changed.";
 const STOPPED: &str = "Make a packing list page.";
 const STOPPED_PAGE: &str = "sites/packing";
 const STOPPED_REPLY: &str = "I made a packing list.";
@@ -721,7 +721,7 @@ printf '{{"posted":true,"title":"%s","command":"instafy preview open","answer":{
             (THEIR_PAGE, "Three latest Framework laptops", another_chat),
         ],
     )?;
-    let theirs_reply = format!("{THEIRS_REPLY}\n\n{NO_PAGE_MADE}");
+    let theirs_reply = format!("{THEIRS_REPLY}\n\n{NOTHING_ELSE}");
     for (prompt, reply) in [(MINE, MINE_REPLY), (THEIRS, theirs_reply.as_str())] {
         let (job, _) = turn(prompt)?;
         let done = run(job, None)

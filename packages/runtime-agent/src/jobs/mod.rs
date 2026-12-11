@@ -379,7 +379,8 @@ const NO_FILE_CHANGES_MARKER: &str = "NO_FILE_CHANGES";
 // the turn's result, with [`NOTHING_CHANGED_LINE`] under it. In a chat with a
 // page of its own, a message that names only pages another chat made gets
 // none: the first reply is the result, with that line under it
-// (`space_pages::HeldPages::names_only_held_pages`).
+// (`space_pages::HeldPages::names_only_held_pages`). Nor does a turn a step of
+// which was held at another chat's page (`space_pages::HeldPages::held_a_step`).
 // A reply that lists a file missing from disk fails the turn, and so does a
 // recovery pass that stops with no reply of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10143,9 +10144,7 @@ impl JobProcessor {
             );
         }
         // A change to another chat's page, put back or not, is the turn's result, which its reply
-        // says: run again, the turn would make it again. A step refused there, or put back as it
-        // ended, told the turn so at that step, so a turn that still made no page of its own keeps
-        // its second pass.
+        // says: run again, the turn would make it again.
         let no_files_for_a_required_change = expects_workspace_file_changes_after_actions
             && outcome.files.is_empty()
             && !workspace_file_changes_satisfied_by_patch_apply
@@ -10153,17 +10152,20 @@ impl JobProcessor {
         // So is no change for a message that names only pages another chat made, in a chat with
         // a page of its own: the person changes those in that chat, and the answer that says so
         // is the turn's. Run again for files, it vanished while the retry began, and came back
-        // rewritten (a local test, Nov 20). A decline says nothing, and neither does a run that
-        // ended with no reply of its own: neither is such an answer.
+        // rewritten (a local test, Nov 20). And so is no change from a turn a step of which was
+        // refused at another chat's page, or had its change there put back as it ended: it was
+        // told so at that step, and what it made of that is its answer, as when its change went
+        // back at its end; it gets no pass that turn didn't. A decline says nothing, and neither
+        // does a run that ended with no reply of its own: neither is such an answer.
         let answered = has_final_reply_event(&output.events)
             && !outcome.summary.trim().is_empty()
             && outcome.summary != DEFAULT_CODEX_OUTCOME_SUMMARY
             && !participation_decline_sentinel(&outcome.summary);
-        let names_only_another_chats_pages = no_files_for_a_required_change
+        let answers_for_another_chats_page = no_files_for_a_required_change
             && answered
-            && held_pages.names_only_held_pages(prompt_text);
+            && (held_pages.held_a_step() || held_pages.names_only_held_pages(prompt_text));
         let workspace_file_changes_missing =
-            no_files_for_a_required_change && !names_only_another_chats_pages;
+            no_files_for_a_required_change && !answers_for_another_chats_page;
 
         // A browser turn that hands the person's message to the building turn
         // has its answer: no reason to run it again.
@@ -10200,7 +10202,7 @@ impl JobProcessor {
         let run_once = codex_run_options.run_once();
         // The one turn that would have run again for its files and doesn't: its answer stands,
         // with the runtime's line under it.
-        let stands_for_another_chats_page = names_only_another_chats_pages
+        let stands_for_another_chats_page = answers_for_another_chats_page
             && !run_once
             && should_retry_codex_once(
                 first_shared_browser_terminal_consent_failure,
