@@ -13,6 +13,7 @@ import {
   type ChoiceQuestion,
   type ChoiceQuestionState,
 } from "./choiceQuestion";
+import { isServerQueuedChatSendItem } from "./useChatServerSendQueue";
 import type { SubmitMessageFn } from "./useChatSubmitFlow";
 
 /**
@@ -46,6 +47,11 @@ export function useReplyChoiceQuestion(
   return useMemo(() => (answerable && message ? readReplyChoiceQuestion(message) : null), [answerable, message]);
 }
 
+// A message that could not be sent stays in the queue until the person sends or
+// removes it, and nothing else sends it, so it is no answer on its way.
+const isOnItsWay = (item: QueuedChatSendItem) =>
+  !(isServerQueuedChatSendItem(item) && item.status === "failed");
+
 /** ChatPanel's side: where the chat's questions stand, and what a press on an answer does. */
 export function useChoiceQuestionHost({
   messages,
@@ -63,7 +69,11 @@ export function useChoiceQuestionHost({
   /** Runs as an answer is pressed, before it is sent. */
   onAnswer: () => void;
   focusComposer: () => void;
-}): ChoiceQuestionHost {
+}): {
+  host: ChoiceQuestionHost;
+  /** Whether a press found no AI to read it, and its question is still open. */
+  answerNeedsAi: boolean;
+} {
   const sendFailures = usePromptSendFailureVersion();
   // The same map for as long as it says the same: the chat reads its messages
   // again with every step of a running turn, and no question changes by that.
@@ -74,7 +84,7 @@ export function useChoiceQuestionHost({
         ...resolveChoiceQuestionStates({
           messages,
           canAnswer,
-          queuedTexts: queuedSends.map((item) => item.message),
+          queuedTexts: queuedSends.filter(isOnItsWay).map((item) => item.message),
           isUnsent: didSendFailForPromptSentFromThisPage,
         }),
       ]);
@@ -94,6 +104,8 @@ export function useChoiceQuestionHost({
     return () => window.clearTimeout(timer);
   }, [outOfSight]);
 
+  const [needsAiFor, setNeedsAiFor] = useState<string | null>(null);
+
   const latest = useRef({ submitMessage, onAnswer });
   latest.current = { submitMessage, onAnswer };
   const sendingRef = useRef(false);
@@ -105,6 +117,7 @@ export function useChoiceQuestionHost({
     setPressed({ id: reply.id, label, sending: true });
     latest.current.onAnswer();
     let accepted = false;
+    let needsAi = false;
     try {
       const sent = await latest.current.submitMessage(
         {
@@ -113,13 +126,14 @@ export function useChoiceQuestionHost({
           metadata: choiceAnswerMetadata(extractAgentIdentityFromMetadata(reply.metadata)?.handle ?? null),
         },
         // It leaves the composer's draft, images and browser as they are.
-        { automatic: true, onQueued: () => { accepted = true; } },
+        { automatic: true, onQueued: () => { accepted = true; }, onNeedsAi: () => { needsAi = true; } },
       );
       accepted = sent || accepted;
     } finally {
       sendingRef.current = false;
       // Not taken (no AI connected, say), so the question is open again.
       setPressed(accepted ? { id: reply.id, label, sending: false } : null);
+      setNeedsAiFor(needsAi ? reply.id : null);
     }
   }, []);
 
@@ -130,5 +144,6 @@ export function useChoiceQuestionHost({
         : inChat,
     [inChat, pressed],
   );
-  return useMemo(() => ({ states, answer, focusComposer }), [answer, focusComposer, states]);
+  const host = useMemo(() => ({ states, answer, focusComposer }), [answer, focusComposer, states]);
+  return { host, answerNeedsAi: needsAiFor !== null && inChat.get(needsAiFor)?.open === true };
 }

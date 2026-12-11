@@ -3,6 +3,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "../../types";
+import { BROWSER_HAND_BACK_CLAIM_KEY } from "../browserHandBack";
+import { BROWSER_REQUEST_OF_METADATA_KEY } from "../browserRequest";
 import {
   choiceQuestionText,
   readChoiceQuestion,
@@ -141,6 +143,11 @@ describe("where a question stands", () => {
     expect(stateOf("q", { messages: [asks("q"), says("u", "Flip a coin", run)] })).toEqual(OPEN);
     const turn = { goalContinuation: { turn: 2 } };
     expect(stateOf("q", { messages: [asks("q"), says("u", "Carry on", turn)] })).toEqual(OPEN);
+    // Studio sends these two itself, for a browser card and once it is done.
+    const card = { [BROWSER_REQUEST_OF_METADATA_KEY]: "job-1" };
+    expect(stateOf("q", { messages: [asks("q"), says("u", "Open example.com", card)] })).toEqual(OPEN);
+    const handBack = { [BROWSER_HAND_BACK_CLAIM_KEY]: "job-1" };
+    expect(stateOf("q", { messages: [asks("q"), says("u", "Carry on from the browser", handBack)] })).toEqual(OPEN);
   });
 
   it("is open for nobody where it can't be answered, and still shows the answer it got", () => {

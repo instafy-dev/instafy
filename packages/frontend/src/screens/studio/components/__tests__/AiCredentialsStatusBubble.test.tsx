@@ -352,6 +352,38 @@ describe("AiCredentialsStatusBubble", () => {
     expect(usedUpLine()).toBeNull();
   });
 
+  it("says what became of a pressed answer, which is kept nowhere but on its button", async () => {
+    const render = async (managedAi: Parameters<typeof AiCredentialsStatusBubble>[0]["managedAi"]) => {
+      await act(async () => {
+        root.render(
+          <AiCredentialsStatusBubble
+            state="missing"
+            intent="gate"
+            isBusy={false}
+            managedAi={managedAi}
+            hasTeammates
+            forAnswer
+            onChatWithoutAi={() => undefined}
+            onConnectAi={() => undefined}
+          />,
+        );
+      });
+    };
+    const buttons = () =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>("button")).map((button) => button.textContent);
+
+    await render(null);
+    expect(container.textContent).toContain("Connect AI to send your answer, then pick it again.");
+    expect(container.textContent).not.toContain("Your message is kept.");
+    // The answer is for the assistant: no "just chatting with teammates".
+    expect(buttons()).toEqual(["Connect AI"]);
+
+    await render({ ...managedAiFixture({ remainingPrompts: 0 }), available: false, dailyPromptsUsed: 20 });
+    expect(container.textContent).toContain("You've used today's Instafy AI messages. Your answer wasn't sent.");
+    expect(container.textContent).not.toContain("Your message is kept.");
+    expect(buttons()).toEqual(["Connect your own AI"]);
+  });
+
   it("offers the teammates caption below the actions only when the space has teammates", async () => {
     const onChatWithoutAi = vi.fn();
     await act(async () => {

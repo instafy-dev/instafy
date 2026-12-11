@@ -275,12 +275,14 @@ describe("useChatSubmitFlow group participation ordering", () => {
       root.render(<Harness options={options} resultRef={resultRef} />);
     });
 
+    const onNeedsAi = vi.fn();
     await act(async () => {
-      await expect(resultRef.current?.submitMessage()).resolves.toBe(false);
+      await expect(resultRef.current?.submitMessage(undefined, { onNeedsAi })).resolves.toBe(false);
     });
 
     expect(resolveParticipation).toHaveBeenCalledTimes(1);
     expect(options.showCredentialsGate).toHaveBeenCalledTimes(1);
+    expect(onNeedsAi).toHaveBeenCalledTimes(1);
     expect(options.openPanelTab).not.toHaveBeenCalled();
     expect(options.fetchRuntimeStatus).not.toHaveBeenCalled();
     expect(options.requestRuntimeRecovery).not.toHaveBeenCalled();
@@ -650,6 +652,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
   it.each([
     { name: "a message the person sends from the composer says they made it", options: undefined, input: { kind: "person" } },
     { name: "a send the app makes on the person's behalf says nothing", options: { automatic: true }, input: undefined },
+    { name: "a press on a question's button says nothing, also when the person sends it from the queue", options: { allowWhileBusy: true, metadata: { choiceAnswer: { agentHandle: "octo" } } }, input: undefined },
     { name: "a message that says a device relayed it keeps that", options: { metadata: { input: { kind: "device", deviceId: "device-1" } } }, input: { kind: "device", deviceId: "device-1" } },
   ])("$name", async ({ options: submitOptions, input }) => {
     const options = createOptions({

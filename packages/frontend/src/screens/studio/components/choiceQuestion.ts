@@ -1,6 +1,7 @@
 import { promptMetadataRecords } from "../../../conversations/runFailurePresentation";
 import type { ChatMessage } from "../types";
 import { isRecord } from "../../../utils/isRecord";
+import { isBrowserNoticePrompt } from "./browserHandBack";
 
 /**
  * A question with buttons (docs/Chat-Activity.md, "A question with buttons"):
@@ -139,12 +140,14 @@ function stateAfter(question: ChoiceQuestion, text: string): ChoiceQuestionState
 }
 
 // The controller writes a scheduled run's prompt and a goal's next turn in a
-// person's name. Nobody answered anything with them.
+// person's name, and Studio sends a browser card's work and a hand-back that
+// way. Nobody answered anything with them.
 const PROMPTS_NOBODY_WROTE = ["automation", "goalContinuation"];
 
 function isPersonsMessage(message: ChatMessage): boolean {
   return (
     message.role === "user" &&
+    !isBrowserNoticePrompt(message) &&
     !promptMetadataRecords(message.metadata).some((record) =>
       PROMPTS_NOBODY_WROTE.some((key) => isRecord(record[key])),
     )

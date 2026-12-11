@@ -4129,6 +4129,23 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     ],
   );
 
+  const { host: choiceQuestionHost, answerNeedsAi } = useChoiceQuestionHost({
+    messages,
+    canAnswer: !projectWriteDisabled && !(messageTargetActive && messageContext.hasNewer),
+    queuedSends: combinedChatSendQueue,
+    submitMessage: invokeSubmitMessage,
+    // The app sends a press, but it is the person's own message: the chat
+    // stays open and follows it as it does one they type. A chat opened at a
+    // found message goes to its newest ones, which are the ones that grow.
+    onAnswer: () => {
+      keepComposerTabOpen();
+      if (messageTargetActive) returnToLatestMessages();
+      shouldAutoScrollRef.current = true;
+      scrollToBottom();
+    },
+    focusComposer: focusInput,
+  });
+
   const inputRequiresAi = useMemo(() => {
     return resolveChatInputRequiresAi({
       activeConversationMessages: messages,
@@ -4236,7 +4253,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     aiConnectWizardStorageKey,
     currentUserId,
     hasUser: Boolean(user),
-    inputRequiresAi,
+    // A press on a question's button that found no AI leaves the message box
+    // as it is, and the person still has to read why nothing was sent.
+    inputRequiresAi: inputRequiresAi || answerNeedsAi,
     messages,
     pinAiOnboardingToBottom,
     refreshAvailableAgents,
@@ -6129,20 +6148,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // again sends a hand-back again.
     resendHandBack: resendBrowserRequest,
   });
-  const choiceQuestionHost = useChoiceQuestionHost({
-    messages,
-    canAnswer: !projectWriteDisabled && !(messageTargetActive && messageContext.hasNewer),
-    queuedSends: combinedChatSendQueue,
-    submitMessage: invokeSubmitMessage,
-    // The app sends a press, but it is the person's own message: the chat
-    // stays open and follows it as it does one they type.
-    onAnswer: () => {
-      keepComposerTabOpen();
-      shouldAutoScrollRef.current = true;
-      scrollToBottom();
-    },
-    focusComposer: focusInput,
-  });
 
   // A send from the browser's own composer that the submit flow would refuse
   // (no browser runtime yet, or no tab the chat has or can get) disables Send
@@ -6821,6 +6826,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               workspaceGitSyncConflictDetails={workspaceGitSyncConflictDetails}
               workspaceGitSyncConflictDetectedAt={workspaceGitSyncConflict?.detectedAt ?? null}
               credentialGateStateForBubble={presentedCredentialGateStateForBubble}
+              credentialGateForAnswer={answerNeedsAi}
               aiOnboardingOpen={aiOnboardingOpen}
               credentialGateDetail={credentialGateDetail}
               credentialsBusy={credentialsBusy}

@@ -1,7 +1,12 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ChatBubbleRow } from "../ChatBubbleRow";
-import { buildTimedSyntheticChatRows, unsavedWorkNoticeDescription, UnsavedWorkSystemRow } from "../ChatSystemRows";
+import {
+  buildTimedSyntheticChatRows,
+  ChatPostTranscriptAuxiliaryRows,
+  unsavedWorkNoticeDescription,
+  UnsavedWorkSystemRow,
+} from "../ChatSystemRows";
 
 describe("buildTimedSyntheticChatRows", () => {
   function createRows({ outOfCredits }: { outOfCredits: boolean }) {
@@ -54,6 +59,23 @@ describe("buildTimedSyntheticChatRows", () => {
       (match) => match[1],
     );
     expect(markerKinds).toEqual(["assistant", "boundary"]);
+  });
+});
+
+describe("the AI connection row", () => {
+  it("says which the person tried to send, a message or an answer to a question", () => {
+    const row = (credentialGateForAnswer: boolean) => {
+      const props = {
+        credentialGateStateForBubble: "missing",
+        credentialGateForAnswer,
+        activeAiCredentials: [],
+        managedAi: null,
+        renderAssistantAvatar: () => null,
+      } as unknown as Parameters<typeof ChatPostTranscriptAuxiliaryRows>[0];
+      return renderToStaticMarkup(<ChatPostTranscriptAuxiliaryRows {...props} />);
+    };
+    expect(row(false)).toContain("Connect AI to send this. Your message is kept.");
+    expect(row(true)).toContain("Connect AI to send your answer, then pick it again.");
   });
 });
 

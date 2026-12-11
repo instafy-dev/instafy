@@ -78,7 +78,7 @@ function Chat() {
   const [messages, setMessages] = useState(CHAT);
   const [sent, setSent] = useState<unknown[]>([]);
   const scroll = useRef<HTMLDivElement>(null);
-  const host = useChoiceQuestionHost({
+  const { host } = useChoiceQuestionHost({
     messages, canAnswer: true, queuedSends: [], focusComposer, onAnswer: () => {},
     submitMessage: async (override) => {
       setSent((current) => [...current, { message: override?.message, metadata: override?.metadata }]);

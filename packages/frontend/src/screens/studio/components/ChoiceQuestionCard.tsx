@@ -1,4 +1,4 @@
-import { useContext, useId, type PointerEvent } from "react";
+import { useContext, useId, useRef, type MouseEvent, type PointerEvent } from "react";
 import { Button } from "../../../components/Button";
 import { Surface } from "../../../components/Surface";
 import { Text } from "../../../components/Text";
@@ -6,10 +6,6 @@ import type { ChatMessage } from "../types";
 import { CHAT_BUBBLE_MAX_WIDTH } from "./chatBubbleWidth";
 import type { ChoiceQuestion } from "./choiceQuestion";
 import { ChoiceQuestionHostContext } from "./choiceQuestionHost";
-
-// A long press on an answer is no long press on the message around it, whose
-// menu would open under the finger.
-const keepPressOnTheAnswers = (event: PointerEvent) => event.stopPropagation();
 
 /**
  * The question a reply ends with, with a button for each answer
@@ -22,10 +18,26 @@ const keepPressOnTheAnswers = (event: PointerEvent) => event.stopPropagation();
 export function ChoiceQuestionCard({ reply, question }: { reply: ChatMessage; question: ChoiceQuestion }) {
   const host = useContext(ChoiceQuestionHostContext);
   const questionId = useId();
+  const touched = useRef(false);
   const state = host?.states.get(reply.id);
   if (!host || !state) {
     return null;
   }
+  // A long press on an answer is no long press on the message around it, whose
+  // menu would open under the finger. Android also sends a `contextmenu` for
+  // one. A mouse's right-click still opens the message's menu.
+  const keepPressOnTheAnswers = {
+    onPointerDownCapture: ({ pointerType }: PointerEvent) => {
+      touched.current = pointerType === "touch" || pointerType === "pen";
+    },
+    onPointerDown: (event: PointerEvent) => event.stopPropagation(),
+    onContextMenu: (event: MouseEvent) => {
+      if (touched.current) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+  };
   return (
     <Surface
       role="group"
@@ -38,7 +50,7 @@ export function ChoiceQuestionCard({ reply, question }: { reply: ChatMessage; qu
       </Text>
       <div
         className="mt-3 flex flex-col gap-2 @sm:flex-row @sm:flex-wrap"
-        onPointerDown={keepPressOnTheAnswers}
+        {...keepPressOnTheAnswers}
       >
         {question.options.map(({ label, recommended }) => {
           const picked = state.picked === label;

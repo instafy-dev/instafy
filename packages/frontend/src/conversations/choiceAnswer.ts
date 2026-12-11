@@ -38,6 +38,15 @@ export function readChoiceAnswerAgentHandle(metadata: unknown): string | null {
   return typeof handle === "string" && handle.trim() ? handle.trim() : null;
 }
 
+/** The metadata of a press whose words the person has changed: a message of their own. */
+export function withoutChoiceAnswer(
+  metadata: Record<string, unknown> | null | undefined,
+): Record<string, unknown> {
+  const own = { ...metadata };
+  delete own[CHOICE_ANSWER_METADATA_KEY];
+  return own;
+}
+
 /** The part of a prompt's metadata that sending it again keeps: what makes it a press, if it is one. */
 export function carriedChoiceAnswer(metadata: unknown): Record<string, unknown> {
   const answer = readChoiceAnswer(metadata);

@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState, type MutableRefObject } from "react";
 import type { ResolvedPromptAgentSelection } from "../../../conversations/assistantMentions";
+import { isChoiceAnswer } from "../../../conversations/choiceAnswer";
 import type {
   ConversationGroupParticipationPreflightInput,
   ConversationGroupParticipationPreflightResult,
@@ -69,6 +70,12 @@ export type SubmitMessageFn = (
      */
     onQueued?: () => void;
     /**
+     * Called when no AI is connected to read the message, so it was not sent.
+     * The "Connect AI" bubble goes by the words in the message box, and not
+     * every message comes from there.
+     */
+    onNeedsAi?: () => void;
+    /**
      * The send must start an agent turn (an Ask Octo click from a site): when
      * the conversation would only record it, nothing is sent and the submit
      * resolves `false`.
@@ -81,13 +88,14 @@ export type SubmitMessageFn = (
  * A message the person sends from the composer says they made it
  * (`metadata.input`), so the controller can tell it from a send the app makes
  * on their behalf, which says nothing. A message that already says how it was
- * made keeps that.
+ * made keeps that, and so does a press on a question's button, whose words the
+ * person did not write, also when they send it from the queue themselves.
  */
 export function withPersonInput(
   metadata: Record<string, unknown>,
   automatic: boolean,
 ): Record<string, unknown> {
-  if (automatic || metadata.input !== undefined) {
+  if (automatic || metadata.input !== undefined || isChoiceAnswer(metadata)) {
     return metadata;
   }
   return { ...metadata, input: { kind: "person" } };
@@ -821,7 +829,10 @@ export function useChatSubmitFlow({
       resolveRuntimeAvailable,
       runtimeControllerEnabled,
       sendingAttachment: participationBypassesBusySerialization ? false : sendingAttachment,
-      showCredentialsGate,
+      showCredentialsGate: () => {
+        options?.onNeedsAi?.();
+        showCredentialsGate();
+      },
       showStatus,
       targetAgentHandles: effectiveTargetAgentHandles,
       targetsOverlapActiveRuns,

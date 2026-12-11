@@ -18,7 +18,7 @@ const chatPanel = fs.readFileSync(
 
 describe("ChatPanel's wiring for a question with buttons", () => {
   it("answers through the composer's own submit, and follows the chat as for a typed message", () => {
-    const start = chatPanel.indexOf("const choiceQuestionHost = useChoiceQuestionHost({");
+    const start = chatPanel.indexOf("const { host: choiceQuestionHost, answerNeedsAi } = useChoiceQuestionHost({");
     expect(start).toBeGreaterThan(-1);
     const host = chatPanel.slice(start, chatPanel.indexOf("\n  });", start));
     expect(host).toContain("submitMessage: invokeSubmitMessage,");
@@ -28,6 +28,16 @@ describe("ChatPanel's wiring for a question with buttons", () => {
     );
     expect(host).toContain("keepComposerTabOpen();");
     expect(host).toContain("scrollToBottom();");
+  });
+
+  it("goes to the chat's newest messages when an answer is pressed in a chat opened at a found message", () => {
+    // That view shows a fixed stretch of the chat, where the sent answer never comes.
+    expect(chatPanel).toContain("if (messageTargetActive) returnToLatestMessages();\n      shouldAutoScrollRef.current = true;");
+  });
+
+  it('shows "Connect AI" for a press that found none, whatever is in the message box', () => {
+    expect(chatPanel).toContain("inputRequiresAi: inputRequiresAi || answerNeedsAi,");
+    expect(chatPanel).toContain("credentialGateForAnswer={answerNeedsAi}");
   });
 
   it("offers the buttons in the chat, and leaves a run's trace its words", () => {

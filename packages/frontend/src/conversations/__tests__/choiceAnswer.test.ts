@@ -4,6 +4,7 @@ import {
   choiceAnswerMetadata,
   isChoiceAnswer,
   readChoiceAnswerAgentHandle,
+  withoutChoiceAnswer,
 } from "../choiceAnswer";
 
 describe("what a press on a question's button says beside its words", () => {
@@ -30,6 +31,11 @@ describe("what a press on a question's button says beside its words", () => {
     expect(carriedChoiceAnswer({ ...press, runId: "run-1", input: { device: "d" } })).toEqual(press);
     expect(carriedChoiceAnswer({ prompt_metadata: press })).toEqual(press);
     expect(carriedChoiceAnswer({ runId: "run-1" })).toEqual({});
+  });
+
+  it("goes once the person has changed the words, and the rest stays", () => {
+    expect(withoutChoiceAnswer({ ...press, runId: "run-1" })).toEqual({ runId: "run-1" });
+    expect(withoutChoiceAnswer(null)).toEqual({});
   });
 
   it("is on no other message", () => {

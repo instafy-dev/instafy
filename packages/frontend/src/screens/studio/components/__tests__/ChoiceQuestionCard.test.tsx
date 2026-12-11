@@ -18,6 +18,7 @@ import {
   type ChoiceQuestionHost,
 } from "../choiceQuestionHost";
 import type { QueuedChatSendItem } from "../chatSendQueueStorage";
+import type { ServerQueuedChatSendItem } from "../useChatServerSendQueue";
 import type { SubmitMessageFn } from "../useChatSubmitFlow";
 
 // jsdom has no PointerEvent, so React Aria takes its mouse fallback there. With
@@ -67,19 +68,23 @@ describe("a question with buttons", () => {
   let container: HTMLDivElement;
   let root: Root;
   let host: ChoiceQuestionHost;
+  let answerNeedsAi: boolean;
   let settle: (accepted: boolean) => void;
   const submit = vi.fn<SubmitMessageFn>();
   const onAnswer = vi.fn();
   const focusComposer = vi.fn();
+  const openMessageMenu = vi.fn();
 
   type ChatProps = { messages: ChatMessage[]; queuedSends: QueuedChatSendItem[]; canAnswer: boolean };
   let chat: ChatProps;
 
   function Chat(props: ChatProps) {
-    host = useChoiceQuestionHost({ ...props, submitMessage: submit, onAnswer, focusComposer });
+    ({ host, answerNeedsAi } = useChoiceQuestionHost({ ...props, submitMessage: submit, onAnswer, focusComposer }));
     return (
       <ChoiceQuestionHostContext.Provider value={host}>
-        <ChoiceQuestionCard reply={REPLY} question={QUESTION} />
+        <div onContextMenu={openMessageMenu}>
+          <ChoiceQuestionCard reply={REPLY} question={QUESTION} />
+        </div>
       </ChoiceQuestionHostContext.Provider>
     );
   }
@@ -99,6 +104,7 @@ describe("a question with buttons", () => {
     chat = { messages: [REPLY], queuedSends: [], canAnswer: true };
     onAnswer.mockReset();
     focusComposer.mockReset();
+    openMessageMenu.mockReset();
     submit.mockReset().mockImplementation(() => new Promise((resolve) => { settle = resolve; }));
   });
 
@@ -201,6 +207,37 @@ describe("a question with buttons", () => {
     expect(isOpen()).toBe(true);
   });
 
+  it("asks for an AI while a press that found none can still be picked again", async () => {
+    await render();
+    expect(answerNeedsAi).toBe(false);
+    submit.mockImplementationOnce(async (_override, options) => {
+      options?.onNeedsAi?.();
+      return false;
+    });
+    await press(0);
+    expect(answerNeedsAi).toBe(true);
+    expect(isOpen()).toBe(true);
+
+    // It stays while the answer is tried again, and goes with the question.
+    await press(0);
+    expect(answerNeedsAi).toBe(true);
+    await render({ messages: [REPLY, says("user-2", "Leave it, thanks")] });
+    expect(answerNeedsAi).toBe(false);
+  });
+
+  it("asks for no AI when the answer was not sent for another reason, or was sent", async () => {
+    await render();
+    submit.mockImplementationOnce(async (_override, options) => {
+      options?.onNeedsAi?.();
+      return false;
+    });
+    await press(0);
+    await press(0);
+    await act(async () => settle(false));
+    expect(isOpen()).toBe(true);
+    expect(answerNeedsAi).toBe(false);
+  });
+
   it("can be answered again when the send broke", async () => {
     submit.mockRejectedValueOnce(new Error("offline"));
     await render();
@@ -241,6 +278,20 @@ describe("a question with buttons", () => {
     expect(isOpen()).toBe(true);
   });
 
+  it("is not answered by a message that could not be sent and is left in the queue", async () => {
+    const left: ServerQueuedChatSendItem = {
+      ...queued("Every hour"),
+      source: "server",
+      status: "failed",
+      errorMessage: "Not sent because the machine was stopped.",
+    };
+    await render({ queuedSends: [left] });
+    expect(isOpen()).toBe(true);
+    await render({ queuedSends: [{ ...left, status: "queued", errorMessage: null }] as ServerQueuedChatSendItem[] });
+    expect(names()[0]).toBe("Every hour, recommended, picked");
+    expect(isOff()).toBe(true);
+  });
+
   it("can be answered again once the message that answered it failed to send", async () => {
     const answer = says("user-2", "Just once, now");
     rememberPromptSentFromThisPage(answer);
@@ -248,6 +299,23 @@ describe("a question with buttons", () => {
     expect(isOff()).toBe(true);
     await act(async () => recordSendFailedForPromptSentFromThisPage(answer));
     expect(isOpen()).toBe(true);
+  });
+
+  it("keeps the message's menu away from a finger on an answer, and leaves it to a right-click", async () => {
+    await render();
+    const contextMenu = async (pointerType: "mouse" | "touch") => {
+      const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+      await act(async () => {
+        buttons()[0]?.dispatchEvent(new TestPointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType }));
+        buttons()[0]?.dispatchEvent(event);
+      });
+      return event.defaultPrevented;
+    };
+    // Android sends one for a long press.
+    expect(await contextMenu("touch")).toBe(true);
+    expect(openMessageMenu).not.toHaveBeenCalled();
+    expect(await contextMenu("mouse")).toBe(false);
+    expect(openMessageMenu).toHaveBeenCalledTimes(1);
   });
 
   it("is switched off for someone who can only read the chat", async () => {

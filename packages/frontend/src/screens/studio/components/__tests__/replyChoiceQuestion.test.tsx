@@ -116,8 +116,10 @@ function Turn({ threadMessages }: { threadMessages: ChatMessage[] }) {
 describe("a reply that ends with a question", () => {
   let container: HTMLDivElement;
   let root: Root;
+  const answer = vi.fn<ChoiceQuestionHost["answer"]>(async () => {});
 
   beforeEach(() => {
+    answer.mockClear();
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -125,6 +127,7 @@ describe("a reply that ends with a question", () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await act(async () => root.unmount());
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
@@ -133,7 +136,7 @@ describe("a reply that ends with a question", () => {
   async function render(row: ReactNode, chat: ChatMessage[] | null) {
     const host: ChoiceQuestionHost | null = chat && {
       states: resolveChoiceQuestionStates({ messages: chat }),
-      answer: async () => {},
+      answer,
       focusComposer: () => {},
     };
     await act(async () => {
@@ -202,6 +205,33 @@ describe("a reply that ends with a question", () => {
       await render(entry(reply), [reply]);
       expect(buttons()).toEqual(BUTTONS);
       expect(container.textContent).toBe(all("choice-question")[0]?.textContent);
+    });
+
+    it("takes the first tap on an answer after a long press on the reply's words", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const openMenu = vi.fn();
+      const reply = asks(BEFORE);
+      await render(
+        <AssistantMessageEntry message={reply} conversationMessages={[reply]} onRequestActionsAtPoint={openMenu} />,
+        [reply],
+      );
+      const touch = (target: Element, type: string) => {
+        const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 });
+        Object.defineProperties(event, { pointerType: { value: "touch" }, pointerId: { value: 3 } });
+        return act(async () => { target.dispatchEvent(event); });
+      };
+      const words = all("choice-question")[0]!.closest('[data-testid="chat-bubble-assistant"]')!;
+      await touch(words, "pointerdown");
+      await act(async () => { vi.advanceTimersByTime(600); });
+      expect(openMenu).toHaveBeenCalledTimes(1);
+      // The menu's backdrop takes the click that ends the long press.
+      await touch(words, "pointerup");
+
+      const [everyHour] = all("choice-question-option");
+      await touch(everyHour!, "pointerdown");
+      await touch(everyHour!, "pointerup");
+      await act(async () => everyHour!.click());
+      expect(answer).toHaveBeenCalledExactlyOnceWith(reply, "Every hour");
     });
 
     it("keeps the question as words where nobody can answer it", async () => {

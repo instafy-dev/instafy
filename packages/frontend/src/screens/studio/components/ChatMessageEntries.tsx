@@ -968,11 +968,12 @@ export function AssistantMessageEntry({
   }, []);
 
   // A plan's helper chips stop their own touch presses (a long-press there
-  // opens the lane's menu instead), so handleBubblePointerDown never sees
-  // them. Every press in a plan bubble resets the latch here, in the capture
-  // phase, before any inner handler: after a long-press on the message, whose
-  // closing click lands on the message menu's backdrop (or never comes, on
-  // Android), the next tap or click on a chip must still go through.
+  // opens the lane's menu instead), and a question's answers stop theirs, so
+  // handleBubblePointerDown never sees them. Every press in such a bubble
+  // resets the latch here, in the capture phase, before any inner handler:
+  // after a long-press on the message, whose closing click lands on the message
+  // menu's backdrop (or never comes, on Android), the next tap or click on a
+  // chip or an answer must still go through.
   const handleBubblePointerDownCapture = useCallback(() => {
     longPressTriggeredRef.current = false;
   }, []);
@@ -1167,6 +1168,7 @@ export function AssistantMessageEntry({
         messageType={messageType ?? undefined}
         showNotch={showNotch}
         className="pr-2"
+        onPointerDownCapture={handleBubblePointerDownCapture}
         onPointerDown={handleBubblePointerDown}
         onPointerMove={handleBubblePointerMove}
         onPointerUp={handleBubblePointerUp}

@@ -8,6 +8,7 @@ import {
   type SetStateAction,
 } from "react";
 import type { StatusIntent } from "../../../status/useStatus";
+import { withoutChoiceAnswer } from "../../../conversations/choiceAnswer";
 import { withUserMentionMetadata } from "../../../conversations/userMentions";
 import { queuedComposerDispatchMessage, queuedComposerEditorStateMatches } from "./chatSendQueueComposer";
 import type { ChatSubmitOverride } from "./chatSubmitPlanning";
@@ -23,6 +24,11 @@ type SubmitMessageFn = (
   override?: ChatSubmitOverride,
   options?: { allowWhileBusy?: boolean; metadata?: Record<string, unknown> | null },
 ) => Promise<boolean>;
+
+// A press on a question's button goes to the agent that asked, whatever its
+// words say. Once the person has changed them, they are the person's own.
+const editedQueueMetadata = (item: QueuedChatSendItem, text: string) =>
+  text === item.message.trim() ? item.metadata : withoutChoiceAnswer(item.metadata);
 
 type InterruptConversationRuns = (input: {
   conversationId: string;
@@ -362,7 +368,7 @@ export function useChatSendQueueActions({
     }
     let metadata: Record<string, unknown>;
     try {
-      metadata = withUserMentionMetadata(editingQueuedItem.item.metadata, inputEditorState);
+      metadata = withUserMentionMetadata(editedQueueMetadata(editingQueuedItem.item, trimmed), inputEditorState);
     } catch (error) {
       showStatus(error instanceof Error ? error.message : String(error), "error", 4500);
       return false;
@@ -436,7 +442,7 @@ export function useChatSendQueueActions({
     }
     let metadata: Record<string, unknown>;
     try {
-      metadata = withUserMentionMetadata(editingQueuedItem.item.metadata, inputEditorState);
+      metadata = withUserMentionMetadata(editedQueueMetadata(editingQueuedItem.item, trimmed), inputEditorState);
     } catch (error) {
       showStatus(error instanceof Error ? error.message : String(error), "error", 4500);
       return;
