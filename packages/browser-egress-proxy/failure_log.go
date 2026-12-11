@@ -89,7 +89,8 @@ const goServerMisbehaving = "server misbehaving"
 // name lookup. A failed lookup keeps the kind Go's resolver gives it, or the
 // proxy's own limit on addresses; a temporary one was tried twice
 // (destinationResolver.lookup). Only these fixed words: never the name, the
-// name server or an address.
+// name server or an address, which other texts, such as a socket error's, may
+// hold.
 func resolutionFailureReason(err error) string {
 	if errors.Is(err, errDestinationDenied) {
 		if reason := deniedDestinationReason(err); reason != "" {
@@ -115,6 +116,12 @@ func resolutionFailureReason(err error) string {
 			// Any other error Go marks temporary: the name server could not be
 			// asked (a socket error), whose own text names addresses.
 			return "name lookup failed (temporary failure)"
+		case dnsError.Err == "lame referral":
+			// No answer, from a name server that does not look names up.
+			return "name lookup failed (lame referral)"
+		case dnsError.Err == "cannot unmarshal DNS message", dnsError.Err == "invalid DNS response":
+			// An answer that could not be read or did not match the question.
+			return "name lookup failed (unreadable answer)"
 		default:
 			return "name lookup failed"
 		}

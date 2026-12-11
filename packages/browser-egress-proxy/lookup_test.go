@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // The errors Go's own resolver builds (net/dnsclient_unix.go) for a name
@@ -26,8 +27,14 @@ var (
 	dnsTimeout     = &net.DNSError{Err: "i/o timeout", Name: "flaky.example", Server: "192.0.2.53:53", IsTimeout: true, IsTemporary: true}
 	// NXDOMAIN, or no address of the asked type.
 	dnsNotFound = &net.DNSError{Err: "no such host", Name: "flaky.example", Server: "192.0.2.53:53", IsNotFound: true}
-	// An unusable answer, not temporary.
+	// Answers that cannot be used, not temporary: no answer from a name server
+	// that does not look names up, an answer that cannot be read, and one that
+	// does not match the question.
 	dnsLameReferral = &net.DNSError{Err: "lame referral", Name: "flaky.example", Server: "192.0.2.53:53"}
+	dnsUnreadable   = &net.DNSError{Err: "cannot unmarshal DNS message", Name: "flaky.example", Server: "192.0.2.53:53"}
+	dnsMismatched   = &net.DNSError{Err: "invalid DNS response", Name: "flaky.example", Server: "192.0.2.53:53"}
+	// Any other text, such as a TCP name server that closed the connection.
+	dnsOther = &net.DNSError{Err: "EOF", Name: "flaky.example", Server: "192.0.2.53:53"}
 )
 
 // countingResolver counts lookups and answers lookup n (from 1) with lookup.
@@ -93,7 +100,10 @@ func TestEachLookupFailureIsLoggedAsItsOwnKind(t *testing.T) {
 		{"temporary failure", fakeResolver{err: dnsUnreachable}, "name lookup failed (temporary failure)", 2},
 		{"timed out", fakeResolver{err: dnsTimeout}, "name lookup timed out", 2},
 		{"not found", fakeResolver{err: dnsNotFound}, "name not found", 1},
-		{"another kind", fakeResolver{err: dnsLameReferral}, "name lookup failed", 1},
+		{"lame referral", fakeResolver{err: dnsLameReferral}, "name lookup failed (lame referral)", 1},
+		{"unreadable answer", fakeResolver{err: dnsUnreadable}, "name lookup failed (unreadable answer)", 1},
+		{"mismatched answer", fakeResolver{err: dnsMismatched}, "name lookup failed (unreadable answer)", 1},
+		{"another kind", fakeResolver{err: dnsOther}, "name lookup failed", 1},
 		{"address count", fakeResolver{addresses: publicAddresses(17)}, "name lookup failed (more than 16 addresses)", 1},
 	} {
 		resolver := answering(tc.result)
@@ -232,16 +242,36 @@ func TestAPolicyRefusalIsNeverTriedAgain(t *testing.T) {
 	}
 }
 
-// goResolverAsking is Go's own resolver asking a name server scripted here over
-// an in-memory connection (net.Resolver's Dial), so a test sees the errors Go
-// builds from a real answer; nothing leaves the process. rcode gives the
-// answer's code for each query of lookup n; a success answers an A query
-// with 93.184.216.34 and any other type with no address.
-func goResolverAsking(rcode func(lookup int32) byte) *countingResolver {
+// nameServerAnswer is how the name server scripted in these tests answers one
+// query for the looked-up name: with rcode, which when 0 answers an IPv4 query
+// with 93.184.216.34 and an IPv6 query with no address, or in one of the ways
+// below.
+type nameServerAnswer struct {
+	rcode byte
+	// after waits this long before answering.
+	after time.Duration
+	// lost reads the query and never answers it.
+	lost bool
+	// lame answers with no answer and no recursion: Go's "lame referral".
+	lame bool
+	// otherID answers another query's id: Go's "invalid DNS response".
+	otherID bool
+	// garbled answers with a message too short to read: Go's "cannot
+	// unmarshal DNS message".
+	garbled bool
+}
+
+// goResolverAnswering is Go's own resolver asking a name server scripted here
+// over an in-memory connection (net.Resolver's Dial), so a test sees the
+// errors Go builds from real answers; nothing leaves the process. answer gives
+// the answer to each query of lookup n (from 1), by whether it asks for IPv4
+// addresses.
+func goResolverAnswering(answer func(lookup int32, ipv4 bool) nameServerAnswer) *countingResolver {
 	counted := &countingResolver{}
 	goResolver := &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
 		client, server := net.Pipe()
-		go answerOneQuery(server, rcode(counted.lookups.Load()))
+		lookup := counted.lookups.Load()
+		go answerOneQuery(server, func(ipv4 bool) nameServerAnswer { return answer(lookup, ipv4) })
 		return client, nil
 	}}
 	counted.lookup = func(ctx context.Context, _ int32, host string) ([]netip.Addr, error) {
@@ -250,9 +280,21 @@ func goResolverAsking(rcode func(lookup int32) byte) *countingResolver {
 	return counted
 }
 
+// goResolverAsking answers every query of lookup n with the code rcode(n).
+func goResolverAsking(rcode func(lookup int32) byte) *countingResolver {
+	return goResolverAnswering(func(lookup int32, _ bool) nameServerAnswer {
+		return nameServerAnswer{rcode: rcode(lookup)}
+	})
+}
+
+// lookedUpName is "flaky.example" as a query carries it. Any other name is one
+// the resolver's search list made, answered "no such name" at once, so a test
+// does not depend on the machine's resolver configuration.
+var lookedUpName = []byte("\x05flaky\x07example\x00")
+
 // answerOneQuery reads one query framed as over TCP (Go's resolver frames it so
 // on a connection that is not a packet connection) and answers it.
-func answerOneQuery(conn net.Conn, rcode byte) {
+func answerOneQuery(conn net.Conn, answer func(ipv4 bool) nameServerAnswer) {
 	defer conn.Close()
 	var length [2]byte
 	if _, err := io.ReadFull(conn, length[:]); err != nil {
@@ -270,12 +312,32 @@ func answerOneQuery(conn net.Conn, rcode byte) {
 	if end > len(query) {
 		return
 	}
-	isA := query[end-4] == 0 && query[end-3] == 1
-	// The query's id; a response with recursion desired and available; one question.
-	response := append([]byte{query[0], query[1], 0x81, 0x80 | rcode, 0, 1, 0, 0, 0, 0, 0, 0}, query[12:end]...)
-	if rcode == 0 && isA {
+	ipv4 := query[end-4] == 0 && query[end-3] == 1
+	script := nameServerAnswer{rcode: 3}
+	if string(query[12:end-4]) == string(lookedUpName) {
+		script = answer(ipv4)
+	}
+	if script.lost {
+		_, _ = io.Copy(io.Discard, conn) // until the resolver gives up on it
+		return
+	}
+	time.Sleep(script.after)
+	// The query's id; a response with recursion desired and, unless lame,
+	// available; one question.
+	flags := 0x80 | script.rcode
+	if script.lame {
+		flags = script.rcode
+	}
+	response := append([]byte{query[0], query[1], 0x81, flags, 0, 1, 0, 0, 0, 0, 0, 0}, query[12:end]...)
+	if script.rcode == 0 && ipv4 && !script.lame {
 		response[7] = 1 // one answer: the question's name, A, IN, 60 s, 4 bytes
 		response = append(response, 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 93, 184, 216, 34)
+	}
+	if script.otherID {
+		response[1]++
+	}
+	if script.garbled {
+		response = response[:3]
 	}
 	_, _ = conn.Write(append([]byte{byte(len(response) >> 8), byte(len(response))}, response...))
 }
@@ -285,15 +347,18 @@ func TestGoResolverAnswersKeepTheirKind(t *testing.T) {
 
 	for _, tc := range []struct {
 		name    string
-		rcode   byte
+		answer  nameServerAnswer
 		reason  string
 		lookups int32
 	}{
-		{"SERVFAIL", 2, "name lookup failed (server failure)", 2},
-		{"REFUSED", 5, "name lookup failed (server misbehaving)", 1},
-		{"NXDOMAIN", 3, "name not found", 1},
+		{"SERVFAIL", nameServerAnswer{rcode: 2}, "name lookup failed (server failure)", 2},
+		{"REFUSED", nameServerAnswer{rcode: 5}, "name lookup failed (server misbehaving)", 1},
+		{"NXDOMAIN", nameServerAnswer{rcode: 3}, "name not found", 1},
+		{"lame referral", nameServerAnswer{lame: true}, "name lookup failed (lame referral)", 1},
+		{"another query's id", nameServerAnswer{otherID: true}, "name lookup failed (unreadable answer)", 1},
+		{"garbled", nameServerAnswer{garbled: true}, "name lookup failed (unreadable answer)", 1},
 	} {
-		resolver := goResolverAsking(func(int32) byte { return tc.rcode })
+		resolver := goResolverAnswering(func(int32, bool) nameServerAnswer { return tc.answer })
 		proxy, captured := proxyWithLog(resolver, neverDialed(t))
 		if status := connectThrough(t, proxy, "flaky.example:443"); status != http.StatusBadGateway {
 			t.Errorf("%s: expected 502, got %d", tc.name, status)
@@ -322,5 +387,96 @@ func TestGoResolverAnswersKeepTheirKind(t *testing.T) {
 	}
 	if lines := captured.all(); len(lines) != 0 {
 		t.Errorf("SERVFAIL, then an answer: unexpected log %#v", lines)
+	}
+}
+
+// A query that is lost ends its lookup when the lookup's time runs out. The
+// second lookup gets time of its own: had it shared the first one's, it
+// would end at once, and the timeout would never be tried again.
+func TestALookupThatRanOutOfTimeIsTriedOnceMoreWithItsOwnTime(t *testing.T) {
+	t.Parallel()
+	const tryTime = 200 * time.Millisecond
+
+	resolver := goResolverAnswering(func(lookup int32, _ bool) nameServerAnswer {
+		return nameServerAnswer{lost: lookup == 1}
+	})
+	proxy, captured := proxyWithLog(resolver, opens)
+	proxy.policy.timeout = tryTime
+	if status := connectThrough(t, proxy, "flaky.example:443"); status != http.StatusOK {
+		t.Errorf("a lost query, then an answer: expected the tunnel to open, got %d", status)
+	}
+	if got := resolver.lookups.Load(); got != 2 {
+		t.Errorf("a lost query, then an answer: expected 2 lookups, got %d", got)
+	}
+	if lines := captured.all(); len(lines) != 0 {
+		t.Errorf("a lost query, then an answer: unexpected log %#v", lines)
+	}
+
+	// Lost twice: the request fails as a timeout after two tries of their own
+	// length, and not a third.
+	resolver = goResolverAnswering(func(int32, bool) nameServerAnswer { return nameServerAnswer{lost: true} })
+	proxy, captured = proxyWithLog(resolver, neverDialed(t))
+	proxy.policy.timeout = tryTime
+	started := time.Now()
+	if status := connectThrough(t, proxy, "flaky.example:443"); status != http.StatusBadGateway {
+		t.Errorf("lost twice: expected 502, got %d", status)
+	}
+	if elapsed := time.Since(started); elapsed < 2*tryTime || elapsed > 2*tryTime+3*time.Second {
+		t.Errorf("lost twice: expected two tries of %v each, took %v", tryTime, elapsed)
+	}
+	if got := resolver.lookups.Load(); got != 2 {
+		t.Errorf("lost twice: expected 2 lookups, got %d", got)
+	}
+	if lines := captured.all(); len(lines) != 1 || lines[0] != "browser egress tunnel failed (port 443): name lookup timed out" {
+		t.Errorf("lost twice: unexpected log %#v", lines)
+	}
+}
+
+// Go asks for a name's IPv4 and IPv6 addresses at once and, when neither has
+// one, reports the error of the query that answered last. A failed IPv4 query
+// that answers after the name's empty IPv6 answer is a server failure and is
+// tried again; one that answers before it reads "name not found" and is not.
+// Asking for each family on its own would see it, but Go's IPv6 lookup leaves
+// out IPv4-mapped answers, which the refusal of mixed answers must see.
+func TestGoReportsTheErrorOfTheQueryThatAnsweredLast(t *testing.T) {
+	t.Parallel()
+	const later = 100 * time.Millisecond
+
+	resolver := goResolverAnswering(func(lookup int32, ipv4 bool) nameServerAnswer {
+		if lookup == 1 && ipv4 {
+			return nameServerAnswer{rcode: 2, after: later}
+		}
+		return nameServerAnswer{}
+	})
+	proxy, captured := proxyWithLog(resolver, opens)
+	if status := connectThrough(t, proxy, "flaky.example:443"); status != http.StatusOK {
+		t.Errorf("IPv4 fails last: expected the tunnel to open, got %d", status)
+	}
+	if got := resolver.lookups.Load(); got != 2 {
+		t.Errorf("IPv4 fails last: expected 2 lookups, got %d", got)
+	}
+	if lines := captured.all(); len(lines) != 0 {
+		t.Errorf("IPv4 fails last: unexpected log %#v", lines)
+	}
+
+	resolver = goResolverAnswering(func(lookup int32, ipv4 bool) nameServerAnswer {
+		switch {
+		case lookup == 1 && ipv4:
+			return nameServerAnswer{rcode: 2}
+		case lookup == 1:
+			return nameServerAnswer{after: later}
+		default:
+			return nameServerAnswer{}
+		}
+	})
+	proxy, captured = proxyWithLog(resolver, neverDialed(t))
+	if status := connectThrough(t, proxy, "flaky.example:443"); status != http.StatusBadGateway {
+		t.Errorf("IPv4 fails first: expected 502, got %d", status)
+	}
+	if got := resolver.lookups.Load(); got != 1 {
+		t.Errorf("IPv4 fails first: expected 1 lookup, got %d", got)
+	}
+	if lines := captured.all(); len(lines) != 1 || lines[0] != "browser egress tunnel failed (port 443): name not found" {
+		t.Errorf("IPv4 fails first: unexpected log %#v", lines)
 	}
 }
