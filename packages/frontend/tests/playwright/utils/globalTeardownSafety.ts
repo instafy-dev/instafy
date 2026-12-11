@@ -7,7 +7,8 @@ const NON_LOCAL_TARGET_URL_ENV_KEYS = [
   "SUPABASE_URL",
 ] as const;
 
-function isLocalTargetUrl(value: string): boolean {
+/** Whether an http address is known to be on this computer. */
+export function isLocalTargetUrl(value: string): boolean {
   try {
     const hostname = new URL(value).hostname.toLowerCase().replace(/^\[|\]$/g, "");
     return (
@@ -22,6 +23,15 @@ function isLocalTargetUrl(value: string): boolean {
     // service-role cleanup. The target-specific fixture must own cleanup.
     return false;
   }
+}
+
+/**
+ * Whether a run's Supabase and its controller are both on this computer. The
+ * suite looks up which projects are its own in the database on this computer,
+ * so its setup and teardown delete and change rows nowhere else.
+ */
+export function isStackOnThisComputer(supabaseUrl: string, controllerUrl: string): boolean {
+  return isLocalTargetUrl(supabaseUrl) && isLocalTargetUrl(controllerUrl);
 }
 
 /**

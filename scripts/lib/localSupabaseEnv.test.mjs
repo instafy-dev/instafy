@@ -372,6 +372,8 @@ test("a database address is on this computer only when every host in it is", () 
     "postgresql://postgres@127.0.0.1/postgres?host=db.example.com",
     "postgresql://postgres@127.0.0.1/postgres?hostaddr=203.0.113.7",
     "postgresql://postgres@127.0.0.1,db.example.com/postgres",
+    "postgresql:///postgres?host=/tmp,db.example.com",
+    "postgresql:///postgres?service=hosted",
     "postgresql://postgres@%zz/postgres",
     // Not an address this can read.
     "host=127.0.0.1 dbname=postgres",
@@ -406,8 +408,9 @@ test("local commands take a shell's database only when it is on this computer", 
 });
 
 /**
- * Runs one of the scripts in a shell that holds `env` and nothing else. Every command it starts is
- * a stand-in: `pnpm` answers as a running local stack, and each one's call is kept in `calls`.
+ * Runs one of the scripts (or the module at an absolute path) in a shell that holds `env` and
+ * nothing else. Every command it starts is a stand-in: `pnpm` answers as a running local stack, and
+ * each one's call is kept in `calls`.
  */
 function runWithStandIns(t, script, args, env) {
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-local-commands-"));
@@ -417,11 +420,11 @@ function runWithStandIns(t, script, args, env) {
     const answer = name === "pnpm" ? `\necho 'DB_URL=${localDb}'` : "";
     fs.writeFileSync(
       path.join(bin, name),
-      `#!/bin/sh\necho "${name} $* tests=$TEST_DATABASE_URL database=$DATABASE_URL" >> '${log}'${answer}\n`,
+      `#!/bin/sh\necho "${name} $* pg=$PGHOSTADDR$PGSERVICE tests=$TEST_DATABASE_URL database=$DATABASE_URL" >> '${log}'${answer}\n`,
       { mode: 0o755 },
     );
   }
-  const run = spawnSync(process.execPath, [scriptPath(script), ...args], {
+  const run = spawnSync(process.execPath, [path.resolve(scriptPath("."), script), ...args], {
     encoding: "utf8",
     env: { PATH: bin, HOME: bin, ...env },
   });
@@ -432,7 +435,7 @@ function runWithStandIns(t, script, args, env) {
 test("controller tests run on the local stack in a shell that holds a hosted database", (t) => {
   const run = runWithStandIns(t, "test-controller.mjs", ["some_test"], { DATABASE_URL: hostedDb });
   assert.equal(run.status, 0, run.output);
-  assert.match(run.output, /^\[test-controller\] Not used, .* on another computer: DATABASE_URL\. /m);
+  assert.match(run.output, /^\[test-controller\] Not used, .* not known to be on this computer: DATABASE_URL\. /m);
   assert.match(run.output, /^\[test-controller\] Database: 127\.0\.0\.1:54322\/postgres$/m);
   assert.doesNotMatch(run.output, /hosted-password/);
   const tests = run.calls.filter((call) => call.startsWith("cargo "));
@@ -449,26 +452,69 @@ test("controller tests run on the database TEST_DATABASE_URL names, and don't pr
   assert.equal(run.output.trim(), "[test-controller] Database: db.example.com:5432/postgres");
   assert.equal(run.calls.length, 1, run.calls.join("\n"));
   assert.ok(run.calls[0].endsWith(` tests=${hostedDb} database=${hostedDb}`), run.calls[0]);
+  // Neither of these says which part of it is the password.
+  for (const address of [
+    "postgresql://postgres:123/hosted-password@db.example.com/postgres",
+    "host=db.example.com password=hosted-password",
+  ]) {
+    const { output } = runWithStandIns(t, "test-controller.mjs", [], { TEST_DATABASE_URL: address });
+    assert.equal(output.trim(), "[test-controller] Database: the one TEST_DATABASE_URL names");
+  }
 });
 
 test("a local stack's providers are never seeded into a hosted database", (t) => {
-  const seeded = (args, env) =>
-    runWithStandIns(t, "providers-seed.mjs", args, env)
-      .calls.filter((call) => call.startsWith("psql -d "))
-      .map((call) => call.split(" ")[2]);
-  assert.deepEqual(seeded(["default"], { DATABASE_URL: hostedDb, POSTGRES_URL: hostedDb }), [localDb]);
+  const seeded = (args, env) => {
+    const { calls } = runWithStandIns(t, "providers-seed.mjs", args, { PGSERVICE: "hosted", ...env });
+    const addresses = calls.filter((call) => call.startsWith("psql -d ")).map((call) => call.split(" ")[2]);
+    // psql is the last command, and its PGSERVICE comes after the SQL.
+    return [...addresses, calls.at(-1).match(/ pg=(\S*) /)[1]];
+  };
+  const own = "postgresql://postgres@127.0.0.1:55432/own";
+  assert.deepEqual(seeded(["default"], { DATABASE_URL: hostedDb, POSTGRES_URL: hostedDb }), [localDb, ""]);
+  assert.deepEqual(seeded(["default"], { DATABASE_URL: own }), [own, ""]);
+  // The local controller does not use these.
+  assert.deepEqual(seeded(["default"], { TEST_DATABASE_URL: hostedDb, DB_URL: own }), [localDb, ""]);
   // An operator's command, for the database its address names.
-  assert.deepEqual(seeded(["hetzner"], { DATABASE_URL: hostedDb }), [hostedDb]);
+  assert.deepEqual(seeded(["hetzner"], { DATABASE_URL: hostedDb }), [hostedDb, "hosted"]);
 });
 
-test("the dev launcher starts nothing in a shell that holds a hosted database", (t) => {
-  for (const command of ["up", "controller:start"]) {
-    const run = runWithStandIns(t, "run-e2e-dev.mjs", [command], { DATABASE_URL: hostedDb });
-    assert.equal(run.status, 1, command);
-    assert.match(run.output, /^\[runtime-dev\] DATABASE_URL in this shell names a database on another computer/);
-    assert.doesNotMatch(run.output, /password/);
-    assert.deepEqual(run.calls, [], command);
+test("the commands that start the local controller start nothing in a shell that holds a hosted database", (t) => {
+  for (const [script, ...args] of [
+    ["run-e2e-dev.mjs", "up"],
+    ["run-e2e-dev.mjs", "controller:start"],
+    ["live-env.mjs", "up"],
+    ["test-live.mjs"],
+  ]) {
+    const run = runWithStandIns(t, script, args, { DATABASE_URL: hostedDb });
+    assert.equal(run.status, 1, script);
+    assert.match(run.output, /DATABASE_URL names a database that is not known to be on this computer/);
+    assert.doesNotMatch(run.output, /hosted-password/);
+    assert.deepEqual(run.calls, [], script);
   }
+});
+
+test("a hosted database in docker/.env.local does not reach the local controller either", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-dev-launcher-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.cpSync(scriptPath("lib"), path.join(root, "scripts", "lib"), { recursive: true });
+  fs.mkdirSync(path.join(root, "docker"));
+  for (const [file, text] of [
+    ["scripts/run-e2e-dev.mjs", readScript("run-e2e-dev.mjs")],
+    ["docker/docker-compose.runtime.yml", ""],
+    ["docker/.env.local", `DATABASE_URL=${hostedDb}\n`],
+    // What `up` and `controller:start` do, without the Supabase they would look for on its own ports.
+    ["start.mjs", 'import { startRuntimeSimulator } from "./scripts/run-e2e-dev.mjs";\nawait startRuntimeSimulator();\n'],
+  ]) {
+    fs.writeFileSync(path.join(root, file), text, { mode: 0o600 });
+  }
+  const run = runWithStandIns(t, path.join(root, "start.mjs"), [], {
+    CONTROLLER_PORT: "9",
+    DEV_PROVIDER_ENDPOINT: "http://127.0.0.1:9",
+  });
+  assert.equal(run.status, 1, run.output);
+  assert.match(run.output, /DATABASE_URL names a database that is not known to be on this computer/);
+  assert.doesNotMatch(run.output, /hosted-password/);
+  assert.deepEqual(run.calls.filter((call) => !call.startsWith("pnpm ")), []);
 });
 
 test("the auth email check signs its user up on the local stack only", async (t) => {

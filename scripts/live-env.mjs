@@ -11,6 +11,7 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { requireLocalDatabase } from "./lib/localSupabaseEnv.mjs";
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { stdio: "inherit", ...options });
@@ -48,6 +49,9 @@ async function main() {
 
   switch (command) {
     case "up": {
+      // Before the broker starts: `stack:up` refuses the same address, but a refusal there
+      // leaves the broker running.
+      requireLocalDatabase();
       console.log("[live-env] Starting tunnel broker ingress...");
       run("pnpm", ["-C", "packages/tunnel-broker", "ingress:up:build"], { env });
 

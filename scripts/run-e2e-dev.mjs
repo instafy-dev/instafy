@@ -49,7 +49,7 @@ import { buildBeforeLaunch, resolveRustBinaryLaunch } from "./lib/prebuiltRustBi
 import { ensureLocalAuthorPseudonymKeys } from "./lib/localAuthorPseudonymKeys.mjs";
 import { ensureLocalUserTokenSecret } from "./lib/localUserTokenSecret.mjs";
 import { ensureLocalSecret } from "./lib/localSecret.mjs";
-import { databasesElsewhere } from "./lib/localSupabaseEnv.mjs";
+import { requireLocalDatabase } from "./lib/localSupabaseEnv.mjs";
 import {
   controllerHoldsHookSecret,
   controllerReuseDecision,
@@ -3529,6 +3529,8 @@ async function buildRuntimeContext(options = {}) {
 
   ensureComposeEnv(supabaseEnv);
   reportComposeEnv();
+  // Once more: the line above took what the shell leaves unset from docker/.env.local.
+  requireLocalDatabase();
 
   const runtimeRepoHost = process.env.RUNTIME_REPO_HOST ?? sandboxDir;
   const runtimeCodexHome = runtimeCodexVolume(runtimeRepoHost);
@@ -4122,15 +4124,6 @@ async function runtimeComposeStatus() {
 }
 
 // ───────────────────────── up / down / status / test ─────────────────────────
-/** The local controller seeds its database and cleans it up, so it never starts on a hosted one. */
-function requireLocalDatabase() {
-  if (!databasesElsewhere(process.env).includes("DATABASE_URL")) return;
-  throw new Error(
-    "DATABASE_URL in this shell names a database on another computer, and the local controller would write to it, so nothing was started. " +
-      "Unset it to use the local stack's database. To run a controller on that one on purpose, start it yourself as packages/runtime-controller/README.md says."
-  );
-}
-
 async function up() {
   requireLocalDatabase();
   // Before anything starts: the provider hands its environment to docker

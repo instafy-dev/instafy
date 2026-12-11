@@ -7,7 +7,6 @@ import { randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import {
   readLocalSupabaseStatusEnv,
-  resolveLocalOnlyDbUrl,
   resolveLocalSupabaseServiceRoleKey,
 } from "../../../../scripts/lib/localSupabaseEnv.mjs";
 import {
@@ -31,6 +30,7 @@ import {
 } from "./utils/codexPreflightProxy.js";
 import { resolvePlaywrightControllerUrl } from "./utils/controllerUrl.js";
 import { e2eModelFromEnv } from "./utils/e2eModel.js";
+import { isLocalTargetUrl, isStackOnThisComputer } from "./utils/globalTeardownSafety.js";
 import {
   ownedProjectIdsSql,
   ownedProjectLookup,
@@ -494,15 +494,11 @@ function finalizeCodexPreflight({
 
 /** Run `sql` against the local stack's database (see `queryLocalDb`). */
 function localDbQuery(sql: string): string {
-  const dbUrl = resolveSupabaseDbUrl();
-  if (!dbUrl) {
-    throw new Error("Supabase DB URL unavailable");
-  }
   return queryLocalDb(sql, {
-    dbUrl,
     cwd: repoRoot,
     env: process.env,
     psqlBin: resolveBinary("psql"),
+    statusEnv: readCachedLocalSupabaseStatusEnv(),
   });
 }
 
@@ -623,12 +619,19 @@ function ensureInitialRuntimeCleanup() {
   cleanupRuntimeTables(ownedProjectIds);
 }
 
+/** Whether the setup may change `what`: only when the stack is on this computer (see `isStackOnThisComputer`). */
+function mayChange(what: string): boolean {
+  if (isStackOnThisComputer(SUPABASE_URL, CONTROLLER_URL)) return true;
+  log(`Leaving ${what} as it is: the Supabase or controller address is not known to be on this computer.`);
+  return false;
+}
+
 /**
  * Whether the run may reset `projectId`'s runtime state and conversations: only a project owned
  * by one of the suite's users (PLAYWRIGHT_PROJECT_ID can name a developer's own space).
  */
 function mayResetPlaywrightProject(projectId: string | null): projectId is string {
-  if (!projectId) return false;
+  if (!projectId || !mayChange(`project ${projectId}`)) return false;
   // a project the suite created after the first read is not in it yet: read again before refusing
   const { owned, ids } = ownedProjectLookup(projectId, ownedProjectIds, playwrightOwnedProjectIds);
   ownedProjectIds = ids ? [...ids] : null;
@@ -639,6 +642,7 @@ function mayResetPlaywrightProject(projectId: string | null): projectId is strin
 }
 
 async function ensureControllerProviders(serviceRoleKey: string) {
+  if (!mayChange("the controller's list of machine providers")) return;
   const endpoint =
     process.env.DEV_PROVIDER_ENDPOINT?.trim() ||
     process.env.RUNTIME_PROVIDER_ENDPOINT?.trim() ||
@@ -871,15 +875,6 @@ function normalizeRuntimeComposeEnv(): void {
   }
 }
 
-function resolveSupabaseDbUrl(): string | null {
-  return (
-    resolveLocalOnlyDbUrl({
-      env: process.env,
-      statusEnv: readCachedLocalSupabaseStatusEnv() ?? undefined,
-    }) || "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
-  );
-}
-
 function readServiceRoleKeyFromMap(map: EnvMap): string | null {
   const candidates = [
     map.SUPABASE_SERVICE_ROLE_KEY,
@@ -926,18 +921,9 @@ function readServiceRoleKeyFromSupabaseStatus(): string | null {
   return resolveLocalSupabaseServiceRoleKey({ env: {}, statusEnv }) || null;
 }
 
-function isLocalSupabaseUrl(rawUrl: string): boolean {
-  const url = (rawUrl ?? "").trim().toLowerCase();
-  return (
-    url.includes("127.0.0.1") ||
-    url.includes("localhost") ||
-    url.includes("host.docker.internal")
-  );
-}
-
 function resolveServiceRoleKey(options: { allowStatus?: boolean } = {}): string | null {
   const allowStatus = options.allowStatus ?? false;
-  if (allowStatus && isLocalSupabaseUrl(SUPABASE_URL)) {
+  if (allowStatus && isLocalTargetUrl(SUPABASE_URL)) {
     const key = readServiceRoleKeyFromSupabaseStatus();
     if (key) {
       return key;
@@ -960,7 +946,7 @@ function resolveServiceRoleKey(options: { allowStatus?: boolean } = {}): string 
     }
   }
 
-  if (allowStatus && isLocalSupabaseUrl(SUPABASE_URL)) {
+  if (allowStatus && isLocalTargetUrl(SUPABASE_URL)) {
     return readServiceRoleKeyFromSupabaseStatus();
   }
 
@@ -1462,6 +1448,7 @@ async function ensureTestUserDefaultCodexCredential(
     }
     return;
   }
+  if (!mayChange(`the AI login of ${TEST_USER_EMAIL}`)) return;
   const canonicalAuthPath = fs.existsSync(machineCodexAuthPath)
     ? machineCodexAuthPath
     : proxyCodexAuthPath;

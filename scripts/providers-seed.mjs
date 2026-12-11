@@ -5,6 +5,7 @@ import {
   readLocalSupabaseStatusEnv,
   resolveLocalOnlyDbUrl,
   resolveLocalSupabaseDbUrl,
+  withoutPostgresVariables,
 } from "./lib/localSupabaseEnv.mjs";
 
 function run(command, args, options = {}) {
@@ -37,9 +38,9 @@ function resolveDbUrl(resolve) {
   return dbUrl;
 }
 
-function runSql(dbUrl, sql) {
+function runSql(dbUrl, sql, env = process.env) {
   if (commandExists("psql")) {
-    run("psql", ["-d", dbUrl, "-v", "ON_ERROR_STOP=1", "-c", sql]);
+    run("psql", ["-d", dbUrl, "-v", "ON_ERROR_STOP=1", "-c", sql], { env });
     return;
   }
 
@@ -125,9 +126,11 @@ async function main() {
   }
 
   if (command === "default") {
-    // Providers of a local stack, which replace the ones a database has: never on a hosted one,
-    // whatever address the shell holds.
-    runSql(resolveDbUrl(resolveLocalOnlyDbUrl), buildDefaultProviderSql());
+    // Providers of a local stack, which replace the ones a database has: only in the database its
+    // controller uses (DATABASE_URL or the stack's own), and never in a hosted one.
+    const { DATABASE_URL } = process.env;
+    const dbUrl = resolveDbUrl(({ statusEnv }) => resolveLocalOnlyDbUrl({ env: { DATABASE_URL }, statusEnv }));
+    runSql(dbUrl, buildDefaultProviderSql(), withoutPostgresVariables());
     return;
   }
   if (command === "hetzner") {

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_CONTROLLER_URL, resolvePlaywrightControllerUrl } from "./utils/controllerUrl.js";
-import { runGenericTunnelGrantCleanup } from "./utils/globalTeardownSafety.js";
+import { isStackOnThisComputer, runGenericTunnelGrantCleanup } from "./utils/globalTeardownSafety.js";
 import {
   findPsql,
   ownedRuntimeContainerIds,
@@ -12,7 +12,6 @@ import {
   runtimeCleanupDisabled,
   runtimeComposeNames,
 } from "./utils/runtimeCleanupScope.js";
-import { resolveLocalOnlyDbUrl } from "../../../../scripts/lib/localSupabaseEnv.mjs";
 const EXTERNAL_BASE_URL = (process.env.PLAYWRIGHT_EXTERNAL_BASE_URL ?? "").trim();
 const USE_EXTERNAL_PLAYWRIGHT_TARGET =
   EXTERNAL_BASE_URL.length > 0 || (process.env.PLAYWRIGHT_EXTERNAL_STACK ?? "").trim() === "1";
@@ -127,9 +126,6 @@ function runDocker(cmd: string, args: string[]): string {
 function playwrightOwnedProjectIds(): string[] | null {
   try {
     return readPlaywrightOwnedProjectIds({
-      dbUrl:
-        resolveLocalOnlyDbUrl({ env: process.env }) ||
-        "postgresql://postgres:postgres@127.0.0.1:54322/postgres",
       cwd: repoRoot,
       env: process.env,
       psqlBin: findPsql(process.env),
@@ -280,9 +276,24 @@ function restoreTunnelBrokerFixtureConfigs(): void {
   }
 }
 
+/** The Supabase the run used, picked as global-setup.ts picks it. */
+function resolveSupabaseUrl(): string {
+  return (
+    process.env.VITE_SUPABASE_URL ??
+    process.env.SUPABASE_URL ??
+    (USE_EXTERNAL_PLAYWRIGHT_TARGET ? "" : "http://127.0.0.1:54321")
+  ).trim();
+}
+
 /** Stop the hosted runtimes of the projects the run touched that are the suite's own. */
-async function stopHostedRuntimes(ownedProjectIds: readonly string[]): Promise<void> {
+export async function stopHostedRuntimes(ownedProjectIds: readonly string[]): Promise<void> {
   const controllerUrl = resolvePlaywrightControllerUrl(process.env) || DEFAULT_CONTROLLER_URL;
+  if (!isStackOnThisComputer(resolveSupabaseUrl(), controllerUrl)) {
+    console.log(
+      "[global-teardown] Stopping no hosted runtimes: the Supabase or controller address is not known to be on this computer.",
+    );
+    return;
+  }
   const serviceRole =
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.SERVICE_ROLE_KEY ||
@@ -408,11 +419,7 @@ async function stopHostedRuntimes(ownedProjectIds: readonly string[]): Promise<v
 }
 
 async function purgeTouchedProjectTunnelGrants(): Promise<void> {
-  const supabaseUrl = (
-    process.env.VITE_SUPABASE_URL ??
-    process.env.SUPABASE_URL ??
-    (USE_EXTERNAL_PLAYWRIGHT_TARGET ? "" : "http://127.0.0.1:54321")
-  ).trim();
+  const supabaseUrl = resolveSupabaseUrl();
   const serviceRole =
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.SERVICE_ROLE_KEY ||

@@ -1,5 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { stopHostedRuntimes } from "../global-teardown.js";
 import {
+  isStackOnThisComputer,
   runGenericTunnelGrantCleanup,
   shouldSkipGenericTunnelGrantCleanup,
 } from "./globalTeardownSafety.js";
@@ -46,5 +48,46 @@ describe("generic tunnel-grant teardown safety", () => {
 
     expect(attempted).toBe(true);
     expect(cleanup).toHaveBeenCalledOnce();
+  });
+});
+
+describe("the stack the setup and teardown may change", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("is on this computer only when its Supabase and its controller both are", () => {
+    expect(isStackOnThisComputer("http://127.0.0.1:54321", "http://127.0.0.1:8788")).toBe(true);
+    expect(isStackOnThisComputer("http://localhost:54321", "http://[::1]:8788")).toBe(true);
+    expect(isStackOnThisComputer("https://example.supabase.co", "http://127.0.0.1:8788")).toBe(false);
+    expect(isStackOnThisComputer("http://127.0.0.1:54321", "https://controller.example.com")).toBe(false);
+    expect(isStackOnThisComputer("http://127.0.0.1.example.com:54321", "http://127.0.0.1:8788")).toBe(false);
+    expect(isStackOnThisComputer("", "http://127.0.0.1:8788")).toBe(false);
+  });
+
+  it("stops the suite's hosted runtimes only through a stack on this computer", async () => {
+    const project = "1a0b2c12-f6dd-4a28-84b3-28bce3048bad";
+    const request = vi.fn(async () => new Response("", { status: 404 }));
+    vi.stubGlobal("fetch", request);
+    vi.stubEnv("PLAYWRIGHT_PROJECT_ID", project);
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "made-up-service-role");
+    for (const [supabase, controller] of [
+      ["https://example.supabase.co", "http://127.0.0.1:8788"],
+      ["http://127.0.0.1:54321", "https://controller.example.com"],
+    ]) {
+      vi.stubEnv("VITE_SUPABASE_URL", supabase);
+      vi.stubEnv("PLAYWRIGHT_CONTROLLER_URL", controller);
+      await stopHostedRuntimes([project]);
+    }
+    expect(request).not.toHaveBeenCalled();
+
+    vi.stubEnv("VITE_SUPABASE_URL", "http://127.0.0.1:54321");
+    vi.stubEnv("PLAYWRIGHT_CONTROLLER_URL", "http://127.0.0.1:8788");
+    await stopHostedRuntimes([project]);
+    expect(request).toHaveBeenCalledWith(
+      `http://127.0.0.1:8788/projects/${project}/runtime/status`,
+      expect.anything(),
+    );
   });
 });

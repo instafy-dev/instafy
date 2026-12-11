@@ -119,11 +119,16 @@ const SHELL_DATABASE_KEYS = [
   "POSTGRES_CONNECTION_STRING",
 ];
 
-/** Whether a Postgres address is on this computer: loopback, a socket, or a container's name for it. */
+/**
+ * Whether a Postgres address is known to be on this computer: loopback, a socket, or a container's
+ * name for it.
+ */
 export function isDatabaseOnThisComputer(dbUrl) {
   let hosts;
   try {
     const url = new URL(normalize(dbUrl));
+    // With a service, the host comes from a file.
+    if (url.searchParams.has("service")) return false;
     // Postgres clients take a host in the query over the one before it.
     hosts = [
       decodeURIComponent(url.hostname),
@@ -133,11 +138,11 @@ export function isDatabaseOnThisComputer(dbUrl) {
   } catch {
     return false;
   }
-  const here = /^(?:|\/.*|localhost|127(?:\.\d{1,3}){3}|\[?::1\]?|0\.0\.0\.0|host\.docker\.internal)$/i;
+  const here = /^(?:|\/[^,]*|localhost|127(?:\.\d{1,3}){3}|\[?::1\]?|0\.0\.0\.0|host\.docker\.internal)$/i;
   return hosts.every((host) => here.test(host));
 }
 
-/** The names of the shell's database addresses that are not on this computer. */
+/** The names of the shell's database addresses that are not known to be on this computer. */
 export function databasesElsewhere(env = process.env) {
   return SHELL_DATABASE_KEYS.filter(
     (key) => normalize(env[key]) && !isDatabaseOnThisComputer(env[key]),
@@ -154,6 +159,26 @@ export function resolveLocalOnlyDbUrl(options = {}) {
   const local = { ...env };
   for (const key of databasesElsewhere(env)) delete local[key];
   return resolveLocalSupabaseDbUrl({ env: local, statusEnv });
+}
+
+/**
+ * Stops a command that starts the local controller on `DATABASE_URL` when that one is not known to
+ * be on this computer: the controller seeds its database and cleans it up.
+ */
+export function requireLocalDatabase(env = process.env) {
+  if (!databasesElsewhere(env).includes("DATABASE_URL")) return;
+  throw new Error(
+    "DATABASE_URL names a database that is not known to be on this computer, and the local controller would write to it, so the controller was not started. " +
+      "Unset it (in this shell or in docker/.env.local) to use the local stack's database. To run a controller on that one on purpose, start it yourself with `pnpm dev:controller`; packages/runtime-controller/README.md lists the variables it needs.",
+  );
+}
+
+/**
+ * The environment for a psql that is given its address. psql takes what the address leaves out from
+ * the PG* variables, and a PGHOSTADDR or a PGSERVICE there sends it to another database.
+ */
+export function withoutPostgresVariables(env = process.env) {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith("PG")));
 }
 
 export function resolveLocalSupabaseApiUrl(options = {}) {

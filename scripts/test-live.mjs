@@ -13,6 +13,7 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { requireLocalDatabase } from "./lib/localSupabaseEnv.mjs";
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { stdio: "inherit", ...options });
@@ -62,6 +63,10 @@ function main() {
   const keepUp = isTruthy(process.env.LIVE_KEEP_UP || "");
 
   if (target === "local") {
+    // Before the broker starts: `stack:up` refuses the same address, but a refusal there
+    // leaves the broker running.
+    requireLocalDatabase();
+
     // Bring up tunnel-broker ingress (broker + rathole + traefik) on localhost.
     process.env.INGRESS_HOST = process.env.INGRESS_HOST || "127.0.0.1";
     process.env.RATHOLE_CONFIG_REFRESH_SECONDS =
