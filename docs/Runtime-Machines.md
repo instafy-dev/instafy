@@ -554,7 +554,9 @@ above. The pin stays, so the machine gets the agent's turns again once it is bac
   app's next start.
 - Each machine in the status answer says whether its agents run there (`runsItsAgents`), and the
   Studio goes by that: Machines lists a pinned agent under the machine that runs its turns, with the
-  reason in the chip's title, and the chat's people list names that machine.
+  reason in the chip's title, and the chat's people list and the agent's card name that machine. For
+  an agent on Instafy AI while a person's own computer is selected, that is the space's hosted
+  machine. The card shows the load of the machine it names, so none while that one starts.
 - A Claude Code agent's turns go by their own rule, whatever it is pinned to
   ([Local-engine turns](Local-Engine-Turns.md)).
 

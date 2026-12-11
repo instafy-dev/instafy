@@ -3,7 +3,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveAiFace } from "../../../../utils/aiFace";
-import { useChatAgentRoster } from "../useChatAgentRoster";
+import { useAgentProfileCards, useChatAgentRoster } from "../useChatAgentRoster";
+import type { AgentDefaultAi } from "../agentMachine";
+import type { RuntimeMenuOption } from "../../../../runtime/useRuntimeMenu";
 import { AssistantSpeakerIdentityLabel } from "../AssistantSpeakerIdentityPill";
 import type { AgentProfileCardProps } from "../AssistantAvatarPopover";
 import { OPEN_AGENT_PROFILE_EVENT, resolveOpenedAgentIdentity, type OpenAgentProfileDetail } from "../agentProfileOpen";
@@ -20,23 +22,40 @@ const ownAgent = {
 const args = {
   activeConversationId: "conversation", activeProjectId: "project", currentUserId: "viewer",
   agentHandles: ["build"], assistantEnabled: false, extraAgentHandles: [], runs: {},
-  currentRuntime: { label: "My machine", state: "ready" }, runtimeOptionsById: new Map(),
-  onOpenAgentProfileSettings: vi.fn(), onRemoveAgentHandle: vi.fn(), setChatSendQueue: vi.fn(), showStatus: vi.fn(),
+  onRemoveAgentHandle: vi.fn(), setChatSendQueue: vi.fn(), showStatus: vi.fn(),
   stickyMentionedAgentByConversationRef: { current: new Map<string, string>() },
 };
+type Machine = Pick<RuntimeMenuOption, "id" | "isAuto" | "isPrivateSelfHosted" | "label" | "resources" | "runsItsAgents" | "state">;
+const myMachine: Machine = { id: "current", label: "My machine", state: "online" };
+const instafyAi: AgentDefaultAi = { hasDefaultCredential: false, managedAi: { enabled: true } };
 
 describe("exact bot profile identities", () => {
   let root: Root;
   let container: HTMLDivElement;
-  let roster: ReturnType<typeof useChatAgentRoster>;
+  let roster: ReturnType<typeof useChatAgentRoster> & ReturnType<typeof useAgentProfileCards>;
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     mocks.list.mockReset().mockResolvedValue({ success: true, agents: [ownAgent] });
     container = document.createElement("div"); document.body.append(container); root = createRoot(container);
   });
   afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
-  function Harness({ userId = "viewer", extraAgentHandles = [], machines = args.runtimeOptionsById }: { userId?: string; extraAgentHandles?: string[]; machines?: typeof args.runtimeOptionsById }) {
-    roster = useChatAgentRoster({ ...args, currentUserId: userId, extraAgentHandles, runtimeOptionsById: machines });
+  function Harness({ userId = "viewer", extraAgentHandles = [], machines = [], current = myMachine, defaultAi = null }: {
+    userId?: string; extraAgentHandles?: string[]; machines?: Machine[]; current?: Machine; defaultAi?: AgentDefaultAi | null;
+  }) {
+    const agents = useChatAgentRoster({ ...args, currentUserId: userId, extraAgentHandles });
+    const runtimeOptions = [current, ...machines].filter((machine) => !machine.isAuto);
+    const cards = useAgentProfileCards({
+      ...agents,
+      activeProjectId: args.activeProjectId,
+      defaultAi,
+      machines: {
+        currentRuntime: current,
+        runtimeOptions,
+        runtimeOptionsById: new Map(runtimeOptions.flatMap((machine) => (machine.id ? [[machine.id, machine] as const] : []))),
+      },
+      onOpenAgentProfileSettings: vi.fn(),
+    });
+    roster = { ...agents, ...cards };
     return null;
   }
   async function render(userId = "viewer", extraAgentHandles?: string[]) {
@@ -59,15 +78,46 @@ describe("exact bot profile identities", () => {
   });
 
   it("names the agent's own machine on its card, and the space's while that one is off", async () => {
-    const own = { label: "Build box", state: "online" };
+    const own: Machine = { id: "own-runtime", label: "Build box", state: "idle" };
     for (const [machine, shown] of [
-      [own, { pinnedRuntimeId: "own-runtime", runtimeLabel: "Build box", runtimeState: "online" }],
-      [{ ...own, state: "offline", runsItsAgents: false }, { pinnedRuntimeId: null, runtimeLabel: "My machine", runtimeState: "ready" }],
-      [null, { pinnedRuntimeId: null, runtimeLabel: "My machine", runtimeState: "ready" }],
+      [own, { pinnedRuntimeId: "own-runtime", runtimeLabel: "Build box", runtimeState: "idle" }],
+      [{ ...own, state: "offline", runsItsAgents: false }, { pinnedRuntimeId: null, runtimeLabel: "My machine", runtimeState: "online" }],
+      [null, { pinnedRuntimeId: null, runtimeLabel: "My machine", runtimeState: "online" }],
     ] as const) {
-      await act(async () => root.render(<Harness machines={new Map(machine ? [["own-runtime", machine]] : [])} />));
+      await act(async () => root.render(<Harness machines={machine ? [machine] : []} />));
       expect(roster.resolveAgentProfileCardProps("build", { id: "own-bot", handle: "build", avatarSeed: "own-photo" })).toMatchObject(shown);
     }
+  });
+
+  it("names the machine the people list does: the hosted one for an agent on Instafy AI, the one that is up for Auto", async () => {
+    const card = () => roster.resolveAgentProfileCardProps("build", { id: "own-bot", handle: "build", avatarSeed: "own-photo" });
+    const computer: Machine = { id: "computer", label: "My Mac", state: "online", isPrivateSelfHosted: true };
+    const hosted: Machine = { id: "hosted", label: "Hosted Runtime", state: "idle", isPrivateSelfHosted: false };
+    // The agent has no AI of its own and the person no default connection.
+    await act(async () => root.render(<Harness current={computer} machines={[hosted]} defaultAi={instafyAi} />));
+    expect(card()).toMatchObject({ pinnedRuntimeId: null, runtimeLabel: "Hosted Runtime", runtimeState: "idle" });
+    // A space with no hosted machine yet: Instafy AI starts one, as the people list's card says.
+    await act(async () => root.render(<Harness current={computer} defaultAi={instafyAi} />));
+    expect(card()).toMatchObject({ runtimeLabel: "Instafy Cloud", runtimeState: "unknown" });
+    // With a default connection the agent's turns run on the person's computer.
+    await act(async () => root.render(<Harness current={computer} machines={[hosted]} defaultAi={{ ...instafyAi, hasDefaultCredential: true }} />));
+    expect(card()).toMatchObject({ runtimeLabel: "My Mac", runtimeState: "online" });
+    // "Auto" is a policy, not a machine.
+    const auto: Machine = { id: null, label: "Auto (best available)", state: "online", isAuto: true };
+    await act(async () => root.render(<Harness current={auto} machines={[{ ...hosted, state: "online" }]} />));
+    expect(card()).toMatchObject({ runtimeLabel: "Hosted Runtime", runtimeState: "online" });
+  });
+
+  it("shows the load of the machine it names, and none while that one starts", async () => {
+    const card = () => roster.resolveAgentProfileCardProps("build", { id: "own-bot", handle: "build", avatarSeed: "own-photo" });
+    const busy: Machine = { ...myMachine, resources: { cpuPct: 90 } };
+    const starting: Machine = { id: "own-runtime", label: "Build box", state: "booting", resources: null };
+    await act(async () => root.render(<Harness current={busy} machines={[starting]} />));
+    expect(card()).toMatchObject({ runtimeLabel: "Build box", runtimeState: "booting", resourcesSummary: null });
+    await act(async () => root.render(<Harness current={busy} machines={[{ ...starting, state: "online", resources: { cpuPct: 5 } }]} />));
+    expect(card()).toMatchObject({ runtimeLabel: "Build box", resourcesSummary: "CPU 5%" });
+    await act(async () => root.render(<Harness current={busy} />));
+    expect(card()).toMatchObject({ runtimeLabel: "My machine", resourcesSummary: "CPU 90%" });
   });
 
   it("retains the exact ID from metadata when the display identity lacks one", async () => {

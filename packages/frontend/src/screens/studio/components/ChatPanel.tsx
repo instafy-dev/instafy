@@ -132,7 +132,7 @@ import {
   requestCurrentLocation,
   type LocationSharePrecision,
 } from "../../../location/requestCurrentLocation";
-import { agentRunsOnInstafyAi, resolveInstafyAiMachine, resolveOwnMachine } from "./agentMachine";
+import { type AgentDefaultAi, agentRunsOnInstafyAi, resolveAgentTurnMachine } from "./agentMachine";
 import { setPendingAgentProfileTarget } from "./agentProfileDeepLink";
 import { ChatBubbleRow } from "./ChatBubbleRow";
 import { AssistantSpeakerIdentityLabel } from "./AssistantSpeakerIdentityPill";
@@ -248,7 +248,7 @@ import {
 } from "./agentProfileOpen";
 import { emitAiConfigChanged } from "./aiConfigEvents";
 import { useCredentialsConnectFlow } from "./useCredentialsConnectFlow";
-import { useChatAgentRoster } from "./useChatAgentRoster";
+import { useAgentProfileCards, useChatAgentRoster } from "./useChatAgentRoster";
 import { useChatConversationInviteState } from "./useChatConversationInviteState";
 import { useChatOrgMembers } from "./useChatOrgMembers";
 import { useChatGithubImportFlow } from "./useChatGithubImportFlow";
@@ -536,7 +536,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const {
     runtime: runtimeContext,
     currentRuntime,
-    runtimeOptionsById
   } = runtimeMenu;
   const {
     preferredRuntimeId,
@@ -1713,8 +1712,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     mentionableAgentHandles,
     primaryAgentHandleForPopover,
     refreshAvailableAgents,
-    renderAssistantAvatar,
-    resolveAgentProfileCardProps,
     runAgentHandleByRunId,
     runAgentIdentityByRunId,
   } = useChatAgentRoster({
@@ -1722,13 +1719,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     activeProjectId,
     agentHandles,
     assistantEnabled,
-    currentRuntime,
     currentUserId,
     extraAgentHandles,
-    onOpenAgentProfileSettings: openAgentProfileSettings,
     onRemoveAgentHandle,
     runs,
-    runtimeOptionsById,
     setChatSendQueue,
     showStatus,
     stickyMentionedAgentByConversationRef,
@@ -4230,6 +4224,24 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     runtimeControllerEnabled,
     showStatus,
   });
+  // What decides the AI of an agent with none of its own (agentRunsOnInstafyAi).
+  const agentDefaultAi = useMemo<AgentDefaultAi>(
+    () => ({
+      hasDefaultCredential: credentialRequirements.hasDefaultCredential || Boolean(defaultAiCredential),
+      managedAi: credentialRequirements.managedAi,
+    }),
+    [credentialRequirements.hasDefaultCredential, credentialRequirements.managedAi, defaultAiCredential],
+  );
+  const { renderAssistantAvatar, resolveAgentProfileCardProps } = useAgentProfileCards({
+    activeProjectId,
+    agentByHandle,
+    availableAgents,
+    defaultAi: agentDefaultAi,
+    machines: runtimeMenu,
+    onOpenAgentProfileSettings: openAgentProfileSettings,
+    primaryAgentHandleForPopover,
+    runAgentIdentityByRunId,
+  });
   const {
     deferAiGatesForAmbientParticipation,
     credentialGateState: presentedCredentialGateState,
@@ -5540,36 +5552,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       }
       return parts.length > 0 ? parts.join(" · ") : null;
     };
-    // Resolve the machine an agent runs in: its pinned runtime if it has one
-    // that is not off, otherwise the workspace's current (shared) runtime, or
-    // on Instafy AI the hosted one. `native` = a local self-hosted machine,
+    // Resolve the machine an agent runs in (resolveAgentTurnMachine, which
+    // the agent's card goes by too). `native` = a local self-hosted machine,
     // `dedicated` = a pinned cloud box, `shared` = the default. The id is the
     // grouping key that clusters agents by machine.
     const resolveRuntime = (runtimeId: string | null, onInstafyAi: boolean): ParticipantRuntimeInfo | null => {
-      const ownMachine = resolveOwnMachine(runtimeId, runtimeMenu.runtimeOptionsById);
-      let option: RuntimeMenuOption | null = ownMachine ?? runtimeMenu.currentRuntime;
-      // "Auto (best available)" is a policy, not a machine. The roster groups
-      // agents by machine, so when the workspace rides auto, name the concrete
-      // runtime that is actually ready to serve it; fall back to the auto label
-      // only when nothing concrete is up yet.
-      if (!ownMachine && option?.isAuto) {
-        const concrete = runtimeMenu.runtimeOptions.find(
-          (candidate) =>
-            Boolean(candidate.id) &&
-            !candidate.isAuto &&
-            ["ready", "online", "healthy"].includes(
-              String(candidate.state ?? "").toLowerCase(),
-            ),
-        );
-        if (concrete) option = concrete;
-      }
-      if (!ownMachine && onInstafyAi) {
-        option = resolveInstafyAiMachine(option, runtimeMenu.runtimeOptions);
-      }
+      const { machine: option, pinned } = resolveAgentTurnMachine(runtimeId, onInstafyAi, runtimeMenu);
       if (!option) return null;
       const kind: ParticipantRuntimeInfo["kind"] = option.isLikelyLocal
         ? "native"
-        : ownMachine
+        : pinned
           ? "dedicated"
           : "shared";
       return {
@@ -5579,10 +5571,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         status: String(option.state ?? "unknown"),
         resourcesSummary: formatRuntimeCapacity(option.resources),
       };
-    };
-    const defaultAi = {
-      hasDefaultCredential: credentialRequirements.hasDefaultCredential || Boolean(defaultAiCredential),
-      managedAi: credentialRequirements.managedAi,
     };
     return conversationRosterAgents.map((rosterAgent) => {
       const profile = rosterAgent.agentId
@@ -5649,7 +5637,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         modelLabel: resolution?.modelLabel ?? null,
         reasoningEffort: profile?.reasoningEffort ?? null,
         runtime: profile
-          ? resolveRuntime(profile.runtimeId ?? null, agentRunsOnInstafyAi(profile, defaultAi) === true)
+          ? resolveRuntime(profile.runtimeId ?? null, agentRunsOnInstafyAi(profile, agentDefaultAi) === true)
           : null,
         providerLabel: profile ? formatProviderLabel(providerId) : null,
         credentialId: effectiveCredential?.id ?? null,
@@ -5660,10 +5648,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       };
     });
   }, [
+    agentDefaultAi,
     availableAgents,
     availableCredentials,
     conversationRosterAgents,
-    credentialRequirements.hasDefaultCredential,
     credentialRequirements.managedAi,
     defaultAiCredential,
     runtimeMenu,
