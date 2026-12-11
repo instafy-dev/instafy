@@ -17,10 +17,12 @@ For every reader and browser. Pages are found as "Finding a page" in `instafy-br
 - List the models a page you read names, its menu included, then open each one's own page. Never names from memory, never placeholders such as "candidate 1".
 - Name: the exact model and generation its official page gives, else the page naming it. A product's official site is its maker's.
 - "The latest N": the maker's newest N in its own current lineup, from its own page. A review's guide ranks models; it doesn't date them.
+- A named item's own page comes from a search result or its site's home page, menu or own search box, never a booking or review site nobody named.
 
 ## Values
 
 - A value is often behind a tab, toggle or link of the item's own page (specs, a "Show all specs" toggle, warranty, support, FAQ): open the one for it, in the same pass, before you call the value not found.
+- A value in a part of a page you didn't see (cut, closed or still loading) is "not checked", never "not found".
 - A fact is an item's only when its page names that item; a sibling's page (a hotel of the same group or district, a model of the same line) is not its source.
 - Price: the maker's or a shop's own page. Missing or refused: try an allowed shop. Still none: "price unknown", with a page the person can send to Octo. Never remember or guess a price.
 - A limit ("under €600"): an item with no price read this turn is listed as "price unknown", never as within it.
@@ -30,6 +32,7 @@ For every reader and browser. Pages are found as "Finding a page" in `instafy-br
 ## Reviews
 
 - Requested reviews: that many per exact model, from independent publishers, not its maker/shops or a sibling model.
+- Take the review links each item's own page gives, for every item, before any reviewer's home page or search; one not opened stays listed with its link as not checked.
 - A review no page you read links to: the AI's own web search finds it ("<exact model> review") when this run has it; else it comes from a reviewer's own site: its home page, its links and its own search box.
 - With no search, try up to two reviewers' own sites that way, in the same pass, before a review goes in the missing line. A home page with no review of the model is not a look: search the site with its own box (a search that stays on its site needs no prompt) or open its reviews section, and open the model's review from there. Only once a reviewer's search results or reviews section was read is a review you have no address or link for a value you didn't find, not a page to read: in Instafy's browser it goes in the missing line, never the unread line.
 - A review no reviewer's search results or reviews section could be read for (none could be tried, or each one was covered by a notice or stopped you) is "not checked" on the page and goes in neither line. Such reviews are named once in the reply, as not checked, with an offer to read a site the person names.
@@ -38,4 +41,4 @@ For every reader and browser. Pages are found as "Finding a page" in `instafy-br
 ## A value nobody found
 
 - What a page read says of a value, even in part, fills its cell in the page's words ("in the device's settings; the terms differ by country"), never "I didn't find".
-- It reads `Unknown`, with why. One you looked for yourself says where you looked ("price not found on the shop's page"). One Octo's browser looked for and didn't find is said in the words its findings give ("I didn't find the warranty"), naming no page. "I didn't find" is only for a value looked for on a page read or in a search that ran.
+- It reads `Unknown`, with why. One you looked for yourself says where you looked ("price not found on the shop's page"). One Octo's browser looked for and didn't find is a note saying why, with no page; it is "Not found" with a page only when a finding itself says it was looked for there. "I didn't find" is only for a reply, of a value looked for on a page read or in a search that ran.

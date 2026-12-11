@@ -16,7 +16,8 @@
  *                          (fresh values first, then ones that may have changed or only a web search gave, then
  *                          missing ones), and a "Sort by" select offers the entries left when there are two or more.
  *                          Otherwise rows keep the order of "items", before and after a price check.
- *   columns: [{key, label, type: "price"|"number"|"text"}]   at most 5; a "price" column can be checked live
+ *   columns: [{key, label, type: "price"|"number"|"text"}]   at most 5 (`instafy bind check` names one past them: its
+ *                          values go in each item's "more", or in place of a column); a "price" column can be checked live
  *   filter (only for a constraint the person stated): {key, max, label: "Under $160", rest: "over $160",
  *                          unknown?: "Price unknown"}. Only a value the page shows counts, and not one only a web
  *                          search gave: a row whose value is unknown is never listed as under $160; it is listed
@@ -46,7 +47,11 @@
  *   maker.com ↗". No cell is blank: a source you read without finding the value on it is the fact without "v"
  *   ({"src", "url", "date", "viewer"}): "Weight (not found · checked
  *   17 Oct on maker.com ↗)"; any other missing value says why with {"note": "the store blocks price checks"}. A value
- *   of an item whose own page wasn't opened is {"note": "its own page wasn't opened"}. "Still to confirm" names each
+ *   of an item whose own page wasn't opened is {"note": "its own page wasn't opened"}, and one whose page couldn't be
+ *   read is its "url" and a note ({"url", "note": "its page couldn't be read"}): its cell reads "Unknown · <why>". A
+ *   value that is only words that say its page wasn't read ("Not read", "The page didn't answer in time"), or such a
+ *   note with no value, is read as that note, whatever its source, day or reader say, and a value with no source
+ *   reads "<value>, not checked". "Still to confirm" names each
  *   missing value once, with its note; its cell reads "Unknown". Never a dash. A value cites only a page that gives
  *   it: a count of what you found ("1 of 2 reviews found") cites a page it counts, and with none found it is
  *   {"note": "no review of this model read"}, citing no page.
@@ -86,7 +91,12 @@
   function columns(data) { return (data.columns || []).slice(0, 5); }
   function isPrice(col) { return col && col.type === "price"; }
   function colOf(data, key) { return columns(data).filter(function (c) { return c.key === key; })[0] || null; }
-  function seedOf(item, col) { return (item.facts || {})[col.key] || null; }
+  /** A cell's fact from data.json: one whose words say its page wasn't read is its note and its page as where to check
+   * (site.asNote), so it is never a value, a source or "checked". A site.js before 1.13 has no site.asNote. */
+  function seedOf(item, col) {
+    var fact = (item.facts || {})[col.key] || null;
+    return site.asNote ? site.asNote(fact) : fact;
+  }
   /** The value shown for a cell: a live check for the price column, else the seed fact (always on a page from what Octo
    * knows, which says nothing was checked). */
   function valueOf(item, col) {
@@ -519,7 +529,8 @@
    * could not read the store says there why. */
   function isGap(item, col, drawn) {
     var f = valueOf(item, col);
-    if (remembered(f) || site.shown(f) || (f && (f.src || f.status === "not_found"))) return false;
+    // a value with no source is drawn "<value>, not checked" (site.trust): its cell shows it
+    if (remembered(f) || site.shown(f) || (f && !f.prov && site.valueText(f)) || (f && (f.src || f.status === "not_found"))) return false;
     if (isPrice(col) && (site.anyPending([item]) || (item.store && (item.store.readable || site.safeUrl(item.store.url))))) return false;
     return !drawn.querySelector("a, button, svg, .err");
   }

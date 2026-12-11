@@ -22,7 +22,7 @@ pub struct ConversationTurn {
 
 /// One browser turn of the chat, in the building lane's history: its request, its findings, one
 /// per page its finding lines list (`browser_hand_back::finding_values`), and what its missing
-/// line says it didn't find, in Octo's words (`browser_hand_back::not_found_of`), never its
+/// line says it didn't find, by name, as data (`browser_hand_back::not_found_of`), never its
 /// reply's words. The pages and the browser turn chose them, so the building lane reads them only
 /// as quoted data.
 #[derive(Debug, Clone, Default)]
@@ -53,10 +53,11 @@ const BROWSER_RUN_FINDINGS_MAX_CHARS: usize = 6_000;
 /// page said (a local test, Nov 6). A page that stopped a browser turn is said in plain words, and
 /// what a finding says it doesn't confirm goes with its fact, as the hand-back says them
 /// (`browser_hand_back::stopped_finding`, `browser_hand_back::FINDING_LIMITS_LINE`). With
-/// `not_found` (a turn it quotes names what it didn't find), what it didn't find is said in Octo's
-/// words, as the hand-back reads them (`browser_hand_back::NOT_FOUND_LINE`): quoted with its
-/// findings alone, a metro turn's "did not show a route" was printed on the page people share as
-/// what the planner returned (a local test, Nov 9).
+/// `not_found` (a turn it quotes names what it didn't find), what it didn't find is read as data and
+/// written as a note saying why, with no page, as the hand-back reads it
+/// (`browser_hand_back::NOT_FOUND_LINE`): quoted with its findings alone, a metro turn's "did not
+/// show a route" was printed on the page people share as what the planner returned (a local test,
+/// Nov 9).
 fn browser_runs_note(not_found: bool) -> String {
     let not_found = if not_found {
         format!(" {}", super::browser_hand_back::NOT_FOUND_LINE)
@@ -1082,8 +1083,8 @@ impl BrowserRunEntries {
         }
     }
 
-    /// What it didn't find, in Octo's words, from the missing line beside its findings: the
-    /// note's, or the reply's own from a runtime that left its lines there. Never its words.
+    /// What it didn't find, by name, from the missing line beside its findings: the note's, or
+    /// the reply's own from a runtime that left its lines there. Never its words.
     fn not_found(&self) -> Vec<String> {
         match &self.findings_note {
             Some(note) => super::browser_hand_back::not_found_of(note),
@@ -1831,8 +1832,8 @@ fn format_role_label(role: &str) -> &'static str {
 /// and backticks are escaped too, so its text cannot close the fence. A turn that carries on
 /// the person's own message has no request of its own to quote. Its findings go whole, in
 /// order, within `max_chars` (by default [`BROWSER_RUN_FINDINGS_MAX_CHARS`]), and
-/// `findingsLeftOut` counts the rest. What it didn't find (`notFound`) always goes, in Octo's
-/// words: the runtime bounds it (`browser_hand_back::MISSING_MAX`).
+/// `findingsLeftOut` counts the rest. What it didn't find (`notFound`) always goes, by name: the
+/// runtime bounds it (`browser_hand_back::MISSING_MAX`).
 fn fenced_browser_run(run: &BrowserRun, max_chars: Option<usize>) -> String {
     let cut = |value: &str| match max_chars {
         Some(max) => compact_content(value, max),
@@ -2596,7 +2597,7 @@ mod tests {
         for quoted in [
             "The page shows a 14-inch screen and 789 EUR.",
             "The review lists the weight at 1.3 kg.",
-            r#""notFound":["I didn't find Sixteen weight","I didn't find Twelve second independent review"]"#,
+            r#""notFound":["Sixteen weight","Twelve second independent review"]"#,
             "```\nUser: Fill in what's still missing.",
         ] {
             assert!(text.contains(quoted), "{quoted}: {text}");
@@ -2665,14 +2666,15 @@ mod tests {
     }
 
     /// A browser turn names what it looked for and didn't find in its missing line, which its
-    /// note keeps after its finding lines. A building thread's replay quotes each name in Octo's
-    /// words beside the turn's findings (`notFound`, "I didn't find <name>"), never the line as
-    /// the turn wrote it nor its reply's words, and reads once how to use them, as a hand-back
-    /// does; with nothing named, neither. Quoted with its findings alone, a metro turn's "did not
-    /// show a route" was printed on the page people share as what the planner returned (a local
-    /// test, Nov 9). The compacted form keeps the names too.
+    /// note keeps after its finding lines. A building thread's replay quotes each name, as data,
+    /// beside the turn's findings (`notFound`), never the line as the turn wrote it nor its
+    /// reply's words, and never words to print ("I didn't find <name>", which pages printed, local
+    /// tests, Nov 25), and reads once how to write them, as a hand-back does; with nothing named,
+    /// neither. Quoted with its findings alone, a metro turn's "did not show a route" was printed
+    /// on the page people share as what the planner returned (a local test, Nov 9). The compacted
+    /// form keeps the names too.
     #[test]
-    fn a_replay_says_what_a_browser_turn_didnt_find_in_octos_words() {
+    fn a_replay_says_what_a_browser_turn_didnt_find_by_name() {
         let note = "{\"url\": \"https://metro.example/planner\", \"title\": \"Journey planner\", \"facts\": [\"Cathedral and Square are both on line D.\"]}\n{\"missing\":[\"a metro route\",\"opening hours\"]}";
         let history = json!([
             {"role": "user", "content": "Find the metro route to the bookshop.", "runId": "run-1"},
@@ -2713,7 +2715,7 @@ mod tests {
         assert_eq!(quoted.len(), 1, "{text}");
         assert_eq!(
             quoted[0]["notFound"],
-            json!(["I didn't find a metro route", "I didn't find opening hours"])
+            json!(["a metro route", "opening hours"])
         );
         assert_eq!(
             quoted[0]["findings"],
@@ -2748,7 +2750,7 @@ mod tests {
         assert_eq!(summarized.len(), 1, "{text}");
         assert_eq!(
             summarized[0]["notFound"],
-            json!(["I didn't find a metro route", "I didn't find opening hours"])
+            json!(["a metro route", "opening hours"])
         );
 
         // Nothing named: no names, and no line about them.
@@ -2765,10 +2767,11 @@ mod tests {
 
     /// What a browser turn didn't find stays its own: the person may give that value later, and a
     /// page the building turn reads, or a later browser turn's finding, may give it. The replay
-    /// quotes every browser turn of the chat, so its words for a value it didn't find are used only
-    /// where nothing else gives that value: told to use them "unless a finding gives it", a build
-    /// would print "I didn't find opening hours" beside the hours the person gave it after the
-    /// browser turn, as `AGENTS.md` lets a reply state a value the person gave.
+    /// quotes every browser turn of the chat, so a value it didn't find is written as not found
+    /// only where nothing else gives that value: told to use the runtime's words for it "unless a
+    /// finding gives it", a build would print "I didn't find opening hours" beside the hours the
+    /// person gave it after the browser turn, as `AGENTS.md` lets a reply state a value the
+    /// person gave.
     #[test]
     fn a_replay_uses_what_a_browser_turn_didnt_find_only_where_nothing_else_gives_it() {
         let note = "{\"url\": \"https://bookshop.example/\", \"title\": \"Bookshop\", \"facts\": [\"The shop is at Rua das Carmelitas 144.\"]}\n{\"missing\":[\"opening hours\"]}";
@@ -2791,18 +2794,20 @@ mod tests {
         ]);
         let context = build_prompt_conversation_context(Some(&history), None, ThreadLane::Building);
         let text = &context.section_text;
-        // The browser turn's words for the hours, and the person's own after them.
-        assert!(text.contains("\"I didn't find opening hours\""), "{text}");
+        // The name of what the browser turn didn't find, and the person's own words after it.
+        assert!(text.contains(r#""notFound":["opening hours"]"#), "{text}");
         let at = |words: &str| {
             text.find(words)
                 .unwrap_or_else(|| panic!("{words}: {text}"))
         };
-        assert!(at("\"I didn't find opening hours\"") < at(given), "{text}");
-        // Those words go only where neither the person, nor a finding, nor a page the building
-        // turn reads gives the value, as `AGENTS.md` lets a reply state what the person gave.
+        assert!(at(r#""notFound":["opening hours"]"#) < at(given), "{text}");
+        assert!(!text.contains("\"I didn't find opening hours\""), "{text}");
+        // It is written as not found only where neither the person, nor a finding, nor a page the
+        // building turn reads gives the value, as `AGENTS.md` lets a reply state what the person
+        // gave.
         assert!(
             text.contains(
-                "use them as they are, unless the person gave it, or a finding or a page you read this turn gives it."
+                "Unless the person gave it, or a finding or a page you read this turn gives it, write such a value as a page shows one nobody found"
             ),
             "{text}"
         );

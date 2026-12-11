@@ -225,10 +225,69 @@ function everyString(value, out = []) {
   return out;
 }
 
+/** Words that say a fact's page wasn't read: the browser's own for a page that stopped it (runtime-agent
+ *  `browser_hand_back` STOP_WORDS: "The page didn't answer in time", "… asked to sign in", "… couldn't be read"), the
+ *  reader's ("maker.example did not answer", "Not read: …", "robots.txt disallows …"), and "Not checked". Such a fact
+ *  is no value but a note, as site.js reads it (site.unread): it counts as none, cites no page, and the page never
+ *  draws "checked" or "seen" for it, whatever its source, day or reader say. A comparison's Details said "WIRED review ·
+ *  Not read · checked 25 Nov on wired.com ↗" of a review whose page the reader was refused (a local test, Nov 25).
+ *  A value is read so only when it is those words and nothing else (UNREAD_VALUE), never one that begins with or holds
+ *  them ("Refused entry for dogs", "Did not answer requests for comment", "It cannot be read in bright sun"), and a note
+ *  only when its fact has no value of its own (UNREAD_NOTE): a shop's price read on its page, noted "the maker's page
+ *  did not answer in time", is that price. Read in any note, the words drew a shop's price "Unknown", and a review's
+ *  "Refused without a charger in the box" a note (a review of this check, Dec 11). English only: a backstop for the
+ *  page skill's rule, that a value whose page wasn't read is only its "url" (where to check) and a "note". site.js
+ *  holds the same words. */
+/** What wasn't read: a page, a site or what one holds, named or not ("the page", "WIRED's review page",
+ *  "maker.example"), never a person or a thing a value is about ("Staff", "Customer support"). */
+const UNREAD_SUBJECT = "(?:(?:the|its|this|that|their|one)\\s+)?(?:(?!(?:at|on|from|by|for|of|in|to|with|and|or)\\s)[\\w'’-]+\\s+){0,3}?"
+  + "(?:page|site|website|article|review|server|planner|[\\w-]+(?:\\.[\\w-]+)*\\.[a-z]{2,})s?";
+/** How it wasn't read. */
+const UNREAD_HOW = "(?:" + [
+  "(?:was|were|is|are)(?: not|n['’]t) (?:read|opened)",
+  "(?:could(?: not|n['’]t)|cannot|can not|can['’]t) be (?:read|reached|opened|loaded)",
+  "(?:did|does)(?: not|n['’]t) (?:answer|respond|load)(?: in time)?(?: at [\\w-]+(?:\\.[\\w-]+)+)?",
+  "timed out",
+  "(?:was |were )?(?:refused|blocked|disallowed)(?: by (?:the )?(?:robots\\.txt|reader|browser))?",
+  "refused (?:the )?(?:read|reader|browser|request)",
+  "(?:asked|asks) (?:to sign in|automated browsers not to read it)",
+  "(?:is|was) behind a paywall",
+  "showed a check that a person is browsing",
+  "(?:is|was) a file to download",
+  "showed private details(?:, so octo stopped there)?",
+  "(?:is|was) on a site octo only links to",
+  "(?:is|was)(?: not|n['’]t) at the address octo tried",
+  "(?:is|was) covered by a (?:cookie )?(?:notice|dialog)(?: or dialog)?(?: the browser couldn['’]t close)?",
+].join("|") + ")";
+const UNREAD_BY = "(?:refused|blocked|disallowed) by (?:the )?(?:robots(?:\\.txt)?|reader|browser|site|page|server)";
+const UNREAD_NOT = "not (?:yet )?(?:read|checked)(?: yet)?";
+/** Why, after "Not read" or "Refused by robots.txt": "Not read: page did not answer in time", "Not read (robots.txt)",
+ *  "Not read because of a paywall". */
+const UNREAD_WHY = "(?:(?:\\s*[:·(,;]|\\s+[-–—]|\\s+(?:because|due to)\\b).*)?";
+/** A value that is only words that say its page wasn't read, with why in brackets ("The site refused the read (HTTP
+ *  403)"). */
+export const UNREAD_VALUE = new RegExp(`^\\s*(?:${UNREAD_NOT}${UNREAD_WHY}|${UNREAD_BY}${UNREAD_WHY}`
+  + `|robots\\.txt (?:refused|refuses|disallows|blocked|blocks)\\b.*|${UNREAD_SUBJECT}\\s+${UNREAD_HOW}(?:\\s*\\([^)]*\\))?)\\s*[.!]?\\s*$`, "i");
+/** A note that says its fact's page wasn't read: the words anywhere in it. Never "not checked", which a note says of
+ *  its value on a page that was read ("The homepage advertises rooms from £55 … Date-specific price not checked."). */
+export const UNREAD_NOTE = new RegExp(["\\bnot (?:yet )?read(?: yet)?\\b", `\\b${UNREAD_BY}`, "\\brobots\\.txt\\b",
+  `\\b${UNREAD_SUBJECT}\\s+${UNREAD_HOW}(?![\\w'’-])`, "\\bdid(?: not|n['’]t) answer in time\\b", "\\btimed out\\b"].join("|"), "i");
+/** Does this fact say its page wasn't read: its value, when it has one, else its note (UNREAD_VALUE, UNREAD_NOTE)? Never
+ *  a check's record, read by its status, nor a row or a page (an object that holds others): a row whose note said its
+ *  maker's page did not answer hid its facts, read on a shop's page, from the check (a review of this check, Dec 11). */
+export const saysUnread = (fact) => {
+  if (!fact || typeof fact !== "object" || Array.isArray(fact) || (fact.prov && fact.type)) return false;
+  if (Object.values(fact).some((value) => value && typeof value === "object")) return false;
+  const value = fact.v == null ? "" : String(fact.v).trim();
+  if (value && !NO_VALUE.test(value)) return UNREAD_VALUE.test(value);
+  return !fact.est && fact.note != null && UNREAD_NOTE.test(String(fact.note));
+};
+
 /** A fact that says how its page was read, as site.js reads one: an https page and a "viewer" that names its reader,
- *  never a search. Only for such a fact do site.trust and site.cite write "checked" or "seen". */
+ *  never a search, and no words that say its page wasn't read. Only for such a fact do site.trust and site.cite write
+ *  "checked" or "seen". */
 const readFact = (value) => typeof value.url === "string" && /^\s*https:\/\//i.test(value.url)
-  && typeof value.viewer === "string" && !!value.viewer.trim() && !/(^|[^a-z])search/i.test(value.viewer);
+  && typeof value.viewer === "string" && !!value.viewer.trim() && !/(^|[^a-z])search/i.test(value.viewer) && !saysUnread(value);
 
 /** The strings such a fact holds itself in a data file, as everyString reads them: its value, its source, its note. */
 function readFactStrings(value, out = []) {
@@ -294,6 +353,12 @@ const OWN_LEDE = /\blede\s*:\s*verdict\s*\(/;
 /** The compare starter's app.js names what each row is still missing itself, from its cells (`gapsByRow(…)`): under
  *  "Still to confirm", or under its title on a page made before. A page with its own app.js may name nothing. */
 const OWN_GAPS = /\bgapsByRow\s*\(/;
+/** The compare starter's own columns(), which draws a comparison's first five: read from the code, since an app.js
+ *  changed to draw more of them keeps its first comment. */
+const COMPARE_APP = /\(data\.columns \|\| \[\]\)\.slice\(0, 5\)/;
+/** The compare or ranked starter's own app.js, which draws each value with site.trust: only there does the check know
+ *  how the page draws a value with no source. */
+const STARTER_DRAWS = /^\s*\/\*\s*(?:Compare|Ranked) starter\b/;
 /** Code that sets HTML from a string (`el.innerHTML = …`, `+=`, outerHTML, insertAdjacentHTML). The starters draw
  *  text with site.h, always as text, and a fact with site.trust, which links its page; HTML from a string is text the
  *  check cannot read, and runs whatever markup it holds. Read in code only (codeOnly), so words in a string, a comment
@@ -699,13 +764,15 @@ export function checkSite(dir, expect = []) {
 // what Octo knows, with nothing looked up ("from": "memory"), cites no page at all: each value reads "<value>, not
 // checked". The line under a comparison's title names the option each "sort" entry puts first, so two or more options
 // with no entry by a column that reads as a number, while one reads as a number in every row, are asked for one per
-// amount the person compares by.
+// amount the person compares by. A value that says its page wasn't read ("Not read", "did not answer") is a note, and
+// a comparison draws five columns: one past them is named, never left off silently.
 // These rules read the data the same way site.js and the compare starter draw it.
 
 /** A value that only says nothing is known: blank, dashes, "?", "n/a", "unknown", "TBD" (site.js: no value). */
 export const NO_VALUE = /^(?:[\s\-\u2010-\u2015?.\u00b7\u2026/]*|n\s*\/\s*a|unknown|tb[ad])$/i;
 const valueOf = (fact) => (fact && typeof fact === "object" && fact.v != null ? String(fact.v) : "");
-const hasValue = (fact) => !!valueOf(fact) && !NO_VALUE.test(valueOf(fact).trim());
+/** A value the page shows: neither one that says nothing (NO_VALUE) nor one that says its page wasn't read (UNREAD). */
+const hasValue = (fact) => !!valueOf(fact) && !NO_VALUE.test(valueOf(fact).trim()) && !saysUnread(fact);
 const httpsUrl = (url) => {
   try {
     return new URL(String(url)).protocol === "https:";
@@ -852,8 +919,9 @@ export function memoryCitations(data) {
   return out;
 }
 
-/** A page a row cites: a value with its source and https page, or a "sources" entry with an https page. */
-const citesPage = (fact) => !!(fact && typeof fact === "object" && !fact.est && fact.src && httpsUrl(fact.url));
+/** A page a row cites: a value with its source and https page, or a "sources" entry with an https page. A fact that
+ *  says its page wasn't read cites none (saysUnread). */
+const citesPage = (fact) => !!(fact && typeof fact === "object" && !fact.est && fact.src && httpsUrl(fact.url)) && !saysUnread(fact);
 
 /** A site as a search result names it ("reviews.example.net"): a host name, not a word or an address. */
 const SITE_NAME = /^(?=.{1,253}$)(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+\p{L}[\p{L}\p{N}-]*$/u;
@@ -933,16 +1001,23 @@ export function uncheckedRepeats(data) {
  *  a value only a web search gave says so ("viewer": "provider search"), and a page from what Octo knows cites
  *  nothing (memoryCitations). */
 export function unsaidReaders(data) {
-  if (!data || typeof data !== "object" || fromMemory(data)) return [];
-  const said = (v) => typeof v === "string" && v.trim() !== "";
+  if (fromMemory(data)) return [];
+  // a fact that says its page wasn't read names no reader: it is a note (saysUnread)
+  return namedFacts(data, (fact) => said(fact.src) && (said(fact.date) || said(fact.asof)) && !fact.est && !said(fact.viewer) && !saysUnread(fact));
+}
+
+const said = (v) => typeof v === "string" && v.trim() !== "";
+/** The facts of a data.json that `picks` takes, each named by what it is about and its key ("Option A · price"). */
+function namedFacts(data, picks) {
   const out = [];
+  if (!data || typeof data !== "object") return out;
   const visit = (value, name, key) => {
     if (Array.isArray(value)) {
       for (const v of value) visit(v, name, key);
       return;
     }
     if (!value || typeof value !== "object") return;
-    if (said(value.src) && (said(value.date) || said(value.asof)) && !value.est && !said(value.viewer)) {
+    if (picks(value)) {
       out.push(name ? `${name} · ${key}` : key);
       return;
     }
@@ -953,9 +1028,23 @@ export function unsaidReaders(data) {
   return out;
 }
 
+/** The labels of a comparison's columns past its fifth, which the compare starter never draws (its columns() keeps the
+ *  first five, the starter's data contract): a sixth column's values were left off the page with no word, under a reply
+ *  that said "Added the one-year limited warranty to each tablet's comparison" (a local test, Nov 25; Nov 21 and 22 the
+ *  same). The check fails each one by name, so the build puts its values in each row's Details or in place of a column,
+ *  and the person's value still shows. */
+function pastFiveColumns(data) {
+  if (!Array.isArray(data?.columns)) return [];
+  return data.columns.slice(5).filter((c) => c && typeof c === "object" && c.key).map((c) => String(c.label ?? c.key).trim() || String(c.key));
+}
+const ORDINALS = ["sixth", "seventh", "eighth", "ninth", "tenth"];
+
 /** The values of a site's page of options, and where its rows come from: problems to fix before the card, and notes
  *  for the reply or on what the page already says. On any page, a note names each value that doesn't say how it was
- *  read (unsaidReaders). */
+ *  read (unsaidReaders). With them, for the line under a reply that changed the page (personLine): the labels of the
+ *  columns the page never draws (`undrawn`), how many values with no source it doesn't show at all (`unshown`: its
+ *  own site.js is older, and the compare or ranked starter's own app.js draws each "Unknown"), and the rows that say
+ *  nowhere where they come from (`uncited`). */
 export function checkValues(dir) {
   const root = path.resolve(dir);
   const problems = [];
@@ -966,26 +1055,37 @@ export function checkValues(dir) {
   } catch {
     return { checked: false, problems, notes };
   }
+  // a script of the page, "" where it has none
+  const script = (file) => {
+    try {
+      return fs.readFileSync(path.join(root, file), "utf8");
+    } catch {
+      return "";
+    }
+  };
+  const few = (names) => (names.length > 8 ? `${names.slice(0, 8).join(", ")} and ${names.length - 8} more` : listed(names));
+  // a page keeps the site.js it was made with: before 1.13 it cited a page nobody read ("Not read · checked 25 Nov on
+  // …"), and drew a value with no source as none ("Unknown"; a ranked row's spec has always said "not checked")
+  const older = before(siteVersion(script("site.js")), [1, 13]);
+  const cited = older ? namedFacts(data, (fact) => saysUnread(fact) && said(fact.src) && [fact.date, fact.asof, fact.viewer].some(said) && !fromSearch(fact)) : [];
+  if (cited.length) problems.push(`${cited.length} value(s) say their page wasn't read, and this page's own site.js cites that page for them as if it had been: ${few(cited)}. Leave each only its "url" (where to check) and a "note".`);
   const unsaid = unsaidReaders(data);
   if (unsaid.length) {
-    const named = unsaid.length > 8 ? `${unsaid.slice(0, 8).join(", ")} and ${unsaid.length - 8} more` : listed(unsaid);
-    notes.push(`${unsaid.length} value(s) give a day but not how they were read ("viewer"), so the page shows each one's page alone, never "checked" or "seen": ${named}. For each one read on its page, add the reader that read it: "viewer": "server fetch" (instafy web read), "shared browser" or "personal browser" (Instafy's browser), or a skill's own command. A value only a web search gave gets "provider search".`);
+    notes.push(`${unsaid.length} value(s) give a day but not how they were read ("viewer"), so the page shows each one's page alone, never "checked" or "seen": ${few(unsaid)}. For each one read on its page, add the reader that read it: "viewer": "server fetch" (instafy web read), "shared browser" or "personal browser" (Instafy's browser), or a skill's own command. A value only a web search gave gets "provider search".`);
   }
   if (!isOptionsData(data)) return { checked: false, problems, notes };
   const memory = fromMemory(data);
-  let app = "";
-  try {
-    app = fs.readFileSync(path.join(root, "app.js"), "utf8");
-  } catch {
-    /* a page without app.js draws no filter */
-  }
+  const app = script("app.js");
   if (typeof data.lede === "string" && data.lede.trim() && OWN_LEDE.test(app)) {
     notes.push(`data.json's "lede" is not drawn: the line under a comparison's title comes from its sorts and cells. Say in the reply what it says.`);
   }
+  let unshown = 0;
   for (const cell of optionCells(data)) {
     const { fact } = cell;
     const where = `${cell.item} · ${cell.label}`;
     if (!fact || typeof fact !== "object") continue; // drawn "Unknown": nothing was found, and the page says so
+    // a value that says its page wasn't read is a note, drawn "Unknown" with its words and never "checked"
+    if (saysUnread(fact)) continue;
     if (fact.v != null && !hasValue(fact)) {
       problems.push(`${where}: "${valueOf(fact).trim() || " "}" says nothing. Leave out "v" and say why in "note" ("price not found on maker.com's page"), or give the page you read without finding it there ({"src", "url", "date"}); the page then says "Unknown".`);
       continue;
@@ -994,9 +1094,17 @@ export function checkValues(dir) {
     if (memory || !hasValue(fact) || fact.est) continue;
     const lacks = [!fact.src && '"src"', !httpsUrl(fact.url) && '"url" (the page)', !fact.date && !fact.asof && '"date" (the day)'].filter(Boolean);
     const list = lacks.length > 1 ? `${lacks.slice(0, -1).join(", ")} or ${lacks[lacks.length - 1]}` : lacks[0];
-    if (lacks.length) problems.push(`${where}: "${valueOf(fact)}" has no ${list}: add the page that gives this value and the day you read it, and its reader in "viewer" ("server fetch", "shared browser" or "personal browser"). When no page gives it (such as a count of what you found, with none found), leave out "v" and say why in "note".${fact.src ? "" : " Without a source the page shows it as not checked."}`);
+    const hidden = older && !fact.src && !(cell.key === null && cell.label === "spec");
+    if (lacks.length) problems.push(`${where}: "${valueOf(fact)}" has no ${list}: add the page that gives this value and the day you read it, and its reader in "viewer" ("server fetch", "shared browser" or "personal browser"). When no page gives it (such as a count of what you found, with none found), leave out "v" and say why in "note".${fact.src ? "" : ` Without a source the page ${hidden ? "doesn't show it" : "shows it as not checked"}.`}`);
+    // only where the compare or ranked starter's own app.js draws it: another app.js may draw it its own way
+    if (hidden && STARTER_DRAWS.test(app)) unshown += 1;
   }
-  for (const row of uncitedRows(data)) problems.push(row.problem);
+  const uncited = uncitedRows(data);
+  for (const row of uncited) problems.push(row.problem);
+  const undrawn = COMPARE_APP.test(app) ? pastFiveColumns(data) : [];
+  undrawn.forEach((label, i) => {
+    problems.push(`${label} is a ${ORDINALS[i] ?? `${i + 6}th`} column, which the page never draws (a comparison shows five): put it in each item's Details ("more": [{"label": ${JSON.stringify(label)}, "fact": {…}}]) or in place of a column.`);
+  });
   problems.push(...memoryCitations(data));
   // only where app.js names each row's missing values itself
   if (OWN_GAPS.test(app)) for (const repeat of uncheckedRepeats(data)) notes.push(repeat.note);
@@ -1039,7 +1147,7 @@ export function checkValues(dir) {
   if (numbers.length) {
     problems.push(`the sort: no "sort" entry is by a column that reads as a number, so nothing is said under the title. Of the columns that do (${listed(numbers)}), add an entry, with "dir", for each that is an amount the person compares by (a price, a weight, a size): once every row shows its value, the page names the option it puts first under its title ("Lowest price: Option B"), and under 5 options no row moves. A number in a name (a chip, a model, a version) is no amount: if no column is one, add none, and nothing is said there.`);
   }
-  return { checked: true, problems, notes };
+  return { checked: true, problems, notes, undrawn, unshown, uncited: uncited.map((row) => row.item) };
 }
 
 /** Does the compare starter draw a value in this cell (app.js valueOf and cell, site.trust)? A fact with its page or
@@ -1263,6 +1371,39 @@ export function cardWaits(dir, { summary = null } = {}) {
   return typed.length ? { typed, lines: [...typedLines(typed), `next: ${TYPED_NEXT}`] } : null;
 }
 
+/** A page's own words (its title, an item's name, a column's label) in a line of a reply, which is Markdown: shown as
+ *  they are, never as a link, code or emphasis the page wrote into the runtime's own words. */
+const asText = (words) => String(words).replace(/[\\`*_~[\]<]/g, "\\$&");
+
+/** The line under a reply that changed the page, when the page's check fails (--json: for_the_person): what the page
+ *  doesn't show, in plain words and the page's own (its title, an item's name, a column's label), for the person, who
+ *  never reads the check. A reply said "Added the one-year limited warranty to each tablet's comparison" over a page
+ *  that never drew that sixth column, and another replied over a check that listed values with no page (local tests,
+ *  Nov 25): the runtime puts this line under such a reply (runtime-agent `jobs::page_cards`), as it does for a page
+ *  that isn't ready to open. One failure, the first the person would notice: a page whose own HTML loads files from
+ *  outside its folder, so it can't open; items it doesn't show; columns it never draws; values with no source that a
+ *  page made before draws "Unknown" (a starter's own app.js with a site.js before 1.13); rows that say nowhere where they
+ *  come from. What else fails a check is the build's to fix and gives no line: a page with a typed "seen 11 Dec" (a
+ *  bird log's own words), a source line with no link or a script it never loads works, and every change to it would
+ *  end in that line. Nor does a value the page shows marked "<value>, not checked": the page says so itself, and the
+ *  line said "not checked" too of values that a page with its own app.js, or an older site.js, drew otherwise (a
+ *  review of this check, Dec 11). */
+function personLine(dir, { missing, outside, values, drawn }) {
+  const title = `“${asText(cardTitle(dir))}”`;
+  const few = (names) => {
+    const first = names.slice(0, 5).map(asText);
+    return names.length > 5 ? `${first.join(", ")} and ${names.length - 5} more` : listed(first);
+  };
+  const given = (count) => (count === 1 ? "one value: no page read gives it" : `${count} values: no page read gives them`);
+  const absent = [...missing, ...(drawn ? drawn.missing.map((m) => m.item) : [])];
+  if (outside.some((o) => /\.html?$/i.test(o.file))) return `${title} can't open as it is: it uses files from outside its own folder.`;
+  if (absent.length) return `${title} doesn't show ${few(absent)}.`;
+  if (values.undrawn?.length) return `${title} doesn't show ${few(values.undrawn)}: a comparison page shows five columns.`;
+  if (values.unshown) return `${title} doesn't show ${given(values.unshown)}.`;
+  if (values.uncited?.length) return `${title} doesn't say where ${few(values.uncited)} ${values.uncited.length === 1 ? "comes" : "come"} from.`;
+  return null;
+}
+
 /** The CLI's lines and exit code: 0 every item shown and every value fine, 1 an item missing, a value to fix, a source
  *  line that links no page, a typed "checked <date>" or "seen <date>", a file loaded from outside the site's folder or
  *  an error on the page as drawn, 2 nothing to check, or items it could tell about neither from the files nor from the
@@ -1278,8 +1419,10 @@ export function cardWaits(dir, { summary = null } = {}) {
  *  string) is looked for on the page as drawn, in the same step: a new page's card is posted first, as a passing check
  *  posts it, and `look` runs the page check on the port it is served on (that card's, else `served`'s: a preview that
  *  already shows it). Each line that sets HTML from a string is named, with how to draw it instead, and never fails
- *  the page. */
-export function checkReport(dir, expect, { json = false, card = null, post = null, look = null, served = null } = {}) {
+ *  the page. A check that fails for something the page doesn't show has one line for the person too in its --json answer
+ *  (`for_the_person`, personLine), and with `filesOnly` the check reads the files alone: no card, and no page as drawn
+ *  (the runtime's check after a turn). */
+export function checkReport(dir, expect, { json = false, card = null, post = null, look = null, served = null, filesOnly = false } = {}) {
   const { starter, ...result } = checkSite(dir, expect);
   const values = checkValues(dir);
   const reply = shownLine(dir);
@@ -1295,7 +1438,9 @@ export function checkReport(dir, expect, { json = false, card = null, post = nul
   if (!result.items.length && !values.problems.length && !unlinked.length && !typed.length) {
     const message = 'nothing to check: pass --expect "<item>,<item>" (each item the request named) or put "expect": [...] in data.json';
     const exit = fix ? 1 : 2;
-    if (json) return { exit, lines: [JSON.stringify({ ok: false, error: message, values, markup, ...(fix ? { outside, init: fix.init } : {}), ...(next ? { next } : {}), ...replyKey })] };
+    const line = fix ? personLine(dir, { ...result, values }) : null;
+    const person = line ? { for_the_person: line } : {};
+    if (json) return { exit, lines: [JSON.stringify({ ok: false, error: message, values, markup, ...(fix ? { outside, init: fix.init } : {}), ...(next ? { next } : {}), ...person, ...replyKey })] };
     return { exit, lines: [...(fix ? fix.lines : []), message, ...values.notes.map((n) => `NOTE: ${n}`), ...markupNotes, ...nextLines, ...replyLines] };
   }
   const failing = missing.length || values.problems.length || unlinked.length || typed.length || fix;
@@ -1306,12 +1451,14 @@ export function checkReport(dir, expect, { json = false, card = null, post = nul
   if (!failing && unknown.length) port = posted ? (posted.ok ? answeredPort(posted.output) ?? served?.() ?? null : null) : served?.() ?? null;
   const looked = port && look ? look(port) : null;
   const drawn = looked?.report ? drawnItems(looked.report, unknown, port) : null;
-  const unseen = !failing && unknown.length && !drawn ? (looked?.error ?? (looked ? unloadedWhy(looked.report) : port ? "nothing looked at it" : null)) : null;
+  const unseen = !failing && unknown.length && !drawn ? (filesOnly ? "the check read the files only" : looked?.error ?? (looked ? unloadedWhy(looked.report) : port ? "nothing looked at it" : null)) : null;
   const exit = failing || drawn?.missing.length || drawn?.errors.length ? 1 : unknown.length && !drawn ? 2 : 0;
   if (json) {
     const step = posted ? { card: { posted: posted.ok, command: posted.command, ...(posted.ok ? { answer: answerOf(posted.output) } : { error: posted.error }) }, ...(posted.ok ? {} : { next: `post its card: ${posted.command}` }) } : next ? { next } : {};
     const page = drawn ? { drawn } : unknown.length && !failing ? { drawn: { port, error: unseen ?? "nothing serves the page" } } : {};
-    return { exit, lines: [JSON.stringify({ ok: exit === 0, ...result, values, ...(fix ? { init: fix.init } : {}), ...page, ...step, ...replyKey })] };
+    const line = exit === 1 ? personLine(dir, { ...result, values, drawn }) : null;
+    const person = line ? { for_the_person: line } : {};
+    return { exit, lines: [JSON.stringify({ ok: exit === 0, ...result, values, ...(fix ? { init: fix.init } : {}), ...page, ...step, ...person, ...replyKey })] };
   }
   const lines = [...(fix ? fix.lines : [])];
   const absent = [...missing, ...(drawn ? drawn.missing.map((m) => (m.sizes.length ? `${m.item} (not on the ${listed(m.sizes)} size)` : m.item)) : [])];

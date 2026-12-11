@@ -32,7 +32,7 @@ Usage:
   instafy-bind confirm <dir> <job|all> [--no]
   instafy-bind doctor [dir]
   instafy-bind try <dir> <intent> [json-params] [--save] [--allow-local]
-  instafy-bind check <dir> --expect "<item>,<item>,…" [--json]
+  instafy-bind check <dir> --expect "<item>,<item>,…" [--json] [--files-only]
   instafy-bind card <dir> [--json]
 
 serve      Serve the site (or every subfolder with a bound.json) with the binder endpoints under
@@ -67,14 +67,16 @@ check      Does the site show every item the request named (each product, stop o
            they pass to site.h and site.head (a blank page's app.js) and the strings of their lists and objects;
            lists the items no file of the site names. On a page of options (the compare and ranked starters'
            data.json) it also lists values that only say nothing ("—", "n/a"), values without the page and day
-           they were read, and a filter that would count a row whose value is unknown; and it notes the rows a
-           filter lists apart. On any page it lists a source line drawn by hand (class "trust") that links no
-           page, unless it says "not checked", and a fact with its source and no page; and each line that says
-           "checked <date>" or "seen <date>" in typed words, linked or not, with the words to delete: site.trust
-           and site.cite write those from how a fact's page was read ("viewer"). Exit 1 when an item is
-           missing, a value or a source line needs fixing; 2 when there is nothing to check. It also fails a page
-           that loads a file from outside its folder (a page is served from its own folder) and names the init
-           command that gives it its own files. Items: --expect, plus an "expect" array in data.json. Run it
+           they were read, a comparison's column past its fifth (the page draws five), and a filter that would
+           count a row whose value is unknown; and it notes the rows a filter lists apart. A value that is only
+           words that say its page wasn't read ("Not read", "The page didn't answer in time"), or such a note with no
+           value, is a note: it counts as none and is never "checked". On any page it lists a source line drawn by
+           hand (class "trust") that links no page, unless it says "not checked", and a fact with its source and no
+           page; and each line that says "checked <date>" or "seen <date>" in typed words, linked or not, with the
+           words to delete: site.trust and site.cite write those from how a fact's page was read ("viewer"). Exit 1
+           when an item is missing, a value or a source line needs fixing; 2 when there is nothing to check. It also
+           fails a page that loads a file from outside its folder (a page is served from its own folder) and names
+           the init command that gives it its own files. Items: --expect, plus an "expect" array in data.json. Run it
            before telling anyone the page is done. In a space, while no preview shows the site, a check that
            passes on a new page (one whose card was never opened) serves it and posts its card itself, and any
            other check names the command that does as its next step: a failing check never holds the card back,
@@ -87,7 +89,10 @@ check      Does the site show every item the request named (each product, stop o
            an item it doesn't draw or an error on it, and saying it cannot tell (2) when nothing could look at it.
            It names each line that sets HTML from a string (innerHTML), which never fails the page. A
            comparison's check ends with one line for the reply ("The page shows 1 of 9 values: …"; --json:
-           for_the_reply): how many of its values the page shows, in all and per column.
+           for_the_reply): how many of its values the page shows, in all and per column. A check that fails for
+           something the page doesn't show gives one line for the person in plain words (--json: for_the_person),
+           which the runtime puts under a reply that changed the page. --files-only reads the files only: it
+           posts no card and never loads the page.
 card       The card step a check that passes takes, without the check: in a space, for a page whose card was
            never opened, while no preview shows it, it serves the page and posts its card, titled from the page.
            As for a check, none for a page that loads files from outside its folder, or that says "checked
@@ -110,7 +115,7 @@ function parseArgs(argv) {
   const positional = [];
   const flags = {};
   const repeatable = new Set(["public-url", "allow-env"]);
-  const booleans = new Set(["no-token", "preview", "dry-run", "confirm", "allow-local", "json", "verbose", "force", "no", "help", "trust-proxy", "detach", "save", "no-save", "agent-executor"]);
+  const booleans = new Set(["no-token", "preview", "dry-run", "confirm", "allow-local", "json", "verbose", "force", "no", "help", "trust-proxy", "detach", "save", "no-save", "agent-executor", "files-only"]);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "-h") flags.help = true;
@@ -684,12 +689,14 @@ async function main() {
     case "doctor":
       return doctor(rest[0], flags);
     case "check": {
-      if (!rest[0]) fail('usage: instafy-bind check <dir> --expect "<item>,<item>" [--json]', 64);
+      if (!rest[0]) fail('usage: instafy-bind check <dir> --expect "<item>,<item>" [--json] [--files-only]', 64);
       let report;
       try {
         // a new page's check posts its card; a page the space's record holds had one, and its check only names the command.
         // An item it can't read in the files is looked for on the page as drawn, where that card or a preview serves it.
-        report = checkReport(rest[0], flags.expect ?? [], {
+        // --files-only reads the files and nothing else: no card, no page as drawn (the runtime's check after a turn).
+        const filesOnly = Boolean(flags["files-only"]);
+        report = checkReport(rest[0], flags.expect ?? [], filesOnly ? { json: Boolean(flags.json), filesOnly } : {
           json: Boolean(flags.json), card: cardStep(rest[0]), post: pageRecorded(rest[0]) ? null : () => postCard(rest[0]),
           look: (port) => lookAtPage(port), served: () => previewPort(rest[0]),
         });

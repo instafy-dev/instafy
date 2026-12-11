@@ -21,6 +21,11 @@
 //! a build linked another chat's comparison as a sample, and its reply said "Created a …
 //! comparison page" of a page nobody could open. The reply that says such a page was made gets the
 //! runtime's own line under it, whichever pass made the page.
+//!
+//! After the cards, each page the turn changed is checked once, its files only and with no
+//! credential (`instafy bind check <folder> --json --files-only`), and the line a failing check
+//! has for the person goes under the reply, whichever pass changed the page. Never another chat's
+//! page, nor one of a stopped turn or of a turn that declines, which posts nothing.
 
 use super::*;
 use axum::routing::get;
@@ -77,6 +82,14 @@ const BORROWS_REPLY: &str = "Created a comparison page of the Porto hotels.";
 /// The runtime's line under the reply of a turn whose page loads files from outside its folder.
 const NOT_READY: &str =
     "The new page isn't ready to open: it uses files from outside its own folder.";
+/// The line for the person of a page whose check fails: here the day trip's, changed in a first
+/// pass, and the viewpoints', made in a recovery pass.
+const NOT_SHOWN: &str = "The page doesn't show the ferry times.";
+/// A turn that may decline (a group's turn the controller leaves to Octo), which changes the
+/// day-trip page, whose check fails, and declines.
+const QUIET: &str =
+    "Refresh the ferry times on the day-trip page, and say nothing if none changed.";
+const QUIET_TITLE: &str = "A day in Aveiro, refreshed";
 const RETRIED_BORROWS: &str = "Make a page of the Porto bakeries, like the laptop comparison.";
 const RETRIED_BORROWS_PAGE: &str = "sites/porto-bakeries";
 const RETRIED_BORROWS_REPLY: &str = "Created a comparison page of the Porto bakeries.";
@@ -203,6 +216,13 @@ async fn provider_request(Json(body): Json<Value>) -> axum::response::Response {
                 "Porto bakeries",
                 THEIR_PAGE,
             ))
+        };
+    }
+    if asks(QUIET) {
+        return if ran {
+            response(message("NO_RESPONSE"))
+        } else {
+            response(write_page(EARLIER_PAGE, QUIET_TITLE))
         };
     }
     let (page, reply) = if asks(MADE) {
@@ -343,10 +363,11 @@ async fn run_case() -> Result<()> {
     fs::create_dir_all(workspace.join(".instafy/pages"))?;
     fs::write(workspace.join(".instafy/pages/.gitignore"), "*\n")?;
 
-    // A stand-in `instafy`: it notes the card step, where it ran and with which credentials and
+    // A stand-in `instafy`: it notes each step, where it ran and with which credentials and
     // settings, and as the CLI does for a card it posts, writes the page in the space's record
     // for the chat it was given; the bookshops page's card can't be posted, and as the binder
-    // does, it holds back the card of a page that loads files from above its folder.
+    // does, it holds back the card of a page that loads files from above its folder. The check
+    // of two pages fails, with a line for the person; any other page passes.
     let home = PathBuf::from(std::env::var("HOME")?);
     let seen = home.join("seen");
     let bin = home.join("bin");
@@ -357,8 +378,13 @@ async fn run_case() -> Result<()> {
             r#"#!/bin/sh
 seen='{seen}'
 echo "ran $* | cwd=$(pwd -P) | job=${{CONTROLLER_ACCESS_TOKEN:-}} | chat=${{INSTAFY_CONVERSATION_ID:-}} | space=${{SPACE_ID:-}} | controller=${{CONTROLLER_BASE_URL:-}} | model=${{CODEX_API_KEY:-}}${{OPENAI_API_KEY:-}} | secret=${{BOOKING_PARTNER:-}}" >> "$seen"
-if [ "$1 $2" != "bind card" ]; then exit 0; fi
 folder=${{3#./}}
+if [ "$1 $2" = "bind check" ]; then
+  case "$folder" in
+    '{earlier}' | '{retried}') printf '%s\n' '{{"ok":false,"for_the_person":"{not_shown}"}}'; exit 1 ;;
+  esac
+fi
+if [ "$1 $2" != "bind card" ]; then exit 0; fi
 if [ "$folder" = '{fails}' ]; then
   echo '{{"posted":false,"title":"Porto bookshops","error":"the preview could not start"}}'
   exit 1
@@ -372,6 +398,9 @@ printf '{{"version":1,"pages":[{{"folder":"%s","title":"%s","conversationId":"%s
 printf '{{"posted":true,"title":"%s","command":"instafy preview open","answer":{{"status":"live"}}}}\n' "$title"
 "#,
             seen = seen.display(),
+            earlier = EARLIER_PAGE,
+            retried = RETRIED_PAGE,
+            not_shown = NOT_SHOWN.replace('\'', "\\u0027"),
             fails = FAILS_PAGE,
         ),
     )?;
@@ -593,19 +622,28 @@ printf '{{"posted":true,"title":"%s","command":"instafy preview open","answer":{
             .context("the turn timed out")?
         }
     };
-    let ran = || -> Vec<String> {
+    let noted = |step: &str| -> Vec<String> {
         fs::read_to_string(&seen)
             .unwrap_or_default()
             .lines()
+            .filter(|line| line.starts_with(&format!("ran bind {step} ")))
             .map(str::to_string)
             .collect()
     };
+    // The card steps that ran.
+    let ran = || noted("card");
     let workspace_real = workspace.canonicalize()?;
     let card_step = |folder: &str, token: &str| {
         format!(
             "ran bind card ./{folder} --json | cwd={} | job={token} | chat={chat} | space={project_id} | controller={} | model= | secret=",
             workspace_real.display(),
             controller_url.as_str().trim_end_matches('/'),
+        )
+    };
+    let check_step = |folder: &str| {
+        format!(
+            "ran bind check ./{folder} --json --files-only | cwd={} | job= | chat= | space= | controller= | model= | secret=",
+            workspace_real.display(),
         )
     };
     let record = || -> Result<Value> {
@@ -621,6 +659,13 @@ printf '{{"posted":true,"title":"%s","command":"instafy preview open","answer":{
     let made = run(job, None).await.context("the page's turn failed")?;
     assert_eq!(made.summary, MADE_REPLY);
     assert_eq!(ran(), vec![card_step(NEW_PAGE, &token)]);
+    // The check of its files comes after its card.
+    assert_eq!(
+        fs::read_to_string(&seen)?
+            .lines()
+            .rfind(|line| line.starts_with("ran ")),
+        Some(check_step(NEW_PAGE).as_str())
+    );
     // The space's record holds the page for this chat, by its title: the next turn of any chat
     // reads it as this chat's page, and it gets no second card.
     let row = &record()?["pages"][0];
@@ -649,7 +694,8 @@ printf '{{"posted":true,"title":"%s","command":"instafy preview open","answer":{
     let earlier = run(job, None)
         .await
         .context("the turn that changed an earlier page failed")?;
-    assert_eq!(earlier.summary, EARLIER_REPLY);
+    // Its check fails: the check's line for the person is under the reply.
+    assert_eq!(earlier.summary, format!("{EARLIER_REPLY}\n\n{NOT_SHOWN}"));
     assert_eq!(
         fs::read_to_string(workspace.join(EARLIER_PAGE).join("index.html"))?,
         format!("<!doctype html><title>{EARLIER_TITLE}</title><h1>{EARLIER_TITLE}</h1>\n")
@@ -732,10 +778,11 @@ printf '{{"posted":true,"title":"%s","command":"instafy preview open","answer":{
     }
 
     // A required change whose first pass changed nothing, and whose recovery pass made the page:
-    // the card step runs at the end of that pass, before its reply.
+    // the card step runs at the end of that pass, before its reply, and so does its check, whose
+    // line is under that reply.
     let (job, token) = turn_requiring(RETRIED, "required")?;
     let retried = run(job, None).await.context("the viewpoints turn failed")?;
-    assert_eq!(retried.summary, RETRIED_REPLY);
+    assert_eq!(retried.summary, format!("{RETRIED_REPLY}\n\n{NOT_SHOWN}"));
     assert!(
         workspace.join(RETRIED_PAGE).join("index.html").is_file(),
         "the recovery pass made the page"
@@ -806,6 +853,39 @@ printf '{{"posted":true,"title":"%s","command":"instafy preview open","answer":{
         .map(|row| &row["folder"])
         .collect();
     assert_eq!(folders, vec![&json!(THEIR_PAGE)], "{rows}");
+
+    // Each page a turn changed was checked once, at that turn's end, with no credential: never
+    // the other chat's page, nor the stopped turn's.
+    assert_eq!(
+        noted("check"),
+        [
+            NEW_PAGE,
+            EARLIER_PAGE,
+            MINE_PAGE,
+            FAILS_PAGE,
+            RETRIED_PAGE,
+            BORROWS_PAGE,
+            RETRIED_BORROWS_PAGE,
+        ]
+        .map(check_step)
+    );
+
+    // A turn that may decline changed the day-trip page, whose check fails, and declined: the
+    // decline stays bare, which posts nothing, and no check runs. With the check's line under it,
+    // the controller would post "NO_RESPONSE" and the line.
+    let checks = noted("check").len();
+    let (mut job, _) = turn(QUIET)?;
+    job.payload["metadata"]["groupParticipation"] = json!({
+        "enforcedBy": "runtime-controller",
+        "decision": "agent_evaluation",
+    });
+    let quiet = run(job, None).await.context("the quiet turn failed")?;
+    assert!(
+        fs::read_to_string(workspace.join(EARLIER_PAGE).join("index.html"))?.contains(QUIET_TITLE),
+        "the quiet turn changed the day-trip page"
+    );
+    assert_eq!(quiet.summary, "NO_RESPONSE");
+    assert_eq!(noted("check").len(), checks, "{:#?}", noted("check"));
 
     drop(settings);
     drop(proxy_guard);

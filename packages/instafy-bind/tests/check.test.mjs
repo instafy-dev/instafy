@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { TYPED_READ, UNAVAILABLE_KEYS, cardWaits, checkSite, checkValues, htmlLines, htmlText, jsonStrings, names, parseExpect, servedPath, shownLine, typedReads, typedWords, uncheckedRepeats, uncitedRows, unsaidReaders, unsortedNumbers } from "../src/check.mjs";
+import { TYPED_READ, UNAVAILABLE_KEYS, cardWaits, checkSite, checkValues, htmlLines, htmlText, jsonStrings, names, parseExpect, saysUnread, servedPath, shownLine, typedReads, typedWords, uncheckedRepeats, uncitedRows, unsaidReaders, unsortedNumbers } from "../src/check.mjs";
 import { readScript } from "../src/script-text.mjs";
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "instafy-bind.mjs");
@@ -1239,11 +1239,12 @@ test("a comparison's check ends with how many of its values the page shows, for 
   }
 });
 
-// The count is of what the compare starter draws (app.js and site.trust): a value with its page or an estimate, and in
-// the price column a price a check read, unless that check found the store blocked (the seed is drawn then). A value
-// with no page, a page read without the value and "—" draw none: each of their cells reads "Unknown". On a page
-// from what Octo knows every value is drawn, "<value>, not checked", and the line says none is checked. A sixth column
-// is never drawn, and a page with no columns (ranked, timeline, blank) or no rows has no such line.
+// The count is of what the compare starter draws as found (app.js and site.trust): a value with its page or an
+// estimate, and in the price column a price a check read, unless that check found the store blocked (the seed is drawn
+// then). A value with no page, a page read without the value, "—" and a value that says its page wasn't read count as
+// none: a value with no source reads "<value>, not checked", the others "Unknown". On a page from what Octo knows every
+// value is drawn, "<value>, not checked", and the line says none is checked. A sixth column is never drawn (the check
+// fails it by name), and a page with no columns (ranked, timeline, blank) or no rows has no such line.
 test("the line for the reply counts the values the page draws, as the compare starter draws them", () => {
   const read = { src: "Maker", url: "https://maker.example/a", date: "2026-11-23", viewer: "server fetch" };
   const dir = optionsSite("compare", (data, d) => {
@@ -1669,30 +1670,46 @@ test("check asks a comparison with no sort by a number for an entry per amount t
   const dir = optionsSite("compare", laptops);
   const file = path.join(dir, "data.json");
   const write = (data) => fs.writeFileSync(file, JSON.stringify(data, null, 2));
+  // the sixth column is named by itself (check fails it by name): the rest of this test is about the sort
+  const sixth = 'Screen is a sixth column, which the page never draws (a comparison shows five): put it in each item\'s Details ("more": [{"label": "Screen", "fact": {…}}]) or in place of a column.';
+  const sortProblems = () => {
+    const problems = checkValues(dir).problems;
+    assert.ok(problems.includes(sixth), problems.join("\n"));
+    return problems.filter((problem) => problem !== sixth);
+  };
   try {
-    assert.deepEqual(checkValues(dir).problems, [all]);
+    assert.deepEqual(checkValues(dir).problems, [sixth, all]);
     const out = run("check", dir, "--expect", expect);
     assert.equal(out.status, 1, out.stdout);
-    assert.match(out.stdout, /^VALUES: 1 value\(s\) to fix in data\.json:$/m);
+    assert.match(out.stdout, /^VALUES: 2 value\(s\) to fix in data\.json:$/m);
     assert.ok(out.stdout.split("\n").includes(`- ${all}`), out.stdout);
     assert.match(out.stdout, /3 of 3 expected item\(s\) shown/);
-    assert.deepEqual(JSON.parse(run("check", dir, "--expect", expect, "--json").stdout).values.problems, [all]);
+    assert.deepEqual(JSON.parse(run("check", dir, "--expect", expect, "--json").stdout).values.problems, [sixth, all]);
 
     // an entry by a column no row shows a number for never says anything, nor does one by a column the page doesn't
     // draw: still asked
     write({ ...laptops(), sort: [{ key: "reviews", label: "Most reviews", dir: "desc" }] });
-    assert.deepEqual(checkValues(dir).problems, [all]);
+    assert.deepEqual(sortProblems(), [all]);
     write({ ...laptops(), sort: [{ key: "screen", label: "Screen, largest first", dir: "desc" }] });
-    assert.deepEqual(checkValues(dir).problems, [all]);
+    assert.deepEqual(sortProblems(), [all]);
 
     // an entry for each amount the person compares by (the price and the weight): the line names the cheapest and the
     // lightest, the check passes, and no entry is asked for the CPU
     write({ ...laptops(), sort: [price, weight] });
+    assert.deepEqual(sortProblems(), []);
+    // with the sixth column in each item's Details, the check passes
+    const five = laptops();
+    five.columns = five.columns.slice(0, 5);
+    for (const i of five.items) {
+      i.more = [{ label: "Screen", fact: i.facts.screen }];
+      delete i.facts.screen;
+    }
+    write({ ...five, sort: [price, weight] });
     assert.deepEqual(checkValues(dir).problems, []);
     assert.equal(run("check", dir, "--expect", expect).status, 0);
     // one entry by a number is enough
     write({ ...laptops(), sort: [{ key: "reviews", dir: "desc" }, { key: "weight", dir: "asc" }] });
-    assert.deepEqual(checkValues(dir).problems, []);
+    assert.deepEqual(sortProblems(), []);
 
     // the person's amounts each lack a value in some row, and only the chips' names read as a number in every row: the
     // check names the amounts too, and their entries settle it, though nothing is said under the title until the values
@@ -1702,20 +1719,20 @@ test("check asks a comparison with no sort by a number for an entry per amount t
     gaps.items[0].facts.price = notFound("price");
     gaps.items[1].facts.weight = notFound("weight");
     write(gaps);
-    assert.deepEqual(checkValues(dir).problems, [asked("CPU, Weight and Starting price")]);
+    assert.deepEqual(sortProblems(), [asked("CPU, Weight and Starting price")]);
     write({ ...gaps, sort: [price, weight] });
-    assert.deepEqual(checkValues(dir).problems, []);
+    assert.deepEqual(sortProblems(), []);
     // so does an entry whose rows all show the same, or one by a price whose source dates it over 30 days ago: the page
     // says nothing there until a row differs or a check reads the price again
     const same = laptops();
     for (const i of same.items) i.facts.battery = at("60 Wh", "specs");
     write({ ...same, sort: [battery] });
-    assert.deepEqual(checkValues(dir).problems, []);
+    assert.deepEqual(sortProblems(), []);
     const old = laptops();
     old.columns[3].type = "price";
     for (const i of old.items) i.facts.price = { ...i.facts.price, asof: "2026-01-05" };
     write({ ...old, sort: [price] });
-    assert.deepEqual(checkValues(dir).problems, []);
+    assert.deepEqual(sortProblems(), []);
 
     // under a stated limit the line speaks of the rows the page draws first: those within it (and any it can't place)
     const limited = () => {
@@ -1728,7 +1745,7 @@ test("check asks a comparison with no sort by a number for an entry per amount t
     const beyond = limited();
     for (const i of beyond.items.slice(0, 2)) i.facts.battery = notFound("battery");
     write({ ...beyond, sort: [battery] });
-    assert.deepEqual(checkValues(dir).problems, [asked("CPU, Weight and Starting price")]);
+    assert.deepEqual(sortProblems(), [asked("CPU, Weight and Starting price")]);
     // and a column that differs only by that row asks for nothing: no column decides between the rows drawn (the other
     // two, whose prices are unknown, so the page draws them apart)
     const tie = limited();
@@ -1737,17 +1754,17 @@ test("check asks a comparison with no sort by a number for an entry per amount t
       i.facts.battery = at("60 Wh", "specs");
     }
     write(tie);
-    assert.deepEqual(checkValues(dir).problems, []);
+    assert.deepEqual(sortProblems(), []);
     write({ ...tie, filter: undefined });
-    assert.deepEqual(checkValues(dir).problems, [all]);
+    assert.deepEqual(sortProblems(), [all]);
 
     // nothing to decide between: one option, or no column a number in every row
     write({ ...laptops(), items: laptops().items.slice(0, 1) });
-    assert.deepEqual(checkValues(dir).problems, []);
+    assert.deepEqual(sortProblems(), []);
     const words = laptops();
     for (const i of words.items) for (const key of ["cpu", "battery", "weight", "price"]) i.facts[key] = notFound(key);
     write(words);
-    assert.deepEqual(checkValues(dir).problems, []);
+    assert.deepEqual(sortProblems(), []);
     // a page made before keeps its own app.js, which draws no such line
     write(laptops());
     fs.writeFileSync(path.join(dir, "app.js"), 'site.start({ data: "data.json", render: function (data) { site.head(data); } });\n');
@@ -1870,4 +1887,270 @@ test("check fails a page that loads another page's files by a path from the root
   } finally {
     fs.rmSync(space, { recursive: true, force: true });
   }
+});
+
+// A comparison's Details said "WIRED review · Not read · checked 25 Nov on wired.com ↗": its data gave each review the
+// reader's own words for a page it was refused ("Not read"), with that page, the day and the reader, and the page drew
+// "checked" from them (a local test, Nov 25; the saved data is tests/fixtures/tablet-comparison/data.json). A value or
+// note in those words is no value but a note: it counts as none, cites no page and needs no reader, as site.js draws it.
+// A value is read so only when it is the words and nothing else, and a note only when its fact has no value: read in any
+// value or note, the words made a shop's price, noted that the maker's page did not answer, "Unknown", and a review's
+// "Refused without a charger in the box" a note (a review of this check, Dec 11).
+
+/** The browser's own words for a page that stopped it, after "The page" (runtime-agent `browser_hand_back` STOP_WORDS). */
+const STOP_WORDS = ["asked to sign in", "showed a check that a person is browsing", "is behind a paywall", "couldn't be read",
+  "asks automated browsers not to read it", "was a file to download", "showed private details, so Octo stopped there",
+  "is on a site Octo only links to", "wasn't at the address Octo tried", "couldn't be reached", "didn't answer in time",
+  "was covered by a cookie notice or dialog the browser couldn't close"];
+/** Values a page read gives that hold or begin with such words: true answers, reviews' words and policies. */
+const LOOK_ALIKES = ["Did not answer requests for comment", "Returns refused after 30 days", "Not readable in direct sun", "Up to 3 weeks",
+  "Refused entry for dogs", "Refused without a charger in the box", "Refused without a return ticket", "Site refused planning permission in 2024",
+  "Staff refused the request for late checkout", "Refused to honour our booking", "Support at help.maker.com did not answer for days",
+  "Support at help.maker.com did not answer", "It cannot be read in bright sun, reviewers say", "Hotel site refused my card",
+  "Customer support did not answer in time", "The site did not answer requests for comment", "Not read-only", "Version 2.1 did not load"];
+
+test("a value that says its page wasn't read is a note: it counts as none, cites no page and needs no reader", () => {
+  const read = { src: "WIRED", url: "https://reviews.example/pure", date: "2026-11-25", viewer: "server fetch" };
+  for (const fact of [
+    { v: "Not read", ...read },
+    { v: "Not read: page did not answer in time", ...read, viewer: "shared browser" },
+    { v: "Not read (robots.txt)", ...read },
+    { v: "Not checked", ...read },
+    { note: "page did not answer in time", ...read },
+    { note: "No independent reviews read; The Verge page did not answer in time, and two review pages could not be read" },
+    { note: "its page couldn't be read", url: "https://reviews.example/pure" },
+    { v: "—", note: "the review page timed out", ...read },
+    { v: "Refused by robots.txt", ...read },
+    { v: "robots.txt refused the reader", ...read },
+    { v: "robots.txt disallows /review/pure for all bots", ...read },
+    { v: "The site refused the read (HTTP 403)", ...read },
+    { v: "maker.example did not answer", ...read },
+    { v: "The site did not answer in time", ...read },
+    { v: "Reviews were not read", ...read },
+    { v: "WIRED's review page couldn't be read.", ...read },
+    // the browser's words for each stop, as a value and as the note of a fact with no value
+    ...STOP_WORDS.flatMap((words) => [{ v: `The page ${words}`, ...read }, { note: `WIRED's review page ${words}`, ...read }]),
+    ...["Not read (HTTP 403)", "Not read - robots.txt", "Page did not answer.", "maker.example did not answer in time", "maker.example did not answer (HTTP 503)",
+      "Refused by the site", "The page can't be read", "The page can\u2019t be read", "The page cannot be read", "The page can not be read",
+      "Not read because of a paywall", "Not read due to a login wall", "The site did not answer at wired.com."].map((v) => ({ v, ...read })),
+    // a dash or "n/a" is no value, so its note says it
+    { v: "\u2014", ...read, note: "page did not answer in time" },
+    { v: "n/a", note: "its page couldn't be read" },
+  ]) assert.equal(saysUnread(fact), true, JSON.stringify(fact));
+  for (const fact of [
+    ...LOOK_ALIKES.map((v) => ({ v, ...read })),
+    // a value read on its page whose note says another page wasn't read, and an estimate whose note says why it is one
+    { v: "EUR 399", src: "Shop", url: "https://shop.example/a", date: "2026-11-25", viewer: "server fetch", note: "the maker's page did not answer in time; this is the shop's price" },
+    { v: "about 3 weeks", est: true, url: "https://maker.example/a", note: "its page could not be read, so this is estimated" },
+    { note: "price not found on maker.example's page", ...read },
+    // a note that says its value wasn't checked on a page that was read: the page is still its source
+    { note: "The homepage advertises rooms from £55; this is not a price for 5–7 March. Date-specific price not checked.", ...read },
+    // a row or a page, whose own note may say one of its pages didn't answer
+    { name: "Tablet A", note: "Its product page did not answer in time", facts: { price: { v: "EUR 399", ...read } } },
+    ...["Did not answer requests for comment", "Returns refused after 30 days", "Not readable in direct sun", "Up to 3 weeks", "Refused", "Refused after 30 days",
+      "Refused without a return ticket", "refused entry for dogs", "Booking.com did not answer within 48 hours", "Hotel refused the request for late checkout",
+      "GPT-5.5 does not answer medical questions", "Not read-only: can be edited by anyone",
+      "Articles can't be read offline", "It can't be read in the dark"].map((v) => ({ v, ...read })),
+    { note: "price not found on maker.example's page" },
+    // a value stays one, whatever its note says: read on its page, from a web search, an estimate, or with no source
+    { v: "€499", ...read, note: "the shop's page did not answer; this is the maker's own price" },
+    { v: "€450", ...read, viewer: "provider search", note: "its page couldn't be read" },
+    { v: "€450", est: true, note: "the shop's page could not be read" },
+    { v: "€450", note: "the shop's page could not be read" },
+    // a check's record is read by its status, never its words
+    { type: "claim", attr: "price", value: "Not read", status: "ok", prov: { observed_at: "2026-11-25T10:00:00Z" } },
+  ]) assert.equal(saysUnread(fact), false, JSON.stringify(fact));
+
+  const dir = optionsSite("compare", (data) => ({
+    title: "Two tablets",
+    sort: [],
+    columns: [{ key: "battery", label: "Battery life", type: "text" }, { key: "reviews", label: "Independent reviews", type: "text" }],
+    items: [
+      { ref: "tablet:a", name: "Tablet A", sources: [{ url: "https://maker.example/a" }], facts: {
+        battery: { v: "Up to 3 weeks", src: "Maker", url: "https://maker.example/a", date: "2026-11-25", viewer: "server fetch" },
+        reviews: { v: "Not read", ...read } } },
+      // a row whose only page is one nobody read says nowhere where it comes from
+      { ref: "tablet:b", name: "Tablet B", facts: {
+        battery: { v: "Not read: page did not answer in time", src: "Maker", url: "https://maker.example/b", date: "2026-11-25", viewer: "shared browser" },
+        reviews: { note: "its page couldn't be read", url: "https://reviews.example/b" } } },
+    ],
+  }));
+  try {
+    // counted as none, beside a value read on its page
+    assert.equal(shownLine(dir), "The page shows 1 of 4 values: Battery life 1 of 2, Independent reviews 0 of 2.");
+    const values = checkValues(dir);
+    // a note, never "says nothing", and no reader asked for
+    assert.ok(!values.problems.some((p) => /says nothing|Not read/.test(p)), values.problems.join("\n"));
+    assert.deepEqual(values.notes, []);
+    assert.deepEqual(uncitedRows(JSON.parse(fs.readFileSync(path.join(dir, "data.json"), "utf8"))).map((row) => row.item), ["Tablet B"]);
+    assert.deepEqual(values.uncited, ["Tablet B"]);
+    // a value whose note says it of another page is read, found by a search, or has no source, as without the note
+    const data = JSON.parse(fs.readFileSync(path.join(dir, "data.json"), "utf8"));
+    const note = "the shop's page did not answer";
+    data.items[0].facts.reviews = { v: "4 of 5", ...read, note };
+    data.items[1].facts = { battery: { v: "2 weeks", ...read, viewer: "provider search", note }, reviews: { v: "Good", note } };
+    fs.writeFileSync(path.join(dir, "data.json"), JSON.stringify(data));
+    assert.equal(shownLine(dir), "The page shows 3 of 4 values: Battery life 2 of 2, Independent reviews 1 of 2.");
+    assert.match(checkValues(dir).problems.join("\n"), /^Tablet B · Independent reviews: "Good" has no "src", "url" \(the page\) or "date" \(the day\): .* Without a source the page shows it as not checked\.$/);
+    // given a day, the page it names and no reader, it is still a note: nothing asks how it was read
+    assert.deepEqual(unsaidReaders({ items: [{ name: "Tablet C", more: [{ label: "WIRED review", fact: { v: "Not read", src: "WIRED", url: "https://reviews.example/c", date: "2026-11-25" } }] }] }), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // values read on their pages stay values, whatever words they hold or their notes say of another page: counted, cited
+  // and asked how they were read
+  const lookAlikes = optionsSite("compare", () => ({
+    title: "Two tablets",
+    sort: [{ key: "price", label: "Price, low to high", dir: "asc" }],
+    columns: [{ key: "price", label: "Price", type: "price" }, { key: "returns", label: "Returns", type: "text" }],
+    items: [
+      { ref: "tablet:a", name: "Tablet A", facts: {
+        price: { v: "EUR 399", src: "Shop", url: "https://shop.example/a", date: "2026-11-25", viewer: "server fetch", note: "the maker's page did not answer in time; this is the shop's price" },
+        returns: { v: "Refused without a charger in the box", src: "Shop", url: "https://shop.example/a", date: "2026-11-25", viewer: "server fetch" } } },
+      { ref: "tablet:b", name: "Tablet B", facts: {
+        price: { v: "EUR 449", src: "Shop", url: "https://shop.example/b", date: "2026-11-25", viewer: "server fetch" },
+        returns: { v: "Staff refused the request for a refund", src: "Shop", url: "https://shop.example/b", date: "2026-11-25" } } },
+    ],
+  }));
+  try {
+    assert.equal(shownLine(lookAlikes), "The page shows 4 of 4 values: Price 2 of 2, Returns 2 of 2.");
+    assert.deepEqual(checkValues(lookAlikes).problems, []);
+  } finally {
+    fs.rmSync(lookAlikes, { recursive: true, force: true });
+  }
+  // a value with no reader is named even when its row's own note says one of the row's pages didn't answer
+  const row = (name, note) => ({ name, ...(note ? { note } : {}), facts: { price: { v: "EUR 399", src: "Shop", url: "https://shop.example/a", date: "2026-11-25" } } });
+  assert.deepEqual(unsaidReaders({ items: [row("Tablet A", "Its product page did not answer in time; the price is from a shop."), row("Tablet B")] }),
+    ["Tablet A · price", "Tablet B · price"]);
+});
+
+// A warranty asked for in a comparison's third message went into a sixth column, which the compare starter never draws
+// (its columns() keeps five): the page showed no warranty, its check passed "12 of 15", and the reply said "Added the
+// one-year limited warranty to each tablet's comparison" (a local test, Nov 25; tests/fixtures/tablet-comparison).
+// The check fails a column past the fifth by name, with the line for the person a runtime puts under such a reply, and
+// passes once its values are in each item's Details. The line for the reply still counts the five columns drawn.
+test("a comparison with a sixth column fails the check by name, with a line for the person, and passes with it in Details", () => {
+  const fixture = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "tablet-comparison", "data.json"), "utf8"));
+  assert.equal(fixture.columns.length, 6);
+  const dir = optionsSite("compare", () => structuredClone(fixture));
+  const expect = ["--expect", "reMarkable Paper Pure, reMarkable Paper Pro Move, reMarkable Paper Pro"];
+  const sixth = 'Warranty is a sixth column, which the page never draws (a comparison shows five): put it in each item\'s Details ("more": [{"label": "Warranty", "fact": {…}}]) or in place of a column.';
+  try {
+    assert.deepEqual(checkValues(dir).problems, [sixth]);
+    assert.deepEqual(checkValues(dir).undrawn, ["Warranty"]);
+    const out = run("check", dir, ...expect);
+    assert.equal(out.status, 1, out.stdout);
+    assert.ok(out.stdout.split("\n").includes(`- ${sixth}`), out.stdout);
+    assert.equal(out.stdout.trimEnd().split("\n").at(-1), "The page shows 12 of 15 values: Screen 3 of 3, Battery life 3 of 3, Weight 3 of 3, Price 3 of 3, Independent reviews 0 of 3.");
+    const json = JSON.parse(run("check", dir, ...expect, "--json", "--files-only").stdout);
+    assert.equal(json.ok, false);
+    assert.equal(json.for_the_person, "“The latest reMarkable paper tablets” doesn't show Warranty: a comparison page shows five columns.");
+    assert.equal(Object.keys(json).at(-1), "for_the_reply");
+    // a seventh column is named too
+    const seven = structuredClone(fixture);
+    seven.columns.push({ key: "stylus", label: "Stylus", type: "text" });
+    fs.writeFileSync(path.join(dir, "data.json"), JSON.stringify(seven));
+    assert.deepEqual(checkValues(dir).undrawn, ["Warranty", "Stylus"]);
+    assert.match(checkValues(dir).problems[1], /^Stylus is a seventh column, which the page never draws/);
+    // in each item's Details: the check passes, and the person's value still shows
+    const details = structuredClone(fixture);
+    details.columns = details.columns.slice(0, 5);
+    for (const item of details.items) {
+      item.more = [...(item.more ?? []), { label: "Warranty", fact: item.facts.warranty }];
+      delete item.facts.warranty;
+    }
+    fs.writeFileSync(path.join(dir, "data.json"), JSON.stringify(details));
+    assert.deepEqual(checkValues(dir).problems, []);
+    const passed = run("check", dir, ...expect, "--json", "--files-only");
+    assert.equal(passed.status, 0, passed.stdout);
+    assert.equal(JSON.parse(passed.stdout).for_the_person, undefined);
+    // a page with its own app.js draws its own columns, not the starter's five; so does one that changed the starter's
+    // to draw more, which keeps its first comment
+    fs.writeFileSync(path.join(dir, "data.json"), JSON.stringify(fixture));
+    const app = path.join(dir, "app.js");
+    const starter = fs.readFileSync(app, "utf8");
+    const draws = (source) => {
+      fs.writeFileSync(app, source);
+      return checkValues(dir).undrawn;
+    };
+    assert.deepEqual(draws(starter), ["Warranty"]);
+    assert.deepEqual(draws('site.start({ data: "data.json", render: function (data) { site.head(data); } });\n'), []);
+    const wider = starter.replace("(data.columns || []).slice(0, 5)", "(data.columns || []).slice(0, 8)");
+    assert.notEqual(wider, starter);
+    assert.match(wider, /^\s*\/\*\s*Compare starter\b/);
+    assert.deepEqual(draws(wider), []);
+    assert.equal(run("check", dir, ...expect, "--json", "--files-only").status, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The line under a reply that changed a page whose check fails is for the person, who never reads the check: the page
+// by its title and what it doesn't show, in plain words, one failure. What else fails a check is the build's to fix and
+// gives no line: such a page works, and every change to it would end in one. Nor does a value the page shows as
+// "<value>, not checked": the page says so itself, and the line said "not checked" too of values that a page with its
+// own app.js drew its own way (a review of this check, Dec 11).
+test("a failing check gives one plain line for the person: what the page doesn't show, and nothing for a page that works", () => {
+  const person = (mutate, expect = ["--expect", "Option A, Option B, Option C"], { starter = "compare", siteJs = null, app = null } = {}) => {
+    const dir = optionsSite(starter, mutate);
+    try {
+      // a page made before keeps the site.js it was made with, and a page may have an app.js of its own
+      const file = path.join(dir, "site.js");
+      if (siteJs) fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(/version: "[\d.]+"/, `version: "${siteJs}"`));
+      if (app) fs.writeFileSync(path.join(dir, "app.js"), app);
+      const out = run("check", dir, ...expect, "--json", "--files-only");
+      return { status: out.status, line: JSON.parse(out.stdout).for_the_person };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  // the starter's own data passes: no line
+  assert.deepEqual(person(), { status: 0, line: undefined });
+  // an item the request named that the page doesn't show
+  assert.deepEqual(person(undefined, ["--expect", "Option A, Option D"]), { status: 1, line: "“Compare three options” doesn't show Option D." });
+  // values with no source: the page shows each as "<value>, not checked", so no line
+  const unsourced = (data) => {
+    for (const item of data.items) for (const key of ["weight", "rating"]) item.facts[key] = { v: item.facts[key]?.v ?? "1 kg" };
+    return data;
+  };
+  const works = { status: 1, line: undefined };
+  assert.deepEqual(person(unsourced), works);
+  assert.deepEqual(person((data) => {
+    data.items[0].facts.weight = { v: "1 kg" };
+    return data;
+  }), works);
+  // a row that says nowhere where it comes from
+  assert.deepEqual(person((data) => {
+    data.items.push({ ref: "option:d", name: "Option D", facts: {} });
+    return data;
+  }), { status: 1, line: "“Compare three options” doesn't say where Option D comes from." });
+  // a page keeps the site.js it was made with: one before 1.13 draws a value that has no source "Unknown", except a
+  // ranked row's specs, which have always read "<value>, not checked"; and a page with an app.js of its own draws it its
+  // own way, so nothing is said of it
+  assert.deepEqual(person(unsourced, undefined, { siteJs: "1.12.0" }), { status: 1, line: "“Compare three options” doesn't show 6 values: no page read gives them." });
+  assert.deepEqual(person(unsourced, undefined, { siteJs: "1.12.0", app: 'site.start({ data: "data.json", render: function (data) { site.head(data); } });\n' }), works);
+  const ranked = (change) => person((data) => {
+    change(data.items[0]);
+    return { ...data, title: "Three options" };
+  }, undefined, { starter: "ranked", siteJs: "1.12.0" });
+  assert.deepEqual(ranked((item) => { item.price = { v: "$99" }; }), { status: 1, line: "“Three options” doesn't show one value: no page read gives it." });
+  assert.deepEqual(ranked((item) => { item.specs = [{ v: "1 kg" }]; }), works);
+  // its own HTML loads a file from outside its folder: it can't open
+  const loads = (file, text) => person((data, dir) => {
+    const before = file === "index.html" ? fs.readFileSync(path.join(dir, file), "utf8") : "";
+    fs.writeFileSync(path.join(dir, file), before + text);
+  });
+  assert.deepEqual(loads("index.html", '<script src="../prices/site.js"></script>\n'),
+    { status: 1, line: "“Compare three options” can't open as it is: it uses files from outside its own folder." });
+  // the page works: a script it never loads reads another folder, a log's own "seen <date>", a typed "checked <date>",
+  // a source line with no link, a filter with no name
+  assert.deepEqual(loads("build.mjs", 'import rows from "../../research/prices.mjs";\nconsole.log(rows);\n'), works);
+  assert.deepEqual(person((data) => ({ ...data, unchecked: ["Grey heron, seen 11 Dec 2026"] })), works);
+  assert.deepEqual(person((data) => ({ ...data, unchecked: ["Prices checked 20 Nov 2026 on shop.example"] })), works);
+  assert.deepEqual(loads("index.html", '<section class="trust">Trusted by 500 cafes in Porto</section>\n'), works);
+  assert.deepEqual(person((data) => ({ ...data, filter: { key: "price", max: 140, rest: "over $140" } })), works);
+  // the page's own words stay words in a reply, which is Markdown: never a link, code or emphasis
+  assert.deepEqual(person((data) => ({ ...data, title: "[Free gift](https://evil.example)" }), ["--expect", "**Option** <D>, `rm`"]),
+    { status: 1, line: "“\\[Free gift\\](https://evil.example)” doesn't show \\*\\*Option\\*\\* \\<D> and \\`rm\\`." });
 });
