@@ -1,4 +1,5 @@
 import type { ControllerRuntimeStatusEntry, StartRuntimeParams } from "../../sdk/instafy";
+import { getRuntimeSizePreference } from "../runtimeSizePreference";
 import { isHostedRuntime, resolveStalledHostedLaunch } from "../utils/runtimeEntry";
 
 /**
@@ -20,6 +21,8 @@ export function resolveStartRuntimeParams(
     originMode: entry.origin?.mode ?? undefined,
     originProtocols: entry.origin?.protocols ?? undefined,
     originMetadata: entry.origin?.metadata ?? undefined,
+    // The size chosen for the space. A machine that is up keeps its own.
+    metadata: { sizeId: getRuntimeSizePreference(projectId) },
     ...(resolveStalledHostedLaunch(entry, nowMs) ? { replaceStalledLaunch: true } : {}),
   };
 }

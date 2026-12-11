@@ -510,6 +510,8 @@ export interface StartRuntimeParams {
   originMode?: string | null;
   originProtocols?: string[] | null;
   originMetadata?: Record<string, unknown> | null;
+  /** The launch's own settings, such as the machine size (`sizeId`). */
+  metadata?: Record<string, unknown> | null;
   /** See EnsureRuntimeParams.replaceStalledLaunch. */
   replaceStalledLaunch?: boolean;
 }
@@ -525,6 +527,7 @@ export async function startRuntime(
     originMode: params.originMode ?? undefined,
     originProtocols: params.originProtocols ?? undefined,
     originMetadata: params.originMetadata ?? undefined,
+    metadata: params.metadata ?? undefined,
     replaceStalledLaunch: params.replaceStalledLaunch,
   });
   return Boolean(result);

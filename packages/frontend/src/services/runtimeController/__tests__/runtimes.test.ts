@@ -265,11 +265,14 @@ describe("ensureRuntime", () => {
       startRuntime({ projectId: "project-1", runtimeId: "runtime-1", replaceStalledLaunch: true }),
     ).resolves.toBe(true);
     await startRuntime({ projectId: "project-1", runtimeId: "runtime-1" });
+    await startRuntime({ projectId: "project-1", runtimeId: "runtime-1", metadata: { sizeId: "boost" } });
 
-    const [replace, plain] = sentBodies();
+    const [replace, plain, sized] = sentBodies();
     expect(replace).toMatchObject({ runtime_id: "runtime-1", provider: "instafy-cloud", replaceStalledLaunch: true });
     expect(plain).toMatchObject({ runtime_id: "runtime-1" });
     expect(plain).not.toHaveProperty("replaceStalledLaunch");
+    expect(plain).not.toHaveProperty("metadata");
+    expect(sized).toMatchObject({ runtime_id: "runtime-1", metadata: { sizeId: "boost" } });
   });
 });
 

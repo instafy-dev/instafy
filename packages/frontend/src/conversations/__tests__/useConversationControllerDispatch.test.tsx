@@ -204,6 +204,50 @@ describe("useConversationControllerDispatch write expectations", () => {
     }
   });
 
+  it("starts the picked machine at the size chosen for the space", async () => {
+    const picked: ControllerRuntimeStatusEntry = {
+      runtimeId: "hosted",
+      provider: "instafy-cloud",
+      status: "stopped",
+      health: "offline",
+      idleTtlSeconds: 300,
+      isLocal: false,
+      isPreferred: true,
+    };
+    const selection = resolveEffectiveRuntimeSelection({
+      sessionRuntimeId: null,
+      sessionRuntimeEntry: null,
+      preferredRuntimeId: picked.runtimeId,
+      preferredRuntimeEntry: picked,
+      readyRuntimeEntries: [],
+      hostedRuntimeRefused: false,
+    });
+    await act(async () => {
+      root.render(
+        <HookHarness
+          machines={{ preferredRuntimeId: picked.runtimeId, runtimeStatuses: [picked], ...selection }}
+          onReady={(value) => (api = value)}
+        />,
+      );
+    });
+    try {
+      for (const size of ["boost", "standard"]) {
+        window.localStorage.setItem(`instafy.runtimeSize.${PROJECT_ID}`, size);
+        ensureRuntimeMock.mockClear();
+        sendMessageMock.mockClear();
+        await dispatch(null);
+        expect(ensureRuntimeMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            runtimeId: picked.runtimeId,
+            metadata: expect.objectContaining({ sizeId: size }),
+          }),
+        );
+      }
+    } finally {
+      window.localStorage.removeItem(`instafy.runtimeSize.${PROJECT_ID}`);
+    }
+  });
+
   it("reports the runs and jobs the controller started for the prompt", async () => {
     sendMessageMock.mockResolvedValue({
       runId: "run-1",

@@ -1,6 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
 import { resolveHostedMachineToStart, resolveStartRuntimeParams } from "../startRuntimeDecisions";
+
+// The size chosen for each space in the runtime menu.
+const sizes = vi.hoisted(() => new Map<string, string>());
+vi.mock("../../runtimeSizePreference", () => ({
+  getRuntimeSizePreference: (projectId: string) => sizes.get(projectId) ?? "standard",
+}));
 
 const REQUESTED_AT = "2026-10-05T12:00:00.000Z";
 const MINUTE = 60_000;
@@ -33,6 +39,7 @@ describe("resolveStartRuntimeParams", () => {
       originMode: "hosted",
       originProtocols: ["http"],
       originMetadata: { sizeId: "small" },
+      metadata: { sizeId: "standard" },
     };
 
     expect(resolveStartRuntimeParams("project-1", entry(), sixMinutesIn)).toEqual({
@@ -52,6 +59,17 @@ describe("resolveStartRuntimeParams", () => {
       expect(params).toEqual(base);
       expect(params).not.toHaveProperty("replaceStalledLaunch");
     }
+  });
+
+  it("starts the machine at the size chosen for the space", () => {
+    sizes.set("boosted", "boost");
+    const stopped = entry({ status: "stopped" });
+    expect(resolveStartRuntimeParams("boosted", stopped, Date.parse(REQUESTED_AT)).metadata).toEqual({
+      sizeId: "boost",
+    });
+    expect(resolveStartRuntimeParams("project-1", stopped, Date.parse(REQUESTED_AT)).metadata).toEqual({
+      sizeId: "standard",
+    });
   });
 });
 

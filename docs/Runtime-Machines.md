@@ -30,7 +30,15 @@ The size travels `ensure metadata.sizeId` → lease metadata → billing sweep
 (`rl.metadata->>'sizeId'`) and → provider env → compose `cpus`/`mem_limit`.
 Per-size credits/hour are exposed in `/credits/policy` (`usage.runtimeSizes`).
 The frontend preference is per-project (`runtime/runtimeSizePreference.ts`,
-localStorage) with a picker in the runtime menu; it applies on next start.
+localStorage) with a picker in the runtime menu. It applies to the Studio's own starts,
+which send it: typing, a message that starts the picked machine, and Start in Machines.
+A dispatch reconnect after a stop, a preview wake, automations, worker slots and the
+Browser panel start at Standard, and requeue recovery keeps the size the machine had.
+A machine that is up keeps the size it launched with: an ensure that reuses a live
+lease keeps that lease's `sizeId` and limits whatever the request names
+(`keep_the_lease_size` in `runtime/ensure.rs`), so billing goes by the size the machine
+really has. A start whose credits cover a Standard machine but not the size asked for
+is refused (402 `insufficient_credits`) with words that name the size.
 
 ## Container hardening
 

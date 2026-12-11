@@ -3,6 +3,7 @@ import {
   CONTROLLER_RUNTIME_IDLE_TTL_SECONDS_DEFAULT,
   controllerClient,
 } from "../sdk/instafy";
+import { getRuntimeSizePreference } from "../runtime/runtimeSizePreference";
 import { runtimeEntryIsReady } from "../runtime/utils/runtimeEntry";
 import { getDefaultRuntimeMetadata } from "../runtime/utils/webdevRuntime";
 import { ControllerApiError } from "../services/runtimeController/core";
@@ -397,7 +398,11 @@ export function useConversationControllerDispatch({
               provider: preferredEntry?.provider ?? "instafy-cloud",
               displayName: runtimeDisplayName ?? preferredEntry?.displayName ?? undefined,
               idleTtlSeconds: runtimeIdleTtlSeconds,
-              metadata: getDefaultRuntimeMetadata("chat:recover-preferred"),
+              metadata: {
+                ...getDefaultRuntimeMetadata("chat:recover-preferred"),
+                // The size chosen for the space. A machine that is up keeps its own.
+                sizeId: getRuntimeSizePreference(projectId),
+              },
             }).catch(() => null);
           }
         }

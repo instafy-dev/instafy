@@ -31401,6 +31401,76 @@ async fn studio_ensure_runtime_with(
         .ok_or_else(|| anyhow::anyhow!("the ensure names its lease: {body}"))
 }
 
+/// A Studio ensure of a running machine keeps the size that machine launched
+/// with, whatever size the request names: billing reads the size from the
+/// lease, and the machine runs at its own size until it starts again.
+#[tokio::test]
+async fn a_studio_ensure_of_a_running_machine_keeps_its_size() -> anyhow::Result<()> {
+    let pool = require_origin_test_pool("running machine size test").await?;
+    let org_id = Uuid::new_v4();
+    let project_ids = [Uuid::new_v4(), Uuid::new_v4()];
+    let fixture = SharedDbFixture {
+        organizations: vec![org_id],
+        projects: project_ids.to_vec(),
+    };
+
+    with_shared_db_fixture(fixture, async {
+        let label = "running-machine-size";
+        seed_dispatch_reconnect_projects(&pool, org_id, &project_ids, label).await?;
+        let state = build_test_state(pool.clone(), dispatch_reconnect_test_config(label));
+
+        // A Standard machine asked for as Boost, and a Boost one asked for
+        // without a size, as Start in Machines did.
+        for (project_id, launched, requested, cpus, memory) in [
+            (
+                project_ids[0],
+                "standard",
+                json!({ "source": "studio", "sizeId": "boost" }),
+                "2",
+                "4g",
+            ),
+            (
+                project_ids[1],
+                "boost",
+                json!({ "source": "studio" }),
+                "4",
+                "8g",
+            ),
+        ] {
+            let (runtime_id, lease_id) = seed_registered_hosted_runtime(&pool, project_id, |_| {
+                json!({
+                    "source": "studio",
+                    "sizeId": launched,
+                    "env": { "RUNTIME_CPU_LIMIT": cpus, "RUNTIME_MEMORY_LIMIT": memory },
+                })
+            })
+            .await?;
+
+            let reused =
+                studio_ensure_runtime_with(state.clone(), project_id, runtime_id, Some(requested))
+                    .await?;
+            assert_eq!(
+                reused, lease_id,
+                "{launched}: the running machine's lease is reused"
+            );
+            let metadata = lease_metadata(&pool, lease_id).await?;
+            assert_eq!(metadata["sizeId"], json!(launched), "{metadata}");
+            assert_eq!(
+                metadata["env"]["RUNTIME_CPU_LIMIT"],
+                json!(cpus),
+                "{metadata}"
+            );
+            assert_eq!(
+                metadata["env"]["RUNTIME_MEMORY_LIMIT"],
+                json!(memory),
+                "{metadata}"
+            );
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// The idle stop quarantines a runtime's lease and then waits on the
 /// provider's release, which took 47 s in production. A prompt sent in that
 /// window reconnects the runtime, and the reconnect's stale-generation
@@ -32974,8 +33044,8 @@ async fn dispatch_reconnect_ignores_another_projects_tenant_lease_on_an_idle_run
 /// The reconnect reads the live lease's settings before its allocation
 /// transaction, and another start can replace that lease in between. Reuse
 /// then sees a different generation, which keeps its own settings: the first
-/// lease's size and env written onto it would bill and relaunch it as the
-/// wrong machine.
+/// lease's env written onto it would relaunch it as the wrong machine (each
+/// keeps its own size in any case, see keep_the_lease_size).
 #[tokio::test]
 async fn dispatch_reconnect_keeps_the_settings_of_a_lease_that_replaced_the_one_it_read(
 ) -> anyhow::Result<()> {
