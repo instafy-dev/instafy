@@ -135,6 +135,24 @@ fn managed_ai_native_web_search(configured: Option<&str>) -> anyhow::Result<bool
     }
 }
 
+/// Which networks the controller reaches people's own machines on.
+pub(crate) const SELF_HOSTED_ORIGIN_NETWORKS_ENV: &str = "SELF_HOSTED_ORIGIN_NETWORKS";
+
+/// `SELF_HOSTED_ORIGIN_NETWORKS`: unset or empty reaches a person's own
+/// machine only through its tunnel; `private` also reaches it at the address
+/// it registered, for an operator whose own network it is on. Any other value
+/// stops the controller at startup, so a typo never hides which one is on.
+fn self_hosted_origin_private_networks(configured: Option<&str>) -> anyhow::Result<bool> {
+    let value = configured.unwrap_or_default().trim().to_ascii_lowercase();
+    match value.as_str() {
+        "" => Ok(false),
+        "private" => Ok(true),
+        other => Err(anyhow::anyhow!(
+            "{SELF_HOSTED_ORIGIN_NETWORKS_ENV} must be private or left unset, not '{other}'"
+        )),
+    }
+}
+
 /// `SUPABASE_JWKS_ON_DEMAND_INTERVAL_SECONDS`: how soon after a JWKS fetch a
 /// request with an unknown key id may cause another. Anything under the floor
 /// means the default: the interval is what keeps such requests from turning
@@ -816,6 +834,9 @@ pub struct AppConfig {
     pub git_remote_public_base_url: Option<String>,
     pub git_shards: Vec<String>,
     pub hosted_origin_endpoint: Option<String>,
+    /// Whether the controller may contact a person's own machine without its
+    /// tunnel (`SELF_HOSTED_ORIGIN_NETWORKS=private`). Off by default.
+    pub self_hosted_origin_private_networks: bool,
     /// `INSTAFY_AUTHOR_PSEUDONYM_KEYS`: versioned keys for the per-space
     /// author pseudonyms signed into users' workspace-write tokens. `None`
     /// (unset) mints no author claims, so origins keep their own identity.
@@ -1016,24 +1037,43 @@ pub(crate) fn normalize_domain_setting(raw: &str) -> Option<String> {
 /// public internet, so it is recognised without any setting.
 const LOCAL_TUNNEL_DOMAIN: &str = "rt.test";
 
+/// Whether `host` is `domain` or a name under it.
+fn host_is_within(host: &str, domain: &str) -> bool {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    host == domain
+        || host
+            .strip_suffix(domain)
+            .is_some_and(|rest| rest.len() > 1 && rest.ends_with('.'))
+}
+
 impl AppConfig {
     /// Whether `host` is a tunnel host: `TUNNEL_DOMAIN` or a name under it,
     /// or the local broker's `rt.test`. With `TUNNEL_DOMAIN` unset only local
     /// tunnels count, and a value that is unreadable or a public suffix (see
     /// [`PreviewSettings::usable_tunnel_domain`]) matches nothing.
     pub fn is_tunnel_host(&self, host: &str) -> bool {
-        let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
-        let within = |domain: &str| {
-            host == domain
-                || host
-                    .strip_suffix(domain)
-                    .is_some_and(|rest| rest.len() > 1 && rest.ends_with('.'))
-        };
-        within(LOCAL_TUNNEL_DOMAIN)
-            || self
-                .previews
-                .usable_tunnel_domain()
-                .is_some_and(|domain| within(&domain))
+        host_is_within(host, LOCAL_TUNNEL_DOMAIN) || self.is_configured_tunnel_host(host)
+    }
+
+    /// Whether `host` is a tunnel of the broker this controller is set up
+    /// with. `rt.test` counts only where `TUNNEL_DOMAIN` names it, which says
+    /// that the local broker is the one in use.
+    pub fn is_configured_tunnel_host(&self, host: &str) -> bool {
+        self.previews
+            .usable_tunnel_domain()
+            .is_some_and(|domain| host_is_within(host, &domain))
+    }
+
+    /// A startup warning when there is a tunnel broker but no usable
+    /// `TUNNEL_DOMAIN`, so no person's own machine is contacted at all.
+    pub fn own_machines_warning(&self) -> Option<&'static str> {
+        (self.self_hosted_tunnel_broker.is_some()
+            && self.previews.usable_tunnel_domain().is_none()
+            && !self.self_hosted_origin_private_networks)
+            .then_some(
+                "there is no usable TUNNEL_DOMAIN, so people's own machines are not contacted, \
+                 even through a tunnel; set it to the tunnel broker's domain",
+            )
     }
 }
 
@@ -1290,6 +1330,11 @@ impl AppConfig {
         // Parse controller-only TURN secrets before any network-dependent
         // startup work so partial or unsafe configuration fails immediately.
         let browser_turn_rest = crate::browser_turn::BrowserTurnRestConfig::from_env()?;
+        let self_hosted_origin_private_networks = self_hosted_origin_private_networks(
+            std::env::var(SELF_HOSTED_ORIGIN_NETWORKS_ENV)
+                .ok()
+                .as_deref(),
+        )?;
 
         let dev_mode = std::env::var("DEV_MODE")
             .ok()
@@ -1944,6 +1989,7 @@ impl AppConfig {
             git_remote_public_base_url,
             git_shards,
             hosted_origin_endpoint,
+            self_hosted_origin_private_networks,
             author_pseudonym_keys,
             browser_turn_rest,
             sandbox_credit_seed_amount,
@@ -2141,9 +2187,9 @@ mod tests {
         normalize_public_app_url, normalized_admin_user_email, on_unless_switched_off,
         parse_browser_profile_persist_project_ids, published_development_key_warning,
         resolve_credential_encryption_key, resolve_credential_key_ring, resolve_user_token_secret,
-        AdminUserLookup, AdminUsersPage, ClaudeCodeLaneUsers, CredentialEncryptionKey,
-        DeviceGrantUsers, HostedBrowserHostPolicy, DEV_USER_TOKEN_SECRET,
-        MANAGED_AI_NATIVE_WEB_SEARCH_ENV,
+        self_hosted_origin_private_networks, AdminUserLookup, AdminUsersPage, ClaudeCodeLaneUsers,
+        CredentialEncryptionKey, DeviceGrantUsers, HostedBrowserHostPolicy, DEV_USER_TOKEN_SECRET,
+        MANAGED_AI_NATIVE_WEB_SEARCH_ENV, SELF_HOSTED_ORIGIN_NETWORKS_ENV,
     };
     use crate::credential_keys::{
         credential_key_id, CredentialKeySlot, MAX_PREVIOUS_CREDENTIAL_KEYS,
@@ -2678,6 +2724,29 @@ mod tests {
                 !error.contains(typo.trim()),
                 "the value is not echoed: {error}"
             );
+        }
+    }
+
+    #[test]
+    fn own_machines_are_reached_by_tunnel_unless_private_networks_are_named() {
+        for unset in [None, Some(""), Some("  ")] {
+            assert!(
+                !self_hosted_origin_private_networks(unset).expect("tunnels only"),
+                "{unset:?}"
+            );
+        }
+        for private in ["private", " Private "] {
+            assert!(
+                self_hosted_origin_private_networks(Some(private)).expect("private networks"),
+                "{private:?}"
+            );
+        }
+        for typo in ["1", "true", "off", "tunnel", "privat", "private,public"] {
+            let error = self_hosted_origin_private_networks(Some(typo))
+                .expect_err("anything else stops startup")
+                .to_string();
+            assert!(error.contains(SELF_HOSTED_ORIGIN_NETWORKS_ENV), "{error}");
+            assert!(error.contains(typo), "{error}");
         }
     }
 

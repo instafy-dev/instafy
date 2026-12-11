@@ -504,7 +504,7 @@ fn resolve_origin_sync_endpoint(
     (normalize_origin_endpoint_for_runtime(token_endpoint), false)
 }
 
-fn git_sync_enabled() -> bool {
+pub(crate) fn git_sync_enabled() -> bool {
     parse_env_bool("RUNTIME_GIT_SYNC_AFTER_APPLY").unwrap_or(true)
 }
 
@@ -1741,6 +1741,7 @@ async fn save_turn_folder_with_lease(
 }
 
 /// Where the refresh before a turn goes and with what credential.
+#[derive(Clone)]
 pub(crate) struct PreTurnRefresh<'a> {
     pub(crate) controller_base_url: &'a Url,
     /// The job's verified workspace token. Without it (or without a lease)
@@ -1790,6 +1791,26 @@ impl PreTurnRefreshOutcome {
             error: Some(error),
             lease_error,
             ..Self::default()
+        }
+    }
+
+    /// The commit of `main` an unsaved change in the folder kept it from
+    /// moving to. Everything the folder saved is in `main`.
+    pub(crate) fn held_back_from(&self) -> Option<&str> {
+        self.response
+            .as_ref()
+            .filter(|response| response.checkout_moved == Some(false) && response.failure.is_none())
+            .and_then(|response| response.rev.as_deref())
+    }
+
+    /// Where `again`, a second refresh, moved the folder. The rest of this
+    /// report stands: it says what the first one could not save.
+    pub(crate) fn moved_by(&mut self, again: Self) {
+        if let (Some(response), Some(again)) = (self.response.as_mut(), again.response)
+            && again.checkout_moved == Some(true)
+        {
+            response.rev = again.rev;
+            response.checkout_moved = again.checkout_moved;
         }
     }
 

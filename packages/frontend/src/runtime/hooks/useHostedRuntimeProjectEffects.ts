@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, type Dispatch, type MutableRefObject } from
 import type { HostedRuntimeLimitErrorDetails } from "../hostedRuntimeLimitError";
 import { markRestoredAwaitingIntent } from "../idlePauseRegistry";
 import type { RuntimeAction, RuntimeStoreState } from "../runtimeStore";
+import { isHostedRuntime } from "../utils/runtimeEntry";
 
 interface UseHostedRuntimeProjectEffectsArgs {
   activeProjectId: string | null;
@@ -115,7 +116,20 @@ export function useHostedRuntimeProjectEffects({
     previousPreferredRuntimeIdRef.current = state.preferredRuntimeId;
     setPreferredPromptDismissed(false);
     dispatch({ type: "setSessionRuntime", runtimeId: null });
-  }, [dispatch, previousPreferredRuntimeIdRef, setPreferredPromptDismissed, state.preferredRuntimeId]);
+    if (state.preferredRuntimeId) {
+      // Nobody asked for this machine yet: what the last request came to was
+      // about the space's machine before it.
+      setRuntimeEnsureError(null);
+      setRuntimeEnsureLimit(null);
+    }
+  }, [
+    dispatch,
+    previousPreferredRuntimeIdRef,
+    setPreferredPromptDismissed,
+    setRuntimeEnsureError,
+    setRuntimeEnsureLimit,
+    state.preferredRuntimeId,
+  ]);
 
   useEffect(() => {
     if (!state.sessionRuntimeId) {
@@ -185,7 +199,8 @@ export function useHostedRuntimeProjectEffects({
     if (!entry) {
       return;
     }
-    if (entry.health === "offline") {
+    // A hosted one that is off needs no answer: the next message starts it.
+    if (entry.health === "offline" && !isHostedRuntime(entry)) {
       if (runtimeOfflineAlertRef.current !== preferredRuntimeId) {
         runtimeOfflineAlertRef.current = preferredRuntimeId;
         // Only someone who can change the space gets here (the policy passes

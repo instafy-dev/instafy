@@ -370,7 +370,7 @@ impl OriginService {
             }
         };
 
-        let enriched_metadata = compose_origin_metadata(&settings);
+        let enriched_metadata = compose_origin_metadata(&settings, crate::jobs::git_sync_enabled());
 
         // Resolved here rather than reusing the value captured above: a
         // registration renewal may have landed while the server was starting,
@@ -547,10 +547,10 @@ struct RegisterOriginPayload {
     protocols: Vec<String>,
     region: Option<String>,
     device_id: Option<String>,
-    metadata: Option<Value>,
+    metadata: Value,
 }
 
-fn compose_origin_metadata(settings: &OriginSettings) -> Option<Value> {
+fn compose_origin_metadata(settings: &OriginSettings, saves_turns: bool) -> Value {
     let mut root_map = match settings.metadata.clone() {
         Some(Value::Object(map)) => map,
         Some(other) => {
@@ -593,11 +593,15 @@ fn compose_origin_metadata(settings: &OriginSettings) -> Option<Value> {
         root_map.insert("tunnel".to_string(), Value::Object(tunnel));
     }
 
-    if root_map.is_empty() {
-        None
-    } else {
-        Some(Value::Object(root_map))
-    }
+    // For a machine that saves to the space's git, the controller may name the
+    // hosted gateway instead, which serves what was saved there. Sent either
+    // way, so each registration replaces an older answer.
+    root_map.insert(
+        "savesToSpaceGit".to_string(),
+        Value::Bool(saves_turns && settings.git_remote_url.is_some()),
+    );
+
+    Value::Object(root_map)
 }
 
 fn compose_presence_metadata(settings: &OriginSettings) -> Value {
@@ -652,6 +656,28 @@ fn compose_presence_metadata(settings: &OriginSettings) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs::tests::test_origin_settings;
+    use serde_json::json;
+
+    #[test]
+    fn registration_says_whether_the_machine_saves_to_the_spaces_git() {
+        for (git_remote_url, saves_turns, saves) in [
+            (Some("https://git.example"), true, true),
+            // RUNTIME_GIT_SYNC_AFTER_APPLY=0 keeps every turn in the folder.
+            (Some("https://git.example"), false, false),
+            (None, true, false),
+        ] {
+            let mut settings = test_origin_settings(git_remote_url);
+            // ORIGIN_METADATA does not answer for the machine.
+            for metadata in [None, Some(json!({ "savesToSpaceGit": !saves }))] {
+                settings.metadata = metadata;
+                assert_eq!(
+                    compose_origin_metadata(&settings, saves_turns),
+                    json!({ "savesToSpaceGit": saves })
+                );
+            }
+        }
+    }
 
     #[test]
     fn derive_endpoint_maps_the_ipv4_wildcard_to_loopback() {

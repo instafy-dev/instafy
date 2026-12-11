@@ -63,8 +63,7 @@ export function ConversationThreadPreviewEntry({
   const { openConversationTab, requestUrlPush } = useWorkspaceTabs();
   const { activeProjectId } = useProject();
   const runtimeMenu = useRuntimeMenuOptions();
-  const runtimeContext = runtimeMenu.runtime;
-  const runtimeId = runtimeContext.effectiveRuntimeId ?? runtimeContext.preferredRuntimeId ?? null;
+  const runtimeId = runtimeMenu.runtime.effectiveRuntimeId;
   const threadConversation = useMemo(
     () => (threadLocalId ? conversations.find((entry) => entry.localId === threadLocalId) ?? null : null),
     [conversations, threadLocalId],

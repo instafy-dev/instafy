@@ -35,6 +35,7 @@ import { resolveStartRuntimeParams } from "./hooks/startRuntimeDecisions";
 import { useRuntimeControllerSync } from "./hooks/useRuntimeControllerSync";
 import { useRuntimeStatusRefresh } from "./hooks/useRuntimeStatusRefresh";
 import { useRuntimeStatusToasts } from "./hooks/useRuntimeStatusToasts";
+import { useSetPreferredRuntime } from "./hooks/useSetPreferredRuntime";
 import { useRuntimeStateInternal } from "./RuntimeStateProvider";
 import { cloneRunsMap, type RuntimeStoreState } from "./runtimeStore";
 import {
@@ -190,56 +191,13 @@ export function RuntimeOperationsProvider({
     handleRuntimeTelemetryEvent,
     markControllerUnavailable,
   });
-  const setPreferredRuntime = useCallback(
-    async (runtimeId: string | null) => {
-      if (!runtimeControllerEnabled || !activeProjectId || !runtimeMutationEnabled) {
-        return false;
-      }
-      const clearingPreference = runtimeId === null;
-      if (clearingPreference) {
-        preferenceClearRequestedRef.current = true;
-      }
-      try {
-        const result = await controllerClient.runtimes.setPreference({
-          projectId: activeProjectId,
-          runtimeId,
-        });
-        if (!result) {
-          if (!clearingPreference) {
-            preferenceClearRequestedRef.current = true;
-            const cleared = await controllerClient.runtimes.setPreference({
-              projectId: activeProjectId,
-              runtimeId: null,
-            });
-            preferenceClearRequestedRef.current = false;
-            if (cleared) {
-              await refreshRuntimeStatuses();
-              showStatus(
-                "The selected machine is no longer available. Using the best available one instead.",
-                "warning",
-                4000,
-              );
-              return false;
-            }
-          } else {
-            preferenceClearRequestedRef.current = false;
-          }
-          showStatus("Couldn't change the selected machine.", "error", 4000);
-          return false;
-        }
-        await refreshRuntimeStatuses();
-        return true;
-      } catch (error) {
-        if (clearingPreference) {
-          preferenceClearRequestedRef.current = false;
-        }
-        const message = error instanceof Error ? error.message : String(error);
-        showStatus(`Couldn't change the selected machine: ${message}`, "error", 4000);
-        return false;
-      }
-    },
-    [activeProjectId, refreshRuntimeStatuses, runtimeMutationEnabled, showStatus],
-  );
+  const setPreferredRuntime = useSetPreferredRuntime({
+    enabled: runtimeControllerEnabled && runtimeMutationEnabled,
+    projectId: activeProjectId ?? null,
+    refreshRuntimeStatuses,
+    showStatus,
+    preferenceClearRequestedRef,
+  });
   const showDesktopRuntimeHelp = useCallback(() => {
     setDesktopRuntimeHelpVisible(true);
   }, []);

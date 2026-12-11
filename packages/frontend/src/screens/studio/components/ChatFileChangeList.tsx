@@ -638,12 +638,16 @@ export function ChatFileChangeList({
     const savable = pendingPaths.filter((path) => !isExcludedFromSpaceHistoryPath(path));
     return savable.length > 0 && savable.every((path) => savedLaterPaths.has(normalizeUndonePath(path)));
   })();
+  const ranOn = messageId ? laterChanges?.ranOn?.(messageId) ?? null : null;
+  // A machine leaves the list ten minutes after it stopped, and other members never see a person's own.
+  const ranOnMachine = ranOn === null ? undefined : runtimeStatuses.find((entry) => entry.runtimeId === ranOn);
+  const onOwnComputer = ranOn !== null && !ranOnMachine ? "unknown" : ranOnMachine?.isPrivateSelfHosted === true;
   // Reverted files have nothing left to save, so the state follows the actions.
   const unsavedNote =
     unsavedReason && pendingCount > 0
       ? savedLater
         ? STOPPED_CHANGE_SAVED_LATER_MESSAGE
-        : describeUnsavedChanges(unsavedReason, unsavedWorkPlacement)
+        : describeUnsavedChanges(unsavedReason, { ...unsavedWorkPlacement, onOwnComputer })
       : null;
   const unsavedNoteId = `${cardIdBase}-unsaved`;
 
@@ -1427,7 +1431,8 @@ export function ChatFileChangeList({
   // machine then sends the page's reload to every view open on it and
   // pictures it again. That folder is on the machine the change was saved
   // from (`undoFolderRuntimeId`), as for the Undo of a change no save took. A
-  // Desktop folder is where the version was saved, so it holds it already.
+  // Desktop folder whose own origin saved the version holds it already. One
+  // that can't be reached follows before its next turn.
   const savedFolderRuntimeId = undoFolderRuntimeId(runtimeStatuses, { originId: revertRange?.originId }, effectiveRuntimeId);
   const savedFolderOriginId =
     versioning.mode === "desktop" ? null : runtimeFolderOriginId(runtimeStatuses, savedFolderRuntimeId);

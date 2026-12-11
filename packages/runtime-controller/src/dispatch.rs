@@ -3016,6 +3016,22 @@ pub(crate) async fn process_dispatch_prompt_timed(
             context.is_service_role,
         )?;
     }
+    let starts_on_request = runtime_record.as_ref().is_some_and(|record| {
+        runtime::runtime_starts_on_request(
+            state,
+            &record.provider,
+            &record.capabilities,
+            project.org_id,
+        )
+    });
+    // Held until this dispatch is over, so before its jobs can be seen and
+    // until the notice of a start that failed is stored: the runtime picked
+    // for the space has its jobs to itself while it is being started, below,
+    // however far that is (`runtime::picked_runtime_holds_unpinned_jobs`).
+    let _being_started = runtime_record
+        .as_ref()
+        .filter(|_| starts_on_request)
+        .map(|record| state.runtime_preferences.hold_while_starting(record.id));
 
     let runtime_display_name_resolved = runtime_display_name.clone().or_else(|| {
         runtime_record
@@ -4053,11 +4069,17 @@ pub(crate) async fn process_dispatch_prompt_timed(
         let mut retargeted_job_ids: Vec<Uuid> = unpinned_job_ids.clone();
         let mut cleared_runtime_preference = false;
         let mut reconnect_metadata: Option<JsonValue> = None;
+        let mut runs_instead: Option<runtime::RunsInstead> = None;
         // A strict browser job stays on its runtime: it is never unpinned, the
         // preference is never cleared, and nothing is reconnected or launched
         // for it. A Claude Code agent's job has no pin to move (the update
         // below also leaves out every job with an engine).
         if should_retarget_unavailable_runtime(reason, strict_browser_runtime_id) {
+            let is_the_picked_runtime = runtime_id.is_some()
+                && project_runtime_preference
+                    .as_ref()
+                    .and_then(|entry| entry.runtime_id)
+                    == runtime_id;
             if let Some(target_runtime_id) = runtime_id {
                 for job_id in &job_ids {
                     match connection
@@ -4098,45 +4120,20 @@ pub(crate) async fn process_dispatch_prompt_timed(
                                     && detail.contains("lastSeen=unknown")
                             })
                             .unwrap_or(false));
-                if should_clear_preference
+                // A runtime that a person picked and a message can start stays
+                // picked: while it is off it keeps no other runtime from the
+                // space's jobs, and the next message asks for it again.
+                let stays_picked = starts_on_request
                     && project_runtime_preference
                         .as_ref()
-                        .and_then(|entry| entry.runtime_id)
-                        == Some(target_runtime_id)
-                {
-                    if let Some(user_id) = runtime_preference_target_user {
-                        state
-                            .runtime_preferences
-                            .clear_private(&project.id, &user_id)
-                            .await;
-                    } else {
-                        state.runtime_preferences.clear(&project.id).await;
-                    }
-                    let preference_event = json!({
-                        "runtimeId": JsonValue::Null,
-                        "source": "auto_clear_unavailable",
-                        "updatedAt": Utc::now().to_rfc3339(),
-                        "displayName": JsonValue::Null,
-                    });
-                    if let Some(target_user_id) = runtime_preference_target_user {
-                        publish_controller_event_to_user(
-                            &state.events,
-                            "runtime.preference_updated",
-                            Some(project.id),
-                            target_user_id,
-                            preference_event,
-                        );
-                    } else {
-                        publish_controller_event(
-                            &state.events,
-                            "runtime.preference_updated",
-                            Some(project.id),
-                            None,
-                            None,
-                            None,
-                            preference_event,
-                        );
-                    }
+                        .is_some_and(|entry| entry.chosen_by_a_person());
+                if should_clear_preference && is_the_picked_runtime && !stays_picked {
+                    clear_unavailable_runtime_preference(
+                        state,
+                        &project.id,
+                        runtime_preference_target_user,
+                    )
+                    .await;
                     cleared_runtime_preference = true;
                 }
             }
@@ -4163,6 +4160,12 @@ pub(crate) async fn process_dispatch_prompt_timed(
                 })?;
                 match reconnect_result {
                     Ok(response) => {
+                        runtime::announce_requested_runtime(
+                            state,
+                            project.id,
+                            &response,
+                            "dispatch_runtime_alert",
+                        );
                         reconnect_metadata = Some(json!({
                             "status": "requested",
                             "runtimeId": response.runtime_id,
@@ -4181,12 +4184,52 @@ pub(crate) async fn process_dispatch_prompt_timed(
                             "dispatch prompt failed to reconnect unavailable runtime"
                         );
                         let live_lease = load_live_runtime_lease(&connection, &record.id).await;
-                        reconnect_metadata = Some(dispatch_reconnect_failure_metadata(
+                        let reconnect = dispatch_reconnect_failure_metadata(
                             &record.id,
                             &api_error,
                             live_lease.as_ref(),
                             Utc::now(),
-                        ));
+                        );
+                        if reconnect["status"] == "failed"
+                            && !runtime::runtime_is_private_self_hosted(
+                                state,
+                                &record.provider,
+                                &record.capabilities,
+                            )
+                        {
+                            // A lease that the failed start left as it was
+                            // reads as a start until it times out, and the
+                            // pick would keep the jobs for it that long.
+                            if is_the_picked_runtime
+                                && !cleared_runtime_preference
+                                && live_lease
+                                    .as_ref()
+                                    .is_some_and(LiveRuntimeLease::reads_as_live)
+                            {
+                                clear_unavailable_runtime_preference(
+                                    state,
+                                    &project.id,
+                                    runtime_preference_target_user,
+                                )
+                                .await;
+                                cleared_runtime_preference = true;
+                            }
+                            runs_instead =
+                                runtime::runs_instead_of(&*connection, &record.id, &job_ids)
+                                    .await
+                                    .unwrap_or_else(|error| {
+                                        warn!(
+                                            project_id = %project.id,
+                                            run_id = %primary_run_id,
+                                            runtime_id = %record.id,
+                                            %error,
+                                            "dispatch prompt could not read which runtime takes \
+                                             the jobs of one that did not start"
+                                        );
+                                        None
+                                    });
+                        }
+                        reconnect_metadata = Some(reconnect);
                     }
                 }
             }
@@ -4197,12 +4240,12 @@ pub(crate) async fn process_dispatch_prompt_timed(
             detail_message,
             reconnect_metadata.as_ref(),
         );
-        let fallback_message = runtime_alert_message(
+        let message = runtime_alert_message(
             reason,
             persist_runtime_alert_message,
             reconnect_metadata.as_ref(),
+            runs_instead,
         );
-        let message = fallback_message;
         warn!(
             project_id = %project.id,
             run_id = %primary_run_id,
@@ -4240,6 +4283,11 @@ pub(crate) async fn process_dispatch_prompt_timed(
         if let Some(reconnect) = reconnect_metadata.clone() {
             if let Some(map) = runtime_alert_metadata.as_object_mut() {
                 map.insert("reconnect".to_string(), reconnect);
+            }
+        }
+        if let Some(instead) = runs_instead {
+            if let Some(map) = runtime_alert_metadata.as_object_mut() {
+                map.insert("runsOn".to_string(), instead.metadata());
             }
         }
         // A Claude Code agent's run never used this runtime: its alert is not
@@ -4303,6 +4351,11 @@ pub(crate) async fn process_dispatch_prompt_timed(
         if let Some(reconnect) = reconnect_metadata {
             if let Some(map) = payload.as_object_mut() {
                 map.insert("reconnect".to_string(), reconnect);
+            }
+        }
+        if let Some(instead) = runs_instead {
+            if let Some(map) = payload.as_object_mut() {
+                map.insert("runsOn".to_string(), instead.metadata());
             }
         }
         publish_controller_event_with_conversation(
@@ -5718,6 +5771,45 @@ fn should_retarget_unavailable_runtime(
         && strict_browser_runtime_id.is_none()
 }
 
+/// End the selection of a runtime that cannot run the space's jobs, or
+/// `user_id`'s own selection of one, and tell the apps.
+async fn clear_unavailable_runtime_preference(
+    state: &AppState,
+    project_id: &Uuid,
+    user_id: Option<Uuid>,
+) {
+    let preference_event = json!({
+        "runtimeId": JsonValue::Null,
+        "source": "auto_clear_unavailable",
+        "updatedAt": Utc::now().to_rfc3339(),
+        "displayName": JsonValue::Null,
+    });
+    if let Some(user_id) = user_id {
+        state
+            .runtime_preferences
+            .clear_private(project_id, &user_id)
+            .await;
+        publish_controller_event_to_user(
+            &state.events,
+            "runtime.preference_updated",
+            Some(*project_id),
+            user_id,
+            preference_event,
+        );
+    } else {
+        state.runtime_preferences.clear(project_id).await;
+        publish_controller_event(
+            &state.events,
+            "runtime.preference_updated",
+            Some(*project_id),
+            None,
+            None,
+            None,
+            preference_event,
+        );
+    }
+}
+
 /// Why the dispatch's runtime `record` cannot run its queued jobs now, as the
 /// detail of a `runtime_not_ready` alert, or `None` when it is dispatch-ready:
 /// its status is ready or running, its last heartbeat (`candidate`, its row)
@@ -5843,6 +5935,13 @@ impl LiveRuntimeLease {
             }
             _ => false,
         }
+    }
+
+    /// Whether the runtime counts as up or starting while this is its lease,
+    /// for the jobs its pick keeps from the space's other runtimes
+    /// (`runtime::picked_runtime_holds_unpinned_jobs`).
+    fn reads_as_live(&self) -> bool {
+        !matches!(self.status.as_str(), "failed" | "cleanup_pending")
     }
 }
 
@@ -5995,11 +6094,18 @@ fn should_persist_runtime_alert_conversation_message(
 /// jobs they held back run only once a runtime leases them, so the alert is
 /// stale by the time an agent could read it. A scheduled run's launch failure
 /// is not one of them and stays.
+///
+/// A request that another runtime runs (`runs_instead`) waits for nothing and
+/// did not fail, whatever kept its own runtime from starting.
 fn runtime_alert_message(
     reason: &str,
     terminal_alert: bool,
     reconnect: Option<&JsonValue>,
+    runs_instead: Option<runtime::RunsInstead>,
 ) -> &'static str {
+    if let Some(instead) = runs_instead {
+        return instead.notice();
+    }
     let limit_wait = reason == "runtime_not_ready"
         && reconnect
             .and_then(|value| value.get("code"))
@@ -7952,7 +8058,7 @@ mod tests {
             "code": "runtime_limit_reached",
             "error": "Instafy Cloud runtime limit reached for this organization (1 active; max 1).",
         });
-        let message = runtime_alert_message("runtime_not_ready", true, Some(&limit));
+        let message = runtime_alert_message("runtime_not_ready", true, Some(&limit), None);
         // Word for word what the Studio shows for it, apostrophe included.
         assert_eq!(
             message,
@@ -7970,18 +8076,59 @@ mod tests {
         // Any other failed reconnect is still a failed startup.
         let other = json!({ "status": "failed", "code": "provider_launch_failed" });
         assert_eq!(
-            runtime_alert_message("runtime_not_ready", true, Some(&other)),
+            runtime_alert_message("runtime_not_ready", true, Some(&other), None),
             "Workspace startup failed. Open Machines to reconnect this space's machine."
         );
         assert_eq!(
-            runtime_alert_message("runtime_not_ready", true, None),
+            runtime_alert_message("runtime_not_ready", true, None, None),
             "Workspace startup failed. Open Machines to reconnect this space's machine."
         );
         // The limit code only rewords a not-ready runtime.
         assert_eq!(
-            runtime_alert_message("runtime_unavailable", true, Some(&limit)),
+            runtime_alert_message("runtime_unavailable", true, Some(&limit), None),
             runtime_alert_fallback_message("runtime_unavailable", true)
         );
+    }
+
+    const ON_THEIR_COMPUTER: runtime::RunsInstead = runtime::RunsInstead::OnTheirComputer {
+        owner_user_id: Uuid::nil(),
+    };
+
+    /// Whatever kept the hosted machine from starting, the request waits for
+    /// nothing once another machine runs it.
+    #[test]
+    fn a_request_that_another_machine_runs_is_not_stored_as_waiting_or_failed() {
+        for code in [
+            "runtime_limit_reached",
+            "insufficient_credits",
+            "provider_launch_failed",
+        ] {
+            let reconnect = json!({ "status": "failed", "code": code });
+            for (runs_instead, message, runs_on) in [
+                (
+                    ON_THEIR_COMPUTER,
+                    "The hosted machine couldn't start, so this runs on the sender's computer.",
+                    json!({ "kind": "computer", "ownerUserId": Uuid::nil() }),
+                ),
+                (
+                    runtime::RunsInstead::OnAnotherRuntime,
+                    "The hosted machine couldn't start, so this runs on another machine.",
+                    json!({ "kind": "machine" }),
+                ),
+            ] {
+                assert_eq!(
+                    runtime_alert_message(
+                        "runtime_not_ready",
+                        true,
+                        Some(&reconnect),
+                        Some(runs_instead)
+                    ),
+                    message,
+                    "{code}"
+                );
+                assert_eq!(runs_instead.metadata(), runs_on);
+            }
+        }
     }
 
     /// The CLI and the conversation history show the stored text, so it says
@@ -7993,11 +8140,13 @@ mod tests {
     fn stored_runtime_alerts_say_machine_and_terminal_ones_never_read_as_starting() {
         let limit = json!({ "status": "failed", "code": "runtime_limit_reached" });
         let terminal = [
-            runtime_alert_message("runtime_not_ready", true, Some(&limit)),
+            runtime_alert_message("runtime_not_ready", true, Some(&limit), None),
             runtime_alert_fallback_message("runtime_not_ready", true),
             runtime_alert_fallback_message("runtime_unavailable", true),
             runtime_alert_fallback_message("runtime_inspection_failed", true),
             runtime_alert_fallback_message("unexpected_runtime_error", true),
+            ON_THEIR_COMPUTER.notice(),
+            runtime::RunsInstead::OnAnotherRuntime.notice(),
         ];
         for message in terminal {
             let lower = message.to_lowercase();

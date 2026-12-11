@@ -9,6 +9,7 @@ import {
   type HostedRuntimeLimitErrorDetails,
 } from "../../hostedRuntimeLimitError";
 import { clearManualStop, isManualStopHeld, manualStopHold } from "../../idlePauseRegistry";
+import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
 import { createInitialRuntimeStoreState } from "../../runtimeStore";
 
 // vi.mock is hoisted above module-level consts, so the spy has to be too.
@@ -67,6 +68,127 @@ function releasedByAnotherStop() {
     url: null,
   });
 }
+
+describe("useHostedRuntimeSelectionState with a picked machine that is off", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let selection: ReturnType<typeof useHostedRuntimeSelectionState> | null = null;
+
+  const machine = (overrides: Partial<ControllerRuntimeStatusEntry>): ControllerRuntimeStatusEntry => ({
+    runtimeId: "hosted",
+    status: "stopped",
+    provider: "instafy-cloud",
+    idleTtlSeconds: 300,
+    isLocal: false,
+    isPreferred: false,
+    health: "offline",
+    ...overrides,
+  });
+  const computer = machine({
+    runtimeId: "computer",
+    status: "ready",
+    provider: "self-hosted",
+    isLocal: true,
+    isPrivateSelfHosted: true,
+    health: "online",
+  });
+
+  // The first machine is the picked one.
+  function Harness({
+    statuses,
+    refused,
+    sessionRuntimeId = null,
+  }: {
+    statuses: ControllerRuntimeStatusEntry[];
+    refused: boolean;
+    sessionRuntimeId?: string | null;
+  }) {
+    selection = useHostedRuntimeSelectionState({
+      activeProjectId: "current-project",
+      state: {
+        ...createInitialRuntimeStoreState(),
+        runtimeStatuses: statuses,
+        preferredRuntimeId: statuses[0]!.runtimeId,
+        sessionRuntimeId,
+      },
+      dispatch: vi.fn(),
+      runtimeEnsureError: refused ? LIMIT_ERROR : null,
+      runtimeEnsureLimit: null,
+      refreshRuntimeStatuses: async () => {},
+      ensureHostedRuntime: async () => true,
+      lastHostedEnsureLimitRef: { current: null },
+    });
+    return null;
+  }
+
+  const read = async (picked: ControllerRuntimeStatusEntry, other: ControllerRuntimeStatusEntry, refused: boolean) => {
+    await act(async () => {
+      root.render(<Harness statuses={[picked, other]} refused={refused} />);
+    });
+    const { runtimeReady, waitingForPreferredRuntime, effectiveRuntimeId, resolvedPreferredRuntimeId } = selection!;
+    return { runtimeReady, waitingForPreferredRuntime, effectiveRuntimeId, resolvedPreferredRuntimeId };
+  };
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it("goes by the person's computer once its start was refused, and by the pick again when it starts", async () => {
+    const waiting = {
+      runtimeReady: false,
+      waitingForPreferredRuntime: true,
+      effectiveRuntimeId: "hosted",
+      resolvedPreferredRuntimeId: "hosted",
+    };
+    expect(await read(machine({}), computer, false)).toEqual(waiting);
+    // The pick itself stays, for Machines and for the next message.
+    expect(await read(machine({}), computer, true)).toEqual({
+      runtimeReady: true,
+      waitingForPreferredRuntime: false,
+      effectiveRuntimeId: "computer",
+      resolvedPreferredRuntimeId: "hosted",
+    });
+    // The next message's start was accepted, whatever this page's own last request came to.
+    const starting = machine({ status: "requested", launchRequestedAt: "2026-12-11T10:00:00.000Z", lastSeenAt: null });
+    expect(await read(starting, computer, true)).toEqual(waiting);
+  });
+
+  it("goes by a hosted machine that is up while the picked computer is off", async () => {
+    const up = machine({ status: "ready", health: "online" });
+    const computerOff = { ...computer, status: "offline", health: "offline" as const };
+    expect(await read(computerOff, up, false)).toEqual({
+      runtimeReady: true,
+      waitingForPreferredRuntime: false,
+      effectiveRuntimeId: "hosted",
+      resolvedPreferredRuntimeId: "computer",
+    });
+    expect(await read(computer, up, false)).toMatchObject({ runtimeReady: true, effectiveRuntimeId: "computer" });
+  });
+
+  it("goes by the session's machine, the Shared Browser's, only while that one is up", async () => {
+    const goesBy = async (browser: ControllerRuntimeStatusEntry) => {
+      await act(async () => {
+        root.render(<Harness statuses={[computer, browser]} refused={false} sessionRuntimeId="browser" />);
+      });
+      return { runtimeReady: selection!.runtimeReady, effectiveRuntimeId: selection!.effectiveRuntimeId };
+    };
+    const browser = machine({ runtimeId: "browser", status: "ready", health: "online" });
+    expect(await goesBy(browser)).toEqual({ runtimeReady: true, effectiveRuntimeId: "browser" });
+    const asleep = machine({ runtimeId: "browser" });
+    expect(await goesBy(asleep)).toEqual({ runtimeReady: true, effectiveRuntimeId: "computer" });
+  });
+});
 
 describe("useHostedRuntimeSelectionState takeover", () => {
   let container: HTMLDivElement;

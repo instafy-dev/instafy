@@ -255,6 +255,8 @@ pub(crate) fn build_app_config(private_key: &str, public_key: &str, key_id: &str
         git_remote_public_base_url: None,
         git_shards: vec![],
         hosted_origin_endpoint: None,
+        // The database tests' own machines are servers on this machine.
+        self_hosted_origin_private_networks: true,
         author_pseudonym_keys: None,
         browser_turn_rest: None,
         sandbox_credit_seed_amount: 25,
@@ -384,7 +386,7 @@ pub(crate) fn build_test_state(pool: PgPool, config: AppConfig) -> AppState {
         events: events.clone(),
         follow: crate::previews::FollowHub::new(events, None),
         http_client: reqwest::Client::new(),
-        origin_proxy_client: reqwest::Client::new(),
+        origin_proxy_client: crate::proxy_read::origin_proxy_client().expect("origin client"),
         runtime_activity: crate::state::RuntimeActivityTracker::new(150),
         local_workspaces: crate::state::LocalWorkspaceRegistry::new(),
         runtime_preferences: crate::state::RuntimePreferenceRegistry::new(),

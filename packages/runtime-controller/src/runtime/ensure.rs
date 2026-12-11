@@ -20,8 +20,8 @@ use crate::tokens::{mint_scoped_token, MintedAccessToken, ScopedTokenRequest};
 use crate::tunnels::{request_runtime_tunnel, TunnelGrantResponse};
 use crate::{
     bad_request, coerce_idle_ttl, database_unavailable, ensure_project_write_access, forbidden,
-    internal_error, load_project_record, not_found, parse_optional_uuid_param, too_many_requests,
-    unauthorized, ApiError, AppState,
+    internal_error, load_project_record, not_found, parse_optional_uuid_param,
+    publish_controller_event, too_many_requests, unauthorized, ApiError, AppState,
 };
 
 use super::db::{
@@ -126,6 +126,31 @@ pub(crate) struct RuntimeEnsureResponse {
     pub(crate) scope: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) origin: Option<RuntimeEnsureOriginInfo>,
+}
+
+/// Tell the space's open apps that the controller asked for this runtime, so
+/// they read their machines again now and not on their next poll.
+pub(crate) fn announce_requested_runtime(
+    state: &AppState,
+    project_id: Uuid,
+    requested: &RuntimeEnsureResponse,
+    source: &str,
+) {
+    publish_controller_event(
+        &state.events,
+        "runtime.requested",
+        Some(project_id),
+        None,
+        Uuid::parse_str(&requested.runtime_id).ok(),
+        None,
+        json!({
+            "runtimeId": requested.runtime_id,
+            "leaseId": requested.lease_id,
+            "status": requested.status,
+            "provider": requested.provider,
+            "source": source,
+        }),
+    );
 }
 
 #[derive(Debug, Serialize, Clone)]

@@ -20,7 +20,7 @@ const ownAgent = {
 const args = {
   activeConversationId: "conversation", activeProjectId: "project", currentUserId: "viewer",
   agentHandles: ["build"], assistantEnabled: false, extraAgentHandles: [], runs: {},
-  currentRuntime: { label: "My machine", state: "ready" }, runtimeOptionsById: new Map(), preferredRuntimeId: null,
+  currentRuntime: { label: "My machine", state: "ready" }, runtimeOptionsById: new Map(),
   onOpenAgentProfileSettings: vi.fn(), onRemoveAgentHandle: vi.fn(), setChatSendQueue: vi.fn(), showStatus: vi.fn(),
   stickyMentionedAgentByConversationRef: { current: new Map<string, string>() },
 };

@@ -55,7 +55,6 @@ export function useChatAgentRoster({
   onRemoveAgentHandle,
   runs,
   runtimeOptionsById,
-  preferredRuntimeId,
   setChatSendQueue,
   showStatus,
   stickyMentionedAgentByConversationRef,
@@ -71,7 +70,6 @@ export function useChatAgentRoster({
   onRemoveAgentHandle: (conversationId: string, handle: string) => void;
   runs: Record<string, RunRecord> | null | undefined;
   runtimeOptionsById: Map<string, RuntimeOptionLike>;
-  preferredRuntimeId: string | null;
   setChatSendQueue: Dispatch<SetStateAction<QueuedChatSendItem[]>>;
   showStatus: ShowStatus;
   stickyMentionedAgentByConversationRef: MutableRefObject<Map<string, string>>;
@@ -86,13 +84,6 @@ export function useChatAgentRoster({
     activeScopeRef.current = scopeKey;
     requestVersionRef.current += 1;
   }
-
-  const preferredRuntimeLabel = useMemo(() => {
-    if (!preferredRuntimeId) {
-      return null;
-    }
-    return runtimeOptionsById.get(preferredRuntimeId)?.label ?? null;
-  }, [preferredRuntimeId, runtimeOptionsById]);
 
   const agentByHandle = useMemo(() => {
     const lookup = new Map<string, ControllerAgentProfile>();
@@ -281,7 +272,7 @@ export function useChatAgentRoster({
         agentAvatarSeed,
         displayName,
         pinnedRuntimeId,
-        runtimeLabel: agent ? runtimeOption?.label ?? preferredRuntimeLabel ?? currentRuntime.label : "Unknown",
+        runtimeLabel: agent ? runtimeOption?.label ?? currentRuntime.label : "Unknown",
         runtimeState: agent ? runtimeOption?.state ?? currentRuntime.state : "unknown",
         resourcesSummary: agent
           ? formatRuntimeResourcesSummary(runtimeOption?.resources ?? null) ??
@@ -297,7 +288,6 @@ export function useChatAgentRoster({
       currentRuntime.resources,
       currentRuntime.state,
       onOpenAgentProfileSettings,
-      preferredRuntimeLabel,
       runtimeOptionsById,
     ],
   );

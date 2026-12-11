@@ -418,6 +418,11 @@ Notes:
   immutable published OCI digest. It does not silently pull a mutable `latest` channel.
 - `runtime start` runs in the foreground by default; use `--detach` to background it.
 - If the agent cannot be started, the command says why and records nothing.
+- Set `ORIGIN_TUNNEL_ENABLED=1` to serve the runtime's files through a tunnel. The server reaches
+  the files on your own machine only that way, unless its operator allows private networks (see
+  [Self-hosted runtime security](Self-Hosted-Runtime-Security.md#where-the-controller-contacts-a-persons-own-machine)).
+  Otherwise Studio can't show them, not even as last saved, because a runtime started here does
+  not save to the space's git.
 
 ### `instafy runtime status`
 
@@ -542,7 +547,11 @@ The CLI/runtime uses `rathole` (outbound-only) to connect to the broker. The CLI
 - Look on `PATH`, otherwise
 - Download/cache a matching binary under `~/.instafy` (best-effort)
 
-If you have a stable, reachable origin URL and don’t want tunnels, set `--origin-endpoint`.
+If you have a stable, reachable origin URL and don’t want tunnels, set `--origin-endpoint`. The server
+contacts a person's own machine at such a URL only with `SELF_HOSTED_ORIGIN_NETWORKS=private`, and
+for Files and History in Studio the URL must then name a private IP address. Otherwise the machine
+needs a tunnel (see
+[Self-hosted runtime security](Self-Hosted-Runtime-Security.md#where-the-controller-contacts-a-persons-own-machine)).
 
 ### Security note (Origin auth)
 The runtime origin serves space files over HTTP. When the origin is reachable from anything other than the local machine (tunnel, reverse proxy, port-forward, etc), keep auth **enabled**.
