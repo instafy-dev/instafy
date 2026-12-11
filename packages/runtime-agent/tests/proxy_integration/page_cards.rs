@@ -21,6 +21,12 @@
 //! a build linked another chat's comparison as a sample, and its reply said "Created a …
 //! comparison page" of a page nobody could open. The reply that says such a page was made gets the
 //! runtime's own line under it, whichever pass made the page.
+//!
+//! Each page a turn changed is then checked (`instafy bind check <folder> --json --files-only`),
+//! reading its files only, with no credential at all; a check that fails puts its line for the
+//! person under the reply (a reply said a warranty was added to a comparison that never drew it,
+//! a local test, Nov 25). Another chat's page, a stopped turn and a turn that only answers get no
+//! check.
 
 use super::*;
 use axum::routing::get;
@@ -47,6 +53,8 @@ const EARLIER: &str = "Add the ferry times to the old day-trip page.";
 const EARLIER_PAGE: &str = "sites/day-trip";
 const EARLIER_TITLE: &str = "A day in Aveiro";
 const EARLIER_REPLY: &str = "I added the ferry times.";
+/// What the stand-in's check of the day-trip page says to the person: it fails.
+const EARLIER_CHECK_LINE: &str = "The day trip page does not show the ferry times.";
 const MINE: &str = "Add the opening hours to the Porto page.";
 const MINE_PAGE: &str = "sites/porto";
 const MINE_REPLY: &str = "I added the opening hours.";
@@ -357,6 +365,14 @@ async fn run_case() -> Result<()> {
             r#"#!/bin/sh
 seen='{seen}'
 echo "ran $* | cwd=$(pwd -P) | job=${{CONTROLLER_ACCESS_TOKEN:-}} | chat=${{INSTAFY_CONVERSATION_ID:-}} | space=${{SPACE_ID:-}} | controller=${{CONTROLLER_BASE_URL:-}} | model=${{CODEX_API_KEY:-}}${{OPENAI_API_KEY:-}} | secret=${{BOOKING_PARTNER:-}}" >> "$seen"
+if [ "$1 $2" = "bind check" ]; then
+  if [ "${{3#./}}" = '{earlier}' ]; then
+    printf '{{"ok":false,"for_the_person":"%s"}}\n' '{earlier_line}'
+    exit 1
+  fi
+  echo '{{"ok":true}}'
+  exit 0
+fi
 if [ "$1 $2" != "bind card" ]; then exit 0; fi
 folder=${{3#./}}
 if [ "$folder" = '{fails}' ]; then
@@ -373,6 +389,8 @@ printf '{{"posted":true,"title":"%s","command":"instafy preview open","answer":{
 "#,
             seen = seen.display(),
             fails = FAILS_PAGE,
+            earlier = EARLIER_PAGE,
+            earlier_line = EARLIER_CHECK_LINE,
         ),
     )?;
     {
@@ -593,11 +611,24 @@ printf '{{"posted":true,"title":"%s","command":"instafy preview open","answer":{
             .context("the turn timed out")?
         }
     };
-    let ran = || -> Vec<String> {
+    let lines = || -> Vec<String> {
         fs::read_to_string(&seen)
             .unwrap_or_default()
             .lines()
             .map(str::to_string)
+            .collect()
+    };
+    // The card steps, and the checks after them.
+    let ran = || -> Vec<String> {
+        lines()
+            .into_iter()
+            .filter(|line| line.starts_with("ran bind card "))
+            .collect()
+    };
+    let checked = || -> Vec<String> {
+        lines()
+            .into_iter()
+            .filter(|line| line.starts_with("ran bind check "))
             .collect()
     };
     let workspace_real = workspace.canonicalize()?;
@@ -606,6 +637,13 @@ printf '{{"posted":true,"title":"%s","command":"instafy preview open","answer":{
             "ran bind card ./{folder} --json | cwd={} | job={token} | chat={chat} | space={project_id} | controller={} | model= | secret=",
             workspace_real.display(),
             controller_url.as_str().trim_end_matches('/'),
+        )
+    };
+    // The check of a page the turn changed: its files only, and no credential, chat or space.
+    let check_step = |folder: &str| {
+        format!(
+            "ran bind check ./{folder} --json --files-only | cwd={} | job= | chat= | space= | controller= | model= | secret=",
+            workspace_real.display(),
         )
     };
     let record = || -> Result<Value> {
@@ -621,6 +659,13 @@ printf '{{"posted":true,"title":"%s","command":"instafy preview open","answer":{
     let made = run(job, None).await.context("the page's turn failed")?;
     assert_eq!(made.summary, MADE_REPLY);
     assert_eq!(ran(), vec![card_step(NEW_PAGE, &token)]);
+    // Then its check, which passes: nothing under the reply.
+    assert_eq!(checked(), vec![check_step(NEW_PAGE)]);
+    assert_eq!(
+        lines().last(),
+        Some(&check_step(NEW_PAGE)),
+        "the check comes after the card"
+    );
     // The space's record holds the page for this chat, by its title: the next turn of any chat
     // reads it as this chat's page, and it gets no second card.
     let row = &record()?["pages"][0];
@@ -649,7 +694,13 @@ printf '{{"posted":true,"title":"%s","command":"instafy preview open","answer":{
     let earlier = run(job, None)
         .await
         .context("the turn that changed an earlier page failed")?;
-    assert_eq!(earlier.summary, EARLIER_REPLY);
+    // Its check fails: the check's line for the person goes under the reply.
+    assert_eq!(
+        earlier.summary,
+        format!("{EARLIER_REPLY}\n\n{EARLIER_CHECK_LINE}")
+    );
+    assert_eq!(checked().last(), Some(&check_step(EARLIER_PAGE)));
+    assert_eq!(checked().len(), 2, "{:#?}", checked());
     assert_eq!(
         fs::read_to_string(workspace.join(EARLIER_PAGE).join("index.html"))?,
         format!("<!doctype html><title>{EARLIER_TITLE}</title><h1>{EARLIER_TITLE}</h1>\n")
@@ -686,6 +737,9 @@ printf '{{"posted":true,"title":"%s","command":"instafy preview open","answer":{
         "<!doctype html><title>Three latest Framework laptops</title>\n"
     );
     assert_eq!(ran().len(), 1, "{:#?}", ran());
+    // This chat's page is checked; another chat's, which went back as it was, is not.
+    assert_eq!(checked().last(), Some(&check_step(MINE_PAGE)));
+    assert_eq!(checked().len(), 3, "{:#?}", checked());
 
     // A Stop that reaches the controller once the turn's change is saved, before the job's
     // heartbeat hears of it: the turn asks the controller, and posts no card.
@@ -705,6 +759,7 @@ printf '{{"posted":true,"title":"%s","command":"instafy preview open","answer":{
     );
     assert!(workspace.join(STOPPED_PAGE).join("index.html").is_file());
     assert_eq!(ran().len(), 1, "{:#?}", ran());
+    assert_eq!(checked().len(), 3, "{:#?}", checked());
     assert!(stop.is_canceled(), "the turn heard of the Stop");
 
     // A turn that only answers: no card.
@@ -712,6 +767,7 @@ printf '{{"posted":true,"title":"%s","command":"instafy preview open","answer":{
     let answered = run(job, None).await.context("the question's turn failed")?;
     assert_eq!(answered.summary, QUESTION_REPLY);
     assert_eq!(ran().len(), 1, "{:#?}", ran());
+    assert_eq!(checked().len(), 3, "{:#?}", checked());
 
     // A card that can't be posted: the step ran, and the reply is the turn's own, with nothing of
     // the card in it.
@@ -742,6 +798,8 @@ printf '{{"posted":true,"title":"%s","command":"instafy preview open","answer":{
     );
     assert_eq!(ran().last(), Some(&card_step(RETRIED_PAGE, &token)));
     assert_eq!(ran().len(), 3, "{:#?}", ran());
+    // The recovery pass's page is checked at that pass's end too.
+    assert_eq!(checked().last(), Some(&check_step(RETRIED_PAGE)));
     let row = &record()?["pages"][0];
     assert_eq!(
         (&row["folder"], &row["title"], &row["conversationId"]),
