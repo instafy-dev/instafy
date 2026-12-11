@@ -430,6 +430,14 @@ async fn automation_cadence_manual_run_finalizes_the_dispatched_schedule_snapsho
                 finalized.next_run_at.is_none(),
                 "the completed manual one-shot must not become due again"
             );
+            // Studio says under Resume when the run would be.
+            let (status, body) = f
+                .request(&f.token, "PATCH", &path, json!({"status":"active"}))
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let resumed = f.record(initial.id).await?;
+            assert_eq!(resumed.status, "active");
+            assert_eq!(resumed.next_run_at, Some(finalized.run_at.unwrap()));
         } else {
             assert_eq!(finalized.status, "active");
             assert!(

@@ -200,6 +200,9 @@ pub enum FailureCode {
     /// The person's Claude plan reached its usage limit (a rejected `rate_limit_event`), or a
     /// [`PlanLimitHold`] kept the turn from starting (11.11).
     PlanLimit,
+    /// Claude Code cannot use the login's Claude subscription, usually because a payment is past
+    /// due (an `assistant` message's `error` is `oauth_org_not_allowed`, 11.24, D60).
+    SubscriptionUnusable,
     BinaryMissing,
     BinaryUnsafe,
     UnsupportedVersion,
@@ -220,9 +223,10 @@ pub enum FailureCode {
 }
 
 impl FailureCode {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::NotSignedIn,
         Self::PlanLimit,
+        Self::SubscriptionUnusable,
         Self::BinaryMissing,
         Self::BinaryUnsafe,
         Self::UnsupportedVersion,
@@ -241,6 +245,7 @@ impl FailureCode {
         match self {
             Self::NotSignedIn => "not_signed_in",
             Self::PlanLimit => "plan_limit",
+            Self::SubscriptionUnusable => "subscription_unusable",
             Self::BinaryMissing => "binary_missing",
             Self::BinaryUnsafe => "binary_unsafe",
             Self::UnsupportedVersion => "unsupported_version",

@@ -47,6 +47,7 @@ export const CLAUDE_CODE_STEER_REFUSED_CODE = "claude_code_turn_takes_no_input";
 export type ClaudeCodeFailureCode =
   | "not_signed_in"
   | "plan_limit"
+  | "subscription_unusable"
   | "binary_missing"
   | "binary_unsafe"
   | "unsupported_version"
@@ -62,12 +63,17 @@ export type ClaudeCodeFailureCode =
   | "claude_code_machine_stopped"
   | "run_once_interrupted";
 
+// What the person can do about a subscription Claude Code can't use (5.5, D60).
+const SUBSCRIPTION_UNUSABLE_FIX =
+  "Pay or renew at claude.ai/settings/billing, or give this agent another Claude Code login in Your AI, then send your message again.";
+
 /** What the person whose turn failed reads, by its code (5.5). */
 export const CLAUDE_CODE_FAILURE_SENTENCES: Readonly<Record<ClaudeCodeFailureCode, string>> = Object.freeze({
   not_signed_in:
     "Claude Code isn't signed in on this computer. Open a terminal, run claude and sign in, then send your message again.",
   plan_limit:
     "Your Claude plan's usage limit was reached, so this turn stopped. Send your message again after it resets.",
+  subscription_unusable: `Claude Code can't use your Claude subscription, usually because a payment is past due. ${SUBSCRIPTION_UNUSABLE_FIX}`,
   binary_missing:
     "Instafy Desktop can't find Claude Code on this computer. Set it up again in Your AI, then send your message again.",
   // The runtime refuses the copy, or a setting from the login shell that
@@ -338,8 +344,26 @@ export function readClaudeCodeResetTime(
   return time;
 }
 
-/** The sentence the person whose turn failed reads (5.5). */
-export function describeClaudeCodeTurnFailure(failure: TurnEngineFailureInput): string {
+/**
+ * The label of the viewer's login a failed turn ran on, by the login its
+ * failure's stamp names, once the viewer has more than one login (11.19);
+ * null otherwise, and for a login that isn't theirs.
+ */
+function claudeCodeFailureLoginLabel(
+  metadata: Record<string, unknown>,
+  logins: readonly ClaudeCodeLogin[] | null,
+): string | null {
+  return logins && logins.length > 1 ? claudeCodeLoginLabel(logins, readClaudeCodeStampLoginId(metadata)) : null;
+}
+
+/**
+ * The sentence the person whose turn failed reads (5.5), with their logins
+ * as last listed, for the sentences that name one.
+ */
+export function describeClaudeCodeTurnFailure(
+  failure: TurnEngineFailureInput,
+  logins: readonly ClaudeCodeLogin[] | null = claudeCodeLoginsSnapshot(),
+): string {
   const code = readClaudeCodeFailureCode(failure.metadata);
   switch (code) {
     case null: {
@@ -359,6 +383,14 @@ export function describeClaudeCodeTurnFailure(failure: TurnEngineFailureInput): 
       return /^in\s/i.test(resetTime)
         ? `${PLAN_LIMIT_WITH_RESET_TIME} ${resetTime}.`
         : `${PLAN_LIMIT_WITH_RESET_TIME} at ${resetTime}.`;
+    }
+    case "subscription_unusable": {
+      // A person with more than one login reads which one, as its reply's
+      // line would say (11.19); only they read this sentence.
+      const label = claudeCodeFailureLoginLabel(failure.metadata, logins);
+      return label
+        ? `Claude Code (${label}) can't use its Claude subscription, usually because a payment is past due. ${SUBSCRIPTION_UNUSABLE_FIX}`
+        : CLAUDE_CODE_FAILURE_SENTENCES.subscription_unusable;
     }
     default:
       return CLAUDE_CODE_FAILURE_SENTENCES[code];
