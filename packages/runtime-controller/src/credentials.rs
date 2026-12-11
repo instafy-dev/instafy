@@ -55,6 +55,11 @@ const CODEX_OAUTH_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const CODEX_REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR: &str = "CODEX_REFRESH_TOKEN_URL_OVERRIDE";
 const CODEX_ACCESS_TOKEN_REFRESH_MAX_AGE_SECONDS: i64 = 60 * 60;
 const INTERNAL_CREDENTIAL_LEASE_SECONDS: u64 = 60;
+/// How long an inline completion, a chat title or a connection test waits for
+/// the AI proxy, from connecting to the last byte of the answer. The proxy
+/// leaves this limit to its callers. Slow providers can take close to a
+/// minute, and the CLI gives up on a connection test after 90 seconds.
+const PROXY_ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1285,12 +1290,14 @@ async fn test_my_credential(
         .map_err(|error| internal_error(format!("failed to get connection: {error}")))?;
 
     // Load metadata before probing so we can return helpful context without parsing secrets.
-    // Importantly: avoid holding a DB transaction open while the proxy calls back into the controller.
+    // Importantly: give the connection back before the proxy calls back into the controller,
+    // which needs one from the same pool.
     let Some(OwnedCredential { kind, metadata }) =
         load_owned_live_credential(&*connection, &user_id, &credential_id).await?
     else {
         return Err(not_found("credential not found"));
     };
+    drop(connection);
 
     let meta = metadata.as_object();
     let provider = meta
@@ -1326,18 +1333,6 @@ async fn test_my_credential(
     // Always probe through the proxy. This keeps the credential test path aligned with real runs,
     // and avoids accumulating per-provider "direct" probing logic in the controller.
     let probe_result = probe_credential_via_proxy(&state, credential_id, &model).await?;
-
-    connection
-        .execute(
-            "update user_credentials
-             set last_used_at = now(), updated_at = now()
-             where id = $1 and user_id = $2",
-            &[&credential_id, &user_id],
-        )
-        .await
-        .map_err(|error| {
-            internal_error(format!("failed to update credential last_used_at: {error}"))
-        })?;
 
     Ok(Json(CredentialTestResponse {
         ok: probe_result.ok,
@@ -1410,6 +1405,8 @@ async fn request_project_editor_completion(
     transaction.commit().await.map_err(|error| {
         internal_error(format!("failed to finalize completion lookup: {error}"))
     })?;
+    // The proxy calls back into the controller, which needs a connection from the same pool.
+    drop(connection);
 
     let Some(credential) = credential else {
         return Ok(Json(EditorCompletionResponse {
@@ -1431,18 +1428,6 @@ async fn request_project_editor_completion(
         &suffix,
     )
     .await;
-
-    if response.completion.is_some() {
-        if let Err(error) = connection
-            .execute(
-                "update user_credentials set last_used_at = now(), updated_at = now() where id = $1",
-                &[&credential.credential_id],
-            )
-            .await
-        {
-            tracing::warn!(?error, "failed to update inline completion credential last_used_at");
-        }
-    }
 
     Ok(Json(response))
 }
@@ -1494,6 +1479,8 @@ async fn request_project_conversation_title(
         .commit()
         .await
         .map_err(|error| internal_error(format!("failed to finalize title lookup: {error}")))?;
+    // The proxy calls back into the controller, which needs a connection from the same pool.
+    drop(connection);
 
     let Some(credential) = credential else {
         return Ok(Json(ConversationTitleResponse {
@@ -1507,18 +1494,6 @@ async fn request_project_conversation_title(
 
     let response =
         generate_conversation_title_via_proxy(&state, &project_id, &credential, &message).await;
-
-    if response.title.is_some() {
-        if let Err(error) = connection
-            .execute(
-                "update user_credentials set last_used_at = now(), updated_at = now() where id = $1",
-                &[&credential.credential_id],
-            )
-            .await
-        {
-            tracing::warn!(?error, "failed to update conversation title credential last_used_at");
-        }
-    }
 
     Ok(Json(response))
 }
@@ -1646,6 +1621,7 @@ async fn complete_editor_inline_via_proxy(
         .bearer_auth(&proxy_envelope.token)
         .header("content-type", "application/json")
         .header("accept", "application/json")
+        .timeout(PROXY_ANSWER_TIMEOUT)
         .json(&body)
         .send()
         .await
@@ -1756,6 +1732,7 @@ async fn generate_conversation_title_via_proxy(
         .bearer_auth(&proxy_envelope.token)
         .header("content-type", "application/json")
         .header("accept", "application/json")
+        .timeout(PROXY_ANSWER_TIMEOUT)
         .json(&body)
         .send()
         .await
@@ -2012,6 +1989,7 @@ async fn probe_credential_via_proxy(
         .bearer_auth(&proxy_envelope.token)
         .header("content-type", "application/json")
         .header("accept", "application/json")
+        .timeout(PROXY_ANSWER_TIMEOUT)
         .json(&body)
         .send()
         .await
@@ -2027,11 +2005,16 @@ async fn probe_credential_via_proxy(
     };
 
     let status = response.status();
-    let response_text = response.text().await.map_err(|error| {
-        internal_error(format!(
-            "credential test returned invalid proxy body: {error}"
-        ))
-    })?;
+    let response_text = match response.text().await {
+        Ok(text) => text,
+        Err(error) => {
+            tracing::warn!(?error, "credential test returned invalid proxy body");
+            return Ok(CredentialProbeResult {
+                ok: false,
+                output: Some("AI proxy request failed; please retry.".to_string()),
+            });
+        }
+    };
     let payload = serde_json::from_str::<JsonValue>(&response_text).ok();
 
     let output = payload
@@ -4913,3 +4896,7 @@ mod default_choice_tests;
 #[cfg(test)]
 #[path = "credentials_rename_tests.rs"]
 mod rename_tests;
+
+#[cfg(test)]
+#[path = "credentials_proxy_wait_tests.rs"]
+mod proxy_wait_tests;

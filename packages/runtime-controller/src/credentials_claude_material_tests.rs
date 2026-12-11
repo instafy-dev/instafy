@@ -419,6 +419,9 @@ async fn a_stored_claude_sign_in_is_never_leased_refreshed_or_probed() -> anyhow
         let (status, body) = lease(api_key, "").await?;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["openaiApiKey"], json!(API_KEY));
+        // Connection tests, completions and titles leave it to the lease to mark
+        // the credential used.
+        assert!(stored_row(&pool, api_key).await?.2.is_some());
         Ok::<(), anyhow::Error>(())
     })
     .catch_unwind()
