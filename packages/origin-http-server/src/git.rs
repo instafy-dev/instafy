@@ -809,6 +809,203 @@ fn stage_applied_paths(workspace_root: &Path, applied_paths: &[String]) -> Resul
     )
 }
 
+/// Whether the work tree `root` holds nothing at `path`: nothing is there, or
+/// only what is seen through a link in the place of a folder above it. Git
+/// stores nothing behind a link.
+pub(crate) fn gone(root: &Path, path: &str) -> bool {
+    let found = |path: &str| std::fs::symlink_metadata(root.join(path));
+    path.match_indices('/')
+        .any(|(end, _)| found(&path[..end]).is_ok_and(|above| above.is_symlink()))
+        || found(path).is_err_and(|error| {
+            matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            )
+        })
+}
+
+/// Whether the work tree `root` holds a folder at `path`, and not through a
+/// link.
+pub(crate) fn is_folder(root: &Path, path: &str) -> bool {
+    !gone(root, path)
+        && std::fs::symlink_metadata(root.join(path)).is_ok_and(|found| found.is_dir())
+}
+
+/// Those of `paths` where the work tree holds something that `.gitignore`
+/// names, tracked or not.
+pub(crate) fn gitignored(
+    git: &crate::workspace_git::WorkspaceGit<'_>,
+    paths: &[String],
+) -> anyhow::Result<Vec<String>> {
+    let root = git.files_root().context("the repository has no files")?;
+    // `check-ignore` refuses all of its paths for one behind a link, and for
+    // one in a submodule of the index, which it is told not to read. It takes
+    // a name for a pattern, unless the name starts with `./`.
+    let named: Vec<String> = paths
+        .iter()
+        .filter(|path| !gone(root, path))
+        .map(|path| format!("./{path}"))
+        .collect();
+    if named.is_empty() {
+        return Ok(Vec::new());
+    }
+    let args = ["check-ignore", "--no-index", "-z", "--stdin"];
+    let list = crate::workspace_git::nul_list(&named);
+    let output = git.run_opts(
+        &args,
+        &crate::workspace_git::RunOpts {
+            stdin: Some(&list),
+            ..Default::default()
+        },
+    )?;
+    if !matches!(output.status.code(), Some(0 | 1)) {
+        anyhow::bail!("{}", crate::workspace_git::failure(&args, &output));
+    }
+    Ok(nul_names(&output.stdout)
+        .map(|name| name.trim_start_matches("./").to_string())
+        .collect())
+}
+
+/// Those of `paths` that are ignored: [`gitignored`], and `index` (the
+/// repository's own when `None`) holds nothing there or below. What is
+/// tracked, or staged by force, is never ignored.
+pub(crate) fn ignored_paths(
+    git: &crate::workspace_git::WorkspaceGit<'_>,
+    index: Option<&Path>,
+    paths: &[String],
+) -> anyhow::Result<Vec<String>> {
+    let mut ignored = gitignored(git, paths)?;
+    let held = indexed(git, index, &ignored)?;
+    ignored.retain(|path| {
+        let below = format!("{path}/");
+        !held.contains(path) && !held.iter().any(|entry| entry.starts_with(&below))
+    });
+    Ok(ignored)
+}
+
+/// What `index` (the repository's own when `None`) holds at `paths` or below.
+pub(crate) fn indexed(
+    git: &crate::workspace_git::WorkspaceGit<'_>,
+    index: Option<&Path>,
+    paths: &[String],
+) -> anyhow::Result<HashSet<String>> {
+    let mut found = HashSet::new();
+    // On a Mac, git would look for an argument's composed Unicode form only.
+    let as_given = "core.precomposeunicode=false";
+    for chunk in paths.chunks(256) {
+        let mut args = vec!["-c", as_given, "ls-files", "-z", "--"];
+        args.extend(chunk.iter().map(String::as_str));
+        found.extend(nul_names(&git.bytes_opts(&args, &by_name(index, None))?));
+    }
+    Ok(found)
+}
+
+/// The names in `raw`, as git lists them with `-z`.
+fn nul_names(raw: &[u8]) -> impl Iterator<Item = String> + '_ {
+    raw.split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| String::from_utf8_lossy(name).to_string())
+}
+
+/// `git add -A` of `paths`, each a name and no pattern: what the work tree
+/// holds there goes into `index` (the repository's own when `None`), except
+/// what `.gitignore` names. `false` when git refuses one of them: a tracked
+/// file of a folder that `.gitignore` names now, a file behind a link, one it
+/// may not read. The others may be in then or not: [`add_each`] takes them.
+pub(crate) fn add_all(
+    git: &crate::workspace_git::WorkspaceGit<'_>,
+    index: Option<&Path>,
+    paths: &[String],
+) -> anyhow::Result<bool> {
+    if paths.is_empty() {
+        return Ok(true);
+    }
+    let args = [
+        "add",
+        "-A",
+        "--ignore-errors",
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+    ];
+    let list = crate::workspace_git::nul_list(paths);
+    let output = git.run_opts(&args, &by_name(index, Some(&list)))?;
+    if !output.status.success() {
+        let refusal = crate::workspace_git::failure(&args, &output);
+        tracing::info!(%refusal, "git refused a path, and maybe others with it");
+    }
+    Ok(output.status.success())
+}
+
+/// [`add_all`] for paths git refuses as a list: each by its own name, so that
+/// none is refused for what is above it. A file or a link goes in, also when it
+/// is ignored. What is [`gone`] comes out, and what has a folder in its place:
+/// before, so that no deleted attributes are applied and no folder gets its old
+/// name back. What is in that folder has names of its own.
+///
+/// An error when one of the files becomes a folder meanwhile, as it can while
+/// an agent works: nothing in that folder goes in, and the next save takes it.
+pub(crate) fn add_each(
+    git: &crate::workspace_git::WorkspaceGit<'_>,
+    index: Option<&Path>,
+    paths: &[String],
+) -> anyhow::Result<()> {
+    let root = git.files_root().context("the repository has no files")?;
+    let (missing, there): (Vec<String>, Vec<String>) =
+        paths.iter().cloned().partition(|path| gone(root, path));
+    let (replaced, files): (Vec<String>, Vec<String>) =
+        there.into_iter().partition(|path| is_folder(root, path));
+    let run = |args: &[&str], paths: &[String]| -> anyhow::Result<()> {
+        if !paths.is_empty() {
+            let list = crate::workspace_git::nul_list(paths);
+            git.ok_opts(args, &by_name(index, Some(&list)))?;
+        }
+        Ok(())
+    };
+    let remove = ["update-index", "--force-remove", "-z", "--stdin"];
+    let mut removed: Vec<String> = indexed(git, index, &missing)?.into_iter().collect();
+    removed.extend(replaced);
+    run(&remove, &removed)?;
+
+    // `--force` skips the ignore rules, and only here: for the names of files
+    // and links, never for a folder. It touches no ref.
+    let add = [
+        "add",
+        "--force",
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+    ];
+    run(&add, &files)?;
+    // Of a name that is a folder by now, git took all that is in it, ignored
+    // or not. That comes out again, or it would count as staged by force.
+    let mut inside = indexed(git, index, &files)?;
+    for file in &files {
+        inside.remove(file);
+    }
+    let inside: Vec<String> = inside.into_iter().collect();
+    run(&remove, &inside)?;
+    // On a disk that ignores case, git may have filed that under another
+    // spelling of the name, so the disk is asked as well.
+    let folder = files.iter().find(|path| is_folder(root, path));
+    if let Some(path) = inside.first().or(folder) {
+        anyhow::bail!("a file became a folder while it was saved: {path}");
+    }
+    Ok(())
+}
+
+/// For a command on `index` whose paths, in `stdin` or its arguments, are
+/// names and no patterns.
+fn by_name<'a>(
+    index: Option<&'a Path>,
+    stdin: Option<&'a [u8]>,
+) -> crate::workspace_git::RunOpts<'a> {
+    crate::workspace_git::RunOpts {
+        index_file: index,
+        stdin,
+        literal_pathspecs: true,
+        ..Default::default()
+    }
+}
+
 fn stage_deleted_paths(workspace_root: &Path, deleted_paths: &[String]) -> Result<(), OriginError> {
     git_with_literal_paths(
         workspace_root,
@@ -1163,9 +1360,16 @@ pub fn ensure_git_checkout(
             } else if has_remote_branch
                 && !has_tracked_worktree_changes(workspace_root, bearer_token)
                     .map_err(|error| OriginError::internal(error.to_string()))?
+                && !crate::publish::move_would_lose_files(
+                    &crate::workspace_git::WorkspaceGit::new(workspace_root, None),
+                    "HEAD",
+                    &remote_branch_ref,
+                )
+                .map_err(|error| OriginError::internal(error.to_string()))?
             {
                 // Keep read/list calls in sync with remote updates (for example, external pushes).
-                // We only fast-forward when tracked workspace files are clean.
+                // We only fast-forward when tracked workspace files are clean, and when that
+                // deletes no ignored file that took another path's place.
                 let ff_merge = run_git(
                     workspace_root,
                     &["merge", "--ff-only", &remote_branch],

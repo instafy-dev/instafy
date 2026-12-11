@@ -1079,7 +1079,11 @@ node's checkout a cache.
   over 2 MiB: both keep the slot's earlier entry (where that earlier save
   changed them and `main` has not changed them since; otherwise the current
   parent's) until the job's end or a
-  stop saves them. A tick asks the controller for that token with the
+  stop saves them. At a tick and at the job's end, a file the origin may not
+  read, or a pipe, keeps that entry too, and a new nested repository that
+  holds one is left out as a whole: the rest is saved, and the folder does not
+  count as `durable`.
+  A tick asks the controller for that token with the
   workspace let go, within its own ten seconds, so a stop that comes
   meanwhile takes the workspace at once. A tick also sends at most 16 MiB of
   new content, smallest

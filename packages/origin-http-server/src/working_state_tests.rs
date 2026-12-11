@@ -807,6 +807,78 @@ fn a_tick_defers_a_large_file_to_the_turns_end() {
     );
 }
 
+/// A tick, a turn's end and a stop save a tracked file's edit below a folder
+/// `.gitignore` names now. Git refuses a whole list of paths for such a one,
+/// so each of them failed, and the folder's work was on this machine alone.
+#[test]
+fn every_save_takes_a_tracked_file_of_a_newly_ignored_folder() {
+    for reason in [
+        Some(PersistReason::Tick),
+        Some(PersistReason::TurnEnd),
+        None,
+    ] {
+        let fx = Fixture::new();
+        fx.write("private/a.md", b"one\n");
+        ig(&fx.ws, &["add", "private/a.md"]);
+        let author = [
+            "-c",
+            "user.name=Agent",
+            "-c",
+            "user.email=agent@instafy.dev",
+        ];
+        let commit = ["commit", "-q", "-m", "a private folder"];
+        ig(&fx.ws, &[&author[..], &commit[..]].concat());
+        ig(&fx.ws, &["push", "-q", "origin", "HEAD:main"]);
+        ig(&fx.ws, &["fetch", "-q", "origin"]);
+        fx.write(".gitignore", b"private/\n");
+        fx.write("private/a.md", b"edited\n");
+        fx.write("private/new.md", b"ignored\n");
+        let state = match reason {
+            Some(reason) => fx.save(reason),
+            None => flush_saving(&fx.ctx(), false, Duration::from_secs(18), Some(&fx.memory))
+                .unwrap()
+                .working_state
+                .expect("workingState"),
+        };
+        assert!(state.durable, "{reason:?}: {state:?}");
+        let (_, slot) = fx.slot().expect("a slot");
+        let saved = git_in(&fx.remote, &["diff", "--name-status", "main", &slot]);
+        assert_eq!(saved, "A\t.gitignore\nM\tprivate/a.md", "{reason:?}");
+        assert_eq!(fx.slot_file("private/a.md").as_deref(), Some("edited\n"));
+    }
+}
+
+/// A file git can no longer store (a pipe took its place) keeps the copy an
+/// earlier save took of it, at a tick and at the turn's end. The rest is
+/// saved, and the folder does not count as saved whole.
+#[cfg(unix)]
+#[test]
+fn a_file_git_cannot_store_keeps_its_last_saved_copy() {
+    let fx = Fixture::new();
+    fx.write("doc.md", b"alpha\nbeta\nedited\n");
+    assert!(fx.save(PersistReason::Tick).durable);
+    fs::remove_file(fx.ws.join("doc.md")).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(fx.ws.join("doc.md"))
+        .status()
+        .expect("mkfifo is available on Unix");
+    assert!(made.success());
+    for (reason, notes) in [
+        (PersistReason::Tick, "at a tick\n"),
+        (PersistReason::TurnEnd, "at the end\n"),
+    ] {
+        fx.write("notes.md", notes.as_bytes());
+        let state = fx.save(reason);
+        assert_eq!(state.error, None, "{state:?}");
+        assert!(!state.durable, "{state:?}");
+        assert_eq!(fx.slot_file("notes.md").as_deref(), Some(notes));
+        assert_eq!(
+            fx.slot_file("doc.md").as_deref(),
+            Some("alpha\nbeta\nedited\n")
+        );
+    }
+}
+
 /// A tick sends a bounded amount of new content: small edits go first, and
 /// what does not fit waits for the next tick, which goes on even though
 /// nothing changed in between.
