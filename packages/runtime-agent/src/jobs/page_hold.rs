@@ -60,7 +60,7 @@ const MAX_INPUT_BYTES: u64 = 8 * 1024 * 1024;
 /// What the hooks read of a turn's hold, as the turn began.
 #[derive(Debug, Serialize, Deserialize)]
 struct Hold {
-    /// The turn's workspace.
+    /// The turn's workspace, as an absolute path.
     workspace: PathBuf,
     /// The space's pages, each with whether the turn holds it.
     pages: Vec<(RecordedPage, bool)>,
@@ -136,7 +136,8 @@ impl HeldPages {
             unsaved.insert(path.clone(), on_disk);
         }
         let hold = Hold {
-            workspace: workspace_dir.to_path_buf(),
+            // A hook runs in the turn's own folder: a relative path would lead elsewhere there.
+            workspace: std::path::absolute(workspace_dir)?,
             pages: self.pages.clone(),
             start: start.map(|status| {
                 status
