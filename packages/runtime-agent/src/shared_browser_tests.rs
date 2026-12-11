@@ -628,7 +628,10 @@ const clickLogPath = process.env.INSTAFY_SHARED_BROWSER_FAKE_CLICK_LOG;
 // word for nothing ("-nichts-akzeptieren", "-accept-none",
 // "-akzeptiere-nichts") or negated ("-nicht-akzeptieren"); the first with no
 // accept beside it ("-nichts-alone"); and accepts with a word for nothing in
-// them, with no refusal ("-nothing-in-accepts").
+// them, with no refusal ("-nothing-in-accepts"). The "-settings-worded"
+// banners hold an accept and no refusal before their settings: beside a true
+// accept ("-settings-worded" and "-settings-worded-purposes") or beside none
+// but that refusal ("-settings-worded-alone").
 const COOKIE_BANNER_WORDS = {
   "cookie-banner-nichts-akzeptieren": ["Nichts akzeptieren", "Alles akzeptieren"],
   "cookie-banner-accept-none": ["Accept none", "Accept all"],
@@ -636,6 +639,20 @@ const COOKIE_BANNER_WORDS = {
   "cookie-banner-nicht-akzeptieren": ["Nicht akzeptieren", "Alles akzeptieren"],
   "cookie-banner-nichts-alone": ["Nichts akzeptieren"],
   "cookie-banner-nothing-in-accepts": ["Alles akzeptieren und nichts verpassen", "Accept all, nothing else"],
+  "cookie-banner-settings-worded": ["Alles akzeptieren"],
+  "cookie-banner-settings-worded-purposes": ["Alles akzeptieren"],
+  "cookie-banner-settings-worded-alone": ["Nichts akzeptieren"],
+};
+// The hidden buttons of the settings a page holds around its banner, by its
+// mode: "-settings" a refusal of the whole notice, "-settings-worded" one
+// worded with an accept's verb, "-settings-worded-purposes" that verb negated
+// beside each purpose's accept and none for the whole notice, and
+// "-settings-worded-alone" the refusal its banner shows too.
+const NOTICE_SETTINGS_NAMES = {
+  "cookie-banner-settings": ["Reject all"],
+  "cookie-banner-settings-worded": ["Alles akzeptieren", "Nichts akzeptieren", "Auswahl speichern"],
+  "cookie-banner-settings-worded-purposes": ["Akzeptieren", "Nicht akzeptieren", "Akzeptieren", "Nicht akzeptieren", "Auswahl speichern"],
+  "cookie-banner-settings-worded-alone": ["Nichts akzeptieren"],
 };
 const controlsFor = (targetId) => {
   if (mode === "hidden-controls" || mode === "hidden-secret-name") {
@@ -1115,8 +1132,8 @@ const makePage = (targetId, opened = null) => {
           ? mode.startsWith("cookie-banner") && mode !== "cookie-banner-apart" && mode !== "cookie-banner-privacy"
         : arg && arg.kind === "notice-settings"
           // The hidden buttons of the places around a banner named after a
-          // notice: only "-settings" holds a refusal there.
-          ? (mode === "cookie-banner-settings" ? [{ names: ["Reject all"], personal: false }] : [])
+          // notice: only the "-settings" banners hold any there.
+          ? (NOTICE_SETTINGS_NAMES[mode] ? [{ names: NOTICE_SETTINGS_NAMES[mode], personal: false }] : [])
         : arg && arg.kind === "control-gone"
           // Whether the banner's refusal is gone after the press:
           // "-stays" is a banner whose button took no press.
@@ -1129,9 +1146,9 @@ const makePage = (targetId, opened = null) => {
               mode === "carousel-offer-next"
             ? "Red mug Add to cart" : "Blue mug Add to cart" }
           : controlsFor(targetId)[ordinal],
-    // The container that keeps a notice's settings, which only "-settings"
-    // holds; no other page answers with a handle.
-    evaluateHandle: async (_fn, arg) => arg && arg.kind === "notice-settings" && mode === "cookie-banner-settings"
+    // The container that keeps a notice's settings, which only the
+    // "-settings" banners hold; no other page answers with a handle.
+    evaluateHandle: async (_fn, arg) => arg && arg.kind === "notice-settings" && NOTICE_SETTINGS_NAMES[mode]
       ? { asElement() { return this; }, dispose: async () => {} }
       : null,
     // A trial click (a plain link's look before its click) clicks nothing.
@@ -14879,6 +14896,50 @@ fn a_refusal_worded_with_an_accepts_verb_is_declined_beside_the_accept() {
         "cookie-banner-nothing-in-accepts",
         "cookie-banner-nichts-akzeptieren-sign-in",
         "cookie-banner-nichts-akzeptieren-payment-frame",
+    ] {
+        let fixture = EmbeddedControllerFixture::new();
+        let reading = payload_of(&fixture.run(mode, "GET", "/v1/snapshot", None));
+        assert_eq!(
+            std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+            "",
+            "{mode} pressed something"
+        );
+        assert!(reading["activity"].get("declined").is_none(), "{mode}");
+    }
+}
+
+/// A notice whose banner holds no refusal is refused in its own settings when the page holds
+/// them hidden with one, and a refusal worded with an accept's verb is one there only beside a
+/// true accept of the banner and named once: a purpose's own, named beside every purpose, would
+/// refuse that purpose alone and leave the settings open over the page. So the settings of a
+/// banner with a true accept whose refusal of the whole notice reads "Nichts akzeptieren" are
+/// shown (its settings button pressed, as opening the cookie settings), and none are where that
+/// refusal is a purpose's own or the banner's only accept.
+#[test]
+fn a_refusal_in_an_accepts_words_shows_a_notices_settings_only_beside_an_accept_and_named_once() {
+    let fixture = EmbeddedControllerFixture::new();
+    let reading = payload_of(&fixture.run(
+        "cookie-banner-settings-worded",
+        "GET",
+        "/v1/snapshot",
+        None,
+    ));
+    assert_eq!(
+        std::fs::read_to_string(&fixture.click_log).unwrap_or_default(),
+        "1\n",
+        "the settings of a notice whose refusal reads \"Nichts akzeptieren\" were not shown"
+    );
+    assert!(
+        fixture
+            .action_log()
+            .contains("\"type\":\"click\",\"label\":\"Open cookie settings\""),
+        "{}",
+        fixture.action_log()
+    );
+    assert!(reading["activity"].get("declined").is_none(), "{reading}");
+    for mode in [
+        "cookie-banner-settings-worded-purposes",
+        "cookie-banner-settings-worded-alone",
     ] {
         let fixture = EmbeddedControllerFixture::new();
         let reading = payload_of(&fixture.run(mode, "GET", "/v1/snapshot", None));
