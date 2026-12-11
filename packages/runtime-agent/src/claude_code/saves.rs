@@ -178,8 +178,16 @@ pub fn kept_off(folder: &Path, path: &str) -> Option<KeptOff> {
     }
     match file_holds_claude_token(&folder.join(path)) {
         Ok(false) => None,
-        // A file the turn deleted holds nothing, and its deletion saves.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        // A file the turn deleted holds nothing, and its deletion saves, also when a file took
+        // the place of a folder above it.
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            None
+        }
         Ok(true) => Some(KeptOff::HoldsAToken),
         Err(_) => Some(KeptOff::Unchecked),
     }
@@ -428,6 +436,8 @@ mod tests {
         // A link is saved as the path it holds, not as what it points at.
         assert_eq!(kept_off(folder, "plain-link"), None);
         assert_eq!(kept_off(folder, "deleted.md"), None);
+        // Deleted with a folder whose name a file has now.
+        assert_eq!(kept_off(folder, "docs/setup.md/deleted.md"), None);
         assert_eq!(
             kept_off(folder, ".claude/settings.json"),
             Some(KeptOff::ClaudeCodeFile)

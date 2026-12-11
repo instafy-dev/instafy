@@ -677,7 +677,8 @@ impl JobProcessor {
         } else if saves {
             match collect_git_status_porcelain(&folder).await {
                 Some(after) => {
-                    files = status_delta_files_for_checkpoint(&git_status_before, &after, &[]);
+                    files =
+                        status_delta_files_for_checkpoint(&folder, &git_status_before, &after, &[]);
                 }
                 None => status_steps.push(changes_unreadable_step()),
             }
