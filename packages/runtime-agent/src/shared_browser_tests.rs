@@ -5166,16 +5166,18 @@ fn only_the_persons_own_words_give_an_address_they_typed() {
             key("example.test/forms/post"),
         ]
     );
-    // A site's Ask Octo the routing step sent to the browser: the page chose its words.
+    // A site's Ask Octo the routing step sent to the browser: the page chose its words. Octo
+    // chose those of a press on its question's button.
     for metadata in [
         json!({ "siteIntent": { "verified": true, "previewId": "preview-1", "intent": "checkout" } }),
         json!({ "prompt_metadata": { "siteIntent": { "verified": true } } }),
+        json!({ "prompt_metadata": { "choiceAnswer": { "agentHandle": "octo" } } }),
     ] {
-        let mut asked_by_a_page = payload.clone();
-        asked_by_a_page["conversation_history"][4]["metadata"] = metadata;
+        let mut not_worded_by_them = payload.clone();
+        not_worded_by_them["conversation_history"][4]["metadata"] = metadata;
         assert!(
-            crate::jobs::persons_typed_addresses(&asked_by_a_page).is_empty(),
-            "{asked_by_a_page}"
+            crate::jobs::persons_typed_addresses(&not_worded_by_them).is_empty(),
+            "{not_worded_by_them}"
         );
     }
     // Words the history doesn't hold as a message of theirs.

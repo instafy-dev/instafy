@@ -30,6 +30,7 @@ mod bug_reports;
 mod change_undone;
 mod chat_activity;
 mod chat_attachments;
+mod choice_question;
 mod claude_code_lane;
 mod claude_code_logins;
 mod claude_material;

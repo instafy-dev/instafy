@@ -403,6 +403,8 @@ const LEGACY_AUTOMATIONS_SHA256: &[&str] = &[
     "25d0f32caaf2bcbe5ae64f0398745f52eac955507468322e7ba603955629b881", // v3
     // From before it named the fastest repeat, a source for each result and the daily prompts.
     "e1cddf3f688c1945fcc8325d0dcb1d8426e53fccc848cf97878eec3326efa64d", // v4
+    // From before it asked with buttons about a repeat faster than every hour.
+    "02e465c1e6838f2755edb128a79a9364a8098e715316099ff71df8c24bbfd5d1", // v5
 ];
 const PERSISTENT_CONTEXTS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -4322,7 +4324,9 @@ mod tests {
 
     /// "flip a coin every minute and tell me heads or tails" heard nothing of the limit (a live
     /// test, Dec 10): Octo opened the skill, which named none, and said only that it could not
-    /// keep sending results. The skills index of every turn names it now, whatever the pace.
+    /// keep sending results. The skills index of every turn names it now, whatever the pace. A day
+    /// later Octo answered the same words from that line alone, without opening the skill, so the
+    /// line also says to ask with buttons, and which answers to offer.
     #[test]
     fn every_turn_is_told_how_often_a_schedule_can_repeat() {
         let workspace = tempdir().expect("workspace");
@@ -4334,15 +4338,36 @@ mod tests {
         ] {
             let snapshot = super::super::format_project_memory_snapshot(workspace.path(), request)
                 .expect("repeat memory snapshot");
-            assert!(
-                snapshot.text.contains(
-                    "create or update Instafy schedules, once an hour at most, from natural-language"
-                ),
-                "{request}"
-            );
+            for line in [
+                "create or update Instafy schedules, once an hour at most, from natural-language",
+                "For anything more often, ask with buttons, best first: “Every hour”, “Just once, now” or “Don't set it up”.",
+            ] {
+                assert!(snapshot.text.contains(line), "{request}: {line}");
+            }
             assert_eq!(
                 snapshot.text.contains(AUTOMATIONS_TEMPLATE.trim()),
                 request.contains("every hour"),
+                "{request}"
+            );
+        }
+    }
+
+    /// The words of that line also pick the skills a request brings. "(recommended)" in it, as the
+    /// skill itself says it, brought this skill to a question about restaurants.
+    #[test]
+    fn its_words_about_buttons_bring_the_automation_skill_to_no_other_request() {
+        let workspace = tempdir().expect("workspace");
+        ensure_project_memory_scaffold(workspace.path());
+        for request in [
+            "which restaurant is recommended near the station?",
+            "mark the recommended option on the pricing page",
+            "add three buttons to my page",
+            "why does the buy button not work?",
+        ] {
+            let snapshot = super::super::format_project_memory_snapshot(workspace.path(), request)
+                .expect("memory snapshot");
+            assert!(
+                !snapshot.text.contains(AUTOMATIONS_TEMPLATE.trim()),
                 "{request}"
             );
         }
@@ -4379,13 +4404,19 @@ mod tests {
             .join(" ");
         for needle in [
             "every hour is the fastest repeat",
+            "ask with buttons (one `request_choice` action)",
             "create nothing until the person picks",
+            "When this turn offers no `request_choice`, ask the same in words",
             "a run must never make one up",
             "every hour (24 runs a day) can use all of it",
             "never resumes a paused schedule",
             "Unless it is a space review, also say that each result appears in the automation's own chat",
         ] {
             assert!(flat.contains(needle), "{needle}");
+        }
+        // The answers it offers, in its line of the skills index and where it maps a schedule.
+        for answer in ["“Every hour”", "“Just once, now”", "“Don't set it up”"] {
+            assert_eq!(flat.matches(answer).count(), 2, "{answer}");
         }
         assert!(!flat.contains("activates the schedule"), "{flat}");
         assert!(AUTOMATIONS_TEMPLATE.len() <= super::super::PROJECT_MEMORY_MAX_FILE_BYTES);

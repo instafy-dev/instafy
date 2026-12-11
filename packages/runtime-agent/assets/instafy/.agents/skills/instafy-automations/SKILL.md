@@ -1,6 +1,6 @@
 ---
 name: instafy-automations
-description: Save reminder preferences for Octo suggestions, including dismissals and postponements, and create or update Instafy schedules, once an hour at most, from natural-language requests.
+description: Save reminder preferences for Octo suggestions, including dismissals and postponements, and create or update Instafy schedules, once an hour at most, from natural-language requests. For anything more often, ask with buttons, best first: “Every hour”, “Just once, now” or “Don't set it up”.
 context_kind: workflow
 context_parent: instafy-skill-router
 routing_keywords: automation, reminder, remind, reminded, stop reminding, don't remind, do not remind, tonight, weekend, postpone, later, less often, check-ins, space reviews, check this space every, cadence, schedule, every day, every week, hourly, every hour, recurring task, run later
@@ -79,7 +79,7 @@ A run does not see this chat, so its prompt also says how to get the result; a r
 - **Every N hours**:
   - use `--schedule-kind hourly --interval-hours N`, with N a whole number
 - **Every minute / every 15 minutes / anything faster than every hour**, for something you should do again and again:
-  - no schedule does this: every hour is the fastest repeat. Say so, offer every hour or once now, and create nothing until the person picks
+  - no schedule does this: every hour is the fastest repeat. Say so, ask with buttons (one `request_choice` action) what they'd like instead, such as “Every hour” (recommended), “Just once, now” and “Don't set it up”, and create nothing until the person picks. When this turn offers no `request_choice`, ask the same in words
   - never imitate it with a loop, a wait or several results in one run
   - a page or program that repeats something by itself needs no schedule: build it as asked
 - **Every morning at 8 / every day at 8**:

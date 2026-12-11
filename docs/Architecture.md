@@ -249,7 +249,9 @@ never from a request body (`agent_jobs.trigger_received_at`).
   resend (`retryOfMessageId`), a goal's next turn (`goalContinuation`), a send that says neither,
   and a job token's, the service role's, an automation's and an agent plan's sends have no kind.
 - Web chat's composer sends `{"kind": "person"}`. What the app sends on the person's behalf, an
-  automatic retry or its local fallback queue's drain, says nothing.
+  automatic retry or its local fallback queue's drain, says nothing. Neither does a press on a
+  question's button, whose words Octo wrote
+  ([A question with buttons](Chat-Activity.md#a-question-with-buttons)).
 - A queued message is received when it was queued; Send now, when it is pressed. Any other job
   is received when it is queued.
 - Where device grants are on for its sender, a user message also keeps its kind as

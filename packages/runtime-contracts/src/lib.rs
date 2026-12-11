@@ -5,12 +5,14 @@ pub mod proto {
 pub use proto::*;
 pub mod agent_face;
 pub mod chat_activity;
+pub mod choice_question;
 pub mod claude_code_lane;
 pub mod multi_agent;
 pub mod own_ai_model;
 pub mod proxy_route;
 pub mod research;
 pub mod types;
+pub mod visible_text;
 pub use types::{AccessTokenClaims, ProxyEnvelopePayload};
 
 /// Destructive Git cleanup is a deliberately exact controller-to-service
