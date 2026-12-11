@@ -4286,7 +4286,10 @@ can continue operating.
 
 The proxy resolves each hostname itself, validates every returned address, and
 dials a selected validated IP directly. This pins DNS resolution to the outbound
-connection and fails closed on mixed public/private DNS answers. It denies
+connection and fails closed on mixed public/private DNS answers. A lookup that
+Go's resolver reports as temporary (the name server failed, could not be asked,
+or did not answer in time) is tried once more, with its own timeout, before the
+request fails; a name that does not exist and every refusal are not. It denies
 loopback, RFC 1918/private, link-local and metadata, multicast, unspecified,
 IPv4-mapped private, CGNAT, benchmark, NAT64-bypass, documentation, and reserved
 destinations. A denied request gets `403` with a fixed body for the person and the
@@ -4336,6 +4339,11 @@ refused or never answered, so the proxy logs each failed destination to its log
 (`browser-egress-proxy.log` in the runtime's state directory) as
 `browser egress tunnel failed (port 443): the site did not answer in time`: the
 request kind, port and a fixed reason, never the host, path or address. A
+failed name lookup keeps its kind: `name not found`, `name lookup timed out`,
+or `name lookup failed` with `(server failure)` (the name server answered
+SERVFAIL), `(server misbehaving)` (another error code), `(temporary failure)`
+(the name server could not be asked) or `(more than 16 addresses)` (the proxy's
+own limit, a refusal). A
 request Chromium gave up on itself (it navigated away or dropped a speculative
 connection) is not a failed destination and is not logged. At most 30 lines a
 minute are written; the next minute's first line says how many were left out. The per-origin plus

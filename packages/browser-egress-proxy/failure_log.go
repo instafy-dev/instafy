@@ -80,14 +80,25 @@ func portLabel(port uint16) string {
 	return strconv.Itoa(int(port))
 }
 
+// goServerMisbehaving is how Go's resolver describes a name server's answer
+// with an error code other than "no such name": SERVFAIL, which it marks
+// temporary, or another one (REFUSED, NOTIMP, ...), which it does not.
+const goServerMisbehaving = "server misbehaving"
+
 // resolutionFailureReason is the fixed reason of a failed policy check or
-// name lookup.
+// name lookup. A failed lookup keeps the kind Go's resolver gives it, or the
+// proxy's own limit on addresses; a temporary one was tried twice
+// (destinationResolver.lookup). Only these fixed words: never the name, the
+// name server or an address.
 func resolutionFailureReason(err error) string {
 	if errors.Is(err, errDestinationDenied) {
 		if reason := deniedDestinationReason(err); reason != "" {
 			return "destination denied (" + reason + ")"
 		}
 		return "destination denied"
+	}
+	if errors.Is(err, errTooManyAddresses) {
+		return "name lookup failed (more than " + strconv.Itoa(maxResolvedAddresses) + " addresses)"
 	}
 	var dnsError *net.DNSError
 	if errors.As(err, &dnsError) {
@@ -96,6 +107,14 @@ func resolutionFailureReason(err error) string {
 			return "name not found"
 		case dnsError.IsTimeout:
 			return "name lookup timed out"
+		case dnsError.Err == goServerMisbehaving && dnsError.IsTemporary:
+			return "name lookup failed (server failure)"
+		case dnsError.Err == goServerMisbehaving:
+			return "name lookup failed (server misbehaving)"
+		case dnsError.IsTemporary:
+			// Any other error Go marks temporary: the name server could not be
+			// asked (a socket error), whose own text names addresses.
+			return "name lookup failed (temporary failure)"
 		default:
 			return "name lookup failed"
 		}
