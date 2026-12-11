@@ -46,9 +46,11 @@ function writeEnvFile(filePath, values) {
 
 try {
   const env = readLocalSupabaseStatusEnv({ cwd: repoRoot, required: true });
-  const apiUrl = resolveLocalSupabaseApiUrl({ statusEnv: env });
-  const anonKey = resolveLocalSupabaseAnonKey({ statusEnv: env });
-  const serviceRoleKey = resolveLocalSupabaseServiceRoleKey({ statusEnv: env });
+  // Only what this stack reports: the shell may hold a hosted project's URL and keys.
+  const local = { env: {}, statusEnv: env };
+  const apiUrl = resolveLocalSupabaseApiUrl(local);
+  const anonKey = resolveLocalSupabaseAnonKey(local);
+  const serviceRoleKey = resolveLocalSupabaseServiceRoleKey(local);
   const jwtSecret = (env.JWT_SECRET || "").trim();
 
   if (!apiUrl || !anonKey || !serviceRoleKey) {
@@ -59,8 +61,10 @@ try {
 
   writeEnvFile(outputPath, { apiUrl, anonKey, serviceRoleKey, jwtSecret: jwtSecret || null });
 
+  // set-local-frontend-env.mjs takes the shell's values before those in the file written above.
   spawnSync("node", ["scripts/set-local-frontend-env.mjs"], {
     cwd: repoRoot,
+    env: { ...process.env, VITE_SUPABASE_URL: apiUrl, VITE_SUPABASE_ANON_KEY: anonKey },
     stdio: "inherit",
   });
 

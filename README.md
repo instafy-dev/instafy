@@ -177,7 +177,7 @@ Studio can import GitHub repositories into the current space through the project
 - Set `WORKSPACE_ROOT` for the controller to point at the shared workspace mount (local directory or EFS access
   point). If read-only compatibility routes are enabled, the controller restricts `/fs/*` access to
   `<WORKSPACE_ROOT>/<project_id>` so project data stays isolated.
-- `pnpm sync:supabase-local` — sync `.env` values into the local Supabase stack.
+- `pnpm sync:supabase-local` — write the running local Supabase stack's URL and keys to `.env.supabase.local`, and its URL and anon key to `packages/frontend/.env.local`.
 - `pnpm dev:supabase:release` — apply SQL migrations to an isolated, non-production linked
   project. The current public tree contains no Supabase Edge Functions.
 

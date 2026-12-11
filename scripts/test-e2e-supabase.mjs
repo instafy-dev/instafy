@@ -50,6 +50,11 @@ async function main() {
   // Not a raw `supabase db reset`: the CLI's copy of the migrations may be stale.
   const resetArgs = ["supabase:reset"];
   let resetCode = await runCommand("pnpm", resetArgs);
+  if (resetCode === 3) {
+    // The migrations could not be copied. `supabase:up` could not copy them either, so recycling
+    // the stack would only stop it.
+    process.exit(resetCode);
+  }
   if (resetCode !== 0) {
     console.warn("[test:e2e:supabase] Local Supabase reset failed; recycling the local stack and retrying once.");
     await runCommand("pnpm", ["supabase:down"]);
@@ -63,13 +68,21 @@ async function main() {
     }
   }
 
-  primeProcessEnvFromLocalSupabase(process.env, {
+  // The local stack's values replace the shell's, which may be a hosted project's.
+  const local = {};
+  primeProcessEnvFromLocalSupabase(local, {
     cwd: repoRoot,
     fillApiUrl: true,
     fillAnonKey: true,
     fillServiceRole: true,
     required: true,
   });
+  if (!local.VITE_SUPABASE_URL || !local.VITE_SUPABASE_ANON_KEY || !local.SUPABASE_SERVICE_ROLE_KEY) {
+    throw new Error(
+      "The local Supabase stack does not report its URL and keys. Restart it with 'pnpm supabase:down' and 'pnpm supabase:up'.",
+    );
+  }
+  Object.assign(process.env, local);
 
   const delegateCode = await runCommand(process.execPath, [
     path.join(repoRoot, "scripts", "test-e2e.mjs"),

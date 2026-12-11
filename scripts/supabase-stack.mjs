@@ -81,9 +81,10 @@ function syncSupabaseMigrationsDir() {
       recursive: true,
     });
   } catch (error) {
-    throw new Error(
-      `Unable to copy migrations into ${supabaseProjectMigrationsDir}: ${error.message}`
+    console.error(
+      `[supabase-stack] Unable to copy migrations into ${supabaseProjectMigrationsDir}: ${error.message}`
     );
+    process.exit(3); // Its own code, so that test-e2e-supabase.mjs leaves the stack as it is.
   }
 }
 

@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import {
   parseShellEnv,
@@ -305,7 +307,106 @@ test("supabase:up prints only what the local stack reports, whatever the shell h
   assert.deepEqual(hints({ DB_URL: "status-db" }), ["  DATABASE_URL:       status-db"]);
 });
 
-test("supabase:reset and the other commands never run the CLI on stale migrations", (t) => {
+// A shell that has loaded a hosted project's settings, and what the local stack reports.
+const hostedShell = {
+  VITE_SUPABASE_URL: "hosted-url",
+  VITE_SUPABASE_ANON_KEY: "hosted-anon",
+  SUPABASE_SERVICE_ROLE_KEY: "hosted-service",
+};
+const localStatus =
+  "printf 'API_URL=status-url\\nANON_KEY=status-anon\\nSERVICE_ROLE_KEY=status-service\\n'";
+
+test("sync:supabase-local saves only what the local stack reports, whatever the shell holds", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-supabase-sync-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, "scripts", "lib"), { recursive: true });
+  for (const name of [
+    "sync-local-supabase-env.mjs",
+    "set-local-frontend-env.mjs",
+    "lib/localSupabaseEnv.mjs",
+    "lib/privateEnvPaths.mjs",
+  ]) {
+    fs.writeFileSync(path.join(root, "scripts", name), readScript(name));
+  }
+  const sync = withFakePnpm(localStatus, () =>
+    spawnSync(process.execPath, [path.join(root, "scripts", "sync-local-supabase-env.mjs")], {
+      encoding: "utf8",
+      // Not the whole shell: its INSTAFY_ENV_DIR would name the developer's own env files.
+      env: { PATH: process.env.PATH, ...hostedShell },
+    }),
+  );
+  assert.equal(sync.status, 0, sync.stderr);
+  for (const file of [".env.supabase.local", "packages/frontend/.env.local"]) {
+    const saved = fs.readFileSync(path.join(root, file), "utf8");
+    assert.match(saved, /^VITE_SUPABASE_URL=status-url$/m, file);
+    assert.doesNotMatch(saved, /hosted/, file);
+  }
+});
+
+test("a failed provider seed does not print the database URL it used", (t) => {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-provider-seed-"));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  const fake = (name, body) =>
+    fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  fake("pnpm", "echo DB_URL=status-db");
+  fake("psql", '[ "$1" = --version ]');
+  const script = fileURLToPath(new URL("../providers-seed.mjs", import.meta.url));
+  const seed = spawnSync(process.execPath, [script, "default"], {
+    encoding: "utf8",
+    env: { PATH: bin, DATABASE_URL: "postgresql://postgres:hosted-password@hosted/postgres" },
+  });
+  assert.equal(seed.status, 1);
+  assert.equal(seed.stdout + seed.stderr, "[providers-seed] psql failed with exit code 1\n");
+});
+
+// Runs test-e2e-supabase.mjs in `hostedShell` with inert commands: `codes` gives the exit code of
+// those that fail, and `cli` answers for the Supabase CLI.
+async function runSupabaseE2e(codes = {}, cli = localStatus) {
+  const source = readScript("test-e2e-supabase.mjs");
+  const start = source.indexOf("async function main()");
+  const main = source.slice(start, source.indexOf("\nmain().catch(", start));
+  const commands = [];
+  const env = { ...hostedShell };
+  const exited = new Error("process.exit");
+  try {
+    await vm.runInNewContext(`${main}\nmain();`, {
+      console: { warn: () => {} },
+      normalizeArgs: (args) => args,
+      path,
+      primeProcessEnvFromLocalSupabase: (...args) =>
+        withFakePnpm(cli, () => primeProcessEnvFromLocalSupabase(...args)),
+      process: {
+        argv: [],
+        env,
+        exit: () => {
+          throw exited;
+        },
+      },
+      repoRoot: os.tmpdir(),
+      runCommand: async (_command, [name]) => {
+        commands.push(path.basename(name));
+        return codes[name] ?? 0;
+      },
+    });
+  } catch (error) {
+    if (error !== exited) throw error;
+  }
+  return { commands, env };
+}
+
+test("test:e2e:supabase tests only the local stack it reset, whatever the shell holds", async () => {
+  const { commands, env } = await runSupabaseE2e();
+  assert.deepEqual(commands, ["supabase:reset", "test-e2e.mjs"]);
+  assert.equal(env.VITE_SUPABASE_URL, "status-url");
+  assert.doesNotMatch(Object.values(env).join(" "), /hosted/);
+  // A database-only stack reports neither keys nor an API.
+  await assert.rejects(
+    runSupabaseE2e({}, "echo DB_URL=status-db"),
+    /does not report its URL and keys/,
+  );
+});
+
+test("supabase:reset and the other commands never run the CLI on stale migrations", async (t) => {
   const folders = migrationFolders(t);
   const status = { DB_URL: "status-db" };
 
@@ -317,14 +418,22 @@ test("supabase:reset and the other commands never run the CLI on stale migration
 
   const { scripts } = JSON.parse(readScript("../package.json"));
   assert.equal(scripts["supabase:reset"], "node scripts/supabase-stack.mjs reset");
-  assert.match(readScript("test-e2e-supabase.mjs"), /const resetArgs = \["supabase:reset"\];/);
 
   fs.rmSync(folders.tracked, { recursive: true });
   for (const action of ["reset", "migrate", "up"]) {
     const refused = runSupabaseStack(action, status, folders);
-    assert.deepEqual([refused.cli, refused.exitCode], [[], 1], action);
+    assert.deepEqual([refused.cli, refused.exitCode], [[], 3], action);
     assert.match(refused.output, /Unable to copy migrations into \S+: \S/);
   }
+  // test:e2e:supabase recycles the stack after other failed resets. Here that would only stop it.
+  const afterReset = async (code) => (await runSupabaseE2e({ "supabase:reset": code })).commands;
+  assert.deepEqual(await afterReset(3), ["supabase:reset"]);
+  assert.deepEqual(await afterReset(1), [
+    "supabase:reset",
+    "supabase:down",
+    "supabase:up",
+    "supabase:reset",
+  ]);
   // run-e2e-dev.mjs has its own function for the same copy.
   const launcher = readScript("run-e2e-dev.mjs");
   const start = launcher.indexOf("function syncSupabaseMigrationsDir()");
