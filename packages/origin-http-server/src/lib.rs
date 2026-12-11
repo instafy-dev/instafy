@@ -1,5 +1,7 @@
 pub mod apply;
 mod apply_idempotency;
+#[cfg(test)]
+mod apply_race_tests;
 mod apply_request;
 pub mod auth;
 pub mod boot_browser;
@@ -15,6 +17,7 @@ pub mod browser_webrtc;
 mod checkout_versions;
 pub mod config;
 pub mod error;
+mod exchange;
 pub mod git;
 pub mod git_tokens;
 pub mod hosted;

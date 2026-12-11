@@ -97,6 +97,23 @@ function artifact(name, changes = {}) {
 function artifacts(...items) { return { total_count: items.length, artifacts: items }; }
 function passed(result) { assert.equal(result.status, 0, result.stderr + result.stdout); }
 
+// The merge queue fast-forwards main to the exact commit its group Build
+// tested, so that Build of the same commit is CI evidence too. On Dec 11 every
+// push Build of fourteen merges in a row was cancelled by the next merge, while
+// the queue's Build of each of those commits had passed.
+const queueBranch = `gh-readonly-queue/main/pr-1338-${"c".repeat(40)}`;
+function queueRun(id, status = "completed", conclusion = "success") {
+  return { ...workflowRun(id, "build.yml", status, conclusion), event: "merge_group", head_branch: queueBranch,
+    head_repository: { full_name: repo } };
+}
+const pushRun = (id, status, conclusion) => workflowRun(id, "build.yml", status, conclusion);
+function ciDecision(...workflowRuns) {
+  const result = run(steps.ci, { [ciPath]: inventory(...workflowRuns) });
+  assert.equal(result.calls.length, 1); assert.equal(result.calls[0].method, "GET");
+  if (result.status !== 0) { assert.equal(result.output, ""); return "refused"; }
+  return result.output === "ready=true\n" ? "ready" : result.output === "ready=false\n" ? "deferred" : result.output;
+}
+
 test("coordinator's real Bash is syntactically valid and contains no polling", () => {
   for (const name of Object.values(steps)) {
     const result = spawnSync("/bin/bash", ["-n"], { input: body(name), encoding: "utf8" });
@@ -127,7 +144,7 @@ for (const change of [{ conclusion: "failure" }, { conclusion: "cancelled" }, { 
     assert.notEqual(result.status, 0); assert.equal(result.output, "");
   });
 }
-test("the Build listing never uses the stale event-filtered index and ignores non-push Builds", () => {
+test("the Build listing never uses the stale event-filtered index and ignores pull-request and manual Builds", () => {
   const result = run(steps.ci, { [ciPath]: inventory(workflowRun(1, "build.yml")) });
   passed(result);
   assert.equal(result.calls.length, 1);
@@ -154,6 +171,62 @@ test("a Build completion is decided by reading that exact Build run, not a listi
   for (const id of ["0", "12a", "-1"]) {
     assert.notEqual(run(steps.ci, { [buildRunPath]: workflowRun(77, "build.yml") }, { BUILD_RUN_ID: id }).status, 0);
   }
+  // Only a push Build's completion starts a pass, so a merge-queue run read by ID is refused.
+  const queued = run(steps.ci, { [buildRunPath]: queueRun(77) }, env);
+  assert.notEqual(queued.status, 0); assert.equal(queued.output, "");
+});
+
+test("the merge queue's passed Build of the exact commit opens publication while its push Build runs, was cancelled or is not listed", () => {
+  for (const workflowRuns of [
+    [pushRun(1, "in_progress"), queueRun(2)],
+    [pushRun(1, "queued"), queueRun(2)],
+    [pushRun(1, "completed", "cancelled"), queueRun(2)],
+    [queueRun(2)],
+    [queueRun(2, "completed", "failure"), queueRun(3)],
+  ]) {
+    const result = run(steps.ci, { [ciPath]: inventory(...workflowRuns) });
+    passed(result); assert.equal(result.output, "ready=true\n", JSON.stringify(workflowRuns));
+    assert.match(result.summary, /merge queue's Public Build of this commit passed/u);
+    assert.equal(result.calls.length, 1);
+  }
+  // Dec 11, 46d5ea956: its push Build cancelled by the next merge, its group Build passed.
+  assert.equal(ciDecision(pushRun(48825407163, "completed", "cancelled"), queueRun(48818974727)), "ready");
+});
+test("the push Build still decides once it has finished: passed opens publication, failed refuses it", () => {
+  for (const conclusion of ["failure", "timed_out", "startup_failure", "skipped", "action_required", "neutral", "stale"]) {
+    assert.equal(ciDecision(pushRun(1, "completed", conclusion), queueRun(2)), "refused", conclusion);
+  }
+  assert.equal(ciDecision(pushRun(1, "completed", "success"), queueRun(2, "completed", "failure")), "ready");
+  const result = run(steps.ci, { [ciPath]: inventory(pushRun(1, "completed", "success"), queueRun(2)) });
+  passed(result); assert.equal(result.output, "ready=true\n"); assert.equal(result.summary, "");
+});
+test("without a passed merge-queue Build, publication waits for the push Build or refuses as before", () => {
+  for (const [expected, workflowRuns] of [
+    ["deferred", [pushRun(1, "in_progress"), queueRun(2, "in_progress")]],
+    ["deferred", [pushRun(1, "in_progress"), queueRun(2, "completed", "failure")]],
+    ["deferred", [queueRun(2, "in_progress")]],
+    // Main's push Build of the commit is not listed yet and will decide.
+    ["deferred", [queueRun(2, "completed", "failure")]],
+    ["deferred", [pushRun(1, "completed", "cancelled"), queueRun(2, "queued")]],
+    ["refused", [pushRun(1, "completed", "cancelled"), queueRun(2, "completed", "failure")]],
+    ["refused", [pushRun(1, "completed", "cancelled"), queueRun(2, "completed", "cancelled")]],
+  ]) assert.equal(ciDecision(...workflowRuns), expected, JSON.stringify(workflowRuns));
+  assert.match(run(steps.ci, { [ciPath]: inventory(queueRun(2, "in_progress")) }).summary, /deferred/u);
+});
+test("a merge-queue Build counts only from main's queue branch of this repository, for the exact commit", () => {
+  for (const change of [
+    { head_branch: "main" }, { head_branch: null }, { head_branch: `gh-readonly-queue/release/pr-1338-${"c".repeat(40)}` },
+    { head_branch: `gh-readonly-queue/main/pr-0-${"c".repeat(40)}` }, { head_branch: "gh-readonly-queue/main/pr-1338" },
+    { head_branch: `gh-readonly-queue/main/pr-1338-${"c".repeat(39)}` }, { head_branch: `gh-readonly-queue/main/pr-1338-${"C".repeat(40)}` },
+    { head_branch: `gh-readonly-queue/main/pr-1338-${"c".repeat(40)}/x` }, { head_branch: `x/gh-readonly-queue/main/pr-1338-${"c".repeat(40)}` },
+    { head_repository: { full_name: "attacker/instafy" } }, { head_repository: null },
+    { repository: { full_name: "attacker/instafy" } }, { path: ".github/workflows/other.yml" },
+    { head_sha: "b".repeat(40) }, { status: "unknown" },
+  ]) {
+    assert.equal(ciDecision(pushRun(1, "in_progress"), { ...queueRun(2), ...change }), "refused", JSON.stringify(change));
+  }
+  // A push Build never ran on a queue branch.
+  assert.equal(ciDecision({ ...pushRun(1, "completed", "success"), head_branch: queueBranch }), "refused");
 });
 test("a Build completion for a commit main has moved past yields without error", () => {
   const moved = run(steps.source, {}, {
