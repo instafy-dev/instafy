@@ -85,6 +85,15 @@ export function isOneTimeScheduleOver(automation: ControllerAutomation, now = Da
 }
 
 /**
+ * Whether the run of a one-time schedule is still to come. The schedule ends with its first run, so
+ * Run now takes the place of the planned one.
+ */
+export function isOneTimeRunAhead(automation: ControllerAutomation, now = Date.now()): boolean {
+  return automation.scheduleKind === "once" && automation.status === "active" &&
+    automation.nextRunAt !== null && Date.parse(automation.nextRunAt) > now;
+}
+
+/**
  * Whether a run is being started. The controller locks the automation for it and unlocks it once
  * the run has started or could not, which takes a minute when a machine has to start first.
  */
