@@ -76,6 +76,8 @@ interface StudioDialogModalProps extends ModalOverlayProps {
   dialogRef?: Ref<HTMLElement>;
   dialogAriaLabel?: string;
   dialogAriaLabelledBy?: string;
+  /** What is read with the name as the dialog opens, for text the first focus would pass over. */
+  dialogAriaDescribedBy?: string;
 }
 
 // Open Studio dialogs, innermost last: only the top one answers a key.
@@ -141,6 +143,7 @@ export function StudioDialogModal({
   dialogRef,
   dialogAriaLabel,
   dialogAriaLabelledBy,
+  dialogAriaDescribedBy,
   ...props
 }: StudioDialogModalProps) {
   const immersive = useStudioMediaImmersive(layout === "media");
@@ -202,6 +205,7 @@ export function StudioDialogModal({
           style={layout === "media" ? MEDIA_SAFE_AREA_STYLE : undefined}
           aria-label={normalizedDialogLabel}
           aria-labelledby={normalizedDialogLabelledBy}
+          aria-describedby={dialogAriaDescribedBy}
         >
           <StudioModalNativeOcclusion enabled={occludesNativeSurface} />
           <StudioDialogGutterContext.Provider value={gutter}>{children}</StudioDialogGutterContext.Provider>

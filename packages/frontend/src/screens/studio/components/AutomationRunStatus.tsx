@@ -1,49 +1,72 @@
 import { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Text } from "../../../components/Text";
-import { useRuntimeState } from "../../../runtime/RuntimeStateProvider";
+import { useOptionalRuntimeState } from "../../../runtime/RuntimeStateProvider";
 import { controllerClient, type ControllerAutomation } from "../../../sdk/instafy";
 import type { RunRecord } from "../../../types";
 import { getAutomationLatestRun, getAutomationRunPresentation } from "./automationRunPresentation";
 
-type RunHistory = { status: "loading" | "available" | "denied" | "unavailable"; runs: RunRecord[] };
-const AutomationRunHistoryContext = createContext<RunHistory>({ status: "unavailable", runs: [] });
+type RunHistory = {
+  status: "loading" | "available" | "denied" | "unavailable";
+  runs: RunRecord[];
+  /** The last read brought none. These are from the one before. */
+  outdated?: boolean;
+};
+const NO_HISTORY: RunHistory = { status: "unavailable", runs: [] };
+const NO_LIVE_RUNS: Record<string, RunRecord> = {};
+const AutomationRunHistoryContext = createContext<RunHistory & { reading: boolean; upToDate: boolean }>({
+  ...NO_HISTORY, reading: false, upToDate: false,
+});
 export const AUTOMATION_RECENT_RUN_LIMIT = 100;
 
-type RunHistoryProps = {
+export function automationRunHistoryKey(userId: string | null, projectId: string | null) {
+  return ["automation-recent-runs", userId, projectId] as const;
+}
+
+export function AutomationRunHistoryProvider({ projectId, userId, automations, children }: {
   projectId: string | null;
   userId: string | null;
   automations: ControllerAutomation[];
   children: ReactNode;
-};
-
-export function AutomationRunHistoryProvider(props: RunHistoryProps) {
-  if (!props.projectId || !props.userId || !props.automations.some((automation) => automation.lastRunAt && automation.conversationId && !automation.lastError)) {
-    return props.children;
-  }
-  return <LoadedAutomationRunHistory {...props} projectId={props.projectId} userId={props.userId} />;
-}
-
-function LoadedAutomationRunHistory({ projectId, userId, automations, children }: RunHistoryProps & { projectId: string; userId: string }) {
-  const { runs } = useRuntimeState();
+}) {
+  const runs = useOptionalRuntimeState()?.runs ?? NO_LIVE_RUNS;
   const refreshedRunIds = useRef(new Set<string>());
+  // Nothing has run before the first launch. The rows below stay mounted when
+  // it has: the list reads itself again, and a person may be in a row's menu.
+  const launches = automations
+    .flatMap(({ conversationId, lastRunAt }) => conversationId && lastRunAt ? [lastRunAt] : [])
+    .join();
+  const hasRun = launches !== "";
   const history = useQuery({
-    queryKey: ["automation-recent-runs", userId, projectId],
+    queryKey: automationRunHistoryKey(userId, projectId),
+    enabled: Boolean(projectId && userId && hasRun),
     staleTime: 30_000,
+    refetchOnWindowFocus: true,
     retry: false,
-    queryFn: async ({ signal }): Promise<RunHistory> => {
-      const result = await controllerClient.runs.fetch({ projectId, limit: AUTOMATION_RECENT_RUN_LIMIT });
+    queryFn: async ({ client, queryKey, signal }): Promise<RunHistory> => {
+      const result = await controllerClient.runs.fetch({ projectId: projectId!, limit: AUTOMATION_RECENT_RUN_LIMIT });
       // The existing client does not accept AbortSignal; discarded scopes must
       // still never publish their eventual response into this component.
       if (signal.aborted) throw new DOMException("Run history query canceled", "AbortError");
       if (result.unauthorized || result.forbidden || result.notFound) return { status: "denied", runs: [] };
+      if (result.runs.length > 0) return { status: "available", runs: result.runs };
       // This client also returns an empty list for transport failures. Neither
-      // that response nor a bounded recent page proves an automation never ran.
-      return { status: result.runs.length ? "available" : "unavailable", runs: result.runs };
+      // that response nor a bounded recent page proves an automation never ran,
+      // and it doesn't take back the runs an earlier read was allowed to see.
+      const before = client.getQueryData<RunHistory>(queryKey);
+      return before?.status === "available" ? { ...before, outdated: true } : NO_HISTORY;
     },
   });
   const snapshot = history.data;
   const { refetch } = history;
+  // A launch that the list brings later has a run these were read too early
+  // for. It shows up without a live event too.
+  const readLaunches = useRef(launches);
+  useEffect(() => {
+    if (!hasRun || readLaunches.current === launches) return;
+    readLaunches.current = launches;
+    void refetch({ cancelRefetch: false });
+  }, [hasRun, launches, refetch]);
   useEffect(() => {
     if (!snapshot || snapshot.status === "denied" || history.isFetching || history.isError) return;
     const authorizedIds = new Set(snapshot.runs.map((run) => run.id));
@@ -59,8 +82,8 @@ function LoadedAutomationRunHistory({ projectId, userId, automations, children }
   }, [automations, history.isError, history.isFetching, refetch, runs, snapshot]);
 
   const value = useMemo<RunHistory>(() => {
-    if (history.isError) return { status: "unavailable", runs: [] };
-    if (!snapshot) return { status: "loading", runs: [] };
+    if (!hasRun) return NO_HISTORY;
+    if (!snapshot) return history.isError ? NO_HISTORY : { status: "loading", runs: [] };
     if (snapshot.status !== "available") return snapshot;
     return {
       status: "available",
@@ -72,8 +95,19 @@ function LoadedAutomationRunHistory({ projectId, userId, automations, children }
         return Date.parse(live.updatedAt ?? "") >= Date.parse(record.updatedAt ?? "") ? live : record;
       }),
     };
-  }, [history.isError, projectId, runs, snapshot]);
-  return <AutomationRunHistoryContext.Provider value={value}>{children}</AutomationRunHistoryContext.Provider>;
+  }, [hasRun, history.isError, projectId, runs, snapshot]);
+  const reading = history.isFetching;
+  const upToDate = !reading && !history.isError && snapshot?.status === "available" && !snapshot.outdated;
+  const context = useMemo(() => ({ ...value, reading, upToDate }), [reading, upToDate, value]);
+  return <AutomationRunHistoryContext.Provider value={context}>{children}</AutomationRunHistoryContext.Provider>;
+}
+
+/**
+ * The recent runs this account may see, as far as they are loaded, whether they are being read, and
+ * whether the last read brought them. Without that, a run can be at work that isn't among them.
+ */
+export function useAutomationRuns(): { runs: RunRecord[]; reading: boolean; upToDate: boolean } {
+  return useContext(AutomationRunHistoryContext);
 }
 
 export function AutomationRunStatus({ automation }: { automation: ControllerAutomation }) {

@@ -139,6 +139,25 @@ describe("settings loading states", () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("Couldn't refresh automations. Try again.");
   });
 
+  it("doesn't call the list empty while it asks again after access was taken away", async () => {
+    mocks.listAutomations.mockResolvedValueOnce([automation("a")]);
+    await render(<AutomationsPanel />);
+    await settle();
+    queryClient.setDefaultOptions({ queries: { retry: 1, retryDelay: 0 } });
+    const again = deferred<ControllerAutomation[]>();
+    const denied = new ControllerApiError({ status: 403, message: "Access revoked", code: null, details: null });
+    mocks.listAutomations.mockRejectedValueOnce(denied).mockReturnValueOnce(again.promise);
+    await render(<AutomationsPanel key="again" />);
+    await settle();
+    expect(mocks.listAutomations).toHaveBeenCalledTimes(3);
+    expect(container.textContent).not.toContain("Automation a");
+    expect(container.textContent).not.toContain("No automations yet");
+    await act(async () => again.reject(denied));
+    await settle();
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe("You no longer have access to these automations.");
+    expect(container.textContent).not.toContain("No automations yet");
+  });
+
   it("ignores an old project's late automation response and closes its draft", async () => {
     const old = deferred<ControllerAutomation[]>();
     mocks.listAutomations.mockReturnValueOnce(old.promise).mockResolvedValueOnce([automation("b")]);
