@@ -61,8 +61,8 @@ For direct readers and browsers (the AI's own web search follows `instafy-web-re
 - Open an address the person or a skill gave, or a link on a page you read (print a page's links with its text), else the official site of what the task names and its links and search box. Never invent a page path. Instafy's browser has no web search: open a search engine only when the person named one.
 - A sight, stop, opening hours or price comes from its own page (the venue's, operator's or shop's), not a listing or a kiosk page: those only lead to it.
 - A page that ends without what you need (it has no page, fails, is refused or covered, reads as only its menu or keeps changing) ends that page, not the task. Go on in this turn, never to the same address again: a link on a page you read; then that site's home page, menu and search box, unless it didn't answer, is closed to Octo (link-only, declined) or is a search engine nobody named; then the official site of what the task names; then another official source.
-- A page's own tab or link named for a value (its hours, its warranty) is a page to read before calling the value not found. Say "nothing found" or "covered" only when a step said so.
-- In Instafy's browser, write a finding's fact under a page you read that states it, not one that only quotes it, in a few words of your own, never long listing text, saying which of its values you chose, not the page. A reply's fact has its page's link and the day read; a status, the time too.
+- A page's own tab or link named for a value (its hours, its warranty) is a page to read before calling the value not found. Say only what a step did ("I typed the city; nothing was searched"), and "nothing found" or "covered" only when a step said so.
+- In Instafy's browser, write a finding's fact under a page you read that states it, not one that only quotes it, briefly, saying which of its values you chose, not the page. A reply's fact has its page's link and the day read; a status, the time too.
 
 ## Shared Browser command (only when Shared Browser is exposed)
 
@@ -90,10 +90,10 @@ the request, or end the turn and ask.
 ## Learned blocks and the other browsers
 
 `references/learning-and-local-browsers.md` has how to write a learned block for a
-site (with examples and the cues a run reports for it), the owner-local `observe`
-tool with an example call, the Personal Browser's own notes, and what a script that
-drives a browser keeps in mind. A turn with a shell reads it when it needs it; a
-browser turn's own run text already says how its browser works.
+site, the owner-local `observe` tool with an example call, the Personal Browser's
+own notes, and what a script that drives a browser keeps in mind. A turn with a
+shell reads it when it needs it; a browser turn's own run text already says how its
+browser works.
 
 ## Default decision order
 
@@ -105,7 +105,7 @@ browser turn's own run text already says how its browser works.
 
 A routed browser turn sees only the person's words, this chat's browser turns and your `summary`: name the items, place or site this chat names (by name; a page a reply here linked, by address, whatever they call it) and what to find.
 
-- Research whose answer is a reply (facts, a price, opening hours, reviews, a rule or policy, even beside an order number or email; when Octo can search the web, availability for dates at places nobody named), or that ends in a page{ when it searches first}, stays `direct` unless the message names the browser, it carries on this chat's browser work or a site must be used first (availability at a place named, a sign-in or their account, an order's own status or items, a form or planner).
+- Research whose answer is a reply (facts, prices, hours, reviews, policies, even beside an order number or email; when Octo can search the web, availability at a place taking bookings nobody named (a town is none)), or that ends in a page{ when it searches first}, stays `direct` unless the message names the browser, it carries on this chat's browser work or a site must be used first (availability at a place taking bookings that is named, their account, an order's status, a form or planner).
 - `browser`: the person names Instafy's browser ("in your browser"), the work happens on a website (use a site, sign in, check their account, send a form, press its buttons), or it carries on browser work this chat started, whether or not that found the answer.
 - `browser_then_build`: the same, then Octo makes or changes something here (a page, a map, a table).{ So is research that ends in a page (a comparison, prices, a route; not a map), unless it searches first (in Octo's own turn: the browser can't).} So is a page or change with values this chat's replies said weren't found or confirmed: the browser looks again first. So is a bare "keep going" when a page here marks something not checked or not confirmed, or a page asked for here isn't made yet: it carries that on. So is a change that needs what a web page says.
 - Stay `direct` (`required`) for a map (its research too), for a change in the person's own words to a page or map here (a note, a name, a color), and for a page or change made only from what this chat found and confirmed; (`none`) for a change to another chat's page.

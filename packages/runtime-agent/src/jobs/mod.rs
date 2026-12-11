@@ -186,9 +186,9 @@ const BROWSER_SKILL_ROUTING_MAX_CHARS: usize = 2_273;
 /// (`job_proxy_auth`), which the routing step itself never does. It comes above the section, so
 /// the section is read knowing it: after the section, it still let news put on a page go to the
 /// browser first (a local test, Nov 20). Only the fact: the section says
-/// what it changes (availability for dates at places nobody named, answered in a reply, stays
-/// with Octo, which searches first, as other research answered in a reply does, unless a site
-/// must be used first). It also says that Instafy's browser can't search: told only that research
+/// what it changes (availability at a place taking bookings nobody named, answered in a reply,
+/// stays with Octo, which searches first, as other research answered in a reply does, unless a
+/// site must be used first). It also says that Instafy's browser can't search: told only that research
 /// searches first, the routing step read that as research done first, in the browser, and sent
 /// news, a comparison and a page of places, and trips and events on a map, to the browser before
 /// the building turn that could search (a local test, Nov 20). Without it, which is every turn

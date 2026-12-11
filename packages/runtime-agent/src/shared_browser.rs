@@ -4589,7 +4589,9 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
         ),
         Tool::new(
             Cow::Borrowed("status"),
-            Cow::Borrowed("Read Shared Browser readiness and current page identity."),
+            Cow::Borrowed(
+                "Read Shared Browser readiness and current page identity, and whether the page has loaded.",
+            ),
             schema(json!({ "type": "object", "properties": {}, "additionalProperties": false })),
         ),
         Tool::new(
