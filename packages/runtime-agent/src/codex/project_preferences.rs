@@ -196,7 +196,9 @@ mod tests {
 
     #[test]
     fn registry_only_adds_preferences_for_an_explicit_project_scope() {
-        use super::super::{RunInstructions, TurnStartTokenUsage, codex_extension_registry};
+        use super::super::{
+            RunInstructions, TurnStartTokenUsage, codex_extension_registry, test_whole_reads,
+        };
         use crate::required_execution::RequiredExecutionGate;
 
         let usage = TurnStartTokenUsage::default();
@@ -207,9 +209,17 @@ mod tests {
         );
         // The run's own instructions are always there; preferences only with a project.
         assert_eq!(
-            codex_extension_registry(&usage, &gate, &run, None, auth.clone(), None)
-                .context_contributors()
-                .len(),
+            codex_extension_registry(
+                &usage,
+                &gate,
+                &run,
+                None,
+                auth.clone(),
+                None,
+                test_whole_reads()
+            )
+            .context_contributors()
+            .len(),
             1
         );
         let workspace = tempfile::tempdir().unwrap();
@@ -221,6 +231,7 @@ mod tests {
                 Some((Uuid::new_v4(), workspace.path())),
                 auth,
                 None,
+                test_whole_reads(),
             )
             .context_contributors()
             .len(),

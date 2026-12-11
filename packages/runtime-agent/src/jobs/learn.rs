@@ -954,6 +954,10 @@ const LEGACY_SKILL_READING_SHA256: &[&str] = &[
     // skills in one command under an output cap below their size, and the reads came back cut in
     // their middle, without the rules past the cut (local tests, Nov 23).
     "7cf60853350e52eee03ec478a9f0111220c9ab125019036a2326ba472999e8ca", // v2
+    // From before the runtime gave a command that prints a skill a cap no lower than the most one
+    // output carries (`whole_reads`): the rule asked the turn for no cap below the skill's size,
+    // and turns still set caps of 800 to 3,000 tokens on such commands.
+    "ed801f90d5b95d49725674b614c23530483202c7aca5c3b14d82a2040f169a38", // v3
 ];
 const LEARNED_INDEX_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -3951,6 +3955,8 @@ mod tests {
     /// the reads came back cut in their middle: a page went out without the page skill's reply
     /// rules past the cut, who can open it among them (local tests, Nov 23). The skill-reading
     /// rules, in every turn's context, say to read each skill a turn picks on its own and whole.
+    /// The cap is the runtime's to raise (`whole_reads`), so the rules no longer ask the turn for
+    /// it: turns set caps below a skill's size with that line in their context too.
     #[test]
     fn a_turn_reads_each_skill_it_picks_on_its_own_and_whole() {
         let flat = SKILL_READING_TEMPLATE
@@ -3958,8 +3964,9 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         assert!(flat.contains(
-            "- **Whole reads**: Read each skill you pick on its own and whole: one SKILL.md per command, with no output cap below its size; a read cut in its middle misses its rules."
+            "- **Whole reads**: Read each skill you pick on its own and whole: one SKILL.md per command; a read cut in its middle misses its rules."
         ));
+        assert!(!flat.contains("output cap"));
         assert!(SKILL_READING_TEMPLATE.contains("always_include: true"));
         assert!(SKILL_READING_TEMPLATE.len() <= super::super::PROJECT_MEMORY_MAX_FILE_BYTES);
     }

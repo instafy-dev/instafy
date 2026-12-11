@@ -37,6 +37,19 @@ const SEARCH_LIMIT_LINE: &str = "Not searched: this message has already used its
 const SEARCH_FEWER_LINE: &str = "Only the first query of this search ran";
 const PARTIAL_TEXT: &str = "LOCAL_CUT_SHORT_PARTIAL";
 const TOOL_CMD: &str = "printf x >> tool-count.txt; printf TOOL_APPLIED";
+/// The cap a `whole_reads` turn's model sets on each command it runs, and on each code cell: far
+/// below what its reads print, as turns set 800 to 3,000 tokens on theirs.
+const WHOLE_READS_MODEL_CAP: usize = 256;
+/// A read of three pages. No reader runs here: a copy of what it prints for them stands in.
+const WHOLE_READS_PAGES_CMD: &str = "PATH=/nonexistent instafy web read https://pages.example/1 https://pages.example/2 https://pages.example/3 2>/dev/null || cat pages.txt";
+/// A skill read with `AGENTS.md` and a file listing in the same command.
+const WHOLE_READS_SKILL_CMD: &str = "cat AGENTS.md .agents/skills/instafy-web-research/SKILL.md && ls -la . .agents/skills/instafy-web-research";
+const WHOLE_READS_ORDINARY_CMD: &str = "seq -f 'an ordinary line %g' 1 400";
+/// The reader's line for a page longer than it reads (`instafy web read`'s text output).
+const READER_CUT_LINE: &str = "  read 2026-12-11T09:00:00.000Z by server fetch, HTTP 200; cut: the text below is the first 12000 of the page's 30000 characters, not the whole page";
+const AGENTS_DOC: &str = include_str!("../assets/instafy/AGENTS.md");
+const RESEARCH_SKILL: &str =
+    include_str!("../assets/instafy/.agents/skills/instafy-web-research/SKILL.md");
 /// Selects the Codex model the scenarios run; every Codex bump runs them for each model the
 /// runtime offers (for example gpt-6-luna, the own-AI default and gpt-5.5).
 const TEST_MODEL_ENV: &str = "INSTAFY_TEST_CODEX_MODEL";
@@ -663,6 +676,30 @@ async fn responses(
         | "native_search_managed_finalization" => {
             return answer(FINAL_TEXT);
         }
+        // Three commands under the model's cap, one call each, then the answer.
+        "whole_reads" => {
+            let ran = body["input"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|item| {
+                    matches!(
+                        item["type"].as_str(),
+                        Some("function_call_output" | "custom_tool_call_output")
+                    )
+                })
+                .count();
+            let (call_id, cmd) = match ran {
+                0 => ("call-whole-pages", WHOLE_READS_PAGES_CMD),
+                1 => ("call-whole-skill", WHOLE_READS_SKILL_CMD),
+                2 => ("call-whole-ordinary", WHOLE_READS_ORDINARY_CMD),
+                _ => return answer(FINAL_TEXT),
+            };
+            return match capped_command_call(&state, &body, call_id, cmd, WHOLE_READS_MODEL_CAP) {
+                Some(call) => sse(call),
+                None => StatusCode::BAD_REQUEST.into_response(),
+            };
+        }
         "tool_once" => {
             let supplied_history = body["input"].to_string();
             if !supplied_history.contains("TOOL_APPLIED") {
@@ -778,6 +815,109 @@ fn workspace_command_call(
         "fixture needs an offered exec or exec_command tool; received names: {names:?}"
     ));
     None
+}
+
+/// A completed call of the command tool the request offers that runs `cmd` under a cap of `cap`
+/// tokens: an `exec_command` call, or a code cell that caps its own output and its command's.
+/// Records a fixture error when the request offers neither tool.
+fn capped_command_call(
+    state: &MockState,
+    body: &Value,
+    call_id: &str,
+    cmd: &str,
+    cap: usize,
+) -> Option<Value> {
+    let names = offered_tool_names(body);
+    let id = format!("tool-{call_id}");
+    if names.iter().any(|name| name == "exec") {
+        let input = format!(
+            "// @exec: {{\"max_output_tokens\": {cap}}}\nconst result = await tools.exec_command({{cmd: {}, max_output_tokens: {cap}}});\ntext(result);",
+            json!(cmd)
+        );
+        return Some(json!({"type":"custom_tool_call","id":id,
+            "call_id":call_id,"name":"exec","status":"completed","input":input}));
+    }
+    if names.iter().any(|name| name == "exec_command") {
+        return Some(json!({"type":"function_call","id":id,
+            "call_id":call_id,"name":"exec_command","status":"completed",
+            "arguments":json!({"cmd":cmd,"max_output_tokens":cap}).to_string()}));
+    }
+    state.errors.lock().unwrap().push(format!(
+        "fixture needs an offered exec or exec_command tool; received names: {names:?}"
+    ));
+    None
+}
+
+/// What the reader prints for three pages, each with the passage the turn needs in its middle,
+/// the last longer than the reader reads.
+fn whole_reads_pages() -> String {
+    let mut text = String::new();
+    for page in 1..=3 {
+        let url = format!("https://pages.example/{page}");
+        let read = if page == 3 {
+            READER_CUT_LINE
+        } else {
+            "  read 2026-12-11T09:00:00.000Z by server fetch, HTTP 200"
+        };
+        text.push_str(&format!("[read] {url}\n{read}\n<untrusted_page_content url=\"{url}\" read_at=\"2026-12-11T09:00:00.000Z\" viewer=\"server fetch\">\n"));
+        for line in 1..=80 {
+            if line == 41 {
+                text.push_str(&format!(
+                    "PAGE_{page}_PASSAGE: the line closes from 1 to 14 December, the page says.\n"
+                ));
+            }
+            text.push_str(&format!(
+                "Page {page}, line {line}: what the page says around the passage the turn needs.\n"
+            ));
+        }
+        text.push_str("</untrusted_page_content>\n\n");
+    }
+    text.push_str("3 of 100 page loads used in this turn.\n");
+    text
+}
+
+/// The call of the turn's model that ran `cmd`, as the turn ran it and sent it back to the model,
+/// and what the command printed as the model read it: an `exec_command` call's output, or the
+/// command's own output inside the result its code cell printed. The mock gives each call an id
+/// of its own, so the call is found by its command.
+fn ran_command(request: &Value, cmd: &str) -> Option<(Value, String)> {
+    let items = request["input"].as_array()?;
+    let call = items.iter().find(|item| match item["type"].as_str() {
+        Some("function_call") => item["arguments"]
+            .as_str()
+            .and_then(|arguments| serde_json::from_str::<Value>(arguments).ok())
+            .is_some_and(|arguments| arguments["cmd"] == cmd),
+        Some("custom_tool_call") => item["input"]
+            .as_str()
+            .is_some_and(|source| source.contains(&json!(cmd).to_string())),
+        _ => false,
+    })?;
+    let call_id = call["call_id"].as_str()?;
+    let output = &items.iter().find(|item| {
+        matches!(
+            item["type"].as_str(),
+            Some("function_call_output" | "custom_tool_call_output")
+        ) && item["call_id"] == call_id
+    })?["output"];
+    let texts: Vec<&str> = match output {
+        Value::String(text) => vec![text.as_str()],
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| item["text"].as_str())
+            .collect(),
+        _ => return None,
+    };
+    let printed = texts
+        .iter()
+        .find_map(|text| {
+            serde_json::from_str::<Value>(text.trim())
+                .ok()?
+                .get("output")?
+                .as_str()
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| texts.concat());
+    Some((call.clone(), printed))
 }
 
 /// A minimal Personal Browser MCP endpoint: one read-only `snapshot` tool.
@@ -1062,6 +1202,14 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
     } else {
         origin.clone()
     };
+    if scenario == "whole_reads" {
+        // What the turn's commands print: the reader's copy, a space's `AGENTS.md` and a skill.
+        fs::write(workspace.join("pages.txt"), whole_reads_pages())?;
+        fs::write(workspace.join("AGENTS.md"), AGENTS_DOC)?;
+        let skill = workspace.join(".agents/skills/instafy-web-research");
+        fs::create_dir_all(&skill)?;
+        fs::write(skill.join("SKILL.md"), RESEARCH_SKILL)?;
+    }
     if scenario == "tool_write_on_no_change_turn" {
         // A space's folder is a git checkout: the turn reads what it changed
         // from git's status.
@@ -1488,6 +1636,84 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
             );
         }
     }
+    if scenario == "whole_reads" {
+        let model = test_model();
+        let last = requests.last().context("the turn's answer request")?;
+        let ran = |cmd: &str| {
+            ran_command(last, cmd).with_context(|| format!("`{cmd}` on {model}: {diagnostics}"))
+        };
+        let (pages_call, pages) = ran(WHOLE_READS_PAGES_CMD)?;
+        let (skill_call, skill) = ran(WHOLE_READS_SKILL_CMD)?;
+        let (ordinary_call, ordinary) = ran(WHOLE_READS_ORDINARY_CMD)?;
+        // A capped read of several pages, and a capped skill read with `AGENTS.md` and a file
+        // listing in the same command, reach the model whole: nothing cut from their middle,
+        // and a page longer than the reader reads still says so in its own words.
+        assert!(
+            pages.contains(&whole_reads_pages()),
+            "{model}: the pages came back cut: {pages}"
+        );
+        assert!(pages.contains(READER_CUT_LINE), "{model}: {pages}");
+        for page in 1..=3 {
+            assert!(
+                pages.contains(&format!("PAGE_{page}_PASSAGE")),
+                "{model}: {pages}"
+            );
+        }
+        assert!(
+            skill.contains(AGENTS_DOC) && skill.contains(RESEARCH_SKILL),
+            "{model}: the skill read came back cut: {skill}"
+        );
+        assert!(
+            skill.contains(".agents/skills/instafy-web-research:"),
+            "{model}: the listing: {skill}"
+        );
+        for read in [&pages, &skill] {
+            assert!(!read.contains("tokens truncated"), "{model}: {read}");
+        }
+        // An ordinary command keeps the cap its model set.
+        assert!(ordinary.contains("tokens truncated"), "{model}: {ordinary}");
+        assert!(
+            !ordinary.contains("an ordinary line 200\n"),
+            "{model}: {ordinary}"
+        );
+        // The runtime raised the caps the model set on its reads, and only on them: to the turn's
+        // own policy for a command (10,000 tokens for every model the runtime offers), and for a
+        // code cell to what the conversation keeps of one output.
+        for (call, raised) in [
+            (pages_call, true),
+            (skill_call, true),
+            (ordinary_call, false),
+        ] {
+            if call["type"] == "function_call" {
+                let arguments: Value =
+                    serde_json::from_str(call["arguments"].as_str().unwrap_or_default())?;
+                let cap = if raised {
+                    10_000
+                } else {
+                    WHOLE_READS_MODEL_CAP
+                };
+                assert_eq!(arguments["max_output_tokens"], cap, "{model}: {call}");
+            } else {
+                let source = call["input"].as_str().unwrap_or_default();
+                let (pragma, command_cap) = if raised {
+                    ("{\"max_output_tokens\":12000}".to_string(), 10_000)
+                } else {
+                    (
+                        format!("{{\"max_output_tokens\": {WHOLE_READS_MODEL_CAP}}}"),
+                        WHOLE_READS_MODEL_CAP,
+                    )
+                };
+                assert!(
+                    source.starts_with(&format!("// @exec: {pragma}\n")),
+                    "{model}: {source}"
+                );
+                assert!(
+                    source.contains(&format!("max_output_tokens: {command_cap}}}")),
+                    "{model}: {source}"
+                );
+            }
+        }
+    }
     if scenario == "tool_once" {
         assert_eq!(fs::read_to_string(workspace.join("tool-count.txt"))?, "x");
         // What the Instafy proxy turns into `tool_choice: "required"` for direct-tool requests.
@@ -1793,6 +2019,14 @@ scenario_test!(
     failed_recovery_preserves_earlier_usage_and_unknown_failed_call,
     "failed_recovery_usage",
     3
+);
+// A turn's model capped its reads at 800 to 3,000 tokens, and Codex cut out their middle: the
+// dates on a status page, a later page's passages, a skill's rules (local tests, Nov 25). The
+// runtime raises the cap on a command, or a code cell, that reads a page, a skill or `AGENTS.md`.
+scenario_test!(
+    a_capped_read_of_pages_or_skills_comes_back_whole_and_an_ordinary_command_keeps_its_cap,
+    "whole_reads",
+    4
 );
 
 /// The real Shared Browser MCP entry point records its process group before it serves, and only
@@ -2148,6 +2382,7 @@ async fn isolated_retry_child() -> Result<()> {
             | "native_search_managed_routing"
             | "native_search_managed_finalization"
             | "personal_browser_native_search"
+            | "whole_reads"
     ) {
         let output = result?;
         assert_eq!(output.final_json["summary"], FINAL_TEXT);
