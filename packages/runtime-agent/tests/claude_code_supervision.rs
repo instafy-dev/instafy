@@ -1553,6 +1553,16 @@ async fn sign_in_and_plan_limit_failures_are_classified() {
         signed_out.outcome
     );
 
+    // A subscription Claude Code cannot use, as one whose payment is past due (11.24, D60).
+    let unusable = run.turn("subscription-unusable").await;
+    let failure = unusable.failed_with(FailureCode::SubscriptionUnusable);
+    assert!(
+        failure
+            .message
+            .starts_with("Claude Code can't use your Claude subscription"),
+        "{failure:?}"
+    );
+
     let limited = run.turn("plan-limit").await;
     let failure = limited.failed_with(FailureCode::PlanLimit);
     assert_eq!(failure.resets_at, Some(1_763_060_400));
