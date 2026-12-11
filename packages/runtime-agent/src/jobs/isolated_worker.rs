@@ -240,7 +240,8 @@ impl JobProcessor {
         // Every post-model failure retains usage. A conflict never triggers a new model call.
         let publication: Result<JobExecution> = async {
             ensure_worker_running(&cancel)?;
-            let outcome = extract_codex_outcome(&output.final_json)?;
+            let mut outcome = extract_codex_outcome(&output.final_json)?;
+            choice_question::say_in_words_where_not_offered(job, &mut outcome);
             anyhow::ensure!(
                 classify_internal_codex_fallback_summary(&outcome.summary).is_none(),
                 "isolated worker did not produce a completed final response"

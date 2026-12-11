@@ -1,0 +1,446 @@
+{
+  "_comment": "A question with buttons, pinned once. runtime-contracts (choice_question.rs) checks every list here; Studio's copy (packages/frontend/src/screens/studio/components/choiceQuestion.ts) is tested against the same file. written: the AI's own words, the text they become, and the structured copy, which is null where the question stays text. refusedCopies: copies nobody may make buttons of. replies: a reply's text, and what it says before the question, which is null where the text and the copy differ and no button is shown.",
+  "written": [
+    {
+      "name": "the automations question",
+      "action": {
+        "type": "request_choice",
+        "question": "The fastest repeat is every hour. What would you like?",
+        "options": [
+          { "label": "Every hour", "recommended": true },
+          { "label": "Just once, now", "recommended": null },
+          { "label": "Don't set it up", "recommended": null }
+        ]
+      },
+      "text": "The fastest repeat is every hour. What would you like?\n\n1. Every hour (recommended)\n2. Just once, now\n3. Don't set it up",
+      "copy": {
+        "question": "The fastest repeat is every hour. What would you like?",
+        "options": [
+          { "label": "Every hour", "recommended": true },
+          { "label": "Just once, now" },
+          { "label": "Don't set it up" }
+        ]
+      }
+    },
+    {
+      "name": "nothing recommended",
+      "action": {
+        "question": "Which one?",
+        "options": [{ "label": "The blue one" }, { "label": "The green one", "recommended": false }]
+      },
+      "text": "Which one?\n\n1. The blue one\n2. The green one",
+      "copy": {
+        "question": "Which one?",
+        "options": [{ "label": "The blue one" }, { "label": "The green one" }]
+      }
+    },
+    {
+      "name": "the mark written into a label",
+      "action": {
+        "question": "What would you like?",
+        "options": [{ "label": "Every hour (Recommended)" }, { "label": "Just once, now" }]
+      },
+      "text": "What would you like?\n\n1. Every hour (recommended)\n2. Just once, now",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "Every hour", "recommended": true }, { "label": "Just once, now" }]
+      }
+    },
+    {
+      "name": "two recommended options, so none is",
+      "action": {
+        "question": "What would you like?",
+        "options": [
+          { "label": "Every hour", "recommended": true },
+          { "label": "Every day", "recommended": true }
+        ]
+      },
+      "text": "What would you like?\n\n1. Every hour\n2. Every day",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "Every hour" }, { "label": "Every day" }]
+      }
+    },
+    {
+      "name": "line breaks, tabs and double spaces",
+      "action": {
+        "question": " What would\nyou\tlike? ",
+        "options": [{ "label": "  Every  hour\n" }, { "label": "Just\u00a0once" }]
+      },
+      "text": "What would you like?\n\n1. Every hour\n2. Just once",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "Every hour" }, { "label": "Just once" }]
+      }
+    },
+    {
+      "name": "hidden characters are dropped",
+      "action": {
+        "question": "What\u200b would \u202eyou\u202c like?",
+        "options": [{ "label": "Ev\u00adery hour\udb40\udc41\u0007" }, { "label": "\ufeffJust once\u2069" }]
+      },
+      "text": "What would you like?\n\n1. Every hour\n2. Just once",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "Every hour" }, { "label": "Just once" }]
+      }
+    },
+    {
+      "name": "emoji and joined scripts stay whole",
+      "action": {
+        "question": "Vem vill du fr\u00e5ga?",
+        "options": [
+          { "label": "\u2764\ufe0f \ud83d\udc69\u200d\ud83d\udcbb Anna" },
+          { "label": "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645" }
+        ]
+      },
+      "text": "Vem vill du fr\u00e5ga?\n\n1. \u2764\ufe0f \ud83d\udc69\u200d\ud83d\udcbb Anna\n2. \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+      "copy": {
+        "question": "Vem vill du fr\u00e5ga?",
+        "options": [
+          { "label": "\u2764\ufe0f \ud83d\udc69\u200d\ud83d\udcbb Anna" },
+          { "label": "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645" }
+        ]
+      }
+    },
+    {
+      "name": "the same option twice",
+      "action": {
+        "question": "What would you like?",
+        "options": [
+          { "label": "Every hour" },
+          { "label": "EVERY HOUR", "recommended": true },
+          { "label": "Every day" }
+        ]
+      },
+      "text": "What would you like?\n\n1. Every hour (recommended)\n2. Every day",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "Every hour", "recommended": true }, { "label": "Every day" }]
+      }
+    },
+    {
+      "name": "email addresses",
+      "action": {
+        "question": "Which address?",
+        "options": [{ "label": "ann@example.com" }, { "label": "team.hello@example.com" }]
+      },
+      "text": "Which address?\n\n1. ann@example.com\n2. team.hello@example.com",
+      "copy": {
+        "question": "Which address?",
+        "options": [{ "label": "ann@example.com" }, { "label": "team.hello@example.com" }]
+      }
+    },
+    {
+      "name": "a label and a question of the longest lengths",
+      "action": {
+        "question": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+        "options": [
+          { "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+          {
+            "label": "\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5"
+          }
+        ]
+      },
+      "text": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\n\n1. aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n2. \u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5",
+      "copy": {
+        "question": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+        "options": [
+          { "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+          {
+            "label": "\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5\u00e5"
+          }
+        ]
+      }
+    },
+    {
+      "name": "four options",
+      "action": {
+        "question": "What would you like?",
+        "options": [{ "label": "A" }, { "label": "B" }, { "label": "C" }, { "label": "D" }]
+      },
+      "text": "What would you like?\n\n1. A\n2. B\n3. C\n4. D",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "A" }, { "label": "B" }, { "label": "C" }, { "label": "D" }]
+      }
+    },
+    {
+      "name": "five options stay text",
+      "action": {
+        "question": "What would you like?",
+        "options": [{ "label": "A" }, { "label": "B" }, { "label": "C" }, { "label": "D" }, { "label": "E" }]
+      },
+      "text": "What would you like?\n\n1. A\n2. B\n3. C\n4. D\n5. E",
+      "copy": null
+    },
+    {
+      "name": "one option stays text",
+      "action": { "question": "What would you like?", "options": [{ "label": "Every hour" }] },
+      "text": "What would you like?\n\n1. Every hour",
+      "copy": null
+    },
+    {
+      "name": "an option with nothing to see is left out",
+      "action": {
+        "question": "What would you like?",
+        "options": [{ "label": "Every hour" }, { "label": " \u200d\u200b " }]
+      },
+      "text": "What would you like?\n\n1. Every hour",
+      "copy": null
+    },
+    {
+      "name": "no options stay text",
+      "action": { "question": "What would you like?", "options": null },
+      "text": "What would you like?",
+      "copy": null
+    },
+    {
+      "name": "a long label stays text",
+      "action": {
+        "question": "What would you like?",
+        "options": [
+          { "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+          { "label": "B" }
+        ]
+      },
+      "text": "What would you like?\n\n1. aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n2. B",
+      "copy": null
+    },
+    {
+      "name": "a long question stays text",
+      "action": {
+        "question": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+        "options": [{ "label": "A" }, { "label": "B" }]
+      },
+      "text": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\n\n1. A\n2. B",
+      "copy": null
+    },
+    {
+      "name": "a label that would run a command stays text",
+      "action": {
+        "question": "What would you like?",
+        "options": [{ "label": "/terminal ls" }, { "label": "Nothing" }]
+      },
+      "text": "What would you like?\n\n1. /terminal ls\n2. Nothing",
+      "copy": null
+    },
+    {
+      "name": "a label for somebody else stays text",
+      "action": {
+        "question": "What would you like?",
+        "options": [{ "label": "Ask @reviewer" }, { "label": "Nothing" }]
+      },
+      "text": "What would you like?\n\n1. Ask @reviewer\n2. Nothing",
+      "copy": null
+    }
+  ],
+  "notQuestions": [
+    {
+      "name": "no question",
+      "action": { "type": "request_choice", "options": [{ "label": "A" }, { "label": "B" }] }
+    },
+    {
+      "name": "an empty question",
+      "action": { "question": " \u200b\n", "options": [{ "label": "A" }, { "label": "B" }] }
+    },
+    {
+      "name": "a question that is no text",
+      "action": { "question": 7, "options": [{ "label": "A" }, { "label": "B" }] }
+    },
+    { "name": "nothing at all", "action": null }
+  ],
+  "refusedCopies": [
+    { "name": "one option", "copy": { "question": "What would you like?", "options": [{ "label": "A" }] } },
+    {
+      "name": "five options",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "A" }, { "label": "B" }, { "label": "C" }, { "label": "D" }, { "label": "E" }]
+      }
+    },
+    { "name": "no question", "copy": { "options": [{ "label": "A" }, { "label": "B" }] } },
+    { "name": "options that are no list", "copy": { "question": "What would you like?", "options": "A, B" } },
+    {
+      "name": "an option that is bare text",
+      "copy": { "question": "What would you like?", "options": ["A", "B"] }
+    },
+    {
+      "name": "an option without a label",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "A" }, { "label": "B" }, { "text": "C" }]
+      }
+    },
+    {
+      "name": "a label on two lines",
+      "copy": { "question": "What would you like?", "options": [{ "label": "A\nB" }, { "label": "C" }] }
+    },
+    {
+      "name": "a label with spaces around it",
+      "copy": { "question": "What would you like?", "options": [{ "label": " A" }, { "label": "B" }] }
+    },
+    {
+      "name": "a label with a hidden character",
+      "copy": { "question": "What would you like?", "options": [{ "label": "A\u200b" }, { "label": "B" }] }
+    },
+    {
+      "name": "a label that reads backwards",
+      "copy": { "question": "What would you like?", "options": [{ "label": "\u202eA" }, { "label": "B" }] }
+    },
+    {
+      "name": "a label that shows nothing",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "\u200d" }, { "label": "B" }, { "label": "C" }]
+      }
+    },
+    {
+      "name": "a label with the mark in it",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "A (recommended)" }, { "label": "B" }]
+      }
+    },
+    {
+      "name": "the same label twice",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "A" }, { "label": "a" }, { "label": "B" }]
+      }
+    },
+    {
+      "name": "two recommended options",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "A", "recommended": true }, { "label": "B", "recommended": true }]
+      }
+    },
+    {
+      "name": "a long label",
+      "copy": {
+        "question": "What would you like?",
+        "options": [
+          { "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+          { "label": "B" }
+        ]
+      }
+    },
+    {
+      "name": "a long question",
+      "copy": {
+        "question": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+        "options": [{ "label": "A" }, { "label": "B" }]
+      }
+    },
+    {
+      "name": "a command",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "/goal clear" }, { "label": "B" }]
+      }
+    },
+    {
+      "name": "a mention",
+      "copy": { "question": "What would you like?", "options": [{ "label": "@octo yes" }, { "label": "B" }] }
+    },
+    {
+      "name": "a question on two lines",
+      "copy": { "question": "What\nnow?", "options": [{ "label": "A" }, { "label": "B" }] }
+    },
+    { "name": "nothing at all", "copy": null },
+    { "name": "a list", "copy": [] }
+  ],
+  "replies": [
+    {
+      "name": "text, then the question",
+      "content": "No schedule runs faster than every hour.\n\nWhat would you like?\n\n1. Every hour (recommended)\n2. Just once, now",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "Every hour", "recommended": true }, { "label": "Just once, now" }]
+      },
+      "before": "No schedule runs faster than every hour."
+    },
+    {
+      "name": "nothing but the question",
+      "content": "What would you like?\n\n1. Every hour (recommended)\n2. Just once, now",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "Every hour", "recommended": true }, { "label": "Just once, now" }]
+      },
+      "before": ""
+    },
+    {
+      "name": "several paragraphs before it",
+      "content": "One.\n\n- two\n- three\n\nWhat would you like?\n\n1. Every hour (recommended)\n2. Just once, now",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "Every hour", "recommended": true }, { "label": "Just once, now" }]
+      },
+      "before": "One.\n\n- two\n- three"
+    },
+    {
+      "name": "no blank line before it",
+      "content": "No schedule runs faster than every hour. What would you like?\n\n1. Every hour (recommended)\n2. Just once, now",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "Every hour", "recommended": true }, { "label": "Just once, now" }]
+      },
+      "before": null
+    },
+    {
+      "name": "text after it",
+      "content": "Sure.\n\nWhat would you like?\n\n1. Every hour (recommended)\n2. Just once, now\n\nAnd one more thing.",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "Every hour", "recommended": true }, { "label": "Just once, now" }]
+      },
+      "before": null
+    },
+    {
+      "name": "another label in the text",
+      "content": "Sure.\n\nWhat would you like?\n\n1. Every day (recommended)\n2. Just once, now",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "Every hour", "recommended": true }, { "label": "Just once, now" }]
+      },
+      "before": null
+    },
+    {
+      "name": "another recommendation in the text",
+      "content": "Sure.\n\nWhat would you like?\n\n1. Every hour\n2. Just once, now",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "Every hour", "recommended": true }, { "label": "Just once, now" }]
+      },
+      "before": null
+    },
+    {
+      "name": "a text cut short",
+      "content": "Sure.\n\nWhat would you like?\n\n1. Every hour (recommended)\n2. Just once,",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "Every hour", "recommended": true }, { "label": "Just once, now" }]
+      },
+      "before": null
+    },
+    {
+      "name": "no question in the text",
+      "content": "Sure.",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "Every hour", "recommended": true }, { "label": "Just once, now" }]
+      },
+      "before": null
+    },
+    {
+      "name": "an empty text",
+      "content": "",
+      "copy": {
+        "question": "What would you like?",
+        "options": [{ "label": "Every hour", "recommended": true }, { "label": "Just once, now" }]
+      },
+      "before": null
+    }
+  ]
+}

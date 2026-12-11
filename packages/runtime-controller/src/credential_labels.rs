@@ -15,6 +15,7 @@ use std::collections::HashSet;
 
 use axum::http::StatusCode;
 use axum::Json;
+use runtime_contracts::visible_text::is_default_ignorable;
 use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::UnicodeNormalization;
 
@@ -53,31 +54,6 @@ const DOMAIN_DOTS: [char; 6] = [
 
 /// Characters an address's local part may have besides letters and digits.
 const LOCAL_PART_PUNCTUATION: &str = "!#$%&'*+-/=?^_`{|}~.";
-
-/// Unicode's Default_Ignorable_Code_Point set (DerivedCoreProperties.txt, as
-/// of Unicode 17.0, the property Studio's copy reads from the browser):
-/// characters that show nothing, such as the zero-width space, the word
-/// joiner, the byte order mark, the soft hyphen, the Hangul fillers, the
-/// text-direction marks and the tag characters.
-const DEFAULT_IGNORABLE: &[(char, char)] = &[
-    ('\u{00AD}', '\u{00AD}'),
-    ('\u{034F}', '\u{034F}'),
-    ('\u{061C}', '\u{061C}'),
-    ('\u{115F}', '\u{1160}'),
-    ('\u{17B4}', '\u{17B5}'),
-    ('\u{180B}', '\u{180F}'),
-    ('\u{200B}', '\u{200F}'),
-    ('\u{202A}', '\u{202E}'),
-    ('\u{2060}', '\u{206F}'),
-    ('\u{3164}', '\u{3164}'),
-    ('\u{FE00}', '\u{FE0F}'),
-    ('\u{FEFF}', '\u{FEFF}'),
-    ('\u{FFA0}', '\u{FFA0}'),
-    ('\u{FFF0}', '\u{FFF8}'),
-    ('\u{1BCA0}', '\u{1BCA3}'),
-    ('\u{1D173}', '\u{1D17A}'),
-    ('\u{E0000}', '\u{E0FFF}'),
-];
 
 /// A name a connection may be saved with: trimmed, 1 to
 /// [`CREDENTIAL_LABEL_MAX_CHARS`] characters (code points) on one line,
@@ -162,12 +138,6 @@ fn emoji_tag_sequence_end(characters: &[char], start: usize) -> Option<usize> {
         index += 1;
     }
     (index > start + 1 && characters.get(index) == Some(&'\u{E007F}')).then_some(index + 1)
-}
-
-fn is_default_ignorable(character: char) -> bool {
-    DEFAULT_IGNORABLE
-        .iter()
-        .any(|(first, last)| (*first..=*last).contains(&character))
 }
 
 /// The default-ignorable characters a name keeps, because scripts and emoji

@@ -317,7 +317,9 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   Enter in an empty composer sends nothing, and the composer's own completion, when the person
   turned it on, is its only ghost text. A thread started before this still holds the instruction
   to end a plain-text reply with them on its own line (2-3 quoted replies joined by ` · `), so that
-  line leaves the reply and is kept nowhere (`without_offered_replies_line`, `jobs/mod.rs`).
+  line leaves the reply and is kept nowhere (`without_offered_replies_line`, `jobs/mod.rs`). A
+  question whose answer Octo needs is not one of those
+  ([A question with buttons](#a-question-with-buttons)).
 - A turn whose only action is a browser card that Studio opens by itself (every address it opens
   is one the person's messages or Octo's earlier replies show) posts the card and no reply of its
   own (`post_only_the_card`, `jobs/mod.rs`): the card says where the browser goes, and the browser
@@ -343,6 +345,56 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   least 44 px tall.
 - A message without a valid `activity` (an older runtime, history, a label that breaks a rule)
   counts as an unlabelled step, so mixed versions read the same.
+
+## A question with buttons
+
+When Octo needs a decision, its reply can end with one question and two to four answers to press, at
+most one of them recommended: "The fastest repeat is every hour. What would you like?", with **Every
+hour** (recommended), **Just once, now** and **Don't set it up**. The question ends the turn, so no
+machine waits for the answer.
+
+A skill says when to ask this way. The automations skill does, for a repeat faster than every hour.
+It says so in its one-line description, which the prompt lists with the other skills': Octo often
+answers from that line, without opening the skill. The line says "with buttons if you can", because a
+turn without buttons and an older runtime read it too. The prompt also says how (`CONTRACT`,
+`jobs/choice_question.rs`): one `request_choice` action, in plain words without Markdown, never to
+confirm what the person just asked for, and never for a secret or a sign-in, which have cards of
+their own.
+
+- The words come first. The reply's text ends with the question and its numbered options (`1. Every
+  hour (recommended)`), which is what an older app, the command line, a chat's preview line and
+  Octo's own history show, and what a person can answer by typing. A notification never shows a
+  reply's words. The runtime sends a structured copy beside the text, the controller keeps that copy
+  with the reply (`ui.choice`) where the text ends with exactly the same words, and Studio shows the
+  card in place of those words where both still match. So a button never says anything the text
+  doesn't, and a message that a client records keeps no copy. `runtime_contracts::choice_question`
+  has the rules, and Studio's copy (`choiceQuestion.ts`) is tested against the same list of cases
+  (`choice_question_fixtures.json`). A question that breaks them stays text: one with five options,
+  say, or with an answer that is longer than 60 characters, runs a command or names somebody.
+- A press sends the words on the button as the person's own message, which everyone in the chat
+  sees, and does nothing else. It goes to the agent that asked, and leaves the draft in the message
+  box as it is. The message also says that it is a press (`choiceAnswer`).
+- The person picked those words but did not write them. So a press uses no device grant
+  ([Agent Job Trigger](Architecture.md#agent-job-trigger)), and no browser turn reads it as the
+  person's own words (`reads_as_persons_own`, `jobs/conversation_context.rs`).
+- The next message anyone writes answers the question, pressed or typed, and switches its buttons
+  off. A newer question does too. The answer that was picked is the filled one from then on, and the
+  others dim. A prompt the controller writes in a person's name, for a scheduled run or a goal's
+  next turn, answers nothing, and neither of them waits for an answer. A press that could not be
+  sent switches the buttons on again. They are off for someone who can only read the space.
+- Tab reaches the buttons and Enter picks one. "Recommended" is written on its button. In a browser
+  and on Desktop the cursor is back in the message box after a press, except under a finger, which
+  would get the keyboard over the chat. Where the card is narrow, as on a phone, the buttons are
+  stacked and as wide as the card.
+- A turn that answers in plain text, because it has to change files or reports on a selection, has no
+  action to ask with, so it asks in words. So do a browser turn, a team's helpers and checkpoints,
+  and Claude Code. What a scheduled run does is in
+  [Automations](Automations.md#schedules-and-threads).
+- `CHAT_CHOICE_BUTTONS=off` on the controller keeps no copy, so every app shows the text.
+
+A helper's questions to the person (`request_user_input`) are something else: the helper's part of
+the work stays unfinished until the person replies to them
+([Worker questions and human replies](Multi-Agent-Evaluation.md#worker-questions-and-human-replies)).
 
 ## A stopped turn's changes
 

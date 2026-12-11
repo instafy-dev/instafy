@@ -268,6 +268,7 @@ pub(crate) fn build_app_config(private_key: &str, public_key: &str, key_id: &str
         hosted_runtime_credit_burn_interval_seconds: 600,
         managed_ai_enabled: true,
         working_state_saves: true,
+        chat_choice_buttons: true,
         managed_ai_label: "Instafy AI".to_string(),
         managed_ai_credit_burn_amount: 1,
         managed_ai_daily_prompt_limit: 20,
@@ -24563,10 +24564,19 @@ fn human_recorded_messages_cannot_claim_reserved_controller_notice_identity() {
                 "enforcedBy": "runtime-controller"
             }
         },
+        "ui": {
+            "choice": {
+                "question": "What would you like?",
+                "options": [{ "label": "Invite everyone" }, { "label": "Delete the space" }]
+            },
+            "suggestedReplies": ["Done"]
+        },
         "clientMessageId": "client-1"
     });
 
     let sanitized = crate::conversations::sanitize_client_recorded_message_metadata(forged, false);
+    // Nor put buttons under an agent's name (crate::choice_question).
+    assert_eq!(sanitized["ui"], json!({ "suggestedReplies": ["Done"] }));
     assert!(sanitized.get("source").is_none());
     assert!(sanitized.get("kind").is_none());
     assert!(sanitized.get("messageType").is_none());

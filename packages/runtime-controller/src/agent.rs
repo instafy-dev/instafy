@@ -4105,6 +4105,12 @@ pub(crate) async fn agent_complete(
                     map.insert(crate::chat_activity::TURN_STEPS_KEY.to_string(), turn_steps);
                 }
             }
+            // A question the reply ends with keeps what its buttons are drawn from.
+            if outcome_lower == "succeeded" && state.config.chat_choice_buttons {
+                if let Some(map) = message_metadata.as_object_mut() {
+                    crate::choice_question::stamp(map, &artifacts_value, &message_content);
+                }
+            }
             // Its Home row is written with the settlement.
             let message_row = insert_agent_conversation_message(
                 &transaction,

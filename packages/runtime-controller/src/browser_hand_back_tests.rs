@@ -589,6 +589,57 @@ async fn a_turns_reply_carries_its_steps_for_the_done_line() -> anyhow::Result<(
     .await
 }
 
+/// A reply that ends with a question keeps what Studio draws its buttons from
+/// (`crate::choice_question`).
+#[tokio::test]
+async fn a_reply_that_ends_with_a_question_keeps_its_buttons() -> anyhow::Result<()> {
+    with_chain("reply-with-a-question", |chain| {
+        Box::pin(async move {
+            const REPLY: &str =
+                "What would you like?\n\n1. Every hour (recommended)\n2. Just once, now";
+            let question = json!({
+                "question": "What would you like?",
+                "options": [{ "label": "Every hour", "recommended": true }, { "label": "Just once, now" }],
+            });
+            let mut artifact = question.clone();
+            artifact["kind"] = json!("agent/choice-question");
+            let turn = chain
+                .send(&chain.owner, "Flip a coin every minute.", json!({}))
+                .await
+                .map_err(|error| controller_error("turn", error))?;
+            let job = chain.job_of(&turn).await?;
+            let token =
+                lease_job_to_space_runtime(&chain.pool, &chain.config, &chain.project_id, &job)
+                    .await?;
+            let status = post_agent_endpoint(
+                &chain.state,
+                &token,
+                "/agent/complete",
+                json!({
+                    "job_id": job, "outcome": "succeeded", "summary": REPLY,
+                    "artifacts": [artifact],
+                }),
+            )
+            .await?;
+            assert_eq!(status, StatusCode::OK);
+            let reply: PgJson<serde_json::Value> = chain
+                .pool
+                .get()
+                .await?
+                .query_one(
+                    "select metadata from conversation_messages
+                      where conversation_id = $1 and content = $2",
+                    &[&chain.conversation_id, &REPLY],
+                )
+                .await?
+                .get(0);
+            assert_eq!(reply.0["ui"]["choice"], question, "{}", reply.0);
+            Ok(())
+        })
+    })
+    .await
+}
+
 /// Card, browser turn, building turn: the hand-back carries the browser
 /// turn's findings as a checked record, each labelled and with what its page
 /// showed, once, and only for the person whose browser turn it was.

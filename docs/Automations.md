@@ -54,7 +54,9 @@ automations retain their mode and defaults.
 The controller supports three schedule kinds:
 
 - `once` runs at one future `runAt` time.
-- `hourly` runs every configured number of whole hours. Every hour is the fastest repeat.
+- `hourly` runs every configured number of whole hours. Every hour is the fastest repeat. Asked for a
+  faster one, Octo says so, asks [with buttons](Chat-Activity.md#a-question-with-buttons) what the
+  person would like instead, and creates nothing until they pick.
 - `weekly` runs on selected weekdays at a local hour and minute in an IANA timezone.
 
 Each run is one prompt. On Instafy AI, an automation that runs every hour can use all of the
@@ -68,6 +70,11 @@ schedule or explicitly replacing `runAt` requires a future instant. Resuming wit
 
 Creating a prompt automation also creates its result conversation and adds the owner as a participant.
 Later runs reuse that thread, so results stay together without appearing in an unrelated chat.
+Nobody is there to answer a question while a run works. A run that needs a decision takes the option
+it recommends when that can be undone, and says in its result which one it took. Otherwise it does
+nothing that depends on the answer and ends with the question, which waits in the thread: an answer
+there starts an ordinary turn, and the next scheduled run does not wait for one. Claude Code gets
+only the automation's own words, so a run on it is not told any of this.
 Pausing an automation stops scheduled runs without deleting its configuration or thread.
 Deleting one keeps its thread too. A run already at work finishes unless someone stops it, and a run
 whose machine is still starting does not begin.

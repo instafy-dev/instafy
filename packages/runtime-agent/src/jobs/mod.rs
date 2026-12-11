@@ -34,6 +34,7 @@ use codex_protocol::openai_models::ReasoningEffort;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use runtime_contracts::ProxyEnvelopePayload;
+use runtime_contracts::choice_question::ChoiceQuestion;
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -51,6 +52,9 @@ mod browser_turn_prompt_tests;
 mod cannot_save_tests;
 mod card_text;
 mod chat_attachments;
+mod choice_question;
+#[cfg(test)]
+mod choice_question_tests;
 mod claude_code_turn;
 #[cfg(test)]
 mod claude_code_turn_tests;
@@ -136,8 +140,10 @@ use self::workspace_change_detection::GitStatusEntry;
 /// words load before the router, when it took the words on a page its reader couldn't read and on
 /// news and status pages read whole (Nov 22): about 280 bytes, and the room grew by 300. So did the
 /// skill-reading rules, which every building turn carries, when they took the rule that a turn
-/// reads each skill it picks whole (Nov 24): 172 bytes, and the room grew by 200.
-const PROJECT_MEMORY_MAX_TOTAL_BYTES: usize = 51_000;
+/// reads each skill it picks whole (Nov 24): 172 bytes, and the room grew by 200. So did the
+/// automations skill's line in the skills index, when it took what to ask about a repeat faster than
+/// every hour (Dec 11): 130 bytes, and the room grew by 150.
+const PROJECT_MEMORY_MAX_TOTAL_BYTES: usize = 51_150;
 const PROJECT_MEMORY_MAX_FILE_BYTES: usize = 12_000;
 const PROJECT_MEMORY_MAX_OTHER_LEARNINGS: usize = 50;
 const PROMPT_REFERENCED_FILE_MAX_FILES: usize = 4;
@@ -9766,6 +9772,7 @@ impl JobProcessor {
         suppress_multi_agent_plan_actions_for_worker(job, &mut outcome);
         log_browser_requests_dropped_as_read(job, &output.final_json);
         suppress_browser_requests_where_unsupported(job, &mut outcome);
+        choice_question::say_in_words_where_not_offered(job, &mut outcome);
         name_home_pages_in_cards_where_not_given(&mut outcome, turn_files);
         hold_cards_for_pages_its_reader_did_not_read(&mut outcome, &[&output.events]);
         let shared_browser_opened_no_page = shared_browser_execution_missing_after_attempt(
@@ -10647,6 +10654,7 @@ impl JobProcessor {
             suppress_multi_agent_plan_actions_for_worker(job, &mut retry_outcome);
             log_browser_requests_dropped_as_read(job, &retry_output.final_json);
             suppress_browser_requests_where_unsupported(job, &mut retry_outcome);
+            choice_question::say_in_words_where_not_offered(job, &mut retry_outcome);
             name_home_pages_in_cards_where_not_given(&mut retry_outcome, turn_files);
             hold_cards_for_pages_its_reader_did_not_read(
                 &mut retry_outcome,
@@ -11109,6 +11117,7 @@ impl JobProcessor {
                 suppress_multi_agent_plan_actions_for_worker(job, &mut finalization_outcome);
                 log_browser_requests_dropped_as_read(job, &finalization_output.final_json);
                 suppress_browser_requests_where_unsupported(job, &mut finalization_outcome);
+                choice_question::say_in_words_where_not_offered(job, &mut finalization_outcome);
                 name_home_pages_in_cards_where_not_given(&mut finalization_outcome, turn_files);
                 hold_cards_for_pages_its_reader_did_not_read(
                     &mut finalization_outcome,
@@ -11585,6 +11594,8 @@ impl JobProcessor {
             // As after a first attempt: a step its browser part didn't take ends the build's reply
             // in the runtime's one line.
             end_with_the_step_not_done(job, &mut retry_outcome.summary);
+            // A question with buttons closes the reply, after every line above.
+            retry_artifacts.extend(choice_question::close_reply(&mut retry_outcome));
             user_input_request::append_outcome_artifact(&mut retry_artifacts, &retry_outcome);
             return Ok(JobExecution {
                 summary: retry_outcome.summary,
@@ -11885,6 +11896,8 @@ impl JobProcessor {
         // A step the browser part before this build didn't take, because of the person's answer
         // to its prompt: the runtime's one line for it ends the build's reply.
         end_with_the_step_not_done(job, &mut outcome.summary);
+        // A question with buttons closes the reply, after every line above.
+        artifacts.extend(choice_question::close_reply(&mut outcome));
         user_input_request::append_outcome_artifact(&mut artifacts, &outcome);
         Ok(JobExecution {
             summary: outcome.summary,
@@ -12128,11 +12141,11 @@ impl JobProcessor {
             && !metadata_requests_read_only_workspace(job.payload.get("metadata"));
         // Output format follows the selected lane, independently of whether
         // edits are mandatory. Keep conditional reviews' memory policy intact.
+        let final_output_mode = final_output_mode_for_runtime_job(job, false, runtime_expectations);
         let workspace_write_response = !lead_continuation_checkpoint
             && !multi_agent_worker
             && !multi_agent_planning_turn
-            && final_output_mode_for_runtime_job(job, false, runtime_expectations)
-                == RuntimeFinalOutputMode::PlainTextWrite;
+            && final_output_mode == RuntimeFinalOutputMode::PlainTextWrite;
         let conversation_history = if lead_continuation_checkpoint || explicit_team_planning_job {
             None
         } else {
@@ -13072,6 +13085,16 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
             );
         }
 
+        append_prompt_section(
+            &mut prompt,
+            &mut prompt_section_metrics,
+            "choiceQuestion",
+            &choice_question::contract_for(
+                job,
+                final_output_mode.allow_plain_text_final_fallback(),
+            ),
+        );
+
         if multi_agent_worker {
             append_prompt_section(
                 &mut prompt,
@@ -13444,6 +13467,8 @@ enum CodexAction {
         precision: LocationPrecision,
         description: Option<String>,
     },
+    /// A question with buttons, which closes the reply itself ([`choice_question`]).
+    RequestChoice(ChoiceQuestion),
     RequestIntegration {
         provider: String,
         description: Option<String>,
@@ -13483,6 +13508,7 @@ fn outcome_defers_workspace_file_changes(outcome: &CodexOutcome) -> bool {
             CodexAction::MultiAgentPlan { .. }
                 | CodexAction::CoordinationRequired { .. }
                 | CodexAction::RequestBrowser(_)
+                | CodexAction::RequestChoice(_)
                 | CodexAction::RequestUserInput(_)
         )
     })
@@ -13492,7 +13518,9 @@ fn outcome_defers_command_execution(outcome: &CodexOutcome) -> bool {
     outcome.actions.iter().any(|action| {
         matches!(
             action,
-            CodexAction::RequestBrowser(_) | CodexAction::RequestUserInput(_)
+            CodexAction::RequestBrowser(_)
+                | CodexAction::RequestChoice(_)
+                | CodexAction::RequestUserInput(_)
         )
     })
 }
@@ -13999,6 +14027,16 @@ fn parse_codex_actions(value: &JsonValue) -> Vec<CodexAction> {
         if normalized_type == "request_browser" {
             if let Ok(request) = browser_request::BrowserRequest::parse(map) {
                 out.push(CodexAction::RequestBrowser(request));
+            }
+            continue;
+        }
+
+        if normalized_type == "request_choice" {
+            // Or as a helper writes its questions, whose field the reply's grammar has too.
+            let written = ChoiceQuestion::read(action);
+            match written.or_else(|| ChoiceQuestion::read(&action["questions"][0])) {
+                Some(question) => out.push(CodexAction::RequestChoice(question)),
+                None => tracing::warn!("dropped request_choice without a question"),
             }
             continue;
         }
@@ -15511,6 +15549,8 @@ fn build_final_messages_from_actions(
         match action {
             // The controller creates the authoritative card after registration.
             CodexAction::RequestUserInput(_) => {}
+            // The reply carries its own question ([`choice_question::close_reply`]).
+            CodexAction::RequestChoice(_) => {}
             CodexAction::RequestBrowser(request) => {
                 if !emitted_browser_request {
                     out.push(request.message());
@@ -31317,18 +31357,23 @@ mod tests {
             "browser rule grew to {browser_choice} tokens"
         );
         assert_eq!(prompt_text.matches(BROWSER_CHOICE_CONTRACT).count(), 1);
+        // So does the rule for a question with buttons, whose own budget is in
+        // `choice_question_tests`: a skill that asks this way may have been read turns ago.
+        let choice_question = estimate_prompt_token_count(choice_question::CONTRACT);
+        assert_eq!(prompt_text.matches(choice_question::CONTRACT).count(), 1);
         let compact = estimate_prompt_token_count(
             &prompt_text
                 .strip_prefix(&preference_section)
                 .unwrap()
-                .replace(BROWSER_CHOICE_CONTRACT, ""),
+                .replace(BROWSER_CHOICE_CONTRACT, "")
+                .replace(choice_question::CONTRACT, ""),
         );
         assert!(
             compact < 1_550,
-            "the compact restored prompt is {compact} estimated tokens without its preferences and the browser rule"
+            "the compact restored prompt is {compact} estimated tokens without its preferences, the browser rule and the rule for questions with buttons"
         );
         assert!(
-            prompt_tokens < 1_625 + browser_choice,
+            prompt_tokens < 1_625 + browser_choice + choice_question,
             "compact restored prompt was unexpectedly large: {prompt_tokens} estimated tokens, {} chars without the workspace path",
             prompt_text.len()
         );

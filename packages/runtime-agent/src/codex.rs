@@ -486,6 +486,8 @@ pub(crate) fn default_final_output_json_schema() -> JsonValue {
                   "suggestedSecrets",
                   "agentHandles",
                   "questions",
+                  "question",
+                  "options",
                   "continuationNote",
                   "status",
                   "objective",
@@ -533,6 +535,19 @@ pub(crate) fn default_final_output_json_schema() -> JsonValue {
                             }
                           }
                         }
+                      }
+                    }
+                  },
+                  "question": { "type": ["string", "null"] },
+                  "options": {
+                    "type": ["array", "null"],
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["label", "recommended"],
+                      "properties": {
+                        "label": { "type": "string" },
+                        "recommended": { "type": ["boolean", "null"] }
                       }
                     }
                   },
@@ -11263,6 +11278,38 @@ mod tests {
         assert_eq!(
             question["properties"]["options"]["items"]["required"],
             json!(["label", "description"])
+        );
+    }
+
+    /// A question with buttons: every field of a strict grammar is required, so what an action or
+    /// an option has no use for is null.
+    #[test]
+    fn final_output_json_schema_can_encode_a_question_with_buttons() {
+        let schema = default_final_output_json_schema();
+        let action = &schema["properties"]["actions"]["items"];
+        for field in ["question", "options"] {
+            assert!(
+                action["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(field)),
+                "{field}"
+            );
+        }
+        assert_eq!(
+            action["properties"]["question"]["type"],
+            json!(["string", "null"])
+        );
+        assert_eq!(
+            action["properties"]["options"]["type"],
+            json!(["array", "null"])
+        );
+        let option = &action["properties"]["options"]["items"];
+        assert_eq!(option["additionalProperties"], false);
+        assert_eq!(option["required"], json!(["label", "recommended"]));
+        assert_eq!(
+            option["properties"]["recommended"]["type"],
+            json!(["boolean", "null"])
         );
     }
 

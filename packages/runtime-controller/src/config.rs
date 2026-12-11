@@ -838,6 +838,11 @@ pub struct AppConfig {
     /// refuses the grant with `rolling_saves_off` and asks no stop for a
     /// save).
     pub working_state_saves: bool,
+    /// A reply that ends with a question and its options keeps what Studio
+    /// shows them as buttons from (`CHAT_CHOICE_BUTTONS`, default `on`; with
+    /// `off` every app shows the reply's own text). See
+    /// `crate::choice_question`.
+    pub chat_choice_buttons: bool,
     pub managed_ai_label: String,
     pub managed_ai_credit_burn_amount: i32,
     pub managed_ai_daily_prompt_limit: i32,
@@ -1128,8 +1133,9 @@ fn normalize_public_app_url(configured: Option<&str>, dev_mode: bool) -> anyhow:
     Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
 
-/// `WORKING_STATE_SAVES`: on unless set to `off` (or `0`, `false`, `no`).
-pub(crate) fn working_state_saves_enabled(raw: Option<&str>) -> bool {
+/// `WORKING_STATE_SAVES` and `CHAT_CHOICE_BUTTONS`: on unless set to `off` (or `0`, `false`,
+/// `no`).
+pub(crate) fn on_unless_switched_off(raw: Option<&str>) -> bool {
     !matches!(
         raw.map(|value| value.trim().to_ascii_lowercase())
             .as_deref(),
@@ -1651,7 +1657,9 @@ impl AppConfig {
             .map(|value| matches!(value.as_str(), "1" | "true" | "yes" | "on"))
             .unwrap_or(true);
         let working_state_saves =
-            working_state_saves_enabled(std::env::var("WORKING_STATE_SAVES").ok().as_deref());
+            on_unless_switched_off(std::env::var("WORKING_STATE_SAVES").ok().as_deref());
+        let chat_choice_buttons =
+            on_unless_switched_off(std::env::var("CHAT_CHOICE_BUTTONS").ok().as_deref());
         let managed_ai_label =
             read_first_env(&["MANAGED_AI_LABEL"]).unwrap_or_else(|| "Instafy AI".to_string());
         let managed_ai_credit_burn_amount = std::env::var("MANAGED_AI_CREDIT_BURN_AMOUNT")
@@ -1949,6 +1957,7 @@ impl AppConfig {
             hosted_runtime_credit_burn_interval_seconds,
             managed_ai_enabled,
             working_state_saves,
+            chat_choice_buttons,
             managed_ai_label,
             managed_ai_credit_burn_amount,
             managed_ai_daily_prompt_limit,
@@ -2129,11 +2138,11 @@ mod tests {
         created_admin_user_id, database_pool_size_from_values, find_admin_user_by_email,
         jwks_on_demand_interval_seconds, managed_ai_chat_reasoning_effort,
         managed_ai_decline_waiver_units, managed_ai_native_web_search, match_admin_users_page,
-        normalize_public_app_url, normalized_admin_user_email,
+        normalize_public_app_url, normalized_admin_user_email, on_unless_switched_off,
         parse_browser_profile_persist_project_ids, published_development_key_warning,
         resolve_credential_encryption_key, resolve_credential_key_ring, resolve_user_token_secret,
-        working_state_saves_enabled, AdminUserLookup, AdminUsersPage, ClaudeCodeLaneUsers,
-        CredentialEncryptionKey, DeviceGrantUsers, HostedBrowserHostPolicy, DEV_USER_TOKEN_SECRET,
+        AdminUserLookup, AdminUsersPage, ClaudeCodeLaneUsers, CredentialEncryptionKey,
+        DeviceGrantUsers, HostedBrowserHostPolicy, DEV_USER_TOKEN_SECRET,
         MANAGED_AI_NATIVE_WEB_SEARCH_ENV,
     };
     use crate::credential_keys::{
@@ -2259,7 +2268,7 @@ mod tests {
     }
 
     #[test]
-    fn rolling_saves_are_on_unless_switched_off() {
+    fn rolling_saves_and_choice_buttons_are_on_unless_switched_off() {
         for on in [
             None,
             Some(""),
@@ -2268,7 +2277,7 @@ mod tests {
             Some("true"),
             Some("anything"),
         ] {
-            assert!(working_state_saves_enabled(on), "{on:?}");
+            assert!(on_unless_switched_off(on), "{on:?}");
         }
         for off in [
             Some("off"),
@@ -2278,7 +2287,7 @@ mod tests {
             Some("false"),
             Some("no"),
         ] {
-            assert!(!working_state_saves_enabled(off), "{off:?}");
+            assert!(!on_unless_switched_off(off), "{off:?}");
         }
     }
 
