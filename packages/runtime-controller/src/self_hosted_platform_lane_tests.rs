@@ -1525,8 +1525,9 @@ async fn service_role_platform_dispatch_to_a_private_runtime_is_refused() -> any
 /// runtimes refused platform jobs. So a managed dispatch to the owner's
 /// stopped desktop is queued, reserved, unpinned and leased by the hosted
 /// runtime of the space, where the same dispatch to the ready desktop is
-/// refused. An agent's own pin to the stopped desktop, with the composer on
-/// the hosted runtime, is not unpinned, so it is still refused.
+/// refused. That dispatch also asks for the desktop's start, which only its
+/// person can give it, so an agent's own pin to the desktop still does not
+/// count: with the composer on the hosted runtime, the agent runs there.
 #[tokio::test]
 async fn platform_dispatch_to_a_stopped_desktop_falls_back_to_a_hosted_runtime(
 ) -> anyhow::Result<()> {
@@ -1592,8 +1593,14 @@ async fn platform_dispatch_to_a_stopped_desktop_falls_back_to_a_hosted_runtime(
             "the hosted runtime answers it"
         );
 
-        // The agent's own pin to the stopped desktop is not this dispatch's
-        // runtime, so nothing unpins it.
+        let desktop_status: String = space
+            .pool
+            .get()
+            .await?
+            .query_one("select status from runtimes where id = $1", &[&desktop])
+            .await?
+            .get(0);
+        assert_eq!(desktop_status, "requested", "its start was asked for");
         let octo_agent_id: Uuid = space
             .pool
             .get()
@@ -1619,14 +1626,29 @@ async fn platform_dispatch_to_a_stopped_desktop_falls_back_to_a_hosted_runtime(
                 ],
             )
             .await?;
-        assert_hosted_runtime_refusal(
-            space
-                .dispatch(&state, &owner, space.hosted_runtime_id, &["octo"])
-                .await,
-            desktop,
-            "a managed agent pinned to the stopped desktop",
+        let response = space
+            .dispatch(&state, &owner, space.hosted_runtime_id, &["octo"])
+            .await
+            .map_err(|error| {
+                controller_error("a managed agent pinned to the stopped desktop", error)
+            })?;
+        let job_id = response.job_id.expect("a second queued managed job");
+        let job = space
+            .pool
+            .get()
+            .await?
+            .query_one(
+                "select status, target_runtime_id from agent_jobs where id = $1",
+                &[&job_id],
+            )
+            .await?;
+        assert_eq!(job.get::<_, String>("status"), "queued");
+        assert_eq!(
+            job.get::<_, Option<Uuid>>("target_runtime_id"),
+            Some(space.hosted_runtime_id),
+            "the pin to the stopped desktop does not count"
         );
-        assert_eq!(space.count("agent_jobs", "project_id = $1").await?, 1);
+        assert_eq!(space.count("agent_jobs", "project_id = $1").await?, 2);
         Ok(())
     }
     .await;

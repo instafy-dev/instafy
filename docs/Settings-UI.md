@@ -445,10 +445,10 @@ on that person's own computer ([Local-engine turns](Local-Engine-Turns.md)), so 
 machine is selected it is on no card. A pinned agent is listed under its own machine
 (`resolveOwnMachine`, also for the people list and the profile card). While that one is
 [off](Runtime-Machines.md#an-agents-own-machine), it is listed where an unpinned one would be, with
-the reason in the chip's title and the × that ends the pin, or still under its own machine when no
-other runs its turns. Whenever one of the person's agents is on Instafy AI, the card of their own
-computer says in one muted line that such agents run on a hosted machine, whether or not the
-computer is the selected one.
+the reason in the chip's title and the × that ends the pin, or, when no other runs its turns, still
+under its own machine while that one is listed. Whenever one of the person's agents is on Instafy AI,
+the card of their own computer says in one muted line that such agents run on a hosted machine,
+whether or not the computer is the selected one.
 Machine selection uses a neutral fill and checkmark, independent of expansion and the
 runtime status dot. Start and Stop use the shared neutral button tone; Remove uses
 danger. Reserve accent treatments for primary calls to action and links.

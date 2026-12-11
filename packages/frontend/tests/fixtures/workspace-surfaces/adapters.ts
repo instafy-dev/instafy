@@ -62,7 +62,7 @@ const runtimeOps = {
 export function useRuntime() { useReviewData(); return { ...runtimeOps, preferredRuntimeId, effectiveRuntimeId: "review-local", runtimeReady: true, waitingForPreferredRuntime: false, localWorkspace: null, desktopOrigin: null, runs: [], runtime: {} }; }
 export function useRuntimeMenuOptions() {
   useReviewData();
-  return { runtimeOptions: machines, currentRuntime: machines.find(machine => machine.id === preferredRuntimeId) ?? machines[0], runtime: { ...runtimeOps, preferredRuntimeId } };
+  return { runtimeOptions: machines, runtimeOptionsById: new Map(machines.map(machine => [machine.id, machine])), currentRuntime: machines.find(machine => machine.id === preferredRuntimeId) ?? machines[0], runtime: { ...runtimeOps, preferredRuntimeId } };
 }
 export const getRuntimeResourceHistory = (id: string) => id === "review-stopped" ? [] : [18, 22, 19, 34, 29, 21, 24].map((cpuPct, index) => ({
   at: 1792224000000 + index * 10000, cpuPct, memPct: 25, memUsedBytes: 2147483648, memLimitBytes: 8589934592,

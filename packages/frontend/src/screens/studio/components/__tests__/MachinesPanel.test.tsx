@@ -123,6 +123,8 @@ describe("MachinesPanel: the machine each agent is listed under", () => {
     [...card(id).querySelectorAll('[data-testid^="machines-agent-chip-"]')].map((chip) => chip.textContent);
   const titleOf = (handle: string) =>
     container.querySelector(`[data-testid="machines-agent-chip-${handle}"]`)?.getAttribute("title");
+  const unpinLabelOf = (handle: string) =>
+    container.querySelector(`[data-testid="machines-unpin-${handle}"]`)?.getAttribute("aria-label");
   const pinnedOnProfileOf = (handle: string) =>
     container.querySelector(`[data-testid="machines-agent-chip-${handle}"] i`)?.getAttribute("data-pinned-to") ?? null;
   const notes = () =>
@@ -165,6 +167,7 @@ describe("MachinesPanel: the machine each agent is listed under", () => {
 
     expect(agentsIn("computer")).toEqual(["@octo"]);
     expect(titleOf("octo")).toBe("@octo is pinned to this machine");
+    expect(unpinLabelOf("octo")).toBe("Unpin @octo (back to shared)");
     // It is refused there, so the card says why.
     expect(notes()).toEqual([{ machine: "computer", text: NOTE }]);
   });
@@ -188,7 +191,8 @@ describe("MachinesPanel: the machine each agent is listed under", () => {
       expect(listed.map((machine) => agentsIn(machine.id!))).toEqual(listed.map(() => []));
       expect(agentsIn("hosted")).toEqual(["@octo"]);
       expect(agentsIn("computer")).toEqual(["@reviewer"]);
-      expect(titleOf("octo")).toBe("@octo runs here while the machine it is pinned to is off");
+      expect(titleOf("octo")).toBe("@octo runs here while the machine it is pinned to is off or gone");
+      expect(unpinLabelOf("octo")).toBe("Unpin @octo from a machine that is off or gone");
       expect(pinnedOnProfileOf("octo")).toBeNull();
     }
 

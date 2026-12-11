@@ -66,8 +66,12 @@ describe("resolveInstafyAiMachine", () => {
     expect(chatPanel).toMatch(
       /const ownMachine = resolveOwnMachine\(runtimeId, runtimeMenu\.runtimeOptionsById\);\s*let option: RuntimeMenuOption \| null = ownMachine \?\? runtimeMenu\.currentRuntime;/,
     );
+    expect(chatPanel).toMatch(/if \(!ownMachine && option\?\.isAuto\) \{/);
     expect(chatPanel).toMatch(
       /if \(!ownMachine && onInstafyAi\) \{\s*option = resolveInstafyAiMachine\(option, runtimeMenu\.runtimeOptions\);\s*\}/,
+    );
+    expect(chatPanel).toMatch(
+      /: ownMachine\s*\? "dedicated"\s*: "shared";\s*return \{\s*id: option\.id \?\? "shared-runtime",/,
     );
     expect(chatPanel).toContain(
       "resolveRuntime(profile.runtimeId ?? null, agentRunsOnInstafyAi(profile, defaultAi) === true)",

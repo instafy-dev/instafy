@@ -85,6 +85,7 @@ async fn agents_whose_own_machine_is_off_run_where_the_others_do() -> anyhow::Re
             ("refused", "requested", None, false),
             ("failed to start", "requested", Some("failed"), false),
             ("being stopped", "requested", Some("cleanup_pending"), false),
+            ("finishing its last work", "draining", Some("active"), false),
             ("stopped", "stopped", None, false),
             ("offline", "offline", None, false),
             ("removed", "removed", None, false),
@@ -127,7 +128,8 @@ async fn agents_whose_own_machine_is_off_run_where_the_others_do() -> anyhow::Re
 }
 
 /// Each start of the Desktop app gives the computer a new machine id, and leaves
-/// the agents that were set to run on the computer with the old one.
+/// the agents that were set to run on the computer with the old one. A message to
+/// that one, or Reconnect, asks for a start that never comes.
 #[tokio::test]
 async fn agents_of_a_computer_run_after_its_app_is_started_again() -> anyhow::Result<()> {
     let Some(pool) = setup_origin_test_pool().await? else {
@@ -149,8 +151,13 @@ async fn agents_of_a_computer_run_after_its_app_is_started_again() -> anyhow::Re
             space.pin(handle, before_the_restart).await?;
         }
         space.select_computer(Some("auto")).await;
-        for status in ["offline", "removed"] {
-            space.bring_to(before_the_restart, status, None).await?;
+        for (status, lease) in [
+            ("offline", None),
+            ("requested", Some("launching")),
+            ("draining", None),
+            ("removed", None),
+        ] {
+            space.bring_to(before_the_restart, status, lease).await?;
             let turn = space.turn(Uuid::new_v4(), &BOTH, None);
             assert_eq!(
                 space.machines_of(turn, status).await?,
@@ -158,6 +165,34 @@ async fn agents_of_a_computer_run_after_its_app_is_started_again() -> anyhow::Re
                 "{status}: any hosted machine may take the turn on Instafy AI"
             );
         }
+        Ok(())
+    }
+    .await;
+    let cleanup = space.managed.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+/// While the hosted machine of a person's agents sleeps, the one on their own AI
+/// may run on their computer, as their other agents do.
+#[tokio::test]
+async fn agents_of_a_sleeping_hosted_machine_may_run_on_their_persons_computer(
+) -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping sleeping own machine test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let space = Space::seed(pool, "sleeping-own-machine").await?;
+    let test_result: anyhow::Result<()> = async {
+        let own = space.add_own_machine().await?;
+        space.bring_to(own, "stopped", None).await?;
+        space.select_computer(Some("auto")).await;
+        let turn = space.turn(Uuid::new_v4(), &BOTH, None);
+        assert_eq!(
+            space.machines_of(turn, "their machine sleeps").await?,
+            [None, Some(space.computer())],
+            "any hosted machine may take the turn on Instafy AI"
+        );
         Ok(())
     }
     .await;

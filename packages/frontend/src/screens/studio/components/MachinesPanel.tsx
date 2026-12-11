@@ -88,7 +88,7 @@ function AssignAgentMenu({
         aria-haspopup="menu"
         title={
           disabledReason ??
-          "Pinned agents run on this machine while it is on; unpinned ones ride the shared machine."
+          "Pinned agents run on this machine while it is on. While it is off, they run where your unpinned agents do."
         }
         data-testid={`machines-assign-agent-${machine.id ?? "unknown"}`}
         onPress={() => {
@@ -332,7 +332,7 @@ export function MachinesPanel() {
                     pinnedHere
                       ? `@${agent.handle} is pinned to this machine`
                       : pinnedTo
-                        ? `@${agent.handle} runs here while the machine it is pinned to is off`
+                        ? `@${agent.handle} runs here while the machine it is pinned to is off or gone`
                         : machineId === sharedMachine?.id
                           ? `@${agent.handle} rides the shared machine (default)`
                           : `@${agent.handle} is on Instafy AI, which runs on a hosted machine`
@@ -385,7 +385,11 @@ export function MachinesPanel() {
                     // pinned, so they carry no unpin control.
                     <button
                       type="button"
-                      aria-label={`Unpin @${agent.handle} (back to shared)`}
+                      aria-label={
+                        pinnedHere
+                          ? `Unpin @${agent.handle} (back to shared)`
+                          : `Unpin @${agent.handle} from a machine that is off or gone`
+                      }
                       disabled={savingAgentId === agent.id}
                       onClick={() => saveAgentRuntime(agent.id, null)}
                       data-testid={`machines-unpin-${agent.handle}`}

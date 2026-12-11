@@ -65,21 +65,26 @@ pub(super) fn runtime_is_up_or_starting(r: &str, rl: &str, being_started: &str) 
 /// While it does not, their turns go where those of the space's other agents
 /// go. The setting stays, and counts again once the runtime is back.
 ///
-/// A runtime that is off runs none of them. One that is only `requested` runs
-/// them while its start is on, not once that was refused or has failed: the
-/// turn would wait for a start that nobody is making. Any other runs them, also
-/// a computer that has gone quiet, until the sweeps find that it is gone.
+/// A runtime that is off runs none of them, nor one that only finishes its last
+/// work before it quits. One that is only `requested` runs them while its start
+/// is on, not once that was refused or has failed: the turn would wait for a
+/// start that nobody is making. Nobody makes that of a person's own computer but
+/// its person. A message to one that is off, Reconnect and the heartbeat sweep
+/// ask for it all the same and leave a lease that looks like a start, so a
+/// `requested` one never runs them. Any other runs them, also a computer that has
+/// gone quiet, until the sweeps find that it is gone.
 ///
 /// Dispatch goes by this, and the machine list tells the apps (`runsItsAgents`),
 /// so that they show such an agent where its turns run.
 pub(crate) fn runtime_runs_its_agents(r: &str, rl: &str) -> String {
     format!(
         "coalesce(
-           {r}.status not in ('stopped', 'offline', 'removed')
-             and ({r}.status <> 'requested' or ({live})),
+           {r}.status not in ('stopped', 'offline', 'removed', 'draining')
+             and ({r}.status <> 'requested' or (({live}) and not {private})),
            false
          )",
         live = runtime_is_live(r, rl),
+        private = runtime_is_private(r),
     )
 }
 
