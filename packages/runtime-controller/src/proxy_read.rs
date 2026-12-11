@@ -13,6 +13,18 @@ use axum::body::Bytes;
 /// it proxies to.
 pub(crate) const ORIGIN_PROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The client for every request to an origin or a speech tunnel. It does not
+/// follow redirects, so a request stays at the address that was checked for
+/// it. It has no total deadline, since a large file or a slow answer that keeps
+/// arriving must go on: each request sets its own limit.
+pub(crate) fn origin_proxy_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent("instafy-runtime-controller-origin-proxy")
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(ORIGIN_PROXY_CONNECT_TIMEOUT)
+        .build()
+}
+
 /// How long a proxied request may go without receiving anything: its response
 /// headers, or the next chunk of its body. Above the origin's own longest wait
 /// before it answers (a publish budget of 60 seconds).

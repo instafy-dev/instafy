@@ -1455,6 +1455,24 @@ pub fn clear_scaffold_only_folder(workspace_dir: &Path) -> std::io::Result<bool>
     Ok(true)
 }
 
+/// Those of `paths` in `workspace_dir` that hold exactly what the scaffold writes there.
+pub fn own_bundled_copies<'a>(
+    workspace_dir: &Path,
+    paths: impl Iterator<Item = &'a str>,
+) -> Vec<String> {
+    let Ok(reference) = tempfile::tempdir() else {
+        return Vec::new();
+    };
+    ensure_project_memory_scaffold_in(reference.path(), ScaffoldScope::Local);
+    paths
+        .filter(|path| {
+            same_as_scaffold(&workspace_dir.join(path), &reference.path().join(path))
+                .unwrap_or(false)
+        })
+        .map(str::to_string)
+        .collect()
+}
+
 /// Whether `path` is exactly what the scaffold wrote at `reference`: a file with the same bytes,
 /// or a directory every entry of which is (Finder's `.DS_Store` aside). A symlink never is.
 fn same_as_scaffold(path: &Path, reference: &Path) -> std::io::Result<bool> {

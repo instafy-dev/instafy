@@ -19,6 +19,8 @@ export interface WorkspaceAvailabilityProbeParams {
 
 export interface WorkspaceAvailabilityProbeResult {
   kind: WorkspaceAvailabilityKind;
+  /** The controller's own sentence, where waiting alone does not help. */
+  message?: string;
 }
 
 const PROBE_TIMEOUT_MS = 10_000;
@@ -49,6 +51,8 @@ function classifyFailure(error: OriginError): WorkspaceAvailabilityProbeResult {
     error.code === "push_rejected" ||
     error.code === "not_supported"
   ) return { kind: "unknown" };
+  // Only the controller's sentence says how to set the machine up.
+  if (error.code === "origin_needs_tunnel") return { kind: "connection", message: error.message };
   if (error.status === 502 || error.status === 503 || error.status === 504) return { kind: "connection" };
   return { kind: "unknown" };
 }

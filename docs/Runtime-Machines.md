@@ -824,7 +824,10 @@ loses only work that never reached the remote:
   which pushes parked recovery refs, publishes commits a previous turn left on
   the local branch and moves the checkout to `main`. This runs before the
   project memory scaffold is written, so scaffold copies of files `main`
-  already has cannot block the move. A run that cannot get a lease (a
+  already has cannot block the move. In a Desktop folder the copies from the
+  turn before can: when the folder could not move, the runtime puts the saved
+  versions of its own copies back and tries once more, and the scaffold then
+  writes the copies again. A run that cannot get a lease (a
   read-only run, or someone else holds it) refreshes read-only instead: the
   origin fetches with its own `git.read` credential and moves the checkout
   only when it holds nothing unpublished. The outcome is recorded on the turn

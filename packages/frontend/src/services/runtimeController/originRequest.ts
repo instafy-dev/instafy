@@ -23,8 +23,10 @@ import { acquireWorkspaceLease, releaseWorkspaceLease } from "./workspaceLeases"
  *   (`preferHosted`), file reads and writes prefer a running hosted runtime
  *   (`preferRuntime`). Requests are unchanged from before versioning.
  * - `default`: the controller's default origin for the project (Desktop when
- *   online, else the gateway), pinned with `originId` when the caller knows
- *   it. No `preferHosted`, no `preferRuntime`.
+ *   online, else the gateway; the gateway also stands in for a Desktop the
+ *   controller can't reach, if that saves to the space's git), pinned with
+ *   `originId` when the caller knows it. No `preferHosted`, no
+ *   `preferRuntime`.
  */
 export type WorkspaceOriginRouting = "legacy" | "default";
 

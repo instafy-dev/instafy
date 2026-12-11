@@ -44,6 +44,7 @@ export type KnownOriginErrorCode =
   | "push_rejected"
   | OriginRetryLaterCode
   | "workspace_stopping"
+  | "origin_needs_tunnel"
   // Client-side codes (never sent by a server).
   | "lease_conflict"
   | "lease_failed"

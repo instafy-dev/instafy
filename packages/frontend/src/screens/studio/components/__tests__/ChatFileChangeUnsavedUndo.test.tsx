@@ -22,7 +22,11 @@ const {
   recordChangeUndone: vi.fn(),
   showStatus: vi.fn(),
   runtimeState: {
-    runtimeStatuses: [] as Array<{ runtimeId: string; origin?: { originId: string; status: string; protocols: string[] } }>,
+    runtimeStatuses: [] as Array<{
+      runtimeId: string;
+      isPrivateSelfHosted?: boolean;
+      origin?: { originId: string; status: string; protocols: string[] };
+    }>,
   },
 }));
 
@@ -234,6 +238,35 @@ describe("Undo of a change a Stop left unsaved", () => {
     expect(container.textContent).not.toContain("Not saved");
     expect(undoChip()).toBeNull();
     expect(dialog()).toBeNull();
+  });
+
+  // History lists what a hosted machine's folder still holds. A person's own
+  // computer keeps it to itself.
+  it("names the computer, not History, when the turn ran on a person's own", async () => {
+    const note = () => container.querySelector('[data-testid="chat-file-change-unsaved-note"]')?.textContent;
+    const stopped = {
+      ...STOPPED,
+      metadata: { jobId: "job-stopped", leaseMetrics: { leasedByRuntimeId: "runtime-1" } },
+    };
+    const computer = { runtimeId: "runtime-1", isPrivateSelfHosted: true };
+    const hosted = { runtimeId: "runtime-2", isPrivateSelfHosted: false };
+
+    runtimeState.runtimeStatuses = [computer, hosted];
+    await renderCard([stopped]);
+    expect(note()).toBe(
+      "Stopped before these changes were saved. They're in the space's folder on the computer that ran this turn.",
+    );
+
+    runtimeState.runtimeStatuses = [{ ...computer, runtimeId: "runtime-2" }, { ...hosted, runtimeId: "runtime-1" }];
+    await renderCard([stopped]);
+    expect(note()).toBe("Stopped before these changes were saved. They're kept under History, in Unsaved work.");
+
+    // The machine that ran it has left the list: nothing says whose it was.
+    runtimeState.runtimeStatuses = [hosted];
+    await renderCard([stopped]);
+    expect(note()).toBe(
+      "Stopped before these changes were saved. They're kept under History, in Unsaved work. If this turn ran on a person's own computer, they're in the space's folder there.",
+    );
   });
 
   // A turn still running in this chat (whose files are on no row yet), a turn

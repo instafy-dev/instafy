@@ -97,8 +97,10 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   failed: …", as when the controller refused the save) reads "Octo made the changes but couldn't
   save them.", never that the turn stopped, and its files read "Not saved"
   (`origin/apply-error`), with the note "These changes weren't saved to the space. They're kept
-  under History, in Unsaved work.": the save never reached the space, and a later turn saves only
-  what it changes itself, so nothing promises them a save. When the AI refused or dropped the request (the Instafy proxy's `unexpected status …`,
+  under History, in Unsaved work." (after a turn on a person's own computer, "They're in the
+  space's folder on the computer that ran this turn.", and both places once nothing says any more
+  whose machine it was): the save never reached the space, and a
+  later turn saves only what it changes itself, so nothing promises them a save. When the AI refused or dropped the request (the Instafy proxy's `unexpected status …`,
   read by `proxyError.ts`), the sentence never names the plumbing. On Instafy AI
   (`aiAccessMode: managed` on the run's final message) it reads "Instafy AI isn't answering right
   now."; on the person's own AI it says what happened ("Your AI connection needs you to sign in
@@ -512,8 +514,9 @@ now, which a space whose machine nobody chose has none of until a chat opens Ins
 machine that stopped answering keeps its folder's origin until it is swept, and any folder that
 answers can follow a saved version. The folder moves only when it holds no unpublished work and no
 local edit is in the way, keeps every local edit, and pushes nothing. Neither the card nor the
-line waits for the folder. A Desktop folder is where the version was saved, so it holds it
-already.
+line waits for the folder. A Desktop folder whose own origin saved the version holds it already.
+On a computer the controller can't contact, the folder and a page shown from it follow before the
+computer's next turn.
 
 Every change to a site's files reloads the views people have open on it, from the machine, never
 from a turn: a turn's change once its save is done, either Undo once the folder holds the files as

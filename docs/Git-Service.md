@@ -177,7 +177,8 @@ and `deleted`. A refused push updates no ref and sends no event.
 Browsers should not speak git for normal editing. The “phone UI” flow is:
 - `Studio → Controller (auth/token) → origin (/entries,/files,/raw,/apply and the history routes)`,
   where the origin is the Workspace Gateway for a cloud space and the Desktop origin for a
-  Desktop space.
+  Desktop space. The gateway also stands in for a Desktop the controller can't contact (see
+  [Where the controller contacts a person's own machine](Self-Hosted-Runtime-Security.md#where-the-controller-contacts-a-persons-own-machine)).
 - On the Workspace Gateway each `POST /apply` is one commit on canonical `main`; there is no
   separate sync step (see [Hosted workspace gateway](#hosted-workspace-gateway)).
 - On a workspace runtime or Desktop origin, `POST /apply` writes files into the checkout, and persisting them to the canonical remote is an explicit sync step via `POST /git/sync` so agents can choose commit boundaries/messages and handle conflicts intentionally.
