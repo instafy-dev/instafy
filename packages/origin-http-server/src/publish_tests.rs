@@ -22,7 +22,7 @@ use crate::push::{clear_push_hook, set_push_hook, PushHookAction};
 use crate::recovery::{
     LOCAL_RECOVERY_DISMISSED_ROOT, LOCAL_RECOVERY_PUSHED_ROOT, LOCAL_RECOVERY_ROOT,
 };
-use crate::test_support::{git_in, git_output, ig, install_script, install_shard_hook};
+use crate::test_support::{git_in, git_output, ig, install_script, install_shard_hook, GitWrapper};
 use crate::workspace_git::GitIdentity;
 
 const README: &str = "one\ntwo\nthree\nfour\nfive\n";
@@ -153,6 +153,13 @@ impl Scenario {
     }
 
     fn publish(&self, selection: Selection) -> PublishReport {
+        self.try_publish(selection).expect("publish")
+    }
+
+    fn try_publish(
+        &self,
+        selection: Selection,
+    ) -> Result<PublishReport, crate::error::OriginError> {
         publish(
             &self.ctx(true),
             PublishRequest {
@@ -162,7 +169,6 @@ impl Scenario {
                 budget: Duration::from_secs(30),
             },
         )
-        .expect("publish")
     }
 
     fn publish_paths(&self, paths: &[&str]) -> PublishReport {
@@ -1624,10 +1630,13 @@ fn selected_files_of_a_nested_repository_never_saved_are_published() {
 
 /// The kept copy of a file in a nested repository holds it, though nothing of
 /// that repository is saved, and holds nothing else of it. That of a submodule
-/// holds its commit, as ever.
+/// holds its commit, as ever. So it is beside a path git refuses the list for.
 #[test]
 fn a_kept_copy_of_a_nested_repositorys_file_holds_it() {
-    let sc = Scenario::new(Options::default());
+    let sc = Scenario::new(Options {
+        seed: vec![("private/a.md", b"a\n".to_vec())],
+        ..Options::default()
+    });
     for folder in ["web", "lib"] {
         let nested = sc.ws.join(folder);
         fs::create_dir_all(&nested).unwrap();
@@ -1642,15 +1651,96 @@ fn a_kept_copy_of_a_nested_repositorys_file_holds_it() {
     git_in(&lib, &["commit", "-q", "--allow-empty", "-m", "two"]);
     sc.write("web/page.tsx", b"one\n");
     sc.write("web/other.ts", b"one\n");
-    let paths = ["web/page.tsx", "lib"].map(str::to_string);
-    let kept = crate::git::keep_worktree_copies(&sc.config, &sc.ws, &paths)
-        .unwrap()
-        .expect("a kept copy");
-    let listed = ig(
-        &sc.ws,
-        &["diff-tree", "-r", "--name-only", "HEAD", &kept.rev],
-    );
-    assert_eq!(listed, "lib\nweb/page.tsx");
+    sc.write(".gitignore", b"private/\n");
+    sc.write("private/a.md", b"a, edited\n");
+    for (paths, expected) in [
+        (vec!["web/page.tsx", "lib"], "lib\nweb/page.tsx"),
+        (
+            vec!["web/page.tsx", "lib", "private/a.md"],
+            "lib\nprivate/a.md\nweb/page.tsx",
+        ),
+    ] {
+        let paths: Vec<String> = paths.into_iter().map(str::to_string).collect();
+        let kept = crate::git::keep_worktree_copies(&sc.config, &sc.ws, &paths)
+            .unwrap()
+            .expect("a kept copy");
+        let listed = ig(
+            &sc.ws,
+            &["diff-tree", "-r", "--name-only", "HEAD", &kept.rev],
+        );
+        assert_eq!(listed, expected);
+    }
+    // Of one in the place of a saved file git itself takes nothing, and says so
+    // nowhere.
+    fs::remove_file(sc.ws.join("doc.md")).unwrap();
+    fs::rename(sc.ws.join("web"), sc.ws.join("doc.md")).unwrap();
+    let paths = ["doc.md/page.tsx", "private/a.md"].map(str::to_string);
+    let kept = crate::git::keep_worktree_copies(&sc.config, &sc.ws, &paths).unwrap();
+    let rev = kept.expect("a kept copy").rev;
+    let listed = ig(&sc.ws, &["diff-tree", "-r", "--name-only", "HEAD", &rev]);
+    assert_eq!(listed, "doc.md\ndoc.md/page.tsx\nprivate/a.md");
+
+    // Told to ignore case, git takes a file under the saved name, and says
+    // nothing. The caller would not find it.
+    ig(&sc.ws, &["config", "core.ignorecase", "true"]);
+    fs::rename(sc.ws.join("README.md"), sc.ws.join("readme.md")).unwrap();
+    let paths = ["readme.md", "private/a.md"].map(str::to_string);
+    let refused = crate::git::keep_worktree_copies(&sc.config, &sc.ws, &paths);
+    let error = format!("{:#}", refused.unwrap_err());
+    assert!(error.contains("no copy of readme.md"), "{error}");
+}
+
+/// The kept copy of a folder holds all that is in it, or that it is gone: a new
+/// nested repository, which git lists by its folder alone, a folder that took a
+/// file's name, and one that was deleted. When git cannot store some of it there
+/// is no copy, as the caller removes what it was told is kept.
+#[test]
+fn a_kept_copy_of_a_folder_holds_all_that_is_in_it() {
+    let sc = Scenario::new(Options {
+        seed: vec![
+            ("docs/x.md", b"x\n".to_vec()),
+            ("notes", b"a file\n".to_vec()),
+        ],
+        ..Options::default()
+    });
+    fs::remove_dir_all(sc.ws.join("docs")).unwrap();
+    fs::remove_file(sc.ws.join("notes")).unwrap();
+    sc.write("notes/a.md", b"one\n");
+    sc.write("web/x", b"one\n");
+    git_in(&sc.ws.join("web"), &["init", "-q", "-b", "main"]);
+    let paths = ["README.md", "docs", "notes", "web"].map(str::to_string);
+    let keep = |paths: &[String]| crate::git::keep_worktree_copies(&sc.config, &sc.ws, paths);
+    // As a list that git takes, and with a path that is nowhere, which it does not.
+    for nowhere in [vec![], vec!["docs/nowhere".to_string()]] {
+        let kept = keep(&[&paths[..], &nowhere].concat()).unwrap();
+        let listed = ig(
+            &sc.ws,
+            &[
+                "diff",
+                "--no-renames",
+                "--name-status",
+                "HEAD",
+                &kept.expect("a kept copy").rev,
+            ],
+        );
+        assert_eq!(listed, "D\tdocs/x.md\nD\tnotes\nA\tnotes/a.md\nA\tweb/x");
+    }
+
+    // What is ignored is never copied, so there is no copy of such a folder.
+    sc.write(".gitignore", b"data/\n");
+    sc.write("data/x", b"one\n");
+    for paths in [vec!["data"], vec!["README.md", "data"]] {
+        let refused = keep(&paths.into_iter().map(str::to_string).collect::<Vec<_>>());
+        let error = format!("{:#}", refused.unwrap_err());
+        assert!(error.contains("data is ignored"), "{error}");
+    }
+
+    // One more repository, and without a commit, which git does not take.
+    sc.write("web/deps/inner/x", b"one\n");
+    git_in(&sc.ws.join("web/deps/inner"), &["init", "-q", "-b", "main"]);
+    let refs = sc.local_refs("refs/instafy/");
+    assert!(keep(&paths).is_err());
+    assert_eq!(sc.local_refs("refs/instafy/"), refs);
 }
 
 /// The publish commit never takes along what the agent staged for other
@@ -1665,6 +1755,1407 @@ fn a_selection_leaves_other_staged_changes_alone() {
     assert!(sc.remote_file("staged.txt").is_none());
     assert!(sc.status().contains("A  staged.txt"), "{}", sc.status());
     assert!(!sc.status().contains("doc.md"), "{}", sc.status());
+}
+
+/// What `to` changes of `from` on the remote, as `M README.md`.
+fn changes(sc: &Scenario, from: &str, to: &str) -> Vec<String> {
+    let args = ["diff", "--no-renames", "--name-status", from, to];
+    let listed = git_in(&sc.remote, &args);
+    listed.lines().map(|line| line.replace('\t', " ")).collect()
+}
+
+/// A stop keeps `expected` of the folder on a recovery ref, and a save then
+/// publishes it: of everything, or of those paths by name.
+fn assert_kept_and_saved(sc: &Scenario, by_name: bool, expected: &[&str], case: &str) {
+    let before = sc.main();
+    let turn_active = by_name;
+    let stopped = flush(&sc.ctx(true), turn_active).expect(case);
+    let [kept] = stopped.recovery_refs.as_slice() else {
+        panic!("{case}: {stopped:?}");
+    };
+    assert_eq!(changes(sc, &before, &kept.reference), expected, "{case}");
+    let report = if by_name {
+        sc.publish_paths(&expected.iter().map(|line| &line[2..]).collect::<Vec<_>>())
+    } else {
+        sc.publish(Selection::AllDirty)
+    };
+    assert_eq!(report.git_sync_status, SyncStatus::Published, "{case}");
+    assert!(report.rejected_paths.is_empty(), "{case}: {report:?}");
+    assert_eq!(changes(sc, &before, "main"), expected, "{case}");
+}
+
+/// A tracked file's edit or deletion is saved though `.gitignore` names the
+/// folder above it now, or an ignored file took that folder's place. `git
+/// add -A` refuses the whole list for one such path, so nothing of the folder
+/// was saved. A new file there is ignored, and stays unsaved.
+#[test]
+fn a_tracked_path_below_a_newly_ignored_entry_is_saved() {
+    for by_name in [false, true] {
+        let sc = Scenario::new(Options {
+            hook: true,
+            seed: vec![
+                ("drafts/x", b"draft\n".to_vec()),
+                ("private/a.md", b"a\n".to_vec()),
+                ("private/b.md", b"b\n".to_vec()),
+            ],
+            ..Options::default()
+        });
+        fs::remove_dir_all(sc.ws.join("drafts")).unwrap();
+        sc.write("drafts", b"local notes\n");
+        sc.write(".gitignore", b"drafts\nprivate/\n");
+        sc.write("private/a.md", b"a, edited\n");
+        fs::remove_file(sc.ws.join("private/b.md")).unwrap();
+        sc.write("private/c.md", b"new and ignored\n");
+        sc.write("README.md", b"edited\n");
+        let expected = [
+            "A .gitignore",
+            "M README.md",
+            "D drafts/x",
+            "M private/a.md",
+            "D private/b.md",
+        ];
+        assert_kept_and_saved(&sc, by_name, &expected, &format!("by_name={by_name}"));
+        assert_eq!(sc.status(), "");
+        assert_eq!(
+            sc.remote_file("private/a.md").as_deref(),
+            Some("a, edited\n")
+        );
+        assert_eq!(sc.disk("drafts").as_deref(), Some("local notes\n"));
+        assert_eq!(
+            sc.disk("private/c.md").as_deref(),
+            Some("new and ignored\n")
+        );
+
+        // The folder is not reported as ignored either when a save names it.
+        let before = sc.main();
+        sc.write("private/a.md", b"a, edited again\n");
+        let report = sc.publish_paths(&["private"]);
+        assert_eq!(report.git_sync_status, SyncStatus::Published, "{report:?}");
+        assert_eq!(changes(&sc, &before, "main"), ["M private/a.md"]);
+
+        // So is one whose name has another Unicode form than a Mac gives it.
+        let cafe = "private/cafe\u{301}.md";
+        sc.push_other_entries(&[(cafe, Some(b"one\n"))], "a name");
+        assert!(refresh(&sc.ctx(true)).expect("a refresh").checkout_moved);
+        sc.write(cafe, b"two, edited\n");
+        let report = if by_name {
+            sc.publish_paths(&[cafe])
+        } else {
+            sc.publish(Selection::AllDirty)
+        };
+        assert!(report.rejected_paths.is_empty(), "{report:?}");
+        assert!(sc.anywhere_on_remote("two, edited"), "{report:?}");
+    }
+}
+
+/// The other paths `git add -A` refuses a whole list for: those behind a
+/// link that took their folder's place, one staged by force or removed in an
+/// ignored folder, and a tracked one that a nested repository ignores. What
+/// is ignored and new stays unsaved beside them, and a folder renamed by case
+/// is saved under its new name.
+#[cfg(unix)]
+#[test]
+fn a_path_behind_a_link_or_staged_by_force_is_saved() {
+    use std::os::unix::fs::symlink;
+    type Case = (&'static str, fn(&Scenario), &'static [&'static str]);
+    let cases: [Case; 5] = [
+        (
+            "a folder moved away, with a link in its place",
+            |sc| {
+                fs::rename(sc.ws.join("docs"), sc.root.join("moved")).unwrap();
+                symlink("../moved", sc.ws.join("docs")).unwrap();
+            },
+            &["M README.md", "A docs", "D docs/.env", "D docs/x.md"],
+        ),
+        (
+            "an ignored link to nothing there",
+            |sc| {
+                fs::remove_dir_all(sc.ws.join("docs")).unwrap();
+                symlink("nowhere", sc.ws.join("docs")).unwrap();
+                sc.write(".gitignore", b"/docs\n");
+            },
+            &["A .gitignore", "M README.md", "D docs/.env", "D docs/x.md"],
+        ),
+        (
+            "a file and a link staged by force and a file removed in an ignored folder",
+            |sc| {
+                sc.write(".gitignore", b"lib/\n");
+                sc.write("lib/staged.md", b"staged\n");
+                sc.write("lib/new.md", b"ignored\n");
+                symlink("../docs", sc.ws.join("lib/docs")).unwrap();
+                ig(&sc.ws, &["add", "-f", "lib/staged.md", "lib/docs"]);
+                ig(&sc.ws, &["rm", "-q", "lib/out/a.txt"]);
+            },
+            &[
+                "A .gitignore",
+                "M README.md",
+                "A lib/docs",
+                "D lib/out/a.txt",
+                "A lib/staged.md",
+            ],
+        ),
+        (
+            "nested repositories that ignore a tracked file and a new one",
+            |sc| {
+                for folder in ["lib", "web"] {
+                    sc.write(&format!("{folder}/.gitignore"), b"out/\n");
+                    sc.write(&format!("{folder}/out/a.txt"), b"edited\n");
+                    git_in(&sc.ws.join(folder), &["init", "-q", "-b", "main"]);
+                }
+            },
+            &[
+                "M README.md",
+                "A lib/.gitignore",
+                "M lib/out/a.txt",
+                "A web/.gitignore",
+            ],
+        ),
+        (
+            "a folder renamed by case",
+            |sc| {
+                sc.write(".gitignore", b"lib/\n");
+                sc.write("lib/out/a.txt", b"edited\n");
+                fs::rename(sc.ws.join("docs"), sc.ws.join("Docs")).unwrap();
+                fs::rename(sc.ws.join("Docs/x.md"), sc.ws.join("Docs/y.md")).unwrap();
+                fs::remove_file(sc.ws.join("Docs/.env")).unwrap();
+            },
+            &[
+                "A .gitignore",
+                "A Docs/y.md",
+                "M README.md",
+                "D docs/.env",
+                "D docs/x.md",
+                "M lib/out/a.txt",
+            ],
+        ),
+    ];
+    for (case, change, expected) in cases {
+        for by_name in [false, true] {
+            let sc = Scenario::new(Options {
+                hook: true,
+                seed: vec![
+                    ("docs/.env", b"A=1\n".to_vec()),
+                    ("docs/x.md", b"x\n".to_vec()),
+                    ("lib/out/a.txt", b"a\n".to_vec()),
+                ],
+                ..Options::default()
+            });
+            change(&sc);
+            sc.write("README.md", b"edited\n");
+            let case = format!("{case}, by_name={by_name}");
+            assert_kept_and_saved(&sc, by_name, expected, &case);
+            assert_eq!(sc.status(), "", "{case}");
+        }
+    }
+}
+
+/// A save can run while the agent works. When a file becomes a folder just
+/// before git runs the command `at`, nothing of that folder is staged: it may
+/// hold what `.gitignore` names. The save takes the file as removed, or as it was
+/// read, or it fails, and the next one keeps the rest of the folder, though `main`
+/// may have changed the file. A refresh moves the checkout or leaves it.
+#[cfg(unix)]
+#[test]
+fn a_file_that_becomes_a_folder_during_a_save_brings_in_nothing_ignored() {
+    // What a save changes then, and whether a refresh moves the checkout.
+    let cases: [(&str, &[&str], bool); 4] = [
+        ("add -A", &["D notes", "D old.md", "M private/a.md"], false),
+        ("ls-files -z -- old.md", &[], false),
+        (
+            "add --force",
+            &["M notes", "D old.md", "M private/a.md"],
+            true,
+        ),
+        ("update-index -z --index-info", &[], true),
+    ];
+    for (at, saves, moves) in cases {
+        for refreshes in [false, true] {
+            if at.ends_with("--index-info") && !refreshes {
+                continue; // No save runs this.
+            }
+            let sc = Scenario::new(Options {
+                seed: ["notes", "old.md", "private/a.md"]
+                    .map(|path| (path, b"one\n".to_vec()))
+                    .to_vec(),
+                ..Options::default()
+            });
+            sc.push_other(&[(".gitignore", Some(b"private/\n*.log\n"))], "ignore");
+            assert!(refresh(&sc.ctx(true)).unwrap().checkout_moved);
+            let edited: &[u8] = b"edited\n";
+            for path in ["notes", "private/a.md"] {
+                sc.write(path, edited);
+            }
+            fs::remove_file(sc.ws.join("old.md")).unwrap();
+            if refreshes {
+                let same = [
+                    ("notes", Some(edited)),
+                    ("old.md", None),
+                    ("private/a.md", Some(edited)),
+                ];
+                sc.push_other(&same, "the same edits");
+            }
+            let before = sc.main();
+            let wrapper = GitWrapper::install(
+                &sc.root,
+                &format!(
+                    "case \" $* \" in *\" {at} \"*) if [ -f '{notes}' ]; then
+                       rm '{notes}' && mkdir '{notes}' && echo new > '{notes}/new.md' && echo no > '{notes}/no.log'
+                     fi;; esac",
+                    notes = sc.ws.join("notes").display(),
+                ),
+            );
+            let case = format!("refreshes={refreshes}, at={at}");
+            let answer = if refreshes {
+                refresh(&sc.ctx(true))
+            } else {
+                sc.try_publish(Selection::AllDirty)
+            };
+            drop(wrapper);
+            if refreshes {
+                assert_eq!(answer.expect(&case).checkout_moved, moves, "{case}");
+            } else if saves.is_empty() {
+                let error = format!("{:#}", answer.expect_err(&case));
+                assert!(error.contains("notes cannot be read"), "{case}: {error}");
+            } else {
+                answer.expect(&case);
+            }
+            if !refreshes {
+                assert_eq!(changes(&sc, &before, "main"), saves, "{case}");
+            }
+            assert_eq!(ig(&sc.ws, &["ls-files", "notes/"]), "", "{case}");
+
+            sc.publish(Selection::AllDirty);
+            assert_eq!(sc.remote_file("private/a.md").as_deref(), Some("edited\n"));
+            assert!(sc.path_anywhere_on_remote("notes/new.md"), "{case}");
+            assert!(!sc.path_anywhere_on_remote("notes/no.log"), "{case}");
+        }
+    }
+}
+
+/// A file that comes and goes stops no save, as the journal of a database does
+/// with each of its writes: here a saved one and a new one, which git listed, go
+/// just before it runs one of the commands that stage the list.
+#[cfg(unix)]
+#[test]
+fn a_file_that_goes_during_a_save_does_not_stop_it() {
+    let sc = Scenario::new(Options {
+        hook: true,
+        seed: vec![("private/a.md", b"one\n".to_vec())],
+        ..Options::default()
+    });
+    sc.write(".gitignore", b"private/\n");
+    for number in 1..=15 {
+        sc.write(&format!("old/{number}.md"), b"old\n");
+    }
+    sc.publish(Selection::AllDirty);
+    let count = sc.root.join("count");
+    // These are up to the tree that is saved: later ones do not look at the
+    // folder. The last comes first, so that the first rounds save the journal.
+    for gone_at in (1..=15).rev() {
+        let case = format!("gone at {gone_at}");
+        // Git refuses the list for `private/a.md`, and takes each by its name.
+        let stay = ["private/a.md", "data/page.js"];
+        let go = ["data/app.db-journal", &format!("data/{gone_at}.db-journal")];
+        for path in stay.iter().chain(&go) {
+            sc.write(path, case.as_bytes());
+        }
+        let old = format!("old/{gone_at}.md");
+        fs::remove_file(sc.ws.join(&old)).unwrap();
+        let _ = fs::remove_file(&count);
+        let wrapper = GitWrapper::install(
+            &sc.root,
+            &format!(
+                "case \" $* \" in *\" add -A \"*) echo >> '{count}';; *) [ -f '{count}' ] && echo >> '{count}';; esac
+                 [ -f '{count}' ] && [ \"$(wc -l < '{count}')\" -eq {gone_at} ] && rm '{}' '{}'",
+                sc.ws.join(go[0]).display(),
+                sc.ws.join(go[1]).display(),
+                count = count.display(),
+            ),
+        );
+        let report = sc.try_publish(Selection::AllDirty);
+        drop(wrapper);
+        let report = report.unwrap_or_else(|error| panic!("{case}: {error:#}"));
+        assert!(report.rejected_paths.is_empty(), "{case}: {report:?}");
+        for path in stay {
+            assert_eq!(sc.remote_file(path).as_ref(), Some(&case));
+        }
+        assert_eq!(sc.remote_file(&old), None, "{case}");
+        for path in go {
+            assert!(!sc.ws.join(path).exists(), "{case}");
+            // As it was read, or as removed, and never as an earlier save has it.
+            let saved = sc.remote_file(path);
+            assert!(
+                saved.is_none() || saved.as_ref() == Some(&case),
+                "{case}: {saved:?}"
+            );
+        }
+        let ran = fs::read_to_string(&count).unwrap().lines().count();
+        assert!(ran > 15, "git ran only {ran} commands");
+    }
+}
+
+/// Stops what writes to a file when a test ends, also when it fails.
+struct StopWriting<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for StopWriting<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// A program that keeps writing to its files stops no save, as an app does to
+/// its database: here in a folder, and in a new repository of its own. Git gives
+/// up on the whole list when it sees such a write in a file it is storing, which
+/// it does on Linux. On a Mac it sees none, and this passes either way.
+#[test]
+fn a_file_that_a_program_keeps_writing_stops_no_save() {
+    use std::io::{Seek as _, Write as _};
+    let sc = Scenario::new(Options::default());
+    let folders = ["data", "web"];
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let size = 300_000;
+    for folder in folders {
+        sc.write(&format!("{folder}/app.db"), &vec![7; size]);
+    }
+    git_in(&sc.ws.join("web"), &["init", "-q", "-b", "main"]);
+    std::thread::scope(|scope| {
+        let _stop = StopWriting(&stop);
+        for folder in folders {
+            let path = sc.ws.join(folder).join("app.db");
+            let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
+            let stop = &stop;
+            scope.spawn(move || {
+                for turn in 0u64.. {
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    let at = turn * 4099 % (size as u64 - 8);
+                    file.seek(std::io::SeekFrom::Start(at)).unwrap();
+                    file.write_all(&turn.to_le_bytes()).unwrap();
+                }
+            });
+        }
+        let saved = |rev: &str, path: &str| {
+            git_output(&sc.remote, &["show", &format!("{rev}:{path}")], None)
+        };
+        let whole = |rev: &str, text: &str, case: &str| {
+            for folder in folders {
+                let page = saved(rev, &format!("{folder}/page.js")).stdout;
+                assert_eq!(page, text.as_bytes(), "{case}, {folder}");
+                assert_eq!(
+                    saved(rev, &format!("{folder}/app.db")).stdout.len(),
+                    size,
+                    "{case}, {folder}"
+                );
+            }
+        };
+        for round in 0..3 {
+            let text = format!("export const round = {round};\n");
+            for folder in folders {
+                sc.write(&format!("{folder}/page.js"), text.as_bytes());
+            }
+            // What an Undo keeps before it deletes, a stop, and a save.
+            let folders = folders.map(str::to_string);
+            let kept = crate::git::keep_worktree_copies(&sc.config, &sc.ws, &folders).unwrap();
+            let rev = kept.expect("a kept copy").rev;
+            for folder in &folders {
+                let listed = ig(&sc.ws, &["ls-tree", "-r", "--name-only", &rev, folder]);
+                assert_eq!(listed, format!("{folder}/app.db\n{folder}/page.js"));
+            }
+            let stopped = flush(&sc.ctx(true), false).expect("a stop");
+            whole(&stopped.recovery_refs[0].reference, &text, "a stop");
+            let report = sc.publish(Selection::AllDirty);
+            assert!(report.rejected_paths.is_empty(), "{report:?}");
+            whole("main", &text, "a save");
+        }
+    });
+}
+
+/// On Linux git is killed when a program cuts a file short that git reads, as one
+/// does that writes it anew, and leaves the lock of its index. The save goes on
+/// without it, and so do the copy an Undo keeps and a stop.
+#[cfg(unix)]
+#[test]
+fn a_save_goes_on_when_git_is_killed_while_it_reads_the_folder() {
+    let sc = Scenario::new(Options::default());
+    sc.write("data/store.json", b"one\n");
+    sc.write("web/app.ts", b"one\n");
+    git_in(&sc.ws.join("web"), &["init", "-q", "-b", "main"]);
+    let _killed = GitWrapper::install(
+        &sc.root,
+        "case \" $* \" in *\" add -A \"*) : > \"$GIT_INDEX_FILE.lock\"; kill -KILL $$;; esac",
+    );
+    let expected = "data/store.json\nweb/app.ts";
+    let paths = ["data", "web"].map(str::to_string);
+    let kept = crate::git::keep_worktree_copies(&sc.config, &sc.ws, &paths).unwrap();
+    let stopped = flush(&sc.ctx(true), false).expect("a stop");
+    sc.publish(Selection::AllDirty);
+    for rev in [
+        &kept.expect("a kept copy").rev,
+        &stopped.recovery_refs[0].rev,
+        "main",
+    ] {
+        let listed = git_in(
+            &sc.remote,
+            &["ls-tree", "-r", "--name-only", rev, "data", "web"],
+        );
+        assert_eq!(listed, expected, "{rev}");
+    }
+}
+
+/// Paths that go in by name are stored as `git add` stores them where they are:
+/// which files can be run, links, and the line endings that the attributes ask
+/// for, of a folder above too and where those are ignored and in no save.
+/// `* text=auto` leaves `\r\n` where it is saved.
+#[cfg(unix)]
+#[test]
+fn a_save_by_name_stores_files_as_git_add_does() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for file_mode in ["true", "false"] {
+        let sc = Scenario::new(Options {
+            seed: vec![
+                ("old/.gitattributes", b"*.txt text\n".to_vec()),
+                ("private/a.txt", b"a\n".to_vec()),
+                ("run.bat", b"one\r\n".to_vec()),
+                ("run.sh", b"one\n".to_vec()),
+            ],
+            ..Options::default()
+        });
+        ig(&sc.ws, &["config", "core.fileMode", file_mode]);
+        sc.write(".gitattributes", b"* text=auto\n");
+        sc.write(".gitignore", b"/.gitattributes\nprivate/\n");
+        sc.write("docs/.gitattributes", b"*.txt text\n*.bin -text\n");
+        sc.write("private/.gitattributes", b"*.txt -text\n");
+        for path in [
+            "docs/a.txt",
+            "docs/b.bin",
+            "docs/in/c.txt",
+            "new.txt",
+            "old/d.txt",
+            "private/a.txt",
+            "run.bat",
+        ] {
+            sc.write(path, b"one\r\ntwo\r\n");
+        }
+        for path in ["new.sh", "run.sh"] {
+            sc.write(path, b"two\n");
+        }
+        for path in ["new.sh", "run.sh"] {
+            fs::set_permissions(sc.ws.join(path), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::os::unix::fs::symlink("../nowhere", sc.ws.join("docs/link")).unwrap();
+        // More than have a copy at a time.
+        for number in 0..300 {
+            sc.write(
+                &format!("many/{number}.md"),
+                format!("{number}\n").as_bytes(),
+            );
+        }
+        // All that is saved goes in where it is, only this once.
+        let index = sc.root.join("index");
+        let stored = |args: &[&str]| {
+            let args = [&["--git-dir", ".instafy/.git", "--work-tree", "."], args].concat();
+            let mut command = crate::test_support::plain_git();
+            let output = command
+                .current_dir(&sc.ws)
+                .env("GIT_INDEX_FILE", &index)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        stored(&["read-tree", "HEAD"]);
+        let rules = [":!.gitattributes", ":!private/.gitattributes"];
+        stored(&[&["add", "-f", ".", ":!.instafy"], &rules[..]].concat());
+        let expected = stored(&["write-tree"]);
+        let report = sc.publish(Selection::AllDirty);
+        assert!(report.rejected_paths.is_empty(), "{report:?}");
+        assert_eq!(
+            git_in(&sc.remote, &["rev-parse", "main^{tree}"]),
+            expected,
+            "{file_mode}"
+        );
+        for path in ["private/a.txt", "run.bat"] {
+            assert_eq!(sc.remote_file(path).as_deref(), Some("one\r\ntwo\r\n"));
+        }
+        for path in ["docs/in/c.txt", "new.txt"] {
+            assert_eq!(sc.remote_file(path).as_deref(), Some("one\ntwo\n"));
+        }
+        assert_eq!(sc.status(), "", "{file_mode}");
+    }
+}
+
+/// An edit that is made while a refresh compares the folder with `main` stays
+/// one, and the checkout follows `main`.
+#[cfg(unix)]
+#[test]
+fn a_refresh_keeps_an_edit_that_is_made_while_it_compares() {
+    let sc = Scenario::new(Options::default());
+    sc.write("doc.md", b"the same edit\n");
+    sc.push_other(&[("doc.md", Some(b"the same edit\n"))], "both");
+    let wrapper = GitWrapper::install(
+        &sc.root,
+        &format!(
+            "case \" $* \" in *\" --index-info \"*) echo newer >> '{}';; esac",
+            sc.ws.join("doc.md").display()
+        ),
+    );
+    let report = refresh(&sc.ctx(true)).expect("a refresh");
+    drop(wrapper);
+    assert!(report.checkout_moved, "{report:?}");
+    assert_eq!(sc.head(), sc.main());
+    assert_eq!(sc.disk("doc.md").as_deref(), Some("the same edit\nnewer\n"));
+    assert_eq!(sc.status(), " M doc.md");
+}
+
+/// Beside a path git refuses, names it would read as patterns are saved as any
+/// other, and so is the rest of a folder that holds a submodule in the index
+/// where `main` has its files: those keep their saved version.
+#[cfg(unix)]
+#[test]
+fn a_name_like_a_pattern_or_a_submodule_to_be_stops_no_save() {
+    for by_name in [false, true] {
+        let sc = Scenario::new(Options {
+            hook: true,
+            seed: vec![
+                ("docs/x.md", b"x\n".to_vec()),
+                ("private/a.md", b"a\n".to_vec()),
+            ],
+            ..Options::default()
+        });
+        sc.write(".gitignore", b"private/\n/plan.md\n");
+        sc.write("private/a.md", b"a, edited\n");
+        sc.write(":plan.md", b"plan\n");
+        sc.write(":(draft) plan.md", b"a draft\n");
+        let commit = format!("160000,{},docs", sc.main());
+        ig(&sc.ws, &["rm", "-q", "--cached", "docs/x.md"]);
+        ig(&sc.ws, &["update-index", "--add", "--cacheinfo", &commit]);
+        let expected = [
+            "A .gitignore",
+            "A :(draft) plan.md",
+            "A :plan.md",
+            "M private/a.md",
+        ];
+        assert_kept_and_saved(&sc, by_name, &expected, &format!("by_name={by_name}"));
+        assert_eq!(sc.status(), "A  docs\nD  docs/x.md");
+    }
+}
+
+/// A folder that follows `main`, which has a submodule `lib`.
+fn with_a_submodule() -> Scenario {
+    let sc = Scenario::new(Options::default());
+    let entry = format!("160000,{},lib", sc.main());
+    ig(&sc.ws, &["update-index", "--add", "--cacheinfo", &entry]);
+    let author = ["-c", "user.name=A", "-c", "user.email=a@instafy.dev"];
+    let commit = ["commit", "-q", "-m", "a submodule"];
+    ig(&sc.ws, &[&author[..], &commit[..]].concat());
+    ig(&sc.ws, &["push", "-q", "origin", "HEAD:main"]);
+    ig(&sc.ws, &["fetch", "-q", "origin"]);
+    sc
+}
+
+/// Files in the folder of a submodule that was taken out of the index are saved
+/// in its place: git does not list the submodule, and refuses the files as its.
+/// One that is saved by its name brings in no other, also while the folder
+/// still has a repository of its own, in it or elsewhere.
+#[test]
+fn files_that_took_a_submodules_place_are_saved() {
+    let expected = ["M README.md", "D lib", "A lib/x.md"];
+    for by_name in [false, true] {
+        let sc = with_a_submodule();
+        ig(&sc.ws, &["rm", "-q", "--cached", "lib"]);
+        sc.write("lib/x.md", b"one\n");
+        sc.write("README.md", b"edited\n");
+        assert_kept_and_saved(&sc, by_name, &expected, &format!("by_name={by_name}"));
+        assert_eq!(sc.status(), "");
+    }
+
+    for elsewhere in [false, true] {
+        let sc = with_a_submodule();
+        ig(&sc.ws, &["rm", "-q", "--cached", "lib"]);
+        for path in ["README.md", "lib/x.md", "lib/y.md"] {
+            sc.write(path, b"one\n");
+        }
+        let lib = sc.ws.join("lib");
+        let git_dir = sc.root.join("lib.git");
+        let mut init = vec!["init", "-q", "-b", "main"];
+        if elsewhere {
+            init.extend(["--separate-git-dir", git_dir.to_str().unwrap()]);
+        }
+        git_in(&lib, &init);
+        configure_identity(&lib, "Fixture");
+        git_in(&lib, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let before = sc.main();
+        let report = sc.publish_paths(&["README.md", "lib/x.md"]);
+        assert!(report.rejected_paths.is_empty(), "{report:?}");
+        assert_eq!(changes(&sc, &before, "main"), expected);
+    }
+}
+
+/// A submodule that both sides moved to the same commit is no edit, as a file
+/// that both changed the same way is none: the checkout follows `main`.
+#[test]
+fn a_refresh_follows_main_where_both_sides_moved_a_submodule() {
+    let sc = with_a_submodule();
+    let lib = sc.ws.join("lib");
+    fs::create_dir_all(&lib).unwrap();
+    git_in(&lib, &["init", "-q", "-b", "main"]);
+    configure_identity(&lib, "Fixture");
+    git_in(&lib, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let moved = format!("160000,{},lib", git_in(&lib, &["rev-parse", "HEAD"]));
+    git_in(&sc.other, &["pull", "-q", "--ff-only", "origin", "main"]);
+    git_in(&sc.other, &["update-index", "--cacheinfo", &moved]);
+    sc.write("doc.md", b"the same edit\n");
+    sc.push_other(&[("doc.md", Some(b"the same edit\n"))], "both");
+    let report = refresh(&sc.ctx(true)).expect("a refresh");
+    assert!(report.checkout_moved, "{report:?}");
+    assert_eq!((sc.head(), sc.status()), (sc.main(), String::new()));
+}
+
+/// Attributes deleted in a save no longer apply to it, also when git refuses
+/// its list: here they would have stored `\n` for the file's `\r\n`.
+#[test]
+fn attributes_that_are_gone_apply_to_no_file_of_the_save() {
+    let sc = Scenario::new(Options {
+        seed: vec![
+            (".gitattributes", b"* text=auto\n".to_vec()),
+            ("private/a.md", b"a\n".to_vec()),
+            ("run.bat", b"one\n".to_vec()),
+        ],
+        ..Options::default()
+    });
+    fs::remove_file(sc.ws.join(".gitattributes")).unwrap();
+    sc.write(".gitignore", b"private/\n");
+    sc.write("private/a.md", b"a, edited\n");
+    sc.write("run.bat", b"two\r\n");
+    let expected = [
+        "D .gitattributes",
+        "A .gitignore",
+        "M private/a.md",
+        "M run.bat",
+    ];
+    assert_kept_and_saved(&sc, false, &expected, "a save");
+    assert_eq!(sc.remote_file("run.bat").as_deref(), Some("two\r\n"));
+}
+
+/// A file whose name an ignored folder took is gone, and its removal is saved,
+/// also in a folder that is ignored itself, and in a save of everything when
+/// `git rm` took it out of the index first. One that was only ever staged
+/// leaves nothing to save, and does not stop the rest.
+#[test]
+fn a_file_replaced_by_an_ignored_folder_is_saved_as_removed() {
+    for by_name in [false, true] {
+        let sc = Scenario::new(Options {
+            hook: true,
+            seed: ["cache", "private/old", "venv"]
+                .map(|path| (path, b"a file\n".to_vec()))
+                .to_vec(),
+            ..Options::default()
+        });
+        sc.write(".gitignore", b"/cache/\n/made/\n/private/\n/venv/\n");
+        sc.write("made", b"a file\n");
+        ig(&sc.ws, &["add", "made"]);
+        if !by_name {
+            ig(&sc.ws, &["rm", "-q", "venv"]);
+        }
+        let ignored = ["cache/x", "made/x", "private/old/x", "venv/x"];
+        for path in ignored {
+            let _ = fs::remove_file(sc.ws.join(path.trim_end_matches("/x")));
+            sc.write(path, b"ignored\n");
+        }
+        sc.write("README.md", b"edited\n");
+        let expected = [
+            "A .gitignore",
+            "M README.md",
+            "D cache",
+            "D private/old",
+            "D venv",
+        ];
+        assert_kept_and_saved(&sc, by_name, &expected, &format!("by_name={by_name}"));
+        assert_eq!(sc.status(), "AD made");
+        for path in ignored {
+            assert_eq!(sc.disk(path).as_deref(), Some("ignored\n"));
+        }
+    }
+}
+
+/// What git cannot store is reported and keeps its saved version, and the
+/// rest is saved: a pipe where a tracked file was, and files nobody may read,
+/// one of them in a folder that took a tracked file's name, and one that took a
+/// folder's. So is a tracked file that was staged before its folder was locked;
+/// a new one there is skipped.
+#[cfg(unix)]
+#[test]
+fn a_path_git_cannot_store_is_reported_and_the_rest_is_saved() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for by_name in [false, true] {
+        let sc = Scenario::new(Options {
+            hook: true,
+            seed: ["data", "locked.md", "pipe.md", "shelf/x", "shut/saved.md"]
+                .map(|path| (path, b"one\n".to_vec()))
+                .to_vec(),
+            ..Options::default()
+        });
+        sc.write("README.md", b"edited\n");
+        fs::remove_file(sc.ws.join("data")).unwrap();
+        sc.write("data/x", b"two\n");
+        fs::remove_dir_all(sc.ws.join("shelf")).unwrap();
+        fs::remove_file(sc.ws.join("pipe.md")).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(sc.ws.join("pipe.md"))
+            .status()
+            .expect("mkfifo is available on Unix");
+        assert!(made.success());
+        sc.write("shut/saved.md", b"two\n");
+        ig(&sc.ws, &["add", "shut/saved.md"]);
+        sc.write("shut/new.md", b"two\n");
+        let shut = |mode: u32| {
+            fs::set_permissions(sc.ws.join("shut"), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        shut(0o600);
+        for path in ["data/locked", "locked.md", "new.md", "shelf"] {
+            sc.write(path, b"two\n");
+            fs::set_permissions(sc.ws.join(path), fs::Permissions::from_mode(0)).unwrap();
+        }
+        // Root may read any file, so there only the pipe is left out.
+        let mut left_out = vec![
+            "data/locked",
+            "locked.md",
+            "new.md",
+            "pipe.md",
+            "shelf",
+            "shut/saved.md",
+        ];
+        left_out.retain(|path| *path == "pipe.md" || fs::File::open(sc.ws.join(path)).is_err());
+
+        let before = sc.main();
+        let stopped = flush(&sc.ctx(true), by_name).expect("a stop");
+        let kept = changes(&sc, &before, &stopped.recovery_refs[0].reference);
+        let report = if by_name {
+            sc.publish_paths(&[
+                "README.md",
+                "data",
+                "data/locked",
+                "data/x",
+                "locked.md",
+                "new.md",
+                "pipe.md",
+                "shelf",
+                "shut",
+            ])
+        } else {
+            sc.publish(Selection::AllDirty)
+        };
+        shut(0o700);
+        assert_eq!(report.git_sync_status, SyncStatus::Partial, "{report:?}");
+        for saved in [kept, changes(&sc, &before, "main")] {
+            for line in ["M README.md", "D data", "A data/x", "D shelf/x"] {
+                assert!(saved.iter().any(|found| found == line), "{saved:?}");
+            }
+            assert!(
+                !saved.iter().any(|line| left_out.contains(&&line[2..])),
+                "{saved:?}"
+            );
+        }
+        let mut rejected = report.rejected_paths.clone();
+        rejected.sort_by(|left, right| left.path.cmp(&right.path));
+        let reported: Vec<_> = rejected.iter().map(|entry| entry.path.as_str()).collect();
+        assert_eq!(reported, left_out, "{report:?}");
+        for entry in &rejected {
+            assert_eq!(entry.reason, RejectReason::Unsupported, "{report:?}");
+            let new = ["data/locked", "new.md", "shelf"].contains(&entry.path.as_str());
+            assert_eq!(entry.kept_saved_version, !new, "{report:?}");
+        }
+
+        // When `main` changes one of them, the checkout stays where it is. A
+        // save that landed says so all the same, and a refresh does not fail.
+        sc.push_other(&[("pipe.md", Some(b"three\n"))], "the same path");
+        sc.write("README.md", b"edited again\n");
+        let report = sc.publish_paths(&["README.md"]);
+        assert_eq!(report.git_sync_status, SyncStatus::Published, "{report:?}");
+        assert!(!report.checkout_moved, "{report:?}");
+        assert!(sc.remote_file("README.md").as_deref() == Some("edited again\n"));
+        let report = refresh(&sc.ctx(true)).expect("a refresh");
+        assert!(!report.checkout_moved, "{report:?}");
+    }
+}
+
+/// Git takes what a `.gitignore` names for new files while it cannot read that,
+/// so a save of everything fails until it can, and so does a stop, also where a
+/// nested repository has it.
+#[cfg(unix)]
+#[test]
+fn a_save_of_everything_fails_while_git_cannot_read_a_gitignore() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for folder in ["", "web/"] {
+        let sc = Scenario::new(Options {
+            hook: true,
+            ..Options::default()
+        });
+        let rules = format!("{folder}.gitignore");
+        sc.write(&rules, b"account.json\n");
+        sc.write(&format!("{folder}account.json"), b"for this folder only\n");
+        if folder.is_empty() {
+            sc.publish(Selection::AllDirty);
+        } else {
+            git_in(&sc.ws.join(folder), &["init", "-q", "-b", "main"]);
+        }
+        sc.write("README.md", b"edited\n");
+        let rules = sc.ws.join(rules);
+        let mode = |mode: u32| {
+            fs::set_permissions(&rules, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0);
+        if fs::File::open(&rules).is_ok() {
+            return; // Root may read any file.
+        }
+        let before = sc.main();
+        let refused = flush(&sc.ctx(true), false).expect_err("a stop");
+        assert!(format!("{refused:#}").contains(".gitignore cannot be read"));
+        sc.try_publish(Selection::AllDirty).expect_err("a save");
+        assert_eq!(sc.main(), before);
+        assert!(!sc.anywhere_on_remote("for this folder only"));
+
+        mode(0o644);
+        sc.publish(Selection::AllDirty);
+        assert_eq!(sc.remote_file("README.md").as_deref(), Some("edited\n"));
+        assert!(!sc.anywhere_on_remote("for this folder only"));
+    }
+}
+
+/// A nested repository with something in it that git does not take, here one
+/// more repository without a commit, is saved without it, and it is reported.
+/// The next save takes it. What is ignored there is in neither, and an ignored
+/// one that took a file's name (`tool`) is only that file's removal. Policy
+/// comes first there too: build output stays out quietly, and a secret file is
+/// reported as one, also when it cannot be read.
+#[cfg(unix)]
+#[test]
+fn a_nested_repository_git_takes_only_in_part_does_not_stop_the_rest() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sc = Scenario::new(Options {
+        hook: true,
+        seed: ["tool", "web"]
+            .map(|path| (path, b"a file\n".to_vec()))
+            .to_vec(),
+        ..Options::default()
+    });
+    for path in ["tool", "web"] {
+        fs::remove_file(sc.ws.join(path)).unwrap();
+    }
+    let built = ["web/dist", "web/tmp/fixture"];
+    for folder in ["tool", "web", "web/deps/inner"].iter().chain(&built) {
+        sc.write(&format!("{folder}/x"), b"one\n");
+        git_in(&sc.ws.join(folder), &["init", "-q", "-b", "main"]);
+    }
+    sc.write(".gitignore", b"/tool/\n.env\n");
+    sc.write("web/.env", b"KEY=1\n");
+    sc.write("web/server.key", b"KEY\n");
+    let key = sc.ws.join("web/server.key");
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o000)).unwrap();
+    let before = sc.main();
+    let report = sc.publish(Selection::AllDirty);
+    assert_eq!(report.git_sync_status, SyncStatus::Partial, "{report:?}");
+    assert_eq!(
+        changes(&sc, &before, "main"),
+        ["A .gitignore", "D tool", "D web", "A web/x"]
+    );
+    let mut left: Vec<_> = report
+        .rejected_paths
+        .iter()
+        .map(|left| (left.path.as_str(), left.reason, left.kept_saved_version))
+        .collect();
+    left.sort_by_key(|(path, ..)| *path);
+    assert_eq!(
+        left,
+        [
+            ("web/deps/inner", RejectReason::Unsupported, false),
+            ("web/server.key", RejectReason::Secret, false)
+        ]
+    );
+
+    for path in built {
+        fs::remove_dir_all(sc.ws.join(path)).unwrap();
+    }
+    fs::remove_file(key).unwrap();
+    let before = sc.main();
+    let report = sc.publish(Selection::AllDirty);
+    assert_eq!(report.git_sync_status, SyncStatus::Published, "{report:?}");
+    assert_eq!(changes(&sc, &before, "main"), ["A web/deps/inner/x"]);
+    for folder in ["tool", "web", "web/deps/inner"] {
+        assert!(sc.ws.join(folder).join(".git/HEAD").is_file(), "{folder}");
+    }
+}
+
+/// A file whose name is not valid UTF-8 has no name here, and would be taken for
+/// one that is gone. So the list that a new nested repository goes in by is an
+/// error then, and the repository stays out. The name is in git's index alone:
+/// not every disk takes one.
+#[test]
+fn a_nested_repositorys_files_are_not_listed_without_one_of_them() {
+    let sc = Scenario::new(Options::default());
+    let blob = crate::workspace_git::blob_oid(b"");
+    let entries = |name: &[u8]| [format!("100644 {blob}\t").as_bytes(), name, b"\0"].concat();
+    let index = sc.ws.join(".instafy/.git/index");
+    let git = crate::workspace_git::WorkspaceGit::new(&sc.ws, None);
+    let listed = |name: &[u8]| {
+        let args = [
+            "--git-dir=.instafy/.git",
+            "--work-tree=.",
+            "update-index",
+            "-z",
+            "--index-info",
+        ];
+        let added = git_output(&sc.ws, &args, Some(&entries(name)));
+        assert!(added.status.success(), "{added:?}");
+        crate::git::changed_in(&git, &index, &["web".to_string()])
+    };
+    assert_eq!(listed(b"web/caf\xc3\xa9.txt").unwrap(), ["web/café.txt"]);
+    let error = format!("{:#}", listed(b"web/caf\xe9.txt").unwrap_err());
+    assert!(error.contains("not valid UTF-8"), "{error}");
+}
+
+/// A file that git itself refuses, for its name or because its bytes do not fit
+/// its encoding, keeps a new nested repository out as a whole. That is reported
+/// by its folder, and the rest is saved, also the next time.
+#[test]
+fn a_nested_repository_with_a_file_git_refuses_stays_out() {
+    for refused in ["web/git~1", "web/notes.txt"] {
+        let sc = Scenario::new(Options {
+            hook: true,
+            ..Options::default()
+        });
+        let rules = b"*.txt working-tree-encoding=UTF-16\n";
+        sc.write("web/.gitattributes", rules);
+        sc.write("web/app.ts", b"one\n");
+        sc.write(refused, b"not UTF-16");
+        git_in(&sc.ws.join("web"), &["init", "-q", "-b", "main"]);
+        for text in ["edited\n", "edited again\n"] {
+            sc.write("README.md", text.as_bytes());
+            let before = sc.main();
+            let report = sc.publish(Selection::AllDirty);
+            assert_eq!(changes(&sc, &before, "main"), ["M README.md"], "{refused}");
+            let [left] = report.rejected_paths.as_slice() else {
+                panic!("{refused}: {report:?}");
+            };
+            assert_eq!(
+                (left.path.as_str(), left.reason, left.kept_saved_version),
+                ("web", RejectReason::Unsupported, false)
+            );
+        }
+
+        fs::remove_file(sc.ws.join(refused)).unwrap();
+        let before = sc.main();
+        let report = sc.publish(Selection::AllDirty);
+        assert!(report.rejected_paths.is_empty(), "{refused}: {report:?}");
+        assert_eq!(
+            changes(&sc, &before, "main"),
+            ["A web/.gitattributes", "A web/app.ts"]
+        );
+    }
+}
+
+/// A file in an ignored folder that `git rm --cached` took out of the index is
+/// ignored as a new one is, though `main` holds it: what it holds now is not
+/// published, and the rest is. So it is in a nested repository.
+#[test]
+fn a_file_taken_out_of_the_index_in_an_ignored_folder_is_not_published() {
+    for by_name in [false, true] {
+        let sc = Scenario::new(Options {
+            hook: true,
+            seed: ["private/a.md", "web/app.ts", "web/out/a.md"]
+                .map(|path| (path, b"one\n".to_vec()))
+                .to_vec(),
+            ..Options::default()
+        });
+        sc.write(".gitignore", b"private/\n");
+        ig(&sc.ws, &["rm", "-q", "-r", "--cached", "private", "web"]);
+        sc.write("web/.gitignore", b"out/\n");
+        git_in(&sc.ws.join("web"), &["init", "-q", "-b", "main"]);
+        for path in ["private/a.md", "web/out/a.md"] {
+            sc.write(path, b"for this folder only\n");
+        }
+        sc.write("README.md", b"edited\n");
+        let before = sc.main();
+        let report = if by_name {
+            sc.publish_paths(&[".gitignore", "README.md", "private", "web"])
+        } else {
+            sc.publish(Selection::AllDirty)
+        };
+        assert_eq!(
+            changes(&sc, &before, "main"),
+            ["A .gitignore", "M README.md", "A web/.gitignore"],
+            "{report:?}"
+        );
+        let reported: Vec<_> = report
+            .rejected_paths
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry.reason))
+            .collect();
+        let ignored = vec![("private", RejectReason::Ignored)];
+        assert_eq!(reported, if by_name { ignored } else { vec![] });
+        assert!(!sc.anywhere_on_remote("for this folder only"));
+        assert_eq!(
+            sc.disk("private/a.md").as_deref(),
+            Some("for this folder only\n")
+        );
+    }
+}
+
+/// What keeps the checkout behind `main`, as the log names it.
+fn held_back_by(sc: &Scenario) -> Option<String> {
+    let ctx = sc.ctx(true);
+    let publisher = crate::publish::Publisher::new(&ctx, Duration::ZERO);
+    let (from, to) = (sc.head(), sc.main());
+    let changed = crate::tree_merge::changed_paths(&publisher.git, &from, &to).unwrap();
+    publisher.in_the_way(&from, &to, &changed).unwrap()
+}
+
+/// A saved file became a folder with a new file in it, and `main` deleted the
+/// saved one or has a folder there too. A refresh never deletes the new file,
+/// also when the agent staged it or it is ignored: the checkout stays where it
+/// is until the next save.
+#[test]
+fn a_refresh_keeps_the_new_files_of_a_folder_that_took_a_files_place() {
+    let deleted = [("notes", None)];
+    let a_folder_too = [("notes", None), ("notes/theirs.md", Some(&b"theirs\n"[..]))];
+    for theirs in [&deleted[..], &a_folder_too[..]] {
+        for mine in ["new", "staged", "ignored"] {
+            let sc = Scenario::new(Options {
+                seed: vec![("notes", b"one\n".to_vec())],
+                ..Options::default()
+            });
+            fs::remove_file(sc.ws.join("notes")).unwrap();
+            sc.write("notes/mine.md", b"for this folder only\n");
+            match mine {
+                "staged" => drop(ig(&sc.ws, &["add", "-A"])),
+                "ignored" => sc.write(".gitignore", b"mine.md\n"),
+                _ => {}
+            }
+            sc.push_other(theirs, "the same file");
+            let disk = || sc.disk("notes/mine.md");
+            let report = refresh(&sc.ctx(true)).expect("a refresh");
+            assert!(!report.checkout_moved, "{mine}: {report:?}");
+            assert_eq!(held_back_by(&sc).as_deref(), Some("notes"), "{mine}");
+            assert_eq!(disk().as_deref(), Some("for this folder only\n"), "{mine}");
+
+            let saved = sc.publish(Selection::AllDirty);
+            assert!(saved.checkout_moved, "{mine}: {saved:?}");
+            assert_eq!(sc.disk("notes/theirs.md").is_some(), theirs.len() > 1);
+            assert!(
+                disk().is_some() || sc.anywhere_on_remote("for this folder only"),
+                "{mine}: {saved:?}"
+            );
+        }
+    }
+}
+
+/// Work that is staged in a folder which `main` made a file, a new file or an
+/// edit, stays in the same way.
+#[test]
+fn a_refresh_keeps_what_is_staged_in_a_folder_that_main_made_a_file() {
+    for path in ["docs/new.md", "docs/x.md"] {
+        let sc = Scenario::new(Options {
+            seed: vec![("docs/x.md", b"x\n".to_vec())],
+            ..Options::default()
+        });
+        sc.write(path, b"for this folder only\n");
+        ig(&sc.ws, &["add", path]);
+        fs::remove_dir_all(sc.other.join("docs")).unwrap();
+        sc.push_other(&[("docs", Some(b"made there\n"))], "a file for a folder");
+        let report = refresh(&sc.ctx(true)).expect("a refresh");
+        assert!(!report.checkout_moved, "{path}: {report:?}");
+        assert_eq!(held_back_by(&sc).as_deref(), Some("docs"), "{path}");
+        assert_eq!(sc.disk(path).as_deref(), Some("for this folder only\n"));
+
+        let saved = sc.publish(Selection::AllDirty);
+        assert!(
+            sc.anywhere_on_remote("for this folder only"),
+            "{path}: {saved:?}"
+        );
+    }
+}
+
+/// An ignored file that took a saved folder's name, or an ignored folder that
+/// took a saved file's, is in no save, so a refresh never deletes it for what
+/// `main` has there: the checkout stays where it is until each is moved away.
+/// Ignored files left in a folder that `main` replaced with a file still go.
+#[test]
+fn a_refresh_never_deletes_what_took_a_saved_paths_place() {
+    let mine = ["drafts", "private/old/a.md"];
+    for last in mine {
+        let sc = Scenario::new(Options {
+            seed: ["drafts/x", "lib/a.txt", "private/old"]
+                .map(|path| (path, b"one\n".to_vec()))
+                .to_vec(),
+            ..Options::default()
+        });
+        sc.write(".gitignore", b"drafts\nprivate/\n*.log\n");
+        sc.write("lib/run.log", b"ignored\n");
+        fs::remove_dir_all(sc.ws.join("drafts")).unwrap();
+        fs::remove_file(sc.ws.join("private/old")).unwrap();
+        for path in mine {
+            sc.write(path, b"for this folder only\n");
+        }
+        // As the route does it: first the checkout follows `main` if it can.
+        let refreshed = || {
+            ensure_git_checkout(&sc.config, None).expect("a checkout");
+            refresh(&sc.ctx(true)).expect("a refresh")
+        };
+        let theirs: &[u8] = b"changed there\n";
+        // Also before the removals are saved, as long as `HEAD` has the folder.
+        sc.push_other(&[("drafts/y", Some(theirs))], "more in the folder");
+        let report = refreshed();
+        assert!(!report.checkout_moved, "{report:?}");
+        assert_eq!(sc.disk("drafts").as_deref(), Some("for this folder only\n"));
+
+        sc.push_other(
+            &[("drafts/x", Some(theirs)), ("private/old", Some(theirs))],
+            "the same paths",
+        );
+        let saved = sc.publish(Selection::AllDirty);
+        assert_eq!(saved.conflicted_paths, ["drafts/x", "private/old"]);
+        assert!(!saved.checkout_moved, "{saved:?}");
+        for path in mine {
+            assert_eq!(sc.disk(path).as_deref(), Some("for this folder only\n"));
+        }
+
+        // Each of the two holds the checkout back, also alone.
+        let move_away = |path: &str| {
+            let (from, to) = match path {
+                "drafts" => ("drafts", "private/notes"),
+                _ => ("private/old", "private/mine"),
+            };
+            fs::rename(sc.ws.join(from), sc.ws.join(to)).unwrap();
+        };
+        for path in mine.into_iter().filter(|path| *path != last) {
+            move_away(path);
+        }
+        let report = refreshed();
+        assert!(!report.checkout_moved, "{last}: {report:?}");
+        let name = last.trim_end_matches("/a.md");
+        assert_eq!(held_back_by(&sc).as_deref(), Some(name));
+        assert_eq!(sc.disk(last).as_deref(), Some("for this folder only\n"));
+
+        move_away(last);
+        fs::remove_dir_all(sc.other.join("lib")).unwrap();
+        sc.push_other(&[("lib", Some(theirs))], "a file for a folder");
+        let report = refreshed();
+        assert!(report.checkout_moved, "{last}: {report:?}");
+        for path in ["drafts/x", "lib", "private/old"] {
+            assert_eq!(sc.disk(path).as_deref(), Some("changed there\n"), "{path}");
+        }
+    }
+}
+
+/// A link to a folder is the folder's own work, as a file is, where `main` has
+/// a file of its name: it is still there after a refresh, after a save of
+/// something else, and after a dismissed commit that had deleted that file
+/// leaves the branch. So it is when git refuses the list for a path beside it.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_folder_stays_where_main_has_a_file() {
+    for refused in [false, true] {
+        let sc = Scenario::new(Options {
+            seed: vec![
+                ("docs/x.md", b"x\n".to_vec()),
+                ("latest", b"a file\n".to_vec()),
+                ("private/a.md", b"a\n".to_vec()),
+            ],
+            ..Options::default()
+        });
+        let link = sc.ws.join("latest");
+        let stays = |step: &str| {
+            let target = fs::read_link(&link).unwrap_or_default();
+            assert_eq!(target, Path::new("docs"), "{step}, refused={refused}");
+        };
+        // The dismissed commit deleted `latest`, and `private/a.md` with it.
+        let hook = close_main(&sc);
+        fs::remove_file(&link).unwrap();
+        sc.write("private/a.md", b"a, edited\n");
+        let parked = sc.publish(Selection::AllDirty);
+        let reference = parked.recovery_ref.clone().expect("parked");
+        fs::remove_file(hook).unwrap();
+        std::os::unix::fs::symlink("docs", &link).unwrap();
+        if refused {
+            sc.write(".gitignore", b"private/\n");
+        }
+        git_in(&sc.remote, &["update-ref", "-d", &reference]);
+        refresh(&sc.ctx(true)).expect("a refresh");
+        assert_eq!(sc.head(), sc.main(), "the dismissed commit left the branch");
+        stays("after the dismissal");
+
+        // Here `main` gains the file, and the folder has only the link.
+        ig(&sc.ws, &["checkout", "-q", "HEAD", "--", "private/a.md"]);
+        sc.push_other(&[("latest", None)], "delete the file");
+        refresh(&sc.ctx(true)).expect("a refresh");
+        stays("after the deletion");
+        let theirs: &[u8] = b"made there\n";
+        sc.push_other(
+            &[("latest", Some(theirs)), ("private/a.md", Some(theirs))],
+            "a file again",
+        );
+        sc.write("private/a.md", b"a, edited\n");
+        let report = refresh(&sc.ctx(true)).expect("a refresh");
+        assert!(!report.checkout_moved, "refused={refused}: {report:?}");
+        stays("after a refresh");
+        sc.write("else.md", b"something else\n");
+        sc.publish_paths(&["else.md"]);
+        assert_eq!(
+            sc.remote_file("else.md").as_deref(),
+            Some("something else\n")
+        );
+        stays("after a save of something else");
+    }
+}
+
+/// A link in a saved folder's place, ignored or not yet saved, also stays where
+/// `main` changes a file of that folder.
+#[cfg(unix)]
+#[test]
+fn a_link_in_a_saved_folders_place_stays_where_main_changes_the_folder() {
+    for ignored in [false, true] {
+        let sc = Scenario::new(Options {
+            seed: vec![("docs/x.md", b"x\n".to_vec())],
+            ..Options::default()
+        });
+        let link = sc.ws.join("docs");
+        fs::remove_dir_all(&link).unwrap();
+        std::os::unix::fs::symlink("elsewhere", &link).unwrap();
+        if ignored {
+            sc.write(".gitignore", b"docs\n");
+        }
+        sc.push_other(&[("docs/x.md", Some(b"made there\n"))], "an edit");
+        let report = refresh(&sc.ctx(true)).expect("a refresh");
+        assert!(!report.checkout_moved, "ignored={ignored}: {report:?}");
+        let target = fs::read_link(&link).unwrap_or_default();
+        assert_eq!(target, Path::new("elsewhere"), "ignored={ignored}");
+    }
+}
+
+/// A refresh reads such paths too. The checkout moves to `main` when the
+/// folder already holds what `main` changed: a file in an ignored folder, and
+/// a new link to a folder. When an edit holds the checkout back, neither a
+/// link in a folder's place nor an ignored folder where `main` gained a file
+/// is an error.
+#[cfg(unix)]
+#[test]
+fn a_refresh_reads_a_path_in_an_ignored_folder_or_behind_a_link() {
+    let sc = Scenario::new(Options {
+        hook: true,
+        seed: vec![
+            ("docs/x.md", b"x\n".to_vec()),
+            ("private/a.md", b"a\n".to_vec()),
+        ],
+        ..Options::default()
+    });
+    sc.push_other(
+        &[(".gitignore", Some(b"private/\nout/\n"))],
+        "ignore two folders",
+    );
+    assert!(refresh(&sc.ctx(true)).unwrap().checkout_moved);
+    let edited: &[u8] = b"a, edited\n";
+    sc.write("private/a.md", edited);
+    for folder in [&sc.ws, &sc.other] {
+        std::os::unix::fs::symlink("docs", folder.join("latest")).unwrap();
+    }
+    sc.push_other(&[("private/a.md", Some(edited))], "the same changes");
+    let report = refresh(&sc.ctx(true)).expect("a refresh");
+    assert!(report.checkout_moved, "{report:?}");
+    assert_eq!((sc.head(), sc.status()), (sc.main(), String::new()));
+
+    fs::remove_dir_all(sc.ws.join("docs")).unwrap();
+    std::os::unix::fs::symlink("nowhere", sc.ws.join("docs")).unwrap();
+    sc.write("out/new.bin", b"ignored\n");
+    sc.write("doc.md", b"edited here\n");
+    let theirs: &[u8] = b"made there\n";
+    sc.push_other(
+        &["doc.md", "docs/x.md", "out"].map(|path| (path, Some(theirs))),
+        "in their way",
+    );
+    let report = refresh(&sc.ctx(true)).expect("a refresh");
+    assert!(!report.checkout_moved, "{report:?}");
+    assert!(fs::read_link(sc.ws.join("docs")).is_ok());
+    assert_eq!(sc.disk("out/new.bin").as_deref(), Some("ignored\n"));
+    assert_eq!(sc.disk("doc.md").as_deref(), Some("edited here\n"));
+}
+
+/// An ignored file that equals `main`'s is not staged when an edit holds the
+/// checkout back: the next save would take what it holds by then.
+#[test]
+fn a_refresh_stages_no_ignored_file() {
+    let sc = Scenario::new(Options::default());
+    sc.write(".gitignore", b"private/\n");
+    assert!(sc.publish(Selection::AllDirty).checkout_moved);
+    let theirs: &[u8] = b"made there\n";
+    sc.push_other_entries(
+        &["doc.md", "private/new.md"].map(|path| (path, Some(theirs))),
+        "an ignored file, and one that is edited here",
+    );
+    sc.write("private/new.md", theirs);
+    sc.write("doc.md", b"edited here\n");
+    let report = refresh(&sc.ctx(true)).expect("a refresh");
+    assert!(!report.checkout_moved, "{report:?}");
+    assert!(!sc.status().contains("private"), "{}", sc.status());
+
+    fs::write(sc.ws.join("doc.md"), theirs).unwrap();
+    let report = refresh(&sc.ctx(true)).expect("a refresh");
+    assert!(report.checkout_moved, "{report:?}");
+}
+
+/// Copies kept aside (an Undo's, a turn folder's) take such paths too. A path
+/// that is nowhere is no reason to keep none. An ignored file that is new, also
+/// one staged by force or one that took a folder's name, is refused, and so is
+/// one taken out of git, so that no copy of it is ever pushed.
+#[cfg(unix)]
+#[test]
+fn a_kept_copy_takes_a_path_in_an_ignored_folder_or_behind_a_link() {
+    let sc = Scenario::new(Options {
+        seed: vec![
+            ("docs/x.md", b"x\n".to_vec()),
+            ("notes.txt", b"n\n".to_vec()),
+            ("private/a.md", b"a\n".to_vec()),
+        ],
+        ..Options::default()
+    });
+    sc.write(".gitignore", b"notes.txt\nprivate/\n");
+    ig(&sc.ws, &["rm", "-q", "--cached", "notes.txt"]);
+    sc.write("notes.txt", b"n, edited\n");
+    sc.write("private/a.md", b"a, edited\n");
+    sc.write("private/new.md", b"for this folder only\n");
+    sc.write("private/staged.md", b"staged\n");
+    ig(&sc.ws, &["add", "-f", "private/staged.md"]);
+    sc.write("README.md", b"edited\n");
+    fs::remove_dir_all(sc.ws.join("docs")).unwrap();
+    std::os::unix::fs::symlink("nowhere", sc.ws.join("docs")).unwrap();
+    let keep = |paths: &[&str]| {
+        let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
+        crate::git::keep_worktree_copies(&sc.config, &sc.ws, &paths)
+    };
+    let paths = ["README.md", "docs/x.md", "private/a.md", "private/gone.md"];
+    let kept = keep(&paths).unwrap().expect("a kept copy");
+    let listed = ig(
+        &sc.ws,
+        &["diff", "--no-renames", "--name-status", "HEAD", &kept.rev],
+    );
+    assert_eq!(listed, "M\tREADME.md\nD\tdocs/x.md\nM\tprivate/a.md");
+    let refs = sc.local_refs("refs/instafy/");
+    sc.write("private/[a].md", b"for this folder only\n");
+    for path in [
+        "notes.txt",
+        "private/new.md",
+        "private/staged.md",
+        "private/[a].md",
+    ] {
+        assert!(keep(&["private/a.md", path]).is_err(), "{path}");
+    }
+    sc.write(".gitignore", b"private\n");
+    fs::remove_dir_all(sc.ws.join("private")).unwrap();
+    sc.write("private", b"for this folder only\n");
+    assert!(keep(&["README.md", "private"]).is_err());
+    assert!(keep(&["README.md", "private", "private/a.md"]).is_err());
+    assert_eq!(sc.local_refs("refs/instafy/"), refs);
 }
 
 // ---------------------------------------------------------------------------
@@ -7488,27 +8979,59 @@ async fn a_stop_with_a_save_keeps_to_its_deadline_when_write_access_is_slow() {
     controller.server.abort();
 }
 
+/// The server's answer to a rolling save, asked again as long as it is
+/// `passing`.
+async fn rolling_save_after(passing: reqwest::StatusCode, base: &str) -> reqwest::Response {
+    let waited = Instant::now();
+    loop {
+        let answer = reqwest::Client::new()
+            .post(format!("{base}/workspace/persist"))
+            .json(&serde_json::json!({ "reason": "tick" }))
+            .send()
+            .await
+            .unwrap();
+        if answer.status() != passing {
+            return answer;
+        }
+        assert!(
+            waited.elapsed() < Duration::from_secs(30),
+            "still {passing}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// The controller gives up on a stop's flush while it waits for the
 /// workspace, and the stop does not happen. The stop flag goes down with the
 /// dropped request, so rolling saves go on.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_flush_the_controller_gave_up_on_lowers_the_stop_flag() {
+    use reqwest::StatusCode;
     let sc = Scenario::new(Options::default());
     sc.write("notes.md", b"in progress\n");
     let (base, server) = serve(&sc).await;
     let held = crate::workspace_lock::try_acquire_workspace_apply_lock(&sc.ws)
         .unwrap()
         .expect("the workspace lock");
-    let impatient = reqwest::Client::builder()
-        .timeout(Duration::from_millis(500))
-        .build()
-        .unwrap();
-    let flushed = impatient
+    // A rolling save is answered 503 while the flag is up, and else 409, as
+    // long as `held` has the workspace.
+    let asked = Instant::now();
+    let flush = reqwest::Client::new()
         .post(format!("{base}/git/flush"))
         .json(&serde_json::json!({ "turnActive": false, "workingState": true }))
-        .send()
-        .await;
-    assert!(flushed.is_err(), "the flush answered: {flushed:?}");
+        .send();
+    tokio::select! {
+        answer = flush => panic!("the flush answered: {answer:?}"),
+        answer = rolling_save_after(StatusCode::CONFLICT, &base) => {
+            assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
+    // The controller gave up with that. The workspace is let go only once the
+    // server has noticed: until then the flush still waits for it, and would
+    // run. One that goes on gives up by itself, and not before 22 seconds.
+    let answer = rolling_save_after(StatusCode::SERVICE_UNAVAILABLE, &base).await;
+    assert_eq!(answer.status(), StatusCode::CONFLICT);
+    assert!(asked.elapsed() < Duration::from_secs(20), "it went on");
     drop(held);
     // The abandoned flush lets the workspace go once its wait ends.
     let waited = Instant::now();
@@ -7524,15 +9047,10 @@ async fn a_flush_the_controller_gave_up_on_lowers_the_stop_flag() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(sc.remote_refs("refs/instafy/").is_empty(), "the flush ran");
 
-    let response = reqwest::Client::new()
-        .post(format!("{base}/workspace/persist"))
-        .json(&serde_json::json!({ "reason": "tick" }))
-        .send()
-        .await
-        .unwrap();
+    let response = rolling_save_after(StatusCode::CONFLICT, &base).await;
     let status = response.status();
     let body: serde_json::Value = response.json().await.unwrap_or_default();
-    assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["durable"], true, "{body}");
     server.abort();
 }

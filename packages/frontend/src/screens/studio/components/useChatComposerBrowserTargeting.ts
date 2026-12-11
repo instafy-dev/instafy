@@ -46,6 +46,8 @@ type UseChatComposerBrowserTargetingOptions = {
   sharedBrowserPagesPollFast?: boolean;
   /** The browser surface is on screen. */
   sharedBrowserSurfaceVisible?: boolean;
+  /** A card is opening the browser by itself: its tabs are read in a hidden page too. */
+  sharedBrowserPagesPollWhileHidden?: boolean;
 };
 
 export function useChatComposerBrowserTargeting({
@@ -66,6 +68,7 @@ export function useChatComposerBrowserTargeting({
   sharedBrowserPagesActive = true,
   sharedBrowserPagesPollFast = true,
   sharedBrowserSurfaceVisible = true,
+  sharedBrowserPagesPollWhileHidden = false,
 }: UseChatComposerBrowserTargetingOptions) {
   const sharedBrowserTargetingEnabled = browserTransport === "shared";
   const [pendingBrowserLaunchMode, setPendingBrowserLaunchMode] = useState<"new_page" | null>(null);
@@ -75,6 +78,8 @@ export function useChatComposerBrowserTargeting({
   const {
     pages: liveBrowserSessionPages,
     resolved: liveBrowserSessionPagesResolved,
+    readAtMs: liveBrowserSessionPagesReadAtMs,
+    refresh: refreshLiveBrowserSessionPages,
     hostNotReady: liveBrowserHostNotReady,
     hostNotReadySinceMs: liveBrowserHostNotReadySinceMs,
     capabilities: sharedBrowserCapabilities,
@@ -104,7 +109,16 @@ export function useChatComposerBrowserTargeting({
     pollPages: sharedBrowserPagesActive,
     pollFast: sharedBrowserPagesPollFast,
     surfaceVisible: sharedBrowserSurfaceVisible,
+    pollWhileHidden: sharedBrowserPagesPollWhileHidden,
   });
+  // Reads the tabs now, only while they are read at all (the view is opening
+  // or live): a view that is off reads nothing.
+  const refreshSharedBrowserPages = useCallback(
+    (): Promise<boolean> => sharedBrowserActivated && sharedBrowserPagesActive
+      ? refreshLiveBrowserSessionPages()
+      : Promise.resolve(false),
+    [refreshLiveBrowserSessionPages, sharedBrowserActivated, sharedBrowserPagesActive],
+  );
   // The person picks a tab: whether it is the tab on screen now (a browser
   // someone else drives refuses the pick, and says so).
   const handleSelectBrowserSessionPage = useCallback(
@@ -211,6 +225,10 @@ export function useChatComposerBrowserTargeting({
     sharedBrowserCapabilitiesUnsupported,
     sharedBrowserChromePages: sharedBrowserActivated ? liveBrowserSessionPages : [],
     sharedBrowserChromeResolved: sharedBrowserActivated && liveBrowserSessionPagesResolved,
+    /** When the read those tabs came from began; null while they are not read. */
+    sharedBrowserChromeReadAtMs: sharedBrowserActivated ? liveBrowserSessionPagesReadAtMs : null,
+    /** Reads the browser's tabs again, while they are read at all. */
+    refreshSharedBrowserPages,
     sharedBrowserHostNotReady: sharedBrowserActivated && liveBrowserHostNotReady,
     sharedBrowserHostNotReadySinceMs: sharedBrowserActivated ? liveBrowserHostNotReadySinceMs : null,
     sharedBrowserCommandPending,

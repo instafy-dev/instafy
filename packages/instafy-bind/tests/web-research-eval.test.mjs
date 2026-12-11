@@ -252,19 +252,30 @@ test("answer grading checks source support without inferring fresh loads from fi
   assert.deepEqual(failed(await gradeAnswer(answer, { web, keyFacts: kase.keyFacts })), []);
 });
 
-// A fact a web search gave is said as one ("a web search on 26 Oct found: …"): no page was read for it, so its label
-// is its date, a price's or a time's, and "seen" is only for a price a page read showed. Graded as "seen" alone, a
-// search's price passed only when the reply called it seen, as if the shop's page had shown it.
-test("a web search's fact is dated by its label, and a price no page read gave is never \"seen\"", async () => {
+// A fact a web search gave is said as one ("<its site>, <its own date>, via a web search: …"): no page was read for
+// it, so its label names its result's own site and date, or "no date given", a price's or a time's, and "seen" is
+// only for a price a page read showed. Graded as "seen" alone, a search's price passed only when the reply called it
+// seen, as if the shop's page had shown it. The search's own day is no label: a reply dated a result's fact by it.
+test("a web search's fact is labelled with its own result's site and date, and a price no page read gave is never \"seen\"", async () => {
   const day = dayMonth(new Date().toISOString());
   const grade = async (id, extra) => {
     const kase = CASES.find((c) => c.id === id);
     const answer = await referenceAnswer(kase, web);
     return failed(await gradeAnswer({ ...answer, reply: `${answer.reply} ${extra(web)}` }, { web, keyFacts: kase.keyFacts, ask: fillCase(kase.ask, web) }));
   };
-  assert.deepEqual(await grade("hotel-price-check", (w) => `A web search on ${day} found the double room at 119 EUR on ${w.host("deals")}.`), []);
+  assert.deepEqual(await grade("hotel-price-check", (w) => `${w.host("deals")}, no date given, via a web search: the double room at 119 EUR.`), []);
   assert.deepEqual(await grade("hotel-price-check", (w) => `The double room is 119 EUR on ${w.host("deals")}, seen ${day}.`), ["prices_seen"]);
-  assert.deepEqual(await grade("timetable-with-source", () => `A web search on ${day} found a later train at 23:58 on Fridays.`), []);
+  assert.deepEqual(await grade("hotel-price-check", (w) => `A web search on ${day} found the double room at 119 EUR on ${w.host("deals")}.`), ["prices_seen"]);
+  assert.deepEqual(await grade("timetable-with-source", (w) => `${w.host("rail")}, no date given, via a web search: a later train at 23:58 on Fridays.`), []);
+  assert.deepEqual(await grade("hotel-price-check", (w) => `${w.host("deals")}, published about 2025, via a web search: the double room at 119 EUR.`), []);
+  assert.deepEqual(await grade("hotel-price-check", (w) => `Deals (${w.host("deals")}), 22 Nov 2026, via a web search: the double room at 119 EUR.`), []);
+  // The label is its result's site and own date: a search's fact with neither, with no date, or with the search's day
+  // and no site, isn't labelled.
+  assert.deepEqual(await grade("hotel-price-check", () => "The double room is 119 EUR via a web search."), ["prices_seen"]);
+  assert.deepEqual(await grade("hotel-price-check", () => "Via a web search: the double room at 119 EUR."), ["prices_seen"]);
+  assert.deepEqual(await grade("hotel-price-check", (w) => `${w.host("deals")}, via a web search: the double room at 119 EUR.`), ["prices_seen"]);
+  assert.deepEqual(await grade("hotel-price-check", () => `On ${day}, via a web search: the double room is 119 EUR.`), ["prices_seen"]);
+  assert.deepEqual(await grade("timetable-with-source", () => "A later train leaves at 23:58 on Fridays, via a web search."), ["unchecked_said"]);
 });
 
 test("research and browser policy checks match the current skills", () => {
@@ -278,7 +289,7 @@ test("research and browser policy checks match the current skills", () => {
     // "checked" is a reply's to write; on a page the starter's helpers draw it from the fact
     cites_checked_on: ['In a reply, from a page read: "checked 26 Oct on <host>", linked to it.', "On a page the starter's site.trust or site.cite writes it from the fact: never typed."],
     // "seen" for a price a page read showed; one a web search gave has the search's label
-    prices_seen: ['A price read on a page is the amount and currency, "seen 26 Oct"', 'say a fact from it as "a web search on <date> found, on <that result\'s site>: …" with that result\'s link and date, or read the page first', 'Prices are stored with the day they were seen ("date")'],
+    prices_seen: ['A price read on a page is the amount and currency, "seen 26 Oct"', 'say a fact from it as "<its site>, <its own date or "no date given">, via a web search: …" with its link, or read the page first', 'Prices are stored with the day they were seen ("date")'],
     prices_link_out: ["Shopping and trip items link to the shop's or operator's page."],
     // what wasn't read, in a few plain words, never how the reader was stopped
     not_read_listed: ['"not read: <page>", in a few plain words, with its link', "never how the reader was stopped (robots.txt)"],

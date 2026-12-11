@@ -76,4 +76,21 @@ describe("ChatPanel's browser cards", () => {
     expect(chatPanel).toContain("() => anyBrowserCardOpening(browserRequestState.cardStates),");
     expect(chatPanel).toContain("setBrowserCardOpening(browserCardOpeningNow);");
   });
+
+  // The person's own message sent straight to the browser opens with this
+  // tab hidden too. chatBrowserCardHiddenTabs.test.tsx runs the tab list, the
+  // chat's tab and the card's start joined this way; these read that
+  // ChatPanel joins them so.
+  it("read the browser's tabs, and the browser, in a hidden tab while a card opens it", () => {
+    const targeting = section(chatPanel, "} = useChatComposerBrowserTargeting({", "\n  });");
+    expect(targeting).toContain("sharedBrowserPagesPollWhileHidden: browserCardOpening,");
+    const host = section(chatPanel, "const sharedBrowserHost = useSharedBrowserHostSnapshot({", "\n  });");
+    expect(host).toContain("pollWhileHidden: browserCardOpening,");
+  });
+
+  it("send a card's turn from a hidden tab only with the tabs as read after it began", () => {
+    const request = section(chatPanel, "const browserRequestState = useChatBrowserRequest({", "\n  });");
+    expect(request).toContain("sharedTabsReadAtMs: sharedBrowserChromeReadAtMs,");
+    expect(request).toContain("refreshSharedTabs: refreshSharedBrowserPages,");
+  });
 });

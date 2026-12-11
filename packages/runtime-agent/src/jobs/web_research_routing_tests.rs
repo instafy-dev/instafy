@@ -455,7 +455,7 @@ fn the_skills_name_instafy_web_read_as_a_reader() {
     for needle in [
         "`instafy web read <url…> --json --find '<terms>'`",
         "up to 6 public URLs over HTTP, without JavaScript, cookies or sign-in",
-        "It enforces robots.txt, task/per-site budgets and 2 s site pacing; follow its `tell`.",
+        "It enforces robots.txt, task/per-site budgets and pacing; follow its `tell`.",
         "for a `needs_browser` page, an aggregator, or a page the person wants to see or show",
         "in a reply-only turn, for a `needs_browser` page or with none of these: one `request_browser` card",
         "refusals `stopped` with a `code` (Stops)",
@@ -1207,7 +1207,7 @@ fn the_research_skill_searches_with_instafy_web_search() {
 }
 
 /// A search's own text is what the search provider wrote, not a page Octo read: a fact from it
-/// reads "a web search on <date> found: … (<source> ↗, <article date>)", a price too, and
+/// reads "<its site>, <its own date>, via a web search: …" with its link, a price too, and
 /// "checked" is only for a page that was read, "seen" for a price one showed. A page keeps a
 /// search's fact only once its page is read, or with viewer `provider search` when the reader
 /// refused it; a reply gives every link it says it gives; and a price no item page gave is looked
@@ -1231,7 +1231,7 @@ fn a_searchs_text_is_labelled_as_one_and_checked_is_only_for_a_page_read() {
         assert!(!research.contains(gone), "{gone}");
     }
     let lines = [
-        "With the AI's own web search, search, then read what it found. Its text is what the search provider wrote, not a page you read: say a fact from it as \"a web search on <date> found, on <that result's site>: …\" with that result's link and date, or read the page first.",
+        "Search with it, then read what it found. Its text is what the search provider wrote, not a page you read: say a fact from it as \"<its site>, <its own date or \"no date given\">, via a web search: …\" with its link, or read the page first.",
         "- Search never proves live stock or prices.",
         "- No price on an item's pages: search \"<name> price\" (Finding sources), or `--chain reference-search` for shops' official sites;",
         "- In a reply, from a page read: \"checked 26 Oct on <host>\", linked to it. On a page the starter's site.trust or site.cite writes it from the fact: never typed.",
@@ -1292,8 +1292,8 @@ fn the_research_skill_names_reference_search_for_open_sources() {
     assert!(RESEARCH_SKILL.len() <= PROJECT_MEMORY_MAX_FILE_BYTES);
 }
 
-/// A search's fact is said where the search is: "a web search on <date> found: …" with its link and the article's
-/// date, or its page is read first. Turns that had the label only under "Citing" stated a search's excerpts as facts,
+/// A search's fact is said where the search is: "<its site>, <its own date>, via a web search: …" with its link, or
+/// its page is read first. Turns that had the label only under "Citing" stated a search's excerpts as facts,
 /// with no article dates (a local test, Nov 19), so "Citing" keeps only "checked" for a page read. The key card goes
 /// only to a person who asks to set up search: with search off, a news question got a card asking for a search key and
 /// no news. With no search, news comes from the subject's own news page, or the reply says it couldn't check today's.
@@ -1305,7 +1305,7 @@ fn a_searchs_fact_is_said_as_one_and_the_key_card_waits_to_be_asked_for() {
     let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let research = flat(RESEARCH_SKILL);
     for needle in [
-        "Its text is what the search provider wrote, not a page you read: say a fact from it as \"a web search on <date> found, on <that result's site>: …\" with that result's link and date, or read the page first.",
+        "Its text is what the search provider wrote, not a page you read: say a fact from it as \"<its site>, <its own date or \"no date given\">, via a web search: …\" with its link, or read the page first.",
         "- In a reply, from a page read: \"checked 26 Oct on <host>\", linked to it. On a page the starter's site.trust or site.cite writes it from the fact: never typed.",
         "The key card (`instafy web search-key --json`) is only for a person who asks to set up search; never ask for a key in chat or wait for it.",
         "News or a score: read the subject's own news or results page (a score the schedule lacks: the team's home or news page) first; search only for what it doesn't show.",
@@ -1323,7 +1323,7 @@ fn a_searchs_fact_is_said_as_one_and_the_key_card_waits_to_be_asked_for() {
         assert!(!research.contains(gone), "{gone}");
     }
     // Said once: the label where the search is, never again under "Citing".
-    assert_eq!(research.matches("a web search on").count(), 1);
+    assert_eq!(research.matches("via a web search").count(), 1);
     let citing = RESEARCH_SKILL
         .split("\n## Citing\n")
         .nth(1)
@@ -1336,7 +1336,9 @@ fn a_searchs_fact_is_said_as_one_and_the_key_card_waits_to_be_asked_for() {
         .nth(1)
         .and_then(|rest| rest.split("\n## ").next())
         .expect("its section");
-    assert!(search.contains("a web search on <date> found, on <that result's site>: …"));
+    assert!(
+        search.contains("\"<its site>, <its own date or \"no date given\">, via a web search: …\"")
+    );
     // News or a score, searched or not: on the news line, which a turn reads before any search, in a section a
     // browser turn leaves out too; no longer only beside the answer that has no key.
     assert!(search.contains(
@@ -1449,7 +1451,7 @@ fn a_set_up_request_still_gets_the_search_keys_card() {
 /// A lookup says where each fact came from (a local test, Nov 20): a venue's hours came only from the excerpts of a
 /// ticket site titled as the venue's own, a tie was called "cheapest", 140 counted as "under 140", a link was a signed
 /// storage address that refused to open, and with no search a score question said the team's page lacked the result
-/// without reading it. A search's fact names the site of the result it came from, with that result's link and date;
+/// without reading it. A search's fact names the site and the own date of the result it came from, with its link;
 /// a site posing as an official one is no source and no link, for every reader; a link is the publisher's page;
 /// "cheapest" needs one price below all others, a tie names each, and a limit leaves out its own value; and with no
 /// search, news or a score comes from the subject's own page, read before the reply says it isn't there. Old words
@@ -1466,7 +1468,7 @@ fn a_lookup_says_where_each_fact_came_from() {
             .unwrap_or_else(|| panic!("{name}"))
     };
     assert!(section("The AI's own web search").contains(
-        "say a fact from it as \"a web search on <date> found, on <that result's site>: …\" with that result's link and date, or read the page first."
+        "say a fact from it as \"<its site>, <its own date or \"no date given\">, via a web search: …\" with its link, or read the page first."
     ));
     assert!(section("Sources by need").contains(
         "Direct access is only in a visible browser tab. A site posing as an official one is no source or link (\"I couldn't check it on <name>'s own site\")."
@@ -1505,7 +1507,7 @@ fn a_lookup_says_where_each_fact_came_from() {
         json!({}),
     ));
     for needle in [
-        "found, on <that result's site>: …",
+        "<its own date or \"no date given\">, via a web search: …",
         "A site posing as an official one is no source or link",
         "\"Cheapest\" is one price below all others found",
         "never a signed storage address",
@@ -1531,8 +1533,76 @@ fn a_lookup_says_where_each_fact_came_from() {
             assert!(browser.contains(needle), "{transport}: {needle}");
         }
         // It never searches, so the search's label and the line for an answer with no key stay out.
-        assert!(!browser.contains("a web search on <date>"), "{transport}");
+        assert!(!browser.contains("via a web search"), "{transport}");
         assert!(!browser.contains("The key card"), "{transport}");
+    }
+}
+
+/// A fact from a web search names its own result's site and date, never the day of the search. Replies said "a web
+/// search on <date> found, on <site>: …" with the search's day, though the result's own line gave an older date, and
+/// dated a shop's price whose result gave no date of its own by the search. The search's text heads each result with
+/// its site and its own date, or "no date given", and its header says the same sentence, so a turn whose search
+/// lists no results reads it too. Each news item links its own article from the links of the page read: an item was
+/// linked to its publisher's news page, and the card that opened it named that page. A value a page lacks reads as
+/// the page starters draw it: "Not found" with its page read, else a note saying why it wasn't checked. Old words
+/// make room, and the skill still loads whole.
+#[test]
+fn a_search_fact_names_its_own_results_site_and_date_and_a_news_item_links_its_article() {
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let section = |name: &str| {
+        RESEARCH_SKILL
+            .split(&format!("\n## {name}\n"))
+            .nth(1)
+            .and_then(|rest| rest.split("\n## ").next())
+            .map(flat)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    let template = "say a fact from it as \"<its site>, <its own date or \"no date given\">, via a web search: …\" with its link, or read the page first.";
+    let article =
+        "Each item links its own article from the page's links, with its article and event dates;";
+    let missing = "every item stays on it, a missing value \"Not found\" with its page read, else a note saying why it wasn't checked.";
+    let search = section("The AI's own web search");
+    assert!(search.contains(template), "{search}");
+    assert!(search.contains(article), "{search}");
+    assert!(section("Into pages and datasets").contains(missing));
+    let research = flat(RESEARCH_SKILL);
+    for gone in [
+        "a web search on <date>",
+        "on <that result's site>",
+        "with that result's link and date",
+        "Each item's article and event dates",
+        "marked unknown with why",
+    ] {
+        assert!(!research.contains(gone), "{gone}");
+    }
+    // Said once, where the search is.
+    assert_eq!(research.matches("via a web search").count(), 1);
+    // The comparing skill says a value nobody found the same way.
+    assert!(flat(COMPARING_SKILL).contains("a note saying why"));
+    assert!(
+        RESEARCH_SKILL.len() <= PROJECT_MEMORY_MAX_FILE_BYTES,
+        "{}",
+        RESEARCH_SKILL.len()
+    );
+
+    // A lookup's turn reads them whole; a browser turn, which never searches, leaves them out.
+    let tmp = scaffolded_space();
+    let prompt = flat(&fresh_prompt(
+        tmp.path(),
+        "What's the latest news about the city's new library today, with sources?",
+        json!({}),
+    ));
+    for needle in [template, article, missing] {
+        assert!(prompt.contains(needle), "{needle}");
+    }
+    let browser = flat(&fresh_prompt(
+        tmp.path(),
+        "Open the castle's official site in your browser and find its opening hours.",
+        json!({ "browserTransport": "shared" }),
+    ));
+    assert!(browser.contains("## Context: instafy-web-research ("));
+    for needle in [template, article, missing] {
+        assert!(!browser.contains(needle), "{needle}");
     }
 }
 
@@ -1925,7 +1995,7 @@ fn the_research_skill_keeps_going_without_a_search_key() {
         "Then at most 2 guessed official domains, confirmed by reading the business name.",
         "`no_provider` (no key), `not_found` or `unavailable` never ends the task: go on with the other steps of Finding sources.",
         "is only for a person who asks to set up search; never ask for a key in chat or wait for it.",
-        "A failed search or site never ends the turn without the page: every item stays on it, each fact not read marked unknown with why.",
+        "A failed search or site never ends the turn without the page: every item stays on it, a missing value \"Not found\" with its page read, else a note saying why it wasn't checked.",
         "\"not read: <page>\", in a few plain words, with its link and, if public, open to Octo and showing no secrets, one card they may press (Readers)",
     ] {
         assert!(research.contains(needle), "{needle}");
@@ -2212,11 +2282,11 @@ async fn granted_prompt(
 }
 
 /// A turn that may run the AI's own web search carries the research skill whatever its words, first and whole, as a
-/// browser turn carries the browser skill: the skill says how to say what a search found ("a web search on <date>
-/// found, on <that result's site>: …"), and what "checked" means. Searching turns whose words routed other skills
-/// stated a search's excerpts as facts (a local test, Nov 19). It takes no routing place, so the skills the words
-/// route still load; a turn that can't search, and a browser turn, which never searches, carry it only when their
-/// words route it.
+/// browser turn carries the browser skill: the skill says how to say what a search found ("<its site>, <its own
+/// date or "no date given">, via a web search: …"), and what "checked" means. Searching turns whose words routed
+/// other skills stated a search's excerpts as facts (a local test, Nov 19). It takes no routing place, so the skills
+/// the words route still load; a turn that can't search, and a browser turn, which never searches, carry it only
+/// when their words route it.
 #[tokio::test]
 async fn a_turn_that_may_search_the_web_carries_the_research_skill_whatever_its_words() {
     let tmp = scaffolded_space();
@@ -2257,7 +2327,9 @@ async fn a_turn_that_may_search_the_web_carries_the_research_skill_whatever_its_
     // first, and the skill the words route still loads after it
     let routed_page = searching.find(page).expect("the page skill");
     assert!(start < routed_page);
-    assert!(searching.contains("a web search on <date> found, on <that result's site>: …"));
+    assert!(
+        searching.contains("<its site>, <its own date or \"no date given\">, via a web search: …")
+    );
 
     // The prompt of a turn whose grant lets it search carries it; one whose grant doesn't, or a browser turn's, doesn't.
     assert!(

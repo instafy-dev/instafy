@@ -1045,7 +1045,11 @@ read, so that page would go into this chat's reply and Details):
   sent for (the one tab of a browser that just started), or a new one Studio
   opens with `POST /browser/pages/new` (`browser.control`). That opens
   `about:blank` behind the tab on screen, so whoever watches or drives keeps
-  their page. The browser refuses it while Octo works in it for another task
+  their page. An answer that the browser is not running yet (`503` with
+  `Retry-After`, as while it starts) is asked once more after the seconds it
+  names (at most five); only a second such answer leaves the chat with
+  "Instafy's browser could not open a tab for this chat. Try again." The
+  browser refuses it while Octo works in it for another task
   (a page that appears during one of Octo's steps is closed as a window the
   step opened, and fails the step), when Studio says the browser is busy and
   sends nothing. Once it has 24 tabs, the tab used least recently makes room:
@@ -3546,12 +3550,15 @@ unless the policy is `"covered"`.
   cannot open, nothing reads them. Even then the 2.5 s cadence holds only while
   a run is active, someone else is in the browser or controls it, or the view
   is on screen and the person has used the tab in the last three minutes;
-  otherwise the pages are read every 15 s, and never while the tab is hidden.
+  otherwise the pages are read every 15 s, and never while the tab is hidden,
+  except while a card opens the browser by itself (see "Hands-free"): then
+  they are read every 2.5 s there too.
   A read that finds the tabs exactly as they were doubles the wait up to 5 s;
   any change brings back 2.5 s, and reads that fail or find the browser still
   starting keep it. A failed capability read is not asked again while the tab
-  is hidden. Capabilities stay, so the attach can go on
-  once the view opens again; a capability read that failed is not asked again
+  is hidden, except while such a card opens the browser. Capabilities stay, so
+  the attach can go on once the view opens again; a capability read that failed
+  is not asked again
   while the view is off, and is asked at once when it opens. While it opens it
   polls quietly, for at most
   120 s of unbroken `browser_host_not_ready` answers (token and gateway
@@ -3719,7 +3726,12 @@ unless the policy is `"covered"`.
   `attachOnly`, so it may start the browser but never the machine, and sends
   the task only once the browser lists that machine's tabs (the turn takes the
   chat's own tab, or a blank one no chat uses, whether the chat's Browser view
-  is on screen or not; the tabs are read every 2.5 seconds meanwhile) and a fresh
+  is on screen or not; the tabs are read every 2.5 seconds meanwhile, also
+  while Studio's tab is hidden, as it may be for the person's own message
+  that the routing step sent straight to the browser: a start that began
+  with the tab hidden reads them at once and takes the chat's tab only from
+  a read made after it began, never from the list read before the tab was
+  hidden, whose blank tab may be someone's page by now) and a fresh
   `GET browser/host` read after the open says `ready` (and, while the Browser
   view is on screen, once its roster has connected). It waits for each of
   these within the two-minute bound, which also ends a read that has not
@@ -4286,7 +4298,13 @@ can continue operating.
 
 The proxy resolves each hostname itself, validates every returned address, and
 dials a selected validated IP directly. This pins DNS resolution to the outbound
-connection and fails closed on mixed public/private DNS answers. It denies
+connection and fails closed on mixed public/private DNS answers. A lookup that
+Go's resolver reports as temporary (the name server failed, could not be asked,
+or did not answer in time) is tried once more, with its own timeout, before the
+request fails; a name that does not exist and every refusal are not. Go asks
+for both address families at once and reports the error of the query that
+answered last, so a name with no IPv6 address whose IPv4 query failed before
+its empty IPv6 answer reads as not found and is not tried again. It denies
 loopback, RFC 1918/private, link-local and metadata, multicast, unspecified,
 IPv4-mapped private, CGNAT, benchmark, NAT64-bypass, documentation, and reserved
 destinations. A denied request gets `403` with a fixed body for the person and the
@@ -4336,6 +4354,14 @@ refused or never answered, so the proxy logs each failed destination to its log
 (`browser-egress-proxy.log` in the runtime's state directory) as
 `browser egress tunnel failed (port 443): the site did not answer in time`: the
 request kind, port and a fixed reason, never the host, path or address. A
+failed name lookup keeps its kind: `name not found`, `name lookup timed out`,
+or `name lookup failed` with `(server failure)` (the name server answered
+SERVFAIL), `(server misbehaving)` (another error code), `(temporary failure)`
+(the name server could not be asked), `(lame referral)` (no answer, from a name
+server that does not look names up), `(unreadable answer)` (an answer that
+could not be read or did not match the question) or `(more than 16 addresses)`
+(the proxy's own limit, a refusal); any other error is a plain
+`name lookup failed`. A
 request Chromium gave up on itself (it navigated away or dropped a speculative
 connection) is not a failed destination and is not logged. At most 30 lines a
 minute are written; the next minute's first line says how many were left out. The per-origin plus

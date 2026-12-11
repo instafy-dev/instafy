@@ -35,20 +35,23 @@
 //! gets a different name.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use chrono::{TimeZone, Utc};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::git::embedded_git_dirs;
+use crate::git::{
+    add_all, add_each, changed_in, embedded_git_dirs, gitignored, gone, ignored_paths, indexed,
+    is_folder,
+};
 use crate::push::{push, PushClass};
 use crate::workspace_fs::WorkspaceDir;
 use crate::workspace_git::{
-    nested_folder_entry, nested_folder_marker, nul_list, temp_index_dir, GitIdentity, RunOpts,
-    WorkspaceGit,
+    nested_folder_entry, nested_folder_marker, temp_index_dir, GitIdentity, RunOpts, WorkspaceGit,
 };
 
 pub const LOCAL_RECOVERY_ROOT: &str = "refs/instafy/local-recovery";
@@ -181,7 +184,9 @@ fn dismissed_ref(name: &str) -> String {
 /// Store the work-tree copies of `paths` as a recovery commit of `kind` on
 /// `head`: HEAD's tree with those copies, a path gone from the work tree
 /// kept as removed. HEAD, the index and the files are not touched. `None`
-/// when the copies are HEAD's (nothing to keep).
+/// when the copies are HEAD's (nothing to keep). An error when git cannot
+/// store all of it, or when one is a new file that `.gitignore` names, which
+/// is never sent anywhere.
 pub(crate) fn park_worktree_paths(
     git: &WorkspaceGit<'_>,
     head: &str,
@@ -197,7 +202,7 @@ pub(crate) fn park_worktree_paths(
         ..RunOpts::default()
     };
     git.ok_opts(&["read-tree", head], &opts)?;
-    let mut listed = paths.to_vec();
+    let mut markers = Vec::new();
     if let Some(root) = git.files_root() {
         // Git adds nothing in a nested repository that HEAD holds no file of,
         // unless the index holds something there.
@@ -214,26 +219,17 @@ pub(crate) fn park_worktree_paths(
                 .ok_opts(&["update-index", "--add", "--cacheinfo", &entry], &opts)
                 .is_ok()
             {
-                listed.push(nested_folder_marker(folder));
+                markers.push(nested_folder_marker(folder));
             }
         }
     }
-    let list = nul_list(&listed);
-    git.ok_opts(
-        &[
-            "add",
-            "-A",
-            "--ignore-errors",
-            "--pathspec-from-file=-",
-            "--pathspec-file-nul",
-        ],
-        &RunOpts {
-            index_file: Some(&index),
-            stdin: Some(&list),
-            literal_pathspecs: true,
-            ..RunOpts::default()
-        },
-    )?;
+    let before = std::fs::read(&index)?;
+    if !add_all(git, Some(&index), &[paths, &markers].concat())? {
+        // Some of the refused list may be in the index.
+        std::fs::write(&index, before)?;
+        add_each_copy(git, &index, head, paths)?;
+        add_each(git, &index, &markers)?;
+    }
     let tree = git.stdout_opts(&["write-tree"], &opts)?;
     store(
         git,
@@ -249,6 +245,44 @@ pub(crate) fn park_worktree_paths(
             origin_id,
         },
     )
+}
+
+/// The copies of `paths`, which git refused as a list, go into `index` one by
+/// one: a file by its own name, and a folder with all that it holds. Of what
+/// `.gitignore` names it takes only a file that is saved and still tracked.
+fn add_each_copy(git: &WorkspaceGit<'_>, index: &Path, head: &str, paths: &[String]) -> Result<()> {
+    let root = git.files_root().context("the repository has no files")?;
+    let (folders, files): (Vec<String>, Vec<String>) = paths
+        .iter()
+        .cloned()
+        .partition(|path| is_folder(root, path));
+    let mut ignored = gitignored(git, &files)?;
+    let saved = git.tree_entries(head, &ignored)?;
+    let tracked = indexed(git, None, &ignored)?;
+    ignored.retain(|path| !(saved.contains_key(path) && tracked.contains(path)));
+    ignored.extend(ignored_paths(git, Some(index), &folders)?);
+    if let Some(path) = ignored.first() {
+        bail!("{path} is ignored, so no copy of it is kept");
+    }
+    add_each(git, index, &files)?;
+    // Git says nothing when it takes a file under another name: that of a saved
+    // one, where it ignores case. The caller removes what it was told is kept.
+    let there: Vec<String> = files.into_iter().filter(|path| !gone(root, path)).collect();
+    let held = indexed(git, Some(index), &there)?;
+    if let Some(path) = there.iter().find(|path| !held.contains(*path)) {
+        bail!("git took no copy of {path}");
+    }
+    if !add_all(git, Some(index), &folders)? {
+        // A program may be writing to a file there.
+        let (repositories, files): (Vec<String>, Vec<String>) = changed_in(git, index, &folders)?
+            .into_iter()
+            .partition(|path| is_folder(root, path));
+        add_each(git, index, &files)?;
+        if !add_all(git, Some(index), &repositories)? {
+            bail!("git cannot store all that is in {repositories:?}");
+        }
+    }
+    Ok(())
 }
 
 /// Store a recovery commit locally. Returns `None` when its tree equals its

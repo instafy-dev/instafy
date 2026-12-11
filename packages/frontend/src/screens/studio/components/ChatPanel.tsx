@@ -1870,6 +1870,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     sharedBrowserCapabilitiesUnsupported,
     sharedBrowserChromePages,
     sharedBrowserChromeResolved,
+    sharedBrowserChromeReadAtMs,
+    refreshSharedBrowserPages,
     sharedBrowserHostNotReadySinceMs,
     sharedBrowserCommandPending,
     sharedBrowserCommandError,
@@ -1905,6 +1907,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       presence: sharedBrowserPresence,
     }),
     sharedBrowserSurfaceVisible: browserVisible,
+    // The person's own message sent straight to the browser opens with this
+    // tab hidden too (useChatBrowserRequest), and its turn waits on the tabs.
+    sharedBrowserPagesPollWhileHidden: browserCardOpening,
   });
   // This chat's own tab in Instafy's browser (chatBrowserTab.ts): its browser
   // turns go there, never to a page another chat left on screen.
@@ -4988,6 +4993,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     browserSessionId: sharedBrowserSurfaceSessionId,
     enabled: (browserAutoStartAllowed || sharedBrowserViewOff) && conversationBrowserHostRuntimeId !== null,
     poll: browserAutoWaiting || sharedBrowserViewOff,
+    pollWhileHidden: browserCardOpening,
   });
   // Studio asks the view to attach again by itself (see autoAttachToken),
   // also once when the machine a press gave up on comes up a little later.
@@ -5099,6 +5105,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     },
     sharedError: browserSessionOpen && browserTransport === "shared" ? sharedBrowserViewError : null,
     sharedNotReadySinceMs: sharedBrowserHostNotReadySinceMs,
+    // A card that opens by itself with this tab hidden takes the chat's tab
+    // only from the tabs as read after it began (useChatBrowserRequest).
+    sharedTabsReadAtMs: sharedBrowserChromeReadAtMs,
+    refreshSharedTabs: refreshSharedBrowserPages,
     agentName: typingAgentDisplayName.replace(/^@/, ""),
     activate: (transport, plan) => {
       // A turn that goes on in the browser open in this chat opens nothing,
