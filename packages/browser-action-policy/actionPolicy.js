@@ -18,11 +18,15 @@
  *            consent ("Reject all", "Only necessary"): it shares nothing, so
  *            a host may take it without a prompt in every approval mode,
  *            while it still keeps its own guards (no link, no form). A
- *            control or link in the same banner whose words accept is
- *            refused (`step_refused_consent`): Octo never accepts cookies,
- *            and the page under the banner is still there to use. An accept
- *            limited to the necessary cookies or to a selection saves a
- *            refusal, so it asks with `commit` instead
+ *            refusal worded with an accept's verb ("Nichts akzeptieren",
+ *            "Accept none", "Do not accept") is one only on a target the
+ *            host found beside an accept of the same banner
+ *            (`consentAcceptBeside: true`). A control or link in the same
+ *            banner whose words accept is refused (`step_refused_consent`):
+ *            Octo never accepts cookies, and the page under the banner is
+ *            still there to use. An accept limited to the necessary cookies
+ *            or to a selection saves a refusal, so it asks with `commit`
+ *            instead
  *
  * A "choose" step picks one option of a list by its label. It is judged like
  * a click on a radio button named by the list's own label and that option:
@@ -258,9 +262,12 @@
   // A consent banner's button that refuses consent, in the languages the
   // other word lists cover and the main ones a banner uses, including a
   // refusal of the optional cookies ("Reject optional cookies", "Optionale
-  // Cookies ablehnen"). Never an "allow" or "accept" phrase, even "Allow
-  // necessary only": those words add risk wherever they appear.
-  const CONSENT_REJECT_EXACT = /^(?:reject(?:\s+all)?(?:\s+cookies)?|decline(?:\s+all)?(?:\s+cookies)?|refuse(?:\s+all)?|deny(?:\s+all)?|(?:reject|decline|refuse|deny)(?:\s+all)?\s+optional\s+cookies|only\s+(?:necessary|essential|required)(?:\s+cookies)?|(?:necessary|essential|required)(?:\s+cookies)?\s+only|use\s+(?:only\s+)?(?:necessary|essential)(?:\s+cookies)?(?:\s+only)?|continue\s+without\s+accepting|alle\s+ablehnen|ablehnen|(?:alle\s+)?optionalen?\s+cookies\s+ablehnen|nur\s+(?:notwendige|erforderliche|essenzielle|technisch\s+notwendige)(?:\s+cookies)?|tout\s+refuser|refuser(?:\s+tout)?|refuser\s+(?:tous\s+)?(?:les\s+)?cookies\s+(?:optionnels|facultatifs)|continuer\s+sans\s+accepter|rechazar(?:\s+todo|\s+todas)?|rechazar\s+(?:todas\s+)?(?:las\s+)?cookies\s+opcionales|rifiuta(?:\s+tutto|\s+tutti)?|rifiuta(?:re)?\s+(?:tutti\s+)?(?:i\s+)?cookie\s+(?:opzionali|facoltativi)|rejeitar(?:\s+tudo|\s+todos|\s+todas)?|recusar(?:\s+tudo|\s+todos|\s+todas)?|(?:rejeitar|recusar)\s+(?:todos\s+)?(?:os\s+)?cookies\s+opcionais|apenas\s+(?:necess[aá]rios|essenciais)|alles\s+weigeren|weigeren|(?:alle\s+)?optionele\s+cookies\s+weigeren|weiger\s+(?:alle\s+)?optionele\s+cookies)$/iu;
+  // Cookies ablehnen") and of all of them ("Alle ablehnen", "Alles
+  // ablehnen", "Ganz ablehnen"). Never an "allow" or "accept" phrase, even
+  // "Allow necessary only": those words add risk wherever they appear; a
+  // refusal worded with them is one only beside the notice's accept
+  // (CONSENT_REFUSING_ACCEPT).
+  const CONSENT_REJECT_EXACT = /^(?:reject(?:\s+all)?(?:\s+cookies)?|decline(?:\s+all)?(?:\s+cookies)?|refuse(?:\s+all)?|deny(?:\s+all)?|(?:reject|decline|refuse|deny)(?:\s+all)?\s+optional\s+cookies|only\s+(?:necessary|essential|required)(?:\s+cookies)?|(?:necessary|essential|required)(?:\s+cookies)?\s+only|use\s+(?:only\s+)?(?:necessary|essential)(?:\s+cookies)?(?:\s+only)?|continue\s+without\s+accepting|(?:alle|alles|ganz)\s+ablehnen|ablehnen|(?:alle\s+)?optionalen?\s+cookies\s+ablehnen|nur\s+(?:notwendige|erforderliche|essenzielle|technisch\s+notwendige)(?:\s+cookies)?|tout\s+refuser|refuser(?:\s+tout)?|refuser\s+(?:tous\s+)?(?:les\s+)?cookies\s+(?:optionnels|facultatifs)|continuer\s+sans\s+accepter|rechazar(?:\s+todo|\s+todas)?|rechazar\s+(?:todas\s+)?(?:las\s+)?cookies\s+opcionales|rifiuta(?:\s+tutto|\s+tutti)?|rifiuta(?:re)?\s+(?:tutti\s+)?(?:i\s+)?cookie\s+(?:opzionali|facoltativi)|rejeitar(?:\s+tudo|\s+todos|\s+todas)?|recusar(?:\s+tudo|\s+todos|\s+todas)?|(?:rejeitar|recusar)\s+(?:todos\s+)?(?:os\s+)?cookies\s+opcionais|apenas\s+(?:necess[aá]rios|essenciais)|alles\s+weigeren|weigeren|(?:alle\s+)?optionele\s+cookies\s+weigeren|weiger\s+(?:alle\s+)?optionele\s+cookies)$/iu;
   // Words that accept, agree or consent in a consent banner, in the same
   // languages: "Accept all", "I agree", "Alle akzeptieren", "Einwilligen",
   // "Tout accepter", "Consentir", "Accetta", "Acconsento", "aceitar e
@@ -305,6 +312,28 @@
   const CONSENT_NOT_ACCEPT = new RegExp(
     `${START}(?:(?:no|not|don['’]t|never|without|ne|pas|sans|não|nao|sem|nicht|kein(?:e|en)?|ohne|sin|senza|non|niet|geen|zonder(?:\\s+te)?)(?:\\s+[\\p{L}'’]+){0,2}\\s+|n['’])(?:${CONSENT_ACCEPT_SOURCE}|${CONSENT_ALLOW_SOURCE})${END}`,
     "giu",
+  );
+  // A refusal worded with an accept's or an allow's verb: the verb with a
+  // word for nothing as its object ("Nichts akzeptieren", "Akzeptiere
+  // nichts", "Accept none", "N'accepter aucun cookie"), or the verb negated
+  // ("Nicht akzeptieren", "Do not accept", "Ne pas accepter", "No
+  // aceptar"), with at most a "cookies" word beside it and no other word:
+  // never an "all" word ("Alles akzeptieren und nichts verpassen", "Accept
+  // all, nothing else"), a limit ("Accept none but necessary") or anyone
+  // who accepts ("Je n'accepte pas"). Its words are an accept's, so it is a
+  // banner's refusal only where the host found it beside an accept of the
+  // same banner (`consentAcceptBeside`); anywhere else they are judged as
+  // they always were.
+  const CONSENT_NOTHING_SOURCE =
+    "nichts|keine|nothing|none|rien|aucune?|nada|ning[uú]n[oa]?|niente|nessun[oa]?|nenhuma?|niets|geen";
+  const CONSENT_NEGATION_SOURCE = "(?:do\\s+)?not|don['’]t|nicht|keinen?|ne(?:\\s+pas)?|no|não|nao|non|niet|geen";
+  const CONSENT_VERB_SOURCE = `${CONSENT_ACCEPT_SOURCE}|${CONSENT_ALLOW_SOURCE}`;
+  const CONSENT_REFUSING_ACCEPT = new RegExp(
+    `^(?:(?:${CONSENT_NOTHING_SOURCE})(?:\\s+${COOKIES_SOURCE})?\\s+(?:${CONSENT_VERB_SOURCE})` +
+      `|(?:n['’])?(?:${CONSENT_VERB_SOURCE})\\s+(?:${CONSENT_NOTHING_SOURCE})(?:\\s+${COOKIES_SOURCE})?` +
+      `|(?:${CONSENT_NEGATION_SOURCE})(?:\\s+(?:${CONSENT_NOTHING_SOURCE}))?(?:\\s+${COOKIES_SOURCE})?\\s+(?:${CONSENT_VERB_SOURCE})` +
+      `(?:\\s+(?:${CONSENT_NOTHING_SOURCE}))?(?:\\s+${COOKIES_SOURCE})?)$`,
+    "iu",
   );
   // An accept limited to the necessary cookies or to a selection, or the
   // save of a banner's settings: "Accept only necessary", "Nur essenzielle
@@ -698,15 +727,30 @@
     return name.slice(0, end);
   }
 
+  // A control's names in a consent banner, each without the marks after its
+  // words.
+  function consentNames(target) {
+    return [target.ariaLabel, target.text, target.title, target.value]
+      .map((name) => withoutTrailingMarks(cleanText(name)))
+      .filter(Boolean);
+  }
+
+  // Whether every name of a control the host found beside an accept of the
+  // same banner (`consentAcceptBeside`) is a refusal in an accept's words
+  // (CONSENT_REFUSING_ACCEPT).
+  function refusesBesideAnAccept(target) {
+    if (target.consentAcceptBeside !== true) return false;
+    const names = consentNames(target);
+    return names.length > 0 && names.every((name) => CONSENT_REFUSING_ACCEPT.test(name));
+  }
+
   // What a control's words do in a consent banner: "accept" for an accept
   // word that no "not" or "without" turns into a refusal, "limited" for one
   // limited to the necessary cookies or to a selection, and null for none
   // and for a refusal's own words.
   function consentStep(target, label) {
-    if (!label || CONSENT_REJECT_EXACT.test(label)) return null;
-    const names = [target.ariaLabel, target.text, target.title, target.value]
-      .map((name) => withoutTrailingMarks(cleanText(name)))
-      .filter(Boolean);
+    if (!label || CONSENT_REJECT_EXACT.test(label) || refusesBesideAnAccept(target)) return null;
+    const names = consentNames(target);
     const opener = target.menuOpener === true || lower(target.tag) === "summary";
     const plain = label.replace(CONSENT_NOT_ACCEPT, " ");
     const limited = CONSENT_LIMITED.test(label) && !CONSENT_ALL.test(label);
@@ -1412,9 +1456,11 @@
       }
       // A cookie or consent banner's refusal, judged by where it sits (the
       // page describer's consent context) as well as its words: "Reject all"
-      // in an editor's suggestions panel is no banner, and asks below.
+      // in an editor's suggestions panel is no banner, and asks below. One
+      // worded with an accept's verb ("Nichts akzeptieren", "Do not accept")
+      // is one only beside an accept of the same banner.
       if (!cleanText(target.formOwnerIdentity) && target.consentContext === true && !lower(target.href) &&
-          CONSENT_REJECT_EXACT.test(label)) {
+          (CONSENT_REJECT_EXACT.test(label) || refusesBesideAnAccept(target))) {
         return { ...allow("dismiss", "cookie banner refusal"), consentRejection: true };
       }
       if (!cleanText(target.formOwnerIdentity) && DISMISS_EXACT.test(label)) {

@@ -484,13 +484,23 @@ Two steps never ask, in Ask too:
   by that speaks of cookies) shares nothing, so it runs without a prompt. It
   must not be a link or send a form, and its step lets no form post leave the
   tab, not even to the page's own site. The same words outside a banner (a
-  document editor's "Reject all") still ask.
+  document editor's "Reject all") still ask. A refusal worded with an
+  accept's verb, the verb with a word for nothing or negated, at most with a
+  "cookies" word ("Nichts akzeptieren", "Akzeptiere nichts", "Accept none",
+  "Nicht akzeptieren", "Do not accept"), is one only where the browser's own
+  decline finds it beside an accept of the same banner (below); anywhere else
+  its words are judged as an accept's or a negated accept's, as before.
 - **The browser declines a banner itself.** Before Octo reads a page that a
   step opened or left the tab on, or a page it looks at, the controller presses
   the banner's own refusal itself, once: a button with a refusal's words, as
   above, beside a control of the same banner (the nearest container holding
   both is a small part of the page) whose words accept, which is refused as
-  `step_refused_consent`, in a banner that speaks of cookies. That banner, or
+  `step_refused_consent`, in a banner that speaks of cookies. A refusal worded
+  with an accept's verb is judged so beside the banner's other accepts
+  (`consentAcceptBeside`), whether a reading left it out as an accept or
+  lists it, and is pressed only beside an accept that stays one; alone, it is
+  no refusal, and accepts with a word for nothing in them ("Alles akzeptieren
+  und nichts verpassen") are never pressed. That banner, or
   a container around it, is named after them (its id, class, label or test
   id, or a dialog's title), or its own text says "cookie" or names tracking
   as the site's technology ("tracking technologies",
@@ -1222,7 +1232,9 @@ give goes in the missing line, by name. A route, from the operator's journey pla
 its stations chosen, for the day and time the person travels (a daytime hour
 when they gave none) and saying which, is `instafy-getting-around`'s, and so is
 what a turn gives when the planner can't be run (its fields never show, one
-is the person's, or no stop could be chosen): the lines the place's own
+is the person's, or no stop could be chosen, a cookie notice the browser
+couldn't decline over its list included, which is the person's to decline,
+highlighted after those lines): the lines the place's own
 getting-there tab or question names, else an official city or tourism page's,
 every line and stop it names, closures too, each as the words of the page
 they're on, named by its site and linked (a city page's lines are never the
@@ -1234,6 +1246,8 @@ operator's own planner page is opened once from its menu, else it is linked
 with the start and stop. A step that didn't work is said as the turn's own,
 never as the planner refusing it, and a page asked for after a route turn
 carries that turn's lines and sources without running the planner again. A
+planner a notice covered isn't typed into again in the chat until the person
+has declined the notice. A
 comparison's models, those a page's menu names included, each read on its own
 page, and its reviews are `instafy-comparing`'s: with no search, a review no
 page links to is looked for on up to two reviewers' own sites, and counts as not
