@@ -1,4 +1,5 @@
-//! A page read or a skill read reaches the model whole, whatever cap the model set for it.
+//! A page read, a skill read or the AI's own web search reaches the model whole, whatever cap the
+//! model set for it.
 //!
 //! Codex keeps the start and the end of a command's output and cuts its middle ("…N tokens
 //! truncated…"). An `exec_command` call's output is cut at the smaller of the cap the call sets
@@ -23,6 +24,13 @@
 //!   arguments name a read, and each `tools.write_stdin({…})` poll in it, which continues its read,
 //!   get a cap that never cuts, so the cell's own cap makes the only cut; a pragma with a shorter
 //!   yield time gets the longest.
+//!
+//! A code cell that runs the AI's own web search (`tools.web__run(…)`, [`runs_the_search`]) gets
+//! the same pragma: the search's text reaches the model as what the cell prints, cut at the cell's
+//! cap, and a turn's lower cap cut it in its middle, between two results' heads, and the results
+//! there were gone. The search bridge keeps that text within Codex's default cap, less room for the
+//! line under a search that ran fewer queries and a few lines of the cell's own (openai-proxy-server
+//! `search_bridge::text_limit`), so the raised cap keeps it whole with them.
 //!
 //! Only those numbers change, in those calls' own argument objects, and a read's call that sets no
 //! yield time gets one. No command's text changes, nothing inside a string or a comment, and no
@@ -92,6 +100,16 @@ static READS: LazyLock<Regex> = LazyLock::new(|| {
 /// Whether a command's script, or a code cell's source, reads a page, a skill or an `AGENTS.md`.
 pub(crate) fn names_a_read(text: &str) -> bool {
     READS.is_match(text)
+}
+
+/// The AI's own web search as a code cell names it: Codex's `web` namespace and `run` tool
+/// (`tools.web__run({…})`). Read from the text alone, as a read is.
+static SEARCHES: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\bweb__run\b").expect("the search pattern compiles"));
+
+/// Whether a code cell's source runs the AI's own web search.
+fn runs_the_search(source: &str) -> bool {
+    SEARCHES.is_match(source)
 }
 
 /// The caps a read gets: the turn's own policy for a command, and in a code cell what the
@@ -188,13 +206,15 @@ fn raise_command(arguments: &str, cap: usize) -> Option<String> {
     serde_json::to_string(&arguments).ok()
 }
 
-/// A code cell's source with a read's numbers raised, when it reads: its first-line `// @exec:`
-/// pragma's cap (the pragma added when it has none) to `cell`, and, when one of its calls reads
-/// ([`raise_calls`]), those calls' caps to one that never cuts and their yield time to the
-/// longest, and the pragma's yield time to the longest where it sets a shorter one. `None` leaves
-/// the cell as the model wrote it, as when its pragma doesn't parse, which Codex refuses itself.
+/// A code cell's source with a read's numbers raised, when it reads or runs the AI's own web
+/// search: its first-line `// @exec:` pragma's cap (the pragma added when it has none) to `cell`,
+/// and, when one of its calls reads ([`raise_calls`]), those calls' caps to one that never cuts
+/// and their yield time to the longest, and, when one reads or it searches, the pragma's yield time
+/// to the longest where it sets a shorter one. `None` leaves the cell as the model wrote it, as
+/// when its pragma doesn't parse, which Codex refuses itself.
 fn raise_cell(source: &str, cell: usize) -> Option<String> {
-    if !names_a_read(source) {
+    let searches = runs_the_search(source);
+    if !searches && !names_a_read(source) {
         return None;
     }
     let (first, rest) = source.split_once('\n').unwrap_or((source, ""));
@@ -217,7 +237,7 @@ fn raise_cell(source: &str, cell: usize) -> Option<String> {
     raised |= matches!(code, Cow::Owned(_));
     // Unset, a cell waits Codex's default for cells, 30 s or more.
     if let Some(asked) = pragma.get("yield_time_ms").filter(|value| !value.is_null()) {
-        if asked.as_u64()? < LONGEST_YIELD_MS && reads {
+        if asked.as_u64()? < LONGEST_YIELD_MS && (reads || searches) {
             pragma.insert(
                 "yield_time_ms".to_string(),
                 JsonValue::from(LONGEST_YIELD_MS),
@@ -982,6 +1002,48 @@ mod tests {
             *name = codex_code_mode::WAIT_TOOL_NAME.to_string();
         }
         assert_eq!(caps().raise(wait.clone()), wait);
+    }
+
+    /// A cell that runs the AI's own web search prints its text, cut at the cell's cap: a turn's
+    /// lower cap cut it in its middle, between two results' heads. So the cell gets the cap a
+    /// reading cell gets, and the longest yield time where its pragma sets a shorter one, so a
+    /// search that ends within it comes back in the cell's own output; its other calls keep theirs.
+    #[test]
+    fn a_cell_that_runs_the_ais_own_search_gets_the_cell_cap() {
+        let searching = "// @exec: {\"max_output_tokens\": 3000, \"yield_time_ms\": 5000}\nconst result = await tools.web__run({search_query: [{q: \"opening hours\"}, {q: \"ticket prices\"}]});\nconst listing = await tools.exec_command({cmd: \"ls\", max_output_tokens: 256});\ntext(result);";
+        let parsed = raised_cell(searching);
+        assert_eq!(parsed.max_output_tokens, Some(11_900));
+        assert_eq!(parsed.yield_time_ms, Some(30_000));
+        assert_eq!(
+            parsed.code,
+            "const result = await tools.web__run({search_query: [{q: \"opening hours\"}, {q: \"ticket prices\"}]});\nconst listing = await tools.exec_command({cmd: \"ls\", max_output_tokens: 256});\ntext(result);"
+        );
+        let bare = "const result = await tools.web__run({search_query: [{q: \"opening hours\"}]}); text(result);";
+        let parsed = raised_cell(bare);
+        assert_eq!(parsed.max_output_tokens, Some(11_900));
+        assert_eq!(parsed.yield_time_ms, None);
+        assert_eq!(parsed.code, bare);
+        // A cell already at the cap, one that runs no search, and a direct call of the search,
+        // whose output the conversation keeps whole up to the same allowance, stay as written.
+        for unchanged in [
+            "// @exec: {\"max_output_tokens\": 12000}\nconst result = await tools.web__run({search_query: [{q: \"x\"}]}); text(result);",
+            "// @exec: {\"max_output_tokens\": 800}\nconst result = await tools.web_runner({q: \"x\"}); text(result);",
+        ] {
+            let call = cell_call(unchanged);
+            assert_eq!(caps().raise(call.clone()), call, "{unchanged}");
+        }
+        let direct = ResponseItem::FunctionCall {
+            encrypted_content: Some(ENCRYPTED_COPY.to_string()),
+            status: None,
+            id: None,
+            name: "run".to_string(),
+            namespace: Some("web".to_string()),
+            arguments: json!({"search_query": [{"q": "x"}]}).to_string(),
+            encrypted_function_args: None,
+            call_id: "call_search".to_string(),
+            internal_chat_message_metadata_passthrough: None,
+        };
+        assert_eq!(caps().raise(direct.clone()), direct);
     }
 
     /// Only the numbers of a reading call's own object change: never text in a string, a template,

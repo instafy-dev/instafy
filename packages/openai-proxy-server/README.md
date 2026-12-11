@@ -281,9 +281,10 @@ platform credential:
   inside `<untrusted_page_content viewer="provider search" read_at="…">`, with the pages it cites,
   and says what was removed, refused or not run; `encrypted_output` is `null`. When text came
   back, its header marks that text as untrusted data and then says how a fact from it is said:
-  "a web search on <date> found, on <that result's site>: …" with that result's link and date, or
-  after reading the page (the web-research skill's own sentence), and that a result's "today" is
-  its own date, never the search's, and its page is linked, not a file download. Where the text
+  "<its site>, <its own date or "no date given">, via a web search: …" with its link, or after
+  reading the page (the web-research skill's own sentence), so a fact carries its own result's
+  site and date, never the day of the search, and that a result's "today" is its own date, never
+  the search's, and its page is linked, not a file download. Where the text
   lists results, as a ChatGPT login's search does, each result has a wrapper of its own under the
   proxy's line with its site and when it was published: the provider's own date when it agrees
   with the result's age, else about the middle of what the age allows (the provider rounds ages
@@ -304,6 +305,23 @@ platform credential:
   default ports, without a user name, a private, local or reserved host, or a fragment, and
   percent-encoded, so no address can close the wrapper. Hidden characters in what the search
   wrote become spaces, and a tag of the wrapper's name in it is defused.
+- `output` keeps within the budget codex's `max_output_tokens` gives the tool's output (10,000
+  tokens when it names none), counted as codex counts it, 4 bytes a token, less 1 KiB for what comes
+  with it: 38,976 bytes for 10,000 tokens. Every model Instafy offers runs its tools in code cells
+  and reads a search as what its cell prints, kept whole up to the cell's cap: that budget when the
+  cell names none, with no allowance over it, and the runtime raises a searching cell's lower cap
+  (runtime-agent `whole_reads`). The 1 KiB is for the runtime's line under a search that ran fewer
+  queries and a cell's own few lines. A search called on its own is kept whole up to 1.2 times the
+  budget. Past what is kept, codex keeps the text's start and end and cuts out its middle, which
+  fell between two results' heads and took the results in it. A text that doesn't fit gives every
+  result's head first (its site, date, title, address and the start of its text, up to 480 bytes; a
+  title longer than 300 bytes before its address keeps its end), then the rest of each text in the
+  same order as far as it fits, each part in a wrapper of its own under the proxy's line naming it
+  ("Query 1, result 2 (example.com), continued:"); an answer that lists no results gives its start
+  and the pages it cites first. Every head stays, with a shorter start, while each still carries at
+  least 120 bytes of its text; past that, the last results of each query's list are left out first.
+  A line after the header says the text was too long to reach the model whole and what comes first,
+  and the last line says what didn't fit and to read a page with `instafy web read`.
 - A query whose search fails is told in `output`. When every search fails, the route answers with
   the first failure, redacted like any upstream failure. Nothing is retried here: codex owns
   retries.
