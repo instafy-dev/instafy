@@ -9,7 +9,9 @@ import {
   parseSupabaseAuthOnly,
   parseSupabaseBrowserTest,
   parseSupabaseDatabaseOnly,
+  reserveSupabasePorts,
   resolveSupabaseStartMode,
+  SUPABASE_PORTS,
 } from "./supabaseStartMode.mjs";
 
 test("default Supabase startup remains the complete local stack", () => {
@@ -106,6 +108,7 @@ function stackFixture(env = {}, { failFirst = false, failRetry = false, failPrep
     console: { log() {}, warn() {} },
     fs: { writeFileSync: () => record("flag") },
     syncSupabaseMigrationsDir: () => record("sync"),
+    reserveSupabasePorts: () => record("ports"),
     ensureTmpDir: () => record("tmp"),
     applySupabaseMigrations: () => record("migrate"),
     ensureSupabaseEmailTemplateMounts: () => record("templates"),
@@ -140,7 +143,7 @@ test("real startup and retry use the same profile while retaining templates, mig
       failFirst ? [["cli", args], ["cli", ["stop"]], ["cli", retry]] : [["cli", args]]);
     assert.deepEqual(h.calls.find(([name]) => name === "mirror"), ["mirror", { repoRoot: "/inert", databaseOnly, authOnly, browserTest }]);
     assert.deepEqual(h.calls.find(([name]) => name === "prepare"), ["prepare", { repoRoot: "/inert", databaseOnly, authOnly, browserTest }]);
-    assert.deepEqual(h.calls.slice(0, 3).map(([name]) => name), ["sync", "mirror", "prepare"]);
+    assert.deepEqual(h.calls.slice(0, 4).map(([name]) => name), ["sync", "ports", "mirror", "prepare"]);
     assert.deepEqual(h.calls.slice(-(databaseOnly ? 4 : 5)).map(([name]) => name),
       [...(databaseOnly ? [] : ["templates"]), "tmp", "flag", "migrate", "status"]);
   }
@@ -162,10 +165,10 @@ test("invalid or conflicting profiles fail before status, migration copies or an
 test("Auth preparation or repeated startup failure cannot fall back to a full stack", () => {
   const preparation = stackFixture({ SUPABASE_AUTH_ONLY: "1" }, { failPreparation: true });
   assert.throws(() => preparation.run(), /preparation-refused/);
-  assert.deepEqual(preparation.calls.map(([name]) => name), ["sync", "mirror", "prepare"]);
+  assert.deepEqual(preparation.calls.map(([name]) => name), ["sync", "ports", "mirror", "prepare"]);
   const mirror = stackFixture({ SUPABASE_AUTH_ONLY: "1" }, { failMirror: true });
   assert.throws(() => mirror.run(), /mirror-configuration-refused/);
-  assert.deepEqual(mirror.calls.map(([name]) => name), ["sync", "mirror"]);
+  assert.deepEqual(mirror.calls.map(([name]) => name), ["sync", "ports", "mirror"]);
   const retry = stackFixture({ SUPABASE_AUTH_ONLY: "1" }, { failFirst: true, failRetry: true });
   assert.throws(() => retry.run(), /startup-failed/);
   assert.equal(retry.calls.filter(([name]) => name === "cli").length, 3);
@@ -175,7 +178,7 @@ test("Auth preparation or repeated startup failure cannot fall back to a full st
 test("browser-test preparation and startup failures never re-enable Edge Runtime", () => {
   const preparation = stackFixture({ SUPABASE_BROWSER_TEST: "1" }, { failPreparation: true });
   assert.throws(() => preparation.run(), /preparation-refused/);
-  assert.deepEqual(preparation.calls.map(([name]) => name), ["sync", "mirror", "prepare"]);
+  assert.deepEqual(preparation.calls.map(([name]) => name), ["sync", "ports", "mirror", "prepare"]);
   const retry = stackFixture({ SUPABASE_BROWSER_TEST: "1" }, { failFirst: true, failRetry: true });
   assert.throws(() => retry.run(), /startup-failed/);
   assert.deepEqual(retry.calls.filter(([name]) => name === "cli"), [
@@ -192,4 +195,60 @@ test("existing-stack reuse keeps template and migration checks for Auth and full
     assert.deepEqual(h.calls.map(([name]) => name),
       ["status", ...(env.SUPABASE_DATABASE_ONLY ? [] : ["templates"]), "migrate"]);
   }
+});
+
+const HOSTED_RUNNER = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" };
+
+/** Reserves the ports with an inert command, and returns what it ran, said and answered. */
+function reserve({ platform = "linux", env = HOSTED_RUNNER, reserved = "\n", status = 0 } = {}) {
+  const commands = [];
+  const warnings = [];
+  const done = reserveSupabasePorts({
+    platform, env,
+    readFile: (file) => {
+      assert.equal(file, "/proc/sys/net/ipv4/ip_local_reserved_ports");
+      if (reserved === null) throw Error("ENOENT");
+      return reserved;
+    },
+    run: (command, args) => { commands.push([command, ...args].join(" ")); return { status }; },
+    warn: (line) => warnings.push(line),
+  });
+  return { done, commands, warnings };
+}
+
+test("a hosted runner reserves the stack's ports beside those it already keeps", () => {
+  for (const reserved of ["\n", null]) {
+    assert.deepEqual(reserve({ reserved }), {
+      done: true, warnings: [],
+      commands: ["sudo -n sysctl -q -w net.ipv4.ip_local_reserved_ports=54320-54329"],
+    });
+  }
+  assert.deepEqual(reserve({ reserved: "8080,9148\n" }).commands,
+    ["sudo -n sysctl -q -w net.ipv4.ip_local_reserved_ports=8080,9148,54320-54329"]);
+});
+
+test("a runner that can't reserve them starts the stack all the same, and says so", () => {
+  for (const status of [1, null]) {
+    const { done, warnings } = reserve({ status });
+    assert.equal(done, false);
+    assert.match(warnings.join(), /Could not reserve ports 54320-54329/);
+  }
+});
+
+test("no other machine's network settings are touched", () => {
+  for (const options of [
+    { env: {} }, { platform: "darwin" }, { platform: "win32" },
+    { env: { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "self-hosted" } },
+    { env: { GITHUB_ACTIONS: "true" } }, { env: { RUNNER_ENVIRONMENT: "github-hosted" } },
+  ]) {
+    assert.deepEqual(reserve(options), { done: false, commands: [], warnings: [] });
+  }
+});
+
+test("the reserved ports are all those the stack's configuration takes from Linux's own range", () => {
+  const config = fs.readFileSync(new URL("../../supabase/supabase/config.toml", import.meta.url), "utf8");
+  const ports = [...config.matchAll(/^#? ?\w*port = (\d+)$/gmu)].map(([, port]) => Number(port)).filter((port) => port >= 32_768);
+  const [first, last] = SUPABASE_PORTS.split("-").map(Number);
+  assert.ok(ports.includes(54_322), "the database's port");
+  assert.deepEqual(ports.filter((port) => port < first || port > last), []);
 });

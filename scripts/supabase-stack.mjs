@@ -24,6 +24,7 @@ import { prepareSupabaseImageMirror } from "./lib/supabaseImageMirror.mjs";
 import { prepareSupabaseSerialPull } from "./lib/supabaseSerialPull.mjs";
 import {
   buildSupabaseStartArgs,
+  reserveSupabasePorts,
   resolveSupabaseStartMode,
 } from "./lib/supabaseStartMode.mjs";
 
@@ -107,6 +108,8 @@ function startSupabase() {
     browserTest: process.env.SUPABASE_BROWSER_TEST,
   });
   syncSupabaseMigrationsDir();
+  // Before the image pulls, whose connections could take one of the ports.
+  reserveSupabasePorts();
   // Preparation failures must not enter the existing startup retry fallback.
   // The GHCR mirror pre-seeds the CLI's exact local image references (on by
   // default only under GitHub Actions), so neither the optional serial pull
