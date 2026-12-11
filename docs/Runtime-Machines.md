@@ -388,7 +388,7 @@ goes out as usual, which can start the machine.
 
 Until a launched runtime registers, it stays `requested` with a `launching`
 lease and every ensure reuses that launch, so pressing Start again only waits
-on the same launch. Two things end a launch that never comes up:
+on the same launch. Three things end a launch that never comes up:
 
 - An explicit retry. `POST /runtime/ensure` with `replaceStalledLaunch: true`
   (the Studio sends it from the chat's Try again, and from Machines Start on a
@@ -406,6 +406,10 @@ on the same launch. Two things end a launch that never comes up:
   (`REQUESTED_RUNTIME_LAUNCH_TIMEOUT_SECONDS`) it stops the launch, files a
   bug report, and publishes `runtime.stopped` with reason `launch_timeout` so
   open tabs refresh at once.
+- A person's own computer that comes back. A message to it while it is off, and
+  **Reconnect**, ask for its start too, which nothing can claim: such a computer
+  takes no lease. Its own registration ends that start, and its owner gets a new
+  token for it meanwhile.
 
 `GET /projects/:id/runtime/status` reports `launchRequestedAt`, the active
 lease's request time, so the Studio can tell how long the current launch has
