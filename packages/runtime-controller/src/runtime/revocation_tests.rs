@@ -12,7 +12,9 @@
 //!   for it on the owner lock and is refused, a removal racing an admission
 //!   already under way waits for it and rotates what it wrote, and of two
 //!   removals racing each other the later fence sees both;
-//! - renewal never widens a narrowed mint.
+//! - renewal never widens a narrowed mint;
+//! - a start asked for while the machine was off does not refuse it
+//!   ([`super::super::register`]).
 //!
 //! Requires `TEST_DATABASE_URL` like the tests in `tests.rs`.
 
@@ -229,6 +231,24 @@ impl Space {
             .query_one("select status from runtimes where id = $1", &[&runtime_id])
             .await?
             .get(0))
+    }
+
+    async fn active_lease(&self, runtime_id: Uuid) -> anyhow::Result<Option<Uuid>> {
+        sql_one(
+            &self.pool,
+            "select active_lease_id from runtimes where id = $1",
+            &[&runtime_id],
+        )
+        .await
+    }
+
+    async fn lease_status(&self, lease_id: Uuid) -> anyhow::Result<String> {
+        sql_one(
+            &self.pool,
+            "select status from runtime_leases where id = $1",
+            &[&lease_id],
+        )
+        .await
     }
 
     /// Change `user`'s memberships of the first space and of the team
@@ -1208,5 +1228,193 @@ async fn a_removal_waits_for_an_admission_under_way_and_rotates_what_it_wrote() 
             Ok(())
         },
     )
+    .await
+}
+
+/// A message to a person's computer that is off, and Reconnect, ask for its
+/// start and leave a lease no machine can claim. The computer is back long
+/// before that start times out: it registers all the same and takes the
+/// message. A lease that a machine registered under still binds it.
+#[tokio::test]
+async fn a_start_asked_for_while_a_persons_computer_was_off_never_keeps_it_out(
+) -> anyhow::Result<()> {
+    with_space("revocation-own-computer-back", |space| async move {
+        let owner = space.people.owner;
+        let mut machine = space.start_machine(owner, space.project_id).await?;
+        let runtime_id = machine.runtime_id;
+        let credential_id = Uuid::new_v4();
+        sql(
+            &space.pool,
+            "insert into user_credentials (
+                 id, user_id, kind, label, nonce_b64, ciphertext_b64, metadata
+             ) values ($1, $2, 'openai_api_key', 'Own computer', 'test-nonce',
+                 'test-ciphertext', '{}'::jsonb)",
+            &[&credential_id, &owner],
+        )
+        .await?;
+
+        for asked_by in ["a message", "Reconnect"] {
+            // Off for an hour, as the sweep that stops silent runtimes leaves it.
+            sql(
+                &space.pool,
+                "update runtimes
+                 set status = 'stopped', last_seen_at = now() - interval '1 hour'
+                 where id = $1",
+                &[&runtime_id],
+            )
+            .await?;
+            let job_id = Uuid::new_v4();
+            sql(
+                &space.pool,
+                "insert into agent_jobs (
+                     id, project_id, status, intent, credential_id, target_runtime_id, payload
+                 ) values ($1, $2, 'queued', 'question', $3, $4, $5)",
+                &[
+                    &job_id,
+                    &space.project_id,
+                    &credential_id,
+                    &runtime_id,
+                    &json!({ "user_id": owner, "prompt_text": "Report the workspace status." }),
+                ],
+            )
+            .await?;
+            if asked_by == "a message" {
+                let computer = crate::runtime::RuntimeRecord {
+                    id: runtime_id,
+                    project_id: space.project_id,
+                    provider: SELF_HOSTED.to_string(),
+                    status: "stopped".to_string(),
+                    idle_ttl_seconds: 600,
+                    capabilities: json!({}),
+                    display_name: None,
+                    active_lease_id: None,
+                };
+                crate::runtime::ensure_runtime_for_dispatch_reconnect(
+                    &space.state,
+                    &computer,
+                    "dispatch_runtime_alert",
+                    false,
+                )
+                .await
+                .map_err(|error| anyhow::anyhow!("{asked_by}: {error:?}"))?;
+            } else {
+                let (status, body) = space
+                    .call(
+                        "POST",
+                        &format!("/projects/{}/runtime/request", space.project_id),
+                        &space.person_token(owner)?,
+                        Some(json!({
+                            "provider": SELF_HOSTED,
+                            "runtimeId": runtime_id,
+                            "requestTunnel": false,
+                        })),
+                    )
+                    .await?;
+                assert_eq!(status, StatusCode::OK, "{asked_by}: {body}");
+            }
+            let asked_for = space
+                .active_lease(runtime_id)
+                .await?
+                .unwrap_or_else(|| panic!("{asked_by} asks for a start"));
+            assert_eq!(
+                space.lease_status(asked_for).await?,
+                "launching",
+                "{asked_by}"
+            );
+
+            // Its agent token names no lease, so its next poll is refused and
+            // it registers again.
+            let (status, body) = space
+                .call(
+                    "POST",
+                    "/agent/lease",
+                    &machine.agent,
+                    Some(json!({ "max": 1 })),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{asked_by}: {body}");
+            // It wakes up with the token it has, or its person starts it there
+            // again and it gets a new one.
+            let token = if asked_by == "a message" {
+                machine.renewed.clone()
+            } else {
+                space
+                    .mint(owner, space.project_id, json!({ "runtimeId": runtime_id }))
+                    .await?
+                    .0
+            };
+            machine = space
+                .registered(&token, space.project_id, runtime_id)
+                .await?;
+
+            assert_eq!(space.status(runtime_id).await?, "ready", "{asked_by}");
+            assert_eq!(space.active_lease(runtime_id).await?, None, "{asked_by}");
+            assert_eq!(
+                space.lease_status(asked_for).await?,
+                "released",
+                "{asked_by}"
+            );
+            let origins_left: i64 = sql_one(
+                &space.pool,
+                "select count(*) from origin_instances
+                 where lease_id = $1 and status <> 'released'",
+                &[&asked_for],
+            )
+            .await?;
+            assert_eq!(origins_left, 0, "{asked_by}");
+            let (status, body) = space
+                .call(
+                    "POST",
+                    "/agent/lease",
+                    &machine.agent,
+                    Some(json!({ "max": 1 })),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{asked_by}: {body}");
+            assert_eq!(body["jobs"][0]["id"], json!(job_id), "{asked_by}: {body}");
+            sql(
+                &space.pool,
+                "delete from agent_jobs where id = $1",
+                &[&job_id],
+            )
+            .await?;
+        }
+
+        // A machine registered under this one.
+        let taken = Uuid::new_v4();
+        sql(
+            &space.pool,
+            "insert into runtime_leases (id, project_id, runtime_id, status, scope, launched_at)
+             values ($1, $2, $3, 'active', 'exclusive', now())",
+            &[&taken, &space.project_id, &runtime_id],
+        )
+        .await?;
+        sql(
+            &space.pool,
+            "update runtimes set active_lease_id = $2 where id = $1",
+            &[&runtime_id, &taken],
+        )
+        .await?;
+        let (status, body) = space
+            .register(&machine.renewed, space.project_id, runtime_id)
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            body["message"],
+            json!("leaseId is required to register this runtime")
+        );
+        let (status, body) = space
+            .call(
+                "POST",
+                &format!("/projects/{}/runtime/token", space.project_id),
+                &space.person_token(owner)?,
+                Some(json!({ "runtimeId": runtime_id })),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(space.active_lease(runtime_id).await?, Some(taken));
+        assert_eq!(space.lease_status(taken).await?, "active");
+        Ok(())
+    })
     .await
 }
