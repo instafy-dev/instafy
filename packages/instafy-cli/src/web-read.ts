@@ -647,9 +647,10 @@ const NOT_GIVEN_MESSAGE = "no message, page read or search result gave this addr
  * reply, its card and its page passed it on as the shop's own page. The same call reads the site's home page in its
  * place (homePageSteps), which is never refused so: told only to read it, a turn took that step or didn't, and 2 turns
  * in 12 got from a refused address to the page they needed (a local test, Nov 25). A search nobody gave (an address
- * with a query) on a site nobody gave names no home page and reads none, as in the browser: told one is there, a turn
- * refused a search engine's results address went to that engine's home page. A search on a site the turn was given
- * goes to that site's home page, whose own search box the browser can use. Nothing is fetched for the address itself
+ * with a query) on a site nobody gave names no home page and reads none, as in the browser: a search engine's results
+ * address looks like a shop's own search, and told one is there, a turn refused a search engine's results address went
+ * to that engine's home page. A search on a site the turn was given goes to that site's home page, whose own search
+ * box the browser can use. Nothing is fetched for the address itself
  * and nothing is remembered as a stop: it may be given later in the turn. Null for an address that may be read: one
  * given, a site's root, one on a link-only site (whose own refusal answers) or one on no public site by its name (an IP
  * address or a local name, which the address check refuses), and every address in a turn without a record.

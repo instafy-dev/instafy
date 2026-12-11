@@ -1680,8 +1680,9 @@ describe("an address nobody gave", () => {
       expect(intranet!.tell).toBe(homeRefuses("http://intranet.example.org/", intranetHome!.message!));
       expect(newsHome).toMatchObject({ requestedUrl: "http://news.example.org/", status: "stopped", code: "link_only" });
       expect(news!.tell).toBe(homeRefuses("http://news.example.org/", newsHome!.message!));
+      // Nothing was asked of the private address nor of the link-only site: only the public home page and its robots.txt.
       expect(dialed.every((address) => address === PUBLIC_A)).toBe(true);
-      expect(hits.some((hit) => hit.includes("booking.com"))).toBe(false);
+      expect(hits).toEqual(["news.example.org/robots.txt", "news.example.org/"]);
       // A turn that has used its loads reads no home page, and says so.
       const spent = path.join(tmp, `case-${caseNo}`, "spent");
       const urls = Array.from({ length: LIMITS.loadsPerTurn }, (_, i) => `http://site${i}.example/`);
