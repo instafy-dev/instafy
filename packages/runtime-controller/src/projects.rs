@@ -445,8 +445,11 @@ async fn effective_project_access(
         ));
     }
 
+    // Only a sandbox the controller provisioned, which has no owner, opens
+    // with its session id. Access to a space with an owner follows its owner
+    // and members below.
     if let Some(project_type) = project.project_type.as_deref() {
-        if project_type == "sandbox" {
+        if project_type == "sandbox" && project.owner_user_id.is_none() {
             if let (Some(project_session), Some(request_session)) =
                 (project.sandbox_session_id, session_id)
             {
@@ -6441,6 +6444,22 @@ async fn create_org_project(
     if owner_user_id.is_none() && !context.is_service_role {
         return Err(unauthorized(
             "You must be signed in to create a project without specifying an owner.",
+        ));
+    }
+
+    // Only the service role provisions a sandbox, or sets the session id that
+    // opens one (`effective_project_access`).
+    let requests_sandbox = body
+        .project_type
+        .as_deref()
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("sandbox"))
+        || body
+            .sandbox_session_id
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty());
+    if requests_sandbox && !context.is_service_role {
+        return Err(forbidden(
+            "Only service-role requests can create sandbox projects",
         ));
     }
 
