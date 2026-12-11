@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Cursor, Read, Seek, Write};
@@ -13,17 +13,21 @@ use cap_std::ambient_authority;
 use cap_std::fs::Dir;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use tracing::warn;
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 use zip::ZipArchive;
 
 use crate::config::ServerConfig;
 use crate::error::OriginError;
+use crate::exchange::{
+    copy_file, look, open_regular, put, spelled_otherwise, Expected, Held, Place, Put, Seen,
+};
+use crate::git::is_safe_git_rev;
 use crate::paths::{is_reserved_import_delete_path, is_reserved_path};
 use crate::safe_fs::{
-    create_new_content_options, open_dir_path, open_or_create_child, open_workspace_root,
-    read_nofollow_options, remove_child_entry, sync_dir, ScopedTempDir,
+    create_new_content_options, flush, flush_dir, on_another_disk, open_or_make_child,
+    open_scratch_path, open_workspace_root, read_write_nofollow_options, rename_no_replace, settle,
+    ScopedTempDir,
 };
 
 /// The most files and deletions one apply takes together.
@@ -104,9 +108,15 @@ pub struct ApplyManifest {
     pub request_fingerprint: Option<String>,
     /// Single-tenant origins: the git blob id each path must hold before
     /// this apply, as served in `X-Instafy-Blob` or `/entries`; `null` means
-    /// the path must not exist. Any mismatch fails the whole apply with 409.
+    /// the path must not exist. Any mismatch fails the whole apply with 409,
+    /// also one that arises while the apply runs.
     #[serde(default)]
-    pub expected: Option<std::collections::BTreeMap<String, Option<String>>>,
+    pub expected: Option<BTreeMap<String, Option<String>>>,
+    /// Single-tenant origins, with `expected`: a path that no longer holds
+    /// what `expected` says stays as it is and is named in the answer
+    /// (`keptPaths`), and the rest is applied.
+    #[serde(default, rename = "keepChanged")]
+    pub keep_changed: bool,
     /// The commit the client's view was read at (`X-Instafy-Rev`). The
     /// hosted gateway refuses the change when a path it touches changed on
     /// `main` since; single-tenant origins ignore it.
@@ -122,6 +132,8 @@ pub struct ApplySummary {
     pub lease_id: Option<String>,
     pub applied_paths: Vec<String>,
     pub deleted_paths: Vec<String>,
+    /// The paths a [`ApplyManifest::keep_changed`] apply left as they were.
+    pub kept_paths: Vec<String>,
 }
 
 pub fn apply_changes_transactional(
@@ -162,6 +174,12 @@ fn apply_changes_transactional_reader<R: Read + Seek>(
         }
     }
 
+    let expectations = Expectations {
+        paths: (manifest.expected.as_ref())
+            .map(normalized_expected)
+            .transpose()?,
+        keep_changed: manifest.keep_changed,
+    };
     let paths = validate_apply_paths(
         manifest.files,
         manifest.deletes,
@@ -192,7 +210,7 @@ fn apply_changes_transactional_reader<R: Read + Seek>(
         let staging_relative = PathBuf::from(".instafy")
             .join("origin-staging")
             .join(config.origin_id.to_string());
-        open_dir_path(&workspace, &staging_relative, true).map_err(|error| {
+        open_scratch_path(&workspace, &staging_relative).map_err(|error| {
             OriginError::bad_request(format!("workspace staging path is unsafe: {error}"))
         })?
     };
@@ -206,25 +224,16 @@ fn apply_changes_transactional_reader<R: Read + Seek>(
         config.max_archive_bytes,
         temp_dir.dir(),
     )?;
-    let StagedArchive {
-        files,
-        deletes: delete_paths,
-        bytes_written,
-        file_count,
-    } = staged;
-    let staged_files: Vec<(String, OsString)> = files
-        .into_iter()
-        .map(|file| (file.path, file.staged_name))
-        .collect();
+    let StagedArchive { files, deletes, .. } = staged;
 
-    let install_paths = staged_files
+    let install_paths = files
         .iter()
-        .map(|(path, _)| path.as_str())
+        .map(|file| file.path.as_str())
         .collect::<Vec<_>>();
     let mutation_paths = install_paths
         .iter()
         .copied()
-        .chain(delete_paths.iter().map(String::as_str))
+        .chain(deletes.iter().map(String::as_str))
         .collect::<Vec<_>>();
     let mut rollback = ApplyRollback::capture_with_limit(
         &workspace,
@@ -233,30 +242,102 @@ fn apply_changes_transactional_reader<R: Read + Seek>(
         rollback_dir_capability_limit,
         config.origin_id,
     )?;
-    if let Err(apply_error) = install_staged_files(temp_dir.dir(), &staged_files, &rollback) {
-        if let Err(rollback_error) = rollback.rollback() {
-            return Err(OriginError::internal(format!(
-                "apply failed ({apply_error}); workspace rollback also failed ({rollback_error})"
-            )));
+    let kept = match rollback.apply(temp_dir.dir(), &files, &deletes, &expectations) {
+        Ok(kept) => kept,
+        Err(apply_error) => {
+            if let Err(rollback_error) = rollback.rollback() {
+                return Err(OriginError::internal(format!(
+                    "apply failed ({apply_error}); workspace rollback also failed ({rollback_error})"
+                )));
+            }
+            return Err(apply_error);
         }
-        return Err(apply_error);
-    }
-    // Existing delete targets were atomically moved into the rollback area.
-    // Finishing discards those backups only after every file install succeeded.
+    };
+    // What each path held before waits among the rollback's files. Finishing
+    // discards that only once everything the caller does next succeeded.
     let rev = DateTime::<Utc>::from(SystemTime::now())
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let applied = files
+        .into_iter()
+        .filter(|file| !kept.contains(&file.path))
+        .collect::<Vec<_>>();
 
     Ok((
         ApplySummary {
             rev,
-            bytes_written,
-            file_count,
+            bytes_written: applied.iter().map(|file| file.size).sum(),
+            file_count: applied.len(),
             lease_id,
-            applied_paths: staged_files.into_iter().map(|(path, _)| path).collect(),
-            deleted_paths: delete_paths,
+            applied_paths: applied.into_iter().map(|file| file.path).collect(),
+            deleted_paths: deletes
+                .into_iter()
+                .filter(|path| !kept.contains(path))
+                .collect(),
+            kept_paths: kept.into_iter().collect(),
         },
         ApplyTransaction { rollback },
     ))
+}
+
+/// What a save says about the paths it changes.
+#[derive(Default)]
+struct Expectations {
+    /// [`ApplyManifest::expected`], normalized.
+    paths: Option<BTreeMap<String, Option<String>>>,
+    keep_changed: bool,
+}
+
+impl Expectations {
+    fn at(&self, path: &str, deleted: bool) -> Expected {
+        let Some(paths) = self.paths.as_ref() else {
+            return Expected::Anything;
+        };
+        match paths.get(path) {
+            Some(Some(oid)) => Expected::Exactly(Held::File(oid.clone())),
+            Some(None) => Expected::Exactly(Held::Nothing),
+            // A folder is deleted by its own path, and its files are named.
+            None if deleted => {
+                let below = format!("{path}/");
+                let named = paths
+                    .range(below.clone()..)
+                    .take_while(|(path, _)| path.starts_with(&below))
+                    .filter_map(|(path, oid)| Some((path.clone(), oid.clone()?)));
+                Expected::Below(named.collect())
+            }
+            None => Expected::Anything,
+        }
+    }
+}
+
+/// A manifest's `expected` with normalized paths and lower-case blob ids
+/// (`None`: the path must not exist).
+pub(crate) fn normalized_expected(
+    expected: &BTreeMap<String, Option<String>>,
+) -> Result<BTreeMap<String, Option<String>>, OriginError> {
+    let mut normalized = BTreeMap::new();
+    for (path, oid) in expected {
+        let path = normalize_relative_path(path)
+            .ok_or_else(|| OriginError::bad_request("invalid path in expected"))?;
+        let oid = oid
+            .as_deref()
+            .map(|oid| oid.trim().to_ascii_lowercase())
+            .filter(|oid| !oid.is_empty());
+        if oid.as_deref().is_some_and(|oid| !is_safe_git_rev(oid)) {
+            return Err(OriginError::bad_request(
+                "expected blob ids must be hexadecimal",
+            ));
+        }
+        normalized.insert(path, oid);
+    }
+    Ok(normalized)
+}
+
+/// The answer to a save when paths no longer hold what it expected: 409
+/// `head_moved`, so its client reads them again.
+pub(crate) fn changed_since_read(mut paths: Vec<String>) -> OriginError {
+    paths.sort();
+    paths.dedup();
+    OriginError::conflict_paths("head_moved", "files changed since they were read", paths)
 }
 
 /// An apply's destinations after every manifest check: the files to write
@@ -312,8 +393,9 @@ pub(crate) struct StagedFile {
     /// destination's, so names that differ only in case cannot collide.
     pub staged_name: OsString,
     pub size: u64,
-    /// The archive gave the file an executable bit.
-    pub executable: bool,
+    /// Whether the archive gave the file an executable bit; `None` when it
+    /// says nothing of the file's mode, as an editor's does not.
+    pub executable: Option<bool>,
 }
 
 /// Everything an apply needs after its archive was read: staged files and
@@ -331,7 +413,7 @@ pub(crate) struct StagedArchive {
 /// folder, the declared size equal to the manifest's and to what was
 /// written, and the expanded total under four times `max_archive_bytes`.
 /// A file the archive marks executable is staged executable. Nothing
-/// outside `staging` is touched.
+/// outside `staging` is touched, and nothing is flushed to the drive.
 pub(crate) fn stage_archive<R: Read + Seek>(
     archive_reader: R,
     paths: ApplyPaths,
@@ -458,16 +540,11 @@ pub(crate) fn stage_archive<R: Read + Seek>(
         apply_executable_archive_mode(&staging_file, archive_mode)
             .map_err(|error| OriginError::internal(error.to_string()))?;
 
-        staging_file
-            .sync_all()
-            .context("failed to flush staging file")
-            .map_err(|error| OriginError::internal(error.to_string()))?;
-
         staged_files.push(StagedFile {
             path: normalized,
             staged_name: staging_name,
             size: written,
-            executable: archive_mode.is_some_and(|mode| mode & 0o111 != 0),
+            executable: archive_mode.map(|mode| mode & 0o111 != 0),
         });
     }
 
@@ -648,57 +725,8 @@ fn insert_portable_destination(
     Ok(())
 }
 
-fn install_staged_files(
-    staging: &Dir,
-    staged_files: &[(String, OsString)],
-    rollback: &ApplyRollback,
-) -> Result<(), OriginError> {
-    install_staged_files_with_hook(staging, staged_files, rollback, |_| Ok(()))
-}
-
-fn install_staged_files_with_hook<F>(
-    staging: &Dir,
-    staged_files: &[(String, OsString)],
-    rollback: &ApplyRollback,
-    mut after_install: F,
-) -> Result<(), OriginError>
-where
-    F: FnMut(usize) -> Result<(), OriginError>,
-{
-    for (index, (relative, staging_name)) in staged_files.iter().enumerate() {
-        let target = rollback.install_targets.get(relative).ok_or_else(|| {
-            OriginError::internal(format!(
-                "apply destination {relative:?} was not resolved during rollback preflight"
-            ))
-        })?;
-        // Every existing and apply-created parent is resolved once during
-        // rollback capture and retained behind the same bounded capability
-        // cache. Never re-walk even an initially missing ancestor by name: it
-        // may have been renamed or replaced between two file installations.
-        install_staged_file_at_parent(
-            staging,
-            relative,
-            staging_name,
-            &rollback.parents[target.parent_index],
-            &target.leaf,
-        )?;
-        after_install(index)?;
-    }
-    Ok(())
-}
-
+/// Where a path of the apply lies: in which held folder, by which name.
 struct RollbackTarget {
-    parent_index: usize,
-    leaf: OsString,
-    backup_name: Option<OsString>,
-}
-
-struct ResolvedRollbackTarget {
-    parent_index: usize,
-    leaf: OsString,
-}
-
-struct ResolvedInstallTarget {
     parent_index: usize,
     leaf: OsString,
 }
@@ -707,28 +735,42 @@ struct PlannedInstallTarget {
     relative: String,
     parent_components: Vec<OsString>,
     leaf: OsString,
-    needs_leaf_cleanup: bool,
 }
 
 struct ResolvedRollbackTargets {
     parents: Vec<Dir>,
     parent_indexes: HashMap<String, usize>,
-    targets: Vec<ResolvedRollbackTarget>,
-    target_keys: HashSet<String>,
+    targets: HashMap<String, RollbackTarget>,
     install_plans: Vec<PlannedInstallTarget>,
 }
 
+/// A change the apply made, so that it can be undone.
+struct AppliedChange {
+    path: String,
+    /// The name in [`ApplyRollback::temp_dir`] of what the path held before.
+    hand: OsString,
+    expected: Expected,
+    /// What the apply put at the path, to tell it from a later save.
+    applied: Seen,
+}
+
 struct ApplyRollback {
+    /// The files about to go into the folder and, once they are in, what
+    /// they replaced: each pair trades places ([`put`]).
     temp_dir: ScopedTempDir,
     parents: Vec<Dir>,
-    targets: Vec<RollbackTarget>,
-    install_targets: HashMap<String, ResolvedInstallTarget>,
+    targets: HashMap<String, RollbackTarget>,
+    changes: Vec<AppliedChange>,
+    /// The folders this apply made: the held folder each lies in, its name.
+    created: Vec<(usize, OsString)>,
+    /// The held folders whose entries are still to be flushed.
+    unflushed: BTreeSet<usize>,
     active: bool,
 }
 
-/// Keeps pre-apply filesystem backups alive across the Git commit and durable
-/// idempotency receipt. Known downstream failures can therefore restore the
-/// exact pre-apply workspace instead of exposing a partial import.
+/// Keeps what the apply replaced and deleted alive across the Git commit and
+/// durable idempotency receipt. Known downstream failures can therefore put it
+/// back instead of exposing a partial import.
 pub struct ApplyTransaction {
     rollback: ApplyRollback,
 }
@@ -760,6 +802,8 @@ impl ApplyRollback {
         )
     }
 
+    /// Hold every folder the apply changes entries of, making those it
+    /// writes into where they are missing. No entry of the folder moves yet.
     fn capture_with_limit(
         workspace: &Dir,
         mutation_paths: &[&str],
@@ -775,8 +819,7 @@ impl ApplyRollback {
         let ResolvedRollbackTargets {
             parents,
             mut parent_indexes,
-            targets: resolved,
-            mut target_keys,
+            targets,
             install_plans,
         } = resolve_rollback_targets(
             workspace,
@@ -785,13 +828,12 @@ impl ApplyRollback {
             rollback_dir_capability_limit,
         )?;
 
-        let rollback_parent = open_dir_path(
+        let rollback_parent = open_scratch_path(
             workspace,
             &PathBuf::from(".instafy")
                 .join("origin-staging")
                 .join(origin_id.to_string())
                 .join("rollback"),
-            true,
         )
         .map_err(|error| {
             OriginError::bad_request(format!("workspace rollback path is unsafe: {error}"))
@@ -802,54 +844,18 @@ impl ApplyRollback {
         let mut rollback = Self {
             temp_dir,
             parents,
-            targets: Vec::with_capacity(resolved.len() + install_plans.len()),
-            install_targets: HashMap::with_capacity(install_plans.len()),
+            targets,
+            changes: Vec::with_capacity(mutation_paths.len()),
+            created: Vec::new(),
+            unflushed: BTreeSet::new(),
             active: true,
         };
 
-        for (index, resolved_target) in resolved.into_iter().enumerate() {
-            let parent = &rollback.parents[resolved_target.parent_index];
-            let leaf = resolved_target.leaf;
-            let backup_name = match parent.symlink_metadata(&leaf) {
-                Ok(_) => {
-                    let backup_name = OsString::from(format!("target-{index:08}"));
-                    parent
-                        .rename(&leaf, rollback.temp_dir.dir(), &backup_name)
-                        .map_err(|error| {
-                            OriginError::internal(format!(
-                                "failed to snapshot apply destination {:?}: {error}",
-                                leaf
-                            ))
-                        })?;
-                    Some(backup_name)
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                Err(error) => {
-                    return Err(OriginError::bad_request(format!(
-                        "failed to inspect apply destination {:?}: {error}",
-                        leaf
-                    )))
-                }
-            };
-            rollback.targets.push(RollbackTarget {
-                parent_index: resolved_target.parent_index,
-                leaf,
-                backup_name,
-            });
-            sync_dir(parent).map_err(|error| {
-                OriginError::internal(format!("failed to flush apply snapshot: {error}"))
-            })?;
-            sync_dir(rollback.temp_dir.dir()).map_err(|error| {
-                OriginError::internal(format!("failed to flush rollback staging: {error}"))
-            })?;
-        }
-
-        // Create and retain every missing install parent once, after the
-        // rollback snapshots exist but before file installation begins. The
-        // lexical preflight above has already proved this cache cannot exceed
-        // the process-aware descriptor budget. Cleanup targets for newly-created
-        // descendants run before their outer rollback unit, so applied content
-        // can still be removed if a concurrent process renames that unit.
+        // Create and retain every missing install parent once. The lexical
+        // preflight above has already proved this cache cannot exceed the
+        // process-aware descriptor budget. An ancestor is never walked by name
+        // again, also one that was missing at first: it may be renamed or
+        // replaced between two file installations.
         for plan in install_plans {
             let mut parent_index = 0usize;
             let mut key_parts = Vec::with_capacity(plan.parent_components.len());
@@ -865,42 +871,24 @@ impl ApplyRollback {
                         "apply directory capability plan exceeded its preflight bound",
                     ));
                 }
-                let child = open_or_create_child(&rollback.parents[parent_index], name).map_err(
-                    |error| {
+                let (child, created) = open_or_make_child(&rollback.parents[parent_index], name)
+                    .map_err(|error| {
                         OriginError::bad_request(format!(
                             "apply path {:?} has an unsafe ancestor: {error}",
                             plan.relative
                         ))
-                    },
-                )?;
-                if target_keys.insert(directory_key.clone()) {
-                    rollback.targets.push(RollbackTarget {
-                        parent_index,
-                        leaf: name.clone(),
-                        backup_name: None,
-                    });
+                    })?;
+                if created {
+                    rollback.created.push((parent_index, name.clone()));
+                    rollback.unflushed.insert(parent_index);
                 }
                 parent_index = rollback.parents.len();
                 rollback.parents.push(child);
                 parent_indexes.insert(directory_key, parent_index);
             }
-            if plan.needs_leaf_cleanup {
-                let target_key = if key_parts.is_empty() {
-                    plan.leaf.to_string_lossy().to_string()
-                } else {
-                    format!("{}/{}", key_parts.join("/"), plan.leaf.to_string_lossy())
-                };
-                if target_keys.insert(target_key) {
-                    rollback.targets.push(RollbackTarget {
-                        parent_index,
-                        leaf: plan.leaf.clone(),
-                        backup_name: None,
-                    });
-                }
-            }
-            rollback.install_targets.insert(
+            rollback.targets.insert(
                 plan.relative,
-                ResolvedInstallTarget {
+                RollbackTarget {
                     parent_index,
                     leaf: plan.leaf,
                 },
@@ -909,35 +897,261 @@ impl ApplyRollback {
         Ok(rollback)
     }
 
+    /// Make the save's changes, each in one step, and put them on the drive.
+    /// What the paths held before is kept until [`Self::finish`].
+    ///
+    /// A path that does not hold what the save expects keeps what it holds.
+    /// With `keep_changed` it is among those returned; otherwise the apply
+    /// ends there with [`changed_since_read`], and its caller rolls back.
+    fn apply(
+        &mut self,
+        staging: &Dir,
+        files: &[StagedFile],
+        deletes: &[String],
+        expectations: &Expectations,
+    ) -> Result<BTreeSet<String>, OriginError> {
+        let failed = |path: &str, error: io::Error| {
+            OriginError::internal(format!("failed to apply {path:?}: {error}"))
+        };
+        let flush_failed =
+            |error: io::Error| OriginError::internal(format!("failed to flush the apply: {error}"));
+
+        let mut puts = Vec::with_capacity(files.len() + deletes.len());
+        for file in files {
+            let path = file.path.as_str();
+            if !self
+                .holds_already(staging, file)
+                .map_err(|error| failed(path, error))?
+            {
+                let hand = file.staged_name.clone();
+                self.take_in_hand(staging, &hand)
+                    .map_err(|error| failed(path, error))?;
+                puts.push((path, hand, Some(file)));
+            }
+        }
+        // A power cut must find every new file whole before one is in place.
+        if !puts.is_empty() {
+            settle(self.temp_dir.dir()).map_err(flush_failed)?;
+        }
+        for (index, path) in deletes.iter().enumerate() {
+            let hand = OsString::from(format!("delete-{index:08}"));
+            puts.push((path.as_str(), hand, None));
+        }
+
+        let mut kept = BTreeSet::new();
+        let mut puts = puts.into_iter();
+        while let Some((path, hand, file)) = puts.next() {
+            let expected = expectations.at(path, file.is_none());
+            let refusal = match self.change(path, hand, file, expected) {
+                Ok(stale) if stale.is_empty() => continue,
+                Ok(_) if expectations.keep_changed => {
+                    kept.insert(path.to_string());
+                    continue;
+                }
+                Ok(stale) => changed_since_read(stale),
+                Err(error) => failed(path, error),
+            };
+            // On a full disk the way back needs the room of what never went in.
+            for (_, hand, _) in puts {
+                let _ = self.temp_dir.dir().remove_file(hand);
+            }
+            return Err(refusal);
+        }
+        self.flush_folders().map_err(flush_failed)?;
+
+        // A program that had a replaced file open may have saved into it since
+        // the trade: what each path held before is looked at once more.
+        let mut stale = Vec::new();
+        let mut changes = std::mem::take(&mut self.changes).into_iter();
+        while let Some(change) = changes.next() {
+            let hands = self.temp_dir.dir();
+            let found = change.expected.stale(hands, &change.hand, &change.path);
+            if found.is_empty() || !expectations.keep_changed {
+                self.changes.push(change);
+                stale.extend(found);
+                continue;
+            }
+            if let Err(error) = self.undo(&change) {
+                let error = failed(&change.path, error);
+                // The rollback undoes this one too, and the rest.
+                self.changes.push(change);
+                self.changes.extend(changes);
+                return Err(error);
+            }
+            kept.insert(change.path);
+        }
+        if !stale.is_empty() {
+            return Err(changed_since_read(stale));
+        }
+        // A folder made for a path that is kept after all has no use.
+        if !kept.is_empty() {
+            self.remove_empty_folders();
+        }
+        self.flush_folders().map_err(flush_failed)?;
+        Ok(kept)
+    }
+
+    fn place<'a>(&'a self, path: &'a str) -> Option<Place<'a>> {
+        self.targets.get(path).map(|target| Place {
+            parent: &self.parents[target.parent_index],
+            leaf: &target.leaf,
+            path,
+        })
+    }
+
+    /// Whether a path holds exactly what the save would write there, also the
+    /// mark that makes a script runnable, if the archive says anything of it.
+    /// Such a file is left alone and only flushed: whoever wrote it may not
+    /// have done that.
+    fn holds_already(&mut self, staging: &Dir, file: &StagedFile) -> io::Result<bool> {
+        let Some(place) = self.place(&file.path) else {
+            return Err(io::Error::other("the destination was never resolved"));
+        };
+        let Ok(old) = open_regular(place.parent, place.leaf) else {
+            return Ok(false);
+        };
+        let found = old.metadata()?;
+        if found.len() != file.size
+            || !look(place.parent, place.leaf).same(&look(staging, &file.staged_name))
+            || (file.executable).is_some_and(|executable| executable != is_runnable(&found))
+            || spelled_otherwise(place.parent, place.leaf)
+        {
+            return Ok(false);
+        }
+        // Windows flushes only a file that is open for writing.
+        #[cfg(unix)]
+        flush(&old)?;
+        self.unflushed.insert(self.targets[&file.path].parent_index);
+        Ok(true)
+    }
+
+    /// Bring a staged file among the folder's own, from where it can trade
+    /// places with what it replaces, and flush what it holds.
+    fn take_in_hand(&self, staging: &Dir, name: &OsStr) -> io::Result<()> {
+        let hands = self.temp_dir.dir();
+        // A staging root of its own may lie on another disk.
+        if rename_no_replace(staging, name, hands, name).is_err() {
+            return copy_file(staging, name, hands, name);
+        }
+        flush(&hands.open_with(name, &read_write_nofollow_options())?)
+    }
+
+    /// Give the file in a hand the mark that makes a script runnable, if the
+    /// one it is about to replace has it.
+    fn keep_mark(&self, place: &Place<'_>, hand: &OsStr) -> io::Result<()> {
+        let old = place.parent.symlink_metadata(place.leaf);
+        if !old.is_ok_and(|old| old.is_file() && is_runnable(&old)) {
+            return Ok(());
+        }
+        let new = (self.temp_dir.dir()).open_with(hand, &read_write_nofollow_options())?;
+        apply_executable_archive_mode(&new.try_clone()?.into_std(), Some(0o755))
+            .map_err(io::Error::other)?;
+        flush(&new)
+    }
+
+    /// Put the `file` a hand holds at a path, nothing for a deletion. Returns
+    /// the paths that do not hold what was expected, and then nothing changed.
+    fn change(
+        &mut self,
+        path: &str,
+        hand: OsString,
+        file: Option<&StagedFile>,
+        expected: Expected,
+    ) -> io::Result<Vec<String>> {
+        // What lies below a folder that is not there is deleted already.
+        let Some(place) = self.place(path) else {
+            return Ok(Vec::new());
+        };
+        if file.is_some_and(|file| file.executable.is_none()) {
+            self.keep_mark(&place, &hand)?;
+        }
+        match put(
+            self.temp_dir.dir(),
+            &hand,
+            file.is_none(),
+            &place,
+            &expected,
+        )? {
+            Put::Stale(paths) => Ok(paths),
+            Put::In(applied) => {
+                self.unflushed.insert(self.targets[path].parent_index);
+                self.changes.push(AppliedChange {
+                    path: path.to_string(),
+                    hand,
+                    expected,
+                    applied,
+                });
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    /// Put back what a path held before a change, unless somebody has saved
+    /// there since: then that stays.
+    fn undo(&mut self, change: &AppliedChange) -> io::Result<()> {
+        let Some(place) = self.place(&change.path) else {
+            return Ok(());
+        };
+        let applied = Expected::Own(change.applied.clone());
+        match put(self.temp_dir.dir(), &change.hand, true, &place, &applied) {
+            // A file made on another disk cannot come out; it goes there.
+            Err(error)
+                if on_another_disk(&error)
+                    && applied
+                        .stale(place.parent, place.leaf, place.path)
+                        .is_empty() =>
+            {
+                place.parent.remove_file(place.leaf)?;
+            }
+            undone => drop(undone?),
+        }
+        self.unflushed
+            .insert(self.targets[&change.path].parent_index);
+        Ok(())
+    }
+
+    /// Flush every folder whose entries changed, and have the drive keep it.
+    fn flush_folders(&mut self) -> io::Result<()> {
+        if self.unflushed.is_empty() {
+            return Ok(());
+        }
+        for index in std::mem::take(&mut self.unflushed) {
+            match flush_dir(&self.parents[index]) {
+                // The folder was deleted since.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                flushed => flushed?,
+            }
+        }
+        settle(self.temp_dir.dir())
+    }
+
     fn rollback(&mut self) -> Result<(), OriginError> {
         if !self.active {
             return Ok(());
         }
-        for target in self.targets.iter().rev() {
-            let parent = &self.parents[target.parent_index];
-            remove_child_entry(parent, &target.leaf).map_err(|error| {
-                OriginError::internal(format!(
-                    "failed to remove partially applied destination {:?}: {error}",
-                    target.leaf
-                ))
-            })?;
-            if let Some(backup_name) = target.backup_name.as_deref() {
-                self.temp_dir
-                    .dir()
-                    .rename(backup_name, parent, &target.leaf)
-                    .map_err(|error| {
-                        OriginError::internal(format!(
-                            "failed to restore apply destination {:?}: {error}",
-                            target.leaf
-                        ))
-                    })?;
-                sync_dir(parent).map_err(|error| {
-                    OriginError::internal(format!("failed to flush restored destination: {error}"))
-                })?;
+        self.active = false;
+        let mut failed = None;
+        while let Some(change) = self.changes.pop() {
+            if let Err(error) = self.undo(&change) {
+                failed = Some(format!(
+                    "failed to restore apply destination {:?}: {error}",
+                    change.path
+                ));
             }
         }
-        self.active = false;
-        Ok(())
+        self.remove_empty_folders();
+        if let Err(error) = self.flush_folders() {
+            failed = Some(format!("failed to flush restored destinations: {error}"));
+        }
+        failed.map_or(Ok(()), |message| Err(OriginError::internal(message)))
+    }
+
+    /// Remove the folders this apply made that hold nothing. Any other holds
+    /// what the apply, or somebody else, put there.
+    fn remove_empty_folders(&self) {
+        for (parent_index, name) in self.created.iter().rev() {
+            let _ = self.parents[*parent_index].remove_dir(name);
+        }
     }
 
     fn finish(mut self) {
@@ -993,7 +1207,7 @@ fn resolve_rollback_targets(
     rollback_dir_capability_limit: usize,
 ) -> Result<ResolvedRollbackTargets, OriginError> {
     // Count all logical parents, including parents that do not exist yet,
-    // before taking a snapshot or creating a directory. A flat batch may
+    // before moving an entry or creating a directory. A flat batch may
     // contain tens of thousands of leaves but still needs only one capability
     // per unique parent. Directory-heavy batches fail before mutation.
     let planned_parent_keys = planned_install_parent_keys(install_paths)?;
@@ -1005,7 +1219,7 @@ fn resolve_rollback_targets(
 
     // Delete-only tails are never created or retained. Add only the ancestors
     // that actually open below, while reserving capacity for every planned
-    // install parent so their union is bounded before snapshots begin.
+    // install parent so their union is bounded before the first change.
     let mut required_parent_keys = planned_parent_keys;
     let install_path_set = install_paths.iter().copied().collect::<HashSet<_>>();
     let root = workspace.try_clone().map_err(|error| {
@@ -1013,8 +1227,7 @@ fn resolve_rollback_targets(
     })?;
     let mut parents = vec![root];
     let mut parent_indexes = HashMap::from([(String::new(), 0usize)]);
-    let mut targets = Vec::new();
-    let mut target_keys = HashSet::new();
+    let mut targets = HashMap::with_capacity(mutation_paths.len());
     let mut install_plans = Vec::with_capacity(install_paths.len());
 
     for relative in mutation_paths {
@@ -1048,12 +1261,6 @@ fn resolve_rollback_targets(
                     parent_indexes.insert(directory_key, parent_index);
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    if target_keys.insert(directory_key) {
-                        targets.push(ResolvedRollbackTarget {
-                            parent_index,
-                            leaf: name.clone(),
-                        });
-                    }
                     missing_ancestor = true;
                     break;
                 }
@@ -1065,22 +1272,20 @@ fn resolve_rollback_targets(
             }
         }
 
-        if !missing_ancestor {
-            key_parts.push(leaf.to_string_lossy().to_string());
-            if target_keys.insert(key_parts.join("/")) {
-                targets.push(ResolvedRollbackTarget {
-                    parent_index,
-                    leaf: leaf.clone(),
-                });
-            }
-        }
         if install_path_set.contains(relative) {
             install_plans.push(PlannedInstallTarget {
                 relative: (*relative).to_string(),
                 parent_components: ancestors.to_vec(),
                 leaf: leaf.clone(),
-                needs_leaf_cleanup: missing_ancestor,
             });
+        } else if !missing_ancestor {
+            targets.insert(
+                (*relative).to_string(),
+                RollbackTarget {
+                    parent_index,
+                    leaf: leaf.clone(),
+                },
+            );
         }
     }
 
@@ -1094,7 +1299,6 @@ fn resolve_rollback_targets(
         parents,
         parent_indexes,
         targets,
-        target_keys,
         install_plans,
     })
 }
@@ -1121,82 +1325,6 @@ fn apply_path_names(relative: &str) -> Result<Vec<OsString>, OriginError> {
         )));
     }
     Ok(names)
-}
-
-fn install_staged_file_at_parent(
-    staging: &Dir,
-    relative: &str,
-    staging_name: &OsStr,
-    parent: &Dir,
-    leaf: &OsStr,
-) -> Result<(), OriginError> {
-    if let Err(rename_error) = staging.rename(staging_name, parent, leaf) {
-        warn!(
-            ?rename_error,
-            path = %relative,
-            "rename failed; attempting sibling-temp copy fallback"
-        );
-        copy_staged_file_via_sibling_temp(staging, staging_name, parent, leaf)?;
-        staging.remove_file(staging_name).map_err(|error| {
-            OriginError::internal(format!("failed to remove staging file after copy: {error}"))
-        })?;
-    }
-    sync_dir(parent).map_err(|error| {
-        OriginError::internal(format!(
-            "failed to flush applied file parent for {relative:?}: {error}"
-        ))
-    })?;
-    Ok(())
-}
-
-fn copy_staged_file_via_sibling_temp(
-    staging: &Dir,
-    staging_name: &OsStr,
-    parent: &Dir,
-    leaf: &OsStr,
-) -> Result<(), OriginError> {
-    let temporary_name = OsString::from(format!(".instafy-apply-{}.tmp", Uuid::new_v4()));
-    let copy_result = (|| -> Result<(), OriginError> {
-        let mut source = staging
-            .open_with(staging_name, &read_nofollow_options())
-            .map_err(|error| {
-                OriginError::internal(format!("failed to open staged file: {error}"))
-            })?;
-        let permissions = source
-            .metadata()
-            .map_err(|error| {
-                OriginError::internal(format!("failed to read staging permissions: {error}"))
-            })?
-            .permissions();
-        let mut temporary = parent
-            .open_with(&temporary_name, &create_new_content_options())
-            .map_err(|error| {
-                OriginError::internal(format!("failed to create sibling apply temp: {error}"))
-            })?;
-        io::copy(&mut source, &mut temporary).map_err(|error| {
-            OriginError::internal(format!("failed to copy staged file: {error}"))
-        })?;
-        temporary.set_permissions(permissions).map_err(|error| {
-            OriginError::internal(format!("failed to apply staging permissions: {error}"))
-        })?;
-        temporary.sync_all().map_err(|error| {
-            OriginError::internal(format!("failed to flush sibling apply temp: {error}"))
-        })?;
-        drop(temporary);
-        parent
-            .rename(&temporary_name, parent, leaf)
-            .map_err(|error| {
-                OriginError::internal(format!("failed to install sibling apply temp: {error}"))
-            })?;
-        sync_dir(parent).map_err(|error| {
-            OriginError::internal(format!("failed to flush apply parent: {error}"))
-        })?;
-        Ok(())
-    })();
-    if copy_result.is_err() {
-        let _ = parent.remove_file(&temporary_name);
-    }
-    copy_result
 }
 
 pub fn normalize_relative_path(input: &str) -> Option<String> {
@@ -1276,15 +1404,25 @@ fn apply_executable_archive_mode(_file: &File, _unix_mode: Option<u32>) -> Resul
     Ok(())
 }
 
+/// Whether a file has the mark that makes a script runnable.
+#[cfg(unix)]
+fn is_runnable(file: &cap_std::fs::Metadata) -> bool {
+    cap_std::fs::MetadataExt::mode(file) & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn is_runnable(_file: &cap_std::fs::Metadata) -> bool {
+    false
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{
         apply_changes_transactional, apply_rollback_dir_capability_limit,
-        apply_rollback_dir_capability_limit_for_nofile, install_staged_file_at_parent,
-        install_staged_files, install_staged_files_with_hook, normalize_relative_path,
-        portable_key, stage_archive, validate_apply_paths,
-        validate_install_parent_capability_limit, ApplyManifest, ApplyRollback, ApplySummary,
-        ManifestFileEntry, StagedArchive, MAX_APPLY_ROLLBACK_DIR_CAPABILITIES,
+        apply_rollback_dir_capability_limit_for_nofile, normalize_relative_path, portable_key,
+        stage_archive, validate_apply_paths, validate_install_parent_capability_limit,
+        ApplyManifest, ApplyRollback, ApplySummary, Expectations, ManifestFileEntry, StagedArchive,
+        StagedFile, MAX_APPLY_ROLLBACK_DIR_CAPABILITIES,
     };
     use crate::config::ServerConfig;
     use crate::error::OriginError;
@@ -1293,6 +1431,7 @@ mod tests {
     use cap_std::ambient_authority;
     use cap_std::fs::Dir;
     use reqwest::Url;
+    use std::ffi::OsString;
     use std::io::{Cursor, Write};
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
@@ -1305,7 +1444,7 @@ mod tests {
     use uuid::Uuid;
     use zip::write::{FileOptions, ZipWriter};
 
-    fn test_config(
+    pub(crate) fn test_config(
         workspace: &TempDir,
         staging: Option<&TempDir>,
         max_archive_bytes: u64,
@@ -1356,6 +1495,7 @@ mod tests {
             idempotency_key: None,
             request_fingerprint: None,
             expected: None,
+            keep_changed: false,
             base_rev: None,
         }
     }
@@ -1380,6 +1520,7 @@ mod tests {
             idempotency_key: None,
             request_fingerprint: None,
             expected: None,
+            keep_changed: false,
             base_rev: None,
         }
     }
@@ -1406,6 +1547,44 @@ mod tests {
             apply_changes_transactional(config, workspace_root, manifest, archive_bytes)?;
         transaction.finish();
         Ok(summary)
+    }
+
+    /// Put staged files in as one apply that says nothing about what it
+    /// expects.
+    fn install_staged_files(
+        staging: &Dir,
+        staged: &[(String, OsString)],
+        rollback: &mut ApplyRollback,
+    ) -> Result<(), OriginError> {
+        let files = staged
+            .iter()
+            .map(|(path, staged_name)| StagedFile {
+                path: path.clone(),
+                staged_name: staged_name.clone(),
+                size: staging
+                    .symlink_metadata(staged_name)
+                    .map_or(0, |file| file.len()),
+                executable: None,
+            })
+            .collect::<Vec<_>>();
+        rollback
+            .apply(staging, &files, &[], &Expectations::default())
+            .map(drop)
+    }
+
+    /// [`install_staged_files`] one by one, each in the folder before the
+    /// next is looked at.
+    fn install_staged_files_with_hook(
+        staging: &Dir,
+        staged: &[(String, OsString)],
+        rollback: &mut ApplyRollback,
+        mut after_install: impl FnMut(usize) -> Result<(), OriginError>,
+    ) -> Result<(), OriginError> {
+        for (index, file) in staged.iter().enumerate() {
+            install_staged_files(staging, std::slice::from_ref(file), rollback)?;
+            after_install(index)?;
+        }
+        Ok(())
     }
 
     #[test]
@@ -1628,7 +1807,10 @@ mod tests {
             ("first.txt".to_string(), "entry-1".into()),
             ("second.txt".to_string(), "missing-entry".into()),
         ];
-        assert!(install_staged_files(&staging_dir, &staged, &rollback).is_err());
+        assert!(
+            install_staged_files_with_hook(&staging_dir, &staged, &mut rollback, |_| Ok(()))
+                .is_err()
+        );
         rollback.rollback().unwrap();
         assert_eq!(
             std::fs::read(workspace.path().join("first.txt")).unwrap(),
@@ -1662,17 +1844,12 @@ mod tests {
         )
         .unwrap();
         symlink(outside.path(), workspace.path().join("safe")).unwrap();
-        {
-            let target = &rollback.targets[0];
-            install_staged_file_at_parent(
-                &staging_dir,
-                "safe/file.txt",
-                std::ffi::OsStr::new("entry"),
-                &rollback.parents[target.parent_index],
-                &target.leaf,
-            )
-            .unwrap();
-        }
+        let staged = vec![("safe/file.txt".to_string(), "entry".into())];
+        install_staged_files(&staging_dir, &staged, &mut rollback).unwrap();
+        assert_eq!(
+            std::fs::read(workspace.path().join("moved-safe/file.txt")).unwrap(),
+            b"partial-apply"
+        );
 
         rollback.rollback().unwrap();
 
@@ -1714,7 +1891,10 @@ mod tests {
             ("safe/first.txt".to_string(), "entry-1".into()),
             ("safe/second.txt".to_string(), "missing-entry".into()),
         ];
-        assert!(install_staged_files(&staging_dir, &staged, &rollback).is_err());
+        assert!(
+            install_staged_files_with_hook(&staging_dir, &staged, &mut rollback, |_| Ok(()))
+                .is_err()
+        );
         rollback.rollback().unwrap();
 
         assert_eq!(
@@ -1751,8 +1931,11 @@ mod tests {
             ("new/first.txt".to_string(), "entry-1".into()),
             ("new/nested/second.txt".to_string(), "entry-2".into()),
         ];
-        let install_error =
-            install_staged_files_with_hook(&staging_dir, &staged, &rollback, |installed_index| {
+        let install_error = install_staged_files_with_hook(
+            &staging_dir,
+            &staged,
+            &mut rollback,
+            |installed_index| {
                 if installed_index == 0 {
                     std::fs::rename(
                         workspace.path().join("new"),
@@ -1772,9 +1955,10 @@ mod tests {
                 );
                 assert!(!workspace.path().join("new/nested/second.txt").exists());
                 Err(OriginError::internal("forced post-install failure"))
-            })
-            .expect_err("the test hook must force rollback after the second install");
-        assert!(matches!(install_error, OriginError::Internal(_)));
+            },
+        )
+        .expect_err("the test hook must force rollback after the second install");
+        assert_eq!(install_error.to_string(), "forced post-install failure");
 
         rollback.rollback().unwrap();
 
@@ -1789,9 +1973,10 @@ mod tests {
                 .is_none(),
             "all applied files and nested apply-created directories must be cleaned"
         );
-        assert!(
-            !workspace.path().join("new").exists(),
-            "the replacement at the original rollback path must be removed"
+        assert_eq!(
+            std::fs::read(workspace.path().join("new/replacement.txt")).unwrap(),
+            b"replacement",
+            "what somebody else made at the path meanwhile must stay"
         );
     }
 
@@ -2051,11 +2236,11 @@ mod tests {
             .iter()
             .map(|(path, _)| path.as_str())
             .collect::<Vec<_>>();
-        let rollback =
+        let mut rollback =
             ApplyRollback::capture(&workspace_dir, &paths, &paths, Uuid::new_v4()).unwrap();
         assert_eq!(rollback.parents.len(), 3);
 
-        install_staged_files(&staging_dir, &staged, &rollback).expect("install flat batch");
+        install_staged_files(&staging_dir, &staged, &mut rollback).expect("install flat batch");
         rollback.finish();
 
         assert_eq!(
@@ -2156,7 +2341,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn held_destination_capability_ignores_ancestor_symlink_swap() {
-        use super::install_staged_file_at_parent;
+        use crate::exchange::{put, Expected, Place};
 
         let workspace = TempDir::new().unwrap();
         let staging = TempDir::new().unwrap();
@@ -2177,14 +2362,13 @@ mod tests {
             .unwrap();
         staged.write_all(b"anchored").unwrap();
         staged.sync_all().unwrap();
-        install_staged_file_at_parent(
-            &staging_dir,
-            "safe/file.txt",
-            std::ffi::OsStr::new("entry"),
-            &held_parent,
-            std::ffi::OsStr::new("file.txt"),
-        )
-        .unwrap();
+        let place = Place {
+            parent: &held_parent,
+            leaf: std::ffi::OsStr::new("file.txt"),
+            path: "safe/file.txt",
+        };
+        let entry = std::ffi::OsStr::new("entry");
+        put(&staging_dir, entry, false, &place, &Expected::Anything).unwrap();
 
         assert_eq!(
             std::fs::read(workspace.path().join("moved-safe/file.txt")).unwrap(),
@@ -2229,6 +2413,7 @@ mod tests {
                 idempotency_key: None,
                 request_fingerprint: None,
                 expected: None,
+                keep_changed: false,
                 base_rev: None,
             },
             &archive,
@@ -2363,14 +2548,17 @@ mod tests {
         assert_eq!(staged.file_count, 2);
         assert_eq!(staged.bytes_written, 15 + 6);
         assert_eq!(staged.deletes, vec!["old/file.txt", "gone"]);
-        let described: Vec<(&str, u64, bool)> = staged
+        let described: Vec<(&str, u64, Option<bool>)> = staged
             .files
             .iter()
             .map(|file| (file.path.as_str(), file.size, file.executable))
             .collect();
         assert_eq!(
             described,
-            vec![("tools/run", 15, true), ("Docs/Read Me.md", 6, false)]
+            vec![
+                ("tools/run", 15, Some(true)),
+                ("Docs/Read Me.md", 6, Some(false))
+            ]
         );
         // Synthetic names only, side by side in the staging folder.
         let mut names: Vec<String> = std::fs::read_dir(staging.path())

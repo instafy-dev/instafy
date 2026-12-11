@@ -17,6 +17,7 @@ use uuid::Uuid;
 use zip::CompressionMethod;
 use zip::write::{FileOptions, ZipWriter};
 
+use super::isolated_workspace::is_executable;
 use super::save_report::{OriginSaveResponse, SaveReport};
 use super::{CodexFileDescriptor, FileChangeKind, JobMessage, JobMessageSender};
 use crate::controller::LeaseJob;
@@ -112,6 +113,9 @@ struct UploadEntry {
     path: String,
     bytes: Vec<u8>,
     encoding: String,
+    /// Whether the archive marks it as a script that can run or as a plain
+    /// file. `None` says nothing: what the folder has there keeps its mark.
+    executable: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -132,9 +136,13 @@ struct ApplyManifest {
     generated_at: String,
     /// What each path must hold before the apply (its blob id, or `None` for
     /// nothing): the origin refuses the whole apply with 409 on any mismatch.
-    /// Only a turn folder's save sends it (docs/Local-Engine-Turns.md 11.23).
+    /// A turn folder's save sends it, and every save to the origin this
+    /// process hosts (docs/Local-Engine-Turns.md 11.23).
     #[serde(skip_serializing_if = "Option::is_none")]
     expected: Option<BTreeMap<String, Option<String>>>,
+    /// On a mismatch, leave that path as it is and apply the others.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    keep_changed: bool,
 }
 
 /// The origin's refusal of an apply, with its status: a 409 says a path no
@@ -157,13 +165,16 @@ impl std::fmt::Display for OriginApplyRefused {
 
 impl std::error::Error for OriginApplyRefused {}
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OriginApplyResponse {
     #[serde(default)]
     rev: Option<String>,
     #[serde(default)]
     base_rev: Option<String>,
+    /// The paths a `keep_changed` apply left as they were.
+    #[serde(default)]
+    kept_paths: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -668,6 +679,7 @@ pub(crate) async fn commit_to_hosted_origin(
                 path: normalized.clone(),
                 bytes,
                 encoding: encoding.to_string(),
+                executable: Some(is_executable(&metadata)),
             },
         );
         changed_paths.insert(normalized);
@@ -706,7 +718,7 @@ pub(crate) async fn commit_to_hosted_origin(
         project_id,
         runtime_id,
         lease_id,
-        &uploads,
+        uploads,
         &deletes,
         &changed_paths,
         auto_sync_after_apply,
@@ -1192,6 +1204,8 @@ async fn release_workspace_lease(
 struct OriginWriteAccess {
     token: OriginAccessTokenResponse,
     endpoint: String,
+    /// This process hosts the origin, which serves the space's folder here.
+    endpoint_is_local: bool,
 }
 
 /// Mint an `fs.write` origin token under `lease_id` and pick the endpoint:
@@ -1249,7 +1263,11 @@ async fn origin_write_access(
             "targeting the origin hosted by this runtime; using the local listener instead of the tunnel"
         );
     }
-    Ok(OriginWriteAccess { token, endpoint })
+    Ok(OriginWriteAccess {
+        token,
+        endpoint,
+        endpoint_is_local,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1346,7 +1364,7 @@ async fn commit_with_lease(
     project_id: Uuid,
     runtime_id: Uuid,
     lease_id: Uuid,
-    uploads: &[UploadEntry],
+    mut uploads: Vec<UploadEntry>,
     deletes: &[String],
     paths: &[String],
     auto_sync_after_apply: bool,
@@ -1354,7 +1372,11 @@ async fn commit_with_lease(
     local_origin: Option<&LocalOriginSync>,
     title: &str,
 ) -> Result<CommitToOriginResult> {
-    let OriginWriteAccess { token, endpoint } = origin_write_access(
+    let OriginWriteAccess {
+        token,
+        endpoint,
+        endpoint_is_local,
+    } = origin_write_access(
         client,
         controller_base_url,
         controller_token,
@@ -1378,7 +1400,22 @@ async fn commit_with_lease(
         });
     }
 
-    let archive_bytes = build_zip_archive(uploads)?;
+    // The turn worked in the very folder this process's own origin writes to.
+    // Its files have their marks there, and what that holds by now and these
+    // bytes are not is a newer edit, which stays, and `/git/sync` then saves
+    // it.
+    if endpoint_is_local {
+        uploads.iter_mut().for_each(|entry| entry.executable = None);
+    }
+    let archive_bytes = build_zip_archive(&uploads)?;
+    let expected = endpoint_is_local.then(|| {
+        let written = uploads.iter().map(|entry| {
+            let oid = origin_http_server::workspace_git::blob_oid(&entry.bytes);
+            (entry.path.clone(), Some(oid))
+        });
+        let deleted = deletes.iter().map(|path| (path.clone(), None));
+        written.chain(deleted).collect()
+    });
     let manifest = ApplyManifest {
         project_id: project_id.to_string(),
         lease_id: token
@@ -1395,7 +1432,8 @@ async fn commit_with_lease(
             .collect(),
         deletes: deletes.to_vec(),
         generated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        expected: None,
+        expected,
+        keep_changed: endpoint_is_local,
     };
 
     let apply_url = format!("{}/apply", endpoint);
@@ -1410,11 +1448,14 @@ async fn commit_with_lease(
     )
     .await?;
 
-    let apply_response: OriginApplyResponse =
-        serde_json::from_str(&text).unwrap_or(OriginApplyResponse {
-            rev: None,
-            base_rev: None,
-        });
+    let apply_response: OriginApplyResponse = serde_json::from_str(&text).unwrap_or_default();
+
+    if !apply_response.kept_paths.is_empty() {
+        info!(
+            paths = ?apply_response.kept_paths,
+            "files changed after this save read them; the folder keeps its newer versions"
+        );
+    }
 
     let mut git_rev = None;
     let mut git_base_rev = None;
@@ -1579,7 +1620,9 @@ async fn save_turn_folder_with_lease(
     local_origin: Option<&LocalOriginSync>,
     title: &str,
 ) -> Result<TurnFolderSaved> {
-    let OriginWriteAccess { token, endpoint } = origin_write_access(
+    let OriginWriteAccess {
+        token, endpoint, ..
+    } = origin_write_access(
         client,
         controller_base_url,
         controller_token,
@@ -1619,15 +1662,24 @@ async fn save_turn_folder_with_lease(
         let uploads: Vec<UploadEntry> = plan
             .writes
             .iter()
-            .map(|(path, bytes)| UploadEntry {
-                path: path.clone(),
-                encoding: if std::str::from_utf8(bytes).is_ok() {
-                    "utf8"
-                } else {
-                    "binary"
+            .map(|(path, bytes)| {
+                let executable = std::fs::symlink_metadata(folders.turn_folder.path().join(path))
+                    .is_ok_and(|metadata| is_executable(&metadata));
+                let found = folders.found.get(path);
+                UploadEntry {
+                    path: path.clone(),
+                    encoding: if std::str::from_utf8(bytes).is_ok() {
+                        "utf8"
+                    } else {
+                        "binary"
+                    }
+                    .to_string(),
+                    bytes: bytes.clone(),
+                    // Only as the turn changed it: the space's may be newer.
+                    executable: found
+                        .is_none_or(|found| found.runnable != executable)
+                        .then_some(executable),
                 }
-                .to_string(),
-                bytes: bytes.clone(),
             })
             .collect();
         let archive_bytes = build_zip_archive(&uploads)?;
@@ -1648,6 +1700,7 @@ async fn save_turn_folder_with_lease(
             deletes: plan.deletes.clone(),
             generated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
             expected: Some(plan.expected.clone()),
+            keep_changed: false,
         };
         let manifest_json =
             serde_json::to_vec(&manifest).context("failed to encode apply manifest")?;
@@ -1692,11 +1745,7 @@ async fn save_turn_folder_with_lease(
     let Some(text) = apply_response else {
         return Ok(outcome);
     };
-    let apply_response: OriginApplyResponse =
-        serde_json::from_str(&text).unwrap_or(OriginApplyResponse {
-            rev: None,
-            base_rev: None,
-        });
+    let apply_response: OriginApplyResponse = serde_json::from_str(&text).unwrap_or_default();
     let mut result = CommitToOriginResult {
         origin_id: token.origin_id,
         origin_endpoint: endpoint.clone(),
@@ -2068,6 +2117,11 @@ fn build_zip_archive(files: &[UploadEntry]) -> Result<Vec<u8>> {
             unique_files.insert(archive_path, entry);
         }
         for (archive_path, entry) in unique_files {
+            let options = match entry.executable {
+                Some(true) => options.unix_permissions(0o755),
+                Some(false) => options.unix_permissions(0o644),
+                None => options.external_attributes(0),
+            };
             zip.start_file(archive_path.as_str(), options)
                 .with_context(|| format!("failed to package workspace file {}", archive_path))?;
             zip.write_all(&entry.bytes)
@@ -2204,6 +2258,16 @@ mod tests {
             kind: FileChangeKind::Read,
             lines: Vec::new(),
             raw: serde_json::json!({ "type": "read" }),
+        });
+        file
+    }
+
+    fn removed_file_descriptor(path: &str) -> CodexFileDescriptor {
+        let mut file = changed_file_descriptor(path);
+        file.change = Some(FileChangeDescriptor {
+            kind: FileChangeKind::Deleted,
+            lines: Vec::new(),
+            raw: serde_json::json!({ "type": "deleted" }),
         });
         file
     }
@@ -2514,6 +2578,102 @@ mod tests {
             token_mints.load(Ordering::SeqCst) == 1,
             "the controller token mint is the authorization gate and must be kept"
         );
+        Ok(())
+    }
+
+    /// A save to the origin this process hosts, which writes to the folder the save was read
+    /// from, says what it read at each path and asks for a path that changed since to be left
+    /// alone (docs/Local-Engine-Turns.md 11.23). A save to any other origin says neither, and
+    /// only there the archive says whether a file can run: the folder here shows that itself.
+    #[tokio::test]
+    async fn a_save_says_what_it_read_only_to_the_origin_this_process_hosts() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace)?;
+        std::fs::write(workspace.join("changed.txt"), "requested change\n")?;
+        let files = [
+            changed_file_descriptor("changed.txt"),
+            removed_file_descriptor("removed.txt"),
+        ];
+
+        let manifests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&manifests);
+        let app = Router::new().route(
+            "/apply",
+            post(move |body: axum::body::Bytes| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    // The manifest is the first part, after the empty line that ends its headers.
+                    let start = body
+                        .windows(4)
+                        .position(|part| part == b"\r\n\r\n")
+                        .unwrap()
+                        + 4;
+                    let manifest = serde_json::Deserializer::from_slice(&body[start..])
+                        .into_iter::<serde_json::Value>()
+                        .next();
+                    let start = body
+                        .windows(4)
+                        .position(|part| part == b"PK\x03\x04")
+                        .unwrap();
+                    let mode = ZipArchive::new(Cursor::new(&body[start..]))
+                        .unwrap()
+                        .by_name("changed.txt")
+                        .unwrap()
+                        .unix_mode();
+                    let mut seen = seen.lock().unwrap();
+                    seen.push((manifest.unwrap().unwrap(), mode));
+                    (AxumStatusCode::OK, r#"{"rev":"rev"}"#)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let origin_id = Uuid::new_v4();
+        let (controller_address, _) = spawn_stub_controller(origin_id, endpoint.clone()).await;
+        for hosted_here in [origin_id, Uuid::new_v4()] {
+            commit_to_hosted_origin(
+                &reqwest::Url::parse(&format!("http://{controller_address}/"))?,
+                "controller-token",
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                None,
+                &workspace,
+                &files,
+                Some(false),
+                None,
+                Some(LocalOriginSync {
+                    origin_id: hosted_here,
+                    endpoint: endpoint.clone(),
+                    read_only_refresh: None,
+                    working_state: None,
+                }),
+                super::DEFAULT_VERSION_TITLE,
+            )
+            .await?
+            .context("expected a commit result")?;
+        }
+        server.abort();
+
+        let manifests = manifests.lock().unwrap();
+        let [(here, mode_here), (elsewhere, mode_elsewhere)] = manifests.as_slice() else {
+            anyhow::bail!("two saves, but {manifests:?}");
+        };
+        ensure!(mode_here.is_none(), "{mode_here:?}");
+        ensure!(mode_elsewhere.is_some());
+        let read = origin_http_server::workspace_git::blob_oid(b"requested change\n");
+        ensure!(
+            here["expected"] == serde_json::json!({ "changed.txt": read, "removed.txt": null }),
+            "{here}"
+        );
+        ensure!(here["keepChanged"] == true, "{here}");
+        ensure!(
+            elsewhere.get("expected").is_none() && elsewhere.get("keepChanged").is_none(),
+            "{elsewhere}"
+        );
+        ensure!(elsewhere["files"] == here["files"] && elsewhere["deletes"] == here["deletes"]);
         Ok(())
     }
 
@@ -2976,11 +3136,13 @@ mod tests {
                 path: "repos/example/README.md".to_string(),
                 bytes: b"old".to_vec(),
                 encoding: "utf8".to_string(),
+                executable: None,
             },
             UploadEntry {
                 path: "repos/example/README.md".to_string(),
                 bytes: b"new".to_vec(),
                 encoding: "utf8".to_string(),
+                executable: None,
             },
         ])
         .unwrap();
@@ -2993,12 +3155,35 @@ mod tests {
         assert_eq!(text, "new");
     }
 
+    /// Without a mark in the archive, a script would arrive as a file that cannot run. Where the
+    /// save says nothing of it, the archive names no mode at all.
+    #[test]
+    fn build_zip_archive_marks_what_can_run() {
+        let marks = [
+            ("notes.md", Some(false)),
+            ("run.sh", Some(true)),
+            ("unsaid", None),
+        ];
+        let archive = build_zip_archive(&marks.map(|(path, executable)| UploadEntry {
+            path: path.to_string(),
+            bytes: b"echo hi".to_vec(),
+            encoding: "utf8".to_string(),
+            executable,
+        }));
+        let mut zip = ZipArchive::new(Cursor::new(archive.unwrap())).unwrap();
+        for (path, executable) in marks {
+            let mode = zip.by_name(path).unwrap().unix_mode();
+            assert_eq!(mode.map(|mode| mode & 0o111 != 0), executable, "{path}");
+        }
+    }
+
     #[test]
     fn build_zip_archive_reports_invalid_paths_without_zip_jargon() {
         let error = build_zip_archive(&[UploadEntry {
             path: "../README.md".to_string(),
             bytes: b"bad".to_vec(),
             encoding: "utf8".to_string(),
+            executable: None,
         }])
         .unwrap_err();
 
@@ -3526,7 +3711,9 @@ mod tests {
     /// the space still holds as the turn found it takes the turn's version, a new file goes in,
     /// a text file both changed merges three ways and keeps the space's own line, and a file
     /// whose line both changed keeps the space's version, with the turn's kept on a `conflict`
-    /// recovery ref. The save publishes what it applied.
+    /// recovery ref. What a person saves as the save comes in is read again and merged too. The
+    /// mark that makes a script runnable comes as the turn changed it, else it stays as the space
+    /// has it. The save publishes what it applied.
     #[tokio::test]
     async fn a_turn_folders_save_merges_into_the_space_through_its_origin() -> Result<()> {
         use super::super::turn_folder;
@@ -3551,6 +3738,15 @@ mod tests {
         std::fs::write(seed.join("README.md"), readme)?;
         std::fs::write(seed.join("plain.md"), "plain\n")?;
         std::fs::write(seed.join("clash.md"), "first\n")?;
+        let write_script = |path: std::path::PathBuf, content: &str, mode: u32| {
+            std::fs::write(&path, content)?;
+            #[cfg(unix)]
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(mode))?;
+            Ok::<_, std::io::Error>(())
+        };
+        write_script(seed.join("off.sh"), "echo first\n", 0o755)?;
+        write_script(seed.join("on.sh"), "echo first\n", 0o644)?;
+        write_script(seed.join("run.sh"), "echo first\n", 0o755)?;
         git(&seed, &["add", "-A"]);
         git(&seed, &["commit", "-q", "-m", "seed"]);
         git(&seed, &["push", "-q", remote.to_str().unwrap(), "main"]);
@@ -3562,8 +3758,13 @@ mod tests {
         drop(listener);
         let endpoint = format!("http://127.0.0.1:{origin_port}");
         let project_id = Uuid::new_v4();
+        let edited = workspace.join("README.md");
         let controller_address =
-            spawn_controller_for_real_origin(project_id, origin_id, endpoint.clone()).await;
+            spawn_controller_for_real_origin(project_id, origin_id, endpoint.clone(), move || {
+                let text = std::fs::read_to_string(&edited).unwrap();
+                std::fs::write(&edited, text.replace("four\n", "FOUR\n")).unwrap();
+            })
+            .await;
         let controller = reqwest::Url::parse(&format!("http://{controller_address}/"))?;
         let config = origin_http_server::config::ServerConfig {
             project_id,
@@ -3612,6 +3813,10 @@ mod tests {
             std::fs::write(turn.join("README.md"), readme.replace("two\n", "TWO\n"))?;
             std::fs::write(turn.join("clash.md"), "the turn's\n")?;
             std::fs::write(turn.join("new.md"), "new\n")?;
+            write_script(turn.join("run.sh"), "echo the turn's\n", 0o755)?;
+            write_script(turn.join("made.sh"), "echo made\n", 0o755)?;
+            write_script(turn.join("off.sh"), "echo first\n", 0o644)?;
+            write_script(turn.join("on.sh"), "echo the turn's\n", 0o644)?;
             std::fs::write(turn.join("web/page.tsx"), readme.replace("two\n", "TWO\n"))?;
             std::fs::write(turn.join("web/clash.ts"), "the turn's\n")?;
             // Meanwhile in the space's folder.
@@ -3620,6 +3825,7 @@ mod tests {
                 readme.replace("six\n", "SIX\n"),
             )?;
             std::fs::write(workspace.join("clash.md"), "the space's\n")?;
+            write_script(workspace.join("on.sh"), "echo first\n", 0o755)?;
             std::fs::write(web.join("clash.ts"), "the space's\n")?;
             std::fs::write(web.join("page.tsx"), readme.replace("six\n", "SIX\n"))?;
             let changes = turn_folder.changes(&started).await.context("changes")?;
@@ -3634,8 +3840,12 @@ mod tests {
                     == [
                         "README.md",
                         "clash.md",
+                        "made.sh",
                         "new.md",
+                        "off.sh",
+                        "on.sh",
                         "plain.md",
+                        "run.sh",
                         "web/clash.ts",
                         "web/page.tsx"
                     ],
@@ -3666,7 +3876,17 @@ mod tests {
             )
             .await?;
             ensure!(
-                saved.saved == ["README.md", "new.md", "plain.md", "web/page.tsx"],
+                saved.saved
+                    == [
+                        "README.md",
+                        "made.sh",
+                        "new.md",
+                        "off.sh",
+                        "on.sh",
+                        "plain.md",
+                        "run.sh",
+                        "web/page.tsx"
+                    ],
                 "{saved:?}"
             );
             ensure!(saved.merged == ["README.md", "web/page.tsx"], "{saved:?}");
@@ -3677,19 +3897,28 @@ mod tests {
                 "{:?}",
                 result.git_sync_error
             );
+            let merged = readme.replace("two\n", "TWO\n").replace("six\n", "SIX\n");
             ensure!(
                 std::fs::read_to_string(workspace.join("README.md"))?
-                    == readme.replace("two\n", "TWO\n").replace("six\n", "SIX\n")
+                    == merged.replace("four\n", "FOUR\n")
             );
             ensure!(std::fs::read_to_string(workspace.join("plain.md"))? == "plain, by the turn\n");
             ensure!(std::fs::read_to_string(workspace.join("new.md"))? == "new\n");
             ensure!(std::fs::read_to_string(workspace.join("clash.md"))? == "the space's\n");
             ensure!(git(&remote, &["show", "main:plain.md"]) == "plain, by the turn");
             ensure!(git(&remote, &["show", "main:new.md"]) == "new");
-            ensure!(
-                git(&remote, &["show", "main:web/page.tsx"])
-                    == git(&remote, &["show", "main:README.md"])
-            );
+            ensure!(git(&remote, &["show", "main:run.sh"]) == "echo the turn's");
+            #[cfg(unix)]
+            for (script, mode) in [
+                ("made.sh", "100755 "),
+                ("off.sh", "100644 "),
+                ("on.sh", "100755 "),
+                ("run.sh", "100755 "),
+            ] {
+                let entry = git(&remote, &["ls-tree", "main", script]);
+                ensure!(entry.starts_with(mode), "{entry}");
+            }
+            ensure!(git(&remote, &["show", "main:web/page.tsx"]) == merged.trim_end());
             ensure!(web.join(".git/HEAD").is_file(), "its own repository stays");
             // The turn's version of the clash, kept from its folder.
             turn_folder.done();
@@ -3719,14 +3948,142 @@ mod tests {
         result
     }
 
+    /// What a person saves after a turn's save read the folder, and before the origin applies
+    /// it, stays there and is what the version holds, whether they changed a file the turn
+    /// changed, made one again that it removed, or made a script runnable. The turn's other
+    /// changes are saved too.
+    #[tokio::test]
+    async fn a_save_never_writes_over_what_changed_since_it_was_read() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let (remote, seed, workspace) =
+            (root.join("remote.git"), root.join("seed"), root.join("ws"));
+        for folder in [&remote, &seed, &workspace] {
+            std::fs::create_dir(folder)?;
+        }
+        git(&remote, &["init", "-q", "--bare", "-b", "main"]);
+        git(&seed, &["init", "-q", "-b", "main"]);
+        for path in ["edited.md", "plain.md", "removed.md", "run.sh"] {
+            std::fs::write(seed.join(path), "first\n")?;
+        }
+        git(&seed, &["add", "-A"]);
+        git(&seed, &["commit", "-q", "-m", "seed"]);
+        git(&seed, &["push", "-q", remote.to_str().unwrap(), "main"]);
+
+        let origin_id = Uuid::new_v4();
+        let project_id = Uuid::new_v4();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let origin_port = listener.local_addr()?.port();
+        drop(listener);
+        let endpoint = format!("http://127.0.0.1:{origin_port}");
+        let edited = workspace.clone();
+        let controller_address =
+            spawn_controller_for_real_origin(project_id, origin_id, endpoint.clone(), move || {
+                for path in ["edited.md", "removed.md"] {
+                    std::fs::write(edited.join(path), "the person's\n").unwrap();
+                }
+                #[cfg(unix)]
+                std::fs::set_permissions(
+                    edited.join("run.sh"),
+                    std::os::unix::fs::PermissionsExt::from_mode(0o755),
+                )
+                .unwrap();
+            })
+            .await;
+        let controller = reqwest::Url::parse(&format!("http://{controller_address}/"))?;
+        let config = origin_http_server::config::ServerConfig {
+            project_id,
+            origin_id,
+            workspace_root: workspace.clone(),
+            git_remote_url: Some(format!("file://{}", remote.display())),
+            git_remote_base_url: None,
+            git_branch: "main".into(),
+            git_remote_name: "origin".into(),
+            git_author_name: "Instafy Origin".into(),
+            git_author_email: "origin@instafy.dev".into(),
+            bind_host: "127.0.0.1".into(),
+            bind_port: origin_port,
+            controller_base_url: controller.clone(),
+            controller_internal_token: None,
+            controller_token_source: None,
+            jwks_url: controller.join("/.well-known/jwks.json")?,
+            skip_auth: false,
+            enable_presence_heartbeat: false,
+            presence_interval: Duration::from_secs(60),
+            max_archive_bytes: 1024 * 1024,
+            staging_base: None,
+            multi_tenant: false,
+            hosted_checkout: true,
+        };
+        origin_http_server::git::ensure_git_checkout(&config, None)?;
+        let mut server = origin_http_server::server::OriginHttpServer::new(config)?;
+        server.start().await?;
+        let result = async {
+            // The turn worked in this folder.
+            for path in ["edited.md", "plain.md", "run.sh"] {
+                std::fs::write(workspace.join(path), "the turn's\n")?;
+            }
+            std::fs::remove_file(workspace.join("removed.md"))?;
+            let saved = commit_to_hosted_origin(
+                &controller,
+                "workspace-token",
+                project_id,
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                None,
+                &workspace,
+                &[
+                    changed_file_descriptor("edited.md"),
+                    changed_file_descriptor("plain.md"),
+                    removed_file_descriptor("removed.md"),
+                    changed_file_descriptor("run.sh"),
+                ],
+                Some(true),
+                None,
+                Some(LocalOriginSync {
+                    origin_id,
+                    endpoint,
+                    read_only_refresh: None,
+                    working_state: None,
+                }),
+                "Change the docs",
+            )
+            .await?
+            .context("expected a commit result")?;
+            ensure!(saved.git_sync_error.is_none(), "{:?}", saved.git_sync_error);
+            for (path, holds) in [
+                ("edited.md", "the person's"),
+                ("plain.md", "the turn's"),
+                ("removed.md", "the person's"),
+                ("run.sh", "the turn's"),
+            ] {
+                let here = std::fs::read_to_string(workspace.join(path))?;
+                ensure!(here.trim_end() == holds, "{path} holds {here:?}");
+                let there = git(&remote, &["show", &format!("main:{path}")]);
+                ensure!(there == holds, "the version's {path} holds {there:?}");
+            }
+            #[cfg(unix)]
+            {
+                let script = git(&remote, &["ls-tree", "main", "run.sh"]);
+                ensure!(script.starts_with("100755 "), "{script}");
+            }
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        server.stop().await?;
+        result
+    }
+
     /// Controller stand-in for a real origin: publishes a JWKS, grants
     /// `lease_id`, mints a signed `fs.write` origin token for it (for
     /// `origin_endpoint`), answers the origin's lease check and its
-    /// `git.write` exchange.
+    /// `git.write` exchange. `on_lease_check` runs once, before the first such
+    /// answer: a save has read its files by then, and nothing of it is applied.
     async fn spawn_controller_for_real_origin(
         project_id: Uuid,
         origin_id: Uuid,
         origin_endpoint: String,
+        on_lease_check: impl FnOnce() + Send + 'static,
     ) -> SocketAddr {
         use axum::Json;
         use axum::routing::get;
@@ -3789,6 +4146,7 @@ mod tests {
             "token": origin_token,
             "leaseId": lease_id,
         });
+        let on_lease_check = Arc::new(std::sync::Mutex::new(Some(on_lease_check)));
         let app = Router::new()
             .route(
                 "/.well-known/jwks.json",
@@ -3815,8 +4173,13 @@ mod tests {
             .route(
                 "/projects/:project/lease",
                 get(move || {
-                    let lease = lease.clone();
-                    async move { Json(lease) }
+                    let (lease, first) = (lease.clone(), on_lease_check.lock().unwrap().take());
+                    async move {
+                        if let Some(act) = first {
+                            act();
+                        }
+                        Json(lease)
+                    }
                 }),
             )
             .route(
@@ -3918,7 +4281,7 @@ mod tests {
         let endpoint = format!("http://127.0.0.1:{origin_port}");
         let project_id = Uuid::new_v4();
         let controller_address =
-            spawn_controller_for_real_origin(project_id, origin_id, endpoint.clone()).await;
+            spawn_controller_for_real_origin(project_id, origin_id, endpoint.clone(), || {}).await;
         let controller = reqwest::Url::parse(&format!("http://{controller_address}/"))?;
         let mut checkpoint = lane_checkpoint(&controller, Some("workspace-token"), &workspace);
         checkpoint.project_id = project_id;
@@ -3984,11 +4347,13 @@ mod tests {
                 path: "README.md".into(),
                 bytes: b"Studio save\n".to_vec(),
                 encoding: "utf8".into(),
+                executable: None,
             },
             UploadEntry {
                 path: "later.txt".into(),
                 bytes: b"later edit\n".to_vec(),
                 encoding: "utf8".into(),
+                executable: None,
             },
         ])?;
         let manifest = serde_json::to_vec(&serde_json::json!({
@@ -4321,6 +4686,7 @@ mod tests {
             project_id,
             origin_id,
             format!("http://127.0.0.1:{origin_port}"),
+            || {},
         )
         .await;
         let controller = reqwest::Url::parse(&format!("http://{controller_address}/"))?;
