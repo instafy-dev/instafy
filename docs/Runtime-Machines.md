@@ -470,10 +470,11 @@ picked machine up for it. A person's own computer holds nothing back, as only th
 there.
 
 - A message asks for the picked hosted machine when it finds it off. Until that start is accepted or
-  refused, the controller counts the machine as starting, also while the machine's old generation is
-  still being released, which can take minutes. A start that failed at the provider counts no longer,
-  also while the provider still cleans up after it. Once a start is accepted, the controller
-  publishes `runtime.requested`, so open pages read their machines again at once.
+  refused, the controller counts the machine as starting, also while a generation that had come up is
+  released first, which can take minutes. The release of one that never came up, because its start
+  failed or somebody stopped it on the way, holds nothing back: meanwhile other machines take the
+  work. Once a start is accepted, the controller publishes `runtime.requested`, so open pages read
+  their machines again at once.
 - A person's pick stays through all of this, and the next message asks for that machine again, unless
   the failed start left a lease that still reads as a start: then the pick ends, as work would wait
   for that machine until the launch times out. A pick can also be made while the machine is off. Both
@@ -574,21 +575,24 @@ presses Start, so the controller retries for them (`runtime/limit_waits.rs`):
   are then dispatched as after any finished turn, and when the failed job was
   the last live worker of a multi-agent plan, the plan's lead checkpoint runs
   first, once per plan, as for a canceled worker.
-- The wait ends when a live runtime (an unreleased lease or a recent
-  heartbeat) would run the waiting work: a hosted runtime of the space, the
-  machine a job is pinned to (unless that machine is private and the job is a
-  platform AI job, which it never takes), or, for unpinned work, a machine
-  that would lease it. A heartbeating desktop that never takes work pinned to
-  the hosted runtime, or only takes its owner's own-key work and terminal
-  commands (never a platform AI job), does not end it, and the give-up still
-  applies to that work. The `requested` row
-  dispatch leaves behind does not count, and neither does a generation
-  quarantined as `cleanup_pending`. The sweep cannot see which machine is
-  picked for the space and need not: that one only keeps work from the others
-  while it is a live runtime itself (see
-  [above](#a-picked-machine-that-is-off)). A wait with no queued work is
-  dropped once it has been quiet (no refusal and no retry) for 30 minutes; a
-  refusal after that starts a new wait.
+- The wait ends when the space has a live hosted runtime (an unreleased lease
+  or a heartbeat from the last 90 seconds), or when all of the waiting work
+  has other live machines that would lease it. The `requested` row dispatch
+  leaves behind does not count, and neither does a generation quarantined as
+  `cleanup_pending`. The sweep cannot see which machine is picked for the
+  space and need not: that one only keeps work from the others while it is a
+  live runtime itself (see [above](#a-picked-machine-that-is-off)). A wait
+  with no queued work is dropped once it has been quiet (no refusal and no
+  retry) for 30 minutes; a refusal after that starts a new wait.
+- A private computer never ends the wait. It only holds it up: the work that it
+  would lease is neither retried nor given up on. That is its owner's own work
+  that is pinned to no machine, on their own AI key or a terminal command. A
+  platform AI job, work of somebody else and work pinned to the hosted runtime
+  wait on as if the computer weren't there. It counts only with a heartbeat
+  from the last 90 seconds, and one that only controls its Personal Browser
+  never does. When it goes to sleep before it has taken the work, the wait
+  starts over: the launch is asked for again at once, and the work has the full
+  30 minutes.
 
 The table ships in migration `20260924120000_hosted_runtime_limit_waits.sql`.
 A controller running before it is applied logs one warning and does not

@@ -290,8 +290,12 @@ export function useHostedRuntimeEnsure({
         error: message,
         limitDetails,
       });
-      // A refusal for a space the person has left says nothing about this one.
-      if (resolveOpenProjectIdRef.current() === effectiveProjectId) {
+      // A refusal for a space the person has left says nothing about this one,
+      // and one that arrives once a hosted machine is up is out of date.
+      const hostedRuntimeUp = getLatestRuntimeStatuses().some(
+        (entry) => isHostedRuntime(entry) && runtimeEntryIsReady(entry),
+      );
+      if (!hostedRuntimeUp && resolveOpenProjectIdRef.current() === effectiveProjectId) {
         setRuntimeEnsureError(message);
         setRuntimeEnsureLimit(limitDetails);
         lastHostedEnsureLimitRef.current = limitDetails;
@@ -503,18 +507,25 @@ export function useHostedRuntimeEnsure({
     [debugLog, requestHostedRuntime, resolveEffectiveProjectId],
   );
 
-  // A hosted machine that is up or starting settles what the last request came
-  // to. Its refusal must not answer for the next start, which nobody asked for
-  // yet.
-  const hostedRuntimeUpOrStarting = runtimeStatuses.some(
+  // A hosted machine that starts, and one that comes up, settles what the last
+  // request came to: its refusal must not answer for the next start, which
+  // nobody asked for yet. Each of the two steps counts, as a request can fail
+  // here while its machine is starting: it took too long, or the connection
+  // dropped.
+  const hostedUpOrStarting = runtimeStatuses.filter(
     (entry) => Boolean(entry) && isHostedRuntime(entry) && runtimeEntryIsUpOrStarting(entry),
   );
+  const hostedRuntimeStep = hostedUpOrStarting.some(runtimeEntryIsReady)
+    ? "up"
+    : hostedUpOrStarting.length > 0
+      ? "starting"
+      : null;
   useEffect(() => {
-    if (hostedRuntimeUpOrStarting) {
+    if (hostedRuntimeStep) {
       setRuntimeEnsureError(null);
       setRuntimeEnsureLimit(null);
     }
-  }, [hostedRuntimeUpOrStarting, setRuntimeEnsureError, setRuntimeEnsureLimit]);
+  }, [hostedRuntimeStep, setRuntimeEnsureError, setRuntimeEnsureLimit]);
 
   // A machine on its way down counts as well as one on its way up: a stop's
   // release reads `requested` on the old launch, and the automatic starts

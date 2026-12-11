@@ -72,6 +72,19 @@ function startingRow(): ControllerRuntimeStatusEntry {
   return { ...row, launchRequestedAt: row.createdAt };
 }
 
+/** The viewer's own computer, which is up. */
+function computerRow(): ControllerRuntimeStatusEntry {
+  return {
+    ...staleRequestedRow(),
+    runtimeId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+    status: "ready",
+    provider: "self-hosted",
+    isLocal: true,
+    isPrivateSelfHosted: true,
+    health: "online",
+  } as ControllerRuntimeStatusEntry;
+}
+
 describe("useHostedRuntimeEnsure force", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -201,18 +214,9 @@ describe("useHostedRuntimeEnsure force", () => {
 
   it("forgets the last refusal once a hosted machine is up or starting, however that one started", async () => {
     const answers = () => [setRuntimeEnsureError.mock.calls.length, setRuntimeEnsureLimit.mock.calls.length];
-    const computer = {
-      ...staleRequestedRow(),
-      runtimeId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
-      status: "ready",
-      provider: "self-hosted",
-      isLocal: true,
-      isPrivateSelfHosted: true,
-      health: "online",
-    } as ControllerRuntimeStatusEntry;
     const show = async (machine: ControllerRuntimeStatusEntry) => {
       await act(async () => {
-        root.render(<Harness statuses={[machine, computer]} />);
+        root.render(<Harness statuses={[machine, computerRow()]} />);
       });
     };
     // Neither the viewer's own computer settles it, nor a start that failed
@@ -224,16 +228,63 @@ describe("useHostedRuntimeEnsure force", () => {
     expect(setRuntimeEnsureError.mock.calls).toEqual([[null]]);
     expect(setRuntimeEnsureLimit.mock.calls).toEqual([[null]]);
 
-    // Once it is settled, a newer refusal is the next request's own.
+    // It is settled again when that machine comes up, then a newer refusal is
+    // the next request's own.
     const up = { ...startingRow(), status: "ready", health: "online" } as ControllerRuntimeStatusEntry;
     await show(up);
     await show({ ...up });
-    expect(answers()).toEqual([1, 1]);
+    expect(answers()).toEqual([2, 2]);
 
     // So does one that is up the moment it shows.
     await show(staleRequestedRow());
     await show(up);
-    expect(answers()).toEqual([2, 2]);
+    expect(answers()).toEqual([3, 3]);
+  });
+
+  it("forgets a refusal that arrives while its machine is starting or already up", async () => {
+    const up = { ...startingRow(), status: "ready", health: "online" } as ControllerRuntimeStatusEntry;
+    /** The list says `machine` when the page gives up on its request. */
+    const giveUpWith = async (machine: ControllerRuntimeStatusEntry) => {
+      // The viewer's own computer says nothing about the hosted machine.
+      const runtimeStatuses = [machine, computerRow()];
+      let giveUp: (error: Error) => void = () => {};
+      ensure.mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            giveUp = reject;
+          }),
+      );
+      await act(async () => {
+        root.render(<Harness statuses={[]} />);
+      });
+      let request: Promise<boolean> | undefined;
+      await act(async () => {
+        // This retry asks the controller once, so the first failure is its answer.
+        request = ensureHostedRuntime!({ force: true, replaceStalledLaunch: true });
+      });
+      await act(async () => {
+        root.render(<Harness statuses={runtimeStatuses} />);
+      });
+      // As RuntimeOperationsProvider keeps it.
+      vi.stubGlobal("__INSTAFY_RUNTIME__", { getSnapshot: () => ({ runtimeStatuses }) });
+      await act(async () => {
+        giveUp(new Error("The request took too long"));
+        await expect(request).resolves.toBe(false);
+      });
+      vi.unstubAllGlobals();
+    };
+
+    await giveUpWith(startingRow());
+    expect(setRuntimeEnsureError).toHaveBeenLastCalledWith("The request took too long");
+    await act(async () => {
+      root.render(<Harness statuses={[up]} />);
+    });
+    expect(setRuntimeEnsureError).toHaveBeenLastCalledWith(null);
+    expect(setRuntimeEnsureLimit).toHaveBeenLastCalledWith(null);
+
+    setRuntimeEnsureError.mockClear();
+    await giveUpWith(up);
+    expect(setRuntimeEnsureError.mock.calls.flat()).not.toContain("The request took too long");
   });
 
   it("requests a machine anyway when forced", async () => {

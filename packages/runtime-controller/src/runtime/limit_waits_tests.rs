@@ -1912,14 +1912,15 @@ async fn a_waiting_lane_turn_is_no_work_a_limit_wait_covers() -> anyhow::Result<
     Ok(())
 }
 
-/// A desktop (or any machine) that is up does not end a wait for work it
-/// would never run: a job pinned to the space's hosted runtime, unpinned work
-/// of another user, or its owner's platform AI job (no credential), which
-/// runs only on Instafy-hosted runtimes. The retry and the give-up go on for
-/// those. Work the desktop does run (unpinned, its owner's terminal command)
-/// ends the wait.
+/// A desktop that is up does not hold up a wait for work it would never run: a
+/// job pinned to the space's hosted runtime, unpinned work of another user, or
+/// its owner's platform AI job (no credential), which runs only on
+/// Instafy-hosted runtimes. The retry and the give-up go on for those. Work
+/// the desktop does run (unpinned, its owner's terminal command) holds both up
+/// for as long as the desktop looks up. The wait is kept for when it goes to
+/// sleep before it takes the work, and starts over then.
 #[tokio::test]
-async fn a_heartbeating_desktop_only_ends_a_wait_for_work_it_would_run() -> anyhow::Result<()> {
+async fn a_heartbeating_desktop_only_holds_up_a_wait_for_work_it_would_run() -> anyhow::Result<()> {
     let fixture = setup("limit-wait-desktop", 4, 10).await?;
     crate::tests::with_shared_db_fixture(fixture.shared_db_fixture(), async {
         let pinned_to_hosted = fixture.waiting_project_ids[0];
@@ -1982,13 +1983,27 @@ async fn a_heartbeating_desktop_only_ends_a_wait_for_work_it_would_run() -> anyh
                 .ok_or_else(|| anyhow::anyhow!("a desktop must not end this wait"))?;
             assert_eq!(wait.attempts, 1, "{wait:?}");
         }
-        assert!(
-            fixture.wait_row(owners_work).await?.is_none(),
-            "the owner's desktop takes the owner's unpinned work"
+        let wait = fixture
+            .wait_row(owners_work)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("the desktop can go to sleep before it takes this"))?;
+        assert_eq!(
+            wait.attempts, 0,
+            "the owner's desktop takes the owner's unpinned work: {wait:?}"
         );
 
-        // Past the window, the give-up does not count the desktop either.
+        // Past the window, the give-up does not count the desktop either. The
+        // owner has just sent work to one of these spaces as well.
         let connection = fixture.pool.get().await?;
+        let owners_new_job = Uuid::new_v4();
+        connection
+            .execute(
+                "insert into agent_jobs (id, project_id, status, intent, payload)
+                 values ($1, $2, 'queued', 'terminal_command',
+                         jsonb_build_object('user_id', $3::text))",
+                &[&owners_new_job, &another_users_work, &owner.to_string()],
+            )
+            .await?;
         connection
             .execute(
                 "update agent_jobs set created_at = now() - interval '31 minutes'
@@ -2015,11 +2030,42 @@ async fn a_heartbeating_desktop_only_ends_a_wait_for_work_it_would_run() -> anyh
         assert_eq!(fixture.job_state(pinned_job).await?.0, "failed");
         assert_eq!(fixture.job_state(others_job).await?.0, "failed");
         assert_eq!(fixture.job_state(owners_platform_job).await?.0, "failed");
-        assert_eq!(
-            fixture.job_state(owners_job).await?.0,
-            "queued",
-            "work a live desktop runs is not given up on"
+        for job_id in [owners_job, owners_new_job] {
+            assert_eq!(
+                fixture.job_state(job_id).await?.0,
+                "queued",
+                "work a live desktop runs is not given up on"
+            );
+        }
+        assert!(
+            fixture.wait_row(another_users_work).await?.is_some(),
+            "giving up on the other user's work leaves the wait for the owner's"
         );
+
+        // The desktop went to sleep before it took the work: a hosted machine
+        // is asked for at once, and the work has the whole window for it.
+        fixture
+            .pool
+            .get()
+            .await?
+            .execute(
+                "update runtimes set last_seen_at = now() - interval '2 minutes'
+                 where project_id = $1 and provider = 'self_hosted'",
+                &[&owners_work],
+            )
+            .await?;
+        let report = sweep_hosted_runtime_limit_waits(&fixture.state, &policy()).await?;
+        assert_eq!(
+            (report.attempted, report.expired_jobs),
+            (1, 0),
+            "{report:?}"
+        );
+        assert_eq!(fixture.job_state(owners_job).await?.0, "queued");
+        let wait = fixture
+            .wait_row(owners_work)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("the work waits for a hosted machine"))?;
+        assert_eq!(wait.attempts, 1, "{wait:?}");
         Ok(())
     })
     .await

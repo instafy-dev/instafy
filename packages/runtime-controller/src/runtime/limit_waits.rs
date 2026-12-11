@@ -432,6 +432,20 @@ pub(super) fn private_runtime_does_not_lease(r: &str, j: &str) -> String {
 /// work, which the database cannot see, but only while it is live itself
 /// (`picked_runtime`), and then it is the job's runner here.
 fn job_has_live_runner(j: &str) -> String {
+    live_runner_exists(j, "true")
+}
+
+/// [`job_has_live_runner`], but for a person's own computer. That one still
+/// looks up for 90 seconds after it went to sleep, and while it is busy it can
+/// go to sleep before it takes the job.
+fn job_has_lasting_runner(j: &str) -> String {
+    live_runner_exists(
+        j,
+        &format!("not coalesce({}, false)", runtime_is_private("lr")),
+    )
+}
+
+fn live_runner_exists(j: &str, lr_counts: &str) -> String {
     format!(
         "exists (
            select 1
@@ -439,6 +453,7 @@ fn job_has_live_runner(j: &str) -> String {
            left join runtime_leases lrl on lrl.id = lr.active_lease_id
            where lr.project_id = {j}.project_id
              and {live}
+             and {lr_counts}
              and (
                {hosted}
                or (lr.id = {j}.target_runtime_id and not {private_pinned})
@@ -517,6 +532,24 @@ fn unserved_job_predicate(alias: &str, project: &str) -> String {
         "{} and not {}",
         waiting_job_predicate(alias, project),
         job_has_live_runner(alias)
+    )
+}
+
+/// Whether the wait of the space `project` (an SQL expression) is over: the
+/// space has a live hosted runtime (the user's own ensure, a freed slot), or
+/// each waiting job has a live machine for it that stays up. A person's own
+/// computer only holds the wait up: once it is asleep, nothing but the wait
+/// asks for a hosted machine again, or gives up on the job.
+fn wait_is_over(project: &str) -> String {
+    format!(
+        "({hosted_live}
+          or (
+            exists (select 1 from agent_jobs j where {waiting})
+            and not exists (select 1 from agent_jobs j where {waiting} and not {lasting})
+          ))",
+        hosted_live = hosted_runtime_is_live_in(project),
+        waiting = waiting_job_predicate("j", project),
+        lasting = job_has_lasting_runner("j"),
     )
 }
 
@@ -672,40 +705,54 @@ pub(crate) async fn sweep_hosted_runtime_limit_waits(
     Ok(report)
 }
 
-/// A wait is over once the space has a live hosted runtime (the user's own
-/// ensure, a freed slot), once every waiting job has a live machine that would
-/// run it (a desktop of the job's user taking unpinned work), or once it has
-/// had no waiting work and no refusal for the whole give-up window. A refusal
-/// can land a moment before dispatch queues the job it was for, so an empty
-/// wait is not dropped straight away.
+/// Drop the waits that are over ([`wait_is_over`]), and those that have had no
+/// waiting work and no refusal for the whole give-up window. A refusal can
+/// land a moment before dispatch queues the job it was for, so an empty wait
+/// is not dropped straight away.
+///
+/// A wait whose work a person's own computer would run starts over with each
+/// tick: once that computer is asleep, a hosted machine is asked for at once,
+/// and the work has the whole window ahead of it, however long it was queued.
 async fn prune_finished_waits(
     tick: &mut TickConnection<'_>,
     policy: &LimitWaitPolicy,
 ) -> AnyResult<usize> {
-    let deleted = tick
+    let client = tick
         .client("failed to acquire connection for hosted runtime limit waits")
-        .await?
+        .await?;
+    let waiting = waiting_job_predicate("j", "w.project_id");
+    let deleted = client
         .execute(
             &format!(
                 "delete from hosted_runtime_limit_waits w
                  where (w.claimed_until is null or w.claimed_until < now())
                    and (
-                     {hosted_live}
-                     or (
-                       exists (select 1 from agent_jobs j where {waiting})
-                       and not exists (select 1 from agent_jobs j where {unserved})
-                     )
+                     {over}
                      or (
                        {quiet}
                        and not exists (select 1 from agent_jobs j where {waiting})
                      )
                    )",
-                hosted_live = hosted_runtime_is_live_in("w.project_id"),
-                waiting = waiting_job_predicate("j", "w.project_id"),
-                unserved = unserved_job_predicate("j", "w.project_id"),
+                over = wait_is_over("w.project_id"),
                 quiet = wait_is_quiet("$1"),
             ),
             &[&policy.give_up_after.as_secs_f64()],
+        )
+        .await?;
+    client
+        .execute(
+            &format!(
+                "update hosted_runtime_limit_waits w
+                 set first_refused_at = now(),
+                     attempts = 0,
+                     next_attempt_at = now(),
+                     updated_at = now()
+                 where (w.claimed_until is null or w.claimed_until < now())
+                   and exists (select 1 from agent_jobs j where {waiting})
+                   and not exists (select 1 from agent_jobs j where {unserved})",
+                unserved = unserved_job_predicate("j", "w.project_id"),
+            ),
+            &[],
         )
         .await?;
     Ok(deleted as usize)
@@ -807,7 +854,7 @@ async fn process_claimed_wait(
     report.expired_jobs +=
         fail_waiting_jobs(state, policy, &claim, WaitingJobsFailure::GaveUp).await?;
 
-    let (hosted_live, has_waiting_jobs, unserved_jobs) = {
+    let (over, unserved_jobs) = {
         let connection = state
             .pool
             .get()
@@ -816,11 +863,9 @@ async fn process_claimed_wait(
         let row = connection
             .query_one(
                 &format!(
-                    "select {} as hosted_live,
-                            exists (select 1 from agent_jobs j where {}) as has_waiting_jobs,
+                    "select {} as is_over,
                             (select count(*) from agent_jobs j where {}) as unserved_jobs",
-                    hosted_runtime_is_live_in("$1"),
-                    waiting_job_predicate("j", "$1"),
+                    wait_is_over("$1"),
                     unserved_job_predicate("j", "$1"),
                 ),
                 &[&project_id],
@@ -828,15 +873,12 @@ async fn process_claimed_wait(
             .await
             .context("failed to inspect a hosted runtime limit wait")?;
         (
-            row.get::<_, bool>("hosted_live"),
-            row.get::<_, bool>("has_waiting_jobs"),
+            row.get::<_, bool>("is_over"),
             row.get::<_, i64>("unserved_jobs"),
         )
     };
 
-    if hosted_live || (has_waiting_jobs && unserved_jobs == 0) {
-        // A machine that runs this work exists now (the user's own ensure, a
-        // freed slot, a desktop of the job's user): the wait is over.
+    if over {
         finish_wait(state, project_id, claim.claim_token).await?;
         report.finished_waits += 1;
         return Ok(());
