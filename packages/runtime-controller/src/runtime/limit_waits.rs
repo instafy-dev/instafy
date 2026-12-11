@@ -570,6 +570,64 @@ fn waiting_on_limit_since(alias: &str, wait_started: &str) -> String {
     )
 }
 
+/// The space's work after the launch-timeout sweep stopped one of its hosted
+/// runtimes, whose start had been accepted and never came up. Work that waits
+/// for a hosted machine ([`waiting_job_predicate`]) stayed queued without a
+/// word: nothing asked for a runtime for it again. It now waits as after a
+/// failed start, for `request` (that runtime, as it was launched), which the
+/// sweep retries until the window is over.
+///
+/// A retry that is accepted ends that wait, and a start that never comes up is
+/// back here, where the wait begins again. So work queued for the whole window
+/// by then fails here, counted from when it was queued, which no stop or wait
+/// changes: a stop stamps the work it requeues anew.
+pub(super) async fn wait_again_after_a_start_that_never_came_up(
+    state: &AppState,
+    project_id: Uuid,
+    request: &LimitWaitEnsureRequest,
+) {
+    let policy = LimitWaitPolicy::default();
+    match fail_waiting_jobs(
+        state,
+        &policy,
+        project_id,
+        Some(PROVIDER_LAUNCH_FAILED_CODE),
+        WaitingJobsFailure::NeverStarted,
+    )
+    .await
+    {
+        Ok(0) => {}
+        Ok(failed) => info!(
+            %project_id,
+            failed,
+            "failed work that waited the whole window for hosted runtimes that never came up"
+        ),
+        Err(error) => warn!(
+            %project_id,
+            ?error,
+            "could not fail work that waited the whole window for a hosted runtime"
+        ),
+    }
+    match count_waiting_jobs(state, &project_id).await {
+        Ok(0) => {}
+        Ok(_) => {
+            record_hosted_runtime_limit_refusal(
+                state,
+                project_id,
+                request,
+                LimitWaitSource::Server,
+                PROVIDER_LAUNCH_FAILED_CODE,
+            )
+            .await
+        }
+        Err(error) => warn!(
+            %project_id,
+            ?error,
+            "could not count the work left waiting after a launch timeout"
+        ),
+    }
+}
+
 /// Queued work in `project_id` that a hosted machine there would run.
 pub(super) async fn count_waiting_jobs(state: &AppState, project_id: &Uuid) -> AnyResult<i64> {
     let connection = state
@@ -857,8 +915,14 @@ async fn process_claimed_wait(
     report: &mut LimitWaitSweepReport,
 ) -> AnyResult<()> {
     let project_id = claim.project_id;
-    report.expired_jobs +=
-        fail_waiting_jobs(state, policy, &claim, WaitingJobsFailure::GaveUp).await?;
+    report.expired_jobs += fail_waiting_jobs(
+        state,
+        policy,
+        project_id,
+        claim.last_error_code.as_deref(),
+        WaitingJobsFailure::GaveUp,
+    )
+    .await?;
 
     let (over, unserved_jobs) = {
         let connection = state
@@ -1111,10 +1175,13 @@ async fn refuse_waiting_jobs(
     report: &mut LimitWaitSweepReport,
 ) -> AnyResult<()> {
     let refused = WaitingJobsFailure::Refused { message };
-    let failed = fail_waiting_jobs(state, policy, claim, refused).await?;
+    let last_error_code = claim.last_error_code.as_deref();
+    let failed =
+        fail_waiting_jobs(state, policy, claim.project_id, last_error_code, refused).await?;
     report.refused_jobs += failed;
     if failed > 0 {
-        report.refused_jobs += fail_waiting_jobs(state, policy, claim, refused).await?;
+        report.refused_jobs +=
+            fail_waiting_jobs(state, policy, claim.project_id, last_error_code, refused).await?;
     }
     finish_wait(state, claim.project_id, claim.claim_token).await?;
     report.finished_waits += 1;
@@ -1130,6 +1197,10 @@ enum WaitingJobsFailure<'a> {
     /// reason waiting cannot fix (or could not be replayed); `message` is the
     /// reason [`refusal_message`] picked.
     Refused { message: &'a str },
+    /// The jobs queued for the whole give-up window, counted from their
+    /// queueing, when a start that was accepted never came up
+    /// ([`wait_again_after_a_start_that_never_came_up`]).
+    NeverStarted,
 }
 
 /// Fail waiting jobs no live runtime could run, with a reason the person can
@@ -1142,13 +1213,13 @@ enum WaitingJobsFailure<'a> {
 async fn fail_waiting_jobs(
     state: &AppState,
     policy: &LimitWaitPolicy,
-    claim: &ClaimedWait,
+    project_id: Uuid,
+    last_error_code: Option<&str>,
     failure: WaitingJobsFailure<'_>,
 ) -> AnyResult<usize> {
-    let project_id = claim.project_id;
     let (message, kind, outcome, overdue_after): (&str, &str, &str, Option<f64>) = match failure {
         WaitingJobsFailure::GaveUp => (
-            match claim.last_error_code.as_deref() {
+            match last_error_code {
                 None | Some(RUNTIME_LIMIT_REACHED_CODE) => LIMIT_WAIT_EXPIRED_MESSAGE,
                 Some(_) => LIMIT_WAIT_EXPIRED_OTHER_MESSAGE,
             },
@@ -1159,6 +1230,22 @@ async fn fail_waiting_jobs(
         WaitingJobsFailure::Refused { message } => {
             (message, "runtime_limit_wait_refused", "failed", None)
         }
+        WaitingJobsFailure::NeverStarted => (
+            LIMIT_WAIT_EXPIRED_OTHER_MESSAGE,
+            "runtime_limit_wait_expired",
+            "expired",
+            Some(policy.give_up_after.as_secs_f64()),
+        ),
+    };
+    let waiting_since = match failure {
+        WaitingJobsFailure::NeverStarted => "j.created_at".to_string(),
+        // This controller holds the wait's claim, so the row is there; were
+        // it gone, nothing would count as overdue.
+        _ => waiting_on_limit_since(
+            "j",
+            "coalesce((select w.first_refused_at from hosted_runtime_limit_waits w
+                       where w.project_id = $1), now())",
+        ),
     };
 
     let mut connection = state
@@ -1189,13 +1276,7 @@ async fn fail_waiting_jobs(
                            j.prompt_id, j.payload, j.error_message, j.lease_attempts,
                            j.grant_ids",
                 unserved_job_predicate("j", "$1"),
-                // This controller holds the wait's claim, so the row is there;
-                // were it gone, nothing would count as overdue.
-                waiting_on_limit_since(
-                    "j",
-                    "coalesce((select w.first_refused_at from hosted_runtime_limit_waits w
-                               where w.project_id = $1), now())"
-                ),
+                waiting_since,
             ),
             &[&project_id, &overdue_after, &message, &outcome],
         )

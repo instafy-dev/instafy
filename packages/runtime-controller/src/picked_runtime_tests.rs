@@ -1199,6 +1199,159 @@ async fn an_automations_run_waits_for_the_hosted_machine_it_started() -> anyhow:
     cleanup
 }
 
+/// The picked machine is off and gets started for an automation's run, not the
+/// space's own one, which stopped more recently.
+#[tokio::test]
+async fn an_automation_starts_the_picked_machine_rather_than_the_newest_one() -> anyhow::Result<()>
+{
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping picked machine automation test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let picked = PickedSpace::seed(pool, "picked-not-newest").await?;
+    let test_result: anyhow::Result<()> = async {
+        let pick = picked.add_a_stopped_machine().await?;
+        picked.pick(pick).await;
+        assert_eq!(
+            picked
+                .space
+                .run_automation("hosted", None, &[OWN_AI])
+                .await?,
+            Ok(vec![Some(pick)])
+        );
+        assert_eq!(picked.launches().await, 1);
+        Ok(())
+    }
+    .await;
+    let cleanup = picked.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+/// The clean-up took the space's only hosted machine off the list a moment ago,
+/// which stamps it as seen just then. An automation's run starts it again,
+/// where that start was refused once.
+#[tokio::test]
+async fn an_automation_starts_a_machine_that_just_left_the_list() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping just removed machine test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let picked = PickedSpace::seed(pool, "just-removed").await?;
+    let test_result: anyhow::Result<()> = async {
+        let hosted = picked.space.hosted();
+        sql(
+            &picked.space.managed.pool,
+            "update runtimes
+             set status = 'removed', active_lease_id = null, last_seen_at = now()
+             where id = $1",
+            &[&hosted],
+        )
+        .await?;
+        assert_eq!(
+            picked
+                .space
+                .run_automation("hosted", None, &[OWN_AI])
+                .await?,
+            Ok(vec![Some(hosted)])
+        );
+        assert_eq!(picked.launches().await, 1);
+        Ok(())
+    }
+    .await;
+    let cleanup = picked.cleanup().await;
+    test_result?;
+    cleanup
+}
+
+/// A start of the picked machine that was accepted and never came up left the
+/// message on Instafy AI, which the owner's computer never takes, queued without
+/// a word: nothing asked for a hosted machine for it again. Now it waits as
+/// after a failed start, and the wait asks for the machine again. Each start
+/// that never comes up begins that wait anew, so a message queued for the whole
+/// window by then fails.
+#[tokio::test]
+async fn a_start_that_never_came_up_is_asked_for_again() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping start that never came up test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let picked = PickedSpace::seed(pool, "never-came-up").await?;
+    let test_result: anyhow::Result<()> = async {
+        let pool = &picked.space.managed.pool;
+        let project_id = picked.space.managed.project_id;
+        let hosted = picked.space.hosted();
+
+        let older = picked.send(&["octo"]).await?.job_id.expect("a queued job");
+        let newer = picked.send(&["octo"]).await?.job_id.expect("a queued job");
+        assert_eq!(picked.launches().await, 1);
+        sql(
+            pool,
+            "update agent_jobs set created_at = now() - interval '31 minutes' where id = $1",
+            &[&older],
+        )
+        .await?;
+        sql(
+            pool,
+            "update runtime_leases set requested_at = now() - interval '16 minutes'
+             where id = (select active_lease_id from runtimes where id = $1)",
+            &[&hosted],
+        )
+        .await?;
+        runtime::sweep_idle_activity(&picked.space.state).await?;
+
+        assert_eq!(
+            job_status_and_error(pool, older).await?,
+            (
+                "failed".to_string(),
+                Some(
+                    "This message didn't start: Instafy couldn't start a hosted machine for this space within 30 minutes. Send it again to retry."
+                        .to_string()
+                )
+            )
+        );
+        assert_eq!(job_status_and_error(pool, newer).await?.0, "queued");
+        let wait = pool
+            .get()
+            .await?
+            .query_one(
+                "select ensure_request ->> 'runtimeId' as runtime_id, last_error_code
+                 from hosted_runtime_limit_waits where project_id = $1",
+                &[&project_id],
+            )
+            .await?;
+        assert_eq!(
+            (
+                wait.get::<_, Option<String>>("runtime_id"),
+                wait.get::<_, Option<String>>("last_error_code")
+            ),
+            (
+                Some(hosted.to_string()),
+                Some("provider_launch_failed".to_string())
+            )
+        );
+
+        sql(
+            pool,
+            "update hosted_runtime_limit_waits set next_attempt_at = now() where project_id = $1",
+            &[&project_id],
+        )
+        .await?;
+        runtime::sweep_hosted_runtime_limit_waits(
+            &picked.space.state,
+            &runtime::LimitWaitPolicy::default(),
+        )
+        .await?;
+        assert_eq!(picked.launches().await, 2, "the wait asks for it again");
+        assert_eq!(job_status_and_error(pool, newer).await?.0, "queued");
+        Ok(())
+    }
+    .await;
+    let cleanup = picked.cleanup().await;
+    test_result?;
+    cleanup
+}
+
 /// The picked machine is off and gets started for an automation's run, not one
 /// that left the list since, whose removal is the newest change to any of the
 /// space's machines. A lease that its last stop left behind is released first.

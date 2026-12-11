@@ -291,8 +291,11 @@ pub(crate) async fn ensure_runtime_record(
         let endpoint_url: Option<String> = row.get("endpoint_url");
         let last_seen_at: Option<DateTime<Utc>> = row.get("last_seen_at");
         let runtime = map_runtime_row(&row)?;
+        // A record the clean-up took off the list a moment ago still looks
+        // recent, as its removal stamps `last_seen_at`; it starts as one that
+        // is off.
         let reset_status = runtime.active_lease_id.is_none()
-            && (matches!(runtime.status.as_str(), "offline" | "stopped")
+            && (matches!(runtime.status.as_str(), "offline" | "stopped" | "removed")
                 || !crate::workspace::runtime_is_recent(
                     last_seen_at,
                     runtime.idle_ttl_seconds,

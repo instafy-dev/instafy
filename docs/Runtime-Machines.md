@@ -409,7 +409,10 @@ on the same launch. Three things end a launch that never comes up:
 - The launch-timeout sweep. After 15 minutes
   (`REQUESTED_RUNTIME_LAUNCH_TIMEOUT_SECONDS`) it stops the launch, files a
   bug report, and publishes `runtime.stopped` with reason `launch_timeout` so
-  open tabs refresh at once.
+  open tabs refresh at once. Work of the space that waits for a hosted machine
+  then [waits as after a failed start](#waiting-on-the-runtime-limit), for
+  that machine as it was launched; nothing else would ask for one for it again.
+  A person's own computer is never asked for that way.
 - A person's own computer that comes back. A message to it while it is off, and
   **Reconnect**, ask for its start too, which nothing can claim: such a computer
   takes no lease. Its own registration ends that start, and its owner gets a new
@@ -504,7 +507,9 @@ there.
   other pick ends with the first message that finds its machine missing or not started.
 - Ten minutes after a machine stopped, the controller's clean-up takes it off the list, except the
   one picked for the space: the Studio goes on showing that pick. Work that is still pinned to the
-  machine by then is let go either way, so that another one can take it.
+  machine by then is let go either way, so that another one can take it. A machine that was started
+  after the clean-up read its list is left alone, and a start that names no machine brings back one
+  that left the list a moment ago, as it would one that is off.
 - While the picked machine is off, a page in a visible tab reads the machine list again and again
   (`resolvePreferredRuntimePoll`), as a start by Machines or by an automation publishes no
   `runtime.requested`. It does so about once a minute for a hosted machine that waits for someone to
@@ -575,6 +580,12 @@ presses Start, so the controller retries for them (`runtime/limit_waits.rs`):
   requeue recovery, automations) is recorded in `hosted_runtime_limit_waits`,
   one row per space, with the refused request. A user's own request (which
   carries the machine size) is never replaced by a server-initiated one.
+- So is a start that was accepted and never came up, once the launch-timeout
+  sweep has stopped it, as a failed start (`provider_launch_failed`), with
+  that machine's own launch as the request. A retry that is accepted ends the
+  wait, and a start that never comes up again begins a new one, so work that
+  has been queued for 30 minutes by then fails at once with the reason below,
+  counted from when it was queued (`wait_again_after_a_start_that_never_came_up`).
 - A sweep on every controller (every 10 s) replays the refused request through
   the ordinary ensure path for spaces that still have queued agent work a
   hosted machine would run (unpinned, or pinned to the space's own hosted

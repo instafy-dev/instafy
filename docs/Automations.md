@@ -106,11 +106,16 @@ rejected.
   With none selected, whichever of the space's machines is up may take it, and the hosted one is
   started when it is off.
 
+The hosted machine that an `auto` or `hosted` run starts is the one picked for the space in
+Machines, else the space's newest one, as a message would start it: a "Browser session" comes back
+with its browser.
+
 An `auto` or `hosted` run waits for the hosted machine that was started for it, also while its
 owner's own computer is up. When that start is refused or fails, the run ends there: a notice in its
 chat says why, and nothing is queued. When the machine was started but hasn't come up after 15
 minutes, another machine that is up takes the run, if it is on the owner's own AI. One on Instafy AI
-waits until a hosted machine is started again.
+waits while the machine is asked for again, and fails with a notice in its chat once it has been
+queued for 30 minutes ([after a start that never came up](Runtime-Machines.md#waiting-on-the-runtime-limit)).
 
 Instafy AI never runs on a person's own computer (see [Credits and billing](Credits-Billing.md)).
 When an `auto` run on Instafy AI comes to its owner's computer, it goes to the space's newest

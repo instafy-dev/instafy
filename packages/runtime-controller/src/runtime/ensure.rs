@@ -995,24 +995,9 @@ async fn reclaim_idle_hosted_runtime_blocker(
                     "reclaimed a hosted runtime that had just been given work; \
                      the work waits for a free runtime"
                 );
-                let metadata = load_runtime_requeue_metadata(state, runtime)
-                    .await
-                    .ok()
-                    .flatten();
-                let wait_request = LimitWaitEnsureRequest {
-                    provider: runtime.provider.clone(),
-                    runtime_id: Some(runtime.id),
-                    idle_ttl_seconds: coerce_idle_ttl(Some(runtime.idle_ttl_seconds.max(0) as u32)),
-                    display_name: runtime.display_name.clone(),
-                    metadata: Some(build_requeued_runtime_metadata(
-                        metadata.as_ref(),
-                        runtime.id,
-                        RUNTIME_LIMIT_RECLAIM_STOP_REASON,
-                    )),
-                    scope: Some(RuntimeLeaseScope::Exclusive.as_str().to_string()),
-                    origin_mode: None,
-                    origin_protocols: Vec::new(),
-                };
+                let wait_request =
+                    start_again_after_a_stop(state, runtime, RUNTIME_LIMIT_RECLAIM_STOP_REASON)
+                        .await;
                 record_hosted_runtime_limit_refusal(
                     state,
                     runtime.project_id,
@@ -1886,6 +1871,34 @@ fn ended_lease_launch_settings(
     settings
 }
 
+/// The ensure that a space's wait replays for `runtime`, which a stop for
+/// `reason` took from work that waits for it: that runtime again, with the
+/// settings it launched with.
+pub(super) async fn start_again_after_a_stop(
+    state: &AppState,
+    runtime: &RuntimeDetails,
+    reason: &str,
+) -> LimitWaitEnsureRequest {
+    let metadata = load_runtime_requeue_metadata(state, runtime)
+        .await
+        .ok()
+        .flatten();
+    LimitWaitEnsureRequest {
+        provider: runtime.provider.clone(),
+        runtime_id: Some(runtime.id),
+        idle_ttl_seconds: coerce_idle_ttl(Some(runtime.idle_ttl_seconds.max(0) as u32)),
+        display_name: runtime.display_name.clone(),
+        metadata: Some(build_requeued_runtime_metadata(
+            metadata.as_ref(),
+            runtime.id,
+            reason,
+        )),
+        scope: Some(RuntimeLeaseScope::Exclusive.as_str().to_string()),
+        origin_mode: None,
+        origin_protocols: Vec::new(),
+    }
+}
+
 async fn load_runtime_requeue_metadata(
     state: &AppState,
     runtime: &RuntimeDetails,
@@ -1967,6 +1980,16 @@ fn build_requeued_runtime_metadata(
     JsonValue::Object(metadata)
 }
 
+/// A start the controller asks for on its own: an automation's run, which
+/// names no runtime, or a team worker of a multi-agent plan, which names its
+/// own new one.
+///
+/// One that names none starts the runtime that a message in the space would
+/// ([`runtime_an_automation_starts`]), by name, and so gets what a named start
+/// gets ([`named_runtime_metadata`]): a "Browser session" runtime that is off
+/// comes back with its image and its browser settings, and one that is up is
+/// not refused over its image. The run brought it back without its browser,
+/// and while it was up, it refused the run.
 pub(crate) async fn ensure_runtime_for_automation(
     state: &AppState,
     project_id: Uuid,
@@ -1982,6 +2005,26 @@ pub(crate) async fn ensure_runtime_for_automation(
         .filter(|value| !value.is_empty())
         .map(|value| value.to_string())
         .unwrap_or_else(|| state.provider_registry.default_provider_id());
+    let (runtime_id, metadata, reused_lease_metadata) = match runtime_id {
+        Some(runtime_id) => (Some(runtime_id), metadata, ReusedLeaseMetadata::Requested),
+        None => {
+            let connection = state
+                .pool
+                .get()
+                .await
+                .map_err(|error| database_unavailable("Runtime", error))?;
+            match runtime_an_automation_starts(state, &*connection, &project_id, &provider).await? {
+                Some(runtime_id) => {
+                    let newest_lease =
+                        load_newest_lease_metadata(&*connection, &project_id, &runtime_id).await?;
+                    let (metadata, reused_lease_metadata) =
+                        named_runtime_metadata(&provider, newest_lease, metadata);
+                    (Some(runtime_id), metadata, reused_lease_metadata)
+                }
+                None => (None, metadata, ReusedLeaseMetadata::Requested),
+            }
+        }
+    };
 
     ensure_runtime_launch_recording_limit_wait(
         state,
@@ -1994,10 +2037,53 @@ pub(crate) async fn ensure_runtime_for_automation(
         metadata,
         RuntimeLeaseScope::Exclusive,
         OriginEnsureOptions::new(None, None, None),
-        ReusedLeaseMetadata::Requested,
+        reused_lease_metadata,
         StalledLaunch::Reuse,
     )
     .await
+}
+
+/// The runtime of `provider` that an automation's run starts in the space: the
+/// one picked for the space, else the one an ensure that names none takes
+/// ([`super::db::ensure_runtime_record`]): one that is up, then one starting,
+/// then the newest other. One that left the machine list is neither: with only
+/// such a one, the start names none and that ensure decides.
+async fn runtime_an_automation_starts(
+    state: &AppState,
+    client: &(impl GenericClient + Sync),
+    project_id: &Uuid,
+    provider: &str,
+) -> Result<Option<Uuid>, (StatusCode, Json<ApiError>)> {
+    let picked = state
+        .runtime_preferences
+        .get(project_id)
+        .await
+        .and_then(|entry| entry.runtime_id);
+    let row = client
+        .query_opt(
+            "select id
+             from runtimes
+             where project_id = $1
+               and provider = $2
+               and status <> 'removed'
+             order by
+               case when id = $3 then 0 else 1 end,
+               case
+                 when status in ('ready', 'running') then 0
+                 when status = 'requested' then 1
+                 else 2
+               end,
+               updated_at desc
+             limit 1",
+            &[project_id, &provider, &picked],
+        )
+        .await
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to look up the runtime an automation starts: {error}"
+            ))
+        })?;
+    Ok(row.map(|row| row.get("id")))
 }
 
 /// Resolves the requested machine size and rewrites the metadata so the

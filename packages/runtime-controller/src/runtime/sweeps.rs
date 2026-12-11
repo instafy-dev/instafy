@@ -27,7 +27,7 @@ use super::provider::{
 use super::status::{release_leases_for_project, IdleRelease};
 use super::stop::{
     notify_a_persons_stop, stop_runtime_safely, RuntimeIdentityExpectation, SafeRuntimeStop,
-    StopOptions,
+    StopOptions, TERMINAL_RUNTIME_CLEANUP_SOURCE,
 };
 
 const TERMINAL_RUNTIME_RETENTION_SECONDS: i64 = 10 * 60;
@@ -3328,6 +3328,25 @@ async fn auto_stop_stuck_requested_runtimes(
                         "launch_timeout",
                         "launch_timeout",
                     );
+                    // Its person starts their own computer, never a wait.
+                    if !super::access::runtime_is_private_self_hosted(
+                        state,
+                        &runtime.provider,
+                        &runtime.capabilities,
+                    ) {
+                        let request = super::ensure::start_again_after_a_stop(
+                            state,
+                            &runtime,
+                            "launch_timeout",
+                        )
+                        .await;
+                        super::limit_waits::wait_again_after_a_start_that_never_came_up(
+                            state,
+                            runtime.project_id,
+                            &request,
+                        )
+                        .await;
+                    }
                     if let Err(error) = record_system_bug_report(
                         state,
                         SystemBugReportInput {
@@ -3535,8 +3554,8 @@ async fn cleanup_terminal_runtime_records(
             state,
             &runtime_id,
             StopOptions {
-                source: "terminal_runtime_cleanup",
-                reason: Some("terminal_runtime_cleanup".to_string()),
+                source: TERMINAL_RUNTIME_CLEANUP_SOURCE,
+                reason: Some(TERMINAL_RUNTIME_CLEANUP_SOURCE.to_string()),
                 skip_if_active_jobs: false,
                 require_idle_timeout: false,
                 allow_cleanup_pending_release: false,
@@ -6253,6 +6272,55 @@ mod tests {
         transaction.commit().await?;
         turn.answer_releases_with(StatusCode::NO_CONTENT);
         Ok(())
+    }
+
+    /// The clean-up reads its list of runtimes that are off, then stops each.
+    /// One that was started in between is not off any more, and its stop now
+    /// leaves it alone, where it ended that start.
+    #[tokio::test]
+    async fn the_clean_up_leaves_a_runtime_started_since_it_read_its_list() -> anyhow::Result<()> {
+        use crate::runtime::run_interruptions::db_tests::{RunningTurn, RuntimeShape};
+
+        let pool = crate::tests::require_origin_test_pool("clean-up after a start test").await?;
+        let project_id = Uuid::new_v4();
+        let fixture = crate::tests::SharedDbFixture {
+            projects: vec![project_id],
+            ..Default::default()
+        };
+        crate::tests::with_shared_db_fixture(fixture, async {
+            let turn = RunningTurn::start(
+                pool.clone(),
+                project_id,
+                RuntimeShape::Hosted,
+                StatusCode::NO_CONTENT,
+            )
+            .await?;
+            let before = runtime_and_lease_status(&turn).await?;
+
+            let stopped = super::stop_runtime_safely(
+                &turn.state,
+                &turn.runtime_id,
+                super::StopOptions {
+                    source: super::TERMINAL_RUNTIME_CLEANUP_SOURCE,
+                    reason: Some(super::TERMINAL_RUNTIME_CLEANUP_SOURCE.to_string()),
+                    skip_if_active_jobs: false,
+                    require_idle_timeout: false,
+                    allow_cleanup_pending_release: false,
+                    expected_identity: None,
+                },
+            )
+            .await
+            .map_err(|(status, body)| anyhow::anyhow!("{status}: {}", body.0.message))?;
+
+            assert_eq!(
+                stopped.outcome.skip_reason.as_deref(),
+                Some("started_since")
+            );
+            assert_eq!(turn.releases(), 0);
+            assert_eq!(runtime_and_lease_status(&turn).await?, before);
+            Ok(())
+        })
+        .await
     }
 
     /// The runtime's status and its lease's.
