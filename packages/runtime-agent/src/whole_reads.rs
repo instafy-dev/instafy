@@ -18,10 +18,11 @@
 //! it prints, gets a cap no lower than the most Codex carries of one output, and Codex's longest
 //! yield time, so a read that ends within 30 seconds comes back whole in its own call:
 //! - an `exec_command` call gets the turn's own policy;
-//! - a code cell that reads gets what the conversation keeps of one output, on its pragma and on
-//!   each `tools.exec_command({…})` call whose own arguments name a read, and so does a
-//!   `tools.write_stdin({…})` poll in such a cell, which continues its read; a pragma with a
-//!   shorter yield time gets the longest.
+//! - a code cell that reads gets what the conversation keeps of one output, less room for the lines
+//!   Codex puts above it, on its pragma; each `tools.exec_command({…})` call in it whose own
+//!   arguments name a read, and each `tools.write_stdin({…})` poll in it, which continues its read,
+//!   get a cap that never cuts, so the cell's own cap makes the only cut; a pragma with a shorter
+//!   yield time gets the longest.
 //!
 //! Only those numbers change, in those calls' own argument objects, and a read's call that sets no
 //! yield time gets one. No command's text changes, nothing inside a string or a comment, and no
@@ -29,7 +30,7 @@
 //!
 //! That most is the turn's own truncation policy (the model catalog's: 10,000 tokens for every
 //! model Instafy offers) for an `exec_command`, and for a code cell what the conversation keeps of
-//! one tool output, 1.2 times the policy. Neither moves for one call: `tool_output_token_limit`
+//! one tool output, 1.2 times the policy, less 100 tokens for Codex's lines above it: 11,900. Neither moves for one call: `tool_output_token_limit`
 //! would move both for every tool of the thread (the AI's search, the browser and other MCP tools,
 //! code cells). A read longer than that is still cut in its middle, and a page longer than the
 //! reader reads still says so on its own `read` line. A read still running after 30 seconds hands
@@ -62,6 +63,14 @@ const LONGEST_YIELD_MS: u64 = 30_000;
 /// What the conversation keeps of one tool output over the turn's policy: Codex's serialization
 /// allowance (`with_serialization_allowance`).
 const SERIALIZATION_ALLOWANCE: f64 = 1.2;
+/// Room for the lines Codex puts above a cell's output once the cell's cap has cut it (its status,
+/// its wall time, `Output:`), which the conversation's own cut counts too: an output at a cap of
+/// all the conversation keeps would lose its middle a second time.
+const CELL_HEADER_TOKENS: usize = 100;
+/// A cap on a command in a code cell that never cuts it: Codex keeps at most 1 MiB of a command's
+/// output (`UNIFIED_EXEC_OUTPUT_MAX_TOKENS`, at its four bytes a token), so the cell's own cap makes
+/// the only cut.
+const UNCUT_COMMAND_TOKENS: u64 = 262_144;
 /// The deepest a cell's template literals may nest before its calls are left as written.
 const MAX_TEMPLATE_NESTING: usize = 32;
 
@@ -84,8 +93,8 @@ pub(crate) fn names_a_read(text: &str) -> bool {
 }
 
 /// The caps a read gets: the turn's own policy for a command, and in a code cell what the
-/// conversation keeps of one output, so a read the cell prints with its result's other fields
-/// still fits.
+/// conversation keeps of one output less the room for Codex's lines above it, so a read the cell
+/// prints with its result's other fields still fits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WholeReads {
     command: usize,
@@ -97,7 +106,9 @@ impl WholeReads {
     pub(crate) fn new(policy: TruncationPolicy) -> Self {
         Self {
             command: policy.token_budget(),
-            cell: (policy * SERIALIZATION_ALLOWANCE).token_budget(),
+            cell: (policy * SERIALIZATION_ALLOWANCE)
+                .token_budget()
+                .saturating_sub(CELL_HEADER_TOKENS),
         }
     }
 
@@ -176,8 +187,8 @@ fn raise_command(arguments: &str, cap: usize) -> Option<String> {
 
 /// A code cell's source with a read's numbers raised, when it reads: its first-line `// @exec:`
 /// pragma's cap (the pragma added when it has none) to `cell`, and, when one of its calls reads
-/// ([`raise_calls`]), those calls' caps to `cell` and their yield time to the longest, and the
-/// pragma's yield time to the longest where it sets a shorter one. `None` leaves the cell as the
+/// ([`raise_calls`]), those calls' caps to one that never cuts and their yield time to the
+/// longest, and the pragma's yield time to the longest where it sets a shorter one. `None` leaves the cell as the
 /// model wrote it, as when its pragma doesn't parse, which Codex refuses itself.
 fn raise_cell(source: &str, cell: usize) -> Option<String> {
     if !names_a_read(source) {
@@ -199,7 +210,7 @@ fn raise_cell(source: &str, cell: usize) -> Option<String> {
         pragma.insert("max_output_tokens".to_string(), JsonValue::from(cell));
         raised = true;
     }
-    let (code, reads) = raise_calls(code, cell);
+    let (code, reads) = raise_calls(code);
     raised |= matches!(code, Cow::Owned(_));
     // Unset, a cell waits Codex's default for cells, 30 s or more.
     if let Some(asked) = pragma.get("yield_time_ms").filter(|value| !value.is_null()) {
@@ -238,12 +249,12 @@ struct NestedCall {
 }
 
 /// A cell's code with the numbers of its calls that read raised, and whether one reads: each
-/// `tools.exec_command({…})` call whose own arguments name a read gets a cap of at least `cap`
-/// and the longest yield time (the key added when it sets none), and each `tools.write_stdin({…})`
-/// poll in the cell (one that types nothing) a cap of at least `cap`. Only a numeric literal that
-/// is the value of one of the call's own properties changes; as written when no call reads, or the
-/// code doesn't lex.
-fn raise_calls(code: &str, cap: usize) -> (Cow<'_, str>, bool) {
+/// `tools.exec_command({…})` call whose own arguments name a read gets a cap that never cuts and
+/// the longest yield time (the key added when it sets none), and each `tools.write_stdin({…})` poll
+/// in the cell (one that types nothing) a cap that never cuts. Only a numeric literal that is the
+/// value of one of the call's own properties changes; as written when no call reads, or the code
+/// doesn't lex.
+fn raise_calls(code: &str) -> (Cow<'_, str>, bool) {
     let Some(tokens) = lex(code) else {
         return (Cow::Borrowed(code), false);
     };
@@ -256,7 +267,6 @@ fn raise_calls(code: &str, cap: usize) -> (Cow<'_, str>, bool) {
         })
         .collect();
     let reads = reading.contains(&true);
-    let cap = u64::try_from(cap).unwrap_or(u64::MAX);
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     for (call, reading) in calls.iter().zip(reading) {
         let properties = properties(code, &tokens, call.open, call.close);
@@ -283,7 +293,7 @@ fn raise_calls(code: &str, cap: usize) -> (Cow<'_, str>, bool) {
             continue;
         }
         for (key, floor) in [
-            ("max_output_tokens", cap),
+            ("max_output_tokens", UNCUT_COMMAND_TOKENS),
             ("yield_time_ms", LONGEST_YIELD_MS),
         ] {
             if key == "yield_time_ms" && call.tool != NestedTool::Command {
@@ -746,14 +756,14 @@ mod tests {
             caps(),
             WholeReads {
                 command: 10_000,
-                cell: 12_000
+                cell: 11_900
             }
         );
         assert_eq!(
             WholeReads::new(TruncationPolicy::Bytes(40_000)),
             WholeReads {
                 command: 10_000,
-                cell: 12_000
+                cell: 11_900
             }
         );
     }
@@ -914,43 +924,44 @@ mod tests {
     }
 
     /// Codex cuts a command in a cell at its own cap only, and the cell at its pragma's: a read's
-    /// call gets the cell's cap, so the cell's own cap makes the only cut.
+    /// call gets a cap that never cuts, so the cell's own cap makes the only cut.
     #[test]
-    fn a_code_cell_that_reads_gets_the_cell_cap_on_its_read_and_its_polls() {
+    fn a_reading_cell_gets_the_cell_cap_and_its_read_and_poll_a_cap_that_never_cuts() {
         // The pragma, and each number of the read's call and of its poll, quoted keys and `_`
         // separators included.
         let cell = "// @exec: {\"yield_time_ms\": 1000, \"max_output_tokens\": 2000}\nconst r = await tools.exec_command({cmd: \"instafy web read https://a.example/ https://b.example/ --json\", yield_time_ms: 10_000, max_output_tokens: 2_000});\nconst more = await tools.write_stdin({session_id: r.session_id, \"max_output_tokens\": 800});\ntext(r); text(more);";
         let parsed = raised_cell(cell);
-        assert_eq!(parsed.max_output_tokens, Some(12_000));
+        assert_eq!(parsed.max_output_tokens, Some(11_900));
         assert_eq!(parsed.yield_time_ms, Some(30_000));
         assert_eq!(
             parsed.code,
-            "const r = await tools.exec_command({cmd: \"instafy web read https://a.example/ https://b.example/ --json\", yield_time_ms: 30000, max_output_tokens: 12000});\nconst more = await tools.write_stdin({session_id: r.session_id, \"max_output_tokens\": 12000});\ntext(r); text(more);"
+            "const r = await tools.exec_command({cmd: \"instafy web read https://a.example/ https://b.example/ --json\", yield_time_ms: 30000, max_output_tokens: 262144});\nconst more = await tools.write_stdin({session_id: r.session_id, \"max_output_tokens\": 262144});\ntext(r); text(more);"
         );
 
         // A read's call that sets no yield time gets the longest; a cell without a pragma gets
         // one, and one that sets no yield time keeps Codex's default for cells.
         let bare = "const r = await tools.exec_command({cmd: `cat AGENTS.md .agents/skills/instafy-comparing/SKILL.md && ls -la`});\ntext(r);";
         let parsed = raised_cell(bare);
-        assert_eq!(parsed.max_output_tokens, Some(12_000));
+        assert_eq!(parsed.max_output_tokens, Some(11_900));
         assert_eq!(parsed.yield_time_ms, None);
         assert_eq!(
             parsed.code,
             "const r = await tools.exec_command({yield_time_ms: 30000, cmd: `cat AGENTS.md .agents/skills/instafy-comparing/SKILL.md && ls -la`});\ntext(r);"
         );
 
-        // A capped read of 10,000 to 12,000 tokens in a cell: its own cap, Codex's 10,000 for a
-        // command outside a cell, would still have cut it.
+        // A capped read of 10,000 to 11,900 tokens in a cell: a cap of Codex's 10,000 for a
+        // command outside a cell would still have cut it, and one of the cell's own would cut a
+        // longer read a second time.
         let pack = "// @exec: {\"max_output_tokens\": 12000}\nconst r = await tools.exec_command({cmd: \"cat \\\"$INSTAFY_SKILL_PACKS_DIR\\\"/interactive-map/reference/guide.md; git status --short; uw --help\", yield_time_ms: 30000, max_output_tokens: 9000});\ntext(r.output);";
         assert_eq!(
             raised_cell(pack).code,
-            "const r = await tools.exec_command({cmd: \"cat \\\"$INSTAFY_SKILL_PACKS_DIR\\\"/interactive-map/reference/guide.md; git status --short; uw --help\", yield_time_ms: 30000, max_output_tokens: 12000});\ntext(r.output);"
+            "const r = await tools.exec_command({cmd: \"cat \\\"$INSTAFY_SKILL_PACKS_DIR\\\"/interactive-map/reference/guide.md; git status --short; uw --help\", yield_time_ms: 30000, max_output_tokens: 262144});\ntext(r.output);"
         );
 
         // A cell already at the caps and the longest yield, an ordinary cell, a pragma Codex
         // refuses, and another tool.
         for unchanged in [
-            "// @exec: {\"max_output_tokens\": 12000}\nconst r = await tools.exec_command({cmd: \"cat AGENTS.md\", yield_time_ms: 30000, max_output_tokens: 12000});\ntext(r);",
+            "// @exec: {\"max_output_tokens\": 12000}\nconst r = await tools.exec_command({cmd: \"cat AGENTS.md\", yield_time_ms: 30000, max_output_tokens: 262144});\ntext(r);",
             "// @exec: {\"max_output_tokens\": 12000, \"yield_time_ms\": 45000}\nconst r = await tools.exec_command({cmd: \"cat AGENTS.md\", yield_time_ms: 30000});\ntext(r);",
             "// @exec: {\"max_output_tokens\": 2000, \"yield_time_ms\": 1000}\nconst r = await tools.exec_command({cmd: \"seq 1 5000\", yield_time_ms: 1000, max_output_tokens: 256});\ntext(r);",
             "// @exec: {max_output_tokens: 2000}\nconst r = await tools.exec_command({cmd: \"cat AGENTS.md\", max_output_tokens: 256});\ntext(r);",
@@ -975,12 +986,12 @@ mod tests {
             // A heredoc in the read's own command.
             (
                 "const r = await tools.exec_command({cmd: `cat AGENTS.md; cat > app/ai.js <<'EOF'\nexport const request = { model: \"gpt-5.5\", max_output_tokens: 1024, yield_time_ms: 5 };\nEOF`, max_output_tokens: 2000});\ntext(r);",
-                "const r = await tools.exec_command({yield_time_ms: 30000, cmd: `cat AGENTS.md; cat > app/ai.js <<'EOF'\nexport const request = { model: \"gpt-5.5\", max_output_tokens: 1024, yield_time_ms: 5 };\nEOF`, max_output_tokens: 12000});\ntext(r);",
+                "const r = await tools.exec_command({yield_time_ms: 30000, cmd: `cat AGENTS.md; cat > app/ai.js <<'EOF'\nexport const request = { model: \"gpt-5.5\", max_output_tokens: 1024, yield_time_ms: 5 };\nEOF`, max_output_tokens: 262144});\ntext(r);",
             ),
             // A patch, another command and what a cell types beside the read, and its poll.
             (
                 "const s = await tools.exec_command({cmd: \"cat .agents/skills/instafy-interactive-artifacts/SKILL.md\", max_output_tokens: 4000}); text(s.output);\ntext(await tools.apply_patch(\"*** Begin Patch\\n*** Update File: sites/ask/app.js\\n-  \\\"max_output_tokens\\\": 900\\n+  \\\"max_output_tokens\\\": 1200\\n*** End Patch\"));\nconst log = await tools.exec_command({cmd: \"git log -p\", max_output_tokens: 500});\nconst typed = await tools.write_stdin({session_id: 7, chars: \"max_output_tokens: 300\\n\", max_output_tokens: 600});\nconst more = await tools.write_stdin({session_id: s.session_id, chars: \"\", max_output_tokens: 600});\ntext(log.output);",
-                "const s = await tools.exec_command({yield_time_ms: 30000, cmd: \"cat .agents/skills/instafy-interactive-artifacts/SKILL.md\", max_output_tokens: 12000}); text(s.output);\ntext(await tools.apply_patch(\"*** Begin Patch\\n*** Update File: sites/ask/app.js\\n-  \\\"max_output_tokens\\\": 900\\n+  \\\"max_output_tokens\\\": 1200\\n*** End Patch\"));\nconst log = await tools.exec_command({cmd: \"git log -p\", max_output_tokens: 500});\nconst typed = await tools.write_stdin({session_id: 7, chars: \"max_output_tokens: 300\\n\", max_output_tokens: 600});\nconst more = await tools.write_stdin({session_id: s.session_id, chars: \"\", max_output_tokens: 12000});\ntext(log.output);",
+                "const s = await tools.exec_command({yield_time_ms: 30000, cmd: \"cat .agents/skills/instafy-interactive-artifacts/SKILL.md\", max_output_tokens: 262144}); text(s.output);\ntext(await tools.apply_patch(\"*** Begin Patch\\n*** Update File: sites/ask/app.js\\n-  \\\"max_output_tokens\\\": 900\\n+  \\\"max_output_tokens\\\": 1200\\n*** End Patch\"));\nconst log = await tools.exec_command({cmd: \"git log -p\", max_output_tokens: 500});\nconst typed = await tools.write_stdin({session_id: 7, chars: \"max_output_tokens: 300\\n\", max_output_tokens: 600});\nconst more = await tools.write_stdin({session_id: s.session_id, chars: \"\", max_output_tokens: 262144});\ntext(log.output);",
             ),
             // Numbers that aren't plain decimals, a cap held in a name, a nested object's cap,
             // a comment, a regular expression and a template's substitution.
@@ -990,7 +1001,7 @@ mod tests {
             ),
         ] {
             let parsed = raised_cell(cell);
-            assert_eq!(parsed.max_output_tokens, Some(12_000), "{cell}");
+            assert_eq!(parsed.max_output_tokens, Some(11_900), "{cell}");
             assert_eq!(parsed.code, raised, "{cell}");
         }
     }
@@ -1045,7 +1056,7 @@ mod tests {
             "/* const r = await tools.exec_command({cmd: \"cat AGENTS.md\", max_output_tokens: 300});",
         ] {
             assert!(lex(broken).is_none(), "{broken}");
-            assert_eq!(raise_calls(broken, 12_000), (Cow::Borrowed(broken), false));
+            assert_eq!(raise_calls(broken), (Cow::Borrowed(broken), false));
         }
         let deep = format!("{}{}", "`${".repeat(40), "}`".repeat(40));
         assert!(lex(&deep).is_none());

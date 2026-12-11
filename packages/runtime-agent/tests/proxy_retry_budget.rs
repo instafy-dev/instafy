@@ -49,8 +49,10 @@ const WHOLE_READS_PAGES_CMD: &str = "PATH=/nonexistent instafy web read https://
 /// A skill read with `AGENTS.md` and a file listing in the same command.
 const WHOLE_READS_SKILL_CMD: &str = "cat AGENTS.md .agents/skills/instafy-web-research/SKILL.md && ls -la . .agents/skills/instafy-web-research";
 /// A skill's reference of about 10,600 tokens: more than a command outside a code cell carries
-/// (the turn's policy, 10,000), less than a cell does (12,000).
+/// (the turn's policy, 10,000), less than a cell does (11,900).
 const WHOLE_READS_LONG_CMD: &str = "cat .agents/skills/a-long-skill/reference/guide.md";
+/// One of about 12,300 tokens, more than either carries.
+const WHOLE_READS_OVERLONG_CMD: &str = "cat .agents/skills/a-long-skill/reference/overlong.md";
 const WHOLE_READS_ORDINARY_CMD: &str = "seq -f 'an ordinary line %g' 1 400";
 /// The reader's line for a page longer than it reads (`instafy web read`'s text output).
 const READER_CUT_LINE: &str = "  read 2026-12-11T09:00:00.000Z by server fetch, HTTP 200; cut: the text below is the first 12000 of the page's 30000 characters, not the whole page";
@@ -683,7 +685,7 @@ async fn responses(
         | "native_search_managed_finalization" => {
             return answer(FINAL_TEXT);
         }
-        // Four commands under the model's cap and yield time, one call each, then the answer.
+        // Five commands under the model's cap and yield time, one call each, then the answer.
         "whole_reads" => {
             let ran = body["input"]
                 .as_array()
@@ -700,7 +702,8 @@ async fn responses(
                 0 => ("call-whole-pages", WHOLE_READS_PAGES_CMD),
                 1 => ("call-whole-skill", WHOLE_READS_SKILL_CMD),
                 2 => ("call-whole-long", WHOLE_READS_LONG_CMD),
-                3 => ("call-whole-ordinary", WHOLE_READS_ORDINARY_CMD),
+                3 => ("call-whole-overlong", WHOLE_READS_OVERLONG_CMD),
+                4 => ("call-whole-ordinary", WHOLE_READS_ORDINARY_CMD),
                 _ => return answer(FINAL_TEXT),
             };
             return match capped_command_call(
@@ -892,12 +895,12 @@ fn whole_reads_pages() -> String {
     text
 }
 
-/// A skill's reference of about 10,600 tokens (Codex counts four bytes a token), with a passage in
-/// its middle.
-fn whole_reads_long_guide() -> String {
+/// A skill's reference of at least `bytes` bytes (Codex counts four bytes a token), with a passage
+/// in its middle.
+fn whole_reads_guide(bytes: usize) -> String {
     let mut text = String::new();
     let mut line = 0;
-    while text.len() < 42_400 {
+    while text.len() < bytes {
         line += 1;
         if line == 280 {
             text.push_str("LONG_GUIDE_MIDDLE: the rule in the middle of the guide.\n");
@@ -1244,7 +1247,8 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
         fs::write(skill.join("SKILL.md"), RESEARCH_SKILL)?;
         let reference = workspace.join(".agents/skills/a-long-skill/reference");
         fs::create_dir_all(&reference)?;
-        fs::write(reference.join("guide.md"), whole_reads_long_guide())?;
+        fs::write(reference.join("guide.md"), whole_reads_guide(42_400))?;
+        fs::write(reference.join("overlong.md"), whole_reads_guide(49_200))?;
     }
     if scenario == "tool_write_on_no_change_turn" {
         // A space's folder is a git checkout: the turn reads what it changed
@@ -1681,6 +1685,7 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
         let (pages_call, pages) = ran(WHOLE_READS_PAGES_CMD)?;
         let (skill_call, skill) = ran(WHOLE_READS_SKILL_CMD)?;
         let (long_call, long) = ran(WHOLE_READS_LONG_CMD)?;
+        let (overlong_call, overlong) = ran(WHOLE_READS_OVERLONG_CMD)?;
         let (ordinary_call, ordinary) = ran(WHOLE_READS_ORDINARY_CMD)?;
         let in_cells = pages_call["type"] == "custom_tool_call";
         // A capped read of several pages that outlasts the yield time its model set, and a capped
@@ -1711,7 +1716,7 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
         }
         // A read longer than a command outside a cell carries: whole in a code cell, which
         // carries more, and otherwise cut only at the turn's own policy, not at the model's cap.
-        let guide = whole_reads_long_guide();
+        let guide = whole_reads_guide(42_400);
         if in_cells {
             assert!(
                 long.contains(&guide) && !long.contains("tokens truncated"),
@@ -1726,6 +1731,19 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
                 "{model}: the long read was cut below the turn's policy: {long}"
             );
         }
+        // A read longer than either is cut once, by what carries it: its middle never goes twice.
+        assert_eq!(
+            overlong.matches("tokens truncated").count(),
+            1,
+            "{model}: {overlong}"
+        );
+        if in_cells {
+            assert_eq!(
+                overlong.matches("Warning: truncated output").count(),
+                1,
+                "{model}: {overlong}"
+            );
+        }
         // An ordinary command keeps the cap its model set.
         assert!(ordinary.contains("tokens truncated"), "{model}: {ordinary}");
         assert!(
@@ -1734,18 +1752,24 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
         );
         // The runtime raised the caps the model set on its reads, and their yield time to the
         // longest Codex allows, and only on them: to the turn's own policy for a command (10,000
-        // tokens for every model the runtime offers), and in a code cell to what the conversation
-        // keeps of one output, on the cell and on its command.
+        // tokens for every model the runtime offers); in a code cell, on the cell to what the
+        // conversation keeps of one output less room for Codex's lines above it, and on its
+        // command to a cap that never cuts, so the cell's own makes the only cut.
         for (call, raised) in [
             (pages_call, true),
             (skill_call, true),
             (long_call, true),
+            (overlong_call, true),
             (ordinary_call, false),
         ] {
-            let (cap, yield_ms) = match (in_cells, raised) {
-                (false, true) => (10_000, 30_000),
-                (true, true) => (12_000, 30_000),
-                (_, false) => (WHOLE_READS_MODEL_CAP, WHOLE_READS_MODEL_YIELD_MS),
+            let (cap, command_cap, yield_ms) = match (in_cells, raised) {
+                (false, true) => (10_000, 10_000, 30_000),
+                (true, true) => (11_900, 262_144, 30_000),
+                (_, false) => (
+                    WHOLE_READS_MODEL_CAP,
+                    WHOLE_READS_MODEL_CAP,
+                    WHOLE_READS_MODEL_YIELD_MS,
+                ),
             };
             if in_cells {
                 let source = call["input"].as_str().unwrap_or_default();
@@ -1760,7 +1784,7 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
                 );
                 assert!(
                     code.contains(&format!(
-                        "yield_time_ms: {yield_ms}, max_output_tokens: {cap}}}"
+                        "yield_time_ms: {yield_ms}, max_output_tokens: {command_cap}}}"
                     )),
                     "{model}: {source}"
                 );
@@ -2085,7 +2109,7 @@ scenario_test!(
 scenario_test!(
     a_capped_read_of_pages_or_skills_comes_back_whole_and_an_ordinary_command_keeps_its_cap,
     "whole_reads",
-    5
+    6
 );
 
 /// The real Shared Browser MCP entry point records its process group before it serves, and only
