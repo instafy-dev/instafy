@@ -278,7 +278,7 @@ mod tests {
         );
     }
 
-    /// The commands that printed a skill, an `AGENTS.md` or a page in a drive's turns, most with
+    /// The commands that printed a skill, an `AGENTS.md` or a page in local tests' turns, most with
     /// other files, a listing, `git status` or a tool's help in the same command.
     #[test]
     fn a_command_that_prints_a_page_a_skill_or_agents_md_reads() {
