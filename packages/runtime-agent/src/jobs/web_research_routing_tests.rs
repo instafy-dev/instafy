@@ -3107,7 +3107,7 @@ fn a_planner_that_cant_be_run_gives_the_places_own_lines_and_isnt_opened_again()
     let route = flat(GETTING_AROUND_SKILL);
     let section = "\n## When the planner can't be run\n";
     for line in [
-        "- When a planner's fields never show, one is the person's, or no stop could be chosen, a notice the browser couldn't decline over the list included, open the place's own getting-there tab or question (click a closed one open) before you highlight anything or end.",
+        "- When a planner's fields never show, one is the person's, or no stop could be chosen, a notice the browser couldn't decline over the list included, open the place's own getting-there tab or question (click a closed one open) before you highlight a field or end.",
         "Say \"the planner wasn't run, so no times\". A listing, a map snippet and memory stay out.",
         "- A planner that showed no fields in this chat isn't opened the same way again (its address, whatever values it carries): give its link and the start and stop to type in it.",
     ] {
@@ -3213,25 +3213,27 @@ fn a_planner_whose_list_opened_empty_is_tried_once_from_its_own_page_and_each_li
 /// click on a stop was refused: the route turn, its spare, the page to share and "keep going" typed into the planner
 /// or clicked under the notice again, and none opened the place's own getting-there page, which the chat's hours turn
 /// had read (a local test, Nov 25). `instafy-getting-around` says such a notice leaves no stop chosen, so the place's
-/// own getting-there lines come first; that declining it is the person's step, highlighted with
-/// `request_human_input` as a field the browser refuses is, and said to be the site's cookie notice; and that a
-/// planner a notice covered isn't typed into again in the chat until the person has declined the notice. No line of it
-/// about a notice says accept or consent, and the words it reads are the browser's own.
+/// own getting-there lines come first; that a fresh snapshot comes before anything else, as the browser declines what
+/// it can, a notice that came after the page was read too; that one still there is the person's to decline, named in
+/// words as the site's cookie notice with the planner's link, and never highlighted, since a pause on it replaces the
+/// turn's reply, lines and all, with the runtime's own words; and that a planner a notice covered isn't typed into
+/// again in the chat while such a notice still covers it. No line of it about a notice says accept or consent, and the
+/// words it reads are the browser's own.
 #[test]
-fn a_notice_over_a_planner_is_the_persons_to_decline_after_the_places_own_lines() {
+fn a_notice_over_a_planner_is_named_for_the_person_after_the_places_own_lines() {
     let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let route = flat(GETTING_AROUND_SKILL);
     for (line, section) in [
         (
-            "- If a cookie notice the browser couldn't decline covers the planner, declining it is the person's step: highlight it with `request_human_input` and say it's the site's cookie notice.",
+            "- If a cookie notice covers the planner, take a fresh snapshot: the browser declines what it can. One still over it is the person's to decline: after the place's own lines (below), say it's the site's cookie notice and that they can decline it in Instafy's browser, then send a message to have the planner run; give the planner's link. Don't highlight it: a pause's reply replaces your lines.",
             "\n## Where a route comes from\n",
         ),
         (
-            "- When a planner's fields never show, one is the person's, or no stop could be chosen, a notice the browser couldn't decline over the list included, open the place's own getting-there tab or question (click a closed one open) before you highlight anything or end.",
+            "- When a planner's fields never show, one is the person's, or no stop could be chosen, a notice the browser couldn't decline over the list included, open the place's own getting-there tab or question (click a closed one open) before you highlight a field or end.",
             "\n## When the planner can't be run\n",
         ),
         (
-            "A planner a notice covered isn't typed into again in this chat until the person has declined the notice.",
+            "A planner a notice covered isn't typed into again in this chat while a notice the browser couldn't decline still covers it.",
             "\n## A page or reply built from a route\n",
         ),
     ] {
@@ -3246,12 +3248,12 @@ fn a_notice_over_a_planner_is_the_persons_to_decline_after_the_places_own_lines(
             "{line}"
         );
     }
-    // The notice's line follows the field's, whose step it is like.
+    // The notice's line follows the field's, whose step is the person's too, and no line highlights a notice.
     let field = route
         .find("- If the browser refuses a planner's field as a secret")
         .expect("the field's line");
     let notice = route
-        .find("- If a cookie notice the browser couldn't decline covers the planner")
+        .find("- If a cookie notice covers the planner")
         .expect("the notice's line");
     assert!(field < notice);
     for line in GETTING_AROUND_SKILL
@@ -3260,7 +3262,21 @@ fn a_notice_over_a_planner_is_the_persons_to_decline_after_the_places_own_lines(
     {
         assert!(!line.to_lowercase().contains("accept"), "{line}");
         assert!(!line.contains("consent"), "{line}");
+        assert!(!line.contains("request_human_input"), "{line}");
     }
+    // Why: a turn that gave the place's lines and then paused on the notice reaches the person as the pause's words
+    // alone; its finding lines go to its note, never its reply.
+    let read = r#"{"url":"https://museum.example/visit#getting-there","title":"Getting here","facts":["Tram 2 to Museum stop."]}"#;
+    let mut summary = format!(
+        "The museum's own page says tram 2 stops at Museum. The planner wasn't run, so no times.\n{read}"
+    );
+    apply_terminal_shared_browser_summary(
+        &mut summary,
+        &mut None,
+        Some("cookie_notice_required"),
+        false,
+    );
+    assert_eq!(summary, format!("{COOKIE_NOTICE_PAUSE_REPLY}\n\n{read}"));
     let browser = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/assets/shared-browser-cli.js"
@@ -3279,11 +3295,11 @@ fn a_notice_over_a_planner_is_the_persons_to_decline_after_the_places_own_lines(
             json!({ "browserTransport": transport }),
         );
         assert!(
-            prompt.contains("declining it is the person's step"),
+            prompt.contains("One still over it is the person's to decline"),
             "{transport}"
         );
         assert!(
-            prompt.contains("until the person has declined the notice."),
+            prompt.contains("while a notice the browser couldn't decline still covers it."),
             "{transport}"
         );
     }

@@ -1922,8 +1922,9 @@ is declined by the browser itself once a page settles, whether a step opened
 the page or Octo looked at it: its own reject button is pressed and never its
 accept or settings, in a banner named after cookies or whose own text speaks
 of them (a refusal of only the optional cookies, "Optionale Cookies ablehnen"
-or "Reject optional cookies", too), the step says so once the banner is gone,
-and the reading is the page under it; a banner whose button takes no press yet is pressed and not said to
+or "Reject optional cookies", too, and one worded with an accept's verb,
+"Nichts akzeptieren" or "Accept none", beside the banner's accept), the step
+says so once the banner is gone, and the reading is the page under it; a banner whose button takes no press yet is pressed and not said to
 be declined; a banner with no reject button, one in a frame, one on a page with
 a sign-in field or with a frame holding card fields, and a dialog about a
 privacy policy on the person's signed-in page that never speaks of cookies are
