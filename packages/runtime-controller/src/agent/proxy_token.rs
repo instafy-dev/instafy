@@ -88,6 +88,16 @@ pub(super) async fn renew(
         ));
     }
     let intent: Option<String> = row.get("intent");
+    // A terminal command calls no model. It was leased with a token that had
+    // expired already, and no other replaces it.
+    if !crate::dispatch::dispatch_requires_ai_access(intent.as_deref().unwrap_or_default()) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(ApiError::new(
+                "a terminal command has no proxy token to renew",
+            )),
+        ));
+    }
     let (handle, name, description) = extract_agent_prompt_identity_from_job_payload(&payload);
     let proxy = issue_proxy_envelope(
         &state.config,
@@ -108,6 +118,7 @@ pub(super) async fn renew(
                 },
             )
             .await?,
+            calls_models: true,
         }),
         handle.as_deref(),
         name.as_deref(),
@@ -119,9 +130,7 @@ pub(super) async fn renew(
             Json(ApiError::new("job proxy token is unavailable")),
         )
     })?;
-    if credential_id.is_none()
-        && crate::dispatch::dispatch_requires_ai_access(intent.as_deref().unwrap_or_default())
-    {
+    if credential_id.is_none() {
         crate::ai_metering::job_record::bind_renewed_job_token(
             &transaction,
             &job_id,

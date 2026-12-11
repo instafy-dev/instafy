@@ -148,7 +148,9 @@ credential, and nothing falls back to one when a grant is missing:
   runtime's environment (`OPENAI_API_KEY`, `CODEX_API_KEY`) or to a login in its Codex home: the
   grant replaces both for every model request. Two kinds of job run without a grant: a terminal
   command, which runs no model, and a local-engine turn, which reaches its person's own Claude
-  Code and never the proxy ([Local-engine turns](Local-Engine-Turns.md)).
+  Code and never the proxy ([Local-engine turns](Local-Engine-Turns.md)). The controller still
+  sends a terminal command the envelope a registered runtime expects with every job. Its token has
+  expired when it is signed, and the controller renews none.
 - **The proxy's own static credentials** (`OPENAI_API_KEY` or `auth.json`) serve managed runs on a
   proxy with controller integration only as `PROXY_STATIC_PLATFORM_CREDENTIALS` allows. In this
   release, unset keeps today's behaviour: the proxy serves them and logs a warning at startup and

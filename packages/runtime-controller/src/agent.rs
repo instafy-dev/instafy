@@ -1199,6 +1199,9 @@ pub(crate) async fn agent_lease(
                 // Claude Code under their own sign-in, never through the
                 // Instafy proxy: it gets no envelope (crate::claude_code_lane).
                 let local_engine = job.engine.is_some();
+                let calls_models = crate::dispatch::dispatch_requires_ai_access(
+                    job.intent.as_deref().unwrap_or_default(),
+                );
                 // Every job token names this lease attempt. A platform job's
                 // record keeps its hash, so metering accepts only the token
                 // minted here for this attempt.
@@ -1224,6 +1227,7 @@ pub(crate) async fn agent_lease(
                                 },
                             )
                             .await?,
+                            calls_models,
                         }),
                         agent_handle.as_deref(),
                         agent_display_name.as_deref(),
@@ -1235,11 +1239,7 @@ pub(crate) async fn agent_lease(
                 // and terminal leases skip the write and never touch the
                 // metering table, and so does a local-engine turn, which has
                 // no credential and no record.
-                let platform_job = job.credential_id.is_none()
-                    && crate::dispatch::dispatch_requires_ai_access(
-                        job.intent.as_deref().unwrap_or_default(),
-                    )
-                    && !local_engine;
+                let platform_job = job.credential_id.is_none() && calls_models && !local_engine;
                 if let Some(proxy) = job.proxy.as_ref().filter(|_| platform_job) {
                     crate::ai_metering::job_record::bind_job_token(
                         &transaction,
